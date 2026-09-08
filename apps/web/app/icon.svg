@@ -1,9 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <title>Assistant</title>
-  <!-- A flat plane of the UI's --accent iris, matching the in-app avatar
-       mark, which is likewise flat — one brand, no gradients. -->
-  <rect width="64" height="64" rx="16" fill="#21666e"/>
-  <!-- Four-point spark: the assistant's presence mark -->
-  <path fill="#ffffff" d="M32 12c1.8 9.5 4.5 15.2 8.4 17.6C44.2 32 49.4 32 52 32c-2.6 0-7.8 0-11.6 2.4C36.5 36.8 33.8 42.5 32 52c-1.8-9.5-4.5-15.2-8.4-17.6C19.8 32 14.6 32 12 32c2.6 0 7.8 0 11.6-2.4C27.5 27.2 30.2 21.5 32 12z"/>
-  <circle cx="47" cy="16" r="3.5" fill="#ffffff" opacity="0.85"/>
+  <rect rx="224" width="1024" height="1024" fill="#217A4B"/>
+  <path
+    d="M628 304V484C628 584 568 652 480 652C384 652 316 580 316 484C316 388 384 316 480 316C568 316 628 384 628 484V606Q628 652 658 652"
+    fill="none"
+    stroke="#F4FAF5"
+    stroke-width="94"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    transform="translate(512 546) scale(1.24) translate(-486 -512)"
+  />
 </svg>
