@@ -14,6 +14,7 @@ import {
   type PulseMail,
   type PulseNoticeInput,
   type PulseNoticeOutcome,
+  type PulseRenewalRecheck,
   type PulseRepository,
   practiceChangeFromMail,
   pulseBillDueThrough,
@@ -29,6 +30,7 @@ import type {
   DocumentReference,
   DocumentSnapshot,
   QueryDocumentSnapshot,
+  Transaction,
 } from '@google-cloud/firestore';
 import { readFirestoreEmailBillStatus } from './bill-email-evidence.js';
 import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
@@ -107,7 +109,10 @@ export class FirestorePulseRepository implements PulseRepository {
   readonly kind = 'pulse-repository' as const;
   private readonly packs: FirestoreSituationPackReadRepository;
 
-  constructor(readonly store: InstallationStore) {
+  constructor(
+    readonly store: InstallationStore,
+    private readonly recheckRenewal?: PulseRenewalRecheck<Transaction>,
+  ) {
     this.packs = new FirestoreSituationPackReadRepository(store);
   }
 
@@ -504,13 +509,30 @@ export class FirestorePulseRepository implements PulseRepository {
         throw new Error('Privacy erasure changed during pulse observation');
       // Scope checks also apply to retries and suppressed candidates. Routing
       // resolves a destination without staging a marker or conversation write.
-      const destination = await notices.prepareNoticeInTransaction(tx, input.taskId);
+      const destination = await notices.prepareNoticeInTransaction(
+        tx,
+        input.taskId,
+        input.moment.kind === 'renewal',
+      );
       const [byId, byKey] = await Promise.all([tx.get(ref), tx.get(imported)]);
       for (const existing of [byId, ...byKey.docs]) {
         if (!existing.exists) continue;
         assertOwnedIdentity(existing, input.agentId);
         if (existing.get('momentKey') !== input.moment.key)
           throw new Error('Pulse moment identity collision');
+      }
+      if (input.renewalSource) {
+        const owner = await tx.get(this.store.doc('agents', input.agentId));
+        const timeZone = owner.get('timezone');
+        if (owner.get('id') !== input.agentId || typeof timeZone !== 'string')
+          return { status: 'stale-source' };
+        const status = await this.recheckRenewal?.(
+          tx,
+          { agentId: input.agentId, timeZone },
+          input.renewalSource,
+          input.now,
+        );
+        if (status !== 'current') return { status: status ?? 'stale-source' };
       }
       // Imported ledger-only claims are inert: their notice history is unknown.
       if (byId.exists || !byKey.empty) return { status: 'already-said' };

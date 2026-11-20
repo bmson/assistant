@@ -17,6 +17,7 @@ import {
 } from '@assistant/tools/modules/google';
 import { type AgentDeps, agentServices } from './deps.js';
 import { outdoorCalendarReader } from './outdoor-calendar-reader.js';
+import { renewalDigestJob } from './renewal-digest-job.js';
 import { repairRepositoryReader } from './repair-repository.js';
 
 /**
@@ -44,7 +45,7 @@ export function approvalNoticeEmail(
  * before sms in assistant.config.ts) preserves the email-then-sms sequence
  * from the hardcoded era. This file names no provider.
  */
-export function executorDeps(deps: AgentDeps): ExecutorDeps {
+export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date()): ExecutorDeps {
   const services = agentServices(deps);
   const channels = deps.modules.channels;
   const calendarReadClient = () => {
@@ -66,6 +67,7 @@ export function executorDeps(deps: AgentDeps): ExecutorDeps {
       ? deps.config.ASSISTANT_WORKSPACE_ID
       : undefined,
     repairRepositoryReader: repairRepositoryReader(deps),
+    renewalDigestJob: (task) => renewalDigestJob(deps, task, clock()),
     dispatcher: deps.dispatcher,
     workspace: deps.workspace,
     documentProcessor: deps.documentProcessor,
