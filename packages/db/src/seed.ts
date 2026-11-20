@@ -2,6 +2,8 @@ import { loadConfig } from '@assistant/config';
 import {
   ASSISTANT_HEALTH_MONITOR_SCHEDULE,
   PROACTIVE_AWARENESS_SCHEDULE,
+  RENEWAL_DIGEST_SCHEDULE,
+  RENEWAL_DIGEST_TEMPLATE_KEY,
 } from '@assistant/persistence';
 import { and, eq, sql } from 'drizzle-orm';
 import { createDb } from './client.js';
@@ -222,6 +224,7 @@ const scheduleSeed = [
   // tasks — the executor dispatches on taskTemplate.job. Extraction reviews
   // the day's conversations; consolidation dedupes/resolves per entity and
   // recompiles the owner card. Consolidation runs after extraction.
+  RENEWAL_DIGEST_SCHEDULE,
   {
     name: 'memory-extraction',
     cron: '0 22 * * *',
@@ -395,7 +398,10 @@ for (const s of scheduleSeed) {
   const isHealthMonitor = s.name === ASSISTANT_HEALTH_MONITOR_SCHEDULE.name;
   if (isHealthMonitor && existing?.enabled === false) continue;
   const definition = { cron: s.cron, taskTemplate: { ...s.taskTemplate } };
-  const seedTemplateKey = `assistant.schedule.${s.name}`;
+  const seedTemplateKey =
+    s.name === RENEWAL_DIGEST_SCHEDULE.name
+      ? RENEWAL_DIGEST_TEMPLATE_KEY
+      : `assistant.schedule.${s.name}`;
   const decision = decideScheduleSeed(existing ?? null, {
     key: seedTemplateKey,
     revision: 'revision' in s ? s.revision : 1,
@@ -407,7 +413,7 @@ for (const s of scheduleSeed) {
       name: s.name,
       cron: s.cron,
       taskTemplate: { ...s.taskTemplate },
-      enabled: true,
+      enabled: 'enabled' in s ? s.enabled : true,
       seedTemplateKey: decision.seedTemplateKey,
       seedTemplateRevision: decision.seedTemplateRevision,
       seedDefinition: decision.seedDefinition,

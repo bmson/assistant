@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   admittedBillEmailEvidence,
   type BillEmailEvidence,
@@ -128,6 +129,35 @@ export interface PulseCommitment {
   dueAt: Date;
 }
 
+/** A renewal revision and the exact consented message resolved from its email source ref. */
+export interface PulseRenewalFence {
+  issuer: string;
+  subscriptionReference: string;
+  renewalDate: string;
+  signalId: string;
+  sourceId: string;
+  providerMessageId: string;
+  revision: string;
+}
+
+export function renewalMomentKey(agentId: string, source: PulseRenewalFence): string {
+  const identity = [
+    agentId,
+    source.issuer.toLowerCase(),
+    source.subscriptionReference,
+    source.renewalDate,
+  ];
+  return `renewal:${createHash('sha256').update(JSON.stringify(identity)).digest('hex')}`;
+}
+
+export type PulseRenewalCheck = 'current' | 'permission-revoked' | 'stale-source';
+export type PulseRenewalRecheck<T> = (
+  transaction: T,
+  owner: { agentId: string; timeZone: string },
+  fence: PulseRenewalFence,
+  now: Date,
+) => Promise<PulseRenewalCheck>;
+
 /** Source observation and its inert proposal; no external effect is authorized here. */
 export interface PulseNoticeInput {
   agentId: string;
@@ -149,6 +179,7 @@ export interface PulseNoticeInput {
   securityIncident?: { id: string; revision: number };
   /** Recheck the current ingested source and owner decision inside admission. */
   emailSource?: PulseEmailSourceFence;
+  renewalSource?: PulseRenewalFence;
 }
 
 export type PulseNoticeOutcome =
@@ -159,7 +190,7 @@ export type PulseNoticeOutcome =
       conversationId: string;
       suggestionCreated: boolean;
     }
-  | { status: 'already-said' | 'min-gap' | 'daily-cap' | 'stale-source' };
+  | { status: 'already-said' | 'min-gap' | 'daily-cap' | 'stale-source' | 'permission-revoked' };
 
 /** Shared bounds and preference semantics for both transactional adapters. */
 export function pulseDailyCap(maximum: number, owner: number | null): number {
@@ -173,6 +204,19 @@ export function pulseDailyCap(maximum: number, owner: number | null): number {
 }
 
 export function validatePulseNotice(input: PulseNoticeInput): void {
+  if (input.moment.kind === 'renewal' || input.renewalSource) {
+    const source = input.renewalSource;
+    if (
+      !source ||
+      input.moment.kind !== 'renewal' ||
+      input.emailSource ||
+      input.securityIncident ||
+      input.suggestion ||
+      !/^[a-f0-9]{64}$/.test(source.revision) ||
+      input.moment.key !== renewalMomentKey(input.agentId, source)
+    )
+      throw new Error('Invalid pulse renewal source fence');
+  }
   if (input.emailSource) {
     const source = input.emailSource;
     if (

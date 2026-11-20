@@ -72,6 +72,8 @@ The C2 renewal projection uses authenticated direct mail and retains the admitte
 
 ## Status board
 
+The D7 monthly renewal schedule starts disabled. After owner opt-in it runs at 09:00 local time on the first of each month and saves eligible source-linked notices in Notifications.
+
 Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 2–4 days, L 1–2 weeks.
 
 | ID  | Item                                                                   | Phase | Size | Depends on | Status                                                        |

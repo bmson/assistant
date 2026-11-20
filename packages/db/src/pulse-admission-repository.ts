@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   admittedBillEmailEvidence,
   emailIngestReadable,
+  type PulseRenewalRecheck,
   type PulseRepository,
   practiceChangeFromMail,
   pulseBillDueThrough,
@@ -25,6 +26,8 @@ import {
   tasks,
 } from './schema.js';
 
+type Transaction = Parameters<Parameters<Db['transaction']>[0]>[0];
+
 /**
  * Admission is its own transaction boundary: no durable claim may exist
  * without the owner-visible message it represents. The owner row also
@@ -32,6 +35,7 @@ import {
  */
 export function createPostgresPulseAdmissionRepository(
   db: Db,
+  recheckRenewal?: PulseRenewalRecheck<Transaction>,
 ): Pick<PulseRepository, 'observationFence' | 'admitNotice'> {
   return {
     observationFence: (agentId) => postgresPrivacyObservationFence(db, agentId),
@@ -67,6 +71,15 @@ export function createPostgresPulseAdmissionRepository(
               eq(proactiveMoments.momentKey, input.moment.key),
             ),
           );
+        if (input.renewalSource) {
+          const status = await recheckRenewal?.(
+            tx,
+            { agentId: owner.id, timeZone: owner.timeZone },
+            input.renewalSource,
+            input.now,
+          );
+          if (status !== 'current') return { status: status ?? 'stale-source' };
+        }
         if (previous) return { status: 'already-said' as const };
         if (input.emailSource) {
           const source = input.emailSource;
@@ -199,18 +212,21 @@ export function createPostgresPulseAdmissionRepository(
           });
         }
 
-        const [primary] = await tx
-          .select()
-          .from(conversations)
-          .where(
-            and(
-              eq(conversations.agentId, input.agentId),
-              eq(conversations.isPrimary, true),
-              eq(conversations.channel, 'chat'),
-              isNull(conversations.archivedAt),
-            ),
-          )
-          .for('update');
+        const [primary] =
+          input.moment.kind === 'renewal'
+            ? []
+            : await tx
+                .select()
+                .from(conversations)
+                .where(
+                  and(
+                    eq(conversations.agentId, input.agentId),
+                    eq(conversations.isPrimary, true),
+                    eq(conversations.channel, 'chat'),
+                    isNull(conversations.archivedAt),
+                  ),
+                )
+                .for('update');
         let destination = primary;
         if (!destination) {
           // This is the shared lock used by every Notifications creator.

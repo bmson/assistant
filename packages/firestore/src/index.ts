@@ -183,7 +183,11 @@ export { FirestoreSettingsRepository } from './settings.js';
 export { createFirestoreSettingsPersistence } from './settings-persistence.js';
 export { FirestoreShellPresenceRepository } from './shell-presence.js';
 export { FirestoreShellStatusRepository } from './shell-status.js';
-export { createFirestoreSignalRepository, readFirestoreRenewalSource } from './signals.js';
+export {
+  createFirestoreSignalRepository,
+  listFirestoreSignals,
+  readFirestoreRenewalSource,
+} from './signals.js';
 export { FirestoreSituationPackMutationRepository } from './situation-pack-mutations.js';
 export { FirestoreSituationPackReadRepository } from './situation-packs.js';
 export { FirestoreSituationToolRepository } from './situation-tools.js';
