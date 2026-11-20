@@ -39,6 +39,7 @@ import {
   parseSignal,
   planDeliveryAdmission,
   prepareDeliverySignal,
+  prepareRenewalSignal,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
   securityIncidentId,
@@ -1613,6 +1614,21 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
               }),
             );
         }
+      }
+      const renewal =
+        sourceKind === 'message'
+          ? prepareRenewalSignal(
+              {
+                ...stored,
+                emailContentProvenance:
+                  stored.emailContentProvenance ?? input.finalizedIngest.emailContentProvenance,
+              },
+              canonicalText,
+              sourceId,
+            )
+          : null;
+      if (renewal) {
+        tx.create(this.store.doc('signals', renewal.id), encodeRecord(renewal));
       }
       const now = this.store.now();
       if (input.source.kind === 'message') {

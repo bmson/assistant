@@ -28,6 +28,7 @@ import {
   parseSignal,
   planDeliveryAdmission,
   prepareDeliverySignal,
+  prepareRenewalSignal,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
 } from '@assistant/persistence';
@@ -2409,6 +2410,21 @@ export function createPostgresEmailSyncRepository(
                 .where(and(eq(signals.agentId, input.agentId), eq(signals.id, change.close.id)));
             }
           }
+        }
+        const renewal =
+          sourceKind === 'message'
+            ? prepareRenewalSignal(
+                {
+                  ...ingest,
+                  emailContentProvenance:
+                    ingest.emailContentProvenance ?? input.finalizedIngest.emailContentProvenance,
+                },
+                sourceText,
+                sourceId,
+              )
+            : null;
+        if (renewal) {
+          await txDb.insert(signals).values({ ...renewal, record: renewal });
         }
         const observerIds: string[] = [];
         for (const observer of snapshot) {
