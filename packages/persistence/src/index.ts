@@ -119,6 +119,7 @@ export * from './migration.js';
 export * from './missions.js';
 export * from './model-routing.js';
 export * from './money.js';
+export type { NewsProfile, NewsProfileRepository } from './news-profile.js';
 export * from './notification-delivery.js';
 export * from './notification-outbox.js';
 export * from './notifications.js';

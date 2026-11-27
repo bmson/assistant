@@ -152,6 +152,7 @@ const files = [
   'apps/web/app/skills/actions.firestore.test.ts',
   'apps/web/app/skills/page.test.tsx',
   'apps/web/app/settings/page.test.tsx',
+  'apps/web/app/settings/news-settings.integration.test.tsx',
   'apps/web/app/settings/home-weather.firestore.test.tsx',
   'apps/web/app/settings/leave-trip.integration.test.tsx',
   'apps/web/lib/task-activity.firestore.test.ts',
