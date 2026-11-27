@@ -59,7 +59,7 @@ pending_classification → classifying → pending_score → scoring → score_p
 
 ### 3.3 Web and news
 
-The B7 owner Settings panel saves news topics, place labels, and one public HTTPS RSS source. Enabling a saved address authorizes only that exact feed. A later read checks the current owner, installation, and saved source before fetching and before displaying the result. The reader makes one guarded GET without redirects, credentials, or secondary fetches. PostgreSQL 0159 adds the owner profile table. Firestore stores the equivalent installation-scoped document. Missing or transferred authority starts inactive. The Settings reader and its reusable feed operation use no approval or notification path. D11 owns daily digest delivery.
+The B7 owner Settings panel saves news topics, place labels, and one public HTTPS RSS source. Enabling a saved address authorizes only that exact feed. A later read checks the current owner, installation, and saved source before fetching and before displaying the result. The reader makes one guarded GET without redirects, credentials, or secondary fetches. PostgreSQL 0159 adds the owner profile table. Firestore stores the equivalent installation-scoped document. Missing or transferred authority starts inactive. The optional `feeds` module installs the reader in the owner-web registry. Disabled installations can reopen saved preferences and revoke sources. The reader uses no approval or notification path, and a future job needs its own invocation authority. D11 owns daily digest delivery.
 
 General web discovery still uses the dispatcher. After a task reads untrusted input, further public reads can require approval. The existing exact-plan exceptions live in `authorizedPublicSourceRead`.
 

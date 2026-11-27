@@ -438,6 +438,9 @@ importers:
       '@assistant/db':
         specifier: workspace:*
         version: link:../db
+      '@assistant/persistence':
+        specifier: workspace:*
+        version: link:../persistence
       '@assistant/tools':
         specifier: workspace:*
         version: link:../tools

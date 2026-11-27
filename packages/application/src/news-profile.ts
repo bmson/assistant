@@ -1,6 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import type { NewsProfile, NewsProfileRepository } from '@assistant/persistence';
-import { type NewsFeedItem, newsFeedUrl, readNewsFeed } from './news-feed.js';
+import type { NewsFeedRead, NewsProfile, NewsProfileRepository } from '@assistant/persistence';
+import { newsFeedUrl, readNewsFeed } from './news-feed.js';
 import type { PublicWebFetch } from './public-web.js';
 
 export interface NewsProfileView {
@@ -16,9 +16,7 @@ export type NewsProfileEdit =
   | { kind: 'save'; topics: string[]; places: string[]; feedUrl: string }
   | { kind: 'enable' | 'disable' | 'remove' };
 
-export type NewsFeedRead =
-  | { kind: 'inactive' | 'unavailable' }
-  | { kind: 'read'; source: string; items: NewsFeedItem[] };
+export type { NewsFeedRead } from '@assistant/persistence';
 
 interface NewsProfileDependencies {
   repository: NewsProfileRepository;

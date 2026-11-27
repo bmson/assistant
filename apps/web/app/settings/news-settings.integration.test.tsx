@@ -63,7 +63,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         FIRESTORE_EMBEDDING_SPACE:
           '{"provider":"vertex","model":"fixture-embed","dimensions":768,"revision":"fixture-v1"}',
         LLM_PROVIDER: 'vertex',
-        ASSISTANT_MODULES: 'minimal',
+        ASSISTANT_MODULES: 'feeds',
         QUEUE_DRIVER: 'inert',
         OWNER_AUTH_MODE: driver === 'firestore' ? 'passkey' : 'google',
         OWNER_EMAIL: email,
@@ -187,6 +187,21 @@ for (const driver of ['postgres', 'firestore'] as const) {
         await act('enable', saved);
         const active = await savedRevision();
         expect(await page()).toContain('Reads are enabled for this feed.');
+        vi.stubEnv('ASSISTANT_MODULES', 'minimal');
+        resetConfigForTest();
+        expect(await page()).toContain('The feeds module is disabled.');
+        expect(await (await newsSettingsService()).view()).toMatchObject({
+          feedUrl: endpoint,
+          revision: active,
+          enabled: true,
+          feedModuleEnabled: false,
+        });
+        expect(await act('read', active)).toEqual({ message: 'The feeds module is disabled.' });
+        expect(await readSavedNewsFeed(active)).toEqual({ kind: 'disabled' });
+        expect(fixture.get).not.toHaveBeenCalled();
+        vi.stubEnv('ASSISTANT_MODULES', 'feeds');
+        resetConfigForTest();
+
         expect(await act('read', randomUUID())).not.toHaveProperty('feed');
         expect(fixture.get).not.toHaveBeenCalled();
         fixture.get.mockResolvedValueOnce(feedResponse());
@@ -272,9 +287,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
             throw new Error('Read never reached fake source');
           }),
         ]);
-        expect(await act('remove', pendingRevision)).toEqual({ message: 'News settings saved.' });
+        expect(await act('disable', pendingRevision)).toEqual({ message: 'News settings saved.' });
         release.resolve(feedResponse());
         expect(await pending).toEqual({ message: expect.stringContaining('no longer enabled') });
+        const withdrawn = await (await newsSettingsService()).view();
+        expect(withdrawn).toMatchObject({ feedUrl: otherFeed, enabled: false });
+        expect(await act('read', withdrawn.revision)).not.toHaveProperty('feed');
+        expect(await act('remove', withdrawn.revision)).toEqual({
+          message: 'News settings saved.',
+        });
         const removed = await page();
         expect(removed).not.toContain(otherFeed);
         expect(await act('read', pendingRevision)).not.toHaveProperty('feed');
