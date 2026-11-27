@@ -3091,6 +3091,8 @@ export const notificationPrefs = pgTable(
     quietEndMin: integer('quiet_end_min'),
     /** Most ambient pings allowed out-of-band per owner-local day; null = no cap. */
     ambientDailyCap: integer('ambient_daily_cap'),
+    /** Missing means all supported routine Pulse kinds are enabled. */
+    disabledPulseKinds: text('disabled_pulse_kinds').array(),
     ...timestamps,
   },
   (t) => [
