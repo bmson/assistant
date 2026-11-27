@@ -1642,10 +1642,15 @@ struct NoticingHealthView: View {
     @Environment(AppModel.self) private var model
     @State private var health: NoticingHealth?
     @State private var loadFailed = false
+    @FocusState private var editingDailyLimit: Bool
 
     var body: some View {
         AssistantSettingsList {
             QuietHoursSection(heldCount: health?.quietHoursHeld24h)
+            DailyAlertLimitSection(
+                heldCount: health?.dailyCapHeld24h,
+                editingLimit: $editingDailyLimit
+            )
             if let health {
                 Section {
                     if let healthy = health.healthy {
@@ -1718,6 +1723,12 @@ struct NoticingHealthView: View {
             }
         }
         .navigationTitle("Noticing")
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") { editingDailyLimit = false }
+            }
+        }
         .task { await load() }
         .refreshable { await load() }
     }
@@ -1890,5 +1901,130 @@ private struct QuietHoursSection: View {
         } catch {
             saveMessage = "Save couldn’t be confirmed. You can try again."
         }
+    }
+}
+
+private struct DailyAlertLimitSection: View {
+    @Environment(AppModel.self) private var model
+    let heldCount: Int?
+    let editingLimit: FocusState<Bool>.Binding
+
+    @State private var settings: DailyAlertLimitSettings?
+    @State private var draft = ""
+    @State private var loadFailed = false
+    @State private var saving = false
+    @State private var feedback: String?
+
+    private var newLimit: Int? {
+        guard let value = Int(draft.trimmingCharacters(in: .whitespacesAndNewlines)),
+              (1...100).contains(value) else { return nil }
+        return value
+    }
+
+    var body: some View {
+        Section {
+            if let settings {
+                switch settings.ambientDailyCap {
+                case nil:
+                    LabeledContent("Saved limit", value: "No custom limit")
+                case 0:
+                    LabeledContent("Saved limit", value: "Routine alerts paused")
+                case let cap?:
+                    LabeledContent("Saved limit", value: cap.formatted())
+                }
+                LabeledContent("Maximum per day") {
+                    TextField("1–100", text: Binding(
+                        get: { draft },
+                        set: { draft = $0; feedback = nil }
+                    ))
+                    .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
+                    .accessibilityLabel("Maximum routine alerts per day")
+                    .focused(editingLimit)
+                    .disabled(saving)
+                }
+                if !draft.isEmpty && newLimit == nil {
+                    Text("Enter a whole number from 1 to 100.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                if saving {
+                    ProgressView("Saving daily alert limit")
+                } else {
+                    Button("Save daily alert limit") {
+                        guard let newLimit else { return }
+                        Task { await save(newLimit) }
+                    }
+                    .disabled(newLimit == nil || newLimit == settings.ambientDailyCap)
+                    if settings.ambientDailyCap != nil {
+                        Button("Remove limit") { Task { await save(nil) } }
+                    }
+                }
+                if let feedback {
+                    Text(feedback)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.updatesFrequently)
+                }
+            } else if loadFailed {
+                Text("Couldn’t load the daily alert limit.")
+                Button("Try loading the daily limit again") { Task { await load() } }
+            } else {
+                ProgressView("Loading daily alert limit")
+            }
+            if let heldCount {
+                LabeledContent("Alerts held by the daily limit (last 24 hours)", value: heldCount.formatted())
+            }
+        } header: {
+            Text("Daily alert limit")
+        } footer: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Limits routine phone alerts like briefs and reminders. Lower limits can also reduce Pulse notices in the app.")
+                if let settings {
+                    let zone = settings.timezone.localizedName(for: .generic, locale: .current)
+                        ?? settings.timezone.identifier
+                    Text("The allowance resets at midnight in \(zone).")
+                }
+            }
+        }
+        .task { await load() }
+    }
+
+    @MainActor private func load() async {
+        loadFailed = false
+        do {
+            let result = try await model.loadDailyAlertLimit()
+            guard !Task.isCancelled else { return }
+            apply(result)
+        } catch {
+            guard !Task.isCancelled else { return }
+            loadFailed = true
+        }
+    }
+
+    @MainActor private func save(_ cap: Int?) async {
+        guard !saving, let settings, settings.ambientDailyCap != cap else { return }
+        editingLimit.wrappedValue = false
+        saving = true
+        feedback = nil
+        defer { saving = false }
+        do {
+            let result = try await model.saveDailyAlertLimit(cap)
+            guard result.ambientDailyCap == cap else {
+                feedback = "The server returned a different limit. You can try again."
+                return
+            }
+            apply(result)
+            feedback = cap == nil ? "Daily alert limit removed." : "Daily alert limit saved."
+        } catch let APIError.server(status, _) where (400..<500).contains(status) {
+            feedback = "The server rejected the change. You can try again."
+        } catch {
+            feedback = "Save couldn’t be confirmed. You can try again."
+        }
+    }
+
+    private func apply(_ result: DailyAlertLimitSettings) {
+        settings = result
+        draft = result.ambientDailyCap.flatMap { $0 > 0 ? String($0) : nil } ?? ""
     }
 }
