@@ -59,7 +59,9 @@ pending_classification → classifying → pending_score → scoring → score_p
 
 ### 3.3 Web and news
 
-There is no news source. `web.search` is registered as `autonomous` (`packages/tools/src/search.ts:130`). Once a task has read untrusted content (mail, pages), the taint gate requires approval for further public reads, apart from the exact-plan exceptions in `authorizedPublicSourceRead` (`packages/tools/src/dispatcher.ts:458`). `life-awareness` searches before it opens private sources and may fetch the pages its own search returned. A news request in a tainted chat stopped for approval in testing (B7).
+The B7 owner Settings panel saves news topics, place labels, and one public HTTPS RSS source. Enabling a saved address authorizes only that exact feed. A later read checks the current owner, installation, and saved source before fetching and before displaying the result. The reader makes one guarded GET without redirects, credentials, or secondary fetches. PostgreSQL 0159 adds the owner profile table. Firestore stores the equivalent installation-scoped document. Missing or transferred authority starts inactive. The Settings reader and its reusable feed operation use no approval or notification path. D11 owns daily digest delivery.
+
+General web discovery still uses the dispatcher. After a task reads untrusted input, further public reads can require approval. The existing exact-plan exceptions live in `authorizedPublicSourceRead`.
 
 ### 3.4 Location and weather
 

@@ -14,6 +14,8 @@ import {
   isMcpOAuthConfigured,
   leaveTripSettingsPorts,
   listOwnerMcpConnections,
+  newsSettingsService,
+  newsSettingsWritesAllowed,
   savedPlacesSettingsPorts,
 } from '@/lib/server';
 import { projectStandingApprovalPolicy } from '@/lib/standing-approval-view';
@@ -24,6 +26,7 @@ import { HouseholdMailSharing } from './household-mail-sharing';
 import { LeaveTripPanel } from './leave-trip-panel';
 import { McpConnectionsPanel } from './mcp-connections';
 import { MobileTokenPanel } from './mobile-token';
+import { NewsPanel } from './news-panel';
 import { SavedPlacesPanel } from './saved-places-panel';
 import { StandingApprovals } from './standing-approvals';
 
@@ -38,7 +41,7 @@ export default async function SettingsPage() {
   const proto = requestHeaders.get('x-forwarded-proto') ?? 'http';
   const serverUrl = host ? `${proto}://${host}` : config.AUTH_URL;
   const token = authMode === 'passkey' ? '' : await getMobileAccessToken();
-  const [settings, homeWeather, savedPlaces, householdCalendarSharing, householdMailSharing] =
+  const [settings, homeWeather, savedPlaces, householdCalendarSharing, householdMailSharing, news] =
     await Promise.all([
       getWorkspaceSettings(),
       homeWeatherSettingsPorts()
@@ -52,6 +55,7 @@ export default async function SettingsPage() {
         .catch(() => undefined),
       householdCalendarProtectionEnabled(config) ? HouseholdCalendarSharing() : null,
       config.GOOGLE_HOUSEHOLD_MAIL_PREVIEW_ENABLED ? HouseholdMailSharing() : null,
+      newsSettingsService().then((service) => service.view()).catch(() => undefined),
     ]);
   const leaveTrip = leaveTripsEnabled(config)
     ? await leaveTripSettingsPorts()
@@ -128,6 +132,7 @@ export default async function SettingsPage() {
       <HomeWeatherForm choice={homeWeather} />
       {householdCalendarSharing}
       {householdMailSharing}
+      <NewsPanel profile={news} writable={newsSettingsWritesAllowed()} />
       <StandingApprovals policies={standingPolicies} />
     </PageShell>
   );
