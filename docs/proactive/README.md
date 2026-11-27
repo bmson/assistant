@@ -115,7 +115,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | dormant schema-146 foundation in local review                 |
 | D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | [local preview](d4-leave-times.md)                            |
 | D5  | Weather impact on outdoor events                                       | 3     | M    | B6, D1     | open                                                          |
-| D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | local slice (owner-planned ship-by and birthday wishes)       |
+| D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | local slice (ship-by, card preparation and birthday wishes)   |
 | D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | in progress (bill timing, paid bills, payroll contract)       |
 | D8  | School: early dismissal, closures, breaks, forms                       | 3     | M    | C6, C7     | open                                                          |
 | D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | in progress (rescheduled store deliveries verified)           |

@@ -1331,27 +1331,38 @@ export async function runBriefing(
         else birthdayRows.set(row.contactId, [row]);
       }
     }
-    let reminders = [...birthdayRows.values()]
-      .flatMap((rows) => birthdayReminders(rows, rows[0]?.contactName ?? '', now, agent.timezone))
-      .slice(0, 6);
+    const dueReminders = [...birthdayRows.values()].flatMap((rows) =>
+      birthdayReminders(rows, rows[0]?.contactName ?? '', now, agent.timezone),
+    );
+    let reminders = [
+      ...dueReminders.filter(({ stage }) => stage !== 'prepare'),
+      ...dueReminders.filter(({ stage }) => stage === 'prepare'),
+    ].slice(0, 6);
     const reminderOccasionIds = new Set(reminders.map((source) => source.occasionId));
-    const occasionItems = () =>
+    const occasionItems = (includePreparation = true) =>
       [
-        ...reminders.map((source) => {
-          const name = truncateAtBoundary(collapseWhitespace(source.contactName), 120);
-          const date = new Intl.DateTimeFormat('en-US', {
-            timeZone: 'UTC',
-            month: 'long',
-            day: 'numeric',
-          }).format(new Date(`${source.due}T12:00:00Z`));
-          return source.stage === 'ship'
-            ? {
-                title: `Ship by ${date} · ${name}’s birthday`,
-                detail:
-                  'If you’re sending a gift, aim to ship today based on your saved shipping lead.',
-              }
-            : { title: `${name}’s birthday`, detail: 'Wish them a happy birthday today.' };
-        }),
+        ...reminders
+          .filter(({ stage }) => includePreparation || stage !== 'prepare')
+          .map((source) => {
+            const name = truncateAtBoundary(collapseWhitespace(source.contactName), 120);
+            if (source.stage === 'prepare')
+              return {
+                title: `${name}’s birthday is tomorrow`,
+                detail: 'Get a birthday card ready if you’d like.',
+              };
+            const date = new Intl.DateTimeFormat('en-US', {
+              timeZone: 'UTC',
+              month: 'long',
+              day: 'numeric',
+            }).format(new Date(`${source.due}T12:00:00Z`));
+            return source.stage === 'ship'
+              ? {
+                  title: `Ship by ${date} · ${name}’s birthday`,
+                  detail:
+                    'If you’re sending a gift, aim to ship today based on your saved shipping lead.',
+                }
+              : { title: `${name}’s birthday`, detail: 'Wish them a happy birthday today.' };
+          }),
         ...life.occasions,
       ].slice(0, 6);
     const life = briefingLifeContext(
@@ -1633,12 +1644,13 @@ export async function runBriefing(
         ? { kind: 'unavailable', reason: 'calendar_unavailable' }
         : { kind: 'quiet' };
 
-    const hasOtherNews = (securityIncidents: number) =>
+    const hasOtherNews = (securityIncidents: number, includePreparation = true) =>
       briefingHasNews({
         ...result,
         securityIncidents,
         outdoorEvents: outdoorEventCount,
         outdoorCoverageIncomplete,
+        personalOccasions: occasionItems(includePreparation).length,
       });
     if (deliveries.length === 0 && !hasOtherNews(securityCandidates.length)) {
       result.outcome = quietOutcome;
@@ -1647,7 +1659,7 @@ export async function runBriefing(
 
     const lines: string[] = [];
     for (const [title, items] of [
-      ['People and important dates', occasionItems()],
+      ['People and important dates', occasionItems(false)],
       ['Commitments to follow through', life.commitments],
     ] as const) {
       if (items.length)
@@ -1832,7 +1844,7 @@ export async function runBriefing(
     };
     let composed: ObjectOutcome<z.infer<typeof BriefingSchema>> | null;
     try {
-      composed = !hasOtherNews(claimedSecurity.length)
+      composed = !hasOtherNews(claimedSecurity.length, false)
         ? null
         : await router
             .object<z.infer<typeof BriefingSchema>>('draft', {
@@ -1877,7 +1889,7 @@ export async function runBriefing(
     // Booking briefings use a deterministic lead so model phrasing cannot
     // reintroduce free-form private details into the inbox or phone preview.
     result.composedFallback = isFallbackDraft(draft);
-    if (result.composedFallback && hasOtherNews(claimedSecurity.length)) {
+    if (result.composedFallback && hasOtherNews(claimedSecurity.length, false)) {
       // The fallback IS the correct behavior (facts beat nothing), but it must
       // be findable: a silent degrade is how an unphrased digest once reached
       // the owner unnoticed. Warn rather than error: nothing was lost.
@@ -2189,7 +2201,7 @@ export async function runBriefing(
     result.delivered = true;
     if (publicationReceipt.messageId)
       result.outcome = { kind: 'delivered', messageId: publicationReceipt.messageId };
-    if (publicationReceipt.replayed || !hasOtherNews(claimedSecurity.length)) return result;
+    if (publicationReceipt.replayed || !hasOtherNews(claimedSecurity.length, false)) return result;
 
     // The dashboard copy is posted; this is the buzz that makes it findable
     // without opening the app. Deliberately a deterministic headline rather
@@ -2198,7 +2210,7 @@ export async function runBriefing(
     // conversation stops the dashboard notifier mirroring the notice twice.
     result.pinged = await pingOwner(deps.notifyOwner, {
       conversationId,
-      text: briefingHeadline(result),
+      text: briefingHeadline({ ...result, personalOccasions: occasionItems(false).length }),
       ...(opts.taskId ? { taskId: opts.taskId } : {}),
     });
     return result;
