@@ -276,6 +276,7 @@ import {
   allowsManualMcpCredential,
   embeddingSpaceIdentityKey,
   POSTGRES_EMBEDDING_DIMENSIONS,
+  type PulseKindChanges,
   type QuietHoursWindow,
   type RecallSurfacingRepository,
   type SelfRepairRepository,
@@ -968,6 +969,14 @@ export async function mobileDailyAlertLimit(ownerId: string, cap?: number | null
     cap === undefined
       ? settings.getDailyAlertLimit(ownerId)
       : settings.updateDailyAlertLimit(ownerId, cap),
+  );
+}
+
+export async function mobilePulseKindSettings(ownerId: string, changes?: PulseKindChanges) {
+  return withMobileNotificationSettings(ownerId, (settings) =>
+    changes
+      ? settings.updatePulseKindSettings(ownerId, changes)
+      : settings.getPulseKindSettings(ownerId),
   );
 }
 
