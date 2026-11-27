@@ -5,6 +5,7 @@ import {
   agents,
   budgets,
   type ConversationRow,
+  commitmentDigestMentions,
   conversations,
   createPostgresGoalRuntimeRepository,
   createPostgresMessageRepository,
@@ -17,6 +18,7 @@ import {
   postgresPrivacyObservationFence,
   proactiveMoments,
   readPostgresGroundedBillNomination,
+  readPostgresInvitationReminder,
   readPostgresSavedBriefing,
   securityIncidentAttention,
   securityIncidents,
@@ -37,6 +39,9 @@ import {
   briefingDeliveryFromSource,
   briefingMessageKey,
   groundedBillMorning,
+  INVITATION_REMINDER_LIMIT,
+  invitationReminderReceiptId,
+  invitationReminderWindowOpen,
   parseSignal,
   sameBriefingDelivery,
 } from '@assistant/persistence';
@@ -690,6 +695,14 @@ export async function postOwnerNoticeWithDecisionFence(
   store: Db | OwnerNoticeRepository,
   input: OwnerNoticeDecisionFenceInput,
 ): Promise<OwnerNoticeDecisionFenceResult> {
+  const invitations = input.invitationReminders;
+  if (
+    invitations &&
+    (invitations.items.length > INVITATION_REMINDER_LIMIT ||
+      new Set(invitations.items.map(({ momentKey }) => momentKey)).size !==
+        invitations.items.length)
+  )
+    throw new Error('Invalid briefing invitation batch');
   const suggestionSourceRefs = [...new Set(input.suggestionSourceRefs)];
   const requiredSuggestionSourceRefs = [...new Set(input.requiredSuggestionSourceRefs)];
   const securityIncidentsToCheck = [
@@ -906,7 +919,36 @@ export async function postOwnerNoticeWithDecisionFence(
         current?.momentKey !== grounded.bill.momentKey ||
         !groundedBillMorning({ ...grounded.window, now: new Date() });
     }
+    const inactiveInvitationReminderKeys: string[] = [];
+    if (invitations?.items.length) {
+      const [owner] = await tx
+        .select({
+          id: agents.id,
+          email: agents.email,
+          timezone: agents.timezone,
+        })
+        .from(agents)
+        .where(eq(agents.id, input.agentId))
+        .for('share');
+      for (const item of invitations.items) {
+        const candidate = owner
+          ? await readPostgresInvitationReminder(
+              tx,
+              owner,
+              invitations.slot,
+              new Date(),
+              item.signalId,
+            )
+          : null;
+        if (JSON.stringify(candidate) !== JSON.stringify(item))
+          inactiveInvitationReminderKeys.push(item.momentKey);
+      }
+    }
     const publicationNow = new Date();
+    for (const item of invitations?.items ?? []) {
+      if (invitations && !invitationReminderWindowOpen(invitations.slot, item, publicationNow))
+        inactiveInvitationReminderKeys.push(item.momentKey);
+    }
     for (const row of pendingSuggestionWindows) {
       if (
         row.expiresAt <= publicationNow ||
@@ -918,10 +960,12 @@ export async function postOwnerNoticeWithDecisionFence(
       inactiveSuggestionSourceRefs.length ||
       inactiveSecurityIncidents.length ||
       inactiveDeliveryKeys.length ||
-      inactiveGroundedBill
+      inactiveGroundedBill ||
+      inactiveInvitationReminderKeys.length
     )
       return {
         status: 'stale',
+        ...(inactiveInvitationReminderKeys.length ? { inactiveInvitationReminderKeys } : {}),
         inactiveSuggestionSourceRefs,
         inactiveSecurityIncidents,
         ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
@@ -943,6 +987,18 @@ export async function postOwnerNoticeWithDecisionFence(
       parts: [{ type: 'text', text: input.text }, ...(input.extraParts ?? [])],
       text: input.text,
     });
+    if (invitations?.items.length) {
+      if (!message) throw new Error('Briefing message was not persisted');
+      await tx.insert(commitmentDigestMentions).values(
+        invitations.items.map(({ momentKey }) => ({
+          id: invitationReminderReceiptId(input.agentId, momentKey),
+          agentId: input.agentId,
+          momentKey,
+          messageId: message.id,
+          deliveredAt: publicationNow,
+        })),
+      );
+    }
     for (const candidate of securityIncidentsToCheck) {
       const accepted = await tx
         .update(securityIncidentAttention)

@@ -12,6 +12,8 @@ import {
   briefingDeliveryFromSource,
   briefingMessageKey,
   groundedBillMorning,
+  invitationReminderReceiptId,
+  invitationReminderWindowOpen,
   matchesApplicationConfirmationNoticeLineage,
   matchesPreparedEmailObserverClaim,
   parseSignal,
@@ -29,6 +31,7 @@ import {
   privacyErasureIsActive,
   readPrivacyErasureFence,
 } from './privacy-erasure.js';
+import { readFirestoreInvitationReminder } from './signals.js';
 import {
   decodeRecord,
   documentKey,
@@ -67,7 +70,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
     readonly agentId: string,
   ) {}
 
-  private async owner(tx: Transaction): Promise<void> {
+  private async owner(tx: Transaction) {
     const owners = await tx.get(this.store.collection('agents').limit(2));
     const owner = owners.docs[0];
     if (
@@ -78,6 +81,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       owner.id !== documentKey(this.agentId)
     )
       throw new Error('Owner notices require exactly one configured owner');
+    return owner;
   }
 
   private async primary(tx: Transaction): Promise<Conversation | null> {
@@ -452,7 +456,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       throw new Error('Invalid owner notice decision fence');
     const fence = await readPrivacyErasureFence(this.store, this.agentId);
     return this.store.db.runTransaction(async (tx) => {
-      await this.owner(tx);
+      const owner = await this.owner(tx);
       const erasure = await tx.get(this.store.doc('privacyErasureJobs', this.agentId));
       let currentGeneration: string | null = null;
       if (erasure.exists) {
@@ -657,10 +661,33 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             )
           : null;
       const destination = await this.prepareNoticeInTransaction(tx, input.taskId);
+      const invitations = input.invitationReminders;
+      const inactiveInvitationReminderKeys: string[] = [];
+      const email = owner.get('email');
+      const timezone = owner.get('timezone');
+      for (const item of invitations?.items ?? []) {
+        const current =
+          invitations && typeof email === 'string' && typeof timezone === 'string'
+            ? await readFirestoreInvitationReminder(
+                tx,
+                this.store,
+                { id: this.agentId, email, timezone },
+                invitations.slot,
+                this.store.now(),
+                item.signalId,
+              )
+            : null;
+        if (JSON.stringify(current) !== JSON.stringify(item))
+          inactiveInvitationReminderKeys.push(item.momentKey);
+      }
       // Sample the clock only after all source and destination reads have
       // completed. A delayed transaction read must not let an item expire
       // against a timestamp captured before that wait.
       const publicationNow = this.store.now();
+      for (const item of invitations?.items ?? []) {
+        if (invitations && !invitationReminderWindowOpen(invitations.slot, item, publicationNow))
+          inactiveInvitationReminderKeys.push(item.momentKey);
+      }
       for (const row of pendingSuggestionWindows) {
         if (
           row.expiresAt <= publicationNow ||
@@ -673,10 +700,15 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         (currentBill?.revision !== grounded.bill.revision ||
           currentBill?.momentKey !== grounded.bill.momentKey ||
           !groundedBillMorning({ ...grounded.window, now: publicationNow }));
-      if (inactiveSuggestionSourceRefs.length || inactiveGroundedBill)
+      if (
+        inactiveSuggestionSourceRefs.length ||
+        inactiveGroundedBill ||
+        inactiveInvitationReminderKeys.length
+      )
         return {
           ...(inactiveGroundedBill ? { inactiveGroundedBill: true } : {}),
           status: 'stale',
+          ...(inactiveInvitationReminderKeys.length ? { inactiveInvitationReminderKeys } : {}),
           inactiveSuggestionSourceRefs,
           inactiveSecurityIncidents,
         };
@@ -690,6 +722,17 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         extraParts: input.extraParts ?? [],
         now: publicationNow,
       });
+      for (const { momentKey } of invitations?.items ?? []) {
+        const id = invitationReminderReceiptId(this.agentId, momentKey);
+        const row: Records['commitmentDigestMentions'] = {
+          id,
+          agentId: this.agentId,
+          momentKey,
+          messageId,
+          deliveredAt: publicationNow,
+        };
+        tx.create(this.store.doc('commitmentDigestMentions', id), encodeRecord(row));
+      }
       for (const attention of attentionToAccept)
         tx.update(attention.ref, { deliveryStatus: 'accepted', updatedAt: publicationNow });
       for (const moment of deliveryMoments)

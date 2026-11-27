@@ -1,5 +1,6 @@
 import type { BriefingDelivery } from './briefing-delivery.js';
 import type { OccasionToolRow } from './builtin-tools.js';
+import type { InvitationReminder, InvitationReminderSlot } from './invitation-reminder.js';
 import type { Records } from './records.js';
 
 export * from './briefing-delivery.js';
@@ -49,6 +50,11 @@ export interface BriefingInputs {
 /** The `briefing.compose` job's reads. Composing and posting stay in core. */
 export interface BriefingRepository {
   readonly kind: 'briefing-repository';
+  invitationReminders?(
+    owner: { id: string; email: string; timezone: string },
+    slot: InvitationReminderSlot,
+    now: Date,
+  ): Promise<InvitationReminder[]>;
   deliveries(agentId: string, now: Date, timeZone: string): Promise<BriefingDelivery[]>;
   inputs(
     agentId: string,

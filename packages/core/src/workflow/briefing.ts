@@ -16,6 +16,7 @@ import {
   proactiveMoments,
   readPostgresEmailBillStatus,
   readPostgresGroundedBillNomination,
+  readPostgresInvitationReminders,
   readPostgresSavedBriefing,
   signals,
   tasks as taskTable,
@@ -35,6 +36,7 @@ import {
   deliveryMorning,
   type ExecutionPersistence,
   groundedBillMorning,
+  type InvitationReminderSlot,
   type OwnerNoticeDecisionFenceResult,
   parseSignal,
   resolveBookingLocalDateTime,
@@ -106,7 +108,7 @@ import {
   outdoorForecastNotes,
 } from './outdoor-event-weather.js';
 import { weatherResponseCards } from './response-cards.js';
-import { zonedParts } from './schedule-time.js';
+import { nextRun, startOfZonedDay, zonedParts } from './schedule-time.js';
 import {
   createSuggestion,
   inactiveSuggestionSourceRefs,
@@ -1143,7 +1145,10 @@ type BriefingPersistence = Pick<
 >;
 
 /** The schedule records the original occurrence independently of worker start time. */
-function briefingOccurrenceDate(trigger: unknown, timeZone: string): string | undefined {
+function briefingOccurrence(
+  trigger: unknown,
+  timeZone: string,
+): { date: string; due?: Date } | undefined {
   const event = trigger as {
     source?: unknown;
     externalEventId?: unknown;
@@ -1163,10 +1168,25 @@ function briefingOccurrenceDate(trigger: unknown, timeZone: string): string | un
   if (!payload.occurrenceId.startsWith(prefix)) return;
   const occurrence = payload.occurrenceId.slice(prefix.length);
   const wake = /^wake:(\d{4}-\d{2}-\d{2})$/.exec(occurrence);
-  if (wake) return wake[1];
+  if (wake?.[1]) return { date: wake[1] };
   const due = new Date(occurrence);
   if (Number.isFinite(due.getTime()) && due.toISOString() === occurrence)
-    return zonedParts(timeZone, due).date;
+    return { date: zonedParts(timeZone, due).date, due };
+}
+
+function invitationReminderSlot(due: Date, timeZone: string): InvitationReminderSlot {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(due);
+  const hour = parts.find(({ type }) => type === 'hour')?.value;
+  const minute = parts.find(({ type }) => type === 'minute')?.value;
+  const today = startOfZonedDay(timeZone, due);
+  const yesterday = startOfZonedDay(timeZone, new Date(+today - 1));
+  const previous = nextRun(`${minute} ${hour} * * *`, timeZone, new Date(+yesterday - 1));
+  return { due, previous, timeZone };
 }
 
 export async function runBriefing(
@@ -1244,7 +1264,16 @@ export async function runBriefing(
       }
     }
 
-    const intendedDate = briefingOccurrenceDate(opts.trigger, agent.timezone);
+    const occurrence = briefingOccurrence(opts.trigger, agent.timezone);
+    const intendedDate = occurrence?.date;
+    const mailConfig = loadConfig();
+    const rsvpSlot =
+      opts.taskId &&
+      occurrence?.due &&
+      mailConfig.EMAIL_INGEST_MODE === 'direct' &&
+      mailConfig.GMAIL_SYNC_ENABLED !== 'false'
+        ? invitationReminderSlot(occurrence.due, agent.timezone)
+        : null;
     const occurrenceExpired = () =>
       intendedDate !== undefined &&
       intendedDate !== zonedParts(agent.timezone, opts.now ?? new Date()).date;
@@ -1318,6 +1347,12 @@ export async function runBriefing(
     let deliveries = [
       ...new Map(deliveryRows.map((delivery) => [delivery.momentKey, delivery])).values(),
     ];
+    let invitationReminders = rsvpSlot
+      ? await (portable
+          ? (portable.briefing.invitationReminders?.(agent, rsvpSlot, now) ?? Promise.resolve([]))
+          : readPostgresInvitationReminders(db, agent, rsvpSlot, now)
+        ).catch(() => [])
+      : [];
     const { mail, pending, goalDeltas, watchHits } = inputs;
     const bookingMailIds = new Set([
       ...inputs.bookings.map((row) => row.sourceChannelMessageId),
@@ -1625,7 +1660,12 @@ export async function runBriefing(
         outdoorEvents: outdoorEventCount,
         outdoorCoverageIncomplete,
       });
-    if (deliveries.length === 0 && !groundedBill && !hasOtherNews(securityCandidates.length)) {
+    if (
+      deliveries.length === 0 &&
+      invitationReminders.length === 0 &&
+      !groundedBill &&
+      !hasOtherNews(securityCandidates.length)
+    ) {
       result.outcome = quietOutcome;
       return result;
     }
@@ -1794,7 +1834,12 @@ export async function runBriefing(
         }),
       );
     }
-    if (deliveries.length === 0 && !groundedBill && !hasOtherNews(claimedSecurity.length)) {
+    if (
+      deliveries.length === 0 &&
+      invitationReminders.length === 0 &&
+      !groundedBill &&
+      !hasOtherNews(claimedSecurity.length)
+    ) {
       result.outcome = quietOutcome;
       return result;
     }
@@ -1873,10 +1918,12 @@ export async function runBriefing(
         noteLines: lines.length,
       });
     }
+    const fallbackLead = () =>
+      invitationReminders.length > 0 && !hasOtherNews(claimedSecurity.length)
+        ? ''
+        : briefingHeadline(result);
     let lead =
-      hasPrivateBooking || result.composedFallback
-        ? briefingHeadline(result)
-        : (draft as string).trim();
+      hasPrivateBooking || result.composedFallback ? fallbackLead() : (draft as string).trim();
 
     const ambient = await getAmbientBlock(portable?.ownerContext ?? db, agent.id, { now }).catch(
       () => undefined,
@@ -1921,6 +1968,20 @@ export async function runBriefing(
           : undefined,
         weatherSection(weatherResponseCards(ambient)[0]),
         listSection('upcoming', 'People and important dates', life.occasions),
+        invitationReminders.length
+          ? {
+              type: 'attention' as const,
+              title: 'RSVP reminders',
+              items: invitationReminders.map(({ title, deadline, providerMessageId }) => ({
+                title,
+                detail: 'RSVP requested · no confirmed response on record',
+                ...(deadline ? { meta: `Reply by ${deadline}` } : {}),
+                source: {
+                  href: `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(providerMessageId)}`,
+                },
+              })),
+            }
+          : undefined,
         listSection('attention', 'Commitments to follow through', life.commitments),
         listSection('attention', 'Needs you', [
           ...pending.map((row) => ({ title: row.summary, meta: row.shortCode })),
@@ -2099,6 +2160,9 @@ export async function runBriefing(
               ...proposalSourceById.values(),
             ]),
           ],
+          ...(rsvpSlot && invitationReminders.length
+            ? { invitationReminders: { slot: rsvpSlot, items: invitationReminders } }
+            : {}),
           securityIncidents: claimedSecurity.map((candidate) => ({
             incidentId: candidate.incidentId,
             revision: candidate.revision,
@@ -2117,6 +2181,10 @@ export async function runBriefing(
       if (publication.inactiveGroundedBill) groundedBill = null;
       const inactiveDeliveries = new Set(publication.inactiveDeliveryKeys);
       deliveries = deliveries.filter((delivery) => !inactiveDeliveries.has(delivery.momentKey));
+      const inactiveInvitations = new Set(publication.inactiveInvitationReminderKeys);
+      invitationReminders = invitationReminders.filter(
+        ({ momentKey }) => !inactiveInvitations.has(momentKey),
+      );
       const inactiveRefs = new Set(publication.inactiveSuggestionSourceRefs);
       const inactiveSecurity = new Set(
         publication.inactiveSecurityIncidents.map(
@@ -2147,7 +2215,12 @@ export async function runBriefing(
       result.upcoming = upcoming.length;
       result.bookingCancellations = cancelledBookingProposals.length;
       result.securityIncidents = claimedSecurity.length;
-      if (deliveries.length === 0 && !groundedBill && !hasOtherNews(claimedSecurity.length)) {
+      if (
+        deliveries.length === 0 &&
+        invitationReminders.length === 0 &&
+        !groundedBill &&
+        !hasOtherNews(claimedSecurity.length)
+      ) {
         result.outcome = quietOutcome;
         await settleSecurity(
           'unknown',
