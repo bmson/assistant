@@ -12,6 +12,7 @@ import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import postgres from 'postgres';
 import { expect, it, vi } from 'vitest';
 import { saveLeaveTrip } from '../../application/src/leave-trip.js';
+import { createNewsProfileService } from '../../application/src/news-profile.js';
 import {
   mailMoment,
   persistNextPulseMoment,
@@ -30,6 +31,7 @@ import {
   qualifyMemoryWitnessRoleImages,
   runMemoryWitnessMigrationImage,
 } from './memory-witness-role-qualification.js';
+import { createPostgresNewsProfileRepository } from './news-profile-repository.js';
 import { lockPostgresPrivacyObservationFence } from './privacy-erasure-repository.js';
 import { createPostgresPulseMailFeedbackRepository } from './pulse-mail-feedback-repository.js';
 import { createPostgresSavedPlacesRepository } from './saved-places.js';
@@ -42,11 +44,11 @@ import { createPostgresWeeklyCarePlanRepository } from './weekly-care-plans.js';
 const folder = fileURLToPath(new URL('../drizzle/', import.meta.url));
 const journal = JSON.parse(await readFile(join(folder, 'meta/_journal.json'), 'utf8'));
 const imagesReceipt = process.env.ASSISTANT_MEMORY_WITNESS_IMAGE_RECEIPT;
-const localSourceProof = process.env.ASSISTANT_SCHEMA158_SOURCE_PROOF === '1';
-const predecessorReceipt = process.env.ASSISTANT_SCHEMA157_IMAGE_RECEIPT;
+const localSourceProof = process.env.ASSISTANT_SCHEMA159_SOURCE_PROOF === '1';
+const predecessorReceipt = process.env.ASSISTANT_SCHEMA158_IMAGE_RECEIPT;
 const predecessorImage = {
-  sourceSha: '556fa41bf680e1a8729b2c7a116392bf98bd7786',
-  contractSha256: '73ba558341c9d172f1ea6111b273f552f4683506a36032f1cb6ce7102a65ccf9',
+  sourceSha: '72510bdc52420a23e4cdb8d415de6343e56744ec',
+  contractSha256: '34a8f8c81761537fdc4fe9b2d7b27efbef7e756cf4663beb816af9ccaca5ac61',
 };
 
 async function migrateCandidate(databaseUrl: string) {
@@ -115,8 +117,8 @@ async function dropOwnedDatabase(
 
 it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
   imagesReceipt
-    ? 'qualifies the schema 158 migration image, runtime readiness, and birthday preparation'
-    : 'preserves a populated schema 157 installation through two source migrator runs at 158',
+    ? 'qualifies the schema 159 migration image, runtime readiness, and news profile'
+    : 'preserves a populated schema 158 installation through two source migrator runs at 159',
   async () => {
     if (imagesReceipt && !process.env.ASSISTANT_MEMORY_WITNESS_EXPECTED_SOURCE_SHA)
       throw new Error('Candidate image qualification requires the expected candidate source SHA.');
@@ -148,7 +150,7 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
       | undefined;
     try {
       await admin`SET statement_timeout = '15s'`;
-      prefixDir = await mkdtemp(join(tmpdir(), 'assistant-memory-witness-role-158-'));
+      prefixDir = await mkdtemp(join(tmpdir(), 'assistant-memory-witness-role-159-'));
       await admin.unsafe(`CREATE DATABASE "${target.databaseName}"`);
       created = true;
       await admin.unsafe(
@@ -188,6 +190,7 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
         '0156_leave_trips',
         '0157_pulse_mail_feedback',
         '0158_birthday_preparation_receipt',
+        '0159_news_profile',
       ]);
       const expectedForwardLedger = await Promise.all(
         forwardEntries.map(async (entry: { tag: string; when: number }) => ({
@@ -271,7 +274,7 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
       );
       const predecessor = drizzle(client, { schema });
       const firstForward = expectedForwardLedger[0];
-      if (!firstForward) throw new Error('Schema 158 forward migration tail is missing.');
+      if (!firstForward) throw new Error('Schema 159 forward migration tail is missing.');
       const [legacyHome] = await client`
         SELECT home_weather AS choice, home_weather IS NULL AS "isSqlNull"
         FROM agents WHERE id=${owner}`;
@@ -380,43 +383,49 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
         SELECT hash,created_at::text AS "createdAt" FROM drizzle.__drizzle_migrations ORDER BY created_at,id`;
       const previousLedger = [...(await ledger(client))];
       expect(previousLedger.slice(prefixEntries.length)).toEqual(
-        expectedForwardLedger.slice(0, -7),
+        expectedForwardLedger.slice(0, previousEntries.length - prefixEntries.length),
       );
-      const careMigration = expectedForwardLedger.at(-7);
+      const forwardEntry = (tag: string) => {
+        const index = forwardEntries.findIndex((entry: { tag: string }) => entry.tag === tag);
+        const value = expectedForwardLedger[index];
+        if (!value) throw new Error(`Missing forward migration ${tag}`);
+        return value;
+      };
+      const careMigration = forwardEntry('0152_weekly_care_plans');
       expect(careMigration).toEqual({
         hash: 'd39f313f6fd29ab38138a23d0cfe71a545dff6d86343fd08f22cc6e57a4094ad',
         createdAt: '1795749565065',
       });
-      const mailMigration = expectedForwardLedger.at(-6);
+      const mailMigration = forwardEntry('0153_household_mail_consents');
       expect(mailMigration).toEqual({
         hash: '4df4b8ac44b5075af58a53c5b6af193ff475f45e18773c432c2fa5a00a083127',
         createdAt: '1795753810167',
       });
       const careLedger = [...previousLedger, careMigration];
       const mailLedger = [...careLedger, mailMigration];
-      const calendarDigestMigration = expectedForwardLedger.at(-5);
+      const calendarDigestMigration = forwardEntry('0154_calendar_change_digests');
       expect(calendarDigestMigration).toEqual({
         hash: 'efa0ad11fb096da78472d962e1447b45f6e9559971c6786566382dec8401eed7',
         createdAt: '1795755321865',
       });
       const calendarDigestLedger = [...mailLedger, calendarDigestMigration];
-      const occasionReminderMigration = expectedForwardLedger.at(-4);
+      const occasionReminderMigration = forwardEntry('0155_occasion_reminders');
       expect(occasionReminderMigration).toEqual({
         hash: '6046672659e20fdd67a622a6405fbfdfc6c9611cf16abed2bb6d0aa00a4fdca9',
         createdAt: '1795760031103',
       });
       const occasionReminderLedger = [...calendarDigestLedger, occasionReminderMigration];
-      const leaveTripMigration = expectedForwardLedger.at(-3);
+      const leaveTripMigration = forwardEntry('0156_leave_trips');
       expect(leaveTripMigration).toEqual({
         hash: 'f57fc7d44df2707ca08b5ce99f3e0ec574722bde3ec685df50f90cd877a88b4f',
         createdAt: '1795763903698',
       });
-      const feedbackMigration = expectedForwardLedger.at(-2);
+      const feedbackMigration = forwardEntry('0157_pulse_mail_feedback');
       expect(feedbackMigration).toEqual({
         hash: 'd2a0bed198116af1eb1768a2013370a56228624673e6b7b7db10237067be9c6e',
         createdAt: '1795768399035',
       });
-      const preparationMigration = expectedForwardLedger.at(-1);
+      const preparationMigration = forwardEntry('0158_birthday_preparation_receipt');
       expect(preparationMigration).toEqual({
         hash: '55c893f92e04bf8d80aca21a4d031b6bc35a6cb7f08799843132810a1ff4e1aa',
         createdAt: '1795772937420',
@@ -426,6 +435,7 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
         leaveTripMigration,
         feedbackMigration,
         preparationMigration,
+        forwardEntry('0159_news_profile'),
       ];
       const [previousCarePlanTable] =
         await client`SELECT to_regclass('public.weekly_care_plans') AS entry`;
@@ -786,19 +796,7 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
       for (const witness of Object.values(beforeFeedbackUpgrade[0] ?? {}))
         expect(witness).not.toBeNull();
       expect(Object.keys(beforeFeedbackUpgrade[0] ?? {})).toHaveLength(8);
-      if (predecessorReceipt) {
-        await client.end({ timeout: 5 });
-        client = undefined;
-        await runMemoryWitnessMigrationImage(
-          predecessorReceipt,
-          target.databaseUrl,
-          predecessorImage,
-        );
-        client = postgres(target.databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} });
-        await client`SET statement_timeout = '15s'`;
-      } else {
-        await extendPopulatedPrefix(client, prefixDir, 157, '0157_pulse_mail_feedback');
-      }
+      await extendPopulatedPrefix(client, prefixDir, 157, '0157_pulse_mail_feedback');
       const first157Ledger = [...(await rawLedger(client))];
       expect(first157Ledger).toHaveLength(158);
       expect(first157Ledger.slice(0, -1)).toEqual(first156Ledger);
@@ -851,12 +849,19 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
         WHERE table_schema='public' AND table_name='occasions'
           AND column_name='preparation_reminder_occurrence'`;
       expect(previousPreparationColumn?.count).toBe(0);
-      await client.end({ timeout: 5 });
-      client = undefined;
-
-      await migrateCandidate(target.databaseUrl);
-      client = postgres(target.databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} });
-      await client`SET statement_timeout = '15s'`;
+      if (predecessorReceipt) {
+        await client.end({ timeout: 5 });
+        client = undefined;
+        await runMemoryWitnessMigrationImage(
+          predecessorReceipt,
+          target.databaseUrl,
+          predecessorImage,
+        );
+        client = postgres(target.databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} });
+        await client`SET statement_timeout = '15s'`;
+      } else {
+        await extendPopulatedPrefix(client, prefixDir, 158, '0158_birthday_preparation_receipt');
+      }
       const first158Ledger = [...(await rawLedger(client))];
       expect(first158Ledger).toHaveLength(159);
       expect(first158Ledger.slice(0, -1)).toEqual(first157Ledger);
@@ -921,6 +926,72 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
         ...blankPreparation,
         preparationReminderOccurrence: '2038-12-15',
       });
+      expect(
+        (await client`select to_regclass('public.news_profiles') as relation`)[0]?.relation,
+      ).toBeNull();
+      await client.end({ timeout: 5 });
+      client = undefined;
+
+      await migrateCandidate(target.databaseUrl);
+      client = postgres(target.databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} });
+      await client`SET statement_timeout = '15s'`;
+      const first159Ledger = [...(await rawLedger(client))];
+      expect(first159Ledger).toHaveLength(160);
+      expect(first159Ledger.slice(0, -1)).toEqual(first158Ledger);
+      expect(first159Ledger.at(-1)).toEqual({ id: 160, ...forwardEntry('0159_news_profile') });
+      const sourceUrl = 'https://harbor-vale.invalid/feed.xml';
+      const transport = vi.fn(async () => ({
+        status: 200,
+        headers: { contentType: 'application/rss+xml', contentEncoding: '' },
+        body: (async function* () {
+          yield Buffer.from(
+            '<rss><channel><item><title>Harbor Robotics Fair</title></item></channel></rss>',
+          );
+        })(),
+        cancel() {},
+      }));
+      const newsService = (connection: ReturnType<typeof postgres>) =>
+        createNewsProfileService({
+          agentId: owner,
+          repository: createPostgresNewsProfileRepository(drizzle(connection, { schema })),
+          authority: async () => ({ secret: 'synthetic-qualification-key', scope: ['b7-fixture'] }),
+          fetchPublic: transport,
+        });
+      const news = newsService(client);
+      const inactiveNews = await news.view();
+      expect(inactiveNews).toMatchObject({
+        topics: [],
+        places: [],
+        feedUrl: null,
+        revision: null,
+        enabled: false,
+      });
+      expect(await news.read(randomUUID())).toEqual({ kind: 'inactive' });
+      expect(transport).not.toHaveBeenCalled();
+      expect(
+        await news.edit(null, {
+          kind: 'save',
+          topics: ['Robotics'],
+          places: ['Harbor Vale'],
+          feedUrl: sourceUrl,
+        }),
+      ).toBe(true);
+      expect(await news.edit((await news.view()).revision, { kind: 'enable' })).toBe(true);
+      const enabledNews = await news.view();
+      if (!enabledNews.revision) throw new Error('Enabled fixture has no revision.');
+      expect(await news.read(enabledNews.revision)).toEqual({
+        kind: 'read',
+        source: sourceUrl,
+        items: [{ title: 'Harbor Robotics Fair', url: null }],
+      });
+      expect(transport).toHaveBeenCalledExactlyOnceWith(
+        sourceUrl,
+        expect.any(AbortSignal),
+        expect.any(Object),
+      );
+      expect(await news.edit(enabledNews.revision, { kind: 'disable' })).toBe(true);
+      const revokedNews = await news.view();
+      expect(revokedNews).toMatchObject({ feedUrl: sourceUrl, enabled: false });
       await client.end({ timeout: 5 });
       client = undefined;
 
@@ -928,7 +999,11 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
       client = postgres(target.databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} });
       await client`SET statement_timeout = '15s'`;
       const repeatLedger = [...(await rawLedger(client))];
-      expect(repeatLedger).toEqual(first158Ledger);
+      expect(repeatLedger).toEqual(first159Ledger);
+      const reopenedNews = newsService(client);
+      expect(await reopenedNews.view()).toEqual(revokedNews);
+      expect(await reopenedNews.read(enabledNews.revision)).toEqual({ kind: 'inactive' });
+      expect(transport).toHaveBeenCalledOnce();
       const reopenedWitnesses = await witnesses(client);
       expect(reopenedWitnesses).toEqual(beforeFeedbackUpgrade);
       const forwardLedger = await client`
@@ -1131,7 +1206,7 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
       const proofDirectory = process.env.ASSISTANT_MEMORY_WITNESS_PROOF_DIR;
       if (proofDirectory) {
         await writeFile(
-          join(proofDirectory, 'schema-158-forward-upgrade.json'),
+          join(proofDirectory, 'schema-159-forward-upgrade.json'),
           `${JSON.stringify(
             {
               prefixLastMigration: prefixEntries.at(-1)?.tag,
@@ -1145,10 +1220,13 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
               householdHandoffReadback: handoffAfter,
               sourceSignalReadback: signalAfter,
               migrationMode: imagesReceipt ? 'image' : 'source',
-              previousSchema: '0157_pulse_mail_feedback',
+              previousSchema: '0158_birthday_preparation_receipt',
               predecessorMode: predecessorReceipt ? 'exact-image' : 'source-prefix',
               predecessorSource: predecessorReceipt ? predecessorImage.sourceSha : null,
-              previousLedger: first157Ledger,
+              previousLedger: first158Ledger,
+              first159Ledger,
+              inactiveNews,
+              revokedNews,
               first158Ledger,
               first157Ledger,
               blankPreparation,

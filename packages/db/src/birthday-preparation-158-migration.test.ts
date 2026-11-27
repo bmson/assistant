@@ -96,7 +96,13 @@ it('appends 0158 to a populated 0157 installation and retains the separate stage
             .digest('hex'),
           createdAt: String(next.when),
         };
-        expect(upgradedLedger).toEqual([...previousLedger, migration]);
+        expect(upgradedLedger.slice(0, 159)).toEqual([...previousLedger, migration]);
+        expect(upgradedLedger).toEqual(
+          readMigrationFiles({ migrationsFolder: directory }).map(({ hash, folderMillis }) => ({
+            hash,
+            createdAt: String(folderMillis),
+          })),
+        );
         const blank = await readState();
         expect(blank).toEqual({
           ...before,
