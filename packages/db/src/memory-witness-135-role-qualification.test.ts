@@ -810,6 +810,11 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
       expect(await candidateDb.select().from(schema.pulseMailFeedback)).toEqual([]);
       const chat = createPostgresApplicationChatPersistence(candidateDb);
       await chat.getOrCreatePrimaryConversation(owner);
+      // The current admission code reads the nullable preference. Historical
+      // schema 0157 had no such column. Supply its legacy default for this
+      // connection only, without changing the populated migration prefix.
+      await client`CREATE TEMP VIEW notification_prefs AS
+        SELECT prefs.*, NULL::text[] AS disabled_pulse_kinds FROM public.notification_prefs prefs`;
       const delivered = await persistNextPulseMoment(postgresPulseRepository(candidateDb), {
         agentId: owner,
         timeZone: 'UTC',
@@ -827,6 +832,8 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
             },
           },
         ],
+      }).finally(async () => {
+        await client`DROP VIEW pg_temp.notification_prefs`;
       });
       if (!delivered.notice) throw new Error('The synthetic Pulse mail card was not delivered.');
       const { conversationId, messageId, momentId } = delivered.notice;
