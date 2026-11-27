@@ -8,6 +8,7 @@ import { createFirestoreLeaveTripRepository } from '@assistant/firestore';
 import { feedsModule, installOwnerWebModules } from '@assistant/modules/owner-web';
 import { calendarDigestChangeInHorizon } from '@assistant/persistence';
 import { leaveTripCalendar } from '@assistant/tools/modules/google';
+import composition from '../../../assistant.config.js';
 // Server-only singletons. Cached on globalThis so Next dev hot-reload doesn't
 // leak postgres connection pools on every recompile.
 
@@ -839,7 +840,10 @@ async function composeNewsProfile(interactive: boolean) {
 }
 
 function installedFeedReader(read: Awaited<ReturnType<typeof composeNewsProfile>>['read']) {
-  const modules = installOwnerWebModules({ config: loadConfig(), optedInFeed: { read } });
+  const modules = installOwnerWebModules(composition, {
+    config: loadConfig(),
+    optedInFeed: { read },
+  });
   return modules.exportsOf(feedsModule);
 }
 

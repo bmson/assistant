@@ -170,7 +170,8 @@ install, and naming it in the environment logs a warning rather than silently do
 Owner-web modules use the same metadata and installation registry through the
 server-only `@assistant/modules/owner-web` entry point. Their factory receives
 owner-authorized ports and exposes typed capabilities without model tools.
-The owner-web composition deliberately supplies only modules for that role.
+Both roles start from the same static composition. Installation selects the
+modules for the role and applies the configured runtime filter.
 
 Nothing else changes: readiness diagnostics, production validation, navigation, worker image
 selection, the deployment plan, route mounting, sweep scheduling, task routing, and channel

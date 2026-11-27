@@ -123,6 +123,7 @@ const compositionImporters = [
   'apps/agent/src/deps.ts',
   'scripts/module-plan.ts',
   'scripts/wizard.ts',
+  'apps/web/lib/server.ts',
 ];
 for (const importer of compositionImporters) {
   const source = readFileSync(path.join(repoRoot, importer), 'utf8');
@@ -138,9 +139,12 @@ for (const importer of compositionImporters) {
   }
 }
 
-const agentDockerfile = readFileSync(path.join(repoRoot, 'infra/docker/agent.Dockerfile'), 'utf8');
-if (!/^COPY\b.*\bassistant\.config\.ts\b/m.test(agentDockerfile)) {
-  failures.push('infra/docker/agent.Dockerfile must COPY assistant.config.ts into the build');
+for (const role of ['agent', 'web']) {
+  const dockerfile = `infra/docker/${role}.Dockerfile`;
+  const source = readFileSync(path.join(repoRoot, dockerfile), 'utf8');
+  if (!/^COPY\b.*\bassistant\.config\.ts\b/m.test(source)) {
+    failures.push(`${dockerfile} must COPY assistant.config.ts into the build`);
+  }
 }
 
 /**

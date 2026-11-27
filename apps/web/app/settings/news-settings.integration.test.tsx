@@ -6,6 +6,7 @@ const fixture = vi.hoisted(() => ({
   session: null as { user: { email: string } } | null,
   cookie: undefined as string | undefined,
   get: vi.fn(),
+  omitFeeds: false,
 }));
 
 vi.mock('next-auth', () => ({ default: () => ({ auth: async () => fixture.session }) }));
@@ -48,7 +49,21 @@ for (const driver of ['postgres', 'firestore'] as const) {
     `runs the owner Settings news flow in ${driver}`,
     async () => {
       vi.resetModules();
+      // Refresh both the declaration and its module identities for each driver.
+      vi.doMock(import('../../../../assistant.config.js'), async (importOriginal) => {
+        const { default: composition } = await importOriginal();
+        return {
+          default: {
+            get modules() {
+              return fixture.omitFeeds
+                ? composition.modules.filter((module) => module.meta.name !== 'feeds')
+                : composition.modules;
+            },
+          },
+        };
+      });
       fixture.get.mockReset();
+      fixture.omitFeeds = false;
       fixture.session = null;
       fixture.cookie = undefined;
       const installationId = `b7-fixture-${randomUUID()}`;
@@ -63,7 +78,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         FIRESTORE_EMBEDDING_SPACE:
           '{"provider":"vertex","model":"fixture-embed","dimensions":768,"revision":"fixture-v1"}',
         LLM_PROVIDER: 'vertex',
-        ASSISTANT_MODULES: 'feeds',
+        ASSISTANT_MODULES: 'all',
         QUEUE_DRIVER: 'inert',
         OWNER_AUTH_MODE: driver === 'firestore' ? 'passkey' : 'google',
         OWNER_EMAIL: email,
@@ -187,6 +202,23 @@ for (const driver of ['postgres', 'firestore'] as const) {
         await act('enable', saved);
         const active = await savedRevision();
         expect(await page()).toContain('Reads are enabled for this feed.');
+        fixture.omitFeeds = true;
+        fixture.get.mockResolvedValueOnce(feedResponse());
+        const omittedRead = await act('read', active);
+        expect(fixture.get).not.toHaveBeenCalled();
+        fixture.get.mockReset();
+        expect(omittedRead).toEqual({ message: 'The feeds module is disabled.' });
+        expect(await page()).toContain('The feeds module is disabled.');
+        expect(await (await newsSettingsService()).view()).toMatchObject({
+          feedUrl: endpoint,
+          revision: active,
+          enabled: true,
+          feedModuleEnabled: false,
+        });
+        expect(await readSavedNewsFeed(active)).toEqual({ kind: 'disabled' });
+        expect(fixture.get).not.toHaveBeenCalled();
+        fixture.omitFeeds = false;
+
         vi.stubEnv('ASSISTANT_MODULES', 'minimal');
         resetConfigForTest();
         expect(await page()).toContain('The feeds module is disabled.');
@@ -199,10 +231,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(await act('read', active)).toEqual({ message: 'The feeds module is disabled.' });
         expect(await readSavedNewsFeed(active)).toEqual({ kind: 'disabled' });
         expect(fixture.get).not.toHaveBeenCalled();
-        vi.stubEnv('ASSISTANT_MODULES', 'feeds');
+        vi.stubEnv('ASSISTANT_MODULES', 'all');
         resetConfigForTest();
 
-        expect(await act('read', randomUUID())).not.toHaveProperty('feed');
+        expect(await act('read', saved)).not.toHaveProperty('feed');
         expect(fixture.get).not.toHaveBeenCalled();
         fixture.get.mockResolvedValueOnce(feedResponse());
         expect(await act('read', active, { feedUrl: otherFeed })).toMatchObject({
@@ -308,6 +340,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         ]);
         expect(await sideEffects()).toEqual(initialEffects);
       } finally {
+        vi.doUnmock('../../../../assistant.config.js');
         vi.unstubAllEnvs();
         resetConfigForTest();
       }
