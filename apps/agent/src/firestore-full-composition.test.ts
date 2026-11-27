@@ -192,7 +192,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
 
       expect(createDb).not.toHaveBeenCalled();
       expect([...deps.modules.installed].sort()).toEqual(
-        composition.modules.map((module) => module.meta.name).sort(),
+        composition.modules
+          .filter((module) => 'create' in module)
+          .map((module) => module.meta.name)
+          .sort(),
       );
       const registered = deps.registry
         .toolsForTask('owner')

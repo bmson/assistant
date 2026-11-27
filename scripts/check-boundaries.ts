@@ -41,8 +41,12 @@ for (const file of sourceFiles(path.join(repoRoot, 'apps/web'))) {
   }
   // Modules ship provider code behind their root entry point. The web app may
   // read module metadata (plain data, server-side) and module UI data (the
-  // browser-safe /ui entry), but never the runtime.
-  if (/from ['"]@assistant\/modules(?!\/(?:meta|ui))/.test(source)) {
+  // browser-safe /ui entry). The web server root may install owner-web modules.
+  const moduleImports =
+    relative === 'apps/web/lib/server.ts'
+      ? /from ['"]@assistant\/modules(?!\/(?:meta|ui|owner-web)['"])/
+      : /from ['"]@assistant\/modules(?!\/(?:meta|ui)['"])/;
+  if (moduleImports.test(source)) {
     failures.push(
       `${relative} must import module data from @assistant/modules/meta or @assistant/modules/ui`,
     );
@@ -81,6 +85,7 @@ const allowedWorkspaceDependencies: Record<string, readonly string[]> = {
     '@assistant/config',
     '@assistant/core',
     '@assistant/db',
+    '@assistant/persistence',
     '@assistant/tools',
   ],
   // Setup tooling reads configuration and module metadata; it must never reach

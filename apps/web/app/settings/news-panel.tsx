@@ -5,10 +5,18 @@ import { useActionState } from 'react';
 import { btn, Card, SectionHeading } from '@/lib/ui';
 import { changeNewsSettings } from './news-actions';
 
-export function NewsPanel({ profile, writable }: { profile?: NewsProfileView; writable: boolean }) {
+export function NewsPanel({
+  profile,
+  writable,
+}: {
+  profile?: NewsProfileView & { feedModuleEnabled: boolean };
+  writable: boolean;
+}) {
   const [result, action, pending] = useActionState(changeNewsSettings, null);
   const readback =
-    profile?.enabled && result?.feed?.revision === profile.revision ? result?.feed : undefined;
+    profile?.feedModuleEnabled && profile.enabled && result?.feed?.revision === profile.revision
+      ? result?.feed
+      : undefined;
   return (
     <section id="news" className="grid gap-4">
       <SectionHeading title="News" />
@@ -18,6 +26,9 @@ export function NewsPanel({ profile, writable }: { profile?: NewsProfileView; wr
         </p>
       ) : (
         <Card className="grid gap-4">
+          {!profile.feedModuleEnabled && (
+            <p className="text-sm text-muted">The feeds module is disabled.</p>
+          )}
           <form action={action} className="grid gap-4">
             <input type="hidden" name="revision" value={profile.revision ?? ''} />
             <fieldset
@@ -64,12 +75,12 @@ export function NewsPanel({ profile, writable }: { profile?: NewsProfileView; wr
             <form action={action} className="grid gap-2">
               <input type="hidden" name="revision" value={profile.revision ?? ''} />
               <p className="break-all text-sm">{profile.feedUrl}</p>
-              <p className="text-sm text-muted">
+              <p className="text-sm text-muted" hidden={!profile.feedModuleEnabled}>
                 {profile.enabled
                   ? 'Reads are enabled for this feed.'
                   : 'Enable reads to let the assistant read this exact feed without asking each time.'}
               </p>
-              {!profile.canEnable && !profile.enabled && (
+              {profile.feedModuleEnabled && !profile.canEnable && !profile.enabled && (
                 <p className="text-sm text-muted">Feed authorization is unavailable right now.</p>
               )}
               <div className="flex flex-wrap gap-2">
@@ -80,7 +91,7 @@ export function NewsPanel({ profile, writable }: { profile?: NewsProfileView; wr
                       className={btn.outline}
                       name="command"
                       value="read"
-                      disabled={pending}
+                      disabled={pending || !profile.feedModuleEnabled}
                     >
                       Read feed
                     </button>
@@ -100,7 +111,9 @@ export function NewsPanel({ profile, writable }: { profile?: NewsProfileView; wr
                     className={btn.outline}
                     name="command"
                     value="enable"
-                    disabled={pending || !writable || !profile.canEnable}
+                    disabled={
+                      pending || !writable || !profile.feedModuleEnabled || !profile.canEnable
+                    }
                   >
                     Enable reads
                   </button>

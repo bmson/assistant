@@ -1,3 +1,17 @@
+export interface NewsFeedItem {
+  title: string;
+  url: string | null;
+}
+
+export type NewsFeedRead =
+  | { kind: 'inactive' | 'unavailable' }
+  | { kind: 'read'; source: string; items: NewsFeedItem[] };
+
+/** Server-only capability. The caller must already have authority to invoke a feed read. */
+export interface OptedInFeedReader {
+  read(revision: string): Promise<NewsFeedRead>;
+}
+
 /** Owner preferences and the source authorization for one exact feed. */
 export interface NewsProfile {
   agentId: string;

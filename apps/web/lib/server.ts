@@ -1,7 +1,11 @@
-import { createNewsProfileService } from '@assistant/application/news-profile';
+import {
+  createNewsProfileService,
+  type NewsProfileEdit,
+} from '@assistant/application/news-profile';
 import { leaveTripsEnabled } from '@assistant/config';
 import { createPostgresLeaveTripRepository } from '@assistant/db';
 import { createFirestoreLeaveTripRepository } from '@assistant/firestore';
+import { feedsModule, installOwnerWebModules } from '@assistant/modules/owner-web';
 import { calendarDigestChangeInHorizon } from '@assistant/persistence';
 import { leaveTripCalendar } from '@assistant/tools/modules/google';
 // Server-only singletons. Cached on globalThis so Next dev hot-reload doesn't
@@ -834,14 +838,31 @@ async function composeNewsProfile(interactive: boolean) {
   });
 }
 
-export function newsSettingsService() {
-  return composeNewsProfile(true);
+function installedFeedReader(read: Awaited<ReturnType<typeof composeNewsProfile>>['read']) {
+  const modules = installOwnerWebModules({ config: loadConfig(), optedInFeed: { read } });
+  return modules.exportsOf(feedsModule);
 }
 
-/** Read-only entry point for a trusted consumer of the owner-selected feed. */
+export async function newsSettingsService() {
+  const profile = await composeNewsProfile(true);
+  const reader = installedFeedReader(profile.read);
+  return {
+    view: async () => ({ ...(await profile.view()), feedModuleEnabled: !!reader }),
+    edit: (revision: string | null, change: NewsProfileEdit) =>
+      change.kind === 'enable' && !reader ? Promise.resolve(false) : profile.edit(revision, change),
+    read: (revision: string) =>
+      reader?.read(revision) ?? Promise.resolve({ kind: 'disabled' } as const),
+  };
+}
+
+/** Internal read-only capability. A future job must authorize its invocation separately. */
 export async function readSavedNewsFeed(revision: string) {
+  const reader = installedFeedReader(async (selectedRevision) =>
+    (await composeNewsProfile(false)).read(selectedRevision),
+  );
+  if (!reader) return { kind: 'disabled' } as const;
   try {
-    return await (await composeNewsProfile(false)).read(revision);
+    return await reader.read(revision);
   } catch {
     return { kind: 'unavailable' } as const;
   }

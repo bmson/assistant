@@ -31,6 +31,7 @@ export async function changeNewsSettings(
           feed: { ...result, revision },
         };
       }
+      if (result.kind === 'disabled') return { message: 'The feeds module is disabled.' };
       return {
         message:
           result.kind === 'inactive'

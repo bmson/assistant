@@ -1,14 +1,10 @@
+import type { NewsFeedItem } from '@assistant/persistence';
 import { SaxesParser } from 'saxes';
 import { fetchPublicWebResponse, type PublicWebFetch } from './public-web.js';
 
 const MAX_FEED_BYTES = 256 * 1024;
 const MAX_ITEMS = 10;
 const XML_TYPES = new Set(['application/rss+xml', 'application/xml', 'text/xml']);
-
-export interface NewsFeedItem {
-  title: string;
-  url: string | null;
-}
 
 export function newsFeedUrl(value: string): string {
   const raw = value.trim();
