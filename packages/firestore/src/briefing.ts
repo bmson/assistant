@@ -2,6 +2,7 @@ import type {
   BriefingInputs,
   BriefingMail,
   BriefingRepository,
+  InvitationReminderSlot,
   Records,
 } from '@assistant/persistence';
 import {
@@ -15,7 +16,7 @@ import type { QueryDocumentSnapshot, Transaction } from '@google-cloud/firestore
 import { readFirestoreEmailBillStatus } from './bill-email-evidence.js';
 import { FirestoreOccasionToolRepository } from './occasion-tools.js';
 import { FirestoreOwnerContextRepository } from './owner-context.js';
-import { createFirestoreSignalRepository } from './signals.js';
+import { createFirestoreSignalRepository, readFirestoreInvitationReminders } from './signals.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
 const PAGE = 200;
@@ -76,6 +77,14 @@ export class FirestoreBriefingRepository implements BriefingRepository {
   readonly kind = 'briefing-repository' as const;
 
   constructor(readonly store: InstallationStore) {}
+
+  invitationReminders(
+    owner: { id: string; email: string; timezone: string },
+    slot: InvitationReminderSlot,
+    now: Date,
+  ) {
+    return readFirestoreInvitationReminders(this.store, owner, slot, now);
+  }
 
   async deliveries(agentId: string, now: Date, timeZone: string) {
     const morning = deliveryMorning(now, timeZone);
