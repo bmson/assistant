@@ -260,6 +260,18 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         return try await perform(request, as: DailyAlertLimitSettings.self)
     }
 
+    func pulseKindSettings() async throws -> PulseKindSettings {
+        try await get("api/mobile/v1/settings/pulse-kinds")
+    }
+
+    func updatePulseKindSettings(_ changes: [String: Bool]) async throws -> PulseKindSettings {
+        var request = makeRequest(url: configuration.baseURL.appending(path: "api/mobile/v1/settings/pulse-kinds"))
+        request.httpMethod = "PATCH"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["changes": changes])
+        return try await perform(request, as: PulseKindSettings.self)
+    }
+
     func proactiveHealth() async throws -> NoticingHealth {
         try await get("api/mobile/v1/proactive-health")
     }

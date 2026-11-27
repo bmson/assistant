@@ -4258,6 +4258,30 @@ struct QuietHoursSettings: Decodable, Sendable {
     }
 }
 
+struct PulseKindSettings: Decodable, Sendable {
+    struct Kind: Decodable, Identifiable, Sendable {
+        let id: String
+        let title: String
+        let enabled: Bool
+    }
+
+    let kinds: [Kind]
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        kinds = try container.decode([Kind].self, forKey: .kinds)
+        guard !kinds.isEmpty, Set(kinds.map(\.id)).count == kinds.count else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .kinds,
+                in: container,
+                debugDescription: "Missing Pulse kinds or duplicate identifiers"
+            )
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey { case kinds }
+}
+
 struct DailyAlertLimitSettings: Decodable, Sendable {
     let timezone: TimeZone
     let ambientDailyCap: Int?

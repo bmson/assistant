@@ -7,6 +7,7 @@ import {
   commitmentIsActive,
   emailIngestReadable,
   isLeaveTripOccurrence,
+  isPulseKindDisabled,
   leaveTripAdmissionCurrent,
   leaveTripMomentPrefix,
   mergeCalendarRecovery,
@@ -23,6 +24,7 @@ import {
   pulseBillDueThrough,
   pulseBillMailCandidate,
   pulseDailyCap,
+  pulseMailCandidatePool,
   type Records,
   type SuggestionRecord,
   securityIncidentId,
@@ -38,6 +40,7 @@ import { readFirestoreEmailBillStatus } from './bill-email-evidence.js';
 import { firestoreLeaveTripAuthority, readFirestoreLeaveTrip } from './leave-trips.js';
 import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
+import { FirestoreSettingsRepository } from './settings.js';
 import { FirestoreSituationPackReadRepository } from './situation-packs.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
 import { suggestionIdFor } from './suggestions.js';
@@ -345,7 +348,11 @@ export class FirestorePulseRepository implements PulseRepository {
       .orderBy('importance', 'desc')
       .orderBy('createdAt', 'asc')
       .orderBy('id', 'asc');
-    const rows: PulseMail[] = [];
+    if (input.limit <= 0) return [];
+    const candidates = pulseMailCandidatePool(
+      input.limit,
+      await new FirestoreSettingsRepository(this.store, agentId).getDisabledPulseKinds(agentId),
+    );
     const latestByThread = new Map<string, string | null>();
     const seenIncidents = new Set<string>();
     let cursor: QueryDocumentSnapshot | undefined;
@@ -415,7 +422,7 @@ export class FirestorePulseRepository implements PulseRepository {
 
         if (await this.momentAlreadyAdmitted(agentId, momentKey)) continue;
         if (row.securityIncidentId) seenIncidents.add(row.securityIncidentId);
-        rows.push({
+        const full = candidates.add({
           channelMessageId: row.channelMessageId,
           providerThreadId: row.providerThreadId,
           providerMessageId: row.providerMessageId ?? null,
@@ -429,12 +436,14 @@ export class FirestorePulseRepository implements PulseRepository {
           ...(practiceChange ? { practiceChange } : {}),
           ...security,
         });
-        if (rows.length >= input.limit) return rows;
+        if (full) return candidates.rows;
       }
       scanned += page.size;
-      if (page.size < CANDIDATE_PAGE) return rows;
-      if (scanned >= CANDIDATE_SCAN_BOUND)
+      if (page.size < CANDIDATE_PAGE) return candidates.rows;
+      if (scanned >= CANDIDATE_SCAN_BOUND) {
+        if (candidates.rows.length >= input.limit) return candidates.rows;
         throw new Error('Pulse mail candidate scan exceeded its bound');
+      }
       cursor = page.docs.at(-1);
     }
   }
@@ -632,6 +641,14 @@ export class FirestorePulseRepository implements PulseRepository {
       const prefs = await tx.get(this.store.doc('notificationPrefs', input.agentId));
       if (prefs.exists && prefs.get('agentId') !== input.agentId)
         throw new Error('Notification preferences belong to another owner');
+      if (
+        isPulseKindDisabled(
+          input.moment.kind,
+          Boolean(input.securityIncident),
+          prefs.get('disabledPulseKinds'),
+        )
+      )
+        return { status: 'kind-disabled' };
       if (input.moment.kind !== 'sweep-recovery' && input.moment.kind !== 'watchdog-outage') {
         const dailyCap = pulseDailyCap(
           input.pacing.dailyCap,

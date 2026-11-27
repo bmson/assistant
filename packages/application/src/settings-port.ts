@@ -1,13 +1,48 @@
 import type {
   ApprovalPolicyRepository,
   OwnerSettings,
+  PulseKindChanges,
+  PulseMomentKind,
   QuietHoursWindow,
   ReminderRepository,
   ScheduleRecord,
   ScheduleRepository,
   SettingsRepository,
 } from '@assistant/persistence';
-import { reminderScheduleIsActive, reminderScheduleTemplate } from '@assistant/persistence';
+import {
+  isPulseMomentKind,
+  pulseMomentKinds,
+  reminderScheduleIsActive,
+  reminderScheduleTemplate,
+} from '@assistant/persistence';
+
+export interface PulseKindSettings {
+  kinds: Array<{ id: PulseMomentKind; title: string; enabled: boolean }>;
+}
+
+export function parsePulseKindChanges(value: unknown): PulseKindChanges | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const entries = Object.entries(value);
+  if (entries.length === 0) return undefined;
+  const changes: PulseKindChanges = {};
+  for (const [kind, enabled] of entries) {
+    if (!isPulseMomentKind(kind) || typeof enabled !== 'boolean') return undefined;
+    changes[kind] = enabled;
+  }
+  return changes;
+}
+
+function pulseKindSettings(disabled: string[]): PulseKindSettings {
+  return {
+    kinds: Object.keys(pulseMomentKinds)
+      .filter(isPulseMomentKind)
+      .map((id) => ({
+        id,
+        title: pulseMomentKinds[id],
+        enabled: !disabled.includes(id),
+      })),
+  };
+}
 
 export interface DailyAlertLimitSettings {
   timezone: string;
@@ -152,6 +187,21 @@ export function createSettingsFacade(
     };
   };
   return {
+    async getPulseKindSettings(agentId: string): Promise<PulseKindSettings> {
+      if ((await owner()).id !== agentId)
+        throw new Error('Pulse kind preference owner unavailable');
+      return pulseKindSettings(await persistence.settings.getDisabledPulseKinds(agentId));
+    },
+    async updatePulseKindSettings(
+      agentId: string,
+      changes: PulseKindChanges,
+    ): Promise<PulseKindSettings> {
+      if ((await owner()).id !== agentId)
+        throw new Error('Pulse kind preference owner unavailable');
+      return pulseKindSettings(
+        await persistence.settings.patchPulseKindPreferences(agentId, changes),
+      );
+    },
     getDailyAlertLimit,
     async updateDailyAlertLimit(
       agentId: string,

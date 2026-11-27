@@ -5,6 +5,7 @@ import {
   commitments,
   createPostgresExecutionContextRepository,
   createPostgresPulseAdmissionRepository,
+  createPostgresSettingsRepository,
   type Db,
   emailIngest,
   emailIngestReadableSql,
@@ -30,12 +31,14 @@ import {
   type PulseCalendarSnapshot,
   type PulseEmailSourceFence,
   type PulseMail,
+  type PulseMomentKind as RoutinePulseMomentKind,
   type PulseNoticeOutcome,
   type PulseRepository,
   practiceChangeFromMail,
   pulseBillDueThrough,
   pulseBillMailCandidate,
   pulseDailyCap,
+  pulseMailCandidatePool,
 } from '@assistant/persistence';
 import {
   and,
@@ -162,18 +165,7 @@ const DECLINED_PRIORITY = 62;
 /** How far back a snapshot row may go untouched before it is pruned. */
 const SNAPSHOT_STALE_HOURS = 24;
 
-export type PulseMomentKind =
-  | 'event-lead'
-  | 'mail-action'
-  | 'practice-change'
-  | 'bill-due'
-  | 'commitment-due'
-  | 'situation-change'
-  | 'thanksgiving-pack'
-  | 'calendar-unverified'
-  | 'calendar-cancelled'
-  | 'calendar-moved'
-  | 'calendar-declined';
+export type PulseMomentKind = RoutinePulseMomentKind | 'thanksgiving-pack';
 
 export function situationChangeMoment(pack: SituationPackView): PulseMoment | null {
   if (pack.archived || !pack.changes.length) return null;
@@ -247,7 +239,14 @@ export interface PulseResult {
   pinged: boolean;
   suggested: boolean;
   /** Why nothing was said, when nothing was. */
-  heldBy: 'no-candidates' | 'min-gap' | 'daily-cap' | 'already-said' | 'stale-source' | null;
+  heldBy:
+    | 'no-candidates'
+    | 'min-gap'
+    | 'daily-cap'
+    | 'already-said'
+    | 'stale-source'
+    | 'kind-disabled'
+    | null;
 }
 
 /** Remove a provider-calendar label only from a proactive card with array details. */
@@ -310,7 +309,8 @@ export async function persistNextPulseMoment(
   moment: PulseMoment | null;
   notice: Extract<PulseNoticeOutcome, { status: 'persisted' }> | null;
   alreadySaidKeys: string[];
-  heldBy: 'no-candidates' | 'already-said' | 'min-gap' | 'daily-cap' | 'stale-source' | null;
+  disabledKeys: string[];
+  heldBy: PulseResult['heldBy'];
 }> {
   const seenCandidateKeys = new Set<string>();
   const observedLegacyKeys = new Set(
@@ -336,6 +336,7 @@ export async function persistNextPulseMoment(
       return true;
     });
   const alreadySaidKeys: string[] = [];
+  const disabledKeys: string[] = [];
   let staleSource = false;
   for (const moment of ranked) {
     const notice = await store.admitNotice({
@@ -388,20 +389,33 @@ export async function persistNextPulseMoment(
           }
         : {}),
     });
-    if (notice.status === 'persisted') return { moment, notice, alreadySaidKeys, heldBy: null };
+    if (notice.status === 'persisted')
+      return { moment, notice, alreadySaidKeys, disabledKeys, heldBy: null };
     if (notice.status === 'stale-source') {
       staleSource = true;
       continue;
     }
+    if (notice.status === 'kind-disabled') {
+      disabledKeys.push(moment.key);
+      continue;
+    }
     if (notice.status !== 'already-said')
-      return { moment: null, notice: null, alreadySaidKeys, heldBy: notice.status };
+      return { moment: null, notice: null, alreadySaidKeys, disabledKeys, heldBy: notice.status };
     alreadySaidKeys.push(moment.key);
   }
   return {
     moment: null,
     notice: null,
     alreadySaidKeys,
-    heldBy: ranked.length === 0 ? 'no-candidates' : staleSource ? 'stale-source' : 'already-said',
+    disabledKeys,
+    heldBy:
+      ranked.length === 0
+        ? 'no-candidates'
+        : staleSource
+          ? 'stale-source'
+          : disabledKeys.length > 0
+            ? 'kind-disabled'
+            : 'already-said',
   };
 }
 
@@ -1033,15 +1047,17 @@ export function calendarSnapshotForDelivery(input: {
   previous: readonly PulseCalendarSnapshot[];
   changes: readonly CalendarChange[];
   acknowledgedKeys: ReadonlySet<string>;
+  disabledKeys?: ReadonlySet<string>;
   timeZone: string;
 }): { cancelled: Array<{ calendarId: string; eventId: string }>; seen: PulseCalendarSnapshot[] } {
   const keyFor = (row: { calendarId: string; eventId: string }) =>
     JSON.stringify([row.calendarId, row.eventId]);
   const moments = calendarChangeMoments(input.changes, input.timeZone);
+  const reconciled = (key: string) =>
+    input.acknowledgedKeys.has(key) || input.disabledKeys?.has(key) === true;
   const pending = new Set(
     input.changes.flatMap((change, index) =>
-      change.kind !== 'unverified' &&
-      input.acknowledgedKeys.has((moments[index] as PulseMoment).key)
+      change.kind !== 'unverified' && reconciled((moments[index] as PulseMoment).key)
         ? []
         : [keyFor(change)],
     ),
@@ -1056,11 +1072,10 @@ export function calendarSnapshotForDelivery(input: {
   }
   const cancelled = input.changes.filter(
     (change, index) =>
-      change.kind === 'cancelled' &&
-      input.acknowledgedKeys.has((moments[index] as PulseMoment).key),
+      change.kind === 'cancelled' && reconciled((moments[index] as PulseMoment).key),
   );
   // Explicit cancelled events can still be present in the provider response.
-  // Do not upsert one again immediately after removing its acknowledged row.
+  // Do not upsert one again immediately after removing its reconciled row.
   for (const change of cancelled) seen.delete(keyFor(change));
   return {
     cancelled: cancelled.map(({ calendarId, eventId }) => ({ calendarId, eventId })),
@@ -1257,7 +1272,10 @@ export function postgresPulseRepository(db: Db): PulseRepository {
           )
           .orderBy(desc(emailIngest.importance), asc(emailIngest.createdAt), asc(emailIngest.id))
           .limit(pageSize);
-      const candidates: PulseMail[] = [];
+      const candidates = pulseMailCandidatePool(
+        input.limit,
+        await createPostgresSettingsRepository(db).getDisabledPulseKinds(agentId),
+      );
       let after: string | undefined;
       for (let scanned = 0; scanned < 10_000; scanned += pageSize) {
         const rows = await readPage(after);
@@ -1267,15 +1285,13 @@ export function postgresPulseRepository(db: Db): PulseRepository {
           if (practiceChange && new Date(practiceChange.iso) <= input.now) continue;
           if (!practiceChange && !row.securityIncidentId && admittedBillEmailEvidence(row))
             continue;
-          candidates.push({
-            ...row,
-            ...(practiceChange ? { practiceChange } : {}),
-          });
-          if (candidates.length >= input.limit) return candidates;
+          if (candidates.add({ ...row, ...(practiceChange ? { practiceChange } : {}) }))
+            return candidates.rows;
         }
-        if (rows.length < pageSize) return candidates;
+        if (rows.length < pageSize) return candidates.rows;
         after = rows.at(-1)?.id;
       }
+      if (candidates.rows.length >= input.limit) return candidates.rows;
       throw new Error('Pulse mail candidate scan exceeded its bound');
     },
     async dueCommitments(agentId, input) {
@@ -1521,7 +1537,7 @@ export async function runPulse(
         });
     }
     const acknowledgedCalendarKeys = new Set<string>();
-    const saveCalendarSnapshot = async () => {
+    const saveCalendarSnapshot = async (disabledKeys: string[]) => {
       if (!calendar) return;
       await store.syncCalendarSnapshot(agent.id, {
         ...calendarSnapshotForDelivery({
@@ -1529,6 +1545,7 @@ export async function runPulse(
           previous: previousCalendar,
           changes: calendarChanges,
           acknowledgedKeys: acknowledgedCalendarKeys,
+          disabledKeys: new Set(disabledKeys),
           timeZone: agent.timezone,
         }),
         staleBefore: new Date(now.getTime() - SNAPSHOT_STALE_HOURS * 3600_000),
@@ -1610,7 +1627,7 @@ export async function runPulse(
 
     // The ledger, message and inert proposal are one atomic admission. A
     // rejected write leaves the candidate eligible for retry.
-    const { moment, notice, alreadySaidKeys, heldBy } = await persistNextPulseMoment(store, {
+    const { moment, notice, alreadySaidKeys, disabledKeys, heldBy } = await persistNextPulseMoment(store, {
       agentId: agent.id,
       timeZone: agent.timezone,
       now,
@@ -1628,7 +1645,7 @@ export async function runPulse(
     for (const key of alreadySaidKeys) acknowledgedCalendarKeys.add(key);
     if (!moment || !notice) {
       result.heldBy = heldBy;
-      await saveCalendarSnapshot();
+      await saveCalendarSnapshot(disabledKeys);
       return result;
     }
 
@@ -1636,7 +1653,7 @@ export async function runPulse(
     result.suggested = notice.suggestionCreated;
     result.delivered = moment.kind;
     acknowledgedCalendarKeys.add(moment.key);
-    await saveCalendarSnapshot();
+    await saveCalendarSnapshot(disabledKeys);
     // A planning proposal belongs in the conversation without an interrupt.
     if (moment.kind === 'thanksgiving-pack') return result;
     result.pinged = await pingOwner(deps.notifyOwner, {

@@ -7,6 +7,7 @@ import type { CalendarRecoveryObservation } from './calendar-recovery.js';
 import type { FixedLeaveLead, LeaveTripAdmission } from './leave-trip.js';
 import { ownerLocalDay } from './nudge-policy.js';
 import { type PracticeChangeMailFact, practiceChangeFromMail } from './practice-change-mail.js';
+import { isPulseKindDisabled } from './pulse-kind-preferences.js';
 import type { Records } from './records.js';
 import type { SituationPackView } from './situations-schema.js';
 
@@ -46,6 +47,29 @@ export interface PulseMail {
   securityRevision?: number | null;
   securityDisposition?: string | null;
   securityDecisionRevision?: number | null;
+}
+
+/**
+ * Retain the ordinary first page of eligible mail observations for an in-flight
+ * re-enable. Muted mail cannot consume the entire discovery allowance for
+ * enabled practice changes or incident follow-ups.
+ */
+export function pulseMailCandidatePool(limit: number, disabledKinds: string[]) {
+  const rows: PulseMail[] = [];
+  let enabled = 0;
+  return {
+    rows,
+    add(row: PulseMail): boolean {
+      const muted = isPulseKindDisabled(
+        row.practiceChange ? 'practice-change' : 'mail-action',
+        Boolean(row.securityIncidentId && row.securityRevision),
+        disabledKinds,
+      );
+      if (!muted) enabled++;
+      if (!muted || rows.length < limit) rows.push(row);
+      return enabled >= limit;
+    },
+  };
 }
 
 export interface PulseBillMailQuery {
@@ -162,7 +186,7 @@ export type PulseNoticeOutcome =
       conversationId: string;
       suggestionCreated: boolean;
     }
-  | { status: 'already-said' | 'min-gap' | 'daily-cap' | 'stale-source' };
+  | { status: 'already-said' | 'min-gap' | 'daily-cap' | 'stale-source' | 'kind-disabled' };
 
 /** Shared bounds and preference semantics for both transactional adapters. */
 export function pulseDailyCap(maximum: number, owner: number | null): number {

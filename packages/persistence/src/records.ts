@@ -1194,6 +1194,7 @@ export interface Records {
     updatedAt: Date;
   };
   notificationPrefs: {
+    disabledPulseKinds?: string[] | null;
     createdAt: Date;
     updatedAt: Date;
     agentId: string;
