@@ -55,6 +55,7 @@ it('returns the authenticated owner’s health view without caching it', async (
     momentsDelivered24h: 0,
     pingsHeld24h: 2,
     quietHoursHeld24h: 1,
+    dailyCapHeld24h: 1,
     pingsDelivered24h: 0,
   };
   const briefing = { ok: false, state: 'stale', ageMs: 27 * 3600_000 } as const;
