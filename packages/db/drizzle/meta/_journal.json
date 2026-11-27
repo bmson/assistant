@@ -1128,6 +1128,13 @@
       "when": 1795776343960,
       "tag": "0160_proactive_ping_pulse_origin",
       "breakpoints": true
+    },
+    {
+      "idx": 161,
+      "version": "7",
+      "when": 1795778303562,
+      "tag": "0161_pulse_kind_preferences",
+      "breakpoints": true
     }
   ]
 }
