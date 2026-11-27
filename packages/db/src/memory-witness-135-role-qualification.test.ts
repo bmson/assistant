@@ -44,7 +44,7 @@ import { createPostgresWeeklyCarePlanRepository } from './weekly-care-plans.js';
 const folder = fileURLToPath(new URL('../drizzle/', import.meta.url));
 const journal = JSON.parse(await readFile(join(folder, 'meta/_journal.json'), 'utf8'));
 const imagesReceipt = process.env.ASSISTANT_MEMORY_WITNESS_IMAGE_RECEIPT;
-const localSourceProof = process.env.ASSISTANT_SCHEMA160_SOURCE_PROOF === '1';
+const localSourceProof = process.env.ASSISTANT_SCHEMA161_SOURCE_PROOF === '1';
 const predecessorReceipt = process.env.ASSISTANT_SCHEMA158_IMAGE_RECEIPT;
 const predecessorImage = {
   sourceSha: '72510bdc52420a23e4cdb8d415de6343e56744ec',
@@ -117,8 +117,8 @@ async function dropOwnedDatabase(
 
 it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
   imagesReceipt
-    ? 'qualifies the schema 160 migration image, runtime readiness, and Pulse hold attribution'
-    : 'preserves a populated schema 159 installation through two source migrator runs at 160',
+    ? 'qualifies the schema 161 migration image, runtime readiness, and Pulse preferences'
+    : 'preserves a populated schema 160 installation through two source migrator runs at 161',
   async () => {
     if (imagesReceipt && !process.env.ASSISTANT_MEMORY_WITNESS_EXPECTED_SOURCE_SHA)
       throw new Error('Candidate image qualification requires the expected candidate source SHA.');
@@ -150,7 +150,7 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
       | undefined;
     try {
       await admin`SET statement_timeout = '15s'`;
-      prefixDir = await mkdtemp(join(tmpdir(), 'assistant-memory-witness-role-160-'));
+      prefixDir = await mkdtemp(join(tmpdir(), 'assistant-memory-witness-role-161-'));
       await admin.unsafe(`CREATE DATABASE "${target.databaseName}"`);
       created = true;
       await admin.unsafe(
@@ -192,6 +192,7 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
         '0158_birthday_preparation_receipt',
         '0159_news_profile',
         '0160_proactive_ping_pulse_origin',
+        '0161_pulse_kind_preferences',
       ]);
       const expectedForwardLedger = await Promise.all(
         forwardEntries.map(async (entry: { tag: string; when: number }) => ({
@@ -275,7 +276,7 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
       );
       const predecessor = drizzle(client, { schema });
       const firstForward = expectedForwardLedger[0];
-      if (!firstForward) throw new Error('Schema 160 forward migration tail is missing.');
+      if (!firstForward) throw new Error('Schema 161 forward migration tail is missing.');
       const [legacyHome] = await client`
         SELECT home_weather AS choice, home_weather IS NULL AS "isSqlNull"
         FROM agents WHERE id=${owner}`;
@@ -438,6 +439,7 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
         preparationMigration,
         forwardEntry('0159_news_profile'),
         forwardEntry('0160_proactive_ping_pulse_origin'),
+        forwardEntry('0161_pulse_kind_preferences'),
       ];
       const [previousCarePlanTable] =
         await client`SELECT to_regclass('public.weekly_care_plans') AS entry`;
@@ -990,12 +992,7 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
         expect.any(AbortSignal),
         expect.any(Object),
       );
-      await client.end({ timeout: 5 });
-      client = undefined;
-
-      await migrateCandidate(target.databaseUrl);
-      client = postgres(target.databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} });
-      await client`SET statement_timeout = '15s'`;
+      await extendPopulatedPrefix(client, prefixDir, 160, '0160_proactive_ping_pulse_origin');
       const first160Ledger = [...(await rawLedger(client))];
       expect(first160Ledger).toHaveLength(161);
       expect(first160Ledger.slice(0, -1)).toEqual(first159Ledger);
@@ -1023,6 +1020,44 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
         delivered: false,
         pulseMomentId: null,
       });
+      await client`
+        INSERT INTO notification_prefs (agent_id, quiet_start_min, quiet_end_min, ambient_daily_cap)
+        VALUES (${owner}, 1320, 420, 5)
+        ON CONFLICT (agent_id) DO UPDATE
+          SET quiet_start_min=1320, quiet_end_min=420, ambient_daily_cap=5`;
+      await client.end({ timeout: 5 });
+      client = undefined;
+
+      await migrateCandidate(target.databaseUrl);
+      client = postgres(target.databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} });
+      await client`SET statement_timeout = '15s'`;
+      const first161Ledger = [...(await rawLedger(client))];
+      expect(first161Ledger).toHaveLength(162);
+      expect(first161Ledger.slice(0, -1)).toEqual(first160Ledger);
+      expect(first161Ledger.at(-1)).toEqual({
+        id: 162,
+        ...forwardEntry('0161_pulse_kind_preferences'),
+      });
+      const readPreferences = async (connection: ReturnType<typeof postgres>) =>
+        (await connection`
+          SELECT quiet_start_min AS "quietStartMin", quiet_end_min AS "quietEndMin",
+                 ambient_daily_cap AS "ambientDailyCap", disabled_pulse_kinds AS "disabledPulseKinds"
+          FROM notification_prefs WHERE agent_id=${owner}`)[0];
+      const legacyPreferences = await readPreferences(client);
+      expect(legacyPreferences).toEqual({
+        quietStartMin: 1320,
+        quietEndMin: 420,
+        ambientDailyCap: 5,
+        disabledPulseKinds: null,
+      });
+      await client`
+        UPDATE notification_prefs SET disabled_pulse_kinds=ARRAY['calendar-cancelled']::text[]
+        WHERE agent_id=${owner}`;
+      const savedOffPreferences = await readPreferences(client);
+      expect(savedOffPreferences).toEqual({
+        ...legacyPreferences,
+        disabledPulseKinds: ['calendar-cancelled'],
+      });
       await client.end({ timeout: 5 });
       client = undefined;
 
@@ -1030,7 +1065,8 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
       client = postgres(target.databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} });
       await client`SET statement_timeout = '15s'`;
       const repeatLedger = [...(await rawLedger(client))];
-      expect(repeatLedger).toEqual(first160Ledger);
+      expect(repeatLedger).toEqual(first161Ledger);
+      expect(await readPreferences(client)).toEqual(savedOffPreferences);
       expect(await readLegacyPing(client)).toEqual(legacyPing);
       const reopenedNews = newsService(client);
       const reopenedEnabledNews = await reopenedNews.view();
@@ -1248,7 +1284,7 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
       const proofDirectory = process.env.ASSISTANT_MEMORY_WITNESS_PROOF_DIR;
       if (proofDirectory) {
         await writeFile(
-          join(proofDirectory, 'schema-160-forward-upgrade.json'),
+          join(proofDirectory, 'schema-161-forward-upgrade.json'),
           `${JSON.stringify(
             {
               prefixLastMigration: prefixEntries.at(-1)?.tag,
@@ -1262,12 +1298,16 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
               householdHandoffReadback: handoffAfter,
               sourceSignalReadback: signalAfter,
               migrationMode: imagesReceipt ? 'image' : 'source',
-              previousSchema: '0159_news_profile',
-              predecessorMode: predecessorReceipt ? 'exact-image' : 'source-prefix',
+              previousSchema: '0160_proactive_ping_pulse_origin',
+              predecessorMode: 'source-prefix',
+              historical0158PredecessorMode: predecessorReceipt ? 'exact-image' : 'source-prefix',
               predecessorSource: predecessorReceipt ? predecessorImage.sourceSha : null,
-              previousLedger: first159Ledger,
+              previousLedger: first160Ledger,
+              legacyPreferences,
+              savedOffPreferences,
               first159Ledger,
               first160Ledger,
+              first161Ledger,
               inactiveNews,
               enabledNews,
               reopenedEnabledNews,
