@@ -4,6 +4,52 @@ import CoreLocation
 @testable import Assistant
 
 extension APIModelsTests {
+    func testRouteClocksUseOwnerDateAcrossMidnight() throws {
+        let route = try timedRoute(depart: "2026-11-26T07:45:00.000Z", arrive: "2026-11-26T08:15:00.000Z")
+        let locale = Locale(identifier: "en_US")
+        XCTAssertEqual(route.timeLabel(ownerTimeZoneID: "America/Los_Angeles", locale: locale)?.replacingOccurrences(of: "\u{202F}", with: " "),
+                       "leave Wed, Nov 25, 2026 at 11:45 PM, arrive Thu, Nov 26, 2026 at 12:15 AM")
+        XCTAssertEqual(route.timeLabel(ownerTimeZoneID: "Asia/Tokyo", locale: locale)?.replacingOccurrences(of: "\u{202F}", with: " "),
+                       "leave 4:45 PM, arrive 5:15 PM")
+        XCTAssertEqual(route.durationSeconds, 1800)
+        XCTAssertEqual(try XCTUnwrap(route.arriveAt).timeIntervalSince(XCTUnwrap(route.departAt)), 1800)
+    }
+
+    func testRouteClocksDisambiguateFallBack() throws {
+        let route = try timedRoute(depart: "2026-11-01T01:45:00-07:00", arrive: "2026-11-01T01:15:00-08:00")
+        XCTAssertEqual(route.timeLabel(ownerTimeZoneID: "America/Los_Angeles", locale: Locale(identifier: "en_US"))?
+            .replacingOccurrences(of: "\u{202F}", with: " "),
+                       "leave 1:45 AM PDT, arrive 1:15 AM PST")
+        XCTAssertEqual(try XCTUnwrap(route.arriveAt).timeIntervalSince(XCTUnwrap(route.departAt)), 1800)
+    }
+
+    func testRouteClocksAvoidGuessingMissingOrInvalidAuthority() throws {
+        let depart = "2026-11-26T07:45:00Z", arrive = "2026-11-26T08:15:00Z"
+        let route = try timedRoute(depart: depart, arrive: arrive)
+        for zone in [nil, "", "invalid/zone"] {
+            XCTAssertEqual(route.timeLabel(ownerTimeZoneID: zone), "Time unavailable")
+        }
+        for invalid in ["", "invalid", "2026-11-26", "2026-11-26T07:45:00"] {
+            XCTAssertEqual(try timedRoute(depart: invalid, arrive: arrive)
+                .timeLabel(ownerTimeZoneID: "America/Los_Angeles"), "Time unavailable")
+        }
+        XCTAssertNil(try timedRoute(depart: "", arrive: "").timeLabel(ownerTimeZoneID: "America/Los_Angeles"))
+    }
+
+    private func timedRoute(depart: String, arrive: String) throws -> RouteInfo {
+        try XCTUnwrap(RouteInfo(data: [
+            "id": .string("route-fixture"),
+            "origin": .object(["label": .string("Origin"), "lat": .number(10), "lng": .number(10)]),
+            "destination": .object(["label": .string("Destination"), "lat": .number(10.1), "lng": .number(10.1)]),
+            "durationSeconds": .number(1800),
+            "distanceMeters": .number(10000),
+            "departAt": .string(depart),
+            "arriveAt": .string(arrive)
+        ]))
+    }
+}
+
+extension APIModelsTests {
     func testEstimatedCostOverviewPreservesUnavailableInventoryAndAmounts() throws {
         let data = Data(#"{"ok":true,"requests":null,"tracking":{"observedAt":"2029-01-01T00:00:00Z","complete":false,"recordedDailyMicros":null,"recordedMonthlyMicros":200000,"totalHeldMicros":300000,"historicalUnknownMicros":null,"pendingApprovalMicros":null,"dailyPlannedExposureMicros":null,"monthlyPlannedExposureMicros":null}}"#.utf8)
         let decoded = try JSONDecoder().decode(EstimatedCostOverviewResponse.self, from: data)
