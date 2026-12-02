@@ -1,4 +1,5 @@
 import type { BriefingDelivery } from './briefing-delivery.js';
+import type { GroundedBill, GroundedBillWindow } from './grounded-bill.js';
 import type { SchoolDeadlinePublication } from './school-deadline-reminder.js';
 /**
  * The owner's Notifications chat: where background work without a chat of its
@@ -56,6 +57,7 @@ export interface OwnerNoticeDecisionFenceInput {
   requiredSuggestionSourceRefs: readonly string[];
   schoolDeadlines?: SchoolDeadlinePublication;
   deliveries?: readonly BriefingDelivery[];
+  groundedBill?: { bill: GroundedBill; window: GroundedBillWindow };
   securityIncidents: readonly { incidentId: string; revision: number }[];
 }
 
@@ -66,5 +68,6 @@ export type OwnerNoticeDecisionFenceResult =
       inactiveSuggestionSourceRefs: string[];
       inactiveSchoolDeadlineIds?: string[];
       inactiveDeliveryKeys?: string[];
+      inactiveGroundedBill?: true;
       inactiveSecurityIncidents: Array<{ incidentId: string; revision: number }>;
     };

@@ -15,6 +15,7 @@ import {
   messages,
   proactiveMoments,
   readPostgresEmailBillStatus,
+  readPostgresGroundedBillNomination,
   readPostgresSavedBriefing,
   readPostgresSchoolDeadlinePreference,
   readPostgresSchoolDeadlines,
@@ -35,6 +36,7 @@ import {
   DAILY_BRIEFING,
   deliveryMorning,
   type ExecutionPersistence,
+  groundedBillMorning,
   hasSchoolFormDeadline,
   type OwnerNoticeDecisionFenceResult,
   parseSignal,
@@ -1137,7 +1139,13 @@ async function briefingDeliveriesFromSql(db: Db, agentId: string, now: Date, tim
 /** The briefing's portable stores; without them it reads and writes PostgreSQL. */
 type BriefingPersistence = Pick<
   ExecutionPersistence,
-  'executionContext' | 'ownerContext' | 'briefing' | 'suggestions' | 'ownerNotices' | 'emailSync'
+  | 'executionContext'
+  | 'ownerContext'
+  | 'briefing'
+  | 'suggestions'
+  | 'ownerNotices'
+  | 'emailSync'
+  | 'dream'
 >;
 
 /** The schedule records the original occurrence independently of worker start time. */
@@ -1249,6 +1257,20 @@ export async function runBriefing(
       result.outcome = { kind: 'aborted' };
       return result;
     }
+
+    const billWindow =
+      intendedDate && opts.taskId ? { day: intendedDate, timeZone: agent.timezone, now } : null;
+    let groundedBill =
+      billWindow && groundedBillMorning(billWindow)
+        ? await (portable
+            ? (deps.persistence?.dream?.billNomination(agent.id, billWindow) ??
+              Promise.resolve(null))
+            : readPostgresGroundedBillNomination(db, agent.id, billWindow)
+          ).catch(() => {
+            console.error('briefing: verified morning anticipation unavailable');
+            return null;
+          })
+        : null;
 
     // The calendar read is the one input that can fail noisily (an expired
     // grant, a provider outage): it degrades to no section rather than
@@ -1640,6 +1662,7 @@ export async function runBriefing(
     if (
       deliveries.length === 0 &&
       !schoolDeadlines.length &&
+      !groundedBill &&
       !hasOtherNews(securityCandidates.length)
     ) {
       result.outcome = quietOutcome;
@@ -1813,6 +1836,7 @@ export async function runBriefing(
     if (
       deliveries.length === 0 &&
       !schoolDeadlines.length &&
+      !groundedBill &&
       !hasOtherNews(claimedSecurity.length)
     ) {
       result.outcome = quietOutcome;
@@ -1907,6 +1931,19 @@ export async function runBriefing(
           ? briefingAgenda
           : undefined,
         ...(await outdoorSections()),
+        groundedBill
+          ? listSection('attention', 'Due this morning', [
+              {
+                title: `Invoice ${groundedBill.invoice.invoiceId}`,
+                detail: `${new Intl.NumberFormat('en-US', {
+                  style: 'currency',
+                  currency: groundedBill.invoice.currency,
+                }).format(
+                  groundedBill.invoice.amountMinor / 100,
+                )} due today · ${groundedBill.invoice.issuer}`,
+              },
+            ])
+          : undefined,
         calendar && !calendar.complete && calendar.events.length === 0
           ? listSection('attention', 'Calendar coverage', [
               {
@@ -2109,6 +2146,9 @@ export async function runBriefing(
                 },
               }
             : {}),
+          ...(groundedBill && billWindow
+            ? { groundedBill: { bill: groundedBill, window: billWindow } }
+            : {}),
           now,
           observationFence,
           suggestionSourceRefs: [
@@ -2141,6 +2181,7 @@ export async function runBriefing(
 
       const inactiveSchool = new Set(publication.inactiveSchoolDeadlineIds);
       schoolDeadlines = schoolDeadlines.filter(({ ingestId }) => !inactiveSchool.has(ingestId));
+      if (publication.inactiveGroundedBill) groundedBill = null;
       const inactiveDeliveries = new Set(publication.inactiveDeliveryKeys);
       deliveries = deliveries.filter((delivery) => !inactiveDeliveries.has(delivery.momentKey));
       const inactiveRefs = new Set(publication.inactiveSuggestionSourceRefs);
@@ -2176,6 +2217,7 @@ export async function runBriefing(
       if (
         deliveries.length === 0 &&
         !schoolDeadlines.length &&
+        !groundedBill &&
         !hasOtherNews(claimedSecurity.length)
       ) {
         result.outcome = quietOutcome;
