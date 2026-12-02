@@ -179,7 +179,7 @@ Important distinctions: message history is the record of a conversation; a segme
 
 **Retained web implementation (currently redirected):** `/profile/knowledge?view=library`; legacy library links through `/profile/memories` redirect as appropriate. **iOS:** See all / memory library.
 
-The library provides the fuller list of saved facts, search and filters, review state, subject, and graph projection status. The owner can inspect a fact and its origins, correct it, confirm or reject held information, pin or unpin it, and forget it. Source-impact controls explain the graph connections removed when a source memory is forgotten.
+The library provides the fuller list of saved facts, search and filters, review state, subject, and graph projection status. The owner can inspect a fact and its origins, correct it, confirm or reject held information, pin or unpin it, and forget it. Source-impact controls explain the graph connections removed when a source memory is forgotten. In owner chat, say “Forget my saved memory about” followed by a distinctive phrase in quotation marks. If the phrase identifies a single active saved item, the assistant shows the matching note for confirmation. Approving in the signed-in chat removes that revision of the note from saved Memory. Your original conversation remains in chat history.
 
 “In use” means usable by the memory system under its context and trust rules. It does not mean that every fact is inserted into every model prompt. Quarantined information stays out until its review is resolved.
 

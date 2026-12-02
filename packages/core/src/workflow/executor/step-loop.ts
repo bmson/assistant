@@ -133,6 +133,7 @@ import {
   renewTaskLease,
   sleepTask,
 } from '../machine.js';
+import { isMemoryForgetRequest, memoryForgetReply, parseMemoryForget } from '../memory-forget.js';
 import {
   type MemoryReadSelection,
   memoryContextAnchorRefs,
@@ -700,17 +701,21 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     isSelfContainedTextTransformation(ownerText, ownerIntent.externalText);
   const futureWatchIntent =
     directOwner && !restrictedChecklistResume ? detectFutureWatchIntent(ownerText) : null;
-  const occasionCorrection =
+  const ownerChatMutation =
     directOwner &&
     !restrictedChecklistResume &&
     ctx.directOwnerChatText &&
-    occasionMutationTool(ctx.directOwnerChatText);
-  const groundedOccasionCorrection =
-    occasionCorrection === 'occasions.delete'
+    (isMemoryForgetRequest(ctx.directOwnerChatText)
+      ? 'memory.forget'
+      : occasionMutationTool(ctx.directOwnerChatText));
+  const groundedOwnerChatMutation =
+    ownerChatMutation === 'occasions.delete'
       ? parseOccasionDeletion(ctx.directOwnerChatText ?? '')
-      : occasionCorrection === 'occasions.update'
+      : ownerChatMutation === 'occasions.update'
         ? parseOccasionCorrection(ctx.directOwnerChatText ?? '')
-        : undefined;
+        : ownerChatMutation === 'memory.forget'
+          ? parseMemoryForget(ctx.directOwnerChatText ?? '')
+          : undefined;
   const memoryWrite = directOwner && !restrictedChecklistResume && isMemoryWriteRequest(ownerText);
   const detectedLookups =
     directOwner && !restrictedChecklistResume
@@ -747,7 +752,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     (lookup) => lookup.destination === 'calendar' || lookup.airportIntent,
   );
   const birthdaySaves =
-    directOwner && !restrictedChecklistResume && !occasionCorrection
+    directOwner && !restrictedChecklistResume && !ownerChatMutation
       ? requestedBirthdaySaves(ownerWindow)
       : [];
   const situationRequest =
@@ -798,7 +803,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     !isForwardedIngest(task) &&
     ownerIntent.authorizedScopes.includes('private_read') &&
     !situationRequest &&
-    !occasionCorrection &&
+    !ownerChatMutation &&
     !tripOwnsCalendar;
   let readRequest: PersonalReadRequest | null =
     !eligiblePrivateRead || publicOnly
@@ -1110,7 +1115,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     !restrictedChecklistResume &&
     task.trust === 'owner' &&
     !situationRequest &&
-    !occasionCorrection &&
+    !ownerChatMutation &&
     isConceptualNoToolRequest(ownerText);
   // Route action requests to the reasoning model (see roleForTask): a goal
   // session, a mission, an email to triage, or a chat/SMS turn the planner
@@ -1122,7 +1127,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     restrictedChecklistResume ||
     readRequest ||
     memoryWrite ||
-    occasionCorrection ||
+    ownerChatMutation ||
     liveLookup
       ? 'reason'
       : roleForTask(task, plan);
@@ -3190,8 +3195,10 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
         ? `\nThis automatic session is bound to Goal ID ${task.goalId}. Work only on this goal; the runtime owns progress persistence.`
         : '',
       plan ? `\n${renderPlan(plan)}` : '',
-      occasionCorrection
-        ? `\nThe owner requested a saved-occasion change. Use ${occasionCorrection} with the stated full saved name, occasion kind or label, saved date and any supplied corrected date. Ask for missing details. Use the current tool result for the reply.`
+      ownerChatMutation
+        ? ownerChatMutation === 'memory.forget'
+          ? '\nUse memory.forget with the exact quoted phrase. Wait for the owner’s confirmation before claiming removal.'
+          : `\nThe owner requested a saved-occasion change. Use ${ownerChatMutation} with the stated full saved name, occasion kind or label, saved date and any supplied corrected date. Ask for missing details. Use the current tool result for the reply.`
         : memoryWrite
           ? '\nThe owner wants information saved. Use memory.save for supplied facts/preferences or occasions.save for supplied dates. Save only owner-provided or verified details, never an earlier assistant guess. If the actual order or fact is missing, ask for it instead of inventing it. Multiple independent saves may share a tool turn; preserve blank dates and deceased markers instead of guessing. Report confirmed saves and unfinished work separately.'
           : '',
@@ -3254,9 +3261,9 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       readToolEvidence.some(
         (row) => row.toolName === 'watch.create' || row.toolName === 'watch.web',
       );
-    const toolDefs = occasionCorrection
-      ? groundedOccasionCorrection && state.step === 0
-        ? goalFilteredTools.filter((tool) => tool.name === occasionCorrection)
+    const toolDefs = ownerChatMutation
+      ? groundedOwnerChatMutation && state.step === 0
+        ? goalFilteredTools.filter((tool) => tool.name === ownerChatMutation)
         : []
       : restrictedChecklistResume
         ? boundedForcedReadTool
@@ -3463,7 +3470,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       !mustRecordGoalProgress &&
       !readAnswerTurn &&
       !conceptualNoTool &&
-      !occasionCorrection &&
+      !ownerChatMutation &&
       state.step === 0 &&
       (isUnattendedGoalSession(task) || plan?.action === 'workflow');
 
@@ -3652,9 +3659,9 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
         system,
         messages: modelWindow(),
         tools: toolSet as never,
-        toolChoice: occasionCorrection
+        toolChoice: ownerChatMutation
           ? toolDefs.length
-            ? { type: 'tool', toolName: occasionCorrection }
+            ? { type: 'tool', toolName: ownerChatMutation }
             : 'none'
           : readAnswerTurn || airportClarificationTurn
             ? 'none'
@@ -3927,16 +3934,16 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
 
     // Recovery turns are model boundaries too. Keep the no-tool guarantee
     // immediately before dispatch so any later retry cannot reopen it.
-    if (!resumingBatch && occasionCorrection) {
+    if (!resumingBatch && ownerChatMutation) {
       stepResult = {
         ...stepResult,
         toolCalls: toolDefs.length
           ? stepResult.toolCalls
-              .filter((call) => call.toolName === occasionCorrection)
+              .filter((call) => call.toolName === ownerChatMutation)
               .slice(0, 1)
               .map((call) => ({
                 ...call,
-                toolCallId: `${task.id}-${occasionCorrection.replace('.', '-')}`,
+                toolCallId: `${task.id}-${ownerChatMutation.replace('.', '-')}`,
               }))
           : [],
       };
@@ -4119,7 +4126,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     // evidence and can leave an otherwise completed lookup sleeping forever.
     const noToolBoundaryFinal =
       !resumingBatch &&
-      (readAnswerTurn || conceptualNoTool || occasionCorrection) &&
+      (readAnswerTurn || conceptualNoTool || ownerChatMutation) &&
       stepResult.toolCalls.length === 0 &&
       stepResult.finishReason === 'tool-calls';
     const successfulFinish =
@@ -4809,10 +4816,13 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
             summary: approvalHeadline(notice.summary),
           })),
         );
+        const externalApprovalNotices = approvalNotices.filter(
+          (notice) => notice.toolName !== 'memory.forget',
+        );
         let ownerNotified = false;
-        if (deps.notifyApproval && approvalNotices.length > 0) {
+        if (deps.notifyApproval && externalApprovalNotices.length > 0) {
           ownerNotified = await deps
-            .notifyApproval(task, approvalNotices)
+            .notifyApproval(task, externalApprovalNotices)
             .then(() => true)
             .catch((err) => {
               console.error('approval notification failed', err);
@@ -4923,9 +4933,11 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       continue;
     }
 
-    if (occasionCorrection && !stepResult.text.trim()) {
+    if (ownerChatMutation && !stepResult.text.trim()) {
       const rows = await evidence.taskEvidence({ agentId: task.agentId, taskId: task.id });
-      const reply = occasionCorrectionReply(ctx.directOwnerChatText ?? '', rows);
+      const reply =
+        memoryForgetReply(ctx.directOwnerChatText ?? '', rows) ??
+        occasionCorrectionReply(ctx.directOwnerChatText ?? '', rows);
       if (reply) stepResult = { ...stepResult, text: reply.text };
     }
 

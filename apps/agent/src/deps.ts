@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { refreshOwnerMemoryRemoval } from '@assistant/application';
+import { createPostgresProfileMemoryCommandPersistence } from '@assistant/application/profile';
 import {
   type Config,
   estimatedCostApprovalEnabled,
@@ -30,6 +32,7 @@ import {
   createPostgresCostRepository,
   createPostgresExecutionPersistence,
   createPostgresMcpOAuthRepository,
+  createPostgresMemoryForgetChatRepository,
   createPostgresModelConnectionRepository,
   createPostgresOccasionCorrectionRepository,
   createPostgresOccasionToolReadRepository,
@@ -57,6 +60,8 @@ import {
   FirestoreModelConnectionRepository,
   FirestoreOccasionToolRepository,
   FirestoreOwnerNoticeRepository,
+  FirestoreProfileMemoryMaintenance,
+  FirestoreProfileMemoryManagementRepository,
   FirestoreProfileOccasionCommandRepository,
   FirestoreReminderRepository,
   FirestoreScheduleRepository,
@@ -113,6 +118,7 @@ import {
   registerPortableGoalProgressTool,
   registerPortableGoalTools,
   registerPortableGraphSnapshotTool,
+  registerPortableMemoryForgetTool,
   registerPortableMemoryTools,
   registerPortableOccasionCorrectionTool,
   registerPortableOccasionTools,
@@ -991,6 +997,17 @@ export function composeFirestoreAgent(config: Config): AgentDeps {
   );
   registerAuditTools(registry, new FirestoreAuditInvestigationRepository(store));
   if (persistence.selfRepair) registerSelfRepairTools(registry, persistence.selfRepair);
+  const memoryMaintenance = new FirestoreProfileMemoryMaintenance(store);
+  registerPortableMemoryForgetTool(
+    registry,
+    new FirestoreProfileMemoryManagementRepository(store, embeddingSpace),
+    (agentId, memoryId) =>
+      refreshOwnerMemoryRemoval(
+        { maintenance: memoryMaintenance, ownerCards: persistence.ownerCardCompilation },
+        agentId,
+        memoryId,
+      ),
+  );
   const occasions = new FirestoreOccasionToolRepository(store, config.FIRESTORE_AGENT_ID);
   registerPortableOccasionTools(registry, occasions);
   registerPortableOccasionCorrectionTool(
@@ -1100,10 +1117,14 @@ export function buildDeps(): AgentDeps {
   if (cached) return cached;
 
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    cached = buildFirestoreDeps(config);
-    return cached;
-  }
+  cached =
+    config.PERSISTENCE_DRIVER === 'firestore'
+      ? buildFirestoreDeps(config)
+      : composePostgresAgent(config);
+  return cached;
+}
+
+export function composePostgresAgent(config: Config): AgentDeps {
   const db = createDb(config.DATABASE_URL, {
     max: config.DB_POOL_MAX,
     idleTimeoutSeconds: config.DB_IDLE_TIMEOUT_SECONDS,
@@ -1192,6 +1213,12 @@ export function buildDeps(): AgentDeps {
       return owner.timezone;
     },
   });
+  const profileMemory = createPostgresProfileMemoryCommandPersistence(db);
+  registerPortableMemoryForgetTool(
+    registry,
+    createPostgresMemoryForgetChatRepository(db),
+    (agentId, memoryId) => refreshOwnerMemoryRemoval(profileMemory, agentId, memoryId),
+  );
   registerPortableOccasionCorrectionTool(registry, createPostgresOccasionCorrectionRepository(db));
   registerConfiguredGitHubAppTools(registry, config, () => assertPostgresInstallationOwner(db));
   registerAuditTools(registry, createPostgresAuditInvestigationRepository(db));
@@ -1220,8 +1247,7 @@ export function buildDeps(): AgentDeps {
         name: 'drainDashboardNotificationOutbox',
         portable: true,
         run: async () => {
-          if (!cached) throw new Error('Dashboard notification sweep is not ready');
-          return drainDashboardNotificationOutbox(cached);
+          return drainDashboardNotificationOutbox(composed);
         },
       },
       ...installedModules.sweepSteps,
@@ -1231,7 +1257,7 @@ export function buildDeps(): AgentDeps {
 
   const browserLauncher = modules.exportsOf(browserModule);
   const documentProcessor = modules.exportsOf(documentsModule);
-  cached = {
+  const composed: AgentDeps = {
     config,
     db,
     router,
@@ -1251,5 +1277,5 @@ export function buildDeps(): AgentDeps {
     ...(browserLauncher ? { browserLauncher } : {}),
     ...(documentProcessor ? { documentProcessor } : {}),
   };
-  return cached;
+  return composed;
 }
