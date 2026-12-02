@@ -21,6 +21,7 @@ export { createPostgresCardFormAdmissionRepository } from './card-form-admission
 export { createPostgresCardRefreshRepository } from './card-refresh-repository.js';
 export { notChatAdmissionCancellationSql } from './chat-admission-projection.js';
 export * from './client.js';
+export { createPostgresContactAliasChatRepository } from './contact-alias-chat.js';
 export { createPostgresConversationSearchRepository } from './conversation-search-repository.js';
 export {
   createPostgresCostRepository,
