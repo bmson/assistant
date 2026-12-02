@@ -12,10 +12,13 @@ import {
   type Db,
   emailIngest,
   emailObserverSources,
+  lockPostgresBirthdayGiftPreferences,
   lockPostgresPrivacyObservationFence,
+  maintenanceCursors,
   messages,
   postgresPrivacyObservationFence,
   proactiveMoments,
+  readPostgresBirthdayGift,
   readPostgresSavedBriefing,
   securityIncidentAttention,
   securityIncidents,
@@ -33,9 +36,13 @@ import type {
   OwnerNoticeRepository,
 } from '@assistant/persistence';
 import {
+  birthdayGiftPart,
+  birthdayGiftReceipt,
   briefingDeliveryFromSource,
   briefingMessageKey,
+  giftLocalDay,
   parseSignal,
+  sameBirthdayGift,
   sameBriefingDelivery,
 } from '@assistant/persistence';
 import {
@@ -721,7 +728,9 @@ export async function postOwnerNoticeWithDecisionFence(
   }
 
   const db = store as Db;
-  return db.transaction(async (tx) => {
+  return db.transaction<OwnerNoticeDecisionFenceResult>(async (tx) => {
+    const gift = input.birthdayGift;
+    if (gift) await lockPostgresBirthdayGiftPreferences(tx);
     const currentFence = await lockPostgresPrivacyObservationFence(tx, input.agentId);
     if (currentFence !== input.observationFence)
       throw new Error('Privacy erasure changed during owner notice composition');
@@ -881,7 +890,12 @@ export async function postOwnerNoticeWithDecisionFence(
       )
         inactiveDeliveryKeys.push(delivery.momentKey);
     }
+    const verifiedGift = gift
+      ? await readPostgresBirthdayGift(tx, input.agentId, gift, new Date())
+      : null;
     const publicationNow = new Date();
+    const inactiveBirthdayGift =
+      gift && (!verifiedGift || !sameBirthdayGift(verifiedGift.reference, gift));
     for (const row of pendingSuggestionWindows) {
       if (
         row.expiresAt <= publicationNow ||
@@ -892,10 +906,12 @@ export async function postOwnerNoticeWithDecisionFence(
     if (
       inactiveSuggestionSourceRefs.length ||
       inactiveSecurityIncidents.length ||
-      inactiveDeliveryKeys.length
+      inactiveDeliveryKeys.length ||
+      inactiveBirthdayGift
     )
       return {
         status: 'stale',
+        ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
         inactiveSuggestionSourceRefs,
         inactiveSecurityIncidents,
         ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
@@ -905,6 +921,14 @@ export async function postOwnerNoticeWithDecisionFence(
     const conversationId =
       (await findPrimaryConversation(txDb, input.agentId))?.id ??
       (await getOrCreateNotificationsConversation(txDb, input.agentId));
+    const writeAt = new Date();
+    if (gift && verifiedGift && giftLocalDay(writeAt, verifiedGift.timeZone) !== gift.due)
+      return {
+        status: 'stale',
+        inactiveBirthdayGift: true,
+        inactiveSuggestionSourceRefs: [],
+        inactiveSecurityIncidents: [],
+      };
     const message = await persistMessage(txDb, {
       conversationId,
       ...(input.taskId ? { taskId: input.taskId } : {}),
@@ -913,9 +937,21 @@ export async function postOwnerNoticeWithDecisionFence(
         : {}),
       role: 'assistant',
       origin: 'assistant',
-      parts: [{ type: 'text', text: input.text }, ...(input.extraParts ?? [])],
+      parts: [
+        { type: 'text', text: input.text },
+        ...(input.extraParts ?? []),
+        ...(gift ? [birthdayGiftPart(gift)] : []),
+      ],
       text: input.text,
     });
+    if (gift && message)
+      await tx
+        .insert(maintenanceCursors)
+        .values({
+          name: birthdayGiftReceipt(input.agentId, gift),
+          cursor: message.id,
+          updatedAt: writeAt,
+        });
     for (const candidate of securityIncidentsToCheck) {
       const accepted = await tx
         .update(securityIncidentAttention)
