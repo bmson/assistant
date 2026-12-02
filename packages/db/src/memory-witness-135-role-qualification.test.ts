@@ -183,7 +183,7 @@ it.skipIf(!imagesReceipt)(
       await client`
         INSERT INTO mcp_connections (id,agent_id,name,endpoint,status,bearer_token_encrypted)
         VALUES (${legacyMcpId},${owner},'Fixture MCP','https://mcp.invalid/', 'ready','sealed-fixture')`;
-      const b5Entries = journal.entries.slice(0, 147);
+      const b5Entries = journal.entries.filter(({ idx }: { idx: number }) => idx <= 145);
       expect(b5Entries.at(-1)?.tag).toBe('0145_saved_places');
       for (const entry of b5Entries.slice(prefixEntries.length))
         await writeFile(
