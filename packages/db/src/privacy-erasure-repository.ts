@@ -20,6 +20,7 @@ import { erasePostgresPhoneCalendarSharing } from './phone-calendar-compatibilit
 import {
   agents,
   ambientSnapshots,
+  calendarChangeDigests,
   conversations,
   documentChunks,
   documents,
@@ -298,6 +299,12 @@ async function ensureActiveErasure(db: Db, agentId: string): Promise<void> {
       await scrubPostgresHouseholdMailConsent(tx, agentId);
       return;
     }
+    // Earlier schema qualification runs against their frozen migration target.
+    const [digestTable] = await tx.execute<{ present: boolean }>(
+      sql`select to_regclass('calendar_change_digests') is not null as present`,
+    );
+    if (digestTable?.present)
+      await tx.delete(calendarChangeDigests).where(eq(calendarChangeDigests.agentId, agentId));
     await tx.update(agents).set({ homeWeather: null }).where(eq(agents.id, agentId));
     await tx
       .delete(googleHouseholdAttribution)

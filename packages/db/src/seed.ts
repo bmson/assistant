@@ -1,6 +1,8 @@
 import { loadConfig } from '@assistant/config';
+import { calendarChangeDigestEnabled } from '@assistant/config/google-calendar';
 import {
   ASSISTANT_HEALTH_MONITOR_SCHEDULE,
+  CALENDAR_DIGEST_PULSE_SCHEDULE,
   CARE_LEAD_SCHEDULE,
   PROACTIVE_AWARENESS_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
@@ -266,11 +268,13 @@ const scheduleSeed = [
   // nothing picked up, a commitment coming due — and almost always answers no.
   // Self-silencing like the briefing, and paced by its own ledger (at most one
   // an hour) on top of the owner's quiet hours and ambient cap.
-  {
-    name: 'pulse',
-    cron: '*/20 * * * *',
-    taskTemplate: { type: 'scheduled', budgetUsdLimit: '0.02', job: 'pulse.check' },
-  },
+  calendarChangeDigestEnabled(config)
+    ? CALENDAR_DIGEST_PULSE_SCHEDULE
+    : {
+        name: CALENDAR_DIGEST_PULSE_SCHEDULE.name,
+        cron: CALENDAR_DIGEST_PULSE_SCHEDULE.previousCron,
+        taskTemplate: CALENDAR_DIGEST_PULSE_SCHEDULE.taskTemplate,
+      },
   // The evening counterpart to the morning brief: looks at TOMORROW while
   // there is still time to react — a closed school, a cancelled standing
   // event, a dated obligation sitting in email but not on the calendar.
@@ -398,6 +402,7 @@ for (const s of scheduleSeed) {
     .where(and(eq(schedules.agentId, agent.id), eq(schedules.name, s.name)));
   const isHealthMonitor = s.name === ASSISTANT_HEALTH_MONITOR_SCHEDULE.name;
   if (isHealthMonitor && existing?.enabled === false) continue;
+  if (s.name === CALENDAR_DIGEST_PULSE_SCHEDULE.name && existing && !existing.enabled) continue;
   const definition = { cron: s.cron, taskTemplate: { ...s.taskTemplate } };
   const seedTemplateKey = `assistant.schedule.${s.name}`;
   const decision = decideScheduleSeed(existing ?? null, {

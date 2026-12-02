@@ -247,6 +247,7 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
       const owner = ownerQuery.docs[0];
       if (owner?.get('homeWeather') != null) tx.update(owner.ref, { homeWeather: null });
       if (ambient?.get('agentId') === agentId && ambient.get('sources.home')) tx.delete(ambientRef);
+      tx.delete(this.store.doc('calendarChangeDigests', agentId));
       const reset = erasedHouseholdCalendarConsent(currentConsent?.get('state.recoveryEpoch'));
       tx.set(consent, encodeRecord({ agentId, state: reset }));
       if (consentPreview.exists) tx.set(consentPreviewRef, encodeRecord(reset));

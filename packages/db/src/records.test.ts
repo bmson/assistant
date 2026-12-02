@@ -210,6 +210,9 @@ it('keeps portable record types compatible with all PostgreSQL tables', () => {
   expectTypeOf<Records['proactiveMoments']>().toEqualTypeOf<
     typeof schema.proactiveMoments.$inferSelect
   >();
+  expectTypeOf<Records['calendarChangeDigests']>().toEqualTypeOf<
+    typeof schema.calendarChangeDigests.$inferSelect
+  >();
   expectTypeOf<Records['calendarEventSnapshots']>().toEqualTypeOf<
     typeof schema.calendarEventSnapshots.$inferSelect
   >();

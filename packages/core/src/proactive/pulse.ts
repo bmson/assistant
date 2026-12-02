@@ -1263,6 +1263,7 @@ export interface PulseDeps {
   calendarReader?: BriefingCalendarReader;
   thanksgivingPackSources?: ThanksgivingPackSources;
   calendarEventReader?: CalendarEventReader;
+  observeCalendarDigest?: (ownerId: string, now: Date) => Promise<void>;
   emailThreadReader?: EmailThreadHeadReader;
   notifyOwner?: ProactiveNotifier;
   heartbeat?: () => Promise<void>;
@@ -1354,8 +1355,16 @@ export async function runPulse(
       heldBy: null,
     };
 
-    // Pacing first: when the pulse may not speak, there is no reason to spend a
-    // calendar read finding out what it would have said.
+    if (deps.observeCalendarDigest) {
+      await deps.heartbeat?.();
+      try {
+        await deps.observeCalendarDigest(agent.id, now);
+      } catch {
+        console.error('pulse: calendar digest observation unavailable');
+      }
+    }
+
+    // Pacing applies to interruptions. The quiet digest is already recorded.
     const gapStart = new Date(now.getTime() - MIN_GAP_MINUTES * 60_000);
     if ((await store.deliveredSince(agent.id, gapStart)) > 0) {
       result.heldBy = 'min-gap';

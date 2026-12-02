@@ -172,6 +172,7 @@ export interface ExecutorDeps {
   householdCalendarLink?: HouseholdCalendarConsumerLink;
   weeklyCareReader?: import('./care-read.js').WeeklyCareReader;
   calendarEventReader?: CalendarEventReader;
+  observeCalendarDigest?: (ownerId: string, now: Date) => Promise<void>;
   emailThreadReader?: EmailThreadHeadReader;
   repairRepositoryReader?: RepairRepositoryReader;
   weeklyReviewJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
