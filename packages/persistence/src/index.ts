@@ -4,6 +4,7 @@ export * from './application-chat.js';
 export * from './application-confirmation-ambiguous.js';
 export * from './application-confirmation-notice.js';
 export * from './application-confirmations.js';
+export * from './appointment-commitment.js';
 export * from './approval-authority.js';
 export * from './approval-policies.js';
 export * from './approvals.js';
