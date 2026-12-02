@@ -72,6 +72,7 @@ import {
   ownerAuthoredReadWindow,
   ownerAuthoredWindow,
   ownerIntentForResolvedRead,
+  quotedOwnerCalendarScope,
 } from './owner-intent.js';
 import {
   buildRequestChecklist,
@@ -87,7 +88,10 @@ async function admittedReadIntent(
   task: TaskRow,
   window: ModelMessage[],
   timeZone: string,
-  locale?: string,
+  sourceOptions: Pick<
+    Parameters<typeof resolveActiveReadIntent>[0],
+    'locale' | 'holidayCalendarId' | 'schoolCalendarIds' | 'schoolSenders'
+  >,
 ): Promise<ResolvedReadIntent> {
   if (
     task.type !== 'chat_turn' ||
@@ -106,8 +110,15 @@ async function admittedReadIntent(
   const text = typeof trigger?.payload?.text === 'string' ? trigger.payload.text : '';
   const admittedOwnerIntent = extractOwnerIntent({ text, trust: 'owner' });
   const ownerText = admittedOwnerIntent.ownerAuthoredText;
+  const quotedCalendarScope = quotedOwnerCalendarScope(text, admittedOwnerIntent);
   const unavailable = () =>
-    resolveActiveReadIntent({ text: ownerText, now: task.createdAt, timeZone, locale });
+    resolveActiveReadIntent({
+      text: ownerText,
+      now: task.createdAt,
+      timeZone,
+      ...sourceOptions,
+      quotedCalendarScope,
+    });
   if (
     trigger?.source !== 'chat' ||
     trigger.agentId !== task.agentId ||
@@ -183,7 +194,8 @@ async function admittedReadIntent(
       text: ownerText,
       now: task.createdAt,
       timeZone,
-      locale,
+      ...sourceOptions,
+      quotedCalendarScope,
       provenance: {
         agentId: task.agentId,
         conversationId: task.conversationId,
@@ -955,12 +967,13 @@ async function runSteps(deps: ExecutorDeps, task: TaskLease): Promise<ExecuteRes
   // instruction embeds the sender's own draft, whose free text could otherwise
   // trip the artifact/doc-URL heuristics and force docs.create over gmail.send.
   const isKnownReply = isKnownSenderReplyTask(task);
+  const sourceOptions = { ...deps.personalReadSources, locale: agent.locale };
   const resolvedReadIntent = await admittedReadIntent(
     persistence.executionContext,
     task,
     window,
     state.requestTimeZone ?? agent.timezone,
-    agent.locale,
+    sourceOptions,
   );
   const publicOnly = resolvedReadIntent.kind === 'public_activity';
   if (resolvedReadIntent.kind === 'public_activity' || resolvedReadIntent.kind === 'combined') {
@@ -1134,12 +1147,13 @@ async function runSteps(deps: ExecutorDeps, task: TaskLease): Promise<ExecuteRes
                 parent,
                 [],
                 state.requestTimeZone ?? agent.timezone,
-                agent.locale,
+                sourceOptions,
               )
             : resolveActiveReadIntent({
                 text: reply.text,
                 now: reply.createdAt,
                 timeZone: state.requestTimeZone ?? agent.timezone,
+                ...sourceOptions,
               });
         const disposition = publicActivityFollowupDisposition(
           resolvedReadIntent.public,
