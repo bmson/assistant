@@ -1,8 +1,13 @@
+import type { GroundedBill, GroundedBillWindow } from './grounded-bill.js';
+
 /** An owner-facing overnight observation, kept for a week of inspection. */
 export interface NewDreamNote {
   kind: 'footnote' | 'anticipation';
   content: string;
   expiresAt: Date;
+  /** Grounded nominations have one immutable slot per owner and morning. */
+  id?: string;
+  refIds?: string[];
 }
 
 /**
@@ -30,6 +35,12 @@ export interface DreamRepository {
     since: Date,
     limit: number,
   ): Promise<Array<{ summary: string; status: string }>>;
+  groundedBill(
+    agentId: string,
+    channelMessageId: string,
+    window: GroundedBillWindow,
+  ): Promise<GroundedBill | null>;
+  billNomination(agentId: string, window: GroundedBillWindow): Promise<GroundedBill | null>;
   /** Record the night's notes once per dream task, so a retried run converges. */
   addNotes(agentId: string, taskId: string, notes: NewDreamNote[]): Promise<void>;
 }
