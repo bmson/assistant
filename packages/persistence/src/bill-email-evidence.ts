@@ -167,3 +167,8 @@ export function emailBillStatus(
   if (conflictingEvidence) return { kind: 'conflicting-evidence' };
   return paidSourceKey ? { kind: 'paid', sourceKey: paidSourceKey } : { kind: 'due' };
 }
+
+/** One admitted invoice is one owner-facing moment across producers. */
+export function billDueMomentKey(identity: string): string {
+  return `bill-due:${identity}`;
+}
