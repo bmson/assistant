@@ -914,6 +914,8 @@ final class APIClientRetryTests: XCTestCase {
         XCTAssertEqual(reopened.snoozedUntil, deadline)
         XCTAssertEqual(expired.status, .active)
         XCTAssertEqual(expired.version, 1)
+        XCTAssertEqual(expired.operationId, snooze.operationId)
+        XCTAssertEqual(expired.snoozedUntil, deadline)
         XCTAssertEqual(completed.status, .done)
         XCTAssertEqual(readback.status, .done)
         XCTAssertEqual(readback.operationId, done.operationId)

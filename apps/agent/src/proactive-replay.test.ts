@@ -1262,7 +1262,14 @@ describe('frozen proactive replay', () => {
           ).toBeNull();
           expect(await readOrDecide({ ...target, conversationId: randomUUID() })).toBeNull();
           clock = new Date('2026-12-12T16:15:00.000Z');
-          expect(await readOrDecide(target)).toMatchObject({ status: 'active', version: 1 });
+          const expired = await readOrDecide(target);
+          expect(expired).toMatchObject({
+            status: 'active',
+            version: 1,
+            operationId: snooze.operationId,
+            snoozedUntil: '2026-12-12T16:15:00.000Z',
+          });
+          expect(await readOrDecide({ ...target, choice: snooze })).toEqual(expired);
           const done = { operationId: randomUUID(), decision: 'done', expectedVersion: 1 } as const;
           const doneReceipt = await readOrDecide({ ...target, choice: done });
           expect(doneReceipt).toMatchObject({
