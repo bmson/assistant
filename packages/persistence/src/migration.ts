@@ -8,6 +8,7 @@ import {
 import { homeWeatherSettings } from './home-weather.js';
 import { householdCalendarConsent } from './household-calendar-consent.js';
 import { householdHandoffRecord } from './household-handoff.js';
+import { householdMailConsent } from './household-mail-consent.js';
 import {
   ownerCallGrantOperationMatchesSlot,
   parseOwnerCallGrantOperation,
@@ -52,6 +53,12 @@ export function portableSignal(record: MigrationRecord) {
  * here so a manifest cannot claim completeness while silently omitting it.
  */
 export const MIGRATION_TABLES = [
+  {
+    table: 'household_mail_consents',
+    collection: 'householdMailConsentRecords',
+    id: 'agent_id',
+    scope: 'agent',
+  },
   {
     table: 'household_calendar_consents',
     collection: 'householdCalendarConsentRecords',
@@ -1128,6 +1135,16 @@ export function validateMigrationReferences(
         state.recoveryEpoch !== undefined
       )
         throw new Error('Household Calendar transfer must carry a scoped consent reset.');
+    }
+    if (record.table === 'household_mail_consents') {
+      const state = householdMailConsent.parse(decodedData(record).state);
+      if (
+        record.id !== sourceAgentId ||
+        record.data.agentId !== sourceAgentId ||
+        state.participant !== null ||
+        state.invitation !== null
+      )
+        throw new Error('Household Mail transfer must carry a scoped consent reset.');
     }
     if (record.table === 'weekly_care_plans') {
       const plan = weeklyCarePlanRecord.parse(decodedData(record).record);

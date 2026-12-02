@@ -84,6 +84,7 @@ const files = [
   'apps/web/lib/family-occasions.integration.test.ts',
   'apps/web/lib/google-household-calendar.integration.test.ts',
   'apps/web/lib/household-calendar-consent.integration.test.ts',
+  'apps/web/lib/household-mail-consent.integration.test.ts',
   'apps/web/lib/school-rhythm.integration.test.ts',
   'apps/agent/src/c5-family-calendar-scope.integration.test.ts',
   'apps/agent/src/firestore-watches.test.ts',

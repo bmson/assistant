@@ -6,7 +6,7 @@ import {
 import { and, eq, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { lockOutsideErasure } from './household-calendar-consent.js';
-import { householdMailConsents as records } from './schema.js';
+import { agents, householdMailConsents as records } from './schema.js';
 
 export function createPostgresHouseholdMailConsentRepository(
   db: Db,
@@ -63,4 +63,24 @@ export async function scrubPostgresHouseholdMailConsent(
     .update(records)
     .set({ state: emptyHouseholdMailConsent(epoch) })
     .where(eq(records.agentId, ownerId));
+}
+
+/** Scrub a quiescent restored installation before admitting the new epoch. */
+export async function prepareRestoredHouseholdMailConsent(db: Db, ownerId: string, epoch: string) {
+  const state = householdMailConsent.parse(emptyHouseholdMailConsent(epoch));
+  await db.transaction(async (tx) => {
+    const owners = await tx.select({ id: agents.id }).from(agents).limit(2).for('update');
+    if (owners.length !== 1 || owners[0]?.id !== ownerId)
+      throw new Error('Mail recovery requires the restored installation owner.');
+    await lockOutsideErasure(tx, ownerId);
+    const [prior] = await tx
+      .select({ epoch: sql<string | null>`${records.state}->>'epoch'` })
+      .from(records)
+      .where(eq(records.agentId, ownerId));
+    if (prior?.epoch === epoch) throw new Error('Recovery requires a fresh mail epoch.');
+    await tx
+      .insert(records)
+      .values({ agentId: ownerId, state })
+      .onConflictDoUpdate({ target: records.agentId, set: { state } });
+  });
 }

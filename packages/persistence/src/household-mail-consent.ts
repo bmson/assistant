@@ -41,3 +41,7 @@ export interface HouseholdMailConsentRepository {
 export function emptyHouseholdMailConsent(epoch: string): HouseholdMailConsent {
   return { epoch, revision: randomUUID(), invitation: null, participant: null };
 }
+
+export function portableHouseholdMailConsent(): HouseholdMailConsent {
+  return emptyHouseholdMailConsent(randomUUID());
+}

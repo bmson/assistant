@@ -316,6 +316,10 @@ it('applies 151 and 152 on populated 150 and preserves earlier records on repeat
             hash: 'd39f313f6fd29ab38138a23d0cfe71a545dff6d86343fd08f22cc6e57a4094ad',
             at: '1795749565065',
           },
+          {
+            hash: '4df4b8ac44b5075af58a53c5b6af193ff475f45e18773c432c2fa5a00a083127',
+            at: '1795753810167',
+          },
         ];
         await migrateLatest();
         expect(await ledger()).toEqual(upgraded);

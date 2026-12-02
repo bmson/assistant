@@ -1,6 +1,10 @@
-import { type HouseholdMailConsentRepository, householdMailConsent } from '@assistant/persistence';
+import {
+  emptyHouseholdMailConsent,
+  type HouseholdMailConsentRepository,
+  householdMailConsent,
+} from '@assistant/persistence';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
-import { encodeRecord, type InstallationStore } from './store.js';
+import { documentKey, encodeRecord, type InstallationStore } from './store.js';
 
 export function createFirestoreHouseholdMailConsentRepository(
   store: InstallationStore,
@@ -36,4 +40,31 @@ export function createFirestoreHouseholdMailConsentRepository(
         return true;
       }),
   };
+}
+
+/** Scrub a quiescent restored installation before admitting the new epoch. */
+export async function prepareRestoredHouseholdMailConsent(
+  store: InstallationStore,
+  ownerId: string,
+  epoch: string,
+) {
+  const state = householdMailConsent.parse(emptyHouseholdMailConsent(epoch));
+  await store.db.runTransaction(async (tx) => {
+    await assertPrivacyErasureInactiveInTransaction(tx, store, ownerId);
+    const ref = store.doc('householdMailConsentRecords', ownerId);
+    const [owners, prior] = await Promise.all([
+      tx.get(store.collection('agents').limit(2)),
+      tx.get(ref),
+    ]);
+    if (
+      owners.size !== 1 ||
+      owners.docs[0]?.id !== documentKey(ownerId) ||
+      owners.docs[0]?.get('id') !== ownerId ||
+      (prior.exists && prior.get('agentId') !== ownerId)
+    )
+      throw new Error('Mail recovery requires the restored installation owner.');
+    if (prior.get('state.epoch') === epoch)
+      throw new Error('Recovery requires a fresh mail epoch.');
+    tx.set(ref, encodeRecord({ agentId: ownerId, state }));
+  });
 }
