@@ -1,5 +1,10 @@
 import { Buffer } from 'node:buffer';
 import type { AppendMessageInput } from './contracts.js';
+import type {
+  EmailReplyScanPage,
+  EmailReplyScanScope,
+  SentReplySettlement,
+} from './email-reply-commitment.js';
 import type { Records } from './records.js';
 import type {
   SecurityIncidentAttentionCandidate,
@@ -400,6 +405,7 @@ export interface EmailAdmissionCommitInput {
   scoreClaimToken: string;
   source: EmailAdmissionSource;
   finalizedIngest: NewEmailIngest;
+  trackReplyRequest?: true;
   observers: readonly EmailObserverIdentity[];
   expectedPrivacyGeneration: string | null;
   lease?: EmailSyncLease;
@@ -450,6 +456,14 @@ export interface EmailSyncLease {
  */
 export interface EmailSyncRepository {
   readonly kind: 'email-sync-repository';
+  listLinkedEmailReplies?(scope: EmailReplyScanScope, limit: number): Promise<EmailReplyScanPage>;
+  saveLinkedEmailReplyScan?(
+    scope: EmailReplyScanScope,
+    after: string | null,
+    lease: EmailSyncLease,
+  ): Promise<void>;
+  settleSentReply?(input: SentReplySettlement): Promise<boolean>;
+
   /** Privacy-erasure generation captured before provider-backed source reads. */
   privacyObservationFence?(agentId: string): Promise<string | null>;
   /** The owner agent, its name for the From header, and the mailbox it syncs. */
