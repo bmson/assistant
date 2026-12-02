@@ -183,7 +183,7 @@ describe('workspace migration format', () => {
 
   it('enumerates the complete PostgreSQL schema without duplicate tables', async () => {
     const { MIGRATION_TABLES } = await import('./migration.js');
-    expect(MIGRATION_TABLES).toHaveLength(103);
+    expect(MIGRATION_TABLES).toHaveLength(104);
     expect(new Set(MIGRATION_TABLES.map(({ table }) => table))).toHaveProperty(
       'size',
       MIGRATION_TABLES.length,
@@ -202,6 +202,7 @@ describe('workspace migration format', () => {
         'phone_calendar_sharing',
         'google_calendar_connections',
         'google_household_calendar_choices',
+        'school_rhythms',
         'google_household_attribution',
         'household_calendar_consents',
         'household_handoffs',

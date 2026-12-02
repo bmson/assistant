@@ -45,6 +45,7 @@ import {
   ownerCard,
   recallSurfaces,
   savedPlaces,
+  schoolRhythms,
   securityIncidentAttention,
   securityIncidentSources,
   securityIncidents,
@@ -300,6 +301,7 @@ async function ensureActiveErasure(db: Db, agentId: string): Promise<void> {
       .where(eq(googleHouseholdAttribution.agentId, agentId));
     await tx.delete(householdHandoffs).where(eq(householdHandoffs.agentId, agentId));
     await tx.delete(savedPlaces).where(eq(savedPlaces.agentId, agentId));
+    await tx.delete(schoolRhythms).where(eq(schoolRhythms.agentId, agentId));
     await tx
       .delete(ambientSnapshots)
       .where(and(eq(ambientSnapshots.agentId, agentId), sql`${ambientSnapshots.sources} ? 'home'`));

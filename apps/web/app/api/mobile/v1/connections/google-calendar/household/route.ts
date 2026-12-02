@@ -6,15 +6,27 @@ import {
   householdCalendarSaveRole,
 } from '@assistant/application/google-household-calendar';
 import { readBoundedJson } from '@assistant/application/http-body';
+import { SchoolRhythmChanged } from '@assistant/application/school-rhythm';
 import { loadConfig } from '@assistant/config';
+import { schoolChildId, schoolRhythmInput } from '@assistant/persistence';
+import { z } from 'zod';
 import { getGoogleHouseholdCalendarService } from '@/lib/google-calendar-connection-runtime';
-import { householdCalendarConsentRuntime } from '@/lib/server';
+import { getSchoolRhythmService, householdCalendarConsentRuntime } from '@/lib/server';
 import { authenticateMobileOwner, mobileJson, mobileUnauthorized } from '@/mobile-auth';
+
+const schoolMutation = z
+  .object({
+    schoolChildId,
+    expectedRevision: z.string().uuid().nullable(),
+    expectedAuthority: z.string().max(110).nullable(),
+    settings: schoolRhythmInput.nullable(),
+  })
+  .strict();
 
 export const dynamic = 'force-dynamic';
 
 function unavailable(error: unknown) {
-  if (error instanceof HouseholdCalendarConflict)
+  if (error instanceof HouseholdCalendarConflict || error instanceof SchoolRhythmChanged)
     return mobileJson({ state: 'changed' }, { status: 409 });
   return mobileJson({ state: 'unavailable' }, { status: 503 });
 }
@@ -53,6 +65,12 @@ export async function GET(request: Request): Promise<Response> {
   if (!owner) return mobileUnauthorized();
   const query = new URL(request.url).searchParams;
   try {
+    if (query.has('schoolChildId')) {
+      if (!capabilities(request)[2]) return mobileJson({ state: 'unavailable' }, { status: 404 });
+      const child = schoolChildId.safeParse(query.get('schoolChildId'));
+      if (!child.success) return mobileJson({ error: 'Invalid child' }, { status: 400 });
+      return mobileJson(await getSchoolRhythmService().setup(owner.ownerId, child.data));
+    }
     const service = getGoogleHouseholdCalendarService();
     if (capabilities(request)[2] && query.get('householdRoles') === '1')
       return mobileJson(await service.roleSetup(owner.ownerId));
@@ -80,6 +98,26 @@ export async function PUT(request: Request): Promise<Response> {
   const body = await readBoundedJson(request);
   if (!body.ok) return mobileJson({ error: body.error }, { status: body.status });
   const [supportsExtended, supportsBindings, supportsDriver] = capabilities(request);
+  if (body.value && typeof body.value === 'object' && 'schoolChildId' in body.value) {
+    if (!supportsDriver) return mobileJson({ state: 'unavailable' }, { status: 404 });
+    const school = schoolMutation.safeParse(body.value);
+    if (!school.success)
+      return mobileJson({ error: 'Invalid school hours or adjustments' }, { status: 400 });
+    try {
+      const { schoolChildId: childId, expectedRevision, expectedAuthority, settings } = school.data;
+      return mobileJson(
+        await getSchoolRhythmService().save(
+          owner.ownerId,
+          childId,
+          expectedRevision,
+          expectedAuthority,
+          settings,
+        ),
+      );
+    } catch (error) {
+      return unavailable(error);
+    }
+  }
   const role = supportsDriver ? householdCalendarSaveRole.safeParse(body.value) : undefined;
   if (role?.success) {
     try {

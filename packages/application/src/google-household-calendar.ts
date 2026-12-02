@@ -320,6 +320,17 @@ export function createGoogleHouseholdCalendarService(
   }
 
   return {
+    async schoolSources(ownerId: string) {
+      const { roster, accountEmail, household, assertCurrent } = await open(ownerId);
+      if (!roster.complete) return [];
+      const selected = new Set(
+        household?.choices.filter(({ purpose }) => purpose === 'school').map(({ id }) => id),
+      );
+      await assertCurrent();
+      return roster.calendars
+        .filter((calendar) => selected.has(calendar.id) && canShowDetails(calendar, accountEmail))
+        .map(({ id, name }) => ({ id, name }));
+    },
     roleSetup,
     async saveRole(ownerId: string, input: z.infer<typeof householdCalendarSaveRole>) {
       const setup = await roleSetup(ownerId, input);

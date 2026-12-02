@@ -110,6 +110,7 @@ import {
   profileMemoryCommands,
 } from '@assistant/application/profile';
 import { getProviderBilling } from '@assistant/application/provider-billing';
+import { createSchoolRhythmService } from '@assistant/application/school-rhythm';
 import {
   createPostgresSettingsPersistence,
   createSettingsFacade,
@@ -179,6 +180,7 @@ import {
   createPostgresRecallSurfacingRepository,
   createPostgresResearchAssignmentRepository,
   createPostgresSavedPlacesRepository,
+  createPostgresSchoolRhythmRepository,
   createPostgresSelfRepairRepository,
   createPostgresTaskDiscoveryRepository,
   createPostgresToolExecutionRepository,
@@ -206,6 +208,7 @@ import {
   createFirestoreProactiveCanaryRepository,
   createFirestoreProfileMemoryCommandPersistence,
   createFirestoreSavedPlacesRepository,
+  createFirestoreSchoolRhythmRepository,
   createFirestoreSettingsPersistence,
   createInstallationStore,
   FirestoreActiveJobLookup,
@@ -2443,20 +2446,7 @@ export function getGoogleHouseholdCalendarService() {
       };
     },
     googleHouseholdExtendedPurposesReady(loadConfig()),
-    async (ownerId) => {
-      const config = loadConfig();
-      if (config.PERSISTENCE_DRIVER === 'firestore') {
-        if (config.FIRESTORE_AGENT_ID !== ownerId) return [];
-        const people = await new FirestoreProfilePeopleReadRepository(
-          getFirestoreInstallationStore(),
-          ownerId,
-        ).listContacts();
-        return people.filter((person) => !('agentId' in person) || person.agentId === ownerId);
-      }
-      const db = getDb();
-      if ((await assertPostgresInstallationOwner(db)) !== ownerId) return [];
-      return createPostgresProfilePeopleReadRepository(db, ownerId).listContacts();
-    },
+    listOwnerHouseholdContacts,
     ownSourcesOnly,
   );
 }
@@ -2490,6 +2480,42 @@ export async function getFamilyOccasionCalendarClaims(ownerId: string) {
       }),
     ownerId,
   );
+}
+
+async function listOwnerHouseholdContacts(ownerId: string) {
+  const config = loadConfig();
+  if (config.PERSISTENCE_DRIVER === 'firestore') {
+    if (config.FIRESTORE_AGENT_ID !== ownerId) return [];
+    const people = await new FirestoreProfilePeopleReadRepository(
+      getFirestoreInstallationStore(),
+      ownerId,
+    ).listContacts();
+    return people.filter((person) => !('agentId' in person) || person.agentId === ownerId);
+  }
+  const db = getDb();
+  if ((await assertPostgresInstallationOwner(db)) !== ownerId) return [];
+  return createPostgresProfilePeopleReadRepository(db, ownerId).listContacts();
+}
+
+export function getSchoolRhythmService() {
+  const config = loadConfig();
+  if (!config.GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED) throw new Error('School planning unavailable');
+  const store = config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreInstallationStore() : null;
+  const places = store
+    ? createFirestoreSavedPlacesRepository(store)
+    : createPostgresSavedPlacesRepository(getDb());
+  return createSchoolRhythmService({
+    repository: store
+      ? createFirestoreSchoolRhythmRepository(store)
+      : createPostgresSchoolRhythmRepository(getDb()),
+    connections: googleCalendarConnectionRuntime().repository,
+    contacts: listOwnerHouseholdContacts,
+    schoolSources: (ownerId) => getGoogleHouseholdCalendarService().schoolSources(ownerId),
+    schoolPlaces: async (ownerId) =>
+      (await places.list(ownerId)).places
+        .filter(({ details }) => details.category === 'school')
+        .map(({ id, details }) => ({ id, name: details.label })),
+  });
 }
 
 /** Read one configured-owner MCP reference. Credentials are never returned to diagnostics. */
