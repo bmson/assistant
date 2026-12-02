@@ -129,6 +129,32 @@ export interface PulseBookingSourceFence {
   version: number;
 }
 export const PULSE_TRIP_BOOKING_SCAN_LIMIT = 2_000;
+export const PULSE_TRIP_PROPOSAL_HISTORY_LIMIT = 40;
+
+export function tripPackMomentKey(bookingKey: string, version?: number): string {
+  return `trip-pack:${bookingKey}${version === undefined ? '' : `:r${version}`}`;
+}
+
+/** Evaluate owner decision history inside admission, after checking the booking revision. */
+export function tripPackMayPublish(
+  current: { lifecycle: string; version: number; departure: Date },
+  previous: readonly Pick<Records['suggestions'], 'status' | 'bookingVersion' | 'expiresAt'>[],
+): boolean {
+  if (!previous.length) return true;
+  if (
+    current.lifecycle !== 'rescheduled' ||
+    previous.length > PULSE_TRIP_PROPOSAL_HISTORY_LIMIT ||
+    previous.some(
+      (proposal) =>
+        !['superseded', 'accepted', 'expired'].includes(proposal.status) ||
+        proposal.bookingVersion === null ||
+        proposal.bookingVersion >= current.version,
+    )
+  )
+    return false;
+  const latest = [...previous].sort((a, b) => (b.bookingVersion ?? 0) - (a.bookingVersion ?? 0))[0];
+  return latest !== undefined && latest.expiresAt.getTime() !== current.departure.getTime();
+}
 
 export interface PulseCommitment {
   id: string;
@@ -217,7 +243,10 @@ export function validatePulseNotice(input: PulseNoticeInput): void {
       !/^[a-f0-9]{64}$/.test(source.bookingKey) ||
       !Number.isSafeInteger(source.version) ||
       source.version < 1 ||
-      input.moment.key !== `trip-pack:${source.bookingKey}` ||
+      ![
+        tripPackMomentKey(source.bookingKey),
+        tripPackMomentKey(source.bookingKey, source.version),
+      ].includes(input.moment.key) ||
       input.suggestion?.sourceRef !== input.moment.key
     )
       throw new Error('Invalid Pulse trip booking binding');
