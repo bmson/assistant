@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import type { OwnerCalendarScope } from './calendar-scope.js';
 import {
   detectPersonalReadRequest,
   type PersonalReadRequest,
@@ -120,6 +121,11 @@ export interface ResolveActiveReadIntentInput {
   text: string;
   now: Date;
   timeZone: string;
+  locale?: string;
+  quotedCalendarScope?: OwnerCalendarScope;
+  holidayCalendarId?: string;
+  schoolCalendarIds?: readonly string[];
+  schoolSenders?: readonly string[];
   provenance?: Omit<VerifiedReadProvenance, 'basisMessageIds'>;
   ownerTurns?: readonly VerifiedOwnerReadTurn[];
   previousPublic?: PublicActivityScopeData;
@@ -270,7 +276,15 @@ export function resolveActiveReadIntent(input: ResolveActiveReadIntentInput): Re
   if (!publicRequest) {
     const personal = detectPersonalReadRequest(
       input.personalHistory ?? [{ role: 'user', content: text }],
-      { now: input.now, timeZone: input.timeZone },
+      {
+        now: input.now,
+        timeZone: input.timeZone,
+        locale: input.locale,
+        quotedCalendarScope: input.quotedCalendarScope,
+        holidayCalendarId: input.holidayCalendarId,
+        schoolCalendarIds: input.schoolCalendarIds,
+        schoolSenders: input.schoolSenders,
+      },
     );
     return personal ? { kind: 'personal', personal } : { kind: 'none' };
   }
@@ -435,6 +449,7 @@ export function resolveActiveReadIntent(input: ResolveActiveReadIntentInput): Re
     const personal = detectPersonalReadRequest([{ role: 'user', content: personalTemporal }], {
       now: new Date(scope.clock.referenceAt),
       timeZone: scope.clock.timeZone,
+      locale: input.locale,
     });
     if (personal)
       return {
