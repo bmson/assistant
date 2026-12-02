@@ -137,10 +137,10 @@ describe('C2 school-form admission', () => {
               },
             };
           };
-          const config = {
+          const config: EmailSyncDeps['config'] = {
             ...loadConfig(),
-            GMAIL_SYNC_ENABLED: 'true' as const,
-            EMAIL_INGEST_MODE: 'direct' as const,
+            GMAIL_SYNC_ENABLED: 'true',
+            EMAIL_INGEST_MODE: 'direct',
             ASSISTANT_MODULES: ['google'],
             SCHOOL_FORM_ISSUERS: [school, anotherSchool],
             OWNER_EMAIL: ownerAddress,
