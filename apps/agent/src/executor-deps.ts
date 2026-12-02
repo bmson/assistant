@@ -1,8 +1,14 @@
 import { estimatedCostApprovalEnabled } from '@assistant/config';
 import { type ExecutorDeps, firestoreCodeJobUnavailable } from '@assistant/core';
 import { mapKitCredentials } from '@assistant/core/maps';
-import { createPostgresSavedPlacesRepository } from '@assistant/db';
-import { createFirestoreSavedPlacesRepository } from '@assistant/firestore';
+import {
+  assertPostgresInstallationOwner,
+  createPostgresSavedPlacesRepository,
+} from '@assistant/db';
+import {
+  assertFirestoreInstallationOwner,
+  createFirestoreSavedPlacesRepository,
+} from '@assistant/firestore';
 import { calendarModule, googleModule } from '@assistant/modules';
 import {
   type FinalChannelDeliveryResult,
@@ -11,6 +17,7 @@ import {
   readPhoneCalendars,
 } from '@assistant/persistence';
 import {
+  eveningCalendarChangesReader,
   gmailThreadHeadReader,
   listEventsInWindow,
   readCalendarEvent,
@@ -50,6 +57,15 @@ export function executorDeps(deps: AgentDeps): ExecutorDeps {
   const calendarReadClient = () => {
     const google = deps.modules.requireExports(googleModule);
     return google.configured() ? google : deps.modules.requireExports(calendarModule);
+  };
+  const assertEveningCalendarOwner = async (agentId: string) => {
+    if (deps.config.PERSISTENCE_DRIVER === 'firestore') {
+      if (!deps.firestoreStore || agentId !== deps.config.FIRESTORE_AGENT_ID)
+        throw new Error('Evening Calendar owner is unavailable');
+      await assertFirestoreInstallationOwner(deps.firestoreStore, agentId);
+    } else {
+      await assertPostgresInstallationOwner(deps.db, agentId);
+    }
   };
   return {
     db: deps.db,
@@ -130,6 +146,28 @@ export function executorDeps(deps: AgentDeps): ExecutorDeps {
       const client = calendarReadClient();
       if (!client.configured()) return null;
       return readCalendarEvent(client, input);
+    },
+    eveningCalendarReader: {
+      list: async (input) => {
+        const client = calendarReadClient();
+        if (!client.configured()) return { events: [], complete: false };
+        await assertEveningCalendarOwner(input.agentId);
+        const result = await eveningCalendarChangesReader(client, deps.config.OWNER_EMAIL).list(
+          input,
+        );
+        await assertEveningCalendarOwner(input.agentId);
+        return result;
+      },
+      current: async (input) => {
+        const client = calendarReadClient();
+        if (!client.configured()) return null;
+        await assertEveningCalendarOwner(input.agentId);
+        const result = await eveningCalendarChangesReader(client, deps.config.OWNER_EMAIL).current(
+          input,
+        );
+        await assertEveningCalendarOwner(input.agentId);
+        return result;
+      },
     },
     // Under Firestore, a job that still needs PostgreSQL completes benignly
     // (a task imported or queued before its port landed) rather than failing

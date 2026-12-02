@@ -383,6 +383,92 @@ describe('Evening look-ahead through the ordinary scheduler', () => {
           const builtInPlan = plan.mock.calls.find(([, options]) => options.taskId === quietId);
           expect(builtInPlan?.[1].prompt).toContain('calendar.list_events');
           expect(builtInPlan?.[1].prompt).toContain('gmail.search');
+
+          // The same normal executor and notice repository now receive a
+          // synthetic Google exception and fresh point read.
+          const regularEvent = {
+            calendarId: 'owner@example.test',
+            eventId: 'choir-exception',
+            recurringEventId: 'choir-series',
+            summary: 'Choir rehearsal',
+            calendar: 'Owner calendar',
+            originalStartTime: DEADLINE.toISOString(),
+            start: DEADLINE.toISOString(),
+            end: '2026-11-02T03:00:00Z',
+            status: 'confirmed',
+            allDay: false,
+          };
+          const movedEvent = {
+            ...regularEvent,
+            start: '2026-11-03T17:00:00Z',
+            end: '2026-11-03T18:00:00Z',
+          };
+          const calendarList = vi.fn(async () => ({ events: [movedEvent], complete: true }));
+          const calendarCurrent = vi.fn(async () => movedEvent);
+          deps.eveningCalendarReader = { list: calendarList, current: calendarCurrent };
+
+          calendarList.mockResolvedValueOnce({ events: [regularEvent], complete: true });
+          await executeLegacy(await takeOccurrence(13));
+          calendarList.mockResolvedValueOnce({ events: [movedEvent], complete: false });
+          await executeLegacy(await takeOccurrence(14));
+          expect(calendarCurrent).not.toHaveBeenCalled();
+          expect(await readCards()).toHaveLength(1);
+
+          calendarCurrent.mockResolvedValueOnce(regularEvent);
+          await executeLegacy(await takeOccurrence(15));
+          calendarCurrent.mockRejectedValueOnce(new Error('provider permission withdrawn'));
+          await executeLegacy(await takeOccurrence(16));
+          expect(await readCards()).toHaveLength(1);
+
+          calendarCurrent.mockImplementationOnce(async () => {
+            await editSchedule({ enabled: false });
+            return movedEvent;
+          });
+          await executeLegacy(await takeOccurrence(17));
+          expect(await readCards()).toHaveLength(1);
+
+          await executeLegacy(await takeOccurrence(18));
+          await executeLegacy(await takeOccurrence(19));
+          const withMove = await readCards();
+          expect(withMove).toHaveLength(2);
+          expect(withMove.flatMap((message) => message.parts)).toContainEqual({
+            type: 'data-card',
+            data: expect.objectContaining({
+              kind: 'proactive-alert',
+              category: 'event',
+              urgencyLabel: 'Moved',
+              title: 'Choir rehearsal',
+              details: [
+                { label: 'Originally', value: 'Sunday, November 1, 2026 at 6:00 PM PST' },
+                { label: 'Now', value: 'Tuesday, November 3, 2026 at 9:00 AM PST' },
+              ],
+            }),
+          });
+
+          // Sunday evening is 25 hours after Saturday evening at the DST boundary.
+          const cancelledEvent = {
+            ...regularEvent,
+            status: 'cancelled',
+            summary: '',
+            originalStartTime: '2026-11-02',
+            start: '',
+            end: '',
+          };
+          calendarList.mockResolvedValue({ events: [cancelledEvent], complete: true });
+          calendarCurrent.mockResolvedValue(cancelledEvent);
+          await executeLegacy(await takeOccurrence(25 * 60));
+          const withCancellation = await readCards();
+          expect(withCancellation).toHaveLength(3);
+          expect(withCancellation.flatMap((message) => message.parts)).toContainEqual({
+            type: 'data-card',
+            data: expect.objectContaining({
+              category: 'event',
+              urgencyLabel: 'Cancelled',
+              title: 'Recurring calendar event',
+              details: [{ label: 'Originally', value: 'Monday, November 2, 2026' }],
+            }),
+          });
+          expect(notifyOwner).not.toHaveBeenCalled();
         } finally {
           vi.useRealTimers();
           if (postgres) await postgres.close();
@@ -390,7 +476,7 @@ describe('Evening look-ahead through the ordinary scheduler', () => {
           vi.unstubAllEnvs();
         }
       },
-      60_000,
+      90_000,
     );
   }
 });

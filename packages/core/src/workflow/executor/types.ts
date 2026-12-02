@@ -19,6 +19,7 @@ import type { DocumentProcessorConfig } from '../../memory/document-processor.js
 import type { WorkspaceReader } from '../../memory/import.js';
 import type { ReminderSportsScoreboardReader } from '../../memory/jobs.js';
 import type { ModelRouter } from '../../model-router/router.js';
+import type { EveningCalendarReader } from '../../proactive/evening-calendar.js';
 import type { BriefingCalendarReader, CalendarEventReader } from '../briefing.js';
 import type { OutdoorCalendarReader, OutdoorVenueDependencies } from '../outdoor-event-weather.js';
 import type { OwnerIntent } from '../owner-intent.js';
@@ -167,6 +168,7 @@ export interface ExecutorDeps {
   outdoorCalendarReader?: OutdoorCalendarReader;
   outdoorVenue?: OutdoorVenueDependencies;
   calendarEventReader?: CalendarEventReader;
+  eveningCalendarReader?: EveningCalendarReader;
   emailThreadReader?: EmailThreadHeadReader;
   repairRepositoryReader?: RepairRepositoryReader;
   /** True only when the active dispatcher exposes the bound cancellation tool. */

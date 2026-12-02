@@ -1382,6 +1382,73 @@ export async function readCalendarEvent(
   return event;
 }
 
+/**
+ * The configured owner calendar is the only source for this evening slice.
+ * Request unexpanded exceptions without a start-time filter so a move out of
+ * tomorrow remains discoverable from its provider-recorded original start.
+ */
+export function eveningCalendarChangesReader(client: GoogleClient, ownerEmail: string) {
+  const calendarId = ownerEmail.trim().toLowerCase();
+  async function readSource(signal: AbortSignal) {
+    if (!calendarId) return null;
+    const row = await fetchOutdoorCalendarSource(client, calendarId, signal);
+    if (
+      row.id?.toLowerCase() !== calendarId ||
+      row.deleted === true ||
+      !['reader', 'writer', 'owner'].includes(row.accessRole ?? '') ||
+      (row.dataOwner && row.dataOwner.toLowerCase() !== calendarId)
+    )
+      return null;
+    return {
+      id: row.id,
+      name: row.summary ?? 'Owner calendar',
+      primary: row.primary === true,
+      accessRole: row.accessRole ?? 'reader',
+      timeZone: row.timeZone,
+    };
+  }
+  return {
+    async list({ updatedSince, signal }: { updatedSince: Date; signal: AbortSignal }) {
+      const calendar = await readSource(signal);
+      if (!calendar) return { events: [], complete: false };
+      const params = new URLSearchParams({
+        updatedMin: updatedSince.toISOString(),
+        singleEvents: 'false',
+        showDeleted: 'true',
+        maxResults: '250',
+        fields:
+          'nextPageToken,items(id,summary,start,end,status,recurringEventId,originalStartTime)',
+      });
+      const events: ReturnType<typeof normalizeEvent>[] = [];
+      const seen = new Set<string>();
+      for (let pageIndex = 0; pageIndex < 4 && !signal.aborted; pageIndex++) {
+        const page = await client.api<{ items?: RawEvent[]; nextPageToken?: string }>(
+          `${CAL}/calendars/${encodeURIComponent(calendar.id)}/events?${params}`,
+          { signal },
+        );
+        for (const raw of page.items ?? []) {
+          if (raw.id && raw.recurringEventId && raw.originalStartTime)
+            events.push(normalizeEvent(raw, calendar));
+        }
+        if (!page.nextPageToken)
+          return (await readSource(signal))
+            ? { events, complete: true }
+            : { events: [], complete: false };
+        if (seen.has(page.nextPageToken)) break;
+        seen.add(page.nextPageToken);
+        params.set('pageToken', page.nextPageToken);
+      }
+      return { events: [], complete: false };
+    },
+    async current(input: { calendarId: string; eventId: string; signal?: AbortSignal }) {
+      const signal = input.signal ?? AbortSignal.timeout(5000);
+      if (input.calendarId.toLowerCase() !== calendarId || !(await readSource(signal))) return null;
+      const event = await readCalendarEvent(client, { ...input, signal });
+      return (await readSource(signal)) ? event : null;
+    },
+  };
+}
+
 export async function listEventsInWindow(
   client: GoogleClient,
   opts: { timeMin: Date; timeMax: Date; maxResults?: number },
