@@ -30,6 +30,7 @@ import {
   prepareDeliverySignal,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
+  vehicleServiceFromMail,
 } from '@assistant/persistence';
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, not, or, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
@@ -2410,6 +2411,8 @@ export function createPostgresEmailSyncRepository(
             }
           }
         }
+        const service = vehicleServiceFromMail(ingest, sourceText, sourceId);
+        if (service) await txDb.insert(signals).values({ ...service, record: service });
         const observerIds: string[] = [];
         for (const observer of snapshot) {
           const id = emailObserverWorkId(

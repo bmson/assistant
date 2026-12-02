@@ -1170,7 +1170,8 @@ export function validateMigrationReferences(
           next?.validFrom === signal.validTo &&
           (signal.kind === 'delivery'
             ? next?.kind === 'delivery' && isDeliveryReplacement(signal, next)
-            : next?.kind === 'payment' &&
+            : signal.kind === 'bill' &&
+              next?.kind === 'payment' &&
               next.agentId === signal.agentId &&
               next.billIdentity === signal.billIdentity &&
               next.amountMinor === signal.amountMinor &&
