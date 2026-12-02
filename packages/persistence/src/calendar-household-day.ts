@@ -26,6 +26,43 @@ export interface CalendarHouseholdDayV1 {
   };
 }
 
+export interface CalendarUsualDriverPreference {
+  subjectId: string;
+  driverId: string;
+  driverLabel: string;
+  calendarId: string;
+  connectionId: string;
+  settingsRevision: string;
+}
+
+export function parseCalendarUsualDriverPreference(
+  value: unknown,
+): CalendarUsualDriverPreference | null {
+  if (!isRecord(value)) return null;
+  const { subjectId, driverId, driverLabel, calendarId, connectionId, settingsRevision } = value;
+  if (
+    !nonempty(subjectId) ||
+    !nonempty(driverId) ||
+    subjectId === driverId ||
+    !nonempty(driverLabel) ||
+    driverLabel.length > 120 ||
+    !nonempty(calendarId) ||
+    !nonempty(connectionId) ||
+    !nonempty(settingsRevision)
+  )
+    return null;
+  const revisionKey = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+  if (
+    subjectId.length > 512 ||
+    driverId.length > 512 ||
+    calendarId.length > 512 ||
+    !revisionKey.test(connectionId) ||
+    !revisionKey.test(settingsRevision)
+  )
+    return null;
+  return { subjectId, driverId, driverLabel, calendarId, connectionId, settingsRevision };
+}
+
 export interface CalendarHouseholdItemV1 {
   version: 1;
   sources: Array<{
@@ -39,6 +76,8 @@ export interface CalendarHouseholdItemV1 {
   }>;
   eventFor: 'not_stated';
   driving: 'not_stated';
+  subjectAttribution?: CalendarSubjectAttribution;
+  usualDriverPreference?: CalendarUsualDriverPreference;
 }
 
 export interface CalendarHouseholdComparisonV1 {
@@ -156,11 +195,19 @@ function parseCalendarHouseholdItemValue(value: unknown): CalendarHouseholdItemV
     };
   });
   if (sources.some((source) => source === null)) return null;
+  const subjectAttribution = parseCalendarSubjectAttribution(value.subjectAttribution);
+  const usualDriverPreference = parseCalendarUsualDriverPreference(value.usualDriverPreference);
+  const matchesSubject =
+    subjectAttribution?.state === 'attributed' &&
+    subjectAttribution.people.length === 1 &&
+    subjectAttribution.people[0]?.id === usualDriverPreference?.subjectId;
   return {
     version: 1,
     sources: sources as CalendarHouseholdItemV1['sources'],
     eventFor: 'not_stated',
     driving: 'not_stated',
+    ...(subjectAttribution ? { subjectAttribution } : {}),
+    ...(usualDriverPreference && matchesSubject ? { usualDriverPreference } : {}),
   };
 }
 
@@ -213,4 +260,73 @@ export function calendarHouseholdItemHasAcceptedRSVP(value: unknown): boolean {
   return Boolean(
     item?.sources.length && item.sources.every((source) => source.rsvp === 'accepted'),
   );
+}
+
+export type CalendarSubjectBasis = 'title_prefix' | 'attendee' | 'calendar';
+export type CalendarSubjectAttribution =
+  | { state: 'unknown' | 'conflict' }
+  | {
+      state: 'attributed';
+      people: Array<{ id: string; label: string }>;
+      basis: CalendarSubjectBasis[];
+    };
+
+export function parseCalendarSubjectAttribution(value: unknown): CalendarSubjectAttribution | null {
+  if (!isRecord(value)) return null;
+  if (value.state === 'unknown' || value.state === 'conflict') return { state: value.state };
+  if (
+    value.state !== 'attributed' ||
+    !Array.isArray(value.people) ||
+    !isDenseArray(value.people) ||
+    !value.people.length ||
+    value.people.length > 12 ||
+    !Array.isArray(value.basis) ||
+    !isDenseArray(value.basis) ||
+    !value.basis.length ||
+    value.basis.length > 3
+  )
+    return null;
+  const people = [];
+  const ids = new Set<string>();
+  for (const person of value.people) {
+    if (
+      !isRecord(person) ||
+      !nonempty(person.id) ||
+      person.id.length > 512 ||
+      !nonempty(person.label) ||
+      person.label.length > 120 ||
+      ids.has(person.id)
+    )
+      return null;
+    ids.add(person.id);
+    people.push({ id: person.id, label: person.label });
+  }
+  const basis: CalendarSubjectBasis[] = [];
+  for (const entry of value.basis) {
+    if (entry !== 'title_prefix' && entry !== 'attendee' && entry !== 'calendar') return null;
+    if (!basis.includes(entry)) basis.push(entry);
+  }
+  return { state: 'attributed', people, basis };
+}
+
+export function calendarSubjectLabel(attribution: CalendarSubjectAttribution): string {
+  if (attribution.state === 'attributed')
+    return attribution.people.map(({ label }) => label).join(', ');
+  return attribution.state === 'conflict' ? 'Conflicting evidence' : 'Unknown';
+}
+
+/** Source claims must agree on the entire subject set. */
+export function combineCalendarSubjectAttributions(
+  claims: CalendarSubjectAttribution[],
+): CalendarSubjectAttribution {
+  if (claims.some(({ state }) => state === 'conflict')) return { state: 'conflict' };
+  const attributed = claims.filter((claim) => claim.state === 'attributed');
+  const [first, ...others] = attributed;
+  if (!first) return { state: 'unknown' };
+  const ids = new Set(first.people.map(({ id }) => id));
+  if (
+    others.some(({ people }) => people.length !== ids.size || people.some(({ id }) => !ids.has(id)))
+  )
+    return { state: 'conflict' };
+  return { ...first, basis: [...new Set(attributed.flatMap(({ basis }) => basis))] };
 }

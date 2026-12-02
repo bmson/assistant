@@ -26,6 +26,7 @@ import {
   emailObserverSources,
   emailObserverWork,
   files,
+  googleHouseholdAttribution,
   householdHandoffs,
   importSources,
   knowledgeGraphAssertionEvidence,
@@ -292,6 +293,9 @@ async function ensureActiveErasure(db: Db, agentId: string): Promise<void> {
       return;
     }
     await tx.update(agents).set({ homeWeather: null }).where(eq(agents.id, agentId));
+    await tx
+      .delete(googleHouseholdAttribution)
+      .where(eq(googleHouseholdAttribution.agentId, agentId));
     await tx.delete(householdHandoffs).where(eq(householdHandoffs.agentId, agentId));
     await tx.delete(savedPlaces).where(eq(savedPlaces.agentId, agentId));
     await tx
