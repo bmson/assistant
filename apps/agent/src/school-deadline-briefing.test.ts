@@ -39,7 +39,8 @@ import {
   extractSchoolFormDeadline,
   notificationLeg,
   parseSignal,
-  prepareSchoolDeadlineSignal,
+  collectSchoolDeadlineEvidence,
+  schoolDeadlineSignalFromCandidate,
   type Records,
   readBriefingWatchdogRecord,
   SCHOOL_DEADLINE_DAY_LIMIT,
@@ -103,6 +104,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
       'corrected',
       'corrected-source',
       'withdrawn',
+      'withdrawal-notice',
       'resolved',
       'snoozed',
       'quoted',
@@ -219,6 +221,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const newsletter = [form];
         if (
           scenario.startsWith('corrected') ||
+          scenario === 'withdrawal-notice' ||
           scenario === 'quoted' ||
           scenario === 'ambiguous' ||
           scenario === 'legacy-reconciled-revised'
@@ -228,7 +231,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
               ? 'The school asks you to wait for updated instructions.'
               : scenario === 'quoted'
                 ? `School archive.\n> ${schoolArtReplay.deadlineSentence}`
-                : `The school has revised its instructions.\nThe art order form is due on ${scenario === 'corrected-source' ? '2026-12-10' : '2026-12-11'}.`;
+                : scenario === 'withdrawal-notice'
+                  ? 'The art order form deadline has been withdrawn.'
+                  : scenario === 'legacy-reconciled-revised'
+                    ? 'The school has revised its instructions.\nThe art order form is due on 2026-12-11.'
+                    : `The art order form deadline has been corrected to ${scenario === 'corrected-source' ? '2026-12-10' : '2026-12-11'}.`;
           newsletter.push({
             ...form,
             id: `revision-${randomUUID()}`,
@@ -258,6 +265,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             subject: 'Routine notice',
             body: 'A synthetic notice without a cutoff.',
           });
+        const legacy = scenario.startsWith('legacy-');
         const inbound = vi.fn(async (url: string) => {
           const source = newsletter.find(({ id }) =>
             new URL(url).pathname.endsWith(`/messages/${id}`),
@@ -273,9 +281,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
               headers: [
                 { name: 'From', value: `Fixture School Arts <${source.from}>` },
                 { name: 'Subject', value: source.subject },
+                { name: 'Message-ID', value: `<${source.id}@example.test>` },
+                ...(source.thread === form.thread && source.id !== form.id && !legacy
+                  ? [{ name: 'In-Reply-To', value: `<${form.id}@example.test>` }]
+                  : []),
                 {
                   name: 'Authentication-Results',
-                  value: `mx.google.com; dmarc=pass header.from=${source.from.split('@')[1]}`,
+                  value: `mx.google.com; dkim=pass header.d=${source.from.split('@')[1]}`,
                 },
               ],
               body: { data: Buffer.from(source.body).toString('base64url') },
@@ -291,6 +303,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             EMAIL_INGEST_MODE: 'direct',
             GMAIL_SYNC_ENABLED: 'true',
             ASSISTANT_MODULES: ['google'],
+            SCHOOL_FORM_ISSUERS: legacy ? [] : [sender],
           },
           persistence,
           googleClient: { configured: () => true, api: inbound },
@@ -319,14 +332,16 @@ for (const driver of ['postgres', 'firestore'] as const) {
         } as unknown as EmailSyncDeps;
         const known = new Map(newsletter.map(({ from }) => [from, 'known' as const]));
         const sync = persistence.emailSync;
-        // C2 owns source extraction. Feed its typed contract at the prepared
-        // score boundary, then use the real admission and publication transactions.
+        // Only legacy fixtures stand in for rows admitted by the previous producer.
+        // New-source fixtures use the C2 Gmail-to-admission path without injected dates.
         let currentFixture: (typeof newsletter)[number] | undefined;
         const prepare = sync.prepareIngestScore.bind(sync);
         vi.spyOn(sync, 'prepareIngestScore').mockImplementation(
           (agentId, ingestId, token, score, ...fences) => {
             const cutoff =
-              currentFixture && extractSchoolFormDeadline(currentFixture.body.split('\n'));
+              legacy &&
+              currentFixture &&
+              extractSchoolFormDeadline(currentFixture.body.split('\n'));
             const priorDates: unknown[] = Array.isArray(score.dates) ? score.dates : [];
             const hasCutoff = priorDates.some(
               (item) =>
@@ -386,37 +401,37 @@ for (const driver of ['postgres', 'firestore'] as const) {
                 ?.docs ?? []
             ).map((doc) => parseSignal(decodeRecord(doc.data())));
         expect(markers).toHaveLength(
-          scenario === 'default-off' || scenario === 'legacy-reconciled'
+          legacy
             ? 0
             : scenario === 'capacity'
               ? SCHOOL_DEADLINE_DAY_LIMIT + 1
-              : scenario.startsWith('corrected') || scenario === 'legacy-reconciled-revised'
+              : scenario.startsWith('corrected') || scenario === 'withdrawal-notice'
                 ? 2
                 : 1,
         );
+        const legacyCandidate = legacy
+          ? collectSchoolDeadlineEvidence([{ row: active.row, message: active.canonical }], ownerId)
+              .candidates[0]
+          : undefined;
         const marker =
           markers.find(({ sourceRefs }) => sourceRefs[0].id === active.canonical.id) ??
-          (scenario === 'legacy-reconciled'
-            ? prepareSchoolDeadlineSignal(
-                active.row,
-                active.canonical.id,
-                active.canonical.conversationId,
-                active.canonical.text,
-              )
-            : null);
+          (legacyCandidate ? schoolDeadlineSignalFromCandidate(ownerId, legacyCandidate) : null);
         if (scenario === 'legacy-reconciled') expect(await setSetting(true)).toBe(true);
-        if (scenario !== 'default-off')
-          expect(marker).toMatchObject({
-            cutoffDate: initialCutoff,
-            agentId: ownerId,
-            ingestId: active.row.id,
-            validFrom: receivedAt,
-          });
-        if (!marker && scenario !== 'default-off') throw new Error('Missing admitted signal');
-        if (marker && scenario.startsWith('legacy-') && scenario !== 'legacy-reconciled') {
-          if (sql) await sql.db.delete(signals).where(eq(signals.id, marker.id));
-          else await store?.doc('signals', marker.id).delete();
-        }
+        expect(marker).toMatchObject({
+          cutoffDate: initialCutoff,
+          agentId: ownerId,
+          ingestId: active.row.id,
+          validFrom: receivedAt,
+        });
+        if (!marker) throw new Error('Missing admitted signal');
+        if (scenario === 'withdrawal-notice')
+          expect(markers).toContainEqual(
+            expect.objectContaining({
+              status: 'withdrawn',
+              action: 'withdrawal',
+              replaces: marker.id,
+            }),
+          );
         const decision =
           scenario === 'resolved' ? 'resolve' : scenario === 'snoozed' ? 'snooze' : 'confirm_open';
         expect(
@@ -429,6 +444,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           }),
         ).toBe(
           !scenario.startsWith('corrected') &&
+            scenario !== 'withdrawal-notice' &&
             scenario !== 'ambiguous' &&
             scenario !== 'legacy-reconciled-revised',
         );

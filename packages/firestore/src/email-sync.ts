@@ -24,6 +24,7 @@ import type {
   SecurityIncidentSourceRecord,
 } from '@assistant/persistence';
 import {
+  admittedSchoolDeadlineDate,
   emailBookingKey,
   emailBookingObservationIsNewer,
   emailBookingOccurrenceId,
@@ -33,14 +34,14 @@ import {
   emailObserverMessageBody,
   emailObserverSourceId,
   emailObserverWorkId,
-  hasSchoolFormDeadline,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
   notificationDashboardMessageId,
   parseSignal,
   planDeliveryAdmission,
+  planSchoolDeadlineAdmission,
   prepareDeliverySignal,
-  prepareSchoolDeadlineSignal,
+  prepareSchoolDeadline,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
   securityIncidentId,
@@ -57,7 +58,6 @@ import {
   privacyErasureIsActive,
   readPrivacyErasureFence,
 } from './privacy-erasure.js';
-import { readFirestoreSchoolDeadlinePreference } from './school-deadline-settings.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
 
 /** Contacts are read whole to map addresses to trust; past this the read fails loudly. */
@@ -1590,19 +1590,30 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
         sourceKind === 'message'
           ? (messageId ?? randomUUID())
           : emailObserverSourceId(input.agentId, channelMessageId);
-      const school =
-        input.source.kind === 'message' &&
-        hasSchoolFormDeadline(stored.dates) &&
-        (await readFirestoreSchoolDeadlinePreference(this.store, input.agentId, tx))
-          ? prepareSchoolDeadlineSignal(
-              {
-                ...stored,
-                emailContentProvenance:
-                  input.finalizedIngest.emailContentProvenance ?? stored.emailContentProvenance,
-              },
-              sourceId,
-              input.source.message.conversationId,
-              canonicalText,
+      const school = prepareSchoolDeadline(
+        {
+          ...stored,
+          emailContentProvenance:
+            input.finalizedIngest.emailContentProvenance ?? stored.emailContentProvenance,
+        },
+        canonicalText,
+        sourceId,
+        input.schoolDeadline,
+      );
+      const schoolHistory = school
+        ? await tx.get(
+            this.store.collection('signals').where('formIdentity', '==', school.formIdentity),
+          )
+        : null;
+      const schoolChange =
+        school && schoolHistory
+          ? planSchoolDeadlineAdmission(
+              school,
+              schoolHistory.docs.map((doc) => {
+                const signal = parseSignal(decodeRecord(doc.data()));
+                if (documentKey(signal.id) !== doc.id) throw new Error('Signal identity mismatch');
+                return signal;
+              }),
             )
           : null;
       const delivery = prepareDeliverySignal(stored, canonicalText, sourceId);
@@ -1632,7 +1643,17 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
             );
         }
       }
-      if (school) tx.create(this.store.doc('signals', school.id), encodeRecord(school));
+      if (schoolChange) {
+        tx.create(this.store.doc('signals', schoolChange.next.id), encodeRecord(schoolChange.next));
+        if (schoolChange.close)
+          tx.update(
+            this.store.doc('signals', schoolChange.close.id),
+            encodeRecord({
+              validTo: schoolChange.close.validTo,
+              supersededBy: schoolChange.close.supersededBy,
+            }),
+          );
+      }
       const now = this.store.now();
       if (input.source.kind === 'message') {
         if (!messageId) {
@@ -1681,6 +1702,10 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
       }
       const updatedIngest: Records['emailIngest'] = {
         ...stored,
+        dates: [
+          ...(Array.isArray(stored.dates) ? stored.dates : []),
+          ...admittedSchoolDeadlineDate(schoolChange?.next),
+        ],
         conversationId:
           input.source.kind === 'message' ? input.source.message.conversationId : null,
         messagePersisted: input.source.kind === 'message',

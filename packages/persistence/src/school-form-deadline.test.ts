@@ -4,7 +4,7 @@ import {
   collectSchoolDeadlineEvidence,
   inactiveSchoolDeadlineIds,
   schoolDeadlinesDue,
-} from './school-form-deadline.js';
+} from './school-deadline-reminder.js';
 import { extractSchoolFormDeadline } from './school-form-extraction.js';
 
 const owner = 'synthetic-owner';
@@ -34,6 +34,7 @@ function source(id = 'original', line = original, receivedAt = readAt) {
     admittedSourceKind: 'message',
     channelMessageId: message.channelMessageId,
     conversationId: message.conversationId,
+    sourceMessageId: null,
     providerMessageId: id,
     providerThreadId: 'main',
     providerReceivedAt: receivedAt,

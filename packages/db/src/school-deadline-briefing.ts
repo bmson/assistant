@@ -5,6 +5,7 @@ import {
   hasSchoolFormDeadline,
   parseSignal,
   SCHOOL_DEADLINE_DAY_LIMIT,
+  type SchoolDeadlineSignal,
   SCHOOL_DEADLINE_MAIL_LIMIT,
   SCHOOL_DEADLINE_THREAD_LIMIT,
 } from '@assistant/persistence';
@@ -26,22 +27,30 @@ export async function readPostgresSchoolDeadlines(
     .where(
       and(
         eq(signals.agentId, owner),
-        eq(signals.kind, 'school-form-deadline'),
+        inArray(signals.kind, ['school-form-deadline', 'legacy-school-form-deadline']),
         eq(signals.at, deliveryDayKey(cutoffDate)),
       ),
     )
-    .limit(SCHOOL_DEADLINE_DAY_LIMIT + 1)
+    .limit(2 * SCHOOL_DEADLINE_DAY_LIMIT + 1)
     .for('share');
-  if (projection.length > SCHOOL_DEADLINE_DAY_LIMIT) return empty();
+  if (projection.length > 2 * SCHOOL_DEADLINE_DAY_LIMIT) return empty();
   const markers = projection.flatMap(({ record }) => {
     const signal = parseSignal(record);
-    return signal.kind === 'school-form-deadline' &&
+    return (signal.kind === 'school-form-deadline' ||
+      signal.kind === 'legacy-school-form-deadline') &&
       signal.agentId === owner &&
       signal.cutoffDate === cutoffDate &&
       signal.validFrom <= now.toISOString()
       ? [signal]
       : [];
   });
+  if (new Set(markers.map(({ ingestId }) => ingestId)).size > SCHOOL_DEADLINE_DAY_LIMIT)
+    return empty();
+  const admitted = new Map(
+    markers.flatMap((signal) =>
+      signal.kind === 'school-form-deadline' ? [[signal.ingestId, signal] as const] : [],
+    ),
+  );
   const readMail = (predicate: SQL | undefined) =>
     db
       .select()
@@ -80,7 +89,7 @@ export async function readPostgresSchoolDeadlines(
       ),
     ),
   ];
-  return readPostgresSchoolDeadlineEvidence(db, owner, roots, now);
+  return readPostgresSchoolDeadlineEvidence(db, owner, roots, now, admitted);
 }
 
 export async function readPostgresSchoolDeadlineEvidence(
@@ -88,6 +97,7 @@ export async function readPostgresSchoolDeadlineEvidence(
   owner: string,
   roots: readonly (typeof emailIngest.$inferSelect)[],
   now: Date,
+  admitted?: ReadonlyMap<string, SchoolDeadlineSignal>,
 ) {
   const keys = [
     ...new Set(roots.flatMap((row) => (row.providerThreadId ? [row.providerThreadId] : []))),
@@ -137,5 +147,9 @@ export async function readPostgresSchoolDeadlineEvidence(
       return { row, message };
     }),
   );
-  return finishSchoolDeadlineLookup(collectSchoolDeadlineEvidence(sources, owner), threads, now);
+  return finishSchoolDeadlineLookup(
+    collectSchoolDeadlineEvidence(sources, owner, admitted),
+    threads,
+    now,
+  );
 }
