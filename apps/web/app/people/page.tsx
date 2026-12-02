@@ -45,6 +45,7 @@ import {
   PageShell,
   SectionHeading,
 } from '@/lib/ui';
+import { FamilyOccasionReview } from './family-occasion-review';
 
 export const metadata = { title: 'People' };
 export const dynamic = 'force-dynamic';
@@ -181,6 +182,7 @@ export default async function PeoplePage({
         intro="Find a person to edit their details and manage their connections."
       />
       <MemoryNavigation current="people" />
+      {!addingPersonNote ? <FamilyOccasionReview /> : null}
 
       {addingPersonNote ? (
         <p

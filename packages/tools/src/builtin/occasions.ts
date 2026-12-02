@@ -102,7 +102,10 @@ export function registerPortableOccasionTools(
         const rows = await occasions.list(ctx.agentId);
         const upcoming = selectUpcomingOccasions(
           rows.filter(
-            (row) => !row.quarantined && (row.ownerConfirmed || row.originTrust === 'owner'),
+            (row) =>
+              (row.kind !== 'birthday' || !row.deceased) &&
+              !row.quarantined &&
+              (row.ownerConfirmed || row.originTrust === 'owner'),
           ),
           {
             withinDays: args.withinDays,
