@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { loadConfig } from '@assistant/config';
+import { extractOwnerIntent } from '@assistant/core/workflow/owner-intent';
 import {
   agents,
   createPostgresEmailSyncRepository,
@@ -18,6 +19,8 @@ import {
   emailIngestReadable,
   type Records,
 } from '@assistant/persistence';
+import { GoogleClient } from '@assistant/tools/modules/google';
+import { ToolRegistry } from '@assistant/tools/registry';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -30,6 +33,8 @@ import {
   type EmailSyncDeps,
   processMessage,
 } from '../../../packages/modules/src/google/email-sync.js';
+import { googleModule } from '../../../packages/modules/src/google/module.js';
+import type { ModulePlatformContext } from '../../../packages/modules/src/platform.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
 function forbidden<T>(name: string): T {
@@ -41,6 +46,14 @@ function forbidden<T>(name: string): T {
       },
     },
   ) as T;
+}
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
 }
 
 describe('C2 invitation mail admission', () => {
@@ -131,6 +144,7 @@ describe('C2 invitation mail admission', () => {
             };
           };
           let profileAddress = owner.email;
+          let onProviderMessageRead: ((id: string) => Promise<void>) | undefined;
           const provider = vi.fn(async (path: string) => {
             if (path.endsWith('/profile')) return { emailAddress: profileAddress };
             const threadId = /\/threads\/([^?]+)\?/.exec(path)?.[1];
@@ -143,6 +157,7 @@ describe('C2 invitation mail admission', () => {
               };
             const id = /\/messages\/([^?]+)\?/.exec(path)?.[1];
             if (!id) throw new Error('Unexpected provider read');
+            await onProviderMessageRead?.(id);
             return providerMessage(id);
           });
           const deps = {
@@ -466,6 +481,264 @@ describe('C2 invitation mail admission', () => {
             reply: null,
           });
           profileAddress = owner.email;
+
+          // Exercise the ordinary registered owner thread read used by email review.
+          const moduleConfig = {
+            ...deps.config,
+            GOOGLE_OAUTH_CLIENT_ID: 'synthetic-client',
+            GOOGLE_OAUTH_CLIENT_SECRET: 'synthetic-secret',
+            BOT_GOOGLE_REFRESH_TOKEN: 'synthetic-refresh',
+          };
+          const readWithOwnerRequest = extractOwnerIntent({
+            trust: 'owner',
+            text: 'Review my email and tell me what needs a reply.',
+          });
+          expect(readWithOwnerRequest.authorizedScopes).toContain('private_read');
+          const constructThreadRead = () => {
+            const registry = new ToolRegistry();
+            googleModule.create({
+              config: moduleConfig,
+              registry,
+              db,
+              persistence,
+              router: deps.router,
+              workspace: deps.workspace,
+              workspacePrefix: 'synthetic',
+              workspaceRoot: '/tmp',
+              repoRoot: '/tmp',
+            } satisfies ModulePlatformContext);
+            const tool = registry.get('gmail.read_thread')?.tool;
+            if (!tool) throw new Error('Ordinary Gmail read was not registered');
+            return (threadId: string, now: Date, scoped = true, readerId = agentId) =>
+              tool.execute(tool.inputSchema.parse({ threadId }), {
+                taskId: randomUUID(),
+                agentId: readerId,
+                db,
+                trust: 'owner',
+                tainted: false,
+                ownerIntent: scoped ? readWithOwnerRequest : undefined,
+                now: () => now,
+                signal: new AbortController().signal,
+                log: async () => {},
+              });
+          };
+          const apiMock = vi
+            .spyOn(GoogleClient.prototype, 'api')
+            .mockImplementation((path) => provider(path) as Promise<never>);
+          try {
+            const monday = new Date('2026-12-07T10:00:00Z');
+            const tuesday = new Date('2026-12-08T11:00:00Z');
+            const wednesday = new Date('2026-12-09T12:00:00Z');
+            const thursday = new Date('2026-12-10T13:00:00Z');
+            const friday = new Date('2026-12-11T14:00:00Z');
+            const ref = 'orchard-37';
+            const thread = 'later-owner-reply';
+            const root = inviteMail(thread, base(ref), monday);
+            const rootSource = await admitMail(root);
+            const old = await readInvitation(ref, monday);
+            expect(old).toMatchObject({ responseStatus: 'awaiting', reply: null });
+            expect(old?.id).toBeDefined();
+
+            const response = (threadId: string, parent: string, quoted: string, at: Date) =>
+              inviteMail(threadId, quoted, at, {
+                from: owner.email,
+                to: organizer,
+                sent: true,
+                replyTo: parent,
+              });
+            const accepted = response(
+              thread,
+              root.rfc,
+              `RSVP for ${ref}: accepted.\n> Original invitation.`,
+              tuesday,
+            );
+            const unrelated = response(
+              thread,
+              '<unrelated@example.test>',
+              'RSVP for another-47: declined.',
+              new Date(tuesday.getTime() + 5000),
+            );
+            const readThread = constructThreadRead();
+            const sync = persistence.emailSync;
+            if (!sync) throw new Error('Missing mail sync repository');
+            await sync.withLock((lease) => sync.raiseBaseline(owner.email, 91n, lease));
+            const initialSync = await sync.syncState(owner.email);
+            expect(initialSync?.lastHistoryId).toBe(91n);
+
+            provider.mockClear();
+            expect(await readThread(thread, wednesday, false)).not.toHaveProperty(
+              'invitationResponse',
+            );
+            expect(provider.mock.calls.map(([path]) => path)).toHaveLength(1);
+            provider.mockClear();
+            expect(await readThread(thread, wednesday, true, otherOwnerId)).not.toHaveProperty(
+              'invitationResponse',
+            );
+            expect(provider.mock.calls).toHaveLength(1);
+            provider.mockClear();
+            expect(await readThread(thread, wednesday)).toMatchObject({
+              invitationResponse: {
+                lifecycle: 'active',
+                organizerSaidAwaiting: true,
+                responseStatus: 'accepted',
+              },
+            });
+            const urls = provider.mock.calls.map(([path]) => new URL(path));
+            expect(urls.map((url) => url.pathname)).toEqual([
+              `/gmail/v1/users/me/threads/${thread}`,
+              '/gmail/v1/users/me/profile',
+              `/gmail/v1/users/me/threads/${thread}`,
+              `/gmail/v1/users/me/messages/${accepted.id}`,
+            ]);
+            expect(urls[2]?.searchParams.get('format')).toBe('metadata');
+            expect(urls.some((url) => url.pathname.endsWith(unrelated.id))).toBe(false);
+
+            const acceptedRow = await readInvitation(ref, wednesday);
+            expect(acceptedRow).toMatchObject({
+              responseStatus: 'accepted',
+              sourceRefs: [{ kind: 'email', id: rootSource }],
+              eventDate: '2026-12-12',
+              rsvpDeadline: '2026-12-10',
+              sourceReceivedAt: monday.toISOString(),
+              responseObservedAt: wednesday.toISOString(),
+              organizerEvidence: {
+                pending: { sourceId: rootSource, quote: 'We are still awaiting your RSVP.' },
+              },
+              reply: {
+                from: owner.email,
+                to: organizer,
+                threadId: thread,
+                inReplyTo: root.rfc,
+                messageId: accepted.id,
+                rfcMessageId: accepted.rfc,
+                sentAt: tuesday.toISOString(),
+              },
+            });
+            expect(await readInvitation(ref, tuesday)).toMatchObject({
+              id: old?.id,
+              responseStatus: 'awaiting',
+              validTo: wednesday.toISOString(),
+            });
+            expect(await invitationReader().get(otherOwnerId, acceptedRow?.id ?? '')).toBeNull();
+            const reopened = constructThreadRead();
+            expect(await reopened(thread, thursday)).toMatchObject({
+              invitationResponse: { responseStatus: 'accepted' },
+            });
+            expect((await readInvitation(ref, thursday))?.id).toBe(acceptedRow?.id);
+
+            const declined = response(
+              thread,
+              root.rfc,
+              `RSVP for ${ref}: declined.\n> Original invitation.`,
+              new Date(wednesday.getTime() + 5000),
+            );
+            expect(await reopened(thread, thursday)).toMatchObject({
+              invitationResponse: { organizerSaidAwaiting: true, responseStatus: 'declined' },
+            });
+            const declinedRow = await readInvitation(ref, thursday);
+            expect(declinedRow).toMatchObject({
+              reply: { messageId: declined.id },
+              replaces: acceptedRow?.id,
+              responseObservedAt: thursday.toISOString(),
+            });
+            expect(await readInvitation(ref, wednesday)).toMatchObject({
+              responseStatus: 'accepted',
+            });
+
+            const quotedRef = 'gallery-48';
+            const quotedThread = 'quoted-later-response';
+            const quotedRoot = inviteMail(quotedThread, base(quotedRef), monday);
+            await admitMail(quotedRoot);
+            response(quotedThread, quotedRoot.rfc, `> RSVP for ${quotedRef}: accepted.`, tuesday);
+            expect(await reopened(quotedThread, wednesday)).toMatchObject({
+              invitationResponse: { organizerSaidAwaiting: true, responseStatus: 'unknown' },
+            });
+            expect(await readInvitation(quotedRef, thursday)).toMatchObject({
+              responseStatus: 'awaiting',
+              reply: null,
+            });
+
+            const racing = response(
+              thread,
+              root.rfc,
+              `RSVP for ${ref}: accepted.\n> Original invitation.`,
+              new Date(thursday.getTime() + 5000),
+            );
+            const pause = () => {
+              const entered = deferred();
+              const release = deferred();
+              onProviderMessageRead = async (id) => {
+                if (id === racing.id) {
+                  entered.resolve();
+                  await release.promise;
+                }
+              };
+              return { entered: entered.promise, release: release.resolve };
+            };
+
+            onProviderMessageRead = async (id) => {
+              if (id === racing.id)
+                throw Object.assign(new Error('Synthetic revoked Gmail grant'), { status: 403 });
+            };
+            expect(await reopened(thread, friday)).toMatchObject({
+              invitationResponse: { responseStatus: 'unknown', lifecycle: 'unknown' },
+            });
+            expect((await readInvitation(ref, friday))?.id).toBe(declinedRow?.id);
+
+            const revoked = pause();
+            const readingWithRevocation = reopened(thread, friday);
+            await Promise.race([
+              revoked.entered,
+              readingWithRevocation.then(() => {
+                throw new Error('Response read never reached the revocation gate');
+              }),
+            ]);
+            moduleConfig.GMAIL_SYNC_ENABLED = 'false';
+            revoked.release();
+            expect(await readingWithRevocation).toMatchObject({
+              invitationResponse: { responseStatus: 'unknown', lifecycle: 'unknown' },
+            });
+            expect((await readInvitation(ref, friday))?.id).toBe(declinedRow?.id);
+            moduleConfig.GMAIL_SYNC_ENABLED = 'true';
+
+            const cancelling = pause();
+            const readingWithCancellation = reopened(thread, friday);
+            await Promise.race([
+              cancelling.entered,
+              readingWithCancellation.then(() => {
+                throw new Error('Response read never reached the cancellation gate');
+              }),
+            ]);
+            try {
+              await admitMail(
+                inviteMail(
+                  thread,
+                  `Event reference: ${ref}.\nThis event has been cancelled.\n> Original invitation.`,
+                  // This organizer source was received before the most recent check.
+                  new Date(wednesday.getTime() + 10_000),
+                  { replyTo: root.rfc },
+                ),
+              );
+            } finally {
+              cancelling.release();
+            }
+            expect(await readingWithCancellation).toMatchObject({
+              invitationResponse: { responseStatus: 'unknown', lifecycle: 'unknown' },
+            });
+            expect(await reopened(thread, friday)).toMatchObject({
+              invitationResponse: { lifecycle: 'cancelled', responseStatus: 'unknown' },
+            });
+            expect(await readInvitation(ref, friday)).toMatchObject({
+              lifecycle: 'cancelled',
+              sourceReceivedAt: new Date(wednesday.getTime() + 10_000).toISOString(),
+              validFrom: new Date(thursday.getTime() + 1).toISOString(),
+            });
+            expect(await readInvitation(ref, thursday)).toMatchObject({ id: declinedRow?.id });
+            expect(await sync.syncState(owner.email)).toEqual(initialSync);
+          } finally {
+            apiMock.mockRestore();
+            onProviderMessageRead = undefined;
+          }
 
           const delivery = inviteMail(
             'invitation-and-delivery',

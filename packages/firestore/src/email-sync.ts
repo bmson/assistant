@@ -14,6 +14,7 @@ import type {
   EmailSyncLease,
   EmailSyncRepository,
   EmailSyncState,
+  InvitationResponseCheckpoint,
   NewEmailIngest,
   PreparedEmailScore,
   Records,
@@ -33,12 +34,14 @@ import {
   emailObserverMessageBody,
   emailObserverSourceId,
   emailObserverWorkId,
+  invitationProviderSource,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
   notificationDashboardMessageId,
   parseSignal,
   planDeliveryAdmission,
   planInvitationAdmission,
+  planInvitationResponse,
   prepareDeliverySignal,
   prepareInvitationObservation,
   safeEmailObserverErrorCode,
@@ -54,6 +57,7 @@ import {
   assertPrivacyErasureFenceUnchanged,
   assertPrivacyErasureGenerationInTransaction,
   assertPrivacyErasureInactiveInTransaction,
+  privacyErasureGeneration,
   privacyErasureIsActive,
   readPrivacyErasureFence,
 } from './privacy-erasure.js';
@@ -150,6 +154,83 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
     )
       throw new Error('Privacy erasure is in progress or malformed');
     return generation;
+  }
+
+  private async invitationForThread(tx: Transaction, threadId: string) {
+    const rows = await tx.get(
+      this.store
+        .collection('signals')
+        .where('agentId', '==', this.agentId)
+        .where('threadId', '==', threadId)
+        .where('validTo', '==', null)
+        .limit(2),
+    );
+    const doc = rows.size === 1 ? rows.docs[0] : null;
+    if (!doc) return null;
+    const item = parseSignal(decodeRecord(doc.data()));
+    if (documentKey(item.id) !== doc.id) throw new Error('Signal identity mismatch');
+    return item.kind === 'invitation' ? item : null;
+  }
+
+  async currentInvitation(agentId: string, threadId: string) {
+    if (agentId !== this.agentId) return null;
+    return this.store.db.runTransaction(async (tx) => {
+      await this.assertOperationalInTransaction(tx);
+      const privacyGeneration = privacyErasureGeneration(
+        await tx.get(this.store.doc('privacyErasureJobs', agentId)),
+        agentId,
+      );
+      const invitation = await this.invitationForThread(tx, threadId);
+      if (!invitation) return null;
+      const rows = await tx.get(
+        this.store
+          .collection('emailIngest')
+          .where('agentId', '==', agentId)
+          .where('admittedSourceId', '==', invitation.sourceRefs[0].id)
+          .limit(2),
+      );
+      const row = rows.size === 1 ? rows.docs[0] : null;
+      const providerMessageId = invitationProviderSource(
+        invitation,
+        row ? decodeRecord<Records['emailIngest']>(row.data()) : undefined,
+      );
+      return providerMessageId ? { invitation, privacyGeneration, providerMessageId } : null;
+    });
+  }
+
+  async checkpointInvitationResponse(input: InvitationResponseCheckpoint) {
+    if (input.agentId !== this.agentId) return null;
+    return this.store.db.runTransaction(async (tx) => {
+      await this.assertOperationalInTransaction(tx);
+      await assertPrivacyErasureGenerationInTransaction(
+        tx,
+        this.store,
+        input.agentId,
+        input.expectedPrivacyGeneration,
+      );
+      const owner = await tx.get(this.store.doc('agents', input.agentId));
+      const email: unknown = owner.get('email');
+      const prior = await this.invitationForThread(tx, input.threadId);
+      if (
+        prior?.id !== input.expectedId ||
+        prior.recipient !== input.recipient ||
+        typeof email !== 'string' ||
+        email.toLowerCase() !== input.recipient
+      )
+        return null;
+      if (input.reply === null || isDeepStrictEqual(prior.reply, input.reply)) return prior;
+      const change = planInvitationResponse(prior, input.reply, input.observedAt);
+      if (!change) return null;
+      tx.create(this.store.doc('signals', change.next.id), encodeRecord(change.next));
+      tx.update(
+        this.store.doc('signals', prior.id),
+        encodeRecord({
+          validTo: change.close.validTo,
+          supersededBy: change.close.supersededBy,
+        }),
+      );
+      return change.next;
+    });
   }
 
   async mailbox(): Promise<{ agentId: string; name: string; email: string }> {

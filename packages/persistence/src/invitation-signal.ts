@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import type { InvitationAdmission } from './invitation-email.js';
 import {
@@ -46,6 +47,7 @@ export const invitationSignalFields = {
   responseStatus,
   reply: sentInvitationReply.nullable(),
   replaces: digest.nullable(),
+  responseObservedAt: instant.optional(),
 };
 
 export type InvitationSignal = SignalFields & z.infer<z.ZodObject<typeof invitationSignalFields>>;
@@ -59,6 +61,14 @@ function invitationIdentity(agent: string, to: string, from: string, reference: 
 }
 
 export function invitationSignalId(signal: InvitationSignal): string {
+  if (signal.responseObservedAt && signal.reply)
+    return hash([
+      signal.agentId,
+      'invitation-response',
+      signal.invitationIdentity,
+      signal.sourceRefs[0].id,
+      signal.reply.messageId,
+    ]);
   return hash(
     signal.replaces === null
       ? [signal.agentId, 'invitation', signal.invitationIdentity]
@@ -83,6 +93,13 @@ export function validInvitationSignal(signal: InvitationSignal): boolean {
       invitationMessageId(signal.rootMessageId) &&
       (signal.inReplyTo === null || invitationMessageId(signal.inReplyTo)) &&
       signal.sourceReceivedAt <= signal.validFrom &&
+      (!signal.responseObservedAt ||
+        (signal.replaces !== null &&
+          signal.lifecycle === 'active' &&
+          signal.responseObservedAt === signal.validFrom &&
+          signal.reply &&
+          signal.reply.inReplyTo === signal.sourceMessageId &&
+          signal.reply.sentAt > signal.sourceReceivedAt)) &&
       (!signal.reply ||
         signal.reply.sentAt > signal.sourceReceivedAt ||
         signal.replaces !== null) &&
@@ -191,6 +208,17 @@ export function prepareInvitationObservation(
 type Observation = NonNullable<ReturnType<typeof prepareInvitationObservation>>;
 
 export function isInvitationReplacement(prior: InvitationSignal, next: InvitationSignal): boolean {
+  if (next.responseObservedAt) {
+    if (!next.reply) return false;
+    const planned = planInvitationResponse(prior, next.reply, next.responseObservedAt);
+    return Boolean(
+      planned &&
+        isDeepStrictEqual(
+          { ...planned.next, validTo: next.validTo, supersededBy: next.supersededBy },
+          next,
+        ),
+    );
+  }
   const sourceId = next.sourceRefs[0].id;
   const { eventDate, deadline } = next.organizerEvidence;
   return (
@@ -258,7 +286,11 @@ export function planInvitationAdmission(input: Observation, history: readonly Si
       ? input.reply
       : priorReply;
   const pending = fact.pendingQuote ? quote(fact.pendingQuote) : null;
-  const validFrom = reply && reply.sentAt > sourceReceivedAt ? reply.sentAt : sourceReceivedAt;
+  const validFrom = [
+    sourceReceivedAt,
+    reply?.sentAt,
+    prior?.responseObservedAt ? new Date(Date.parse(prior.validFrom) + 1).toISOString() : undefined,
+  ].reduce<string>((latest, at) => (at && at > latest ? at : latest), sourceReceivedAt);
   const signal: InvitationSignal = {
     version: 1,
     kind: 'invitation',
@@ -307,4 +339,87 @@ export function planInvitationAdmission(input: Observation, history: readonly Si
   if (prior && !isInvitationReplacement(prior, signal)) return null;
   const next = { ...signal, id: invitationSignalId(signal) };
   return { next, close: prior ? { ...prior, validTo: validFrom, supersededBy: next.id } : null };
+}
+
+export type InvitationResponseReply = z.infer<typeof sentInvitationReply>;
+
+/** Minimal current status returned to an authorized exact-thread reader. */
+export interface InvitationResponseReadback {
+  lifecycle: 'active' | 'cancelled' | 'unknown';
+  organizerSaidAwaiting: boolean;
+  responseStatus: 'accepted' | 'declined' | 'unknown';
+}
+
+export interface InvitationResponseCheckpoint {
+  agentId: string;
+  threadId: string;
+  recipient: string;
+  expectedId: string;
+  expectedPrivacyGeneration: string | null;
+  observedAt: string;
+  reply: InvitationResponseReply | null;
+}
+
+/** Advance the observed state without changing the organizer revision or its evidence. */
+export function planInvitationResponse(
+  prior: InvitationSignal,
+  reply: InvitationResponseReply,
+  observedAt: string,
+) {
+  if (
+    prior.lifecycle !== 'active' ||
+    !instant.safeParse(observedAt).success ||
+    observedAt <= prior.validFrom ||
+    !sentInvitationReply.safeParse(reply).success ||
+    reply.threadId !== prior.threadId ||
+    reply.from !== prior.recipient ||
+    reply.to !== prior.organizer ||
+    reply.inReplyTo !== prior.sourceMessageId ||
+    reply.sentAt <= prior.sourceReceivedAt ||
+    reply.sentAt > observedAt ||
+    (prior.reply &&
+      (reply.sentAt <= prior.reply.sentAt ||
+        reply.messageId === prior.reply.messageId ||
+        reply.rfcMessageId === prior.reply.rfcMessageId)) ||
+    invitationReplyStatus(reply.quote, prior.eventReference) !== reply.status
+  )
+    return null;
+  const next: InvitationSignal = {
+    ...prior,
+    id: '',
+    reply,
+    responseStatus: reply.status,
+    replaces: prior.id,
+    validFrom: observedAt,
+    validTo: null,
+    supersededBy: null,
+    responseObservedAt: observedAt,
+  };
+  next.id = invitationSignalId(next);
+  return { next, close: { ...prior, validTo: observedAt, supersededBy: next.id } };
+}
+
+/** Recover the exact provider anchor for invitations saved before response checks existed. */
+export function invitationProviderSource(
+  invitation: InvitationSignal,
+  row: Partial<Records['emailIngest']> | undefined,
+): string | null {
+  if (
+    !row ||
+    row.agentId !== invitation.agentId ||
+    row.admittedSourceId !== invitation.sourceRefs[0].id ||
+    row.providerThreadId !== invitation.threadId ||
+    row.sourceMessageId !== invitation.sourceMessageId ||
+    row.providerReceivedAt?.toISOString() !== invitation.sourceReceivedAt ||
+    row.mailbox?.toLowerCase() !== invitation.recipient ||
+    row.fromEmail?.toLowerCase() !== invitation.organizer ||
+    row.ingestMode !== 'direct' ||
+    row.authenticated !== true ||
+    (row.contentTrust !== 'known' && row.contentTrust !== 'owner') ||
+    !row.admittedSourceKind ||
+    !row.providerMessageId ||
+    row.channelMessageId !== `gmail:${row.providerMessageId}`
+  )
+    return null;
+  return row.providerMessageId;
 }
