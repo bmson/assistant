@@ -60,15 +60,15 @@ test('forward qualification retains populated data through the 0135 to 0152 tail
   assert.ok(qualification.includes('expect([...forwardLedger]).toEqual(expectedForwardLedger)'));
   assert.ok(qualification.includes('expect([...(await ledger(client))]).toEqual(expectedLedger)'));
   assert.ok(
-    qualification.includes('createPostgresHouseholdHandoffRepository(upgraded).read(owner)'),
+    qualification.includes('createPostgresHouseholdHandoffRepository(reopened).read(owner)'),
   );
+  assert.ok(qualification.includes('expect(handoffAfter).toEqual(handoff)'));
+  assert.ok(qualification.includes('expect(homeAfter?.settings).toEqual(home)'));
+  assert.ok(qualification.includes('expect([...placesAfter]).toEqual([place])'));
   assert.ok(
-    qualification.includes('createPostgresHomeWeatherRepository(upgraded).getHomeWeather(owner)'),
+    qualification.includes('createPostgresSignalRepository(reopened).get(owner, signal.id)'),
   );
-  assert.ok(qualification.includes('createPostgresSavedPlacesRepository(upgraded).list(owner)'));
-  assert.ok(
-    qualification.includes('createPostgresSignalRepository(upgraded).get(owner, signal.id)'),
-  );
+  assert.ok(qualification.includes('expect(signalAfter).toEqual(signal)'));
   assert.ok(qualification.includes("to_regclass('public.google_calendar_connections')"));
   assert.ok(qualification.includes('expect(calendarAfter?.state).toEqual(calendarState)'));
   assert.ok(qualification.includes('expect(legacyReservation).toEqual({'));
@@ -94,7 +94,9 @@ test('forward qualification retains populated data through the 0135 to 0152 tail
   assert.ok(qualification.includes('legacyHomeWeatherStartsUnconfigured: legacyHome?.isSqlNull'));
   assert.ok(qualification.includes('expect(legacyMcpConnection).toEqual({'));
   assert.ok(qualification.includes('oauthState: null'));
-  assert.ok(qualification.includes(').toEqual([{ settings: attribution }])'));
+  assert.ok(
+    qualification.includes('expect(attributionAfter?.settings).toEqual(attributionSettings)'),
+  );
   assert.ok(qualification.includes('calendarConsentReadback: consentAfter?.state'));
   assert.ok(qualification.includes('schoolSettingsReadback: schoolAfter'));
   assert.ok(qualification.includes('clearedSchoolSettingsReadback: clearedSchoolAfter'));
