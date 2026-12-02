@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type {
   ApplicationConfirmationNoticeFence,
   BirthdayGiftTarget,
@@ -15,6 +15,7 @@ import {
   briefingDeliveryFromSource,
   briefingMessageKey,
   giftLocalDay,
+  groundedBillMorning,
   matchesApplicationConfirmationNoticeLineage,
   matchesPreparedEmailObserverClaim,
   parseSignal,
@@ -27,13 +28,20 @@ import { readFirestoreBirthdayGift } from './birthday-gift-idea.js';
 import { readFirestoreDeliveryText } from './briefing.js';
 import { readFirestoreSavedBriefing } from './briefing-watchdog.js';
 import { conversationDocument } from './conversation-document.js';
+import { readFirestoreGroundedBillNomination } from './grounded-bill.js';
 import { messageRecord } from './messages.js';
 import {
   assertPrivacyErasureGenerationInTransaction,
   privacyErasureIsActive,
   readPrivacyErasureFence,
 } from './privacy-erasure.js';
-import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
+import {
+  decodeRecord,
+  documentKey,
+  encodeRecord,
+  type InstallationStore,
+  proactiveMomentDocumentId,
+} from './store.js';
 
 type Conversation = Records['conversations'];
 
@@ -580,9 +588,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       const deliveryMoments: Records['proactiveMoments'][] = [];
       for (const delivery of input.deliveries ?? []) {
         const { momentKey } = delivery;
-        const id = `pulse-moment:${createHash('sha256')
-          .update(JSON.stringify([this.agentId, momentKey]))
-          .digest('hex')}`;
+        const id = proactiveMomentDocumentId(this.agentId, momentKey);
         const [signal, source, existing] = await Promise.all([
           tx.get(this.store.doc('signals', delivery.signalId)),
           tx.get(this.store.doc('emailIngest', delivery.ingestId)),
@@ -634,6 +640,36 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
         };
 
+      const grounded = input.groundedBill;
+      const groundedMoment = grounded
+        ? this.store.doc(
+            'proactiveMoments',
+            proactiveMomentDocumentId(this.agentId, grounded.bill.momentKey),
+          )
+        : null;
+      // Imported moments can have historical document IDs. The new claim still
+      // uses the same document ID as Pulse to serialize concurrent publication.
+      const priorGroundedMoments = grounded
+        ? await tx.get(
+            this.store
+              .collection('proactiveMoments')
+              .where('agentId', '==', this.agentId)
+              .where('momentKey', '==', grounded.bill.momentKey)
+              .limit(1),
+          )
+        : null;
+      const currentBill =
+        grounded && priorGroundedMoments?.empty
+          ? await readFirestoreGroundedBillNomination(
+              this.store,
+              this.agentId,
+              {
+                ...grounded.window,
+                now: this.store.now(),
+              },
+              tx,
+            )
+          : null;
       const destination = await this.prepareNoticeInTransaction(tx, input.taskId);
       // Sample the clock only after all source and destination reads have
       // completed. A delayed transaction read must not let an item expire
@@ -655,8 +691,14 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         )
           inactiveSuggestionSourceRefs.push(row.sourceRef);
       }
-      if (inactiveSuggestionSourceRefs.length || inactiveBirthdayGift)
+      const inactiveGroundedBill =
+        grounded &&
+        (currentBill?.revision !== grounded.bill.revision ||
+          currentBill?.momentKey !== grounded.bill.momentKey ||
+          !groundedBillMorning({ ...grounded.window, now: publicationNow }));
+      if (inactiveSuggestionSourceRefs.length || inactiveGroundedBill || inactiveBirthdayGift)
         return {
+          ...(inactiveGroundedBill ? { inactiveGroundedBill: true } : {}),
           status: 'stale',
           ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
           inactiveSuggestionSourceRefs,
@@ -684,6 +726,20 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         tx.update(attention.ref, { deliveryStatus: 'accepted', updatedAt: publicationNow });
       for (const moment of deliveryMoments)
         tx.create(this.store.doc('proactiveMoments', moment.id), encodeRecord(moment));
+      if (grounded && groundedMoment) {
+        tx.create(
+          groundedMoment,
+          encodeRecord({
+            id: groundedMoment.id,
+            agentId: this.agentId,
+            kind: 'bill-due',
+            momentKey: grounded.bill.momentKey,
+            summary: 'Invoice due this morning',
+            pinged: false,
+            deliveredAt: publicationNow,
+          } satisfies Records['proactiveMoments']),
+        );
+      }
       return { status: 'posted', conversationId, messageId };
     });
   }
