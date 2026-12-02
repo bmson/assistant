@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import {
   admittedBillEmailEvidence,
   type BillEmailEvidence,
+  billDueMomentKey,
   type EmailBillStatus,
 } from './bill-email-evidence.js';
 import type { CalendarRecoveryObservation } from './calendar-recovery.js';
@@ -301,7 +302,7 @@ export function validatePulseNotice(input: PulseNoticeInput): void {
     const expectedKey = input.securityIncident
       ? `security-incident:${input.securityIncident.id}:r${input.securityIncident.revision}`
       : source.billInvoice
-        ? `bill-due:${source.billInvoice.identity}`
+        ? billDueMomentKey(source.billInvoice.identity)
         : `mail-action:${source.channelMessageId}`;
     if (
       input.moment.kind !==
