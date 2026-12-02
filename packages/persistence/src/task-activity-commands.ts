@@ -4,6 +4,13 @@ export const MAX_TASK_QUEUE_GENERATION = 2_147_483_647;
 
 export type ActivityArchiveScope = 'terminal' | 'stale-attention';
 
+export class ArchiveActivityOperationNotFoundError extends Error {
+  constructor() {
+    super('Archive-old activity operation was not found');
+    this.name = 'ArchiveActivityOperationNotFoundError';
+  }
+}
+
 export interface ArchiveOldActivityProgress {
   /** Stable identifier for resuming a bounded archive run. Null for atomic SQL runs. */
   operationId: string | null;

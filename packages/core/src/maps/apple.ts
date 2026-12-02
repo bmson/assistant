@@ -318,6 +318,47 @@ export function normalizeDirections(
   };
 }
 
+/** Resolve only a uniquely corroborated street address. */
+export async function appleGeocodeVenue(input: {
+  address: string;
+  credentials: MapKitCredentials;
+  signal: AbortSignal;
+  authorize?: () => Promise<boolean>;
+}): Promise<Point | null> {
+  const token = await accessToken(input.credentials, fetch, input.signal);
+  if (input.authorize && !(await input.authorize())) return null;
+  const params = new URLSearchParams({ q: input.address });
+  const response = await fetch(`${API}/geocode?${params}`, {
+    headers: { authorization: `Bearer ${token}` },
+    signal: withTimeout(input.signal),
+  });
+  if (!response.ok) return null;
+  const { results } = (await response.json()) as {
+    results?: Array<{
+      formattedAddressLines?: string[];
+      structuredAddress?: { subThoroughfare?: string; thoroughfare?: string };
+      coordinate?: { latitude: number; longitude: number };
+    }>;
+  };
+  const result = results?.[0];
+  const normalize = (address: string) =>
+    address
+      .normalize('NFKC')
+      .toLowerCase()
+      .replace(/[,\s]+/g, ' ')
+      .trim();
+  if (
+    results?.length !== 1 ||
+    !result?.structuredAddress?.subThoroughfare ||
+    !result.structuredAddress.thoroughfare ||
+    !result.formattedAddressLines ||
+    normalize(result.formattedAddressLines.join(' ')) !== normalize(input.address) ||
+    !result.coordinate
+  )
+    return null;
+  return { lat: result.coordinate.latitude, lng: result.coordinate.longitude };
+}
+
 export async function appleDirections(input: {
   credentials: MapKitCredentials;
   /** Coordinates, or an address/place the owner named. */

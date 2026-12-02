@@ -327,19 +327,53 @@ beforeAll(async () => {
     const expectedFamilyOccasionHash = createHash('sha256')
       .update(await readFile(join(folder, '0147_family_occasion_deceased.sql')))
       .digest('hex');
-    const expectedAttributionHash = createHash('sha256')
-      .update(await readFile(join(folder, '0148_google_household_attribution.sql')))
-      .digest('hex');
-    const expectedCalendarConsentHash = createHash('sha256')
-      .update(await readFile(join(folder, '0149_household_calendar_consents.sql')))
-      .digest('hex');
-    const expectedFinalHash = createHash('sha256')
-      .update(await readFile(join(folder, '0150_school_rhythms.sql')))
-      .digest('hex');
-    expect(journal.entries.at(-1)?.tag).toBe('0150_school_rhythms');
+    const expectedAttributionHash =
+      '3de6874868e0c2ccd2f6f699b65dec63d15c00205a9eed3460ed7e74e35e17d5';
+    const expectedAttributionTime = 1795717725181;
+    expect(
+      createHash('sha256')
+        .update(await readFile(join(folder, '0148_google_household_attribution.sql')))
+        .digest('hex'),
+    ).toBe(expectedAttributionHash);
+    expect(journal.entries.at(-3)).toMatchObject({
+      idx: 148,
+      tag: '0148_google_household_attribution',
+      when: expectedAttributionTime,
+    });
+
+    const expectedCalendarConsentHash =
+      'da4c673462cd000abfc387a60774870e91c1d8adb21a2c5149ca14ac2fb0749d';
+    const expectedCalendarConsentTime = 1795719075266;
+    expect(
+      createHash('sha256')
+        .update(await readFile(join(folder, '0149_household_calendar_consents.sql')))
+        .digest('hex'),
+    ).toBe(expectedCalendarConsentHash);
+    expect(journal.entries.at(-2)).toMatchObject({
+      idx: 149,
+      tag: '0149_household_calendar_consents',
+      when: expectedCalendarConsentTime,
+    });
+
+    const expectedFinalHash = '31b6db0a103729d278dc14fce48c66ebb4a0c98f43cb58946534eda5467d587b';
+    const expectedFinalTime = 1795720739402;
+    expect(
+      createHash('sha256')
+        .update(await readFile(join(folder, '0150_school_rhythms.sql')))
+        .digest('hex'),
+    ).toBe(expectedFinalHash);
+    expect(journal.entries.at(-1)).toMatchObject({
+      idx: 150,
+      tag: '0150_school_rhythms',
+      when: expectedFinalTime,
+    });
     const [endpoint] = await client`
-      SELECT hash FROM drizzle.__drizzle_migrations ORDER BY id DESC LIMIT 1`;
-    expect(endpoint?.hash).toBe(expectedFinalHash);
+      SELECT hash, created_at::text AS "createdAt"
+      FROM drizzle.__drizzle_migrations ORDER BY id DESC LIMIT 1`;
+    expect(endpoint).toEqual({
+      hash: expectedFinalHash,
+      createdAt: String(expectedFinalTime),
+    });
     const [ledgerCount] =
       await client`SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations`;
     expect(ledgerCount?.count).toBe(journal.entries.length);
@@ -347,6 +381,11 @@ beforeAll(async () => {
       SELECT hash,created_at::text AS "createdAt"
       FROM drizzle.__drizzle_migrations ORDER BY id`;
     expect(ledgerBeforeRerun).toHaveLength(journal.entries.length);
+    expect(ledgerBeforeRerun.slice(-3)).toEqual([
+      { hash: expectedAttributionHash, createdAt: String(expectedAttributionTime) },
+      { hash: expectedCalendarConsentHash, createdAt: String(expectedCalendarConsentTime) },
+      { hash: expectedFinalHash, createdAt: String(expectedFinalTime) },
+    ]);
     expect(ledgerBeforeRerun.slice(-17).map(({ hash }) => hash)).toEqual([
       expectedOwnerMemoryHash,
       expectedWitnessHash,

@@ -62,6 +62,7 @@ on:
       - "scripts/test.ts"
       - "scripts/test-target.ts"
       - "scripts/recover-household-calendar.ts"
+      - "scripts/isolated-test-database.fixture.ts"
       - "scripts/deny-test-egress.mjs"
 jobs:
   build:
