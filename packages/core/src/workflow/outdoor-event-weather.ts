@@ -91,7 +91,28 @@ export async function outdoorForecastNotes(
   rainPhase?: { eligible(event: OutdoorCalendarEvent): boolean; only?: boolean },
 ) {
   const signal = AbortSignal.timeout(WEATHER_READ_BUDGET_MS);
-  const readPlaces = () => (deps?.places ? deps.places.list(agentId).catch(() => null) : null);
+  let pendingPlaces: Promise<Awaited<ReturnType<SavedPlacesRepository['list']>> | null> | undefined;
+  const sourceChecks = new Map<OutdoorCalendarEvent['isAuthorized'], Promise<boolean>>();
+  function readPlaces() {
+    if (!deps?.places) return null;
+    // Share only simultaneous reads. The next authorization still re-reads current records.
+    if (!rainPhase) return deps.places.list(agentId).catch(() => null);
+    pendingPlaces ??= deps.places
+      .list(agentId)
+      .catch(() => null)
+      .finally(() => {
+        pendingPlaces = undefined;
+      });
+    return pendingPlaces;
+  }
+  function checkAuthority(check: OutdoorCalendarEvent['isAuthorized']): Promise<boolean> {
+    if (!rainPhase) return check();
+    const current = sourceChecks.get(check);
+    if (current) return current;
+    const pending = check().finally(() => sourceChecks.delete(check));
+    sourceChecks.set(check, pending);
+    return pending;
+  }
   const snapshot = await readPlaces();
   const places = new Map<string, Promise<Point | null>>();
   const forecasts = new Map<string, ReturnType<typeof fetchVenueHours>>();
@@ -131,7 +152,7 @@ export async function outdoorForecastNotes(
     const authorize = async () =>
       !signal.aborted &&
       matchesCurrent(await readPlaces(), event) &&
-      (await event.isAuthorized()) &&
+      (await checkAuthority(event.isAuthorized)) &&
       matchesCurrent(await readPlaces(), event) &&
       !signal.aborted;
     if (!(await authorize())) return 'Event location unconfirmed';
@@ -176,7 +197,8 @@ export async function outdoorForecastNotes(
       }
       const estimate = venueRainAt(await rainRequest, new Date(event.start));
       const at = Date.now();
-      if (estimate && (await authorize())) rainEstimates.set(event, { estimate, at });
+      // Projection rechecks the source and venue after the scoped provider reads finish.
+      if (estimate && !signal.aborted) rainEstimates.set(event, { estimate, at });
     };
     const rain = rainPhase?.eligible(event) ? observeRain() : null;
     try {
