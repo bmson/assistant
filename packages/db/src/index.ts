@@ -8,7 +8,11 @@ export { createPostgresApplicationConfirmationRepository } from './application-c
 export { createPostgresApprovalPolicyRepository } from './approval-policy-repository.js';
 export { createPostgresApprovalRepository } from './approval-repository.js';
 export { createPostgresAuditInvestigationRepository } from './audit-investigation-repository.js';
-export { readPostgresEmailBillStatus } from './bill-email-evidence.js';
+export {
+  readPostgresEmailBillStatus,
+  readPostgresGroundedBill,
+  readPostgresGroundedBillNomination,
+} from './bill-email-evidence.js';
 export { readPostgresBriefingHealth, readPostgresSavedBriefing } from './briefing-watchdog.js';
 export { resumePostgresBudgetWakes, updatePostgresBudgetCaps } from './budget-caps-repository.js';
 export { recordPostgresCalendarRecovery } from './calendar-recovery-repository.js';
@@ -40,6 +44,7 @@ export { createPostgresExecutionContextRepository } from './execution-context-re
 export { createPostgresExecutionEvidenceRepository } from './execution-evidence-repository.js';
 export { createPostgresExecutionJobRepository } from './execution-jobs-repository.js';
 export { createPostgresExecutionPersistence } from './execution-repository.js';
+export { createPostgresFamilyOccasionWriter } from './family-occasion-review.js';
 export { createPostgresGeneratedCardRepository } from './generated-card-repository.js';
 export { createPostgresGoalRuntimeRepository } from './goal-runtime-repository.js';
 export * from './google-calendar-connection-repository.js';

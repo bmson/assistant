@@ -1252,14 +1252,15 @@ export async function stageModelFinalResponse(
         classifiedRead = recovered;
     }
   }
-  const explicitSourceSelection = classifiedRead?.sourceReads
-    ? await selectExplicitSourceAnswer({
-        router: deps.router,
-        taskId: task.id,
-        request: classifiedRead,
-        evidence,
-      })
-    : undefined;
+  const explicitSourceSelection =
+    classifiedRead?.sourceReads && !classifiedRead.schoolRead && !classifiedRead.datedSourceRead
+      ? await selectExplicitSourceAnswer({
+          router: deps.router,
+          taskId: task.id,
+          request: classifiedRead,
+          evidence,
+        })
+      : undefined;
   const memoryReadSelection =
     !classifiedRead?.sourceReads && classifiedRead?.kind === 'memory'
       ? await selectMemoryReadAnswer({
