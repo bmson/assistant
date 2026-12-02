@@ -1583,6 +1583,11 @@ enum MessageResponseCard: Identifiable {
         let compactCoverage: String?
         let sections: [Section]
 
+        func agendaTimeLabel(for item: AgendaItem, ownerTimeZoneID: String?, locale: Locale = .current) -> String {
+            let zone = timeZone ?? ownerTimeZoneID.flatMap(TimeZone.init(identifier:))
+            return item.localTimeLabel(timeZone: zone, locale: locale)
+        }
+
         init?(data: [String: JSONValue]) {
             guard let id = data["id"]?.string else { return nil }
             func text(_ object: [String: JSONValue], _ key: String) -> String { object[key]?.string ?? "" }

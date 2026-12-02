@@ -2,10 +2,11 @@ import SwiftUI
 
 /// The daily briefing: its one-line lead, then short labelled sections — the
 /// schedule by day, the weather in one line, and lists for what needs the
-/// owner. Agenda rows use the briefing's time zone.
+/// owner. Older agenda rows without a card zone use the configured owner zone.
 struct BriefingCardView: View {
     let card: MessageResponseCard.BriefingCard
 
+    @Environment(AppModel.self) private var model: AppModel?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.conversationViewportWidth) private var conversationViewportWidth
@@ -249,7 +250,7 @@ struct BriefingCardView: View {
         } else if item.timeCategory == .timeUnavailable {
             timeLabel = "Time unavailable"
         } else {
-            timeLabel = item.localTimeLabel(timeZone: card.timeZone)
+            timeLabel = card.agendaTimeLabel(for: item, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone)
         }
         let time = Text(timeLabel)
             .font(.caption.monospacedDigit().weight(.medium))
@@ -504,7 +505,7 @@ struct BriefingCardView: View {
     private func agendaRow(_ item: MessageResponseCard.BriefingCard.AgendaItem) -> some View {
         // "9:30 AM – 10:30 AM" stacks start over end, so the column stays
         // narrow and neither half is ever cut off.
-        let timeLabel = item.localTimeLabel(timeZone: card.timeZone)
+        let timeLabel = card.agendaTimeLabel(for: item, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone)
         let bounds = timeLabel.components(separatedBy: " – ")
         let time = VStack(alignment: .leading, spacing: 1) {
             Text(bounds.first ?? timeLabel)
