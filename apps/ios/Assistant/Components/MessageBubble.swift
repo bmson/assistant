@@ -1581,6 +1581,7 @@ enum MessageResponseCard: Identifiable {
         let title: String
         let presentation: Presentation?
         let compactCoverage: String?
+        let offersPhoneCalendarSync: Bool
         let sections: [Section]
 
         init?(data: [String: JSONValue]) {
@@ -1677,6 +1678,7 @@ enum MessageResponseCard: Identifiable {
             self.title = text(data, "title")
             self.presentation = Presentation(rawValue: text(data, "presentation"))
             self.compactCoverage = data["compactCoverage"]?.string
+            self.offersPhoneCalendarSync = data["compactCoverageAction"]?.string == "phone-calendar-sync"
             self.sections = sections
         }
 

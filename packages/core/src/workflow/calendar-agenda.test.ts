@@ -115,6 +115,7 @@ describe('calendarAgendaCards', () => {
     });
     const card = cards[0];
     expect(card?.compactCoverage).toContain('More → iPhone calendars → Sync now');
+    expect(card?.compactCoverageAction).toBe('phone-calendar-sync');
     expect(String(card?.lead).length + String(card?.compactCoverage).length).toBeLessThanOrEqual(
       600,
     );
@@ -122,6 +123,36 @@ describe('calendarAgendaCards', () => {
     expect(fallback).toContain(title);
     expect(fallback).toContain('standup');
     expect(fallback).toContain('2026-10-22T06:00:00.000Z');
+  });
+
+  it('offers phone refresh on only the first agenda card when the requested range spans days', () => {
+    const timeWindow = {
+      timeMin: '2026-10-22T07:00:00.000Z',
+      timeMax: '2026-10-24T07:00:00.000Z',
+      label: 'next two days',
+    };
+    const cards = calendarAgendaCards({
+      evidence: [
+        evidence(
+          {
+            ok: true,
+            complete: false,
+            calendarsSearched: ['Work'],
+            phoneCalendarCoverage: { complete: false },
+          },
+          { args: timeWindow },
+        ),
+      ],
+      events: [
+        event('first', '2026-10-22T16:00:00Z', '2026-10-22T16:30:00Z'),
+        event('second', '2026-10-23T16:00:00Z', '2026-10-23T16:30:00Z'),
+      ],
+      request: request({ timeWindow }),
+    });
+    expect(cards).toHaveLength(2);
+    expect(cards[0]?.compactCoverageAction).toBe('phone-calendar-sync');
+    expect(cards[1]?.compactCoverage).toBe('');
+    expect(cards[1]?.compactCoverageAction).toBeUndefined();
   });
 
   it('marks a complete final page complete and a dangling page partial', () => {
@@ -133,6 +164,7 @@ describe('calendarAgendaCards', () => {
     });
     expect(complete).toHaveLength(1);
     expect(complete[0]).toMatchObject({ complete: true, lead: '1 calendar entry from Work.' });
+    expect(complete[0]?.compactCoverageAction).toBeUndefined();
     expect(complete[0]?.householdDay).toMatchObject({
       coverage: { freshnessSummary: 'No source freshness timestamp was reported by this read.' },
     });
