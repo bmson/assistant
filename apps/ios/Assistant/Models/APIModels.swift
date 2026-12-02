@@ -4323,7 +4323,13 @@ struct DeliveryNoticeChoice: Encodable {
     enum Decision: String, Encodable { case snooze, done }
     let decision: Decision
     let expectedVersion: Int
-    let operationId = UUID()
+    let operationId: UUID
+
+    init(decision: Decision, expectedVersion: Int, operationId: UUID = UUID()) {
+        self.decision = decision
+        self.expectedVersion = expectedVersion
+        self.operationId = operationId
+    }
 }
 
 struct DeliveryNoticeState: Decodable {

@@ -12,6 +12,7 @@ import type {
   OwnerNoticePurpose,
   PulseMailNotificationTarget,
   ReminderEventDependency,
+  ShipmentNotificationTarget,
 } from '@assistant/persistence';
 import type { ZodType } from 'zod';
 import type { StagedJobPending } from '../../code-exec.js';
@@ -223,6 +224,7 @@ export interface ExecutorDeps {
     conversationId: string | null;
     text: string;
     pulseMailTarget?: PulseMailNotificationTarget;
+    shipmentTarget?: ShipmentNotificationTarget;
     urgency?: 'ambient' | 'interrupt';
     applicationConfirmationNoticeFence?: ApplicationConfirmationNoticeFence;
   }) => Promise<NotificationDeliveryResult | void>;
