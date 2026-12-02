@@ -11,6 +11,7 @@ import {
   mergeCalendarRecovery,
   PULSE_BILL_DISCOVERY_LIMIT,
   PULSE_TRIP_BOOKING_SCAN_LIMIT,
+  PULSE_TRIP_PROPOSAL_HISTORY_LIMIT,
   type PulseBillMailQuery,
   type PulseCalendarSnapshot,
   type PulseCommitment,
@@ -25,6 +26,8 @@ import {
   type Records,
   type SuggestionRecord,
   securityIncidentId,
+  tripPackMayPublish,
+  tripPackMomentKey,
   validatePulseNotice,
 } from '@assistant/persistence';
 import type { SituationPackView } from '@assistant/persistence/situations';
@@ -548,6 +551,43 @@ export class FirestorePulseRepository implements PulseRepository {
           !['confirmed', 'rescheduled'].includes(snapshot.get('lifecycle'))
         )
           return { status: 'stale-source' };
+        const proposal = input.suggestion;
+        if (!proposal) throw new Error('Missing trip proposal');
+        const [saved, previousProposals] = await Promise.all([
+          tx.get(
+            this.store
+              .collection('situationPacks')
+              .where('agentId', '==', input.agentId)
+              .where('creationKey', '==', tripPackMomentKey(source.bookingKey))
+              .limit(1),
+          ),
+          tx.get(
+            this.store
+              .collection('suggestions')
+              .where('agentId', '==', input.agentId)
+              .where('bookingKey', '==', source.bookingKey)
+              .limit(PULSE_TRIP_PROPOSAL_HISTORY_LIMIT + 1),
+          ),
+        ]);
+        if (previousProposals.size > PULSE_TRIP_PROPOSAL_HISTORY_LIMIT)
+          return { status: 'already-said' };
+        const history = previousProposals.docs.flatMap((doc) => {
+          assertOwnedIdentity(doc, input.agentId);
+          const row = decodeRecord<Records['suggestions']>(doc.data());
+          return row.origin === 'trip-pack' ? [row] : [];
+        });
+        if (
+          !saved.empty ||
+          !tripPackMayPublish(
+            {
+              lifecycle: String(snapshot.get('lifecycle')),
+              version: source.version,
+              departure: proposal.expiresAt,
+            },
+            history,
+          )
+        )
+          return { status: 'already-said' };
       }
       if (input.emailSource) {
         const source = input.emailSource;
