@@ -194,10 +194,13 @@ export function sameCalendarDigestAuthority(
   );
 }
 
+const PREVIOUS_PULSE_CRON = '*/20 * * * *';
+
 export const CALENDAR_DIGEST_PULSE_SCHEDULE = {
   name: 'pulse',
   cron: '*/10 * * * *',
-  previousCron: '*/20 * * * *',
+  previousCron: PREVIOUS_PULSE_CRON,
+  priorCrons: { 1: PREVIOUS_PULSE_CRON } as Readonly<Record<number, string>>,
   revision: 2,
   taskTemplate: { type: 'scheduled', budgetUsdLimit: '0.02', job: 'pulse.check' },
 } as const;
