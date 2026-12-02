@@ -9,7 +9,7 @@ import {
 } from '../apps/agent/src/proactive-replay-score.js';
 
 import { meetingReminderReplay } from '../apps/agent/src/s26-replay-case.js';
-import { personalNewsReplay } from '../apps/web/app/settings/s28-replay.fixture.js';
+import { personalNewsReplay } from './proactive-replay/s28-replay.fixture.js';
 
 const host = process.env.FIRESTORE_EMULATOR_HOST;
 if (!host || !/^(127\.0\.0\.1|localhost):\d+$/.test(host))
@@ -62,7 +62,7 @@ try {
           'apps/agent/src/proactive-replay.test.ts',
           'apps/agent/src/proactive-replay-score.test.ts',
           'apps/agent/src/s26-replay.test.ts',
-          'apps/web/app/settings/s28-replay.test.ts',
+          'scripts/proactive-replay/s28-replay.test.ts',
         ],
     { env: { ...process.env, ASSISTANT_REPLAY_SCORE_TEMP: evidenceDir }, stdio: 'inherit' },
   );

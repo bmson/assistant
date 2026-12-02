@@ -1,4 +1,4 @@
-import type { ReplayCase } from '../../../agent/src/proactive-replay-score.js';
+import type { ReplayCase } from '../../apps/agent/src/proactive-replay-score.js';
 
 export const zone = 'America/Los_Angeles';
 export const morning = (day: number) => new Date(Date.UTC(2026, 11, 2 + day, 15, 45));
