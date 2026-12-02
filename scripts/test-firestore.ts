@@ -81,6 +81,7 @@ const files = [
   'apps/agent/src/firestore-memory-consolidation.test.ts',
   'apps/agent/src/firestore-memory-extraction.test.ts',
   'apps/agent/src/c4-people-identity.e2e.test.ts',
+  'apps/agent/src/c4-birthday-age.integration.test.ts',
   'apps/web/lib/family-occasions.integration.test.ts',
   'apps/agent/src/c5-family-calendar-scope.integration.test.ts',
   'apps/agent/src/firestore-watches.test.ts',
