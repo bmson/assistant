@@ -114,6 +114,17 @@ struct MoreView: View {
                 } label: {
                     Label("Google Calendar", systemImage: "calendar.badge.plus")
                 }
+                #if !ASSISTANT_UI_TEST_FIXTURES
+                NavigationLink {
+                    PhoneHealthView(
+                        timeZone: model.bootstrap.flatMap { TimeZone(identifier: $0.conversation.agentTimezone) }
+                            ?? .autoupdatingCurrent,
+                        settings: .live
+                    )
+                } label: {
+                    Label("Health summaries", systemImage: "heart.text.square")
+                }
+                #endif
                 NavigationLink {
                     PhoneCalendarsView()
                 } label: {

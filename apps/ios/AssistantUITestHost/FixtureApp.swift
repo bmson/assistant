@@ -16,7 +16,7 @@ private struct FixtureArguments {
             guard allowed.contains(key), values[key] == nil else { return nil }
             values[key] = args[index + 1]
         }
-        let scenes = ["approvals", "proactive", "household-calendar",
+        let scenes = ["approvals", "proactive", "household-calendar", "phone-health",
                       "noticing-healthy", "noticing-attention", "noticing-unavailable"]
         guard let scene = values["--fixture-case"], scenes.contains(scene),
               let theme = values["--fixture-theme"], ["light", "dark"].contains(theme),
@@ -46,6 +46,7 @@ private struct FixtureRoot: View {
     let arguments: FixtureArguments
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var model: AppModel?
+    @State private var phoneHealth: PhoneHealthSettings?
     @State private var failed = false
     @State private var ready = false
     @State private var registrations = 0
@@ -64,7 +65,11 @@ private struct FixtureRoot: View {
                 }
                 Text(String(registrations)).font(.caption2)
                     .accessibilityIdentifier("fixture.notifications.registrations")
-                if arguments.scene == "approvals", let model {
+                if let phoneHealth {
+                    NavigationStack {
+                        PhoneHealthView(timeZone: TimeZone(identifier: "America/Los_Angeles")!, settings: phoneHealth)
+                    }
+                } else if arguments.scene == "approvals", let model {
                     NavigationStack { ApprovalsView().environment(model) }
                         .accessibilityIdentifier("fixture.surface.approvals")
                 } else if arguments.scene == "household-calendar", let model {
@@ -101,6 +106,13 @@ private struct FixtureRoot: View {
             guard let store = UserDefaults(suiteName: suite) else { throw APIError.invalidResponse }
             store.removePersistentDomain(forName: suite)
             defaults = store
+            if arguments.scene == "phone-health" {
+                phoneHealth = PhoneHealthSettings(reader: FixturePhoneHealthReader(), defaults: store) {
+                    ISO8601DateFormatter().date(from: "2026-11-19T14:55:00Z")!
+                }
+                ready = true
+                return
+            }
             let id = "approval"
             let pending = PendingApproval(approval: .init(id: id, taskId: "synthetic-task", shortCode: "A12",
                 summary: "Send the synthetic arrival update only to the named recipient. Keep the confirmed time and original scope; do not change the booking, add recipients or agree to a fee.",
@@ -157,6 +169,28 @@ private struct FixtureRoot: View {
         ]
         if arguments.scene != "noticing-unavailable" { fields["healthy"] = !needsAttention }
         return try JSONSerialization.data(withJSONObject: fields)
+    }
+}
+
+@MainActor private struct FixturePhoneHealthReader: PhoneHealthReading {
+    let isAvailable = true
+
+    func requestReadAccess(for kind: PhoneHealthKind) async throws {}
+
+    func summary(for kind: PhoneHealthKind, day: PhoneHealthDay, asOf: Date) async throws -> PhoneHealthSummary? {
+        switch kind {
+        case .sleepWake:
+            let formatter = ISO8601DateFormatter()
+            let start = formatter.date(from: "2026-11-19T07:00:00Z")!
+            let wake = formatter.date(from: "2026-11-19T14:42:00Z")!
+            let samples = [
+                PhoneSleepSample(interval: DateInterval(start: start, end: wake), source: "synthetic", state: .asleep),
+                PhoneSleepSample(interval: DateInterval(start: wake, end: asOf), source: "synthetic", state: .awake)
+            ]
+            return PhoneSleepSummary.derive(from: samples, day: day, asOf: asOf).map(PhoneHealthSummary.sleep)
+        case .steps: return nil
+        case .workouts: return .workouts(count: 2, duration: 35 * 60)
+        }
     }
 }
 #else
