@@ -254,16 +254,35 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async {
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let actionIdentifier = response.actionIdentifier
+        let userInfo = response.notification.request.content.userInfo
+        let destination = AssistantNotificationDestination(userInfo: userInfo)
+        let approvalID = userInfo["approvalId"] as? String
+        // UIKit may save its scene snapshot as part of completing a cold Open.
+        // Complete on the main actor, including when the payload is rejected.
+        Task { @MainActor in
+            defer { completionHandler() }
+            await handleResponse(actionIdentifier: actionIdentifier, destination: destination, approvalID: approvalID)
+        }
+    }
+
+    func handleResponse(actionIdentifier: String, userInfo: [AnyHashable: Any]) async {
         await handleResponse(
-            actionIdentifier: response.actionIdentifier,
-            userInfo: response.notification.request.content.userInfo
+            actionIdentifier: actionIdentifier,
+            destination: AssistantNotificationDestination(userInfo: userInfo),
+            approvalID: userInfo["approvalId"] as? String
         )
     }
 
-    nonisolated func handleResponse(actionIdentifier: String, userInfo: [AnyHashable: Any]) async {
-        guard let destination = AssistantNotificationDestination(userInfo: userInfo) else { return }
+    private func handleResponse(
+        actionIdentifier: String,
+        destination: AssistantNotificationDestination?,
+        approvalID: String?
+    ) async {
+        guard let destination else { return }
         if destination.messageID != nil, actionIdentifier != UNNotificationDefaultActionIdentifier {
             return
         }
@@ -271,16 +290,15 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         // Inline Approve/Deny actions resolve the approval in place and skip
         // navigation entirely — the handler refreshes the model behind them.
         if actionIdentifier == Self.approveAction || actionIdentifier == Self.denyAction,
-            let approvalId = userInfo["approvalId"] as? String,
+            let approvalID,
             let ownerID = destination.agentID,
-            destination.route == .approvals {
+            destination.route == .approvals,
+            let handler = approvalDecisionHandler {
             let decision = actionIdentifier == Self.approveAction ? "approved" : "denied"
-            if let handler = await MainActor.run(body: { self.approvalDecisionHandler }) {
-                if await handler(approvalId, decision, ownerID) { return }
-            }
+            if await handler(approvalID, decision, ownerID) { return }
         }
 
-        await MainActor.run { self.pendingDestination = destination }
+        pendingDestination = destination
     }
 
     private func registerCategories() {
