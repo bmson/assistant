@@ -10,6 +10,7 @@ import type {
   ImportJobRepository,
   NotificationDeliveryResult,
   OwnerNoticePurpose,
+  PulseCommitmentNotificationTarget,
   PulseMailNotificationTarget,
   ReminderEventDependency,
 } from '@assistant/persistence';
@@ -221,6 +222,7 @@ export interface ExecutorDeps {
     conversationId: string | null;
     text: string;
     pulseMailTarget?: PulseMailNotificationTarget;
+    pulseCommitmentTarget?: PulseCommitmentNotificationTarget;
     urgency?: 'ambient' | 'interrupt';
     applicationConfirmationNoticeFence?: ApplicationConfirmationNoticeFence;
   }) => Promise<NotificationDeliveryResult | void>;

@@ -841,7 +841,13 @@ export function isValidChatCursor(value: string): boolean {
 export async function getChatConversationView(
   store: ChatStore,
   conversationId: string,
-  input: { taskId?: string; cursor?: string; now?: Date; messageId?: string },
+  input: {
+    taskId?: string;
+    cursor?: string;
+    now?: Date;
+    messageId?: string;
+    commitmentKey?: string;
+  },
 ) {
   const persistence = chatPersistence(store);
   const agent = await persistence.resolveAgent();
@@ -880,39 +886,45 @@ export async function getChatConversationView(
     ]);
   const messageRows = messagePage?.messages ?? [];
   const visibleRows = collapseRuntimeMessageDuplicates(messageRows);
+  const matchesNotificationCard = (row: PersistedMessage) =>
+    row.role === 'assistant' &&
+    row.origin === 'assistant' &&
+    persistedParts(row).some((part) => {
+      if (!part || typeof part !== 'object') return false;
+      const { type, data } = part as {
+        type?: unknown;
+        data?: { kind?: unknown; category?: unknown; id?: unknown; title?: unknown };
+      };
+      if (
+        type !== 'data-card' ||
+        data?.kind !== 'proactive-alert' ||
+        typeof data.id !== 'string' ||
+        typeof data.title !== 'string' ||
+        !data.title.trim()
+      )
+        return false;
+      return input.commitmentKey
+        ? data.category === 'commitment' && data.id === input.commitmentKey
+        : data.category === 'email' &&
+            (data.id.startsWith('mail-action:') || data.id.startsWith('security-incident:'));
+    });
   let notificationMessage: PersistedMessage | undefined;
-  if (
-    input.messageId &&
-    UUID_RE.test(input.messageId) &&
-    !messageRows.some((row) => row.id === input.messageId)
-  ) {
-    const [saved] =
-      (await persistence.listMessagesByIds(agent.id, conversation.id, [input.messageId])) ?? [];
-    if (
-      saved?.id === input.messageId &&
-      saved.role === 'assistant' &&
-      saved.origin === 'assistant'
-    ) {
-      // The push anchors a delivered Pulse mail card. Keep this extra row out of
-      // the polling cursor and only include it on the notification's read.
-      const hasPulseMailCard = persistedParts(saved).some((part) => {
-        if (!part || typeof part !== 'object') return false;
-        const { type, data } = part as {
-          type?: unknown;
-          data?: { kind?: unknown; category?: unknown; id?: unknown; title?: unknown };
-        };
-        return (
-          type === 'data-card' &&
-          data?.kind === 'proactive-alert' &&
-          data.category === 'email' &&
-          typeof data.id === 'string' &&
-          (data.id.startsWith('mail-action:') || data.id.startsWith('security-incident:')) &&
-          typeof data.title === 'string' &&
-          data.title.trim().length > 0
-        );
-      });
-      if (hasPulseMailCard) notificationMessage = saved;
+  if (input.messageId && UUID_RE.test(input.messageId)) {
+    const latest = visibleRows.find((row) => row.id === input.messageId);
+    if (!latest) {
+      const [saved] =
+        (await persistence.listMessagesByIds(agent.id, conversation.id, [input.messageId])) ?? [];
+      // The extra notification row stays outside the polling cursor.
+      if (saved?.id === input.messageId && matchesNotificationCard(saved))
+        notificationMessage = saved;
     }
+    if (
+      input.commitmentKey &&
+      !(notificationMessage || (latest && matchesNotificationCard(latest)))
+    )
+      return null;
+  } else if (input.commitmentKey) {
+    return null;
   }
   const messages = await hydrateChatApprovals(
     store,
@@ -941,6 +953,7 @@ export async function getChatConversationView(
     // starts with no cursor and picks one up on its first tick.
     cursor: advanceCursor(messageRows, undefined),
     ...(notificationMessage ? { notificationMessageOutsideWindow: true } : {}),
+    ...(input.commitmentKey ? { notificationCommitmentKey: input.commitmentKey } : {}),
     asyncTurn:
       requestedTaskStatus && requestedTaskId && requestedCursor && input.cursor
         ? { taskId: requestedTaskId, cursor: input.cursor }

@@ -10,6 +10,7 @@ import type {
   FinalChannelDeliveryResult,
   NotificationDeliveryResult,
   OwnerNoticePurpose,
+  PulseCommitmentNotificationTarget,
   PulseMailNotificationTarget,
 } from '@assistant/persistence';
 import type { ToolDispatcher } from '@assistant/tools/dispatcher';
@@ -75,6 +76,7 @@ export interface OwnerNotifier {
      */
     conversationId?: string | null;
     pulseMailTarget?: PulseMailNotificationTarget;
+    pulseCommitmentTarget?: PulseCommitmentNotificationTarget;
     urgency?: OwnerNoticeUrgency;
     /** Optional source fence propagated only by durable email-observer notices. */
     emailObserverEffectFence?: EmailObserverEffectFence;

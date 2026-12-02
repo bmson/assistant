@@ -15,6 +15,30 @@ export function commitmentDueMomentKey(id: string, dueAt: Date): string {
   return `commitment-due:${id}:${dueAt.toISOString()}`;
 }
 
+export function isCanonicalNotificationDueAt(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) return false;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString() === value;
+}
+
+export function matchesCommitmentDueOccurrence(
+  row:
+    | Pick<Records['commitments'], 'id' | 'agentId' | 'dueAt' | 'status' | 'resolvedAt'>
+    | undefined,
+  target: { agentId: string; id: string; dueAt: string },
+): boolean {
+  return Boolean(
+    row &&
+      row.agentId === target.agentId &&
+      row.id === target.id &&
+      row.resolvedAt == null &&
+      ['open', 'stale', 'snoozed'].includes(row.status) &&
+      row.dueAt instanceof Date &&
+      Number.isFinite(row.dueAt.getTime()) &&
+      row.dueAt.toISOString() === target.dueAt,
+  );
+}
+
 /** One stored calendar event: what the previous read saw, to diff the next read against. */
 export interface PulseCalendarSnapshot {
   calendarId: string;
