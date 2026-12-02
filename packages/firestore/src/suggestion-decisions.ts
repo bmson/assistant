@@ -22,6 +22,7 @@ export type SuggestionDecisionResult = {
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function deadline(row: Suggestion): Date | null {
+  if (row.origin === 'trip-pack') return row.expiresAt;
   if (row.origin !== 'briefing') return null;
   const calendar =
     /^Create a calendar event on the owner's own calendar with no attendees for: [\s\S]*\. It starts at (\S+)(?: \([^)]+\))?\. This came from an email from [\s\S]*\. Check the calendar first[\s\S]*\.$/.exec(
