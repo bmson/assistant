@@ -686,6 +686,8 @@ export async function ownerNoticeObservationFence(
   return postgresPrivacyObservationFence(store as Db, agentId);
 }
 
+class BriefingBirthdayGiftExpired extends Error {}
+
 /**
  * Publish a notice only if the exact source decisions still qualify. The
  * source reads and message append share one transaction, so a dismissal that
@@ -728,7 +730,7 @@ export async function postOwnerNoticeWithDecisionFence(
   }
 
   const db = store as Db;
-  return db.transaction<OwnerNoticeDecisionFenceResult>(async (tx) => {
+  const publication = db.transaction<OwnerNoticeDecisionFenceResult>(async (tx) => {
     const gift = input.birthdayGift;
     if (gift) await lockPostgresBirthdayGiftPreferences(tx);
     const currentFence = await lockPostgresPrivacyObservationFence(tx, input.agentId);
@@ -923,12 +925,7 @@ export async function postOwnerNoticeWithDecisionFence(
       (await getOrCreateNotificationsConversation(txDb, input.agentId));
     const writeAt = new Date();
     if (gift && verifiedGift && giftLocalDay(writeAt, verifiedGift.timeZone) !== gift.due)
-      return {
-        status: 'stale',
-        inactiveBirthdayGift: true,
-        inactiveSuggestionSourceRefs: [],
-        inactiveSecurityIncidents: [],
-      };
+      throw new BriefingBirthdayGiftExpired();
     const message = await persistMessage(txDb, {
       conversationId,
       ...(input.taskId ? { taskId: input.taskId } : {}),
@@ -945,13 +942,11 @@ export async function postOwnerNoticeWithDecisionFence(
       text: input.text,
     });
     if (gift && message)
-      await tx
-        .insert(maintenanceCursors)
-        .values({
-          name: birthdayGiftReceipt(input.agentId, gift),
-          cursor: message.id,
-          updatedAt: writeAt,
-        });
+      await tx.insert(maintenanceCursors).values({
+        name: birthdayGiftReceipt(input.agentId, gift),
+        cursor: message.id,
+        updatedAt: writeAt,
+      });
     for (const candidate of securityIncidentsToCheck) {
       const accepted = await tx
         .update(securityIncidentAttention)
@@ -982,6 +977,15 @@ export async function postOwnerNoticeWithDecisionFence(
     }
     if (!message) throw new Error('Briefing publication could not be verified');
     return { status: 'posted', conversationId, messageId: message.id } as const;
+  });
+  return publication.catch((error: unknown) => {
+    if (!(error instanceof BriefingBirthdayGiftExpired)) throw error;
+    return {
+      status: 'stale',
+      inactiveBirthdayGift: true,
+      inactiveSuggestionSourceRefs: [],
+      inactiveSecurityIncidents: [],
+    } as const;
   });
 }
 
