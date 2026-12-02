@@ -43,7 +43,10 @@ import {
   processMessage,
 } from '../../../packages/modules/src/google/email-sync.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+import { replayAnniversary } from './proactive-replay-anniversary.fixture.js';
 import {
+  anniversaryCalendar,
+  anniversaryCheck,
   deliveryMail,
   replayCardGrounded,
   replayCases,
@@ -100,7 +103,11 @@ describe('frozen proactive replay', () => {
         const ticks = new Map<string, ReplayTick[]>();
         const scores = () =>
           Object.values(replayCases)
-            .filter(({ id }) => id !== replayCases.delivery.id || evidence[id])
+            .filter(
+              ({ id }) =>
+                (id !== replayCases.delivery.id && id !== replayCases.anniversary.id) ||
+                evidence[id],
+            )
             .map((definition) =>
               scoreReplayCase(
                 definition,
@@ -1277,6 +1284,27 @@ describe('frozen proactive replay', () => {
                 'paid morning briefing',
                 'payment wins admission race',
               ].map((tick) => ({ tick, observations: 1, violations: 0 })),
+            },
+          ]);
+          clock = new Date(anniversaryCalendar.now);
+          const noticesBeforeAnniversary = await countOwnerNotices();
+          const pushesBeforeAnniversary = notifyOwner.mock.calls.length;
+          const momentsBeforeAnniversary = (await readLedger()).length;
+          evidence[replayCases.anniversary.id] = {
+            ...(await replayAnniversary(db, store, agentId, clock)),
+            newMomentCount: (await readLedger()).length - momentsBeforeAnniversary,
+          };
+          ticks.set(replayCases.anniversary.id, [
+            {
+              name: anniversaryCheck,
+              elapsedMinutes: 0,
+              candidates: null,
+              selected: null,
+              reason: 'data check only',
+              moments: [],
+              ownerNotices: (await countOwnerNotices()) - noticesBeforeAnniversary,
+              pushSinkCalls: notifyOwner.mock.calls.length - pushesBeforeAnniversary,
+              pushAcknowledged: false,
             },
           ]);
         } finally {
