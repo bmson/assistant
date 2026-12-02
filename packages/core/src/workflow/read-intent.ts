@@ -218,6 +218,8 @@ export interface PersonalReadRequest {
 }
 
 export interface PersonalReadDetectionOptions {
+  locale?: string;
+  thanksgivingDates?: readonly string[];
   now?: Date;
   timeZone?: string;
 }
@@ -1139,7 +1141,9 @@ function hasExplicitTemporalPhrase(text: string): boolean {
   return (
     /\b(?:today|tomorrow|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|(?:last|next|this)\s+(?:week|month|year)|20\d{2}-\d{2}-\d{2}|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2})\b/i.test(
       text,
-    ) || RELATIVE_PERIOD.test(text)
+    ) ||
+    RELATIVE_PERIOD.test(text) ||
+    THANKSGIVING.test(text)
   );
 }
 
@@ -1315,6 +1319,76 @@ function temporalIssueFor(text: string, temporal: TemporalIntentResolution): str
   return undefined;
 }
 
+const THANKSGIVING =
+  /\b(?:this|next|last)\s+(?:(?:u\.?s\.?|american|canadian)\s+)?thanksgiving\b|\bthanksgiving(?:\s+day)?\s+(?:in\s+)?(?:19|20)\d{2}\b/i;
+
+function thanksgivingWindow(
+  text: string,
+  today: CivilDate,
+  options: PersonalReadDetectionOptions & { timeZone: string },
+): PersonalReadTimeWindow | string {
+  const years = [...new Set(text.match(/\b(?:19|20)\d{2}\b/g) ?? [])];
+  if (years.length > 1) return 'Which year should I use for Thanksgiving?';
+  const year = years.length === 1 ? Number(years[0]) : today.year;
+  let region: string | undefined;
+  try {
+    // Do not maximize the locale. Language alone is not evidence of a region.
+    region = options.locale ? new Intl.Locale(options.locale).region : undefined;
+  } catch {
+    // An invalid locale cannot supply a region.
+  }
+  const canada = /\bcanadian\s+thanksgiving\b|\bthanksgiving(?: day)?\s+in\s+canada\b/i.test(text);
+  const america =
+    /\b(?:u\.?s\.?|american)\s+thanksgiving\b|\bthanksgiving(?: day)?\s+in\s+(?:the\s+)?(?:u\.?s\.?|united states)\b/i.test(
+      text,
+    );
+  if (canada && america) return 'Which region should I use for Thanksgiving?';
+  const requestedRegion = canada ? 'CA' : america ? 'US' : undefined;
+  const supportedRegion = region === 'US' || region === 'CA' ? region : undefined;
+  const regionDate = (value: 'US' | 'CA'): CivilDate => {
+    const first = { year, month: value === 'US' ? 11 : 10, day: 1 };
+    const target = value === 'US' ? 4 : 1;
+    return addCivilDays(
+      first,
+      ((target - civilWeekday(first) + 7) % 7) + (value === 'US' ? 21 : 7),
+    );
+  };
+  const localeDate = supportedRegion ? regionDate(supportedRegion) : undefined;
+  const selectedDates = options.thanksgivingDates;
+  const selected = selectedDates?.[0];
+  if (selectedDates && (selectedDates.length !== 1 || !selected?.startsWith(`${year}-`)))
+    return 'Which Thanksgiving date should I use? The selected holiday calendar did not identify one matching day.';
+  if (
+    (requestedRegion && supportedRegion && requestedRegion !== supportedRegion) ||
+    (selected && localeDate && selected !== civilDateKey(localeDate)) ||
+    (selected && requestedRegion && selected !== civilDateKey(regionDate(requestedRegion)))
+  )
+    return 'Which region and date should I use for Thanksgiving? The available references disagree.';
+  const parts = selected?.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const date = parts
+    ? { year: Number(parts[1]), month: Number(parts[2]), day: Number(parts[3]) }
+    : localeDate;
+  if (!date) return 'Which region or date should I use for Thanksgiving?';
+  if (civilDateKey(addCivilDays(date, 0)) !== civilDateKey(date))
+    return 'Which valid date should I use for Thanksgiving?';
+  const direction = text.match(THANKSGIVING)?.[0] ?? '';
+  if (
+    years.length === 0 &&
+    (/^(?:next|last)\b/i.test(direction) ||
+      (civilDateKey(date) < civilDateKey(today) &&
+        /\b(?:will|upcoming|going to|plans?|am i free|are we free|what is on|what(?:'s|’s) on)\b/i.test(
+          text,
+        )))
+  )
+    return 'Which year should I use for Thanksgiving?';
+  return timeWindow(
+    date,
+    addCivilDays(date, 1),
+    `Thanksgiving (${civilDateKey(date)})`,
+    options.timeZone,
+  );
+}
+
 export function resolveTemporalIntent(
   text: string,
   kind: PersonalReadKind,
@@ -1341,8 +1415,24 @@ export function resolveTemporalIntent(
       message: `I can’t safely search that calendar period (“${unsupported}”). Please give me a specific date or a period such as last week or last year.`,
     };
   }
+  if (THANKSGIVING.test(periodText)) {
+    try {
+      new Intl.DateTimeFormat('en', { timeZone: options.timeZone }).format(now);
+    } catch {
+      return {
+        kind: 'unsupported',
+        granularity: 'day',
+        message: 'What time zone should I use for Thanksgiving?',
+      };
+    }
+  }
   const today = civilDateAt(now, options.timeZone);
-  let window = resolveTimeWindowBounds(periodText, kind, hasNamedTerms, boundOptions);
+  const holiday = THANKSGIVING.test(periodText)
+    ? thanksgivingWindow(periodText, today, { ...boundOptions, timeZone: options.timeZone })
+    : undefined;
+  if (typeof holiday === 'string')
+    return { kind: 'unsupported', granularity: 'day', message: holiday };
+  let window = holiday ?? resolveTimeWindowBounds(periodText, kind, hasNamedTerms, boundOptions);
   if (purpose === 'trip' && !hasExplicitTemporalPhrase(text)) {
     window = {
       timeMin: now.toISOString(),
@@ -1356,7 +1446,7 @@ export function resolveTemporalIntent(
     (purpose === 'next-event' || purpose === 'trip') &&
     !hasHistoricalTemporalCue(text) &&
     Date.parse(window.timeMax) > now.getTime();
-  if (futureAnchored) {
+  if (futureAnchored && !holiday) {
     const anchor = now.toISOString();
     const start = Date.parse(window.timeMin);
     const end = Date.parse(window.timeMax);
@@ -1393,7 +1483,7 @@ export function resolveTemporalIntent(
         localDate: civilDateKey(today),
       },
       interval,
-      granularity: temporalGranularity(periodText, kind, hasNamedTerms),
+      granularity: holiday ? 'day' : temporalGranularity(periodText, kind, hasNamedTerms),
       window,
     },
   };

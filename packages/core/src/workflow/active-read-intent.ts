@@ -120,6 +120,7 @@ export interface ResolveActiveReadIntentInput {
   text: string;
   now: Date;
   timeZone: string;
+  locale?: string;
   provenance?: Omit<VerifiedReadProvenance, 'basisMessageIds'>;
   ownerTurns?: readonly VerifiedOwnerReadTurn[];
   previousPublic?: PublicActivityScopeData;
@@ -270,7 +271,7 @@ export function resolveActiveReadIntent(input: ResolveActiveReadIntentInput): Re
   if (!publicRequest) {
     const personal = detectPersonalReadRequest(
       input.personalHistory ?? [{ role: 'user', content: text }],
-      { now: input.now, timeZone: input.timeZone },
+      { now: input.now, timeZone: input.timeZone, locale: input.locale },
     );
     return personal ? { kind: 'personal', personal } : { kind: 'none' };
   }
@@ -435,6 +436,7 @@ export function resolveActiveReadIntent(input: ResolveActiveReadIntentInput): Re
     const personal = detectPersonalReadRequest([{ role: 'user', content: personalTemporal }], {
       now: new Date(scope.clock.referenceAt),
       timeZone: scope.clock.timeZone,
+      locale: input.locale,
     });
     if (personal)
       return {
