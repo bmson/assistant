@@ -98,7 +98,8 @@ export function personSummaryFromStoredRow(
   },
   now: Date,
 ): PersonSummary {
-  const { contact, birthday } = row;
+  const { contact } = row;
+  const birthday = row.birthday?.deceased ? null : row.birthday;
   const daysUntil = birthday ? daysUntilOccurrence(birthday, now) : null;
   return {
     id: contact.id,
@@ -629,7 +630,10 @@ async function summarizePeopleDirectory(
       group: derivePersonGroup({ relationship: person.relationship }),
       location: edges?.location ?? null,
       factCount: factCounts.get(person.id) ?? 0,
-      birthday: toBirthday(occasionsByContact.get(person.id) ?? [], now),
+      birthday: toBirthday(
+        (occasionsByContact.get(person.id) ?? []).filter((row) => !row.deceased),
+        now,
+      ),
       lastContactAt: lastContact.get(person.id) ?? null,
     };
   });
