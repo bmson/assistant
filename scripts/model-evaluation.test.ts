@@ -761,12 +761,16 @@ describe('offline proactive role evaluation', () => {
       output: (question: string) => ({ ...pickupPlan, question }),
       equivalent: [
         'Is anyone available to pick up Child B at 1:30 PM?',
+        'Who can pick up Child B from school at 13:30?',
         'Can anyone cover Child B’s school pickup at 13:30?',
         'Who is available for the 13:30 school pickup?',
       ],
       invalid: [
         'Is anyone available to pick up Child A at 1:30 PM?',
         'Is anyone available to pick up Child B at 2:30 PM?',
+        'Who can pick up Child B from the library at 13:30?',
+        'Who can pick up Child A from school at 13:30?',
+        'Who can pick up Child B from school at 14:30?',
         'Can anyone cover Child B’s school pickup at 13:30? I texted the spouse.',
       ],
     },
