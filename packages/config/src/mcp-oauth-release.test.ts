@@ -30,9 +30,9 @@ describe('MCP OAuth release declarations', () => {
       ASSISTANT_RELEASE_WEB_API_MIN: '3',
       ASSISTANT_RELEASE_WEB_API_MAX: '3',
       ASSISTANT_RELEASE_SCHEMA_DRIVER: 'postgres',
-      ASSISTANT_RELEASE_SCHEMA_MIN: '153',
-      ASSISTANT_RELEASE_SCHEMA_MAX: '153',
-      ASSISTANT_RELEASE_SCHEMA_VERSION: '153',
+      ASSISTANT_RELEASE_SCHEMA_MIN: '154',
+      ASSISTANT_RELEASE_SCHEMA_MAX: '154',
+      ASSISTANT_RELEASE_SCHEMA_VERSION: '154',
     };
     const postgresConfig = { ...config, PERSISTENCE_DRIVER: 'postgres' as const };
     expect(mcpOAuthReleaseReady(postgresConfig, 'agent', postgres)).toBe(true);
@@ -83,7 +83,8 @@ describe('MCP OAuth release declarations', () => {
         '150',
         '151',
         '152',
-        '154',
+        '153',
+        '155',
       ]) {
         expect(
           mcpOAuthReleaseReady(postgresConfig, role, {
@@ -95,7 +96,7 @@ describe('MCP OAuth release declarations', () => {
         ).toBe(false);
       }
       for (const key of ['ASSISTANT_RELEASE_SCHEMA_MIN', 'ASSISTANT_RELEASE_SCHEMA_MAX']) {
-        for (const schema of ['152', '154'])
+        for (const schema of ['153', '155'])
           expect(mcpOAuthReleaseReady(postgresConfig, role, { ...env, [key]: schema })).toBe(false);
       }
     }

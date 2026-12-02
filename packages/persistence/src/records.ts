@@ -1,5 +1,6 @@
 import type { BillEmailEvidence } from './bill-email-evidence.js';
 import type { CalendarAccount } from './calendar-accounts.js';
+import type { CalendarDigestAuthority, CalendarDigestState } from './calendar-change-digest.js';
 import type { DocumentExtractionMetadata } from './document-extraction-metadata.js';
 /** Portable record shapes. PostgreSQL compatibility is checked by records.test.ts.
  * These types are owned by persistence: change them intentionally, not on every SQL migration. */
@@ -1243,6 +1244,12 @@ export interface Records {
     momentKey: string;
     pinged: boolean;
     deliveredAt: Date;
+  };
+  calendarChangeDigests: {
+    agentId: string;
+    authority: CalendarDigestAuthority;
+    state: CalendarDigestState;
+    observedAt: Date;
   };
   calendarEventSnapshots: {
     id: string;

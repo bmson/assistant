@@ -3899,3 +3899,13 @@ export const householdMailConsents = pgTable('household_mail_consents', {
     .references(() => agents.id, { onDelete: 'cascade' }),
   state: jsonb('state').notNull(),
 });
+
+/** Observed Calendar revisions and their quiet owner digest commit together. */
+export const calendarChangeDigests = pgTable('calendar_change_digests', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => googleCalendarConnections.agentId, { onDelete: 'cascade' }),
+  authority: jsonb('authority').$type<Records['calendarChangeDigests']['authority']>().notNull(),
+  state: jsonb('state').$type<Records['calendarChangeDigests']['state']>().notNull(),
+  observedAt: timestamp('observed_at', { withTimezone: true }).notNull(),
+});

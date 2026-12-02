@@ -2,16 +2,16 @@
   "format": 1,
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
-    "packages/config/src/index.ts": "e597e706c9df7639c079e8729a71475832614f41dae8df338a3591a0c33ce133",
+    "packages/config/src/index.ts": "7c4c8cd28793c43866953ca78013914d37d873a3cc3d31998345a0f89bb80709",
     "apps/agent/src/deps.ts": "4405f9c198f86ae4ef5a5d06cd2c4a78c3d8ac1ca3f4bf665832c5e2c0cd0ea3",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "705ee1eb17e2df3157eb25a48310c224c58983e902b08afbeaa08be9ffdcb95a",
+    "apps/web/lib/server.ts": "fb00714a6b4862129fa93bd1517c7403568068d00b8f0c6d69f2cdc99d817ecb",
     "apps/web/proxy.ts": "c33110dc71c3c108ff858b28d28c8a41de7acc0980bc6b8d7d46c35c7ae641d2",
-    "packages/db/drizzle/meta/_journal.json": "c160a5a6237cd9fcff9c735443ee5d73e25783da3c1eb9eacf704f4ba8701db3",
-    "infra/gcp/release-contracts.json": "7bb26d1d5c0e341d5bf4f1efa0660889463473f5747f4175572a50978504d649"
+    "packages/db/drizzle/meta/_journal.json": "2bf3d181f22dc3f288ca7d480ff5a5714f02ecc12f4e43e5504e17fc61c35ff0",
+    "infra/gcp/release-contracts.json": "2f0f473aa1e19b339c0fadf198c600df76dad97d0fcd743ed15dcac416ba9e26"
   },
-  "latestPostgresMigration": "0153_household_mail_consents",
-  "postgresSchemaVersion": 153,
+  "latestPostgresMigration": "0154_calendar_change_digests",
+  "postgresSchemaVersion": 154,
   "releaseContracts": {
     "agent": {
       "apiContract": 3,
@@ -20,8 +20,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 153,
-        "max": 153
+        "min": 154,
+        "max": 154
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -32,8 +32,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 153,
-        "max": 153
+        "min": 154,
+        "max": 154
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -44,8 +44,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 153,
-        "max": 153
+        "min": 154,
+        "max": 154
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -56,8 +56,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 153,
-        "max": 153
+        "min": 154,
+        "max": 154
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -68,8 +68,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 153,
-        "max": 153
+        "min": 154,
+        "max": 154
       },
       "currentPostgresSchemaCompatible": true
     }

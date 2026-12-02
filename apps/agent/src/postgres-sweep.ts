@@ -1,10 +1,12 @@
+import { calendarChangeDigestEnabled } from '@assistant/config/google-calendar';
 import {
   expireStaleApprovals,
   expireStaleSuggestions,
   findDueTasks,
   resumeResolvedApprovalTasks,
 } from '@assistant/core';
-import { resumePostgresBudgetWakes } from '@assistant/db';
+import { resumePostgresBudgetWakes, updatePostgresDefaultPulseCadence } from '@assistant/db';
+import { CALENDAR_DIGEST_PULSE_SCHEDULE } from '@assistant/persistence';
 import { type AgentDeps, agentServices } from './deps.js';
 import { executorDeps } from './executor-deps.js';
 import {
@@ -25,6 +27,7 @@ export async function runPostgresSweep(
     emitBudgetNotices,
     getAgent,
     getQueueNotifier,
+    nextRun,
     purgeAgedHistory,
     purgeExpired,
     renotifyStalledApprovals,
@@ -87,6 +90,18 @@ export async function runPostgresSweep(
       )
     : 0;
   if (!agent) skippedSteps.push('repairMissionReports', 'runDueSchedules', 'emitBudgetNotices');
+  if (agent && calendarChangeDigestEnabled(deps.config)) {
+    await step(
+      'updateDefaultPulseCadence',
+      () =>
+        updatePostgresDefaultPulseCadence(
+          deps.db,
+          agent.id,
+          nextRun(CALENDAR_DIGEST_PULSE_SCHEDULE.cron, agent.timezone, clock()),
+        ),
+      undefined,
+    );
+  }
   const fired = agent
     ? await step(
         'runDueSchedules',

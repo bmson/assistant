@@ -269,6 +269,7 @@ export async function runCodeJob(
     outdoorVenue?: OutdoorVenueDependencies;
     householdCalendarLink?: HouseholdCalendarConsumerLink;
     calendarEventReader?: CalendarEventReader;
+    observeCalendarDigest?: (ownerId: string, now: Date) => Promise<void>;
     emailThreadReader?: EmailThreadHeadReader;
     calendarCancellationEnabled?: boolean;
     /** Synthetic provider seam for event-completion reminders; production uses the built-in scores reader. */

@@ -1,8 +1,9 @@
 import { notFound } from 'next/navigation';
 import { requireOwner } from '@/auth';
 import { chatNoticeMessage } from '@/lib/chat-notices';
-import { getChatApplication } from '@/lib/server';
+import { getCalendarChangeDigest, getChatApplication } from '@/lib/server';
 import { ChatClient } from './[id]/chat-client';
+import { CalendarChanges } from './calendar-changes';
 import '../conversation.css';
 
 export interface ChatPageQuery {
@@ -23,6 +24,10 @@ export async function renderChatConversation(id: string, query: ChatPageQuery) {
   });
   if (!view) notFound();
   const { conversation } = view;
+  const calendarChanges =
+    conversation.title === 'Notifications' && conversation.trust === 'assistant'
+      ? await getCalendarChangeDigest()
+      : [];
 
   return (
     <ChatClient
@@ -33,6 +38,11 @@ export async function renderChatConversation(id: string, query: ChatPageQuery) {
       agentTimezone={view.agentTimezone}
       renderedAt={new Date().toISOString()}
       initialMessages={view.messages}
+      notificationSummary={
+        calendarChanges.length > 0 ? (
+          <CalendarChanges changes={calendarChanges} timeZone={view.agentTimezone} />
+        ) : undefined
+      }
       models={view.models}
       modelOverride={conversation.modelOverride}
       goalTitle={view.goalTitle}

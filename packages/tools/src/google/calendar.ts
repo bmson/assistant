@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import {
+  type CalendarDigestOccurrence,
   type CalendarOwnerParticipation,
   type CalendarOwnerParticipationStatus,
   type CalendarPurpose,
@@ -19,7 +20,7 @@ import {
 import { z } from 'zod';
 import type { ToolRegistry } from '../registry.js';
 import type { AssistantTool, ToolFlags } from '../types.js';
-import { GoogleClient } from './client.js';
+import { GoogleApiError, GoogleClient } from './client.js';
 
 const CAL = 'https://www.googleapis.com/calendar/v3';
 
@@ -481,6 +482,193 @@ export async function fetchOutdoorCalendarPage(
         };
       }),
   };
+}
+
+type CalendarDigestProviderEvent = RawEvent & {
+  updated?: string;
+  etag?: string;
+  visibility?: string;
+};
+
+const DIGEST_EVENT_FIELDS =
+  'id,updated,etag,summary,start,end,status,visibility,location,recurringEventId,originalStartTime';
+
+function calendarDigestOccurrence(
+  raw: CalendarDigestProviderEvent,
+  sourceId: string,
+  calendarId: string,
+  zone?: string,
+): CalendarDigestOccurrence | null {
+  const updatedAt = Date.parse(raw.updated ?? '');
+  if (!raw.id || !raw.etag || !Number.isFinite(updatedAt)) return null;
+  const original = dateFor(
+    raw.originalStartTime,
+    raw.originalStartTime?.dateTime ?? raw.originalStartTime?.date ?? '',
+    zone,
+  );
+  const occurrenceId =
+    raw.recurringEventId && original ? JSON.stringify([raw.recurringEventId, original]) : raw.id;
+  const base = {
+    sourceId,
+    calendarId,
+    occurrenceId,
+    providerEventId: raw.id,
+    revision: raw.etag,
+    updatedAt,
+  };
+  if (raw.visibility === 'private' || raw.visibility === 'confidential')
+    return { ...base, event: null, redacted: true };
+  if (raw.status === 'cancelled') return { ...base, event: null };
+  const start = dateFor(
+    raw.start,
+    raw.start?.dateTime ?? raw.start?.date ?? '',
+    raw.start?.timeZone ?? zone,
+  );
+  const end = dateFor(raw.end, raw.end?.dateTime ?? raw.end?.date ?? '', raw.end?.timeZone ?? zone);
+  if (!start || !end || start >= end) return null;
+  return {
+    ...base,
+    event: {
+      title: raw.summary?.trim().slice(0, 160) || 'Untitled event',
+      start,
+      end,
+      location: raw.location?.trim().slice(0, 240) || null,
+    },
+  };
+}
+
+/** A single selected source. Its verified roster entry gates every event read. */
+export async function readCalendarDigestSource(
+  client: GoogleClient,
+  input: {
+    sourceId: string;
+    ownerEmail: string;
+    calendarId: string;
+    timeMin: Date;
+    timeMax: Date;
+    previous: readonly CalendarDigestOccurrence[];
+    signal: AbortSignal;
+  },
+): Promise<{
+  authorized: boolean;
+  complete: boolean;
+  observations: CalendarDigestOccurrence[];
+}> {
+  const { calendarId, signal } = input;
+  const isAuthorized = async () => {
+    if (calendarId === 'primary' || calendarId === '.' || calendarId === '..') return null;
+    try {
+      const calendar = await client.api<{
+        id?: string;
+        deleted?: boolean;
+        accessRole?: string;
+        primary?: boolean;
+        dataOwner?: string;
+        timeZone?: string;
+      }>(
+        `${CAL}/users/me/calendarList/${encodeURIComponent(calendarId)}?fields=id,deleted,accessRole,primary,dataOwner,timeZone`,
+        { signal },
+      );
+      return calendar.id === calendarId &&
+        calendar.deleted !== true &&
+        hasVerifiedCalendarOwner(calendar, input.ownerEmail)
+        ? calendar
+        : null;
+    } catch (error) {
+      if (error instanceof GoogleApiError && [404, 410].includes(error.status)) return null;
+      throw error;
+    }
+  };
+  const calendar = await isAuthorized();
+  if (!calendar) return { authorized: false, complete: false, observations: [] };
+
+  const endpoint = `${CAL}/calendars/${encodeURIComponent(calendarId)}/events`;
+  const observations: CalendarDigestOccurrence[] = [];
+  const observedIds = new Set<string>();
+  const knownOccurrences = new Map(
+    input.previous
+      .filter((row) => row.calendarId === calendarId && row.sourceId === input.sourceId)
+      .map((row) => [row.providerEventId, row.occurrenceId]),
+  );
+  const params = new URLSearchParams({
+    timeMin: input.timeMin.toISOString(),
+    // Google treats timeMax as exclusive. Its API ignores fractional seconds.
+    timeMax: new Date(input.timeMax.getTime() + 1000).toISOString(),
+    singleEvents: 'true',
+    showDeleted: 'true',
+    orderBy: 'startTime',
+    maxResults: '50',
+    fields: `nextPageToken,items(${DIGEST_EVENT_FIELDS})`,
+  });
+  let complete = true;
+  const accept = (raw: CalendarDigestProviderEvent) => {
+    const row = calendarDigestOccurrence(raw, input.sourceId, calendarId, calendar.timeZone);
+    if (!row) {
+      complete = false;
+      return;
+    }
+    observedIds.add(raw.id);
+    // A cancellation stub may omit recurrence metadata.
+    const occurrenceId = knownOccurrences.get(raw.id) ?? row.occurrenceId;
+    observations.push({ ...row, occurrenceId });
+  };
+  for (let pageNumber = 0; pageNumber < MAX_EVENT_PAGES_PER_CALENDAR_PER_CALL; pageNumber++) {
+    const page = await client.api<{
+      items?: CalendarDigestProviderEvent[];
+      nextPageToken?: string;
+    }>(`${endpoint}?${params}`, { signal });
+    for (const raw of page.items ?? []) accept(raw);
+    if (!page.nextPageToken) break;
+    params.set('pageToken', page.nextPageToken);
+    if (pageNumber === MAX_EVENT_PAGES_PER_CALENDAR_PER_CALL - 1) complete = false;
+  }
+
+  // A moved occurrence may fall outside the list window. An absent point read
+  // supplies no evidence of cancellation.
+  const missing = input.previous.filter(
+    (row) =>
+      row.calendarId === calendarId &&
+      row.sourceId === input.sourceId &&
+      row.event &&
+      Date.parse(row.event.start) >= input.timeMin.getTime() &&
+      Date.parse(row.event.start) <= input.timeMax.getTime() &&
+      !observedIds.has(row.providerEventId),
+  );
+  if (missing.length > 50) complete = false;
+  for (const row of missing.slice(0, 50)) {
+    if (signal.aborted) {
+      complete = false;
+      break;
+    }
+    if (row.providerEventId === '.' || row.providerEventId === '..') {
+      complete = false;
+      continue;
+    }
+    const query = new URLSearchParams({ fields: DIGEST_EVENT_FIELDS });
+    try {
+      const raw = await client.api<CalendarDigestProviderEvent>(
+        `${endpoint}/${encodeURIComponent(row.providerEventId)}?${query}`,
+        { signal },
+      );
+      if (raw.id === row.providerEventId) {
+        // Cancellation stubs may omit recurrence metadata. The exact point
+        // read still binds the tombstone to the previously verified occurrence.
+        const observed = calendarDigestOccurrence(
+          raw,
+          input.sourceId,
+          calendarId,
+          calendar.timeZone,
+        );
+        if (observed) observations.push({ ...observed, occurrenceId: row.occurrenceId });
+        else complete = false;
+      } else complete = false;
+    } catch {
+      complete = false;
+    }
+  }
+
+  if (!(await isAuthorized())) return { authorized: false, complete: false, observations: [] };
+  return { authorized: true, complete, observations };
 }
 
 function dateFor(raw: RawEvent['start'], value: string, timeZone?: string) {

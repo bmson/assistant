@@ -203,6 +203,7 @@ const ConfigSchema = z.object({
   GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_ID: z.string().default(''),
   GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_SECRET: z.string().default(''),
   GOOGLE_HOUSEHOLD_MAIL_OAUTH_CALLBACK_URL: z.string().default(''),
+  CALENDAR_CHANGE_DIGEST_PREVIEW_ENABLED: booleanString,
   GOOGLE_HOUSEHOLD_CONSENT_EPOCH: z.union([z.literal(''), z.uuid()]).default(''),
   GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_ENABLED: booleanString,
   GOOGLE_OUTDOOR_EVENT_FORECASTS_ENABLED: booleanString,
