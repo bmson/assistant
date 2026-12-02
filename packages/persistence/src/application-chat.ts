@@ -243,6 +243,8 @@ export interface ApplicationChatPersistence {
   resolveAgent(): Promise<ApplicationChatAgent>;
   /** Read before chat context retrieval; completion rejects if erasure changed afterward. */
   privacyObservationGeneration(agentId: string): Promise<string | null>;
+  /** An enabled custom connection may supply data outside the built-in sources. */
+  hasEnabledMcpConnection(agentId: string): Promise<boolean>;
   getOrCreatePrimaryConversation(agentId: string): Promise<ApplicationChatConversation>;
   createConversation(agentId: string): Promise<ApplicationChatConversation>;
   getConversation(
