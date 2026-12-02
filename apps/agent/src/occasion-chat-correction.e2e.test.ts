@@ -1,15 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import { handleChatTurn } from '@assistant/application';
+import {
+  confirmReviewedFamilyOccasion,
+  reviewFamilyOccasions,
+} from '@assistant/application/profile';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import type { ModelRouter } from '@assistant/core';
 import {
   contacts,
   createPostgresApplicationChatPersistence,
+  createPostgresFamilyOccasionWriter,
+  createPostgresProfilePeopleReadRepository,
   occasions,
   tasks,
 } from '@assistant/db';
 import { assertAllocatedTestTarget } from '@assistant/db/test-target';
-import { FirestoreApplicationChatPersistence } from '@assistant/firestore';
+import {
+  FirestoreApplicationChatPersistence,
+  FirestoreProfileOccasionCommandRepository,
+  FirestoreProfilePeopleReadRepository,
+} from '@assistant/firestore';
 import { chatAdmissionPayload, type EmbeddingSpace } from '@assistant/persistence';
 import type { ModelMessage } from 'ai';
 import { eq } from 'drizzle-orm';
@@ -190,12 +200,12 @@ describe.each(['postgres', 'firestore'] as const)(
             createdAt: new Date(),
             updatedAt: new Date(),
           };
-          const addContact = async (person: typeof mira) => {
-            const contact = { ...contactFields, ...person };
+          const addContact = async (person: typeof mira, relationship = '') => {
+            const contact = { ...contactFields, ...person, relationship };
             if (store) await store.doc('contacts', person.id).set({ ...contact, agentId });
             else await deps.db.insert(contacts).values(contact);
           };
-          await addContact(mira);
+          await addContact(mira, 'niece');
           await addContact(rowan);
           const readRowan = async () =>
             store
@@ -213,6 +223,7 @@ describe.each(['postgres', 'firestore'] as const)(
             day: index === 0 ? 12 : 18,
             year: 2020,
             recurrence: 'annual',
+            deceased: false,
             leadDays: 5,
             notes: 'Bring a handmade card.',
             originTrust: 'owner',
@@ -583,6 +594,36 @@ describe.each(['postgres', 'firestore'] as const)(
           expect(freshAfterDelete.receipt?.result).toMatchObject({
             occasions: expect.not.arrayContaining([expect.objectContaining({ person: mira.name })]),
           });
+          const people = store
+            ? new FirestoreProfilePeopleReadRepository(store, agentId)
+            : createPostgresProfilePeopleReadRepository(deps.db, agentId);
+          const writer = store
+            ? new FirestoreProfileOccasionCommandRepository(store, agentId)
+            : createPostgresFamilyOccasionWriter(deps.db, agentId);
+          const review = await reviewFamilyOccasions(people, [], '');
+          const birthday = review.rows.find((row) => row.person.id === mira.id);
+          if (!birthday) throw new Error('Synthetic niece is missing from family review');
+          expect(birthday.candidates).toEqual([]);
+          const familyDate = await confirmReviewedFamilyOccasion(people, writer, {
+            contactId: mira.id,
+            kind: 'birthday',
+            month: '4',
+            day: '14',
+            deceased: false,
+            expected: birthday.expected,
+          });
+          expect(familyDate).toMatchObject({ kind: 'birthday', day: 14, ownerConfirmed: true });
+          expect((await reviewFamilyOccasions(people, [], '')).rows).toContainEqual(
+            expect.objectContaining({
+              person: expect.objectContaining({ id: mira.id }),
+              saved: [{ month: 4, day: 14, year: null, confirmed: true }],
+            }),
+          );
+          const afterFamilyReview = await readStored();
+          expect(afterFamilyReview).not.toContainEqual(
+            expect.objectContaining({ id: original?.id }),
+          );
+          expect(afterFamilyReview.filter((row) => row.kind === 'custom')).toEqual(afterDelete);
           const rowanAfter = await readRowan();
           expect(rowanAfter).toEqual(rowanBefore);
 
@@ -599,6 +640,8 @@ describe.each(['postgres', 'firestore'] as const)(
               stale,
               deletion,
               afterDelete,
+              afterFamilyReview,
+              familyDate,
               freshAfterDelete,
               rowanBefore,
               rowanAfter,

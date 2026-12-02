@@ -1840,6 +1840,7 @@ export const occasions = pgTable(
     quarantined: boolean('quarantined').notNull().default(false),
     ownerConfirmed: boolean('owner_confirmed').notNull().default(false),
     source: text('source'),
+    deceased: boolean('deceased').notNull().default(false),
     ...timestamps,
   },
   (t) => [
