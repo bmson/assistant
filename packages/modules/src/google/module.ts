@@ -28,6 +28,7 @@ import { sweepEmailAttachmentCustodyCleanup } from './email-attachment-cleanup.j
 import { cardFromEmail } from './email-cards.js';
 import { deliverEmailFinal } from './email-channel.js';
 import {
+  checkCurrentInvitationResponse,
   type EmailSyncDeps,
   MailboxSyncCoordinator,
   renewWatch,
@@ -310,6 +311,8 @@ export const googleModule = defineModule<GoogleClient>({
       botName: config.ASSISTANT_NAME,
       workspace,
       prepareOutbound,
+      invitationResponse: (input) =>
+        checkCurrentInvitationResponse({ config, persistence, googleClient: client }, input),
     });
     if (!personalAccount)
       registerCalendarTools(registry, {
