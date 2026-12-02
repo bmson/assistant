@@ -21,6 +21,7 @@ struct RouteInfo: Hashable {
     let distanceMeters: Double
     let departAt: Date?
     let arriveAt: Date?
+    private let hasTiming: Bool
     let routeName: String
     let hasTolls: Bool
     let steps: [String]
@@ -49,8 +50,11 @@ struct RouteInfo: Hashable {
         self.destination = destination
         self.durationSeconds = duration
         self.distanceMeters = distance
-        self.departAt = (data["departAt"]?.string).flatMap(ISO8601DateFormatter.flexible)
-        self.arriveAt = (data["arriveAt"]?.string).flatMap(ISO8601DateFormatter.flexible)
+        let departure = data["departAt"]?.string ?? ""
+        let arrival = data["arriveAt"]?.string ?? ""
+        self.departAt = ISO8601DateFormatter.flexible(departure)
+        self.arriveAt = ISO8601DateFormatter.flexible(arrival)
+        self.hasTiming = !departure.isEmpty || !arrival.isEmpty
         self.routeName = data["routeName"]?.string ?? ""
         self.hasTolls = data["hasTolls"] == .bool(true)
         self.steps = {
@@ -66,6 +70,26 @@ struct RouteInfo: Hashable {
             : [origin, destination]
         let link = data["mapsUrl"]?.string ?? ""
         self.mapsURL = link.hasPrefix("https://maps.apple.com/") ? URL(string: link) : nil
+    }
+
+    func timeLabel(ownerTimeZoneID: String?, locale: Locale = .autoupdatingCurrent) -> String? {
+        guard hasTiming else { return nil }
+        guard let departAt, let arriveAt,
+              let ownerTimeZoneID, let timeZone = TimeZone(identifier: ownerTimeZoneID) else {
+            return "Time unavailable"
+        }
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        var style = Date.FormatStyle(locale: locale, timeZone: timeZone).hour().minute()
+        if !calendar.isDate(departAt, inSameDayAs: arriveAt) {
+            style = style.weekday(.abbreviated).month(.abbreviated).day().year()
+        }
+        // The two wall clocks may run backward during a fall-back transition.
+        if timeZone.secondsFromGMT(for: departAt) != timeZone.secondsFromGMT(for: arriveAt) {
+            style = style.timeZone(.specificName(.short))
+        }
+        return "leave \(departAt.formatted(style)), arrive \(arriveAt.formatted(style))"
     }
 
     /// Google's encoded polyline, 5-digit precision (the server's format).
@@ -114,6 +138,7 @@ struct RouteInfo: Hashable {
 struct RouteCardView: View {
     let route: RouteInfo
 
+    @Environment(AppModel.self) private var model: AppModel?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var openURL
@@ -217,8 +242,8 @@ struct RouteCardView: View {
         let mode = ["driving": "By car", "walking": "On foot", "cycling": "By bike"][route.mode] ?? "By car"
         let from = route.origin.current ? "from where you are" : "from \(route.origin.label)"
         var parts = ["\(mode) \(from)"]
-        if let leave = route.departAt, let arrive = route.arriveAt {
-            parts.append("leave \(leave.formatted(date: .omitted, time: .shortened)), arrive \(arrive.formatted(date: .omitted, time: .shortened))")
+        if let timing = route.timeLabel(ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone) {
+            parts.append(timing)
         }
         if route.hasTolls { parts.append("tolls") }
         return parts.joined(separator: " · ")
