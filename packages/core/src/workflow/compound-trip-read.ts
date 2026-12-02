@@ -835,7 +835,7 @@ function currentGmailThreads(
   });
 }
 
-function validSearchPage(row: ReadToolEvidence, query: string): boolean {
+function validSearchPage(row: ReadToolEvidence, query: string, allowUnavailable = false): boolean {
   const args = object(row.args);
   const result = object(row.result);
   const receipt = object(result?.receipt);
@@ -889,12 +889,18 @@ function validSearchPage(row: ReadToolEvidence, query: string): boolean {
         receipt.losses.includes('provider-page'),
     );
   }
+  const terminalCoverageValid =
+    result.complete === true
+      ? receipt.losses.length === 0
+      : allowUnavailable &&
+        unavailable.length > 0 &&
+        receipt.losses.length === 1 &&
+        receipt.losses[0] === 'unavailable-item';
   return (
-    result.complete === true &&
+    terminalCoverageValid &&
     !nextPageToken &&
     (!resultContinuationPresent || result.continuation === null) &&
-    receipt.continuation === null &&
-    receipt.losses.length === 0
+    receipt.continuation === null
   );
 }
 
@@ -926,8 +932,9 @@ function validSearchPrefixRows(
   rows: ReadonlyArray<ReadToolEvidence>,
   query: string,
   limit = 2,
+  allowUnavailable = false,
 ): ReadToolEvidence[] {
-  const validRows = rows.filter((row) => validSearchPage(row, query));
+  const validRows = rows.filter((row) => validSearchPage(row, query, allowUnavailable));
   const used = new Set<ReadToolEvidence>();
   const prefix: ReadToolEvidence[] = [];
   let cursor: string | undefined;
@@ -968,6 +975,7 @@ export function boundedMailSearchPages(
       ),
       query,
       request.billingAudit ? 3 : 2,
+      Boolean(request.schoolSenders?.length),
     ),
   );
 }
