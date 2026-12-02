@@ -1451,7 +1451,13 @@ export function eveningCalendarChangesReader(client: GoogleClient, ownerEmail: s
 
 export async function listEventsInWindow(
   client: GoogleClient,
-  opts: { timeMin: Date; timeMax: Date; maxResults?: number },
+  opts: {
+    timeMin: Date;
+    timeMax: Date;
+    maxResults?: number;
+    calendarIds?: readonly string[];
+    query?: string;
+  },
   context: {
     ownerEmail?: string;
     agentId?: string;
@@ -1468,8 +1474,9 @@ export async function listEventsInWindow(
     },
     {
       agentId: context.agentId ?? '',
+      ...(opts.calendarIds ? { calendarIds: [...opts.calendarIds], calendarIdsOnly: true } : {}),
       maxResults,
-      queryKey: `events:${opts.timeMin.toISOString()}:${opts.timeMax.toISOString()}:singleEvents=true:orderBy=startTime`,
+      queryKey: `events:${opts.timeMin.toISOString()}:${opts.timeMax.toISOString()}:singleEvents=true:orderBy=startTime${opts.query ? `:q=${opts.query}` : ''}`,
       query: (calendarId, pageSize, pageToken) => {
         const params = new URLSearchParams({
           timeMin: opts.timeMin.toISOString(),
@@ -1478,6 +1485,7 @@ export async function listEventsInWindow(
           singleEvents: 'true',
           orderBy: 'startTime',
         });
+        if (opts.query) params.set('q', opts.query);
         if (pageToken) params.set('pageToken', pageToken);
         return `${CAL}/calendars/${encodeURIComponent(calendarId)}/events?${params.toString()}`;
       },

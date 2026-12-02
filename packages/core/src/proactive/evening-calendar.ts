@@ -23,13 +23,13 @@ export interface EveningCalendarReader {
 
 function occurrenceDate(value: string | undefined): string | undefined {
   if (!value) return undefined;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    const instant = new Date(value);
-    return Number.isFinite(+instant) && instant.toISOString().slice(0, 10) === value
-      ? value
-      : undefined;
-  }
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value))
+  const civilDate = value.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(civilDate)) return undefined;
+  const civilInstant = new Date(civilDate);
+  if (!Number.isFinite(+civilInstant) || civilInstant.toISOString().slice(0, 10) !== civilDate)
+    return undefined;
+  if (value === civilDate) return civilDate;
+  if (!/^T(?:[01]\d|2[0-3]):\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value.slice(10)))
     return undefined;
   const instant = new Date(value);
   return Number.isFinite(+instant) ? instant.toISOString() : undefined;

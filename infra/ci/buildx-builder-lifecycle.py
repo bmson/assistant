@@ -25,7 +25,9 @@ OWNER_ENV = "ASSISTANT_MEMORY_WITNESS_OWNER"
 BUILDKIT_IMAGE = "moby/buildkit:buildx-stable-1"
 CPU_QUOTA = 200000
 CPU_PERIOD = 100000
-MEMORY = 4 * 1024**3
+# The schema qualification builds the web image first. Next.js and BuildKit
+# exceeded 4 GiB during its webpack build, so keep both within a 6 GiB cap.
+MEMORY = 6 * 1024**3
 BUILDKIT_STATE_DIR = "/var/lib/buildkit"
 STATE_VOLUME_REMOVE_TIMEOUT_SECONDS = 50
 POST_REMOVE_OBSERVATION_SECONDS = 15
@@ -516,7 +518,7 @@ def create_builder(proof: Path, builder: str, source_sha: str, run_id: str, atte
         args = [
             "buildx", "create", "--name", builder, "--driver", "docker-container",
             "--driver-opt", f"image={BUILDKIT_IMAGE}",
-            "--driver-opt", "memory=4g", "--driver-opt", "memory-swap=4g",
+            "--driver-opt", f"memory={MEMORY}", "--driver-opt", f"memory-swap={MEMORY}",
             "--driver-opt", f"cpu-quota={CPU_QUOTA}", "--driver-opt", f"cpu-period={CPU_PERIOD}",
             "--driver-opt", "restart-policy=no", "--driver-opt", f"env.{OWNER_ENV}={lease['ownerToken']}",
             "--bootstrap",
