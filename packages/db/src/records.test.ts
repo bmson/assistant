@@ -9,6 +9,7 @@ it('keeps portable record types compatible with all PostgreSQL tables', () => {
       : never;
   }[keyof typeof schema];
   expectTypeOf<keyof Records>().toEqualTypeOf<SchemaTables>();
+  expectTypeOf<Records['newsFeedback']>().toEqualTypeOf<typeof schema.newsFeedback.$inferSelect>();
   expectTypeOf<Records['newsProfiles']>().toEqualTypeOf<typeof schema.newsProfiles.$inferSelect>();
   expectTypeOf<Records['householdCalendarConsents']>().toEqualTypeOf<
     typeof schema.householdCalendarConsents.$inferSelect

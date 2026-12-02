@@ -7,11 +7,11 @@
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
     "apps/web/lib/server.ts": "d3c05a69bd54fad40eef8df4d80cd47724262ad10f752f8622f4e24d06bf32ac",
     "apps/web/proxy.ts": "5f21900d90786fc91b92ab8c2138008b3039be9fb5ae60de76894ee4a3751f59",
-    "packages/db/drizzle/meta/_journal.json": "8c2a79dcbc6f41ddf45a0a1e4c6bd482f8007819724cc6c1f6388696dbe74ead",
+    "packages/db/drizzle/meta/_journal.json": "7460076cf125f6d3d47eecfb032898a4eac34c81474a591b67a60577cae04ba0",
     "infra/gcp/release-contracts.json": "3735b0fbcd1fe028112f79818fcf34c5723bc34286df7f3a55ac43581fa820b9"
   },
-  "latestPostgresMigration": "0163_pulse_card_ratings",
-  "postgresSchemaVersion": 163,
+  "latestPostgresMigration": "0165_news_feedback",
+  "postgresSchemaVersion": 165,
   "releaseContracts": {
     "agent": {
       "apiContract": 3,
@@ -23,7 +23,7 @@
         "min": 163,
         "max": 163
       },
-      "currentPostgresSchemaCompatible": true
+      "currentPostgresSchemaCompatible": false
     },
     "web": {
       "apiContract": 3,
@@ -35,7 +35,7 @@
         "min": 163,
         "max": 163
       },
-      "currentPostgresSchemaCompatible": true
+      "currentPostgresSchemaCompatible": false
     },
     "browser": {
       "apiContract": 1,
@@ -47,7 +47,7 @@
         "min": 163,
         "max": 163
       },
-      "currentPostgresSchemaCompatible": true
+      "currentPostgresSchemaCompatible": false
     },
     "code": {
       "apiContract": 1,
@@ -59,7 +59,7 @@
         "min": 163,
         "max": 163
       },
-      "currentPostgresSchemaCompatible": true
+      "currentPostgresSchemaCompatible": false
     },
     "processor": {
       "apiContract": 1,
@@ -71,10 +71,10 @@
         "min": 163,
         "max": 163
       },
-      "currentPostgresSchemaCompatible": true
+      "currentPostgresSchemaCompatible": false
     }
   },
-  "agentWebSchemaCompatible": true,
+  "agentWebSchemaCompatible": false,
   "webApiRouteCount": 129,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {

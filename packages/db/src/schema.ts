@@ -6,6 +6,7 @@ import type {
   HomeWeatherSettings,
   ImportArchiveDiagnostics,
   ImportUnitProvenance,
+  NewsFeedbackRule,
   OwnerCallGrantOperation,
   OwnerCallGrantOperationPhase,
   OwnerCallGrantOperationSlot,
@@ -164,6 +165,13 @@ export const newsProfiles = pgTable('news_profiles', {
   feedUrl: text('feed_url'),
   revision: uuid('revision').notNull().defaultRandom(),
   sourceAuthority: text('source_authority'),
+});
+
+export const newsFeedback = pgTable('news_feedback', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => newsProfiles.agentId, { onDelete: 'cascade' }),
+  rules: jsonb('rules').$type<NewsFeedbackRule[]>().notNull(),
 });
 
 // ── External MCP connections ────────────────────────────────────────────────
