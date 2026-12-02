@@ -8,6 +8,7 @@ struct AssistantNotificationDestination: Equatable, Sendable {
     let route: AssistantRoute
     let agentID: String?
     let conversationID: String?
+    let messageID: String?
 
     init?(userInfo: [AnyHashable: Any]) {
         guard let rawRoute = userInfo["route"] as? String,
@@ -19,8 +20,19 @@ struct AssistantNotificationDestination: Equatable, Sendable {
         } else {
             agentID = nil
         }
-        conversationID = (userInfo["conversationId"] as? String)
-            .flatMap { $0.count == 36 ? UUID(uuidString: $0)?.uuidString.lowercased() : nil }
+        conversationID = Self.uuid(userInfo["conversationId"])
+        if let value = userInfo["messageId"] {
+            guard route == .chat, agentID != nil, conversationID != nil,
+                  let id = Self.uuid(value) else { return nil }
+            messageID = id
+        } else {
+            messageID = nil
+        }
+    }
+
+    private static func uuid(_ value: Any?) -> String? {
+        guard let value = value as? String, value.count == 36 else { return nil }
+        return UUID(uuidString: value)?.uuidString.lowercased()
     }
 
     func belongsTo(ownerID: String) -> Bool {
@@ -244,23 +256,30 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let userInfo = response.notification.request.content.userInfo
+        await handleResponse(
+            actionIdentifier: response.actionIdentifier,
+            userInfo: response.notification.request.content.userInfo
+        )
+    }
+
+    nonisolated func handleResponse(actionIdentifier: String, userInfo: [AnyHashable: Any]) async {
+        guard let destination = AssistantNotificationDestination(userInfo: userInfo) else { return }
+        if destination.messageID != nil, actionIdentifier != UNNotificationDefaultActionIdentifier {
+            return
+        }
 
         // Inline Approve/Deny actions resolve the approval in place and skip
         // navigation entirely — the handler refreshes the model behind them.
-        if response.actionIdentifier == Self.approveAction
-            || response.actionIdentifier == Self.denyAction,
+        if actionIdentifier == Self.approveAction || actionIdentifier == Self.denyAction,
             let approvalId = userInfo["approvalId"] as? String,
-            let destination = AssistantNotificationDestination(userInfo: userInfo),
             let ownerID = destination.agentID,
             destination.route == .approvals {
-            let decision = response.actionIdentifier == Self.approveAction ? "approved" : "denied"
+            let decision = actionIdentifier == Self.approveAction ? "approved" : "denied"
             if let handler = await MainActor.run(body: { self.approvalDecisionHandler }) {
                 if await handler(approvalId, decision, ownerID) { return }
             }
         }
 
-        guard let destination = AssistantNotificationDestination(userInfo: userInfo) else { return }
         await MainActor.run { self.pendingDestination = destination }
     }
 

@@ -841,7 +841,7 @@ export function isValidChatCursor(value: string): boolean {
 export async function getChatConversationView(
   store: ChatStore,
   conversationId: string,
-  input: { taskId?: string; cursor?: string; now?: Date },
+  input: { taskId?: string; cursor?: string; now?: Date; messageId?: string },
 ) {
   const persistence = chatPersistence(store);
   const agent = await persistence.resolveAgent();
@@ -879,9 +879,44 @@ export async function getChatConversationView(
       persistence.listEnabledModels(),
     ]);
   const messageRows = messagePage?.messages ?? [];
+  const visibleRows = collapseRuntimeMessageDuplicates(messageRows);
+  let notificationMessage: PersistedMessage | undefined;
+  if (
+    input.messageId &&
+    UUID_RE.test(input.messageId) &&
+    !messageRows.some((row) => row.id === input.messageId)
+  ) {
+    const [saved] =
+      (await persistence.listMessagesByIds(agent.id, conversation.id, [input.messageId])) ?? [];
+    if (
+      saved?.id === input.messageId &&
+      saved.role === 'assistant' &&
+      saved.origin === 'assistant'
+    ) {
+      // The push anchors a delivered Pulse mail card. Keep this extra row out of
+      // the polling cursor and only include it on the notification's read.
+      const hasPulseMailCard = persistedParts(saved).some((part) => {
+        if (!part || typeof part !== 'object') return false;
+        const { type, data } = part as {
+          type?: unknown;
+          data?: { kind?: unknown; category?: unknown; id?: unknown; title?: unknown };
+        };
+        return (
+          type === 'data-card' &&
+          data?.kind === 'proactive-alert' &&
+          data.category === 'email' &&
+          typeof data.id === 'string' &&
+          (data.id.startsWith('mail-action:') || data.id.startsWith('security-incident:')) &&
+          typeof data.title === 'string' &&
+          data.title.trim().length > 0
+        );
+      });
+      if (hasPulseMailCard) notificationMessage = saved;
+    }
+  }
   const messages = await hydrateChatApprovals(
     store,
-    toUiMessages(collapseRuntimeMessageDuplicates(messageRows)),
+    toUiMessages(notificationMessage ? [notificationMessage, ...visibleRows] : visibleRows),
   );
   return {
     conversation,
@@ -905,6 +940,7 @@ export async function getChatConversationView(
     // page never sees those at all. A chat whose every message is that fresh
     // starts with no cursor and picks one up on its first tick.
     cursor: advanceCursor(messageRows, undefined),
+    ...(notificationMessage ? { notificationMessageOutsideWindow: true } : {}),
     asyncTurn:
       requestedTaskStatus && requestedTaskId && requestedCursor && input.cursor
         ? { taskId: requestedTaskId, cursor: input.cursor }

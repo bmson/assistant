@@ -10,6 +10,7 @@ import type {
   ImportJobRepository,
   NotificationDeliveryResult,
   OwnerNoticePurpose,
+  PulseMailNotificationTarget,
   ReminderEventDependency,
 } from '@assistant/persistence';
 import type { ZodType } from 'zod';
@@ -205,7 +206,7 @@ export interface ExecutorDeps {
    * pass `ambient`, which subjects the ping to quiet hours and the daily cap.
    *
    * `conversationId` names the thread that already holds this notice, so the
-   * dashboard leg can skip mirroring a second copy; the phone legs ignore it.
+   * dashboard leg can skip mirroring a second copy and push can open it.
    */
   notifyOwner?: (input: {
     deliveryKey?: string;
@@ -213,6 +214,7 @@ export interface ExecutorDeps {
     taskId?: string;
     conversationId: string | null;
     text: string;
+    pulseMailTarget?: PulseMailNotificationTarget;
     urgency?: 'ambient' | 'interrupt';
     applicationConfirmationNoticeFence?: ApplicationConfirmationNoticeFence;
   }) => Promise<NotificationDeliveryResult | void>;

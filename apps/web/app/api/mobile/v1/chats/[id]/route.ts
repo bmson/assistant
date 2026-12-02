@@ -14,7 +14,13 @@ export async function GET(
   if (!(await isMobileAuthed(request))) return mobileUnauthorized();
   const { id } = await params;
   if (!UUID_RE.test(id)) return mobileJson({ error: 'invalid chat id' }, { status: 400 });
-  const conversation = await getChatApplication().getChatConversation(id, {});
+  const requestedMessage = new URL(request.url).searchParams.get('messageId');
+  if (requestedMessage !== null && !UUID_RE.test(requestedMessage))
+    return mobileJson({ error: 'invalid message id' }, { status: 400 });
+  const conversation = await getChatApplication().getChatConversation(
+    id,
+    requestedMessage ? { messageId: requestedMessage.toLowerCase() } : {},
+  );
   return conversation
     ? mobileJson(projectMobileCardCapabilities(conversation, request))
     : mobileJson({ error: 'chat not found' }, { status: 404 });

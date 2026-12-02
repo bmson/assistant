@@ -1559,6 +1559,9 @@ export async function runPulse(
     result.pinged = await pingOwner(deps.notifyOwner, {
       deliveryKey: notificationDeliveryKey('pulse-notice', moment.key),
       conversationId,
+      ...(moment.kind === 'mail-action'
+        ? { pulseMailTarget: { agentId: agent.id, messageId: notice.messageId } }
+        : {}),
       text: truncateAtBoundary(moment.text, 200),
       ...(opts.taskId ? { taskId: opts.taskId } : {}),
     });

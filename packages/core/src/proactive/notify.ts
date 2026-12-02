@@ -2,7 +2,9 @@ import {
   type NotificationDeliveryResult,
   notificationLeg,
   type OwnerNoticePurpose,
+  type PulseMailNotificationTarget,
 } from '@assistant/persistence';
+
 /**
  * The one shape a proactive producer uses to reach the owner.
  *
@@ -17,14 +19,18 @@ import {
  * (`evaluateOutOfBandPing`) govern whether the phone buzzes. A held ping is
  * never a lost one — the dashboard copy is already posted.
  */
-export type ProactiveNotifier = (input: {
+type ProactiveNotice = {
   deliveryKey?: string;
   purpose?: OwnerNoticePurpose;
   taskId?: string;
   conversationId: string | null;
   text: string;
-  urgency?: 'ambient' | 'interrupt';
-}) => Promise<NotificationDeliveryResult | void>;
+  pulseMailTarget?: PulseMailNotificationTarget;
+};
+
+export type ProactiveNotifier = (
+  input: ProactiveNotice & { urgency?: 'ambient' | 'interrupt' },
+) => Promise<NotificationDeliveryResult | void>;
 
 /** Only a separate phone/provider leg counts as a ping; the notice already exists. */
 export function hasAcknowledgedPhoneDelivery(receipt: NotificationDeliveryResult): boolean {
@@ -33,7 +39,7 @@ export function hasAcknowledgedPhoneDelivery(receipt: NotificationDeliveryResult
 
 export async function proactiveNotificationOutcome(
   notify: ProactiveNotifier | undefined,
-  input: { deliveryKey?: string; taskId?: string; conversationId: string | null; text: string },
+  input: ProactiveNotice,
 ): Promise<NotificationDeliveryResult> {
   if (!notify) return notificationLeg('phone', 'skipped', 'no-notifier');
   try {
@@ -48,7 +54,7 @@ export async function proactiveNotificationOutcome(
 /** A held/absent/ambiguous phone leg cannot turn a persisted notice into a failed question. */
 export async function pingOwner(
   notify: ProactiveNotifier | undefined,
-  input: { deliveryKey?: string; taskId?: string; conversationId: string | null; text: string },
+  input: ProactiveNotice,
 ): Promise<boolean> {
   return hasAcknowledgedPhoneDelivery(await proactiveNotificationOutcome(notify, input));
 }
