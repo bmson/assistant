@@ -105,9 +105,14 @@ export {
   singleInvitationAddress,
 } from './invitation-email.js';
 export {
+  type InvitationResponseCheckpoint,
+  type InvitationResponseReadback,
+  type InvitationResponseReply,
   type InvitationSignal,
+  invitationProviderSource,
   isInvitationReplacement,
   planInvitationAdmission,
+  planInvitationResponse,
   prepareInvitationObservation,
 } from './invitation-signal.js';
 export * from './knowledge-assertions.js';

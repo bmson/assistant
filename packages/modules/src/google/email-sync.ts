@@ -26,6 +26,8 @@ import type {
   EmailSyncRepository,
   ExecutionPersistence,
   InvitationAdmission,
+  InvitationResponseReadback,
+  InvitationResponseReply,
   PreparedEmailScore,
   Records,
   RecoverableDirectIngest,
@@ -518,11 +520,15 @@ async function assertOperationalReady(deps: EmailSyncDeps): Promise<void> {
   }
 }
 
-async function assertGmailSyncEnabled(deps: EmailSyncDeps): Promise<void> {
+async function assertGmailSyncEnabled(deps: Pick<EmailSyncDeps, 'config'>): Promise<void> {
   if (!gmailSyncEnabled(deps.config)) throw new Error('Gmail sync disabled');
 }
 
-async function gmailSyncApi<T>(deps: EmailSyncDeps, path: string, init?: RequestInit): Promise<T> {
+async function gmailSyncApi<T>(
+  deps: Pick<EmailSyncDeps, 'config' | 'googleClient'>,
+  path: string,
+  init?: RequestInit,
+): Promise<T> {
   await assertGmailSyncEnabled(deps);
   const result = await deps.googleClient.api<T>(path, init);
   // A setting can change while a provider request is in flight. Do not let its
@@ -1505,6 +1511,191 @@ interface DirectIngestInput {
 function soleInvitationHeader(message: GmailMessage, header: string): string {
   const matches = message.payload?.headers?.filter(({ name }) => name.toLowerCase() === header);
   return matches?.length === 1 ? (matches[0]?.value ?? '') : '';
+}
+
+// Owner-requested exact thread reads use the same mailbox authority as direct admission.
+export async function checkCurrentInvitationResponse(
+  deps: Pick<EmailSyncDeps, 'config' | 'googleClient' | 'persistence'>,
+  input: { agentId: string; threadId: string; now: () => Date; signal: AbortSignal },
+): Promise<InvitationResponseReadback | null> {
+  const sync = deps.persistence.emailSync;
+  if (
+    input.signal.aborted ||
+    !sync?.currentInvitation ||
+    !sync.checkpointInvitationResponse ||
+    !/^[A-Za-z0-9_-]{1,64}$/u.test(input.threadId)
+  )
+    return null;
+
+  let unknown: InvitationResponseReadback | null = null;
+  try {
+    const saved = await sync.currentInvitation(input.agentId, input.threadId);
+    if (!saved) return null;
+    const { invitation, privacyGeneration, providerMessageId } = saved;
+    unknown = {
+      lifecycle: invitation.lifecycle === 'cancelled' ? 'cancelled' : 'unknown',
+      organizerSaidAwaiting: invitation.organizerEvidence.pending !== null,
+      responseStatus: 'unknown',
+    };
+    if (
+      invitation.lifecycle !== 'active' ||
+      emailIngestForwarded(deps.config) ||
+      !deps.googleClient.configured() ||
+      !gmailSyncEnabled(deps.config)
+    )
+      return unknown;
+    const mailbox = await sync.mailbox();
+    if (mailbox.agentId !== input.agentId || mailbox.email.toLowerCase() !== invitation.recipient)
+      return unknown;
+
+    const signal = AbortSignal.any([input.signal, AbortSignal.timeout(4000)]);
+    async function read<T>(path: string): Promise<T> {
+      if (emailIngestForwarded(deps.config)) throw new Error('Direct mail observation is disabled');
+      return gmailSyncApi<T>(deps, path, { signal });
+    }
+    const profile = await read<{ emailAddress?: string }>(`${GMAIL}/profile`);
+    if (singleInvitationAddress(profile.emailAddress ?? '') !== invitation.recipient)
+      return unknown;
+    const metadata = new URLSearchParams({
+      format: 'metadata',
+      fields: 'id,messages(id,threadId,internalDate,labelIds,payload(headers))',
+    });
+    for (const header of ['From', 'To', 'Message-ID', 'In-Reply-To'])
+      metadata.append('metadataHeaders', header);
+    const thread = await read<{ id?: string; messages?: GmailMessage[] }>(
+      `${GMAIL}/threads/${input.threadId}?${metadata}`,
+    );
+    const messages = thread.messages;
+    if (
+      thread.id !== input.threadId ||
+      !Array.isArray(messages) ||
+      messages.length > 30 ||
+      new Set(messages.map((message) => message?.id)).size !== messages.length ||
+      messages.some(
+        (message) =>
+          !message ||
+          !/^[A-Za-z0-9_-]{1,256}$/u.test(message.id) ||
+          message.threadId !== input.threadId ||
+          !gmailReceivedAt(message) ||
+          !Array.isArray(message.labelIds) ||
+          !Array.isArray(message.payload?.headers),
+      )
+    )
+      return unknown;
+    const from = (message: GmailMessage) =>
+      singleInvitationAddress(soleInvitationHeader(message, 'from'));
+    const to = (message: GmailMessage) =>
+      singleInvitationAddress(soleInvitationHeader(message, 'to'));
+    const unusable = (message: GmailMessage) =>
+      message.labelIds?.some((label) => ['TRASH', 'SPAM', 'DRAFT'].includes(label));
+    const sources = messages.filter(
+      (message) => soleInvitationHeader(message, 'message-id') === invitation.sourceMessageId,
+    );
+    const source = sources.length === 1 ? sources[0] : null;
+    const received = Date.parse(invitation.sourceReceivedAt);
+    if (
+      !source ||
+      source.id !== providerMessageId ||
+      gmailReceivedAt(source)?.getTime() !== received ||
+      from(source) !== invitation.organizer ||
+      to(source) !== invitation.recipient ||
+      unusable(source) ||
+      source.labelIds?.includes('SENT') ||
+      (soleInvitationHeader(source, 'in-reply-to') || null) !== invitation.inReplyTo ||
+      messages.some(
+        (message) =>
+          message.id !== source.id &&
+          from(message) === invitation.organizer &&
+          to(message) === invitation.recipient &&
+          (gmailReceivedAt(message)?.getTime() ?? 0) >= received,
+      )
+    )
+      return unknown;
+
+    const candidates = messages
+      .filter(
+        (message) =>
+          message.labelIds?.includes('SENT') &&
+          !unusable(message) &&
+          from(message) === invitation.recipient &&
+          to(message) === invitation.organizer &&
+          soleInvitationHeader(message, 'in-reply-to') === invitation.sourceMessageId &&
+          (gmailReceivedAt(message)?.getTime() ?? 0) > received,
+      )
+      .sort((a, b) => (gmailReceivedAt(b)?.getTime() ?? 0) - (gmailReceivedAt(a)?.getTime() ?? 0));
+    const [candidate, second] = candidates;
+    if (
+      candidate &&
+      second &&
+      gmailReceivedAt(candidate)?.getTime() === gmailReceivedAt(second)?.getTime()
+    )
+      return unknown;
+    let reply: InvitationResponseReply | null = null;
+    if (candidate) {
+      const id = invitationMessageId(soleInvitationHeader(candidate, 'message-id'));
+      const full = await read<GmailMessage>(
+        `${GMAIL}/messages/${candidate.id}?format=full&fields=id,threadId,internalDate,labelIds,payload`,
+      );
+      if (
+        !id ||
+        full.id !== candidate.id ||
+        full.threadId !== input.threadId ||
+        full.internalDate !== candidate.internalDate ||
+        unusable(full) ||
+        !full.labelIds?.includes('SENT') ||
+        from(full) !== invitation.recipient ||
+        to(full) !== invitation.organizer ||
+        soleInvitationHeader(full, 'message-id') !== id ||
+        soleInvitationHeader(full, 'in-reply-to') !== invitation.sourceMessageId
+      )
+        return unknown;
+      const body = extractGmailText(full.payload);
+      if (body.length > 8000) return unknown;
+      const provenance = emailContentProvenance(full.payload, {
+        subject: gmailHeader(full.payload, 'Subject'),
+        fullBody: body,
+        storedBody: body,
+        messagePrefix: '',
+        authenticated: true,
+        mode: 'direct',
+      });
+      const claims = completeSenderLines(body, provenance).flatMap((quote) => {
+        const status = invitationReplyStatus(quote, invitation.eventReference);
+        return status ? [{ quote, status }] : [];
+      });
+      const [claim] = claims;
+      if (claims.length !== 1 || !claim) return unknown;
+      reply = {
+        messageId: full.id,
+        rfcMessageId: id,
+        inReplyTo: invitation.sourceMessageId,
+        threadId: input.threadId,
+        from: invitation.recipient,
+        to: invitation.organizer,
+        sentAt: new Date(Number(full.internalDate)).toISOString(),
+        ...claim,
+      };
+    }
+    await assertGmailSyncEnabled(deps);
+    if (emailIngestForwarded(deps.config) || signal.aborted) return unknown;
+    const current = await sync.checkpointInvitationResponse({
+      agentId: input.agentId,
+      threadId: input.threadId,
+      recipient: invitation.recipient,
+      expectedId: invitation.id,
+      expectedPrivacyGeneration: privacyGeneration,
+      observedAt: input.now().toISOString(),
+      reply,
+    });
+    await assertGmailSyncEnabled(deps);
+    if (signal.aborted) return unknown;
+    return current
+      ? { ...unknown, lifecycle: current.lifecycle, responseStatus: reply?.status ?? 'unknown' }
+      : unknown;
+  } catch {
+    // Read failures produce no durable negative observation.
+    return unknown;
+  }
 }
 
 async function readInvitationAdmission(
