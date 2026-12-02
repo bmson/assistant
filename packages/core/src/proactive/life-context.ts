@@ -23,7 +23,12 @@ export function briefingLifeContext(
     (input.occasions ?? [])
       .filter((row) => {
         // An assistant's inference alone is not an established family date.
-        if (row.quarantined || !(row.ownerConfirmed || row.originTrust === 'owner')) return false;
+        if (
+          (row.kind === 'birthday' && row.deceased) ||
+          row.quarantined ||
+          !(row.ownerConfirmed || row.originTrust === 'owner')
+        )
+          return false;
         if (row.recurrence !== 'annual' && row.recurrence !== 'once') return false;
         if (row.recurrence === 'once' && row.year === null) return false;
         const date = new Date(Date.UTC(row.year ?? 2000, row.month - 1, row.day));
