@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type {
   ApplicationConfirmationNoticeFence,
+  BirthdayGiftTarget,
   EmailObserverEffectFence,
   NotificationsConversationRepository,
   OwnerNoticeDecisionFenceInput,
@@ -9,15 +10,20 @@ import type {
   Records,
 } from '@assistant/persistence';
 import {
+  birthdayGiftPart,
+  birthdayGiftReceipt,
   briefingDeliveryFromSource,
   briefingMessageKey,
+  giftLocalDay,
   matchesApplicationConfirmationNoticeLineage,
   matchesPreparedEmailObserverClaim,
   parseSignal,
+  sameBirthdayGift,
   sameBriefingDelivery,
   securityIncidentId,
 } from '@assistant/persistence';
 import { type DocumentSnapshot, Timestamp, type Transaction } from '@google-cloud/firestore';
+import { readFirestoreBirthdayGift } from './birthday-gift-idea.js';
 import { readFirestoreDeliveryText } from './briefing.js';
 import { readFirestoreSavedBriefing } from './briefing-watchdog.js';
 import { conversationDocument } from './conversation-document.js';
@@ -419,6 +425,14 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
     return readFirestoreSavedBriefing(this.store, agentId, taskId);
   }
 
+  async readBirthdayGift(agentId: string, target: BirthdayGiftTarget, now: Date) {
+    if (agentId !== this.agentId) return null;
+    const idea = await this.store.db.runTransaction((tx) =>
+      readFirestoreBirthdayGift(this.store, tx, agentId, target, now),
+    );
+    return idea?.reference ?? null;
+  }
+
   async postWithDecisionFence(
     input: OwnerNoticeDecisionFenceInput,
   ): Promise<OwnerNoticeDecisionFenceResult> {
@@ -624,7 +638,16 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       // Sample the clock only after all source and destination reads have
       // completed. A delayed transaction read must not let an item expire
       // against a timestamp captured before that wait.
+      const gift = input.birthdayGift;
+      const verifiedGift = gift
+        ? await readFirestoreBirthdayGift(this.store, tx, this.agentId, gift, this.store.now())
+        : null;
       const publicationNow = this.store.now();
+      const inactiveBirthdayGift =
+        gift &&
+        (!verifiedGift ||
+          !sameBirthdayGift(verifiedGift.reference, gift) ||
+          giftLocalDay(publicationNow, verifiedGift.timeZone) !== gift.due);
       for (const row of pendingSuggestionWindows) {
         if (
           row.expiresAt <= publicationNow ||
@@ -632,9 +655,10 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         )
           inactiveSuggestionSourceRefs.push(row.sourceRef);
       }
-      if (inactiveSuggestionSourceRefs.length)
+      if (inactiveSuggestionSourceRefs.length || inactiveBirthdayGift)
         return {
           status: 'stale',
+          ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
           inactiveSuggestionSourceRefs,
           inactiveSecurityIncidents,
         };
@@ -645,9 +669,17 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         id: messageId,
         text: input.text,
         ...(input.taskId ? { taskId: input.taskId } : {}),
-        extraParts: input.extraParts ?? [],
+        extraParts: [...(input.extraParts ?? []), ...(gift ? [birthdayGiftPart(gift)] : [])],
         now: publicationNow,
       });
+      if (gift) {
+        const name = birthdayGiftReceipt(this.agentId, gift);
+        tx.create(this.store.doc('maintenanceCursors', name), {
+          name,
+          cursor: messageId,
+          updatedAt: publicationNow,
+        });
+      }
       for (const attention of attentionToAccept)
         tx.update(attention.ref, { deliveryStatus: 'accepted', updatedAt: publicationNow });
       for (const moment of deliveryMoments)
@@ -863,6 +895,7 @@ export function firestoreOwnerNotices(
       return posted;
     },
     readBriefingPublication: (agentId, taskId) => notices.readBriefingPublication(agentId, taskId),
+    readBirthdayGift: (agentId, target, now) => notices.readBirthdayGift(agentId, target, now),
     async postWithDecisionFence(input) {
       if (input.agentId !== notices.agentId)
         throw new Error('Owner notice is outside the configured owner');

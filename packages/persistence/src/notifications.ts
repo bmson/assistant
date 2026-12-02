@@ -1,3 +1,4 @@
+import type { BirthdayGiftReference, BirthdayGiftTarget } from './birthday-gift-idea.js';
 import type { BriefingDelivery } from './briefing-delivery.js';
 /**
  * The owner's Notifications chat: where background work without a chat of its
@@ -25,6 +26,11 @@ export interface OwnerNoticeRepository {
     agentId: string,
     taskId: string,
   ): Promise<{ conversationId: string; messageId: string } | null>;
+  readBirthdayGift?(
+    agentId: string,
+    target: BirthdayGiftTarget,
+    now: Date,
+  ): Promise<BirthdayGiftReference | null>;
   post(input: {
     agentId: string;
     text: string;
@@ -54,6 +60,7 @@ export interface OwnerNoticeDecisionFenceInput {
   /** Missing rows are stale only for sources known to have an existing card. */
   requiredSuggestionSourceRefs: readonly string[];
   deliveries?: readonly BriefingDelivery[];
+  birthdayGift?: BirthdayGiftReference;
   securityIncidents: readonly { incidentId: string; revision: number }[];
 }
 
@@ -61,6 +68,7 @@ export type OwnerNoticeDecisionFenceResult =
   | { status: 'posted'; conversationId: string; messageId?: string; replayed?: boolean }
   | {
       status: 'stale';
+      inactiveBirthdayGift?: true;
       inactiveSuggestionSourceRefs: string[];
       inactiveDeliveryKeys?: string[];
       inactiveSecurityIncidents: Array<{ incidentId: string; revision: number }>;
