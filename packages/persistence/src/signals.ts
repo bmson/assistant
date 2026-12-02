@@ -1,11 +1,17 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { admittedBillEmailEvidence } from './bill-email-evidence.js';
+import {
+  type InvitationSignal,
+  invitationSignalFields,
+  invitationSignalId,
+  validInvitationSignal,
+} from './invitation-signal.js';
 import type { Records } from './records.js';
 import { extractRenewalEvidence, renewalEvidenceFields } from './renewal-email.js';
 import { extractDeliveryEmailEvidence } from './rescheduled-delivery.js';
 
-type SignalFields = {
+export type SignalFields = {
   version: 1;
   id: string;
   agentId: string;
@@ -41,7 +47,7 @@ const renewalSignalFields = {
 
 export type RenewalSignal = SignalFields & z.infer<z.ZodObject<typeof renewalSignalFields>>;
 
-export type Signal = BillSignal | DeliverySignal | RenewalSignal;
+export type Signal = BillSignal | DeliverySignal | InvitationSignal | RenewalSignal;
 
 const signalId = z.string().regex(/^[a-f0-9]{64}$/);
 const signalInstant = z.string().datetime({ precision: 3 });
@@ -75,17 +81,20 @@ const storedSignal = z.discriminatedUnion('kind', [
     signatureRequired: z.boolean().nullable(),
     replaces: signalId.nullable(),
   }),
+  signalFields.extend(invitationSignalFields),
   signalFields.extend(renewalSignalFields),
 ]);
 
 export function parseSignal(value: unknown): Signal {
   const signal = storedSignal.parse(value);
   const expectedId =
-    signal.kind === 'delivery'
-      ? deliverySignalId(signal)
-      : signal.kind === 'renewal'
-        ? renewalSignalId(signal)
-        : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
+    signal.kind === 'invitation'
+      ? invitationSignalId(signal)
+      : signal.kind === 'delivery'
+        ? deliverySignalId(signal)
+        : signal.kind === 'renewal'
+          ? renewalSignalId(signal)
+          : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
   if (
     signal.id !== expectedId ||
     JSON.stringify(signal.subjectPersonIds) !==
@@ -94,6 +103,7 @@ export function parseSignal(value: unknown): Signal {
     (signal.validTo !== null && signal.validTo <= signal.validFrom) ||
     ((signal.kind === 'payment' || signal.kind === 'renewal') && signal.supersededBy !== null) ||
     (signal.kind === 'renewal' && !validRenewalSignal(signal)) ||
+    (signal.kind === 'invitation' && !validInvitationSignal(signal)) ||
     (signal.kind === 'delivery' &&
       (signal.at !== deliveryDayKey(signal.deliveryDate) ||
         signal.previousDeliveryDate === signal.deliveryDate ||
