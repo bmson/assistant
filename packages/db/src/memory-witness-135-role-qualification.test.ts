@@ -60,7 +60,7 @@ async function dropOwnedDatabase(
 }
 
 it.skipIf(!imagesReceipt)(
-  'qualifies the schema 146 migration image, runtime readiness, and generic write compatibility',
+  'qualifies the schema 147 migration image, runtime readiness, and generic write compatibility',
   async () => {
     assertAllocatedTestTarget({
       databaseUrl: process.env.DATABASE_URL,
@@ -88,7 +88,7 @@ it.skipIf(!imagesReceipt)(
       | undefined;
     try {
       await admin`SET statement_timeout = '15s'`;
-      prefixDir = await mkdtemp(join(tmpdir(), 'assistant-memory-witness-role-146-'));
+      prefixDir = await mkdtemp(join(tmpdir(), 'assistant-memory-witness-role-147-'));
       await admin.unsafe(`CREATE DATABASE "${target.databaseName}"`);
       created = true;
       await admin.unsafe(
@@ -102,7 +102,7 @@ it.skipIf(!imagesReceipt)(
       await client`SET statement_timeout = '30s'`;
 
       // Seed the historical 0134 state, complete the exact B5 prefix, and
-      // populate B5 settings before the 146 image advances the same database.
+      // populate B5 settings before the 147 image advances the same database.
       const forwardEntries = journal.entries.slice(135);
       expect(forwardEntries.map((entry: { tag: string }) => entry.tag)).toEqual([
         '0135_memory_write_witness',
@@ -117,6 +117,7 @@ it.skipIf(!imagesReceipt)(
         '0144_home_weather',
         '0145_saved_places',
         '0146_household_handoffs',
+        '0147_family_occasion_deceased',
       ]);
       const expectedForwardLedger = await Promise.all(
         forwardEntries.map(async (entry: { tag: string; when: number }) => ({
@@ -182,7 +183,7 @@ it.skipIf(!imagesReceipt)(
       await client`
         INSERT INTO mcp_connections (id,agent_id,name,endpoint,status,bearer_token_encrypted)
         VALUES (${legacyMcpId},${owner},'Fixture MCP','https://mcp.invalid/', 'ready','sealed-fixture')`;
-      const b5Entries = journal.entries.slice(0, 146);
+      const b5Entries = journal.entries.filter(({ idx }: { idx: number }) => idx <= 145);
       expect(b5Entries.at(-1)?.tag).toBe('0145_saved_places');
       for (const entry of b5Entries.slice(prefixEntries.length))
         await writeFile(
@@ -272,12 +273,28 @@ it.skipIf(!imagesReceipt)(
       const [predecessorHandoffTable] =
         await client`SELECT to_regclass('public.household_handoffs') AS "tableName"`;
       expect(predecessorHandoffTable?.tableName).toBeNull();
-      const lastMigration = expectedForwardLedger.at(-1);
-      expect(lastMigration).toEqual({
-        hash: '676b1049e2e167c5213fa062018282f261922be2b4d6261fdd55d40a4d831eb8',
-        createdAt: '1795711047896',
-      });
-      const expectedLedger = [...b5Ledger, lastMigration];
+      const occasionId = randomUUID();
+      const familyContactId = randomUUID();
+      await client`INSERT INTO contacts (id,name,trust,relationship)
+        VALUES (${familyContactId},'Synthetic niece','known','niece')`;
+      await client`INSERT INTO occasions (id,agent_id,contact_id,kind,month,day,owner_confirmed)
+        VALUES (${occasionId},${owner},${familyContactId},'birthday',4,9,true)`;
+      const tail = expectedForwardLedger.slice(-2);
+      expect(tail).toEqual([
+        {
+          hash: '676b1049e2e167c5213fa062018282f261922be2b4d6261fdd55d40a4d831eb8',
+          createdAt: '1795711047896',
+        },
+        {
+          hash: '56010d0978ec64d15d54f6ef70ce3fd1e18932c95376c933a082265837f9e4f7',
+          createdAt: '1795713930481',
+        },
+      ]);
+      const expectedLedger = [...b5Ledger, ...tail];
+      const readLegacyOccasion = (connection: ReturnType<typeof postgres>) =>
+        connection`SELECT owner_confirmed AS "ownerConfirmed", month, day, deceased
+          FROM occasions WHERE id=${occasionId} AND agent_id=${owner}`;
+      const expectedLegacyOccasion = [{ ownerConfirmed: true, month: 4, day: 9, deceased: false }];
       await client.end({ timeout: 5 });
       client = undefined;
 
@@ -285,6 +302,7 @@ it.skipIf(!imagesReceipt)(
       client = postgres(target.databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} });
       await client`SET statement_timeout = '15s'`;
       expect([...(await ledger(client))]).toEqual(expectedLedger);
+      expect(await readLegacyOccasion(client)).toEqual(expectedLegacyOccasion);
       await client.end({ timeout: 5 });
       client = undefined;
 
@@ -294,6 +312,7 @@ it.skipIf(!imagesReceipt)(
       const forwardLedger = (await ledger(client)).slice(prefixEntries.length);
       expect([...forwardLedger]).toEqual(expectedForwardLedger);
       expect([...(await ledger(client))]).toEqual(expectedLedger);
+      expect(await readLegacyOccasion(client)).toEqual(expectedLegacyOccasion);
       const upgraded = drizzle(client, { schema });
       expect(await createPostgresHouseholdHandoffRepository(upgraded).read(owner)).toBeNull();
       expect(await createPostgresHomeWeatherRepository(upgraded).getHomeWeather(owner)).toEqual(
@@ -383,7 +402,7 @@ it.skipIf(!imagesReceipt)(
       const proofDirectory = process.env.ASSISTANT_MEMORY_WITNESS_PROOF_DIR;
       if (proofDirectory) {
         await writeFile(
-          join(proofDirectory, 'schema-146-forward-upgrade.json'),
+          join(proofDirectory, 'schema-147-forward-upgrade.json'),
           `${JSON.stringify(
             {
               prefixLastMigration: prefixEntries.at(-1)?.tag,
@@ -397,6 +416,7 @@ it.skipIf(!imagesReceipt)(
               legacyCostEventReadback: legacyCostEvent,
               oldOwnerHasNoHandoff: true,
               populatedB5RowsPreserved: true,
+              legacyBirthdayReadback: expectedLegacyOccasion[0],
               repeatLedgerUnchanged: true,
               legacySavedPlacesStartEmpty: legacySavedPlaces?.count === 0,
               legacyHomeWeatherStartsUnconfigured: legacyHome?.isSqlNull,

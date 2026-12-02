@@ -42,7 +42,7 @@ Classification:
 | Surface                                            | Total | Ready | Degraded | Gated | SQL |
 | -------------------------------------------------- | ----: | ----: | -------: | ----: | --: |
 | Mobile API handlers (`/api/mobile/v1`, per method) |    82 |    82 |        0 |     0 |   0 |
-| Web API handlers (`/api`, per method)              |    26 |    26 |        0 |     0 |   0 |
+| Web API handlers (`/api`, per method)              |    27 |    27 |        0 |     0 |   0 |
 | Pages (30 `page.tsx`)                              |    30 |    30 |        0 |     0 |   0 |
 | Server Action modules (17)                         |    17 |    17 |        0 |     0 |   0 |
 
@@ -78,6 +78,7 @@ Handlers that were SQL, Gated, or Degraded in the 2026-09-23 snapshot, and what 
 | `health` GET                                                                                                                                                                                          | Ready |                                                                                                                           |
 | `ready` GET                                                                                                                                                                                           | Ready | `checkWebReadiness()` probes for exactly one configured owner; no SQL connection.                                         |
 | `files` GET                                                                                                                                                                                           | Ready | `downloadOwnerArtifact()` gates on `FirestoreWorkspaceFileLookup`.                                                        |
+| `people/family-occasions` POST                                                                                                                                                                        | Ready | Owner-initiated preview and explicit confirmation through the portable People and occasion repositories.                  |
 | `profile-export` GET                                                                                                                                                                                  | Ready | `FirestorePrivacyExportRepository`                                                                                        |
 | `shell/status` GET                                                                                                                                                                                    | Ready |                                                                                                                           |
 | `live/scoreboard` GET                                                                                                                                                                                 | Ready | Same as the mobile route.                                                                                                 |

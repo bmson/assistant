@@ -114,6 +114,13 @@ export function proxy(request: NextRequest) {
   // authenticates its owner before any configured-owner read.
   if (memoryBrowsePage && !memoryBrowseRead)
     return Response.json({ error: 'Memory browsing is read-only.' }, { status: 405 });
+  if (path === '/api/people/family-occasions')
+    return request.method === 'POST'
+      ? NextResponse.next()
+      : Response.json(
+          { error: 'Method not allowed.' },
+          { status: 405, headers: { Allow: 'POST' } },
+        );
   // These exact adapters enforce owner, origin, session, signed issuance and
   // transactional receipt authority themselves. No prefix/action dispatch.
   if (
