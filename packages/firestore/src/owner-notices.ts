@@ -11,10 +11,12 @@ import type {
 import {
   briefingDeliveryFromSource,
   briefingMessageKey,
+  inactiveSchoolDeadlineIds,
   matchesApplicationConfirmationNoticeLineage,
   matchesPreparedEmailObserverClaim,
   parseSignal,
   sameBriefingDelivery,
+  schoolDeadlineMomentKey,
   securityIncidentId,
 } from '@assistant/persistence';
 import { type DocumentSnapshot, Timestamp, type Transaction } from '@google-cloud/firestore';
@@ -27,6 +29,8 @@ import {
   privacyErasureIsActive,
   readPrivacyErasureFence,
 } from './privacy-erasure.js';
+import { readFirestoreSchoolDeadlines } from './school-deadline-briefing.js';
+import { readFirestoreSchoolDeadlinePreference } from './school-deadline-settings.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
 
 type Conversation = Records['conversations'];
@@ -59,7 +63,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
     readonly agentId: string,
   ) {}
 
-  private async owner(tx: Transaction): Promise<void> {
+  private async owner(tx: Transaction) {
     const owners = await tx.get(this.store.collection('agents').limit(2));
     const owner = owners.docs[0];
     if (
@@ -70,6 +74,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       owner.id !== documentKey(this.agentId)
     )
       throw new Error('Owner notices require exactly one configured owner');
+    return owner;
   }
 
   private async primary(tx: Transaction): Promise<Conversation | null> {
@@ -444,7 +449,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       throw new Error('Invalid owner notice decision fence');
     const fence = await readPrivacyErasureFence(this.store, this.agentId);
     return this.store.db.runTransaction(async (tx) => {
-      await this.owner(tx);
+      const owner = await this.owner(tx);
       const erasure = await tx.get(this.store.doc('privacyErasureJobs', this.agentId));
       let currentGeneration: string | null = null;
       if (erasure.exists) {
@@ -620,11 +625,48 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
         };
 
+      const school = input.schoolDeadlines;
+      const schoolPref = school
+        ? await readFirestoreSchoolDeadlinePreference(this.store, this.agentId, tx)
+        : null;
+      const eligible =
+        school &&
+        schoolPref?.revision === school.preference.revision &&
+        schoolPref.scheduleId === school.preference.scheduleId &&
+        schoolPref.scheduleEnabled;
+      const schoolEvidence =
+        school && eligible
+          ? await readFirestoreSchoolDeadlines(
+              this.store,
+              this.agentId,
+              school.cutoffDate,
+              this.store.now(),
+              school.since,
+              tx,
+            )
+          : null;
+      const schoolMoments = (school?.items ?? []).map((item) => {
+        const momentKey = schoolDeadlineMomentKey(item);
+        const id = `pulse-moment:${createHash('sha256')
+          .update(JSON.stringify([this.agentId, momentKey]))
+          .digest('hex')}`;
+        return { item, momentKey, id, ref: this.store.doc('proactiveMoments', id) };
+      });
+      const already = schoolMoments.length
+        ? await tx.getAll(...schoolMoments.map(({ ref }) => ref))
+        : [];
       const destination = await this.prepareNoticeInTransaction(tx, input.taskId);
       // Sample the clock only after all source and destination reads have
       // completed. A delayed transaction read must not let an item expire
       // against a timestamp captured before that wait.
       const publicationNow = this.store.now();
+      const inactiveSchool =
+        school && schoolEvidence
+          ? inactiveSchoolDeadlineIds(school, schoolEvidence, owner.get('timezone'), publicationNow)
+          : (school?.items.map(({ ingestId }) => ingestId) ?? []);
+      for (const [index, moment] of schoolMoments.entries()) {
+        if (already[index]?.exists) inactiveSchool.push(moment.item.ingestId);
+      }
       for (const row of pendingSuggestionWindows) {
         if (
           row.expiresAt <= publicationNow ||
@@ -632,10 +674,11 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         )
           inactiveSuggestionSourceRefs.push(row.sourceRef);
       }
-      if (inactiveSuggestionSourceRefs.length)
+      if (inactiveSuggestionSourceRefs.length || inactiveSchool.length)
         return {
           status: 'stale',
           inactiveSuggestionSourceRefs,
+          inactiveSchoolDeadlineIds: inactiveSchool,
           inactiveSecurityIncidents,
         };
       const conversationId = destination.row.id;
@@ -650,6 +693,19 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       });
       for (const attention of attentionToAccept)
         tx.update(attention.ref, { deliveryStatus: 'accepted', updatedAt: publicationNow });
+      for (const { ref, id, momentKey } of schoolMoments)
+        tx.create(
+          ref,
+          encodeRecord({
+            id,
+            momentKey,
+            agentId: this.agentId,
+            kind: 'school-form-deadline',
+            summary: 'School form due in two days',
+            pinged: false,
+            deliveredAt: publicationNow,
+          }),
+        );
       for (const moment of deliveryMoments)
         tx.create(this.store.doc('proactiveMoments', moment.id), encodeRecord(moment));
       return { status: 'posted', conversationId, messageId };

@@ -44,6 +44,7 @@ export interface BriefingAgendaItem {
 
 export interface BriefingListItem {
   title: string;
+  source?: { href: string };
   detail?: string;
   /** A short right-aligned tag: an approval code, a date, a count. */
   meta?: string;
@@ -345,7 +346,7 @@ export function briefingMarkdown(lead: string, sections: BriefingSection[]): str
     }
     const rows = section.items.map(
       (item) =>
-        `- ${item.meta ? `**${item.meta}** — ` : ''}${item.title}${item.detail ? ` — ${item.detail}` : ''}`,
+        `- ${item.meta ? `**${item.meta}** — ` : ''}${item.title}${item.detail ? ` — ${item.detail}` : ''}${item.source?.href ? ` · [Open source message](${item.source.href})` : ''}`,
     );
     blocks.push(`**${section.title}**\n${rows.join('\n')}`);
   }
