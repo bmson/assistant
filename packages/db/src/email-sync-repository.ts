@@ -22,12 +22,16 @@ import {
   emailObserverDeliveryKey,
   emailObserverSourceId,
   emailObserverWorkId,
+  invitationProviderSource,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
   notificationDashboardMessageId,
   parseSignal,
   planDeliveryAdmission,
+  planInvitationAdmission,
+  planInvitationResponse,
   prepareDeliverySignal,
+  prepareInvitationObservation,
   prepareRenewalSignal,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
@@ -105,8 +109,75 @@ export function createPostgresEmailSyncRepository(
   const requireFencedUpdate = async (rows: Array<{ mailbox: string }> | undefined) => {
     if (!rows?.length) throw new Error('Gmail sync lease is no longer current');
   };
+  const invitationForThread = async (tx: Pick<Db, 'select'>, agentId: string, threadId: string) => {
+    const rows = await tx
+      .select({ record: signals.record })
+      .from(signals)
+      .where(
+        and(
+          eq(signals.agentId, agentId),
+          eq(signals.kind, 'invitation'),
+          sql`${signals.record}->>'threadId' = ${threadId}`,
+          sql`${signals.record}->>'validTo' is null`,
+        ),
+      )
+      .limit(2);
+    const row = rows.length === 1 && rows[0] ? parseSignal(rows[0].record) : null;
+    return row?.kind === 'invitation' ? row : null;
+  };
   return {
     kind: 'email-sync-repository',
+    async currentInvitation(agentId, threadId) {
+      if (ownerAgentId && ownerAgentId !== agentId) return null;
+      return db.transaction(async (tx) => {
+        const privacyGeneration = await lockPostgresPrivacyObservationFence(tx, agentId);
+        const invitation = await invitationForThread(tx, agentId, threadId);
+        if (!invitation) return null;
+        const rows = await tx
+          .select()
+          .from(emailIngest)
+          .where(
+            and(
+              eq(emailIngest.agentId, agentId),
+              eq(emailIngest.admittedSourceId, invitation.sourceRefs[0].id),
+            ),
+          )
+          .limit(2);
+        const providerMessageId = invitationProviderSource(
+          invitation,
+          rows.length === 1 ? rows[0] : undefined,
+        );
+        return providerMessageId ? { invitation, privacyGeneration, providerMessageId } : null;
+      });
+    },
+    async checkpointInvitationResponse(input) {
+      if (ownerAgentId && ownerAgentId !== input.agentId) return null;
+      return db.transaction(async (tx) => {
+        const generation = await lockPostgresPrivacyObservationFence(tx, input.agentId);
+        if (generation !== input.expectedPrivacyGeneration) return null;
+        const [owner] = await tx
+          .select({ email: agents.email })
+          .from(agents)
+          .where(eq(agents.id, input.agentId))
+          .for('share');
+        const prior = await invitationForThread(tx, input.agentId, input.threadId);
+        if (
+          prior?.id !== input.expectedId ||
+          prior.recipient !== input.recipient ||
+          owner?.email.toLowerCase() !== input.recipient
+        )
+          return null;
+        if (input.reply === null || isDeepStrictEqual(prior.reply, input.reply)) return prior;
+        const change = planInvitationResponse(prior, input.reply, input.observedAt);
+        if (!change) return null;
+        await tx.insert(signals).values({ ...change.next, record: change.next });
+        await tx
+          .update(signals)
+          .set({ record: change.close })
+          .where(and(eq(signals.agentId, input.agentId), eq(signals.id, prior.id)));
+        return change.next;
+      });
+    },
     privacyObservationFence: (agentId) => postgresPrivacyObservationFence(db, agentId),
     observeSecurityIncident: securityIncidents.observe,
     securityIncidentForMessage: securityIncidents.getForMessage,
@@ -2411,17 +2482,44 @@ export function createPostgresEmailSyncRepository(
             }
           }
         }
+        const signalSource = {
+          ...ingest,
+          emailContentProvenance:
+            ingest.emailContentProvenance ?? input.finalizedIngest.emailContentProvenance,
+        };
+        const invitation = prepareInvitationObservation(
+          signalSource,
+          sourceText,
+          sourceId,
+          input.invitation,
+        );
+        if (invitation) {
+          const history = await txDb
+            .select({ record: signals.record })
+            .from(signals)
+            .where(
+              and(
+                eq(signals.agentId, input.agentId),
+                eq(signals.kind, 'invitation'),
+                sql`${signals.record}->>'invitationIdentity' = ${invitation.invitationIdentity}`,
+              ),
+            );
+          const change = planInvitationAdmission(
+            invitation,
+            history.map(({ record }) => parseSignal(record)),
+          );
+          if (change) {
+            await txDb.insert(signals).values({ ...change.next, record: change.next });
+            if (change.close)
+              await txDb
+                .update(signals)
+                .set({ record: change.close })
+                .where(and(eq(signals.agentId, input.agentId), eq(signals.id, change.close.id)));
+          }
+        }
         const renewal =
           sourceKind === 'message'
-            ? prepareRenewalSignal(
-                {
-                  ...ingest,
-                  emailContentProvenance:
-                    ingest.emailContentProvenance ?? input.finalizedIngest.emailContentProvenance,
-                },
-                sourceText,
-                sourceId,
-              )
+            ? prepareRenewalSignal(signalSource, sourceText, sourceId)
             : null;
         if (renewal) {
           await txDb.insert(signals).values({ ...renewal, record: renewal });
