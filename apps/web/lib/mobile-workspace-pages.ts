@@ -22,6 +22,15 @@ export function encodeMobileWorkspaceCursor(cursor: MobileWorkspaceCursor): stri
   return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
 }
 
+/** Bind the initial import cursor to the same owner and section as later pages. */
+export function encodeMobileImportCursor(
+  section: 'import-sources' | 'import-files',
+  ownerId: string,
+  afterId: string | null | undefined,
+): string | null {
+  return afterId ? encodeMobileWorkspaceCursor({ version: 1, section, ownerId, afterId }) : null;
+}
+
 export function decodeMobileWorkspaceCursor(
   value: string,
   expected: { section: MobileWorkspacePageSection; ownerId: string; archived?: boolean },

@@ -1,5 +1,8 @@
 import { estimatedCostApprovalEnabled } from '@assistant/config';
 import { type ExecutorDeps, firestoreCodeJobUnavailable } from '@assistant/core';
+import { mapKitCredentials } from '@assistant/core/maps';
+import { createPostgresSavedPlacesRepository } from '@assistant/db';
+import { createFirestoreSavedPlacesRepository } from '@assistant/firestore';
 import { calendarModule, googleModule } from '@assistant/modules';
 import {
   type FinalChannelDeliveryResult,
@@ -13,6 +16,7 @@ import {
   readCalendarEvent,
 } from '@assistant/tools/modules/google';
 import { type AgentDeps, agentServices } from './deps.js';
+import { outdoorCalendarReader } from './outdoor-calendar-reader.js';
 import { repairRepositoryReader } from './repair-repository.js';
 
 /**
@@ -53,6 +57,11 @@ export function executorDeps(deps: AgentDeps): ExecutorDeps {
     documentExtractionRepository: deps.documentExtractionRepository,
     importJobRepository: deps.importJobRepository,
     router: deps.router,
+    personalReadSources: {
+      holidayCalendarId: deps.config.ASSISTANT_HOLIDAY_CALENDAR_ID,
+      schoolCalendarIds: deps.config.ASSISTANT_SCHOOL_CALENDAR_IDS,
+      schoolSenders: deps.config.ASSISTANT_SCHOOL_SENDERS,
+    },
     estimatedCostInstallationId: estimatedCostApprovalEnabled(deps.config)
       ? deps.config.ASSISTANT_WORKSPACE_ID
       : undefined,
@@ -62,6 +71,20 @@ export function executorDeps(deps: AgentDeps): ExecutorDeps {
     documentProcessor: deps.documentProcessor,
     // Prefer the bot client, falling back to the portable calendar-only module.
     // Both absent exports report configured() false.
+    thanksgivingPackSources: {
+      holidayCalendarId: deps.config.ASSISTANT_HOLIDAY_CALENDAR_ID || undefined,
+      schoolCalendarIds: deps.config.ASSISTANT_SCHOOL_CALENDAR_IDS,
+      read: async ({ agentId, calendarIds, timeMin, timeMax, query }) => {
+        const client = calendarReadClient();
+        if (!client.configured() || !calendarIds.length) return { events: [], complete: false };
+        const result = await listEventsInWindow(
+          client,
+          { calendarIds, timeMin, timeMax, query, maxResults: 50 },
+          { agentId, ownerEmail: deps.config.OWNER_EMAIL },
+        );
+        return { events: result.events, complete: result.complete };
+      },
+    },
     calendarReader: async ({ timeMin, timeMax, agentId }) => {
       const client = calendarReadClient();
       if (!client.configured()) return { events: [], complete: false };
@@ -107,6 +130,15 @@ export function executorDeps(deps: AgentDeps): ExecutorDeps {
     emailThreadReader: async (input) => {
       const client = deps.modules.requireExports(googleModule);
       return gmailThreadHeadReader(client)(input);
+    },
+    outdoorCalendarReader: outdoorCalendarReader(deps),
+    outdoorVenue: {
+      credentials: mapKitCredentials(deps.config),
+      places: deps.firestoreStore
+        ? createFirestoreSavedPlacesRepository(deps.firestoreStore)
+        : deps.config.PERSISTENCE_DRIVER === 'firestore'
+          ? undefined
+          : createPostgresSavedPlacesRepository(deps.db),
     },
     calendarEventReader: async (input) => {
       const client = calendarReadClient();
