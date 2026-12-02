@@ -1,5 +1,8 @@
 import { estimatedCostApprovalEnabled } from '@assistant/config';
 import { type ExecutorDeps, firestoreCodeJobUnavailable } from '@assistant/core';
+import { mapKitCredentials } from '@assistant/core/maps';
+import { createPostgresSavedPlacesRepository } from '@assistant/db';
+import { createFirestoreSavedPlacesRepository } from '@assistant/firestore';
 import { calendarModule, googleModule } from '@assistant/modules';
 import {
   type FinalChannelDeliveryResult,
@@ -13,6 +16,7 @@ import {
   readCalendarEvent,
 } from '@assistant/tools/modules/google';
 import { type AgentDeps, agentServices } from './deps.js';
+import { outdoorCalendarReader } from './outdoor-calendar-reader.js';
 import { repairRepositoryReader } from './repair-repository.js';
 
 /**
@@ -107,6 +111,15 @@ export function executorDeps(deps: AgentDeps): ExecutorDeps {
     emailThreadReader: async (input) => {
       const client = deps.modules.requireExports(googleModule);
       return gmailThreadHeadReader(client)(input);
+    },
+    outdoorCalendarReader: outdoorCalendarReader(deps),
+    outdoorVenue: {
+      credentials: mapKitCredentials(deps.config),
+      places: deps.firestoreStore
+        ? createFirestoreSavedPlacesRepository(deps.firestoreStore)
+        : deps.config.PERSISTENCE_DRIVER === 'firestore'
+          ? undefined
+          : createPostgresSavedPlacesRepository(deps.db),
     },
     calendarEventReader: async (input) => {
       const client = calendarReadClient();

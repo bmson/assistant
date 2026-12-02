@@ -40,21 +40,26 @@ import {
   readBriefingWatchdogRecord,
 } from '@assistant/persistence';
 import { Firestore } from '@google-cloud/firestore';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
 const zone = 'America/Los_Angeles';
-const localDate = (day: number) => `2026-12-${String(day).padStart(2, '0')}`;
-const time = (day: number, minute: number) =>
-  new Date(`${localDate(day)}T07:${String(minute).padStart(2, '0')}:00-08:00`);
+function fixtureClock(storeYear: number) {
+  // Keep the December civil dates and exercise the same offsets every year.
+  const localDate = (day: number) => `${storeYear + 1}-12-${String(day).padStart(2, '0')}`;
+  const time = (day: number, minute: number) =>
+    new Date(`${localDate(day)}T07:${String(minute).padStart(2, '0')}:00-08:00`);
+  return { localDate, time };
+}
 const home = { city: 'Juniper Bay', revision: randomUUID(), enabled: true, lat: 38.5, lng: -120.5 };
 const cron = { [DAILY_BRIEFING]: '45 7 * * *', 'ambient-refresh': '*/30 * * * *' };
 const job = { [DAILY_BRIEFING]: 'briefing.compose', 'ambient-refresh': 'ambient.refresh' };
 type Job = keyof typeof job;
 
 interface Fixture {
+  clock: ReturnType<typeof fixtureClock>;
   close(): Promise<void>;
   restart(): Promise<void>;
   setHome(choice: HomeWeatherSettings): Promise<boolean>;
@@ -91,6 +96,17 @@ async function postgres(): Promise<Fixture> {
   const target = await createIsolatedTestDatabase();
   const agentId = await assertPostgresInstallationOwner(target.db);
   let db = target.db;
+  // PostgreSQL stamps task creation with its own clock. Keep the fake
+  // completion after real task creation so the watchdog can validate it.
+  const [storeClock] = await db.execute<{ year: number }>(sql`
+    select extract(year from clock_timestamp() at time zone 'UTC')::int as year
+  `);
+  if (!storeClock) {
+    await target.close();
+    throw new Error('Could not read the disposable PostgreSQL clock');
+  }
+  const clock = fixtureClock(storeClock.year);
+  const { time } = clock;
   await db.update(agents).set({ timezone: zone }).where(eq(agents.id, agentId));
   await db.update(schedules).set({ enabled: false });
   const repo = createPostgresScheduleRepository(db);
@@ -107,6 +123,7 @@ async function postgres(): Promise<Fixture> {
   }
   const newsId = randomUUID();
   return {
+    clock,
     async close() {
       if (db !== target.db) await db.$client.end();
       await target.close();
@@ -185,6 +202,8 @@ async function postgres(): Promise<Fixture> {
 }
 
 async function firestore(): Promise<Fixture> {
+  const clock = fixtureClock(new Date().getUTCFullYear());
+  const { time } = clock;
   let store = emulatorStore(() => new Date());
   const agentId = randomUUID();
   await store.doc('agents', agentId).set({
@@ -226,6 +245,7 @@ async function firestore(): Promise<Fixture> {
       }),
     );
   return {
+    clock,
     close: () => disposeStore(store),
     async restart() {
       const installationId = store.installationId;
@@ -351,6 +371,7 @@ describe.each([
     'runs wake and cron against durable receipts across local dates and restarts',
     async () => {
       const fixture = await open();
+      const { localDate, time } = fixture.clock;
       const requests: Array<{ at: string; lat: string | null; lng: string | null }> = [];
       const observations: Array<Record<string, unknown>> = [];
       let provider: { date: string; temperature: number } | null = null;
