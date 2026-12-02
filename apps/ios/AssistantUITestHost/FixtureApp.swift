@@ -16,7 +16,7 @@ private struct FixtureArguments {
             guard allowed.contains(key), values[key] == nil else { return nil }
             values[key] = args[index + 1]
         }
-        let scenes = ["approvals", "proactive", "household-calendar",
+        let scenes = ["approvals", "proactive", "household-calendar", "school-rhythm", "school-rhythm-screen",
                       "noticing-healthy", "noticing-attention", "noticing-unavailable"]
         guard let scene = values["--fixture-case"], scenes.contains(scene),
               let theme = values["--fixture-theme"], ["light", "dark"].contains(theme),
@@ -52,6 +52,9 @@ private struct FixtureRoot: View {
     @State private var defaults: UserDefaults?
     @State private var session: URLSession?
 
+    private var showsSchool: Bool { arguments.scene.hasPrefix("school-rhythm") }
+    private var showsCalendar: Bool { arguments.scene == "household-calendar" || showsSchool }
+
     var body: some View {
         VStack(spacing: 0) {
             if failed {
@@ -67,7 +70,10 @@ private struct FixtureRoot: View {
                 if arguments.scene == "approvals", let model {
                     NavigationStack { ApprovalsView().environment(model) }
                         .accessibilityIdentifier("fixture.surface.approvals")
-                } else if arguments.scene == "household-calendar", let model {
+                } else if arguments.scene == "school-rhythm-screen", let model {
+                    NavigationStack { SchoolRhythmEditor(childId: "fixture-child") }
+                        .environment(model)
+                } else if showsCalendar, let model {
                     NavigationStack { GoogleCalendarConnectionView() }
                         .environment(model)
                 } else if arguments.scene.hasPrefix("noticing-"), let model {
@@ -114,7 +120,8 @@ private struct FixtureRoot: View {
                 documents: .init(documents: [], stats: .init(total: 0, ready: 0, pending: 0, chunks: 0), primaryConversationId: "synthetic-main"))
             FixtureTransport.state.install(
                 try JSONEncoder().encode(overview),
-                householdCalendar: arguments.scene == "household-calendar",
+                householdCalendar: showsCalendar,
+                schoolRhythm: showsSchool,
                 noticing: try noticingResponse()
             )
             let configuration = URLSessionConfiguration.ephemeral
@@ -133,7 +140,7 @@ private struct FixtureRoot: View {
                     recordStore: FixtureCalendarRecords(), installationID: "synthetic-installation"),
                 captureCurrentPlace: { nil },
                 cardFormMobileSessionFactory: { _, _ in throw APIError.invalidResponse })
-            if arguments.scene == "household-calendar" {
+            if showsCalendar {
                 await model.refreshAll(reportFailure: false)
                 guard model.bootstrap?.identity.id == "synthetic-owner" else { throw APIError.invalidResponse }
             } else {

@@ -180,6 +180,7 @@ export {
 } from './runtime-data-preflight.js';
 export { createFirestoreSavedPlacesRepository } from './saved-places.js';
 export { FirestoreScheduleRepository } from './schedules.js';
+export * from './school-rhythms.js';
 export { FirestoreSelfImprovementRepository } from './self-improvement.js';
 export { FirestoreSelfMaintenanceRepository } from './self-maintenance.js';
 export { FirestoreSelfRepairRepository } from './self-repair.js';

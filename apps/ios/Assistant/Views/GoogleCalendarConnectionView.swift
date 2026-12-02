@@ -257,6 +257,14 @@ private struct GoogleHouseholdCalendarView: View {
                             }
                         }
                     }
+                    if setup.calendars.contains(where: { $0.purpose == .school }),
+                       let children = setup.householdRoles?.filter({ $0.role == .child }) {
+                        ForEach(children) { child in
+                            NavigationLink("School and care for \(child.name)") {
+                                SchoolRhythmEditor(childId: child.contactId)
+                            }
+                        }
+                    }
                     ForEach(setup.unavailableBindings ?? []) { source in
                         Toggle(isOn: Binding(
                             get: { clearBindings.contains(source.id) },
@@ -640,6 +648,207 @@ private struct UsualDriverPreferenceEditor: View {
                     .buttonStyle(.borderless)
                     .frame(minHeight: 44)
             }
+        }
+    }
+}
+
+struct SchoolRhythmEditor: View {
+    let childId: String
+
+    @Environment(AppModel.self) private var model
+    @State private var setup: SchoolRhythmSetup?
+    @State private var draft = SchoolRhythmSettings()
+    @State private var busy = false
+    @State private var needsReload = false
+    @State private var confirmClear = false
+    @State private var notice: String?
+
+    var body: some View {
+        AssistantForm {
+            if let setup {
+                if !setup.eligible || setup.sources.isEmpty {
+                    Section {
+                        Text("Confirm the child’s household role in People and choose a School calendar in Calendar Settings.")
+                    }
+                } else {
+                    Section("School") {
+                        AssistantField("School name") {
+                            TextField("School name", text: $draft.schoolName)
+                        }
+                        Picker("School calendar", selection: $draft.calendarId) {
+                            Text("Choose a calendar").tag("")
+                            if !draft.calendarId.isEmpty, !setup.sources.contains(where: { $0.id == draft.calendarId }) {
+                                Text("Previous calendar unavailable").tag(draft.calendarId)
+                            }
+                            ForEach(setup.sources) { source in
+                                let duplicate = setup.sources.filter { $0.name == source.name }.count > 1
+                                Text(duplicate ? "\(source.name) · \(source.id)" : source.name).tag(source.id)
+                            }
+                        }
+                        Picker("Saved school place", selection: $draft.placeId) {
+                            Text("None").tag(nil as String?)
+                            if let place = draft.placeId, !setup.places.contains(where: { $0.id == place }) {
+                                Text("Previous place unavailable").tag(Optional(place))
+                            }
+                            ForEach(setup.places) { Text($0.name).tag(Optional($0.id)) }
+                        }
+                        AssistantField("Time zone") {
+                            TextField("e.g. America/Los_Angeles", text: $draft.timeZone)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        }
+                    }
+                    Section {
+                        clockField("Care starts", text: $draft.careStart)
+                        clockField("Ordinary dismissal", text: $draft.dismissal)
+                        clockField("Care ends", text: $draft.careEnd)
+                        ForEach(1...7, id: \.self) { day in
+                            Toggle(Calendar.current.weekdaySymbols[day % 7], isOn: Binding(
+                                get: { draft.weekdays.contains(day) },
+                                set: { enabled in
+                                    if enabled { draft.weekdays.append(day) }
+                                    else { draft.weekdays.removeAll { $0 == day } }
+                                }
+                            ))
+                            .frame(minHeight: 44)
+                        }
+                    } header: {
+                        Text("Ordinary week")
+                    } footer: {
+                        Text("Use 24-hour times in the school’s time zone. Choose the days that need care.")
+                    }
+                    Section("Date adjustments") {
+                        ForEach(draft.adjustments.indices, id: \.self) { index in
+                            let adjustment = $draft.adjustments[index]
+                            AssistantField("Date") {
+                                TextField("YYYY-MM-DD", text: adjustment.date)
+                                    .keyboardType(.numbersAndPunctuation)
+                            }
+                            Picker("Adjustment", selection: adjustment.kind) {
+                                ForEach(SchoolRhythmSettings.Adjustment.Kind.allCases, id: \.self) {
+                                    Text($0.label).tag($0)
+                                }
+                            }
+                            if adjustment.kind.wrappedValue == .earlyDismissal {
+                                clockField("Early dismissal", text: Binding(
+                                    get: { adjustment.dismissal.wrappedValue ?? "" },
+                                    set: { adjustment.dismissal.wrappedValue = $0 }
+                                ))
+                            }
+                            Button("Remove adjustment", role: .destructive) {
+                                draft.adjustments.remove(at: index)
+                            }
+                            .frame(minHeight: 44)
+                        }
+                        Button("Add date adjustment") {
+                            draft.adjustments.append(.init(date: "", kind: .closed))
+                        }
+                        .frame(minHeight: 44)
+                        .disabled(draft.adjustments.count >= 100)
+                    }
+                    Section {
+                        Button("Save school settings") { Task { await save(clear: false) } }
+                            .frame(minHeight: 44)
+                            .disabled(needsReload || !canSave(setup))
+                    }
+                }
+                if setup.settings != nil {
+                    Section {
+                        if !setup.active {
+                            Text("Review the school calendar before using these saved hours for care planning.")
+                        }
+                        Button("Clear school settings", role: .destructive) { confirmClear = true }
+                            .frame(minHeight: 44)
+                            .disabled(needsReload)
+                    }
+                }
+            } else if busy {
+                ProgressView("Loading school settings")
+            }
+            if let notice {
+                Section {
+                    Text(notice)
+                    if needsReload {
+                        Button("Reload saved settings") { Task { await load() } }
+                            .frame(minHeight: 44)
+                    }
+                }
+            }
+        }
+        .disabled(busy)
+        .navigationTitle("School and care")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: model.activityConnectionVersion) { await load() }
+        .confirmationDialog("Clear this child’s school settings?", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("Clear settings", role: .destructive) { Task { await save(clear: true) } }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private func clockField(_ label: String, text: Binding<String>) -> some View {
+        AssistantField(label) {
+            TextField("HH:MM", text: text)
+                .keyboardType(.numbersAndPunctuation).monospacedDigit()
+        }
+    }
+
+    private func canSave(_ setup: SchoolRhythmSetup) -> Bool {
+        setup.sources.contains(where: { $0.id == draft.calendarId })
+            && (draft.placeId == nil || setup.places.contains { $0.id == draft.placeId })
+            && !draft.schoolName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && TimeZone(identifier: draft.timeZone) != nil
+            && !draft.weekdays.isEmpty
+            && !draft.careStart.isEmpty && !draft.dismissal.isEmpty && !draft.careEnd.isEmpty
+            && draft.adjustments.allSatisfy { !$0.date.isEmpty && ($0.kind == .closed || $0.dismissal?.isEmpty == false) }
+    }
+
+    @MainActor private func load() async {
+        setup = nil
+        guard let context = model.googleCalendarRequestContext() else {
+            notice = "Connect to your Assistant server to open school settings."
+            needsReload = true
+            return
+        }
+        busy = true
+        defer { busy = false }
+        do {
+            let result = try await context.client.schoolRhythm(childId: childId)
+            guard !Task.isCancelled, model.googleCalendarConnectionIsCurrent(context) else { return }
+            setup = result
+            draft = result.settings ?? SchoolRhythmSettings()
+            notice = nil
+            needsReload = false
+        } catch {
+            guard !Task.isCancelled, model.googleCalendarConnectionIsCurrent(context) else { return }
+            notice = "School settings couldn’t be loaded."
+            needsReload = true
+        }
+    }
+
+    @MainActor private func save(clear: Bool) async {
+        guard !busy, let setup, let context = model.googleCalendarRequestContext() else { return }
+        busy = true
+        defer { busy = false }
+        var settings = draft
+        settings.weekdays.sort()
+        settings.adjustments = settings.adjustments.map { adjustment in
+            adjustment.kind == .closed ? .init(date: adjustment.date, kind: .closed) : adjustment
+        }
+        do {
+            let result = try await context.client.saveSchoolRhythm(.init(
+                schoolChildId: childId, expectedRevision: setup.revision,
+                expectedAuthority: setup.authorityRevision, settings: clear ? nil : settings
+            ))
+            guard !Task.isCancelled, model.googleCalendarConnectionIsCurrent(context) else { return }
+            self.setup = result
+            draft = result.settings ?? SchoolRhythmSettings()
+            notice = clear ? "School settings cleared." : result.active ? "School settings saved." : "Saved. Review the calendar before using these settings."
+        } catch APIError.server(400, _) {
+            guard !Task.isCancelled, model.googleCalendarConnectionIsCurrent(context) else { return }
+            notice = "Check the hours, time zone, and dates. Use one adjustment per date."
+        } catch {
+            guard !Task.isCancelled, model.googleCalendarConnectionIsCurrent(context) else { return }
+            notice = "The change couldn’t be confirmed. Reload the saved settings before trying again."
+            needsReload = true
         }
     }
 }

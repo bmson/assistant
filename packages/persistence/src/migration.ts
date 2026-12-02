@@ -16,6 +16,7 @@ import {
 import { parseOwnerCorrection } from './owner-memory-correction.js';
 import { parseContactIdentityAuthority } from './profile-contact-identity.js';
 import { savedPlaceRecord } from './saved-places.js';
+import { schoolRhythmKey, schoolRhythmRecord } from './school-rhythm.js';
 import { isDeliveryReplacement, parseSignal } from './signals.js';
 import { toolCallReceiptKeyId } from './tool-call-receipts.js';
 
@@ -78,6 +79,7 @@ export const MIGRATION_TABLES = [
   },
   { table: 'household_handoffs', collection: 'householdHandoffs', id: 'agent_id', scope: 'agent' },
   { table: 'saved_places', collection: 'savedPlaces', id: 'id', scope: 'agent' },
+  { table: 'school_rhythms', collection: 'schoolRhythms', id: 'id', scope: 'agent' },
   { table: 'ambient_snapshots', collection: 'ambientSnapshots', id: 'id', scope: 'agent' },
   { table: 'anomalies', collection: 'anomalies', id: 'id', scope: 'agent' },
   {
@@ -1117,6 +1119,16 @@ export function validateMigrationReferences(
         state.recoveryEpoch !== undefined
       )
         throw new Error('Household Calendar transfer must carry a scoped consent reset.');
+    }
+    if (record.table === 'school_rhythms') {
+      const rhythm = schoolRhythmRecord.parse(decodedData(record).record);
+      if (
+        rhythm.ownerId !== sourceAgentId ||
+        record.data.agentId !== sourceAgentId ||
+        record.id !== schoolRhythmKey(sourceAgentId, rhythm.childId) ||
+        record.data.revision !== rhythm.revision
+      )
+        throw new Error('Invalid school rhythm migration identity');
     }
     if (record.table === 'google_household_attribution') {
       if (record.id !== sourceAgentId || record.data.agentId !== sourceAgentId)

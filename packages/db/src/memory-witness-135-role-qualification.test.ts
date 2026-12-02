@@ -16,6 +16,7 @@ import {
 import { createPostgresHomeWeatherRepository } from './owner-context-repository.js';
 import { createPostgresSavedPlacesRepository } from './saved-places.js';
 import * as schema from './schema.js';
+import { createPostgresSchoolRhythmRepository } from './school-rhythms.js';
 import { createPostgresSignalRepository } from './signals.js';
 import { allocateTestTarget, assertAllocatedTestTarget } from './test-target.js';
 
@@ -60,7 +61,7 @@ async function dropOwnedDatabase(
 }
 
 it.skipIf(!imagesReceipt)(
-  'qualifies the schema 149 migration image, runtime readiness, and generic write compatibility',
+  'qualifies the schema 150 migration image, runtime readiness, and generic write compatibility',
   async () => {
     assertAllocatedTestTarget({
       databaseUrl: process.env.DATABASE_URL,
@@ -88,7 +89,7 @@ it.skipIf(!imagesReceipt)(
       | undefined;
     try {
       await admin`SET statement_timeout = '15s'`;
-      prefixDir = await mkdtemp(join(tmpdir(), 'assistant-memory-witness-role-149-'));
+      prefixDir = await mkdtemp(join(tmpdir(), 'assistant-memory-witness-role-150-'));
       await admin.unsafe(`CREATE DATABASE "${target.databaseName}"`);
       created = true;
       await admin.unsafe(
@@ -102,7 +103,7 @@ it.skipIf(!imagesReceipt)(
       await client`SET statement_timeout = '30s'`;
 
       // Seed the historical 0134 state, complete the exact B5 prefix, and
-      // populate B5 settings before constructing the populated 0148 image predecessor.
+      // populate B5 settings before constructing the populated 0149 image predecessor.
       const forwardEntries = journal.entries.slice(135);
       expect(forwardEntries.map((entry: { tag: string }) => entry.tag)).toEqual([
         '0135_memory_write_witness',
@@ -120,6 +121,7 @@ it.skipIf(!imagesReceipt)(
         '0147_family_occasion_deceased',
         '0148_google_household_attribution',
         '0149_household_calendar_consents',
+        '0150_school_rhythms',
       ]);
       const expectedForwardLedger = await Promise.all(
         forwardEntries.map(async (entry: { tag: string; when: number }) => ({
@@ -281,7 +283,7 @@ it.skipIf(!imagesReceipt)(
         VALUES (${familyContactId},'Synthetic niece','known','niece')`;
       await client`INSERT INTO occasions (id,agent_id,contact_id,kind,month,day,owner_confirmed)
         VALUES (${occasionId},${owner},${familyContactId},'birthday',4,9,true)`;
-      const tail = expectedForwardLedger.slice(-4);
+      const tail = expectedForwardLedger.slice(-5);
       expect(tail).toEqual([
         {
           hash: '676b1049e2e167c5213fa062018282f261922be2b4d6261fdd55d40a4d831eb8',
@@ -299,13 +301,17 @@ it.skipIf(!imagesReceipt)(
           hash: 'da4c673462cd000abfc387a60774870e91c1d8adb21a2c5149ca14ac2fb0749d',
           createdAt: '1795719075266',
         },
+        {
+          hash: '31b6db0a103729d278dc14fce48c66ebb4a0c98f43cb58946534eda5467d587b',
+          createdAt: '1795720739402',
+        },
       ]);
       const expectedLedger = [...b5Ledger, ...tail];
       const readLegacyOccasion = (connection: ReturnType<typeof postgres>) =>
         connection`SELECT owner_confirmed AS "ownerConfirmed", month, day, deceased
           FROM occasions WHERE id=${occasionId} AND agent_id=${owner}`;
-      const predecessorEntries = journal.entries.slice(0, 149);
-      expect(predecessorEntries.at(-1)?.tag).toBe('0148_google_household_attribution');
+      const predecessorEntries = journal.entries.slice(0, 150);
+      expect(predecessorEntries.at(-1)?.tag).toBe('0149_household_calendar_consents');
       for (const entry of predecessorEntries.slice(b5Entries.length))
         await writeFile(
           join(prefixDir, `${entry.tag}.sql`),
@@ -316,7 +322,7 @@ it.skipIf(!imagesReceipt)(
         JSON.stringify({ ...journal, entries: predecessorEntries }),
       );
       await bounded(
-        'populated 0148 predecessor construction',
+        'populated 0149 predecessor construction',
         90_000,
         migrate(drizzle(client), { migrationsFolder: prefixDir }),
       );
@@ -326,9 +332,9 @@ it.skipIf(!imagesReceipt)(
       ]);
       await client`update occasions set deceased=true where id=${occasionId} and agent_id=${owner}`;
       const expectedLegacyOccasion = [{ ownerConfirmed: true, month: 4, day: 9, deceased: true }];
-      const [predecessorConsentTable] =
-        await client`SELECT to_regclass('public.household_calendar_consents') AS "tableName"`;
-      expect(predecessorConsentTable?.tableName).toBeNull();
+      const [predecessorSchoolTable] =
+        await client`SELECT to_regclass('public.school_rhythms') AS "tableName"`;
+      expect(predecessorSchoolTable?.tableName).toBeNull();
       const attribution = {
         version: 1,
         ownerId: owner,
@@ -341,6 +347,14 @@ it.skipIf(!imagesReceipt)(
       };
       await client`insert into google_household_attribution (agent_id,settings)
         values (${owner},${JSON.stringify(attribution)}::text::jsonb)`;
+      const consent = {
+        revision: randomUUID(),
+        recoveryEpoch: randomUUID(),
+        invitation: null,
+        participant: null,
+      };
+      await client`insert into household_calendar_consents (agent_id,state)
+        values (${owner},${JSON.stringify(consent)}::text::jsonb)`;
       await client.end({ timeout: 5 });
       client = undefined;
 
@@ -348,10 +362,51 @@ it.skipIf(!imagesReceipt)(
       client = postgres(target.databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} });
       await client`SET statement_timeout = '15s'`;
       expect([...(await ledger(client))]).toEqual(expectedLedger);
-      expect(await client`select agent_id from household_calendar_consents`).toEqual([]);
-      const consent = { epoch: randomUUID(), revision: randomUUID() };
-      await client`insert into household_calendar_consents (agent_id,state)
-        values (${owner},${JSON.stringify(consent)}::text::jsonb)`;
+      const schools = createPostgresSchoolRhythmRepository(drizzle(client, { schema }));
+      const [legacySchools] =
+        await client`SELECT count(*)::int AS count FROM school_rhythms WHERE agent_id=${owner}`;
+      expect(legacySchools?.count).toBe(0);
+      const calendarId = 'school@example.test';
+      const school = {
+        ownerId: owner,
+        childId: randomUUID(),
+        revision: randomUUID(),
+        schoolId: randomUUID(),
+        settings: {
+          schoolName: 'Fixture School',
+          calendarId,
+          placeId: place.id,
+          timeZone: 'America/Los_Angeles',
+          weekdays: [1, 2, 3, 4, 5],
+          careStart: '08:00',
+          dismissal: '14:30',
+          careEnd: '17:00',
+          adjustments: [],
+        },
+        permission: {
+          provider: 'google' as const,
+          calendarId,
+          connectionId: householdSettings.connectionId,
+          selectionRevision: householdSettings.revision,
+          attributionRevision: attribution.revision,
+        },
+      };
+      expect(await schools.change(null, school)).toBe(true);
+      const secondSchool = {
+        ...school,
+        childId: randomUUID(),
+        schoolId: randomUUID(),
+        revision: randomUUID(),
+      };
+      const clearedSchool = {
+        ...secondSchool,
+        revision: randomUUID(),
+        schoolId: null,
+        settings: null,
+        permission: null,
+      };
+      expect(await schools.change(null, secondSchool)).toBe(true);
+      expect(await schools.change(secondSchool.revision, clearedSchool)).toBe(true);
       await client.end({ timeout: 5 });
       client = undefined;
 
@@ -369,6 +424,12 @@ it.skipIf(!imagesReceipt)(
         await client`select settings from google_household_attribution where agent_id=${owner}`,
       ).toEqual([{ settings: attribution }]);
       const upgraded = drizzle(client, { schema });
+      const reopenedSchools = createPostgresSchoolRhythmRepository(upgraded);
+      const schoolAfter = await reopenedSchools.read(owner, school.childId);
+      const clearedSchoolAfter = await reopenedSchools.read(owner, clearedSchool.childId);
+      expect(schoolAfter).toEqual(school);
+      expect(clearedSchoolAfter).toEqual(clearedSchool);
+      expect(await reopenedSchools.change(secondSchool.revision, secondSchool)).toBe(false);
       expect(await createPostgresHouseholdHandoffRepository(upgraded).read(owner)).toBeNull();
       expect(await createPostgresHomeWeatherRepository(upgraded).getHomeWeather(owner)).toEqual(
         home,
@@ -457,7 +518,7 @@ it.skipIf(!imagesReceipt)(
       const proofDirectory = process.env.ASSISTANT_MEMORY_WITNESS_PROOF_DIR;
       if (proofDirectory) {
         await writeFile(
-          join(proofDirectory, 'schema-149-forward-upgrade.json'),
+          join(proofDirectory, 'schema-150-forward-upgrade.json'),
           `${JSON.stringify(
             {
               prefixLastMigration: prefixEntries.at(-1)?.tag,
@@ -467,6 +528,8 @@ it.skipIf(!imagesReceipt)(
               disconnectedCalendarStateReadback: calendarAfter?.state,
               householdChoicesReadback: householdAfter?.settings,
               calendarConsentReadback: consentAfter?.state,
+              schoolSettingsReadback: schoolAfter,
+              clearedSchoolSettingsReadback: clearedSchoolAfter,
               estimatedCostTables: budgetTables.map((row) => row.tableName),
               historicalUnknownReservationReadback: legacyReservation,
               legacyCostEventReadback: legacyCostEvent,
