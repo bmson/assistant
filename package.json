@@ -78,6 +78,7 @@
     "firestore:validate": "tsx scripts/validate-firestore.ts",
     "firestore:backup-smoke": "tsx scripts/firestore-backup-smoke.ts",
     "firestore:runtime-data-preflight": "tsx scripts/firestore-runtime-data-preflight.ts",
+    "recovery:household-calendar": "tsx scripts/recover-household-calendar.ts",
     "recovery:postgres-restore-preflight": "tsx scripts/postgres-restore-drill.ts --check-target",
     "recovery:postgres-restore-profile-check": "tsx scripts/postgres-restore-drill.ts --check-profile",
     "recovery:goal-session": "tsx scripts/reconcile-goal-session-orphans.ts",

@@ -16,6 +16,7 @@ import {
 import { projectStandingApprovalPolicy } from '@/lib/standing-approval-view';
 import { btn, Card, PageHeader, PageShell, SectionHeading } from '@/lib/ui';
 import { HomeWeatherForm } from './home-weather-form';
+import { HouseholdCalendarSharing } from './household-calendar-sharing';
 import { McpConnectionsPanel } from './mcp-connections';
 import { MobileTokenPanel } from './mobile-token';
 import { SavedPlacesPanel } from './saved-places-panel';
@@ -101,6 +102,7 @@ export default async function SettingsPage() {
       </section>
       <SavedPlacesPanel initial={savedPlaces} />
       <HomeWeatherForm choice={homeWeather} />
+      <HouseholdCalendarSharing />
       <StandingApprovals policies={standingPolicies} />
     </PageShell>
   );

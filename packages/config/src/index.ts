@@ -173,6 +173,8 @@ const ConfigSchema = z.object({
   /** Personal Calendar OAuth is disabled until an HTTPS callback is explicitly configured. */
   GOOGLE_CALENDAR_OAUTH_CALLBACK_URL: z.string().default(''),
   /** Local qualification for the extended Household Calendar purposes. */
+  GOOGLE_HOUSEHOLD_CONSENT_PREVIEW_ENABLED: booleanString,
+  GOOGLE_HOUSEHOLD_CONSENT_EPOCH: z.union([z.literal(''), z.uuid()]).default(''),
   GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_ENABLED: booleanString,
   GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_COMPATIBILITY_CONFIRMED: booleanString,
   GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED: booleanString,

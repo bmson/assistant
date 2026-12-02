@@ -1581,6 +1581,7 @@ enum MessageResponseCard: Identifiable {
         let title: String
         let presentation: Presentation?
         let compactCoverage: String?
+        let householdCalendarLink: URL?
         let sections: [Section]
 
         init?(data: [String: JSONValue]) {
@@ -1677,6 +1678,18 @@ enum MessageResponseCard: Identifiable {
             self.title = text(data, "title")
             self.presentation = Presentation(rawValue: text(data, "presentation"))
             self.compactCoverage = data["compactCoverage"]?.string
+            let use = self.presentation == .calendarAgenda ? "agenda" : "briefing"
+            if let raw = data["householdCalendarLink"]?.string,
+               let url = URLComponents(string: raw),
+               url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
+               url.path == "/api/household-calendar-sharing",
+               url.queryItems?.first(where: { $0.name == "view" })?.value == use,
+               let reference = url.queryItems?.first(where: { $0.name == "ref" })?.value,
+               !reference.isEmpty {
+                self.householdCalendarLink = url.url
+            } else {
+                self.householdCalendarLink = nil
+            }
             self.sections = sections
         }
 

@@ -3844,3 +3844,10 @@ export const householdHandoffs = pgTable('household_handoffs', {
   revision: uuid('revision').notNull(),
   plan: jsonb('plan'),
 });
+
+export const householdCalendarConsents = pgTable('household_calendar_consents', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => agents.id, { onDelete: 'cascade' }),
+  state: jsonb('state').notNull(),
+});

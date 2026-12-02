@@ -60,7 +60,7 @@ async function dropOwnedDatabase(
 }
 
 it.skipIf(!imagesReceipt)(
-  'qualifies the schema 148 migration image, runtime readiness, and generic write compatibility',
+  'qualifies the schema 149 migration image, runtime readiness, and generic write compatibility',
   async () => {
     assertAllocatedTestTarget({
       databaseUrl: process.env.DATABASE_URL,
@@ -88,7 +88,7 @@ it.skipIf(!imagesReceipt)(
       | undefined;
     try {
       await admin`SET statement_timeout = '15s'`;
-      prefixDir = await mkdtemp(join(tmpdir(), 'assistant-memory-witness-role-148-'));
+      prefixDir = await mkdtemp(join(tmpdir(), 'assistant-memory-witness-role-149-'));
       await admin.unsafe(`CREATE DATABASE "${target.databaseName}"`);
       created = true;
       await admin.unsafe(
@@ -102,7 +102,7 @@ it.skipIf(!imagesReceipt)(
       await client`SET statement_timeout = '30s'`;
 
       // Seed the historical 0134 state, complete the exact B5 prefix, and
-      // populate B5 settings before constructing the populated 0147 image predecessor.
+      // populate B5 settings before constructing the populated 0148 image predecessor.
       const forwardEntries = journal.entries.slice(135);
       expect(forwardEntries.map((entry: { tag: string }) => entry.tag)).toEqual([
         '0135_memory_write_witness',
@@ -119,6 +119,7 @@ it.skipIf(!imagesReceipt)(
         '0146_household_handoffs',
         '0147_family_occasion_deceased',
         '0148_google_household_attribution',
+        '0149_household_calendar_consents',
       ]);
       const expectedForwardLedger = await Promise.all(
         forwardEntries.map(async (entry: { tag: string; when: number }) => ({
@@ -280,7 +281,7 @@ it.skipIf(!imagesReceipt)(
         VALUES (${familyContactId},'Synthetic niece','known','niece')`;
       await client`INSERT INTO occasions (id,agent_id,contact_id,kind,month,day,owner_confirmed)
         VALUES (${occasionId},${owner},${familyContactId},'birthday',4,9,true)`;
-      const tail = expectedForwardLedger.slice(-3);
+      const tail = expectedForwardLedger.slice(-4);
       expect(tail).toEqual([
         {
           hash: '676b1049e2e167c5213fa062018282f261922be2b4d6261fdd55d40a4d831eb8',
@@ -294,13 +295,17 @@ it.skipIf(!imagesReceipt)(
           hash: '3de6874868e0c2ccd2f6f699b65dec63d15c00205a9eed3460ed7e74e35e17d5',
           createdAt: '1795717725181',
         },
+        {
+          hash: 'da4c673462cd000abfc387a60774870e91c1d8adb21a2c5149ca14ac2fb0749d',
+          createdAt: '1795719075266',
+        },
       ]);
       const expectedLedger = [...b5Ledger, ...tail];
       const readLegacyOccasion = (connection: ReturnType<typeof postgres>) =>
         connection`SELECT owner_confirmed AS "ownerConfirmed", month, day, deceased
           FROM occasions WHERE id=${occasionId} AND agent_id=${owner}`;
-      const predecessorEntries = journal.entries.slice(0, 148);
-      expect(predecessorEntries.at(-1)?.tag).toBe('0147_family_occasion_deceased');
+      const predecessorEntries = journal.entries.slice(0, 149);
+      expect(predecessorEntries.at(-1)?.tag).toBe('0148_google_household_attribution');
       for (const entry of predecessorEntries.slice(b5Entries.length))
         await writeFile(
           join(prefixDir, `${entry.tag}.sql`),
@@ -311,7 +316,7 @@ it.skipIf(!imagesReceipt)(
         JSON.stringify({ ...journal, entries: predecessorEntries }),
       );
       await bounded(
-        'populated 0147 predecessor construction',
+        'populated 0148 predecessor construction',
         90_000,
         migrate(drizzle(client), { migrationsFolder: prefixDir }),
       );
@@ -321,15 +326,9 @@ it.skipIf(!imagesReceipt)(
       ]);
       await client`update occasions set deceased=true where id=${occasionId} and agent_id=${owner}`;
       const expectedLegacyOccasion = [{ ownerConfirmed: true, month: 4, day: 9, deceased: true }];
-      await client.end({ timeout: 5 });
-      client = undefined;
-
-      await runMemoryWitnessMigrationImage(imagesReceipt as string, target.databaseUrl);
-      client = postgres(target.databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} });
-      await client`SET statement_timeout = '15s'`;
-      expect([...(await ledger(client))]).toEqual(expectedLedger);
-      expect(await readLegacyOccasion(client)).toEqual(expectedLegacyOccasion);
-      expect(await client`select agent_id from google_household_attribution`).toEqual([]);
+      const [predecessorConsentTable] =
+        await client`SELECT to_regclass('public.household_calendar_consents') AS "tableName"`;
+      expect(predecessorConsentTable?.tableName).toBeNull();
       const attribution = {
         version: 1,
         ownerId: owner,
@@ -348,6 +347,20 @@ it.skipIf(!imagesReceipt)(
       await runMemoryWitnessMigrationImage(imagesReceipt as string, target.databaseUrl);
       client = postgres(target.databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} });
       await client`SET statement_timeout = '15s'`;
+      expect([...(await ledger(client))]).toEqual(expectedLedger);
+      expect(await client`select agent_id from household_calendar_consents`).toEqual([]);
+      const consent = { epoch: randomUUID(), revision: randomUUID() };
+      await client`insert into household_calendar_consents (agent_id,state)
+        values (${owner},${JSON.stringify(consent)}::text::jsonb)`;
+      await client.end({ timeout: 5 });
+      client = undefined;
+
+      await runMemoryWitnessMigrationImage(imagesReceipt as string, target.databaseUrl);
+      client = postgres(target.databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} });
+      await client`SET statement_timeout = '15s'`;
+      const [consentAfter] =
+        await client`select state from household_calendar_consents where agent_id=${owner}`;
+      expect(consentAfter?.state).toEqual(consent);
       const forwardLedger = (await ledger(client)).slice(prefixEntries.length);
       expect([...forwardLedger]).toEqual(expectedForwardLedger);
       expect([...(await ledger(client))]).toEqual(expectedLedger);
@@ -444,7 +457,7 @@ it.skipIf(!imagesReceipt)(
       const proofDirectory = process.env.ASSISTANT_MEMORY_WITNESS_PROOF_DIR;
       if (proofDirectory) {
         await writeFile(
-          join(proofDirectory, 'schema-148-forward-upgrade.json'),
+          join(proofDirectory, 'schema-149-forward-upgrade.json'),
           `${JSON.stringify(
             {
               prefixLastMigration: prefixEntries.at(-1)?.tag,
@@ -453,6 +466,7 @@ it.skipIf(!imagesReceipt)(
               calendarTable: calendarTable?.tableName,
               disconnectedCalendarStateReadback: calendarAfter?.state,
               householdChoicesReadback: householdAfter?.settings,
+              calendarConsentReadback: consentAfter?.state,
               estimatedCostTables: budgetTables.map((row) => row.tableName),
               historicalUnknownReservationReadback: legacyReservation,
               legacyCostEventReadback: legacyCostEvent,

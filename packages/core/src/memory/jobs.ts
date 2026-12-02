@@ -12,6 +12,7 @@ import type {
   DocumentExtractionRepository,
   EmailThreadHeadReader,
   ExecutionPersistence,
+  HouseholdCalendarConsumerLink,
   ImportJobRepository,
   ReminderEventDependency,
 } from '@assistant/persistence';
@@ -255,6 +256,7 @@ export async function runCodeJob(
      * the google module is installed (core holds no provider credentials).
      */
     calendarReader?: BriefingCalendarReader;
+    householdCalendarLink?: HouseholdCalendarConsumerLink;
     calendarEventReader?: CalendarEventReader;
     emailThreadReader?: EmailThreadHeadReader;
     calendarCancellationEnabled?: boolean;

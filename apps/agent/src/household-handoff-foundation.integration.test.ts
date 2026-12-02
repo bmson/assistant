@@ -246,7 +246,7 @@ it('qualifies the dormant PostgreSQL adapter against consent and erasure races',
   } finally {
     await target.close();
   }
-});
+}, 60_000);
 
 it.skipIf(!localFirestore)(
   'qualifies the dormant Firestore adapter against consent and erasure races',

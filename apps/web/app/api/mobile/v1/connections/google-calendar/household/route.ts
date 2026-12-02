@@ -8,6 +8,7 @@ import {
 import { readBoundedJson } from '@assistant/application/http-body';
 import { loadConfig } from '@assistant/config';
 import { getGoogleHouseholdCalendarService } from '@/lib/google-calendar-connection-runtime';
+import { householdCalendarConsentRuntime } from '@/lib/server';
 import { authenticateMobileOwner, mobileJson, mobileUnauthorized } from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
@@ -28,6 +29,25 @@ function capabilities(request: Request) {
   ] as const;
 }
 
+// Keep sharing status independent from B2's own-calendar classification and preview.
+async function setupResponse(setup: object, ownerId: string) {
+  try {
+    const sharing = await householdCalendarConsentRuntime(ownerId);
+    if (!sharing) return mobileJson(setup);
+    const { grant, agenda, briefing } = await sharing.ownerSettings();
+    const status = (entry: typeof grant) => ({
+      state: entry?.visibility ?? 'off',
+      calendar: entry?.label ?? null,
+    });
+    return mobileJson({
+      ...setup,
+      participantSharing: { ...status(grant), agenda: status(agenda), briefing: status(briefing) },
+    });
+  } catch {
+    return mobileJson({ ...setup, participantSharing: { state: 'unavailable' } });
+  }
+}
+
 export async function GET(request: Request): Promise<Response> {
   const owner = await authenticateMobileOwner(request);
   if (!owner) return mobileUnauthorized();
@@ -37,7 +57,10 @@ export async function GET(request: Request): Promise<Response> {
     if (capabilities(request)[2] && query.get('householdRoles') === '1')
       return mobileJson(await service.roleSetup(owner.ownerId));
     if (!query.has('timeMin') && !query.has('timeMax'))
-      return mobileJson(await service.setup(owner.ownerId, ...capabilities(request)));
+      return setupResponse(
+        await service.setup(owner.ownerId, ...capabilities(request)),
+        owner.ownerId,
+      );
     const preview = householdCalendarPreview.safeParse({
       timeMin: query.get('timeMin'),
       timeMax: query.get('timeMax'),
@@ -85,12 +108,13 @@ export async function PUT(request: Request): Promise<Response> {
   const input = householdCalendarSave.safeParse(body.value);
   if (!input.success) return mobileJson({ error: 'Invalid classifications' }, { status: 400 });
   try {
-    return mobileJson(
+    return setupResponse(
       await getGoogleHouseholdCalendarService().save(
         owner.ownerId,
         input.data,
         ...capabilities(request),
       ),
+      owner.ownerId,
     );
   } catch (error) {
     return unavailable(error);

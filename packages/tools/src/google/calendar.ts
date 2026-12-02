@@ -104,6 +104,8 @@ export interface CalendarToolDeps {
     connectionId?: string;
     contacts(): Promise<CalendarRosterContact[]>;
   };
+  /** Only data whose provider proves ownership may enter an unscoped legacy read. */
+  verifiedOwnedOnly?: boolean;
   phoneCalendars?: (agentId: string) => Promise<PhoneCalendarSnapshot | null>;
 }
 
@@ -314,6 +316,7 @@ function register<S extends z.ZodType, Out>(
  * a calendar shared with the bot was invisible no matter how it was shared.
  */
 interface CalendarRoster {
+  excluded?: boolean;
   calendars: CalendarEntry[];
   /** Provider page left unread when the bounded roster walk reaches its limit. */
   nextPageToken?: string;
@@ -478,6 +481,58 @@ async function fetchCalendars(client: GoogleClient): Promise<CalendarRoster> {
     if (!pageToken) break;
   }
   return { calendars, ...(pageToken ? { nextPageToken: pageToken } : {}) };
+}
+
+function hasVerifiedCalendarOwner(
+  calendar: { accessRole?: string; dataOwner?: string; primary?: boolean },
+  email: string,
+): boolean {
+  return (
+    calendar.accessRole === 'owner' &&
+    !!email &&
+    (calendar.dataOwner
+      ? calendar.dataOwner.toLowerCase() === email.toLowerCase()
+      : calendar.primary === true)
+  );
+}
+
+function restrictCalendarRoster(roster: CalendarRoster, deps: CalendarToolDeps): CalendarRoster {
+  if (!deps.verifiedOwnedOnly) return roster;
+  const account = deps.botEmail || deps.ownerEmail;
+  const calendars = roster.calendars.filter((calendar) =>
+    hasVerifiedCalendarOwner(calendar, account),
+  );
+  return { ...roster, calendars, excluded: roster.calendars.length !== calendars.length };
+}
+
+export async function isVerifiedOwnedGoogleCalendar(
+  client: GoogleClient,
+  email: string,
+  calendarId: string,
+) {
+  if (calendarId === '.' || calendarId === '..') return false;
+  const calendar = await client.api<{
+    id?: string;
+    deleted?: boolean;
+    accessRole?: string;
+    primary?: boolean;
+    dataOwner?: string;
+  }>(
+    `${CAL}/users/me/calendarList/${encodeURIComponent(calendarId)}?fields=id,deleted,accessRole,primary,dataOwner`,
+  );
+  return (
+    calendar.id === calendarId &&
+    calendar.deleted !== true &&
+    hasVerifiedCalendarOwner(calendar, email)
+  );
+}
+
+async function assertVerifiedCalendarSource(deps: CalendarToolDeps, id: string) {
+  if (
+    deps.verifiedOwnedOnly &&
+    !(await isVerifiedOwnedGoogleCalendar(deps.client, deps.botEmail || deps.ownerEmail, id))
+  )
+    throw new Error('Calendar source authority is unavailable.');
 }
 
 function localDateTimeInZone(value: string, timeZone: string): number {
@@ -736,7 +791,10 @@ async function collectEvents(
           true,
         )
       : undefined;
-  const phone = household ? null : ((await deps.phoneCalendars?.(opts.agentId)) ?? null);
+  const phone =
+    household || deps.verifiedOwnedOnly
+      ? null
+      : ((await deps.phoneCalendars?.(opts.agentId)) ?? null);
   let googleUnavailable = false;
   const googleRoster = household
     ? { calendars: selectedSources ? [...selectedSources.details, ...selectedSources.busy] : [] }
@@ -751,7 +809,7 @@ async function collectEvents(
     ...googleRoster,
     calendars: [...googleRoster.calendars, ...phoneRoster(phone)],
   };
-  const available = roster.calendars;
+  const available = restrictCalendarRoster(roster, deps).calendars;
   const explicit = Boolean(opts.calendarIds?.length);
   const requestedNames = opts.calendarIds ?? [];
   const resolved: CalendarEntry[] = [];
@@ -802,6 +860,8 @@ async function collectEvents(
     throw new Error(
       'No readable calendars are connected. On the iPhone, choose calendars and enable assistant access.',
     );
+  if (opts.includeHouseholdBusy && opts.timeMin && opts.timeMax)
+    await Promise.all(busyTargets.map(({ id }) => assertVerifiedCalendarSource(deps, id)));
   const busyResult =
     opts.includeHouseholdBusy && busyTargets.length && opts.timeMin && opts.timeMax
       ? await fetchHouseholdCalendarBusy(deps.client, busyTargets, {
@@ -810,7 +870,11 @@ async function collectEvents(
         }).catch(() => ({ rows: [], complete: false }))
       : undefined;
   const choicesById = new Map(household?.settings.choices.map((choice) => [choice.id, choice]));
-  const selectedIds = new Set(available.map(({ id }) => id));
+  if (busyResult)
+    await Promise.all(busyTargets.map(({ id }) => assertVerifiedCalendarSource(deps, id)));
+  // Keep the roster evidence for choices outside an explicit window read. An
+  // inaccessible requested source is already carried in unresolved.
+  const selectedIds = new Set((explicit ? roster.calendars : available).map(({ id }) => id));
   const householdCoverageComplete =
     !household ||
     (householdRoster?.complete === true &&
@@ -823,6 +887,7 @@ async function collectEvents(
     .update(
       JSON.stringify({
         query: opts.queryKey,
+        ...(deps.verifiedOwnedOnly ? { verifiedOwnedOnly: true } : {}),
         householdRevision: household?.settings.revision,
         phoneSyncedAt: phone?.syncedAt,
         phoneCapturedAt: phone?.capturedAt,
@@ -882,6 +947,9 @@ async function collectEvents(
     }));
   }
 
+  if (deps.verifiedOwnedOnly && priorCursors)
+    await Promise.all(targets.map(({ id }) => assertVerifiedCalendarSource(deps, id)));
+
   const cursorById = new Map(priorCursors?.map((cursor) => [cursor.id, cursor]));
   const queryIndexes = targets
     .map((calendar, index) => ({ calendar, index, prior: cursorById.get(calendar.id) }))
@@ -910,7 +978,9 @@ async function collectEvents(
           buffered.push(...page.events);
           token = page.nextPageToken ?? null;
         } else {
+          await assertVerifiedCalendarSource(deps, calendar.id);
           const page: { items?: RawEvent[]; nextPageToken?: string } = await deps.client.api(query);
+          await assertVerifiedCalendarSource(deps, calendar.id);
           buffered.push(
             ...(page.items ?? []).map((raw: RawEvent) =>
               normalizeEvent(raw, calendar, deps.ownerEmail),
@@ -936,11 +1006,13 @@ async function collectEvents(
     const calendar = targetIndex === undefined ? undefined : targets[targetIndex];
     if (!calendar) return;
     if (result.status === 'fulfilled') nextCursorById.set(calendar.id, result.value);
-    else
+    else {
+      if (deps.verifiedOwnedOnly) nextCursorById.delete(calendar.id);
       unavailable.push({
         calendar: calendar.name,
         reason: result.reason instanceof Error ? result.reason.message : String(result.reason),
       });
+    }
   });
 
   const candidates = [...nextCursorById.values()].flatMap((cursor) => cursor.buffered);
@@ -996,6 +1068,10 @@ async function collectEvents(
     .map((calendar) => calendar.name);
   const fanoutTruncated = detailTargets.length > targets.length;
   const rosterTruncated = Boolean(roster.nextPageToken || householdRoster?.complete === false);
+  // An explicit read can be complete for its exact approved IDs even when
+  // unrelated calendars are omitted. Requested omissions remain unresolved.
+  const sourcesExcluded = deps.verifiedOwnedOnly && !explicit;
+  const rosterFiltered = available.length !== roster.calendars.length;
   const remainingCursors = [...nextCursorById.values()];
   const moreEvents = remainingCursors.some(
     (cursor) => cursor.token !== null || cursor.buffered.length > 0,
@@ -1186,7 +1262,7 @@ async function collectEvents(
       .filter((calendar) => searchedIds.has(calendar.id))
       .map((calendar) => calendar.id),
     unavailable,
-    calendarRosterComplete: !rosterTruncated,
+    calendarRosterComplete: !rosterTruncated && !sourcesExcluded && !rosterFiltered,
     ...(roster.nextPageToken ? { calendarRosterNextPageToken: roster.nextPageToken } : {}),
     ...(nextPageToken ? { nextPageToken } : {}),
     ...(chronologicalPrefixThrough && phoneCoverage?.complete !== false
@@ -1199,6 +1275,7 @@ async function collectEvents(
       unresolved.length === 0 &&
       unavailable.length === 0 &&
       !fanoutTruncated &&
+      !sourcesExcluded &&
       !rosterTruncated &&
       truncatedCalendars.length === 0 &&
       !nextPageToken &&
@@ -1406,6 +1483,8 @@ export async function listEventsInWindow(
   opts: { timeMin: Date; timeMax: Date; maxResults?: number },
   context: {
     ownerEmail?: string;
+    botEmail?: string;
+    verifiedOwnedOnly?: boolean;
     agentId?: string;
     household?: CalendarToolDeps['household'];
     calendarIds?: string[];
@@ -1416,8 +1495,9 @@ export async function listEventsInWindow(
   return collectEvents(
     {
       client,
-      botEmail: '',
+      botEmail: context.botEmail ?? '',
       ownerEmail: context.ownerEmail ?? '',
+      verifiedOwnedOnly: context.verifiedOwnedOnly,
       phoneCalendars: context.phoneCalendars,
       household: context.household,
     },
@@ -1460,7 +1540,9 @@ export function registerCalendarTools(
       acceptsUntrustedInput: true,
       cacheTtlSeconds: 0,
       execute: async (args, ctx) => {
-        const phone = (await deps.phoneCalendars?.(ctx.agentId)) ?? null;
+        const phone = deps.verifiedOwnedOnly
+          ? null
+          : ((await deps.phoneCalendars?.(ctx.agentId)) ?? null);
         const phoneIds = phoneRoster(phone).map(({ id }) => id);
         const phoneCoverage = phone
           ? phoneCalendarCoverage(phone, args.timeMin, args.timeMax, undefined, phoneIds)
@@ -1468,22 +1550,27 @@ export function registerCalendarTools(
         // Ask about every calendar this account can see, not just the bot's own
         // and the owner's address: a busy block on a shared "Work" calendar is
         // exactly as blocking as one on the owner's primary.
-        let calendarRosterComplete = true;
-        const roster: CalendarRoster =
+        let calendarRosterComplete = !deps.verifiedOwnedOnly;
+        const rawRoster: CalendarRoster =
           deps.googleAvailable === false
             ? { calendars: [] }
             : await fetchCalendars(deps.client).catch(() => {
                 calendarRosterComplete = false;
                 return { calendars: [] as CalendarEntry[], nextPageToken: undefined };
               });
-        calendarRosterComplete = calendarRosterComplete && !roster.nextPageToken;
+        const roster = restrictCalendarRoster(rawRoster, deps);
+        calendarRosterComplete =
+          calendarRosterComplete && !roster.nextPageToken && !roster.excluded;
         const ids = new Set<string>(
-          deps.googleAvailable === false ? [] : [deps.botEmail, deps.ownerEmail].filter(Boolean),
+          deps.googleAvailable === false || deps.verifiedOwnedOnly
+            ? []
+            : [deps.botEmail, deps.ownerEmail].filter(Boolean),
         );
         for (const calendar of roster.calendars) ids.add(calendar.id);
         const items = [...ids].slice(0, MAX_FREEBUSY_ITEMS).map((id) => ({ id }));
         const nameFor = new Map(roster.calendars.map((c) => [c.id, c.name]));
 
+        await Promise.all(items.map(({ id }) => assertVerifiedCalendarSource(deps, id)));
         const res =
           items.length === 0
             ? { calendars: {} }
@@ -1507,6 +1594,7 @@ export function registerCalendarTools(
                   return { calendars: {} };
                 });
 
+        await Promise.all(items.map(({ id }) => assertVerifiedCalendarSource(deps, id)));
         const calendars = res.calendars ?? {};
         const busy: Array<{ start: string; end: string; calendar: string; calendarId: string }> =
           [];
@@ -1657,7 +1745,9 @@ export function registerCalendarTools(
       acceptsUntrustedInput: true,
       cacheTtlSeconds: 0,
       execute: async (args, ctx) => {
-        const phone = (await deps.phoneCalendars?.(ctx.agentId)) ?? null;
+        const phone = deps.verifiedOwnedOnly
+          ? null
+          : ((await deps.phoneCalendars?.(ctx.agentId)) ?? null);
         let googleComplete = true;
         const roster =
           deps.googleAvailable === false
@@ -1667,9 +1757,10 @@ export function registerCalendarTools(
                 googleComplete = false;
                 return { calendars: [] };
               });
-        if (!args.pageToken) roster.calendars.push(...phoneRoster(phone));
+        const visibleRoster = restrictCalendarRoster(roster, deps);
+        if (!args.pageToken) visibleRoster.calendars.push(...phoneRoster(phone));
         return {
-          calendars: roster.calendars.map((c) => ({
+          calendars: visibleRoster.calendars.map((c) => ({
             id: c.id,
             name: c.name,
             primary: c.primary,
@@ -1677,7 +1768,7 @@ export function registerCalendarTools(
             access: c.accessRole,
           })),
           ...(roster.nextPageToken ? { nextPageToken: roster.nextPageToken } : {}),
-          complete: googleComplete && !roster.nextPageToken,
+          complete: googleComplete && !roster.nextPageToken && !visibleRoster.excluded,
         };
       },
     },
@@ -2180,6 +2271,7 @@ export function registerPhoneCalendarFallback(
   cache: PhoneCalendarCache,
   secret: string,
   ownerEmail = '',
+  verifiedOwnedOnly = false,
 ) {
   if (registry.get('calendar.list_events')) return;
   registerCalendarReadTools(registry, {
@@ -2191,6 +2283,7 @@ export function registerPhoneCalendarFallback(
     botEmail: '',
     ownerEmail,
     googleAvailable: false,
+    verifiedOwnedOnly,
     phoneCalendars: (agentId) => readPhoneCalendars(cache, agentId),
   });
 }
