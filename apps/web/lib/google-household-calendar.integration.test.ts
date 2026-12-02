@@ -169,6 +169,7 @@ describe.each(types)('household Calendar through mobile routes on %s', (driver) 
       let rosterMode: 'ready' | 'truncated' | 'unavailable' = 'ready';
       let attributionEvent: { title: string; attendees: { email: string }[] } | undefined;
       let duringFamilyRead: (() => Promise<unknown>) | undefined;
+      let currentFamilyOwner = 'personal@example.test';
       vi.stubGlobal('fetch', async (raw: string, init: RequestInit) => {
         const url = new URL(raw);
         if (url.href === 'https://oauth2.googleapis.com/token') {
@@ -221,6 +222,11 @@ describe.each(types)('household Calendar through mobile routes on %s', (driver) 
             ],
             ...(rosterMode === 'truncated' ? { nextPageToken: 'fixture-page' } : {}),
           });
+        }
+        if (url.pathname.includes('/users/me/calendarList/')) {
+          const id = decodeURIComponent(url.pathname.split('/').at(-1) ?? '');
+          providerCalls.push(`ownership:${id}`);
+          return Response.json({ id, accessRole: 'owner', dataOwner: currentFamilyOwner });
         }
         if (url.pathname.endsWith('/freeBusy')) {
           expect(init.method).toBe('POST');
@@ -632,17 +638,19 @@ describe.each(types)('household Calendar through mobile routes on %s', (driver) 
           : pg.createPostgresExecutionPersistence(getDb());
         const personalAccount = personalCalendarAccountResolver(loadConfig(), persistence);
         if (!personalAccount) throw new Error('Expected the personal Calendar resolver');
-        const registry = registerAccountAwareCalendarTools(
-          new ToolRegistry(),
-          {
-            client: new GoogleClient({ clientId: '', clientSecret: '', refreshToken: '' }),
-            ownerEmail: 'personal@example.test',
-            botEmail: '',
-            personalAccount,
-          },
-          { readOnly: true },
-        );
-        const tool = registry.get('calendar.list_events')?.tool;
+        const calendarRegistry = (verifiedOwnedOnly = false) =>
+          registerAccountAwareCalendarTools(
+            new ToolRegistry(),
+            {
+              client: new GoogleClient({ clientId: '', clientSecret: '', refreshToken: '' }),
+              ownerEmail: 'personal@example.test',
+              botEmail: '',
+              personalAccount,
+              verifiedOwnedOnly,
+            },
+            { readOnly: true },
+          );
+        const tool = calendarRegistry().get('calendar.list_events')?.tool;
         const requestText = 'What does my calendar look like today?';
         const readRequest = detectPersonalReadRequest([{ role: 'user', content: requestText }], {
           now: new Date('2026-11-19T17:00:00Z'),
@@ -685,6 +693,54 @@ describe.each(types)('household Calendar through mobile routes on %s', (driver) 
         expect(attributed).toContain('"title_prefix"');
         expect(attributed).toContain('"attendee"');
         expect(attributed).toContain('"calendar"');
+
+        // G4's protected profile retains the normal B2 selection and C6
+        // attribution for the owned source. Copied and shared sources stay out.
+        vi.stubEnv('GOOGLE_HOUSEHOLD_CONSENT_PREVIEW_ENABLED', 'true');
+        resetConfigForTest();
+        expect(await (await GET(v4())).json()).toEqual(saved);
+        providerCalls.length = 0;
+        const protectedPreview = await (await GET(v4(window(currentRevision)))).json();
+        expect(protectedPreview.rows[0]).toMatchObject({
+          subjectLabel: child.name,
+          usualDriverLabel: driverContact.name,
+        });
+        expect(providerCalls).toEqual([
+          'roster',
+          `ownership:${family}`,
+          `events:${family}`,
+          `ownership:${family}`,
+        ]);
+        const protectedTool = calendarRegistry(true).get('calendar.list_events')?.tool;
+        if (!protectedTool) throw new Error('Expected the protected Calendar read');
+        const protectedAgenda = async () => {
+          const result = await protectedTool.execute(args, {
+            agentId: owner,
+            trust: 'owner',
+          } as ToolContext);
+          return JSON.stringify(
+            responseCardsForFinal({
+              readRequest,
+              requestText,
+              evidence: [{ toolName: 'calendar.list_events', args, status: 'succeeded', result }],
+            }),
+          );
+        };
+        providerCalls.length = 0;
+        expect(await protectedAgenda()).toContain('"state":"attributed"');
+        expect(providerCalls).toContain(`events:${family}`);
+        expect(providerCalls).not.toContain(`busy:${work}`);
+        providerCalls.length = 0;
+        currentFamilyOwner = 'different-owner@example.test';
+        expect(await protectedAgenda()).not.toContain('Fixture Child');
+        expect(providerCalls).not.toContain(`events:${family}`);
+        const revokedPreview = await GET(v4(window(currentRevision)));
+        expect(revokedPreview.status).toBe(503);
+        expect(await revokedPreview.json()).toEqual({ state: 'unavailable' });
+        expect(providerCalls).not.toContain(`events:${family}`);
+        currentFamilyOwner = 'personal@example.test';
+        vi.stubEnv('GOOGLE_HOUSEHOLD_CONSENT_PREVIEW_ENABLED', 'false');
+        resetConfigForTest();
 
         await saveContact(duplicate);
         expect((await (await GET(v4(window(currentRevision)))).json()).rows[0]).toMatchObject({

@@ -7,6 +7,7 @@ import type {
   ExecutionPersistence,
   FinalChannelDeliveryReport,
   FinalChannelDeliveryResult,
+  HouseholdCalendarConsumerLink,
   ImportJobRepository,
   NotificationDeliveryResult,
   OwnerNoticePurpose,
@@ -157,6 +158,7 @@ export interface ExecutorDeps {
    * then has no calendar section.
    */
   calendarReader?: BriefingCalendarReader;
+  householdCalendarLink?: HouseholdCalendarConsumerLink;
   calendarEventReader?: CalendarEventReader;
   emailThreadReader?: EmailThreadHeadReader;
   repairRepositoryReader?: RepairRepositoryReader;

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { readCalendarEvent } from './calendar.js';
+import { listEventsInWindow, readCalendarEvent } from './calendar.js';
 import type { GoogleClient } from './client.js';
 
 describe('authoritative calendar point read', () => {
@@ -44,5 +44,82 @@ describe('authoritative calendar point read', () => {
         }),
       ).rejects.toThrow();
     }
+  });
+});
+
+describe('Calendar reads with unverified sources closed', () => {
+  const window = {
+    timeMin: new Date('2026-10-01T09:00:00Z'),
+    timeMax: new Date('2026-10-01T12:00:00Z'),
+  };
+
+  function fixture(transferDuringRead: boolean) {
+    let stillOwnsCalendar = true;
+    const owned = { id: 'owned', dataOwner: 'adult-a@example.test', accessRole: 'owner' };
+    const events = {
+      items: [
+        {
+          id: 'fixture-event',
+          summary: 'Synthetic appointment',
+          start: { dateTime: '2026-10-01T10:00:00Z' },
+          end: { dateTime: '2026-10-01T11:00:00Z' },
+        },
+      ],
+    };
+    const api = vi.fn(async (input: string) => {
+      const path = new URL(input).pathname;
+      switch (path) {
+        case '/calendar/v3/users/me/calendarList':
+          return {
+            items: [
+              owned,
+              {
+                id: 'shared-copy',
+                primary: true,
+                dataOwner: 'adult-b@example.test',
+                accessRole: 'owner',
+              },
+              { id: 'unknown', accessRole: 'owner' },
+            ],
+          };
+        case '/calendar/v3/users/me/calendarList/owned':
+          return {
+            ...owned,
+            dataOwner: stillOwnsCalendar ? owned.dataOwner : 'adult-b@example.test',
+          };
+        case '/calendar/v3/calendars/owned/events':
+          if (transferDuringRead) stillOwnsCalendar = false;
+          return events;
+        default:
+          throw new Error(`Unexpected request: ${path}`);
+      }
+    });
+    const phoneCalendars = vi.fn();
+    const read = () =>
+      listEventsInWindow({ api } as unknown as GoogleClient, window, {
+        ownerEmail: owned.dataOwner,
+        verifiedOwnedOnly: true,
+        phoneCalendars,
+      });
+    return { read, api, phoneCalendars };
+  }
+
+  it('checks only the verified source and never opens an unidentified phone snapshot', async () => {
+    const { read, api, phoneCalendars } = fixture(false);
+    const result = await read();
+    expect(result.events.map(({ summary }) => summary)).toEqual(['Synthetic appointment']);
+    expect(result.complete).toBe(false);
+    expect(phoneCalendars).not.toHaveBeenCalled();
+    expect(api.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+      '/calendar/v3/users/me/calendarList',
+      '/calendar/v3/users/me/calendarList/owned',
+      '/calendar/v3/calendars/owned/events',
+      '/calendar/v3/users/me/calendarList/owned',
+    ]);
+  });
+
+  it('discards provider details when ownership changes during the read', async () => {
+    const { read } = fixture(true);
+    expect(await read()).toMatchObject({ events: [], complete: false });
   });
 });

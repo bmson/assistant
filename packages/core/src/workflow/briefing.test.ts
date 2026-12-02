@@ -150,6 +150,97 @@ afterAll(async () => {
 });
 
 describe('runBriefing', () => {
+  for (const withdrawDuringCompose of [false, true]) {
+    it(
+      withdrawDuringCompose
+        ? 'omits the shared Calendar reference when permission is withdrawn during composition'
+        : 'queues only the authorized shared Calendar reference on a scheduled briefing card',
+      async (ctx) => {
+        if (!dbUp) return ctx.skip();
+        const now = new Date('2030-03-01T12:00:00.000Z');
+        const mailId = await addMail({
+          id: 'g4-briefing-fixture',
+          importance: 5,
+          category: 'financial',
+          subject: `${MARKER} action needed`,
+          createdAt: now,
+        });
+        if (!mailId) throw new Error('Expected synthetic briefing mail.');
+        const [task] = await db
+          .insert(tasks)
+          .values({
+            agentId,
+            type: 'scheduled',
+            trust: 'assistant',
+            trigger: { source: 'schedule', payload: { job: 'briefing.compose' } },
+          })
+          .returning();
+        if (!task) throw new Error('Expected a scheduled task.');
+        const { router, prompts } = recordingRouter();
+        const link =
+          'https://assistant.example.test/api/household-calendar-sharing?view=briefing&ref=synthetic';
+        const uses: string[] = [];
+        let authorized = true;
+        let signalComposeStarted = () => {};
+        let releaseCompose = () => {};
+        const composeStarted = new Promise<void>((resolve) => {
+          signalComposeStarted = resolve;
+        });
+        const finishCompose = new Promise<void>((resolve) => {
+          releaseCompose = resolve;
+        });
+        const object = router.object.bind(router);
+        router.object = async (...args) => {
+          signalComposeStarted();
+          await finishCompose;
+          return object(...args);
+        };
+        try {
+          const pending = runBriefing(
+            {
+              db,
+              router,
+              householdCalendarLink: async (input) => {
+                expect(input).toMatchObject({ agentId, timeMin: now.toISOString() });
+                expect(Date.parse(input.timeMax)).toBeGreaterThan(+now);
+                uses.push(input.use);
+                return authorized ? link : null;
+              },
+            },
+            { taskId: task.id, agentId, now },
+          );
+          await Promise.race([
+            composeStarted,
+            pending.then(() => {
+              throw new Error('Expected the briefing to reach composition.');
+            }),
+          ]);
+          if (withdrawDuringCompose) authorized = false;
+          releaseCompose();
+          const result = await pending;
+          expect(result.delivered).toBe(true);
+          expect(uses).toEqual(['briefing']);
+          const outcome = result.outcome;
+          if (outcome?.kind !== 'delivered') throw new Error('Expected a briefing message.');
+          const [message] = await db
+            .select()
+            .from(messages)
+            .where(eq(messages.id, outcome.messageId));
+          const cards = JSON.stringify(message?.parts ?? []);
+          expect(cards).toContain('"kind":"briefing"');
+          if (withdrawDuringCompose) expect(cards).not.toContain('householdCalendarLink');
+          else expect(cards).toContain(link);
+          expect(message?.text).not.toContain(link);
+          expect(prompts.join(' ')).not.toContain(link);
+        } finally {
+          await db.delete(emailIngest).where(eq(emailIngest.id, mailId));
+          await db.delete(messages).where(eq(messages.taskId, task.id));
+          await db.delete(tasks).where(eq(tasks.id, task.id));
+        }
+      },
+    );
+  }
+
   it('does not deliver a briefing for a routine importance-3 receipt alone', async (ctx) => {
     if (!dbUp) return ctx.skip();
     const now = new Date('2030-01-01T12:00:00.000Z');

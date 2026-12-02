@@ -1,3 +1,4 @@
+import { householdCalendarProtectionEnabled } from '@assistant/config/google-calendar';
 import { appendSignature, loadVoiceContext, rewriteInVoice } from '@assistant/core';
 import type {
   ApplicationConfirmationRepository,
@@ -282,6 +283,7 @@ export const googleModule = defineModule<GoogleClient>({
           botEmail: config.ASSISTANT_EMAIL,
           ownerEmail: config.OWNER_EMAIL,
           googleAvailable: client.configured(),
+          verifiedOwnedOnly: householdCalendarProtectionEnabled(config),
           phoneCalendars: (agentId) => readPhoneCalendars(persistence.toolExecution, agentId),
           personalAccount,
           creationExecution: persistence.toolExecution,
@@ -316,6 +318,7 @@ export const googleModule = defineModule<GoogleClient>({
         client,
         botEmail: config.ASSISTANT_EMAIL,
         ownerEmail: config.OWNER_EMAIL,
+        verifiedOwnedOnly: householdCalendarProtectionEnabled(config),
         phoneCalendars: (agentId) => readPhoneCalendars(persistence.toolExecution, agentId),
       });
     registerDocsTools(registry, {

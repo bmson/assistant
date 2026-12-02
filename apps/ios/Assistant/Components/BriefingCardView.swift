@@ -74,6 +74,7 @@ struct BriefingCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            householdCalendarLink
             ForEach(Array(card.sections.enumerated()), id: \.offset) { _, section in
                 Divider().overlay(AssistantTheme.inkMuted(for: colorScheme).opacity(0.16))
                 sectionView(section)
@@ -103,6 +104,7 @@ struct BriefingCardView: View {
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
             }
+            householdCalendarLink
             ForEach(Array(card.sections.filter { !coverageSections.contains($0) }.enumerated()), id: \.offset) { _, section in
                 switch section {
                 case let .agenda(title, complete, omittedCount, items):
@@ -145,6 +147,17 @@ struct BriefingCardView: View {
             }
         }
         .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder private var householdCalendarLink: some View {
+        if let url = card.householdCalendarLink {
+            Link(destination: url) {
+                Text("View shared calendar")
+                    .font(.subheadline.weight(.medium))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+        }
     }
 
     private var calendarAgendaHeader: some View {
