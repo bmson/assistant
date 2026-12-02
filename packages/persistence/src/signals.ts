@@ -1,6 +1,12 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { admittedBillEmailEvidence } from './bill-email-evidence.js';
+import {
+  type InvitationSignal,
+  invitationSignalFields,
+  invitationSignalId,
+  validInvitationSignal,
+} from './invitation-signal.js';
 import type { Records } from './records.js';
 import { extractDeliveryEmailEvidence } from './rescheduled-delivery.js';
 import {
@@ -38,7 +44,7 @@ export type DeliverySignal = SignalFields & {
   replaces: string | null;
 };
 
-export type Signal = BillSignal | DeliverySignal | SchoolDeadlineSignal;
+export type Signal = BillSignal | DeliverySignal | InvitationSignal | SchoolDeadlineSignal;
 
 const signalId = z.string().regex(/^[a-f0-9]{64}$/);
 const signalInstant = z.string().datetime({ precision: 3 });
@@ -72,17 +78,20 @@ const storedSignal = z.discriminatedUnion('kind', [
     signatureRequired: z.boolean().nullable(),
     replaces: signalId.nullable(),
   }),
+  signalFields.extend(invitationSignalFields),
   signalFields.extend(schoolDeadlineFields),
 ]);
 
 export function parseSignal(value: unknown): Signal {
   const signal = storedSignal.parse(value);
   const expectedId =
-    signal.kind === 'school-form-deadline'
-      ? schoolDeadlineId(signal)
-      : signal.kind === 'delivery'
-        ? deliverySignalId(signal)
-        : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
+    signal.kind === 'invitation'
+      ? invitationSignalId(signal)
+      : signal.kind === 'school-form-deadline'
+        ? schoolDeadlineId(signal)
+        : signal.kind === 'delivery'
+          ? deliverySignalId(signal)
+          : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
   if (
     signal.id !== expectedId ||
     JSON.stringify(signal.subjectPersonIds) !==
@@ -90,6 +99,7 @@ export function parseSignal(value: unknown): Signal {
     (signal.validTo === null) !== (signal.supersededBy === null) ||
     (signal.validTo !== null && signal.validTo <= signal.validFrom) ||
     (signal.kind === 'payment' && signal.supersededBy !== null) ||
+    (signal.kind === 'invitation' && !validInvitationSignal(signal)) ||
     (signal.kind === 'school-form-deadline' && !validSchoolDeadline(signal)) ||
     (signal.kind === 'delivery' &&
       (signal.at !== deliveryDayKey(signal.deliveryDate) ||

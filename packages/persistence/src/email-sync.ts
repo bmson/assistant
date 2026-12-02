@@ -1,5 +1,7 @@
 import { Buffer } from 'node:buffer';
 import type { AppendMessageInput } from './contracts.js';
+import type { InvitationAdmission } from './invitation-email.js';
+import type { InvitationResponseCheckpoint, InvitationSignal } from './invitation-signal.js';
 import type { Records } from './records.js';
 import type { SchoolDeadlineAdmission } from './school-form-deadline.js';
 import type {
@@ -402,6 +404,7 @@ export interface EmailAdmissionCommitInput {
   source: EmailAdmissionSource;
   finalizedIngest: NewEmailIngest;
   schoolDeadline?: SchoolDeadlineAdmission;
+  invitation?: InvitationAdmission;
   observers: readonly EmailObserverIdentity[];
   expectedPrivacyGeneration: string | null;
   lease?: EmailSyncLease;
@@ -454,6 +457,19 @@ export interface EmailSyncRepository {
   readonly kind: 'email-sync-repository';
   /** Privacy-erasure generation captured before provider-backed source reads. */
   privacyObservationFence?(agentId: string): Promise<string | null>;
+  /** Find a unique current admitted invitation for the exact owner thread. */
+  currentInvitation?(
+    agentId: string,
+    threadId: string,
+  ): Promise<{
+    invitation: InvitationSignal;
+    providerMessageId: string;
+    privacyGeneration: string | null;
+  } | null>;
+  /** Recheck owner, revision and consent under the same fence as ordinary admission. */
+  checkpointInvitationResponse?(
+    input: InvitationResponseCheckpoint,
+  ): Promise<InvitationSignal | null>;
   /** The owner agent, its name for the From header, and the mailbox it syncs. */
   mailbox(): Promise<{ agentId: string; name: string; email: string }>;
   /** Addresses of owner and known contacts, lowercased. */
