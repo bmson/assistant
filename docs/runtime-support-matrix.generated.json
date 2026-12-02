@@ -2,16 +2,16 @@
   "format": 1,
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
-    "packages/config/src/index.ts": "8504060a2e9c10e6650559d848f3c032c424f23b196f73188ff9b644687ebccf",
+    "packages/config/src/index.ts": "3494a0366c87f6667872e435ae61938a285207c5ef43c91082f59385900e54a9",
     "apps/agent/src/deps.ts": "26a68d1c94562a103fa4eb7fbdb2deac2546202b5cb75c81e8df9f44bca4b2d6",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "2b9bc224aa9fb4a2a5ff0c8ff3240c526df1fe8104583298094a7d1085789411",
-    "apps/web/proxy.ts": "7001cd318bd493f6f2d7e738a734780589dad1da63a056cf4bcd5e9925f4a207",
-    "packages/db/drizzle/meta/_journal.json": "0542270ccf582130e02710f4f7d9cdc51505215cd867ba6265916764719ce667",
-    "infra/gcp/release-contracts.json": "9b71e23bff97c24f2196d1e43a396bbedc77d774345bd7127e72a0edb9b1236e"
+    "apps/web/lib/server.ts": "1fe96b8a86e86f97722261a607dd2e3dec4054cf2c2e5f2850e36e0245918938",
+    "apps/web/proxy.ts": "d7f31b885fab0d5280edd689ceff20191ae54244deafec4d089fd199a7eb4b36",
+    "packages/db/drizzle/meta/_journal.json": "04a8d1394c64dec4de2149228a56383c13eb4f2a93b9b418310d96677981d8c3",
+    "infra/gcp/release-contracts.json": "0849aef8467ce01f5bc8f6d0c661d8ca4a64abc227be1af1259ce9f90a097971"
   },
-  "latestPostgresMigration": "0146_household_handoffs",
-  "postgresSchemaVersion": 146,
+  "latestPostgresMigration": "0147_family_occasion_deceased",
+  "postgresSchemaVersion": 147,
   "releaseContracts": {
     "agent": {
       "apiContract": 3,
@@ -20,8 +20,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 146,
-        "max": 146
+        "min": 147,
+        "max": 147
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -32,8 +32,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 146,
-        "max": 146
+        "min": 147,
+        "max": 147
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -44,8 +44,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 146,
-        "max": 146
+        "min": 147,
+        "max": 147
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -56,8 +56,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 146,
-        "max": 146
+        "min": 147,
+        "max": 147
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -68,14 +68,14 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 146,
-        "max": 146
+        "min": 147,
+        "max": 147
       },
       "currentPostgresSchemaCompatible": true
     }
   },
   "agentWebSchemaCompatible": true,
-  "webApiRouteCount": 122,
+  "webApiRouteCount": 123,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {
       "methods": ["GET"],
@@ -536,6 +536,10 @@
     "apps/web/app/api/people/editor/route.ts": {
       "methods": ["GET", "POST"],
       "sha256": "fb918e16b5c68860963ef69f6202c4615893f262a24ba495e82e55099d43a7e5"
+    },
+    "apps/web/app/api/people/family-occasions/route.ts": {
+      "methods": ["POST"],
+      "sha256": "cfe29c34fd7e1bb50bd22f29751bc5c32d63616e94e234225559ca4b7243f3cf"
     },
     "apps/web/app/api/profile/knowledge/family/route.ts": {
       "methods": ["GET", "POST"],

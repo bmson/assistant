@@ -57,6 +57,11 @@ export function executorDeps(deps: AgentDeps): ExecutorDeps {
     documentExtractionRepository: deps.documentExtractionRepository,
     importJobRepository: deps.importJobRepository,
     router: deps.router,
+    personalReadSources: {
+      holidayCalendarId: deps.config.ASSISTANT_HOLIDAY_CALENDAR_ID,
+      schoolCalendarIds: deps.config.ASSISTANT_SCHOOL_CALENDAR_IDS,
+      schoolSenders: deps.config.ASSISTANT_SCHOOL_SENDERS,
+    },
     estimatedCostInstallationId: estimatedCostApprovalEnabled(deps.config)
       ? deps.config.ASSISTANT_WORKSPACE_ID
       : undefined,
