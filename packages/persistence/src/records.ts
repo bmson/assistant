@@ -656,6 +656,7 @@ export interface Records {
     createdAt: Date;
   };
   occasions: {
+    deceased?: boolean;
     id: string;
     createdAt: Date;
     updatedAt: Date;
