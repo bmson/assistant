@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -49,6 +50,32 @@ test('candidate images declare exact schema 148 for household attribution', () =
     for (const prior of [142, 143, 144, 145, 146, 147, 149])
       assert.throws(() => validateManifest(manifest('postgres', prior, [role])), /incompatible/);
   }
+});
+
+test('schema 148 extends the frozen canonical journal and snapshot', async () => {
+  const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
+  const drizzle = new URL('../../packages/db/drizzle/', import.meta.url);
+  const [previous, current, sql] = await Promise.all([
+    readFile(new URL('meta/0147_snapshot.json', drizzle)),
+    readFile(new URL('meta/0148_snapshot.json', drizzle)),
+    readFile(new URL('0148_google_household_attribution.sql', drizzle)),
+  ]);
+  const prefix = { ...journal, entries: journal.entries.slice(0, -1) };
+  assert.equal(
+    hash(JSON.stringify(prefix)),
+    'fd2a6e0e92843a4a5f1f3a061cad85eaef5adfc840e2d583ac2dbcd2f0756d49',
+  );
+  assert.equal(hash(previous), '6a71b2f66cda081ae23e6bda362d7110febb61a1bc163fbce8d14ea04e6387a7');
+  assert.equal(hash(current), 'c10cab7f49108a7b20c7908940b088b9fbc688a74bc75014b05e87d05f68deb2');
+  assert.equal(hash(sql), '3de6874868e0c2ccd2f6f699b65dec63d15c00205a9eed3460ed7e74e35e17d5');
+  assert.equal(JSON.parse(current).prevId, JSON.parse(previous).id);
+  assert.deepEqual(journal.entries.at(-1), {
+    idx: 148,
+    version: '7',
+    when: 1795717725181,
+    tag: '0148_google_household_attribution',
+    breakpoints: true,
+  });
 });
 
 test('each mixed Firestore pair fails even though both images read schema 1', () => {

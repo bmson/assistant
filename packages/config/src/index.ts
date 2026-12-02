@@ -34,6 +34,21 @@ const enabledBooleanString = z
   .default('true')
   .transform((value) => value === 'true');
 
+function optionalSourceList(value: z.ZodType<string, string>, limit: number) {
+  return z
+    .string()
+    .default('')
+    .transform((list) => [
+      ...new Set(
+        list
+          .split(',')
+          .map((entry) => entry.trim())
+          .filter(Boolean),
+      ),
+    ])
+    .pipe(z.array(value).max(limit));
+}
+
 /**
  * The single authoritative configuration schema for every app, package, worker,
  * and deployment script. Values stay flat because they map one-to-one to
@@ -50,6 +65,15 @@ const ConfigSchema = z.object({
     .default('assistant'),
   ASSISTANT_TIMEZONE: z.string().trim().min(1).default('UTC'),
   ASSISTANT_LOCALE: z.string().trim().min(2).default('en'),
+  ASSISTANT_HOLIDAY_CALENDAR_ID: z.string().trim().max(200).default(''),
+  ASSISTANT_SCHOOL_CALENDAR_IDS: optionalSourceList(z.string().max(200), 8),
+  ASSISTANT_SCHOOL_SENDERS: optionalSourceList(
+    z
+      .email()
+      .max(100)
+      .regex(/^[a-z0-9._+%-]+@[a-z0-9.-]+$/i),
+    8,
+  ),
   ASSISTANT_SIGNATURE: z.string().default('— Assistant'),
   ASSISTANT_MODULES: z
     .string()
@@ -174,6 +198,7 @@ const ConfigSchema = z.object({
   GOOGLE_CALENDAR_OAUTH_CALLBACK_URL: z.string().default(''),
   /** Local qualification for the extended Household Calendar purposes. */
   GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_ENABLED: booleanString,
+  GOOGLE_OUTDOOR_EVENT_FORECASTS_ENABLED: booleanString,
   GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_COMPATIBILITY_CONFIRMED: booleanString,
   GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED: booleanString,
   /** projects/<id>/topics/<name> — enables Gmail push; local dev polls instead. */
