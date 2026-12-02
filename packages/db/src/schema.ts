@@ -3168,6 +3168,21 @@ export const notificationOutbox = pgTable(
   ],
 );
 
+/** A briefing mention is committed with its message and does not consume Pulse capacity. */
+export const commitmentDigestMentions = pgTable(
+  'commitment_digest_mentions',
+  {
+    id: text('id').primaryKey(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    momentKey: text('moment_key').notNull(),
+    messageId: text('message_id').notNull(),
+    deliveredAt: timestamp('delivered_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [uniqueIndex('commitment_digest_mentions_owner_key_idx').on(t.agentId, t.momentKey)],
+);
+
 /**
  * One row per proactive "moment" the pulse actually delivered.
  *

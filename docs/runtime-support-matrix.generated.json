@@ -7,11 +7,11 @@
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
     "apps/web/lib/server.ts": "23db45809e7e500e9767937ff8d80b888c9095337c77f1abcd01b9c96229bffd",
     "apps/web/proxy.ts": "78eab83852bc81a6e3cb1535c705134a69dfddc304c97a8da9a7ec04be33b318",
-    "packages/db/drizzle/meta/_journal.json": "e8fcca81516cdf95dee09f34a2efd712c771393937a377514f34a240c7b5f04b",
-    "infra/gcp/release-contracts.json": "6adf97616cbb1764bfa274851f075855d2616950a4d977de10017c95c8fa5d5c"
+    "packages/db/drizzle/meta/_journal.json": "7bc34078596152a894427243f23ac0ab644c753e09a1e25f790afa4d7e9b39b0",
+    "infra/gcp/release-contracts.json": "cc0e297d47ff534a63207b0504bbc7345b33fb93871f18efb00cec939a4675f2"
   },
-  "latestPostgresMigration": "0150_school_rhythms",
-  "postgresSchemaVersion": 150,
+  "latestPostgresMigration": "0151_commitment_digest_mentions",
+  "postgresSchemaVersion": 151,
   "releaseContracts": {
     "agent": {
       "apiContract": 3,
@@ -20,8 +20,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 150,
-        "max": 150
+        "min": 151,
+        "max": 151
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -32,8 +32,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 150,
-        "max": 150
+        "min": 151,
+        "max": 151
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -44,8 +44,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 150,
-        "max": 150
+        "min": 151,
+        "max": 151
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -56,8 +56,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 150,
-        "max": 150
+        "min": 151,
+        "max": 151
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -68,8 +68,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 150,
-        "max": 150
+        "min": 151,
+        "max": 151
       },
       "currentPostgresSchemaCompatible": true
     }

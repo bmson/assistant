@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { drizzle } from 'drizzle-orm/postgres-js';
+import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import { expect, it } from 'vitest';
 import { emailIngestFixture } from '../../persistence/src/signal-test-scenarios.js';
 import { withDisposableTestDatabase } from './disposable-test-database.js';
@@ -26,7 +27,7 @@ const journal = JSON.parse(await readFile(join(migrations, 'meta/_journal.json')
 };
 const migration150Hash = '31b6db0a103729d278dc14fce48c66ebb4a0c98f43cb58946534eda5467d587b';
 
-it('runs the schema-150 migrator twice over populated 149 and preserves B2, C6, D3 and G4', async () => {
+it('appends and repeats schema 151 on populated 150 and preserves earlier records', async () => {
   const prefix = await mkdtemp(join(tmpdir(), 'assistant-school-149-to-150-'));
   try {
     const next = journal.entries[150];
@@ -236,15 +237,23 @@ it('runs the schema-150 migrator twice over populated 149 and preserves B2, C6, 
           (await client`select to_regclass('public.school_rhythms') as school`)[0]?.school,
         ).toBeNull();
 
-        const migrate150 = async () =>
+        const migrateLatest = async () =>
           run('pnpm', ['exec', 'tsx', 'src/migrate.ts'], {
             cwd: packageRoot,
             timeout: 30_000,
             env: { ...process.env, DATABASE_URL: databaseUrl, TEST_DATABASE_URL: databaseUrl },
           });
-        await migrate150();
-        const upgraded = [...before, { hash: migration150Hash, at: '1795720739402' }];
-        expect(await ledger()).toEqual(upgraded);
+        await symlink(
+          join(migrations, '0150_school_rhythms.sql'),
+          join(prefix, '0150_school_rhythms.sql'),
+        );
+        await writeFile(
+          join(prefix, 'meta/_journal.json'),
+          JSON.stringify({ ...journal, entries: journal.entries.slice(0, 151) }),
+        );
+        await migrate(db, { migrationsFolder: prefix });
+        const predecessor = [...before, { hash: migration150Hash, at: '1795720739402' }];
+        expect(await ledger()).toEqual(predecessor);
         expect(await readPrior()).toEqual(prior);
         expect(await school.read(owner, activeChild)).toBeNull();
         expect(await db.select().from(schema.schoolRhythms)).toEqual([]);
@@ -293,8 +302,31 @@ it('runs the schema-150 migrator twice over populated 149 and preserves B2, C6, 
           ...(await client`select *, xmin::text as row_version from school_rhythms order by id`),
         ];
 
-        await migrate150();
+        expect(
+          (await client`select to_regclass('public.commitment_digest_mentions') as receipts`)[0]
+            ?.receipts,
+        ).toBeNull();
+        const upgraded = [
+          ...predecessor,
+          {
+            hash: '6ae218468f39523cb9081d2e5d553a5d5a67e48e470897f9b7020e4ff5362ab4',
+            at: '1795748687154',
+          },
+        ];
+        await migrateLatest();
         expect(await ledger()).toEqual(upgraded);
+        const receipt = {
+          id: 'fixture-delivery-receipt',
+          agentId: owner,
+          momentKey: 'rsvp-pending:first:fixture-invitation',
+          messageId: 'fixture-saved-message',
+          deliveredAt: new Date(now),
+        };
+        await db.insert(schema.commitmentDigestMentions).values(receipt);
+
+        await migrateLatest();
+        expect(await ledger()).toEqual(upgraded);
+        expect(await db.select().from(schema.commitmentDigestMentions)).toEqual([receipt]);
         expect(await readPrior()).toEqual(prior);
         expect(await school.read(owner, activeChild)).toEqual(active);
         expect(await school.read(owner, clearedChild)).toEqual(cleared);
