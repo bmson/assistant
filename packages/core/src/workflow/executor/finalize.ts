@@ -1074,6 +1074,7 @@ export async function stageModelFinalResponse(
     groundingCorpus?: string;
     /** The owner's clock, which resolves "my 3pm" to one calendar event. */
     lookupContext?: LookupContext;
+    reminderToolAvailable?: boolean;
   },
 ): Promise<ExecuteResult> {
   // Companion cue tags come out for EVERY channel before the contract or any
@@ -1362,6 +1363,7 @@ export async function stageModelFinalResponse(
   }
   const contractOptions = {
     admittedMutationText,
+    reminderToolAvailable: readContext?.reminderToolAvailable,
     pendingMutationApprovalToolCallIds,
     ...(publicScope ? { publicActivity: publicScope } : {}),
     ...(explicitSourceSelection ? { explicitSourceSelection } : {}),
