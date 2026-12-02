@@ -581,6 +581,10 @@ struct BriefingCardView: View {
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let sourceURL = item.sourceURL {
+                Link("Open source message", destination: sourceURL)
+                    .font(.caption)
+            }
         }
         let metadata = Text(item.meta)
             .font(.caption2.monospaced().weight(.semibold))

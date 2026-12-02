@@ -33,12 +33,14 @@ import {
   emailObserverMessageBody,
   emailObserverSourceId,
   emailObserverWorkId,
+  hasSchoolFormDeadline,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
   notificationDashboardMessageId,
   parseSignal,
   planDeliveryAdmission,
   prepareDeliverySignal,
+  prepareSchoolDeadlineSignal,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
   securityIncidentId,
@@ -55,6 +57,7 @@ import {
   privacyErasureIsActive,
   readPrivacyErasureFence,
 } from './privacy-erasure.js';
+import { readFirestoreSchoolDeadlinePreference } from './school-deadline-settings.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
 
 /** Contacts are read whole to map addresses to trust; past this the read fails loudly. */
@@ -1587,6 +1590,21 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
         sourceKind === 'message'
           ? (messageId ?? randomUUID())
           : emailObserverSourceId(input.agentId, channelMessageId);
+      const school =
+        input.source.kind === 'message' &&
+        hasSchoolFormDeadline(stored.dates) &&
+        (await readFirestoreSchoolDeadlinePreference(this.store, input.agentId, tx))
+          ? prepareSchoolDeadlineSignal(
+              {
+                ...stored,
+                emailContentProvenance:
+                  input.finalizedIngest.emailContentProvenance ?? stored.emailContentProvenance,
+              },
+              sourceId,
+              input.source.message.conversationId,
+              canonicalText,
+            )
+          : null;
       const delivery = prepareDeliverySignal(stored, canonicalText, sourceId);
       if (delivery) {
         const history = await tx.get(
@@ -1614,6 +1632,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
             );
         }
       }
+      if (school) tx.create(this.store.doc('signals', school.id), encodeRecord(school));
       const now = this.store.now();
       if (input.source.kind === 'message') {
         if (!messageId) {

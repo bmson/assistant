@@ -646,6 +646,16 @@ function BriefingWeather({ section }: { section: Raw }) {
   );
 }
 
+function sourceMessageLink(value: unknown) {
+  const href = str(rec(value)?.href);
+  if (!/^https:\/\/mail\.google\.com\/mail\/u\/0\/#all\/[\w%-]+$/.test(href)) return null;
+  return (
+    <a className="block text-xs text-muted underline" href={href} target="_blank" rel="noreferrer">
+      Open source message
+    </a>
+  );
+}
+
 function BriefingList({ section }: { section: Raw }) {
   return (
     <div>
@@ -665,6 +675,7 @@ function BriefingList({ section }: { section: Raw }) {
                     {str(item.detail)}
                   </span>
                 ) : null}
+                {sourceMessageLink(item.source)}
               </span>
               {str(item.meta) ? (
                 <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted">

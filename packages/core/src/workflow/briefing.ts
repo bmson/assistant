@@ -16,6 +16,9 @@ import {
   proactiveMoments,
   readPostgresEmailBillStatus,
   readPostgresSavedBriefing,
+  readPostgresSchoolDeadlinePreference,
+  readPostgresSchoolDeadlines,
+  reconcilePostgresSchoolDeadlines,
   signals,
   tasks as taskTable,
   watches,
@@ -32,10 +35,14 @@ import {
   DAILY_BRIEFING,
   deliveryMorning,
   type ExecutionPersistence,
+  hasSchoolFormDeadline,
   type OwnerNoticeDecisionFenceResult,
   parseSignal,
   resolveBookingLocalDateTime,
+  type SchoolDeadlineCandidate,
   type SecurityIncidentAttentionCandidate,
+  schoolDeadlineDay,
+  schoolDeadlinesDue,
 } from '@assistant/persistence';
 import { and, desc, eq, gt, gte, isNull, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -1269,6 +1276,34 @@ export async function runBriefing(
       ...new Map(deliveryRows.map((delivery) => [delivery.momentKey, delivery])).values(),
     ];
     const { mail, pending, goalDeltas, watchHits } = inputs;
+    const preference =
+      opts.taskId && intendedDate
+        ? portable
+          ? await portable.briefing.schoolDeadlinePreference?.(agent.id)
+          : await readPostgresSchoolDeadlinePreference(db, agent.id)
+        : null;
+    const triggerSchedule = (opts.trigger as { payload?: { scheduleId?: string } } | null)?.payload
+      ?.scheduleId;
+    const schoolEnabled = preference?.scheduleEnabled && triggerSchedule === preference.scheduleId;
+    const schoolDeadlineMail = schoolEnabled
+      ? mail.filter((row) => hasSchoolFormDeadline(row.dates))
+      : [];
+    const schoolSince = schoolDeadlineMail.length ? since : undefined;
+    const cutoffDate = schoolEnabled ? schoolDeadlineDay(agent.timezone, now) : undefined;
+    let schoolDeadlines: SchoolDeadlineCandidate[] = [];
+    if (cutoffDate) {
+      try {
+        if (portable) await portable.briefing.reconcileSchoolDeadlines?.(agent.id, now);
+        else await reconcilePostgresSchoolDeadlines(db, agent.id, { now });
+        const evidence = portable
+          ? await portable.briefing.schoolDeadlines?.(agent.id, cutoffDate, now, schoolSince)
+          : await readPostgresSchoolDeadlines(db, agent.id, cutoffDate, now, schoolSince);
+        if (evidence) schoolDeadlines = schoolDeadlinesDue(evidence, agent.timezone, now);
+      } catch (error) {
+        console.error('briefing: school deadline lookup unavailable', error);
+      }
+    }
+    const schoolSourceIds = new Set(schoolDeadlineMail.map((row) => row.channelMessageId));
     const bookingMailIds = new Set([
       ...inputs.bookings.map((row) => row.sourceChannelMessageId),
       ...mail.filter(isBriefingBookingMail).map((row) => row.channelMessageId),
@@ -1310,6 +1345,7 @@ export async function runBriefing(
     // one line each is enough.
     const seenMail = new Set<string>();
     const highlights = mail
+      .filter((row) => !schoolSourceIds.has(row.channelMessageId))
       .filter((row) => row.importance >= 4 && row.subject.trim())
       .filter((row) => {
         const key =
@@ -1498,7 +1534,11 @@ export async function runBriefing(
 
     const hasOtherNews = (securityIncidents: number) =>
       briefingHasNews({ ...result, securityIncidents });
-    if (deliveries.length === 0 && !hasOtherNews(securityCandidates.length)) {
+    if (
+      deliveries.length === 0 &&
+      !schoolDeadlines.length &&
+      !hasOtherNews(securityCandidates.length)
+    ) {
       result.outcome = quietOutcome;
       return result;
     }
@@ -1667,7 +1707,11 @@ export async function runBriefing(
         }),
       );
     }
-    if (deliveries.length === 0 && !hasOtherNews(claimedSecurity.length)) {
+    if (
+      deliveries.length === 0 &&
+      !schoolDeadlines.length &&
+      !hasOtherNews(claimedSecurity.length)
+    ) {
       result.outcome = quietOutcome;
       return result;
     }
@@ -1780,6 +1824,26 @@ export async function runBriefing(
           : undefined,
         weatherSection(weatherResponseCards(ambient)[0]),
         listSection('upcoming', 'People and important dates', life.occasions),
+        schoolDeadlines.length
+          ? {
+              type: 'attention' as const,
+              title: 'School deadlines',
+              items: schoolDeadlines.map(
+                ({ cutoff, messageId, channelMessageId, providerMessageId }) => ({
+                  title: cutoff.formName,
+                  detail: `Due ${new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(cutoff.iso))}`,
+                  date: cutoff.iso,
+                  precision: cutoff.precision,
+                  source: {
+                    href: `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(providerMessageId)}`,
+                    messageId,
+                    channelMessageId,
+                    providerMessageId,
+                  },
+                }),
+              ),
+            }
+          : undefined,
         listSection('attention', 'Commitments to follow through', life.commitments),
         listSection('attention', 'Needs you', [
           ...pending.map((row) => ({ title: row.summary, meta: row.shortCode })),
@@ -1917,6 +1981,18 @@ export async function runBriefing(
           ...(opts.taskId ? { taskId: opts.taskId, deduplicateBriefing: true } : {}),
           extraParts: [...parts, ...deliveryParts()],
           ...(deliveries.length ? { deliveries } : {}),
+          ...(schoolDeadlines.length && preference && cutoffDate && intendedDate
+            ? {
+                schoolDeadlines: {
+                  preference,
+                  cutoffDate,
+                  since: schoolSince,
+                  ownerTimeZone: agent.timezone,
+                  ownerDay: intendedDate,
+                  items: schoolDeadlines,
+                },
+              }
+            : {}),
           now,
           observationFence,
           suggestionSourceRefs: [
@@ -1947,6 +2023,8 @@ export async function runBriefing(
         break;
       }
 
+      const inactiveSchool = new Set(publication.inactiveSchoolDeadlineIds);
+      schoolDeadlines = schoolDeadlines.filter(({ ingestId }) => !inactiveSchool.has(ingestId));
       const inactiveDeliveries = new Set(publication.inactiveDeliveryKeys);
       deliveries = deliveries.filter((delivery) => !inactiveDeliveries.has(delivery.momentKey));
       const inactiveRefs = new Set(publication.inactiveSuggestionSourceRefs);
@@ -1979,7 +2057,11 @@ export async function runBriefing(
       result.upcoming = upcoming.length;
       result.bookingCancellations = cancelledBookingProposals.length;
       result.securityIncidents = claimedSecurity.length;
-      if (deliveries.length === 0 && !hasOtherNews(claimedSecurity.length)) {
+      if (
+        deliveries.length === 0 &&
+        !schoolDeadlines.length &&
+        !hasOtherNews(claimedSecurity.length)
+      ) {
         result.outcome = quietOutcome;
         await settleSecurity(
           'unknown',

@@ -10,6 +10,7 @@ import {
   notificationDashboardMessageId,
   ownerEditorPrivacyDigest,
   parseOwnerEditorEpochCursor,
+  schoolDeadlineReconciliationKey,
 } from '@assistant/persistence';
 import {
   type DocumentSnapshot,
@@ -1450,6 +1451,10 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
     await this.deleteOwned(agentId, job.generation, 'watchFireEffects');
     await this.deleteOwned(agentId, job.generation, 'watchFires');
     await this.deleteOwned(agentId, job.generation, 'signals');
+    await this.store.db.runTransaction(async (tx) => {
+      await this.activeJob(tx, agentId, job.generation);
+      tx.delete(this.store.doc('maintenanceCursors', schoolDeadlineReconciliationKey(agentId)));
+    });
     await this.store.db.runTransaction(async (tx) => {
       await this.activeJob(tx, agentId, job.generation);
       const handoff = await tx.get(this.store.doc('householdHandoffs', agentId));

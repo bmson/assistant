@@ -8,7 +8,17 @@ import {
   reloadConfig,
   validateAgentPersistenceConfig,
 } from '@assistant/config';
-import { FirestoreMcpConnectionMutationRepository } from '@assistant/firestore';
+import {
+  assertPostgresInstallationOwner,
+  readPostgresSchoolDeadlinePreference,
+  setPostgresSchoolDeadlinePreference,
+} from '@assistant/db';
+import {
+  assertFirestoreInstallationOwner,
+  FirestoreMcpConnectionMutationRepository,
+  readFirestoreSchoolDeadlinePreference,
+  setFirestoreSchoolDeadlinePreference,
+} from '@assistant/firestore';
 import { revalidatePath } from 'next/cache';
 import { requireOwner } from '@/auth';
 import { runFirestoreSettingsMutation } from '@/lib/firestore-settings-mutation';
@@ -21,6 +31,7 @@ import {
   discoverFirestoreMcpConnection,
   encryptMcpConnectionBearerToken,
   getApplication,
+  getDb,
   getFirestoreInstallationStore,
 } from '@/lib/server';
 
@@ -303,4 +314,41 @@ export async function rotateMobileToken(): Promise<{ token?: string; error?: str
   clearMobileAccessTokenCache();
   revalidateSettings();
   return { token };
+}
+
+export async function getSchoolDeadlineSetting(): Promise<boolean> {
+  await requireOwner();
+  const config = loadConfig();
+  if (config.PERSISTENCE_DRIVER === 'firestore') {
+    const store = getFirestoreInstallationStore();
+    await assertFirestoreInstallationOwner(store, config.FIRESTORE_AGENT_ID);
+    return Boolean(await readFirestoreSchoolDeadlinePreference(store, config.FIRESTORE_AGENT_ID));
+  }
+  const db = getDb();
+  return Boolean(
+    await readPostgresSchoolDeadlinePreference(db, await assertPostgresInstallationOwner(db)),
+  );
+}
+
+export async function setSchoolDeadlineSetting(form: FormData): Promise<void> {
+  await requireOwner();
+  const value = form.get('schoolDeadlines');
+  if (value !== 'on' && value !== 'off') throw new Error('Invalid school deadline setting');
+  const enabled = value === 'on';
+  const config = loadConfig();
+  let saved: boolean;
+  if (config.PERSISTENCE_DRIVER === 'firestore') {
+    const store = getFirestoreInstallationStore();
+    await assertFirestoreInstallationOwner(store, config.FIRESTORE_AGENT_ID);
+    saved = await setFirestoreSchoolDeadlinePreference(store, config.FIRESTORE_AGENT_ID, enabled);
+  } else {
+    const db = getDb();
+    saved = await setPostgresSchoolDeadlinePreference(
+      db,
+      await assertPostgresInstallationOwner(db),
+      enabled,
+    );
+  }
+  if (!saved) throw new Error('Daily Briefing settings are unavailable');
+  revalidateSettings();
 }

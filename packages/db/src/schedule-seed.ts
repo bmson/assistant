@@ -52,9 +52,20 @@ export function decideScheduleSeed(
       seedTemplateRevision: desired.revision,
       seedDefinition: desired.definition,
     };
+  // The school-form opt-in is owner state carried by the Daily Briefing template.
+  const currentTemplate = current.taskTemplate;
+  const seedComparableTemplate =
+    desired.key === 'assistant.schedule.daily-briefing' &&
+    currentTemplate &&
+    typeof currentTemplate === 'object' &&
+    !Array.isArray(currentTemplate)
+      ? Object.fromEntries(
+          Object.entries(currentTemplate).filter(([key]) => key !== 'schoolDeadlineRevision'),
+        )
+      : currentTemplate;
   const exactDesired =
     current.cron === desired.definition.cron &&
-    stable(current.taskTemplate) === stable(desired.definition.taskTemplate);
+    stable(seedComparableTemplate) === stable(desired.definition.taskTemplate);
   if (
     !current.seedTemplateKey &&
     current.seedTemplateRevision === null &&
@@ -74,7 +85,7 @@ export function decideScheduleSeed(
     Number.isInteger(current.seedTemplateRevision) &&
     Boolean(prior) &&
     typeof prior?.cron === 'string' &&
-    stable({ cron: current.cron, taskTemplate: current.taskTemplate }) === stable(prior);
+    stable({ cron: current.cron, taskTemplate: seedComparableTemplate }) === stable(prior);
   if (!knownSeed || current.seedReviewRequired) return { kind: 'review' };
   if (current.seedTemplateRevision === desired.revision) return { kind: 'keep' };
   if ((current.seedTemplateRevision ?? 0) > desired.revision) return { kind: 'keep' };

@@ -22,12 +22,14 @@ import {
   emailObserverDeliveryKey,
   emailObserverSourceId,
   emailObserverWorkId,
+  hasSchoolFormDeadline,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
   notificationDashboardMessageId,
   parseSignal,
   planDeliveryAdmission,
   prepareDeliverySignal,
+  prepareSchoolDeadlineSignal,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
 } from '@assistant/persistence';
@@ -55,6 +57,7 @@ import {
   suggestions,
   tasks,
 } from './schema.js';
+import { readPostgresSchoolDeadlinePreference } from './school-deadline-settings.js';
 import { createPostgresSecurityIncidentRepository } from './security-incident-repository.js';
 
 function observerRegistrySnapshot(
@@ -2384,6 +2387,21 @@ export function createPostgresEmailSyncRepository(
             sourceId = created!.id;
           }
         }
+        const school =
+          input.source.kind === 'message' &&
+          hasSchoolFormDeadline(ingest.dates) &&
+          (await readPostgresSchoolDeadlinePreference(txDb, input.agentId))
+            ? prepareSchoolDeadlineSignal(
+                {
+                  ...ingest,
+                  emailContentProvenance:
+                    input.finalizedIngest.emailContentProvenance ?? ingest.emailContentProvenance,
+                },
+                sourceId,
+                input.source.message.conversationId,
+                sourceText,
+              )
+            : null;
         const delivery = prepareDeliverySignal(ingest, sourceText, sourceId);
         if (delivery) {
           const history = await txDb
@@ -2410,6 +2428,7 @@ export function createPostgresEmailSyncRepository(
             }
           }
         }
+        if (school) await txDb.insert(signals).values({ ...school, record: school });
         const observerIds: string[] = [];
         for (const observer of snapshot) {
           const id = emailObserverWorkId(
