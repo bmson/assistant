@@ -1,6 +1,7 @@
 #if DEBUG && ASSISTANT_UI_TEST_FIXTURES
 import SwiftUI
 import Foundation
+import OSLog
 
 private struct FixtureArguments {
     let scene: String
@@ -211,10 +212,14 @@ private struct FixtureRoot: View {
 
 @MainActor private struct FixturePhoneHealthReader: PhoneHealthReading {
     let isAvailable = true
+    private let audit = Logger(subsystem: "assistant.synthetic", category: "phone-health")
 
-    func requestReadAccess(for kind: PhoneHealthKind) async throws {}
+    func requestReadAccess(for kind: PhoneHealthKind) async throws {
+        audit.notice("requestReadAccess \(kind.rawValue, privacy: .public)")
+    }
 
     func summary(for kind: PhoneHealthKind, day: PhoneHealthDay, asOf: Date) async throws -> PhoneHealthSummary? {
+        audit.notice("summary \(kind.rawValue, privacy: .public)")
         switch kind {
         case .sleepWake:
             let formatter = ISO8601DateFormatter()
