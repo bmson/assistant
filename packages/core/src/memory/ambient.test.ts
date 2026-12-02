@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getAgent } from '../chat.js';
 import { weatherResponseCards } from '../workflow/response-cards.js';
 import {
+  fetchVenueHours,
   fetchWeather,
   geocodePlace,
   getAmbientBlock,
@@ -343,6 +344,34 @@ describe('ambient — hourly forecast evidence', () => {
       const weather = await fetchWeather(37, -122, impl, { hourly: true });
       expect(weather?.code).toBe(expectedCode);
       expect(weather?.hourly?.[0]?.code).toBe(expectedCode);
+    }
+  });
+
+  it('uses the venue civil day to check snow when the hourly epochs cross midnight UTC', async () => {
+    const epoch = (iso: string) => Date.parse(iso) / 1000;
+    const { impl } = urlSpy({
+      timezone: 'Asia/Kolkata',
+      daily: {
+        time: [epoch('2026-08-27T18:30:00Z'), epoch('2026-08-28T18:30:00Z')],
+        temperature_2m_min: [2, 3.1],
+      },
+      hourly: {
+        time: [epoch('2026-08-28T17:30:00Z'), epoch('2026-08-28T18:30:00Z')],
+        temperature_2m: [-2, -2],
+        weather_code: [75, 75],
+      },
+      hourly_units: { temperature_2m: '°C' },
+    });
+    vi.stubGlobal('fetch', impl);
+    try {
+      const venue = await fetchVenueHours(22.57, 88.36, new AbortController().signal);
+      expect(venue?.timezone).toBe('Asia/Kolkata');
+      expect(venue?.hourly.map(({ time, code }) => [time, code])).toEqual([
+        ['2026-08-28T17:30', 75],
+        ['2026-08-28T18:30', -1],
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 

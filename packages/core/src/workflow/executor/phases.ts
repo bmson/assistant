@@ -429,6 +429,8 @@ export async function runCodeJobPhase(
         documentExtractionRepository: deps.documentExtractionRepository,
         importJobRepository: deps.importJobRepository,
         calendarReader: deps.calendarReader,
+        outdoorCalendarReader: deps.outdoorCalendarReader,
+        outdoorVenue: deps.outdoorVenue,
         calendarEventReader: deps.calendarEventReader,
         emailThreadReader: deps.emailThreadReader,
         repairRepositoryReader: deps.repairRepositoryReader,
