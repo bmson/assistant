@@ -16,6 +16,7 @@ import {
 } from '@assistant/db';
 import {
   admittedBillEmailEvidence,
+  billDueMomentKey,
   calendarRecoveryFact,
   calendarRecoveryHash,
   commitmentDueMomentKey,
@@ -865,7 +866,7 @@ export function mailMoment(
       day: 'numeric',
       year: 'numeric',
     }).format(new Date(`${invoice.dueDate}T00:00:00Z`));
-    const invoiceKey = `bill-due:${invoice.identity}`;
+    const invoiceKey = billDueMomentKey(invoice.identity);
     return {
       kind: 'bill-due',
       key: invoiceKey,
