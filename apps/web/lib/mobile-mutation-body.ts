@@ -5,8 +5,9 @@ import { mobileJson } from '@/mobile-auth';
 export async function readMobileMutationBody(
   request: Request,
   allowedKeys: readonly string[],
+  options?: { allowEmptyObject?: boolean },
 ): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; response: Response }> {
-  const body = await readBoundedJson(request);
+  const body = await readBoundedJson(request, undefined, undefined, options);
   if (!body.ok)
     return { ok: false, response: mobileJson({ error: body.error }, { status: body.status }) };
   if (!body.value || typeof body.value !== 'object' || Array.isArray(body.value)) {

@@ -1,12 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { getAgent } from '@assistant/core/chat';
 import {
-  createDb,
   createPostgresGoogleCalendarConnectionRepository,
   createPostgresToolExecutionRepository,
   googleCalendarConnections,
 } from '@assistant/db';
-import { assertAllocatedTestTarget } from '@assistant/db/test-target';
 import {
   createFirestoreGoogleCalendarConnectionRepository,
   FirestoreToolExecutionRepository,
@@ -18,9 +16,9 @@ import {
   readPhoneCalendars,
 } from '@assistant/persistence';
 import { GoogleClient, readFamilyOccasionCalendar } from '@assistant/tools/modules/google';
-import { eq } from 'drizzle-orm';
 import { expect, it } from 'vitest';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
 type Choice = { id: string; purpose: 'household' | 'school' | 'work_free_busy' | 'ignore' };
 const host = process.env.FIRESTORE_EMULATOR_HOST ?? '';
@@ -29,38 +27,33 @@ for (const driver of ['postgres', 'firestore'] as const) {
   it.skipIf(driver === 'firestore' && !/^(localhost|127\.0\.0\.1):\d+$/.test(host))(
     `draws family claims only from current verified B2 choices on ${driver}`,
     async () => {
-      if (driver === 'postgres')
-        assertAllocatedTestTarget({
-          databaseUrl: process.env.DATABASE_URL,
-          testDatabaseUrl: process.env.TEST_DATABASE_URL,
-          token: process.env.ASSISTANT_TEST_TARGET_TOKEN,
-        });
-      const db = driver === 'postgres' ? createDb(process.env.DATABASE_URL as string) : null;
+      const pg = driver === 'postgres' ? await createIsolatedTestDatabase() : null;
       const store = driver === 'firestore' ? emulatorStore() : null;
-      const owner = db ? (await getAgent(db)).id : randomUUID();
-      const ports = db
-        ? {
-            repo: createPostgresGoogleCalendarConnectionRepository(db),
-            cache: createPostgresToolExecutionRepository(db),
-          }
-        : store
-          ? {
-              repo: createFirestoreGoogleCalendarConnectionRepository(store),
-              cache: new FirestoreToolExecutionRepository(store),
-            }
-          : null;
-      if (!ports) throw new Error('Missing synthetic test store');
-      const { repo, cache } = ports;
-      const put = async (state: GoogleCalendarConnectionState) => {
-        if (db)
-          await db
-            .insert(googleCalendarConnections)
-            .values({ agentId: owner, state })
-            .onConflictDoUpdate({ target: googleCalendarConnections.agentId, set: { state } });
-        if (store)
-          await store.doc('googleCalendarConnections', owner).set({ agentId: owner, state });
-      };
       try {
+        const db = pg?.db;
+        const owner = db ? (await getAgent(db)).id : randomUUID();
+        const ports = db
+          ? {
+              repo: createPostgresGoogleCalendarConnectionRepository(db),
+              cache: createPostgresToolExecutionRepository(db),
+            }
+          : store
+            ? {
+                repo: createFirestoreGoogleCalendarConnectionRepository(store),
+                cache: new FirestoreToolExecutionRepository(store),
+              }
+            : null;
+        if (!ports) throw new Error('Missing synthetic test store');
+        const { repo, cache } = ports;
+        const put = async (state: GoogleCalendarConnectionState) => {
+          if (db)
+            await db
+              .insert(googleCalendarConnections)
+              .values({ agentId: owner, state })
+              .onConflictDoUpdate({ target: googleCalendarConnections.agentId, set: { state } });
+          if (store)
+            await store.doc('googleCalendarConnections', owner).set({ agentId: owner, state });
+        };
         const connectionId = randomUUID();
         const state: GoogleCalendarConnectionState = {
           ownerId: owner,
@@ -258,12 +251,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           })}`,
         );
       } finally {
-        if (db) {
-          await db
-            .delete(googleCalendarConnections)
-            .where(eq(googleCalendarConnections.agentId, owner));
-          await db.$client.end();
-        }
+        await pg?.close();
         if (store) await disposeStore(store);
       }
     },
