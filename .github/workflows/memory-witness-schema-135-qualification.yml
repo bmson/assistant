@@ -61,6 +61,7 @@ on:
       - "assistant.config.ts"
       - "scripts/test.ts"
       - "scripts/test-target.ts"
+      - "scripts/recover-household-calendar.ts"
       - "scripts/deny-test-egress.mjs"
 jobs:
   build:

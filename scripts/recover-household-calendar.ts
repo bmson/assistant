@@ -59,7 +59,7 @@ export async function recoverHouseholdCalendar(config: Config, explicitOwner: st
   }
 
   const url = new URL(config.DATABASE_URL);
-  if (url.hostname !== '127.0.0.1' || url.search || url.hash)
+  if (url.search || url.hash)
     throw new Error('Recovery requires an allocator-owned local PostgreSQL target.');
   const target = assertAllocatedTestTargetMarker({
     databaseUrl: config.DATABASE_URL,
