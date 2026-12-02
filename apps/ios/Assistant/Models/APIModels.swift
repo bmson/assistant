@@ -694,13 +694,14 @@ struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         return ISO8601DateFormatter.assistant.date(from: raw)
     }
 
-    var isDeliveredPulseMailCard: Bool {
+    func matchesNotificationCard(shipmentCardID: String?) -> Bool {
         role == .assistant && parts.contains { part in
             guard part.type == "data-card", case let .object(data) = part.data,
                   data["kind"]?.string == "proactive-alert", data["category"]?.string == "email",
                   let cardID = data["id"]?.string,
                   let title = data["title"]?.string,
                   !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+            if let shipmentCardID { return cardID == shipmentCardID }
             return cardID.hasPrefix("mail-action:") || cardID.hasPrefix("security-incident:")
         }
     }
@@ -1184,6 +1185,7 @@ struct ConversationView: Codable, Sendable {
     let cursor: String?
     let asyncTurn: AsyncTurn?
     var notificationMessageOutsideWindow: Bool? = nil
+    var notificationShipmentCardId: String? = nil
 }
 
 struct BootstrapResponse: Codable, Sendable {

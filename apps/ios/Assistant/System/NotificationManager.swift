@@ -4,23 +4,32 @@ import UIKit
 
 /// A notification is navigation intent, never authority to access a thread.
 /// The model verifies the owner and loads its destination through the server.
-struct ShipmentNotificationChoice: Equatable, Sendable {
+struct ShipmentNotificationTarget: Equatable, Sendable {
     let messageID: String
     let cardID: String
+
+    init?(userInfo: [AnyHashable: Any]) {
+        guard let id = userInfo["shipmentMessageId"] as? String,
+              id.range(of: #"\A(?:briefing:)?[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}\z"#,
+                       options: .regularExpression) != nil,
+              let card = userInfo["shipmentCardId"] as? String,
+              card.range(of: #"\Adelivery-today:gmail:[A-Za-z0-9_-]{1,180}\z"#, options: .regularExpression) != nil else { return nil }
+        messageID = id.lowercased()
+        cardID = card
+    }
+}
+
+struct ShipmentNotificationChoice: Equatable, Sendable {
+    let target: ShipmentNotificationTarget
     let operationID: UUID
     let action: DeliveryNoticeChoice.Decision
 
     init?(action: DeliveryNoticeChoice.Decision, userInfo: [AnyHashable: Any]) {
         let operationKey = action == .snooze ? "snoozeOperationId" : "doneOperationId"
-        guard let id = userInfo["shipmentMessageId"] as? String,
-              id.range(of: #"^(?:briefing:)?[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}$"#,
-                       options: .regularExpression) != nil,
-              let card = userInfo["shipmentCardId"] as? String,
-              card.range(of: #"^delivery-today:gmail:[A-Za-z0-9_-]{1,180}$"#, options: .regularExpression) != nil,
+        guard let target = ShipmentNotificationTarget(userInfo: userInfo),
               let operation = userInfo[operationKey] as? String,
               let operationID = UUID(uuidString: operation) else { return nil }
-        messageID = id.lowercased()
-        cardID = card
+        self.target = target
         self.operationID = operationID
         self.action = action
     }
@@ -32,8 +41,10 @@ struct AssistantNotificationDestination: Equatable, Sendable {
     let conversationID: String?
     let messageID: String?
     let shipmentChoice: ShipmentNotificationChoice?
+    let shipmentCardID: String?
 
-    init?(userInfo: [AnyHashable: Any], shipmentChoice: ShipmentNotificationChoice? = nil) {
+    init?(userInfo: [AnyHashable: Any], shipmentChoice: ShipmentNotificationChoice? = nil,
+          shipmentOpen: ShipmentNotificationTarget? = nil) {
         guard let rawRoute = userInfo["route"] as? String,
               let route = AssistantRoute(rawValue: rawRoute) else { return nil }
         self.route = route == .settings && userInfo["section"] as? String == "noticing" ? .noticing : route
@@ -44,12 +55,15 @@ struct AssistantNotificationDestination: Equatable, Sendable {
             agentID = nil
         }
         conversationID = Self.uuid(userInfo["conversationId"])
-        if shipmentChoice != nil {
+        if shipmentChoice != nil || shipmentOpen != nil {
             guard route == .chat, agentID != nil, conversationID != nil,
                   userInfo["messageId"] == nil else { return nil }
         }
         self.shipmentChoice = shipmentChoice
-        if let value = userInfo["messageId"] {
+        shipmentCardID = shipmentOpen?.cardID
+        if let shipmentOpen {
+            messageID = shipmentOpen.messageID
+        } else if let value = userInfo["messageId"] {
             guard route == .chat, agentID != nil, conversationID != nil,
                   let id = Self.uuid(value) else { return nil }
             messageID = id
@@ -313,10 +327,11 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
                     action: actionIdentifier == shipmentSnoozeAction ? .snooze : .done, userInfo: userInfo
                   ) else { return nil }
             return AssistantNotificationDestination(userInfo: userInfo, shipmentChoice: choice)
+        case UNNotificationDefaultActionIdentifier where category == shipmentCategory:
+            guard let target = ShipmentNotificationTarget(userInfo: userInfo) else { return nil }
+            return AssistantNotificationDestination(userInfo: userInfo, shipmentOpen: target)
         default:
-            guard category != shipmentCategory || actionIdentifier == UNNotificationDefaultActionIdentifier else {
-                return nil
-            }
+            guard category != shipmentCategory else { return nil }
             return AssistantNotificationDestination(userInfo: userInfo)
         }
     }

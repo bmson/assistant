@@ -1042,7 +1042,7 @@ function createApplication(options: { profileMemory?: ProfileMemoryCommandPersis
     ) => listChatHistory(db, archived, observeStage, observePostgresAgentResolutionStage),
     getChatConversation: (
       conversationId: string,
-      input: { taskId?: string; cursor?: string; messageId?: string },
+      input: Parameters<typeof getChatConversationView>[2],
     ) => getChatConversationView(db, conversationId, input),
     getChatUpdates: (input: {
       conversationId: string;
@@ -1915,7 +1915,7 @@ function createFirestoreChatApplication() {
     ) => listChatHistory(chat, archived, observeStage),
     getChatConversation: (
       conversationId: string,
-      input: { taskId?: string; cursor?: string; messageId?: string },
+      input: Parameters<typeof getChatConversationView>[2],
     ) => getChatConversationView(chatReads, conversationId, input),
     cancelChatTurn: (input: { conversationId: string; clientOperationId: string }) =>
       cancelChatTurn(chat, input),

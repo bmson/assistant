@@ -1,7 +1,12 @@
 import { projectMobileCardCapabilities } from '@/lib/mobile-card-capabilities';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
-import { getChatApplication } from '@/lib/server';
-import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
+import { getChatApplication, readOrDecideDeliveryNotice } from '@/lib/server';
+import {
+  isMobileAuthed,
+  mobileJson,
+  mobileUnauthorized,
+  resolveAuthenticatedInstallationOwner,
+} from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,15 +19,44 @@ export async function GET(
   if (!(await isMobileAuthed(request))) return mobileUnauthorized();
   const { id } = await params;
   if (!UUID_RE.test(id)) return mobileJson({ error: 'invalid chat id' }, { status: 400 });
-  const requestedMessage = new URL(request.url).searchParams.get('messageId');
-  if (requestedMessage !== null && !UUID_RE.test(requestedMessage))
+  const { searchParams } = new URL(request.url);
+  const requestedMessage = searchParams.get('messageId');
+  const shipmentCardId = searchParams.get('shipmentCardId');
+  const messageId = requestedMessage?.toLowerCase();
+  if (shipmentCardId !== null) {
+    if (
+      !messageId ||
+      !UUID_RE.test(messageId.replace(/^briefing:/, '')) ||
+      !/^delivery-today:gmail:[A-Za-z0-9_-]{1,180}$/.test(shipmentCardId)
+    ) {
+      return mobileJson({ error: 'invalid shipment target' }, { status: 400 });
+    }
+    const owner = await resolveAuthenticatedInstallationOwner();
+    if (!owner.ok) return mobileJson({ error: 'Delivery notice unavailable' }, { status: 503 });
+    const state = await readOrDecideDeliveryNotice({
+      agentId: owner.ownerId,
+      conversationId: id,
+      messageId,
+      cardId: shipmentCardId,
+    });
+    if (!state || state.status === 'past')
+      return mobileJson({ error: 'Delivery notice unavailable' }, { status: 404 });
+  } else if (requestedMessage !== null && !UUID_RE.test(requestedMessage)) {
     return mobileJson({ error: 'invalid message id' }, { status: 400 });
-  const conversation = await getChatApplication().getChatConversation(
-    id,
-    requestedMessage ? { messageId: requestedMessage.toLowerCase() } : {},
-  );
+  }
+  const conversation = await getChatApplication().getChatConversation(id, {
+    ...(messageId ? { messageId } : {}),
+    ...(shipmentCardId ? { shipmentCardId } : {}),
+  });
   return conversation
-    ? mobileJson(projectMobileCardCapabilities(conversation, request))
+    ? mobileJson(
+        projectMobileCardCapabilities(
+          shipmentCardId
+            ? { ...conversation, notificationShipmentCardId: shipmentCardId }
+            : conversation,
+          request,
+        ),
+      )
     : mobileJson({ error: 'chat not found' }, { status: 404 });
 }
 

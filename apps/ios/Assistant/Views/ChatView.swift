@@ -4,6 +4,17 @@ import UIKit
 import QuartzCore
 #endif
 
+private struct ShipmentNotificationScrollKey: EnvironmentKey {
+    static let defaultValue: ((NotificationMessageFocus, CGFloat) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var shipmentNotificationScroll: ((NotificationMessageFocus, CGFloat) -> Void)? {
+        get { self[ShipmentNotificationScrollKey.self] }
+        set { self[ShipmentNotificationScrollKey.self] = newValue }
+    }
+}
+
 /// Keep controls outside the scroll view’s gesture subtree while the transcript
 /// draws through the complete stage behind them. Both lift as one menu surface.
 struct ConversationColumn<Transcript: View, Composer: View>: View {
@@ -1527,6 +1538,8 @@ struct ChatView: View {
                         + (floatingNoticeHeight > 0 ? floatingNoticeHeight + 8 : 0))
                     .padding(.leading, AssistantTheme.compactGutter + (crownOnLeadingEdge ? landscapeCrownClearance : 0))
                     .padding(.trailing, AssistantTheme.compactGutter + (crownOnLeadingEdge ? 0 : landscapeCrownClearance))
+                    .coordinateSpace(name: "assistantTranscriptContent")
+                    .environment(\.shipmentNotificationScroll, scrollToShipmentNotificationCard)
                 }
                 // The full-stage viewport includes the crown and composer.
                 // Native clipping at its bounds still lets rows draw behind
@@ -3534,6 +3547,7 @@ struct ChatView: View {
         composerFocused = false
         showingTalk = false
         if menuOpen { closePullMenu() }
+        guard focus.shipmentCardID == nil else { return }
         DispatchQueue.main.async {
             guard model.notificationMessageFocus == focus else { return }
             // Let the transcript install the new row IDs before targeting one.
@@ -3541,6 +3555,19 @@ struct ChatView: View {
             transaction.disablesAnimations = true
             withTransaction(transaction) {
                 transcriptScrollPosition.scrollTo(id: focus.messageID, anchor: .center)
+            }
+            model.consumeNotificationMessageFocus(focus)
+        }
+    }
+
+    private func scrollToShipmentNotificationCard(_ focus: NotificationMessageFocus, _ contentY: CGFloat) {
+        DispatchQueue.main.async {
+            guard model.notificationMessageFocus == focus else { return }
+            self.positionNotificationMessage(focus)
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                transcriptScrollPosition.scrollTo(y: max(0, contentY))
             }
             model.consumeNotificationMessageFocus(focus)
         }
