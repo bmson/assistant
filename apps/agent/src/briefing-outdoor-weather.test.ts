@@ -8,12 +8,14 @@ import { encryptStoredCredential } from '@assistant/core/mcp-secrets';
 import {
   agents,
   createDb,
+  createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
   createPostgresHomeWeatherRepository,
   createPostgresSavedPlacesRepository,
   createPostgresScheduleRepository,
   type Db,
   emailBookingOccurrences,
+  emailIngest,
   messages,
   readPostgresSavedBriefing,
   schedules,
@@ -44,8 +46,16 @@ import { runCodeJob } from '../../../packages/core/src/memory/jobs.js';
 import { runBriefing } from '../../../packages/core/src/workflow/briefing.js';
 import type { BriefingCard } from '../../../packages/core/src/workflow/briefing-card.js';
 import { createSuggestion } from '../../../packages/core/src/workflow/suggestions.js';
-import { decodeRecord, InstallationStore } from '../../../packages/firestore/src/store.js';
+import {
+  decodeRecord,
+  encodeRecord,
+  InstallationStore,
+} from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import {
+  type EmailSyncDeps,
+  processMessage,
+} from '../../../packages/modules/src/google/email-sync.js';
 import { ensureWeatherImpactSchedule } from './awareness-schedule.js';
 import type { AgentDeps } from './deps.js';
 import { executorDeps } from './executor-deps.js';
@@ -79,6 +89,8 @@ const SPACE = { provider: 'synthetic', model: 'b6-fixture', dimensions: 1536, re
 const OWNER_EMAIL = 'synthetic-owner@example.test';
 const OWNER_SOURCE = 'owner-household@example.test';
 const CONNECTION_KEY = 'a'.repeat(64);
+const INVOICE_ID = 'ALDER-20';
+const INVOICE_SENDER = 'billing@alder-studio.example.test';
 const DENIED = 'Denied outdoor title';
 const RAW_ADDRESS = '813 Unconfirmed Example Boulevard';
 const BOOKING_TITLE = 'Outdoor class violet fixture';
@@ -151,6 +163,68 @@ async function connectCalendar(state: Fixture, scenario: string, tokenLifetime =
         ),
       }),
     ).toBe(true);
+  };
+}
+
+async function admitMorningInvoice(state: Fixture) {
+  const { agentId, db, store } = state;
+  const emailSync = store
+    ? state.persistence.emailSync
+    : createPostgresEmailSyncRepository(db, agentId);
+  if (!emailSync) throw new Error('Missing invoice source repository');
+  const id = randomUUID();
+  const now = new Date();
+  const deps = {
+    persistence: { ...state.persistence, emailSync },
+    config: { ...loadConfig(), EMAIL_INGEST_MODE: 'direct', GMAIL_SYNC_ENABLED: 'true' },
+    durableEmailObservers: [
+      {
+        identity: {
+          key: 'google.direct-email-routing',
+          version: 1,
+          workClass: 'idempotent_db',
+        },
+      },
+    ],
+    googleClient: {
+      configured: () => true,
+      api: async () => ({
+        id,
+        threadId: `thread-${id}`,
+        internalDate: String(+now),
+        labelIds: ['INBOX'],
+        payload: {
+          headers: [
+            { name: 'From', value: `Alder Studio <${INVOICE_SENDER}>` },
+            { name: 'Subject', value: 'Alder Studio statement' },
+            {
+              name: 'Authentication-Results',
+              value: 'mx.google.com; dmarc=pass header.from=alder-studio.example.test',
+            },
+          ],
+          mimeType: 'text/plain',
+          body: {
+            data: Buffer.from(
+              `Invoice ${INVOICE_ID}: USD 24.00 is due on November 20, 2026.`,
+            ).toString('base64url'),
+          },
+        },
+      }),
+    },
+    operationalReady: async () => true,
+  } as unknown as EmailSyncDeps;
+  expect(
+    await processMessage(deps, agentId, OWNER_EMAIL, new Map([[INVOICE_SENDER, 'known']]), id),
+  ).toBe('triaged');
+  const pointer = await emailSync.ingestRecord(`gmail:${id}`);
+  if (!pointer?.admittedSourceId || pointer.admittedSourceKind !== 'message')
+    throw new Error('Missing admitted invoice message');
+  const sourceId = pointer.admittedSourceId;
+  if (store) await store.doc('emailIngest', pointer.id).update(encodeRecord({ createdAt: now }));
+  else await db.update(emailIngest).set({ createdAt: now }).where(eq(emailIngest.id, pointer.id));
+  return async () => {
+    if (store) await store.doc('messages', sourceId).delete();
+    else await db.delete(messages).where(eq(messages.id, sourceId));
   };
 }
 
@@ -910,6 +984,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
       'wake',
       'forecast dropped',
       'withdrawn',
+      'invoice withdrawn',
       'venue removed',
       'rescheduled',
       'cancelled',
@@ -972,6 +1047,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
       let mutated = false;
       let venueIdentity: { id: string; revision: string } | undefined;
       let withdraw: (() => Promise<void>) | undefined;
+      let withdrawInvoice: (() => Promise<void>) | undefined;
       const weatherCalls: Array<{ phase: string; venue: string | null }> = [];
       const privateKey = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
       const { agentId } = state;
@@ -985,6 +1061,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
       clearMapsTokenCache();
       try {
         withdraw = await connectCalendar(state, scenario, 24 * HOUR);
+        const withInvoice = ['ordinary', 'withdrawn', 'invoice withdrawn'].includes(scenario);
+        if (withInvoice) withdrawInvoice = await admitMorningInvoice(state);
         for (const [label, address] of [
           [venue, ADDRESS],
           [otherVenue, FIELD_ADDRESS],
@@ -1068,6 +1146,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           if (isMorning && latitude === '22.57' && !mutated) {
             mutated = true;
             if (scenario === 'withdrawn') await withdraw?.();
+            if (scenario === 'invoice withdrawn') await withdrawInvoice?.();
             if (scenario === 'venue removed' && venueIdentity) {
               const removed = await updateSavedPlace(state.places, agentId, {
                 id: venueIdentity.id,
@@ -1127,7 +1206,16 @@ for (const driver of ['postgres', 'firestore'] as const) {
             jobUnavailable: () => null,
           },
           router: {
-            object: async () => ({ ok: true, object: { lead: 'Your synthetic schedule.' } }),
+            object: async (role: string, { prompt }: { prompt: string }) => {
+              if (role === 'batch') {
+                expect(prompt).toContain(`${INVOICE_ID}: USD 24.00`);
+                return {
+                  ok: true,
+                  object: { footnotes: [], hypotheses: [], anticipations: [], billAnticipation: 1 },
+                };
+              }
+              return { ok: true, object: { lead: 'Your synthetic schedule.' } };
+            },
           },
           dispatcher: { toolDefs: () => [] },
         } as unknown as AgentDeps);
@@ -1209,6 +1297,19 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const eveningSaved = await state.readFresh(eveningTask);
         expect(eveningSaved?.text).toContain('Weather impact tomorrow');
         expect(eveningSaved?.text).toContain(qualifyingTitle);
+        expect(eveningSaved?.text).not.toContain(INVOICE_ID);
+
+        if (withInvoice) {
+          vi.setSystemTime(new Date('2026-11-20T08:30:00Z'));
+          const { task } = await state.persistence.tasks.createTask({
+            agentId,
+            type: 'scheduled',
+            trust: 'assistant',
+            trigger: { source: 'schedule', payload: { job: 'dream.run' } },
+          });
+          const dream = await executeTask(synthetic, task.id);
+          expect(dream.outcome, dream.detail).toBe('done');
+        }
 
         let morningTask: string;
         if (scenario === 'wake') {
@@ -1243,9 +1344,18 @@ for (const driver of ['postgres', 'firestore'] as const) {
         }
         expect(morningTask).toBeTruthy();
         expect(morningTask).not.toBe(eveningTask);
+        const publications = vi.mocked(postOwnerNoticeWithDecisionFence).mock.results;
+        const publicationStart = publications.length;
         const morningRun = await executeTask(synthetic, morningTask);
         expect(morningRun, morningRun.detail).toMatchObject({ outcome: 'done' });
         const morningSaved = await state.readFresh(morningTask);
+        if (scenario === 'invoice withdrawn') {
+          expect(
+            await Promise.all(publications.slice(publicationStart).map(({ value }) => value)),
+          ).toEqual(
+            expect.arrayContaining([expect.objectContaining({ inactiveGroundedBill: true })]),
+          );
+        }
 
         const impacts = (saved: typeof eveningSaved, title: string) => {
           const parts = (saved?.parts ?? []) as Array<{ data?: BriefingCard }>;
@@ -1256,6 +1366,16 @@ for (const driver of ['postgres', 'firestore'] as const) {
         };
         const eveningItems = impacts(eveningSaved, 'Weather impact tomorrow');
         const morningItems = impacts(morningSaved, 'Weather impact today');
+        const invoiceItems = impacts(morningSaved, 'Due this morning');
+        if (withInvoice && scenario !== 'invoice withdrawn') {
+          expect(invoiceItems).toEqual([
+            { title: `Invoice ${INVOICE_ID}`, detail: `$24.00 due today · ${INVOICE_SENDER}` },
+          ]);
+          expect(morningSaved?.text).toContain(`Invoice ${INVOICE_ID}`);
+        } else {
+          expect(invoiceItems).toEqual([]);
+          expect(morningSaved?.text).not.toContain(INVOICE_ID);
+        }
         expect(eveningItems).toHaveLength(2);
         expect(
           eveningItems.find((item) => item.title === 'Outdoor practice before the morning slot'),
@@ -1273,7 +1393,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             intervalStart: '2026-11-20T18:30:00.000Z',
           },
         });
-        if (scenario === 'ordinary' || scenario === 'wake') {
+        if (scenario === 'ordinary' || scenario === 'wake' || scenario === 'invoice withdrawn') {
           expect(morningItems).toHaveLength(1);
           expect(morningItems[0]).toMatchObject({
             title: qualifyingTitle,
@@ -1310,6 +1430,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
         } else {
           expect(morningItems).toEqual([]);
         }
+        if (scenario === 'withdrawn') {
+          expect(morningSaved?.text).not.toContain(qualifyingTitle);
+          expect(morningSaved?.text).not.toContain(venue);
+        }
         expect(weatherCalls.map(({ phase }) => phase)).toEqual(
           expect.arrayContaining(['evening', 'morning']),
         );
@@ -1335,6 +1459,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
                   outcome: morningRun,
                   saved: morningSaved,
                   weatherItems: morningItems,
+                  invoiceItems,
                 },
               },
               null,

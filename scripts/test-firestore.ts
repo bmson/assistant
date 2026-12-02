@@ -116,6 +116,7 @@ const files = [
   'apps/agent/src/firestore-pulse.test.ts',
   'apps/agent/src/proactive-replay.test.ts',
   'apps/agent/src/thanksgiving-pack-replay.test.ts',
+  'apps/agent/src/grounded-dream-briefing.test.ts',
   'packages/core/src/proactive/pulse-bill-due.test.ts',
   'apps/agent/src/proactive-replay-score.test.ts',
   'apps/agent/src/firestore-chat-segmentation.test.ts',
