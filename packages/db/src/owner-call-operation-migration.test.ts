@@ -333,10 +333,13 @@ beforeAll(async () => {
     const expectedCalendarConsentHash = createHash('sha256')
       .update(await readFile(join(folder, '0149_household_calendar_consents.sql')))
       .digest('hex');
-    const expectedFinalHash = createHash('sha256')
+    const expectedSchoolRhythmsHash = createHash('sha256')
       .update(await readFile(join(folder, '0150_school_rhythms.sql')))
       .digest('hex');
-    expect(journal.entries.at(-1)?.tag).toBe('0150_school_rhythms');
+    const expectedFinalHash = createHash('sha256')
+      .update(await readFile(join(folder, '0151_commitment_digest_mentions.sql')))
+      .digest('hex');
+    expect(journal.entries.at(-1)?.tag).toBe('0151_commitment_digest_mentions');
     const [endpoint] = await client`
       SELECT hash FROM drizzle.__drizzle_migrations ORDER BY id DESC LIMIT 1`;
     expect(endpoint?.hash).toBe(expectedFinalHash);
@@ -347,7 +350,7 @@ beforeAll(async () => {
       SELECT hash,created_at::text AS "createdAt"
       FROM drizzle.__drizzle_migrations ORDER BY id`;
     expect(ledgerBeforeRerun).toHaveLength(journal.entries.length);
-    expect(ledgerBeforeRerun.slice(-17).map(({ hash }) => hash)).toEqual([
+    expect(ledgerBeforeRerun.slice(-18).map(({ hash }) => hash)).toEqual([
       expectedOwnerMemoryHash,
       expectedWitnessHash,
       expectedCalendarHash,
@@ -364,6 +367,7 @@ beforeAll(async () => {
       expectedFamilyOccasionHash,
       expectedAttributionHash,
       expectedCalendarConsentHash,
+      expectedSchoolRhythmsHash,
       expectedFinalHash,
     ]);
     await client.end();
