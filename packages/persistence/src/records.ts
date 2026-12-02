@@ -27,14 +27,6 @@ export interface Records {
   householdHandoffs: HouseholdHandoffRecord;
   householdCalendarConsents: { agentId: string; state: unknown };
   householdMailConsents: { agentId: string; state: unknown };
-  commitmentDigestMentions: {
-    id: string;
-    agentId: string;
-    momentKey: string;
-    messageId: string;
-    deliveredAt: Date;
-  };
-  weeklyCarePlans: { id: string; agentId: string; revision: string; record: unknown };
   signals: {
     id: string;
     agentId: string;
