@@ -99,7 +99,7 @@ There is no news source. `web.search` is registered as `autonomous` (`packages/t
 - **Occasions**: store and tools in `packages/core/src/memory/occasions.ts`. Since #910 only owner-confirmed or owner-sourced occasions surface (`:190`), so assistant-inferred dates stay silent until confirmed. No moment announces an occasion at its lead time, and production data holds duplicates and wrong kinds (C4, C5, D6).
 - **Watches, suggestions**: [anticipation-layer.md](../anticipation-layer.md). Watches need specific senders; there is no topic or importance watch (F2).
 - **Situation packs**: [situation-packs.md](../situation-packs.md). Nothing proposes one automatically (D13).
-- **Dream anticipations**: `dream.ts:67-79`. None were produced on Nov 18 (D14).
+- **Dream anticipations (D14 invoice slice)** let Dream nominate one authenticated, sender-authored invoice due that local morning. Scheduled Daily Briefing rechecks the exact mail revision and unpaid state at publication and saves the row with the same bill moment key used by Pulse. Free-text Dream notes stay in the inspection ledger. The invoice row does not trigger a push on its own.
 
 ### 4.4 `life-awareness` (model-loop review, since #910)
 

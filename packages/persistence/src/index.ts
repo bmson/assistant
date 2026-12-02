@@ -92,6 +92,7 @@ export * from './google-calendar-connection.js';
 export * from './graph-curiosity.js';
 export * from './graph-date-backfill.js';
 export * from './graph-recall.js';
+export * from './grounded-bill.js';
 export * from './history-recall.js';
 export * from './home-weather.js';
 export * from './household-handoff.js';
