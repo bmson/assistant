@@ -41,6 +41,7 @@ export interface SettingsRepository {
   countHeldPings(agentId: string, since: Date): Promise<HeldPingCounts>;
   updateNotificationPrefs(agentId: string, input: NotificationPreferenceSettings): Promise<boolean>;
   updateQuietHours(agentId: string, window: QuietHoursWindow): Promise<boolean>;
+  updateDailyAlertCap(agentId: string, cap: number | null): Promise<boolean>;
   updateOwner(
     agentId: string,
     input: { timezone: string; locale: string; signature: string },

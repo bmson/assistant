@@ -21,10 +21,13 @@ if phase == 'calendar':
     build_seconds, test_seconds, allowance = 350, 300, '240'
 elif phase == 'noticing':
     evidence_name = 'noticing-smoke'
-    expected_methods = ['MobileControlsUITests/testNoticingShowsOverallHealthFromTheServer']
+    expected_methods = [
+        'MobileControlsUITests/testNoticingShowsOverallHealthFromTheServer',
+        'MobileControlsUITests/testNoticingSavesAndReopensTheDailyAlertLimit',
+    ]
     result_name = 'Noticing.xcresult'
-    scope = 'synthetic Noticing status smoke only'
-    qualification = 'synthetic Noticing status smoke; no physical-device or live push acceptance'
+    scope = 'synthetic Noticing status and daily alert limit controls'
+    qualification = 'synthetic Noticing status and daily alert limit smoke; no physical-device or live push acceptance'
     build_seconds, test_seconds, allowance = 405, 150, '120'
 else:
     evidence_name = 'native-controls'
