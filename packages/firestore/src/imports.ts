@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   type EmbeddingSpace,
+  FAMILY_OCCASION_SOURCE,
   type ImportCommandRepository,
   type ImportDeletionAsset,
   type ImportFactWrite,
@@ -10,6 +11,7 @@ import {
   type ImportProgress,
   type ImportRunCursor,
   type ImportStartInput,
+  isFamilyOccasionSlot,
   MAX_OWNER_CARD_CONTACT_SCAN,
   newTaskRecord,
   type Records,
@@ -647,11 +649,34 @@ export class FirestoreImportJobRepository implements ImportJobRepository {
           .filter((snapshot, index) => snapshot.exists && snapshot.get('id') === contactIds[index])
           .map((snapshot) => String(snapshot.get('id'))),
       );
-      const occasionResolutions = [];
-      for (const occasion of input.occasions)
-        occasionResolutions.push(
-          await resolveOccasionIdentity(tx, this.store, fence.agentId, occasion),
+      const reviewed = new Map<string, Set<string>>();
+      if (input.occasions.length) {
+        const reviewedRows = await tx.get(
+          this.store
+            .collection('occasions')
+            .where('agentId', '==', fence.agentId)
+            .where('source', '==', FAMILY_OCCASION_SOURCE)
+            .where('ownerConfirmed', '==', true)
+            .where('quarantined', '==', false),
         );
+        for (const doc of reviewedRows.docs) {
+          const key = JSON.stringify([doc.get('contactId'), doc.get('kind')]);
+          const dates = reviewed.get(key) ?? new Set();
+          dates.add(`${doc.get('month')}/${doc.get('day')}`);
+          reviewed.set(key, dates);
+        }
+      }
+      const occasionResolutions = [];
+      for (const occasion of input.occasions) {
+        const dates = reviewed.get(JSON.stringify([occasion.contactId, occasion.kind]));
+        occasionResolutions.push(
+          dates &&
+            (isFamilyOccasionSlot(occasion.kind, occasion.label ?? '') ||
+              dates.has(`${occasion.month}/${occasion.day}`))
+            ? null
+            : await resolveOccasionIdentity(tx, this.store, fence.agentId, occasion),
+        );
+      }
 
       const now = this.store.now();
       const memoryIdByHash = new Map<string, string>();
