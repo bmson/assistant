@@ -347,6 +347,8 @@ function dashboardOwnerNotifier(deps: AgentDeps): OwnerNotifier {
         emailObserverEffectFence,
         applicationConfirmationNoticeFence,
       ));
+    if (sourceConversationId === destination)
+      return notificationLeg('dashboard', 'skipped', 'already-in-source-conversation');
     return persistDashboardNotice(deps, persistence, {
       agentId: agent.id,
       conversationId: destination,
@@ -596,6 +598,8 @@ function firestoreDashboardOwnerNotifier(deps: AgentDeps): OwnerNotifier {
           emailObserverEffectFence,
           applicationConfirmationNoticeFence,
         ));
+      if (conversationId === destinationId)
+        return notificationLeg('dashboard', 'skipped', 'already-in-source-conversation');
       return persistDashboardNotice(deps, persistence, {
         agentId,
         conversationId: destinationId,

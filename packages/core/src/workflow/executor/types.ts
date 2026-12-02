@@ -9,6 +9,7 @@ import type {
   FinalChannelDeliveryResult,
   HouseholdCalendarConsumerLink,
   ImportJobRepository,
+  NewsBriefingReader,
   NotificationDeliveryResult,
   OwnerNoticePurpose,
   ReminderEventDependency,
@@ -165,6 +166,7 @@ export interface ExecutorDeps {
    * from the google module's client. Absent without that module — the briefing
    * then has no calendar section.
    */
+  newsBriefingReader?: NewsBriefingReader;
   calendarReader?: BriefingCalendarReader;
   thanksgivingPackSources?: ThanksgivingPackSources;
   outdoorCalendarReader?: OutdoorCalendarReader;
