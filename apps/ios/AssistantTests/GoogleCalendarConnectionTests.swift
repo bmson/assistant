@@ -328,7 +328,7 @@ final class GoogleCalendarConnectionTests: XCTestCase {
         XCTAssertFalse(coordinator.isBusy)
     }
 
-    func testTransportFailureDoesNotReplayConnectOrDisconnect() async {
+    func testReadConnectSendsEmptyJSONAndMutationsDoNotReplayTimeout() async throws {
         let testCaseID = UUID().uuidString
         StubURLProtocol.beginTestCase(testCaseID)
         defer { StubURLProtocol.endTestCase(testCaseID) }
@@ -344,7 +344,11 @@ final class GoogleCalendarConnectionTests: XCTestCase {
         catch { XCTFail("Expected a timeout transport error, got \(error).") }
         XCTAssertEqual(StubURLProtocol.attempts, ["POST"])
         XCTAssertEqual(StubURLProtocol.urls.first?.path, "/api/mobile/v1/connections/google-calendar/connect")
-        XCTAssertEqual(StubURLProtocol.headers.first?.first(where: { $0.key.caseInsensitiveCompare("authorization") == .orderedSame })?.value, "Bearer mobile-key")
+        let headers = try XCTUnwrap(StubURLProtocol.headers.first)
+        XCTAssertEqual(headers.first(where: { $0.key.caseInsensitiveCompare("authorization") == .orderedSame })?.value, "Bearer mobile-key")
+        XCTAssertEqual(headers.first(where: { $0.key.caseInsensitiveCompare("content-type") == .orderedSame })?.value, "application/json")
+        let body = try XCTUnwrap(StubURLProtocol.bodies.first)
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: body), [:])
         StubURLProtocol.prime([.failure(URLError(.timedOut))])
         do { try await client.disconnectGoogleCalendar(); XCTFail("Expected uncertain result") }
         catch let APIError.transport(error) { XCTAssertEqual(error.code, .timedOut) }
