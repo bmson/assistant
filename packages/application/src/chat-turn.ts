@@ -1112,6 +1112,7 @@ export async function handleChatTurn(
     text: extractOwnerIntent({ text: persistedUser.text, trust: 'owner' }).ownerAuthoredText,
     now: admittedTask.createdAt,
     timeZone: agent.timezone,
+    locale: agent.locale,
     provenance: {
       agentId: agent.id,
       conversationId: conversation.id,

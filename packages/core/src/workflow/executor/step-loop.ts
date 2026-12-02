@@ -807,6 +807,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
         : detectPersonalReadRequest(ownerWindow, {
             now: readReferenceAt,
             timeZone: requestTimeZone,
+            locale: agent.locale,
           });
   const disclosure =
     directOwner && task.type === 'chat_turn'

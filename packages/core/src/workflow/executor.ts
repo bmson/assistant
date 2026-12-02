@@ -87,6 +87,7 @@ async function admittedReadIntent(
   task: TaskRow,
   window: ModelMessage[],
   timeZone: string,
+  locale?: string,
 ): Promise<ResolvedReadIntent> {
   if (
     task.type !== 'chat_turn' ||
@@ -106,7 +107,7 @@ async function admittedReadIntent(
   const admittedOwnerIntent = extractOwnerIntent({ text, trust: 'owner' });
   const ownerText = admittedOwnerIntent.ownerAuthoredText;
   const unavailable = () =>
-    resolveActiveReadIntent({ text: ownerText, now: task.createdAt, timeZone });
+    resolveActiveReadIntent({ text: ownerText, now: task.createdAt, timeZone, locale });
   if (
     trigger?.source !== 'chat' ||
     trigger.agentId !== task.agentId ||
@@ -182,6 +183,7 @@ async function admittedReadIntent(
       text: ownerText,
       now: task.createdAt,
       timeZone,
+      locale,
       provenance: {
         agentId: task.agentId,
         conversationId: task.conversationId,
@@ -958,6 +960,7 @@ async function runSteps(deps: ExecutorDeps, task: TaskLease): Promise<ExecuteRes
     task,
     window,
     state.requestTimeZone ?? agent.timezone,
+    agent.locale,
   );
   const publicOnly = resolvedReadIntent.kind === 'public_activity';
   if (resolvedReadIntent.kind === 'public_activity' || resolvedReadIntent.kind === 'combined') {
@@ -1131,6 +1134,7 @@ async function runSteps(deps: ExecutorDeps, task: TaskLease): Promise<ExecuteRes
                 parent,
                 [],
                 state.requestTimeZone ?? agent.timezone,
+                agent.locale,
               )
             : resolveActiveReadIntent({
                 text: reply.text,
