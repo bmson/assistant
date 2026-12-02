@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
-import { nextRun } from '@assistant/core';
+import { careLeadWindow, nextRun } from '@assistant/core';
 import {
   assertPrivacyErasureInactiveInTransaction,
   type InstallationStore,
 } from '@assistant/firestore';
 import {
+  CARE_LEAD_SCHEDULE,
   PROACTIVE_AWARENESS_SCHEDULE,
   type Records,
   WEEKLY_REVIEW_SCHEDULE,
@@ -20,6 +21,14 @@ export async function ensureAwarenessSchedule(
   return ensureSeededSchedule(store, agentId, PROACTIVE_AWARENESS_SCHEDULE, {
     enabled: true,
     key: `assistant.schedule.${PROACTIVE_AWARENESS_SCHEDULE.name}`,
+    now,
+  });
+}
+
+export function ensureCareLeadSchedule(store: InstallationStore, agentId: string, now: Date) {
+  return ensureSeededSchedule(store, agentId, CARE_LEAD_SCHEDULE, {
+    enabled: true,
+    key: `assistant.schedule.${CARE_LEAD_SCHEDULE.name}`,
     now,
   });
 }
@@ -53,6 +62,11 @@ async function ensureSeededSchedule(
         .limit(1),
     );
     if (!previous.empty) return 0;
+    const timeZone = owner.get('timezone');
+    const due =
+      enabled && definition.name === CARE_LEAD_SCHEDULE.name
+        ? careLeadWindow(timeZone, now)?.dueAt
+        : undefined;
     const row: Records['schedules'] = {
       id,
       agentId,
@@ -63,7 +77,7 @@ async function ensureSeededSchedule(
       seedTemplateRevision: 1,
       seedDefinition: { cron: definition.cron, taskTemplate: { ...definition.taskTemplate } },
       seedReviewRequired: false,
-      nextRunAt: enabled ? nextRun(definition.cron, owner.get('timezone'), now) : null,
+      nextRunAt: enabled ? (due ?? nextRun(definition.cron, timeZone, now)) : null,
       lastRunAt: null,
       createdAt: now,
       updatedAt: now,
