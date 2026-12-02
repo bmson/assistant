@@ -890,7 +890,10 @@ export class ToolDispatcher {
     }
     if (isJobPending(call.result)) return { kind: 'executed', result: call.result };
     if (call.status === 'succeeded') return { kind: 'executed', result: call.result };
-    if (call.status !== 'approved') {
+    const transactionallyResuming =
+      call.status === 'executing' &&
+      this.registry.get(call.toolName)?.tool.transactionalOutcome === true;
+    if (call.status !== 'approved' && !transactionallyResuming) {
       return { kind: 'failed', error: `tool call is ${call.status}, not approved` };
     }
 
@@ -918,6 +921,11 @@ export class ToolDispatcher {
       return failApproved(`tool ${call.toolName} no longer registered; approval cannot execute`);
     }
 
+    if (
+      registered.tool.transactionalOutcome &&
+      (loaded.approval?.resolvedVia !== 'web' || loaded.approval.resolutionPayload != null)
+    )
+      return failApproved('Use signed-in confirmation for the original action');
     let args = (call.args ?? {}) as Record<string, unknown>;
     if (call.approvalId) {
       if (loaded.approval?.resolutionPayload) {
@@ -1074,20 +1082,22 @@ export class ToolDispatcher {
 
     let claimed: Awaited<ReturnType<ToolExecutionRepository['claim']>>;
     try {
-      claimed = await this.executionRepository.claim({
-        agentId: ctx.agentId,
-        taskId: ctx.taskId,
-        toolCallId,
-        args: approvedArgs,
-        decision,
-        expectedApprovalId: call.approvalId,
-        expectedResolutionPayload: loaded.approval?.resolutionPayload ?? null,
-        expectedPolicyFingerprint,
-        ...(expectedPhoneCallOwnerNumberGrant ? { expectedPhoneCallOwnerNumberGrant } : {}),
-        expectedTaskTrust: taskTrust,
-        ...(expectedMcpBinding ? { expectedMcpBinding } : {}),
-        expectedTaskStatus: 'running',
-      });
+      claimed = transactionallyResuming
+        ? loaded
+        : await this.executionRepository.claim({
+            agentId: ctx.agentId,
+            taskId: ctx.taskId,
+            toolCallId,
+            args: approvedArgs,
+            decision,
+            expectedApprovalId: call.approvalId,
+            expectedResolutionPayload: loaded.approval?.resolutionPayload ?? null,
+            expectedPolicyFingerprint,
+            ...(expectedPhoneCallOwnerNumberGrant ? { expectedPhoneCallOwnerNumberGrant } : {}),
+            expectedTaskTrust: taskTrust,
+            ...(expectedMcpBinding ? { expectedMcpBinding } : {}),
+            expectedTaskStatus: 'running',
+          });
     } catch {
       // A thrown claim may be a pre-commit failure or a lost commit response.
       // The provider is never entered on this path. Release this invocation's
@@ -1158,6 +1168,16 @@ export class ToolDispatcher {
             ),
           ),
       );
+      if (registered.tool.transactionalOutcome) {
+        const receipt = await this.executionRepository.load(ctx.agentId, ctx.taskId, toolCallId);
+        if (
+          receipt?.toolCall.status !== 'succeeded' ||
+          !isDeepStrictEqual(receipt.toolCall.args, approvedArgs) ||
+          !isDeepStrictEqual(receipt.toolCall.result, result)
+        )
+          throw new Error('Approved transactional call did not return its committed receipt');
+        return { kind: 'executed', result: receipt.toolCall.result };
+      }
       completedResult = result;
       providerCompleted = true;
       if (reserved?.ok && !isJobPending(result)) {
@@ -1179,6 +1199,7 @@ export class ToolDispatcher {
         return { kind: 'failed', error: 'tool success could not be persisted; retry suppressed' };
       return { kind: 'executed', result };
     } catch (err) {
+      if (registered.tool.transactionalOutcome) throw err;
       if (providerCompleted) {
         if (reserved?.ok)
           await this.costRepository
@@ -1415,6 +1436,33 @@ export class ToolDispatcher {
           if (outcome) return outcome;
         }
         return { kind: 'rejected', reason: error };
+      }
+      if (
+        prior &&
+        registered.tool.transactionalOutcome &&
+        registered.tool.approvalBindingArgument
+      ) {
+        const original = registered.tool.inputSchema.safeParse(prior.toolCall.args);
+        const requested = registered.tool.inputSchema.safeParse(input.args);
+        if (
+          !original.success ||
+          !requested.success ||
+          !isDeepStrictEqual(original.data, requested.data)
+        )
+          return {
+            kind: 'rejected',
+            reason: 'the requested action differs from the recorded operation',
+          };
+        if (prior.toolCall.status === 'executing' && prior.approval?.status === 'approved')
+          return {
+            kind: 'awaiting_approval',
+            toolCallId: prior.toolCall.id,
+            approvalId: prior.approval.id,
+            shortCode: prior.approval.shortCode,
+            summary: prior.approval.summary,
+          };
+        const recovered = recoveredOutcome(prior);
+        if (recovered) return recovered;
       }
       // Transactional calls reconcile after schema, trust, policy and argument checks.
       if (!registered.tool.transactionalOutcome) {
