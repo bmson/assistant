@@ -13,6 +13,7 @@ import {
   presentationOccurrenceGroups,
   probableCalendarMatchEvidence,
 } from './calendar-relationship.js';
+import { hasVerifiedEventStart } from './outdoor-event-weather.js';
 
 /**
  * The daily briefing as sections rather than prose.
@@ -115,6 +116,7 @@ function eventTime(event: BriefingCalendarEvent, timeZone: string, now: Date): s
  * their incoming order within a day (the sort is stable).
  */
 function localDayOrder(event: BriefingCalendarEvent, timeZone: string): string {
+  if (!Number.isFinite(Date.parse(event.start))) return '~';
   const day = event.allDay
     ? event.start.slice(0, 10)
     : new Intl.DateTimeFormat('en-CA', {
@@ -145,6 +147,8 @@ export function agendaSection(input: {
   conflicts: CalendarConflict[];
   salient: EventSalience[];
   displayEvent?: (event: BriefingCalendarEvent) => BriefingCalendarEvent;
+  outdoorForecasts?: ReadonlyMap<BriefingCalendarEvent, string>;
+  forecastFirst?: boolean;
   timeZone: string;
   now: Date;
 }): BriefingSection | undefined {
@@ -214,9 +218,11 @@ export function agendaSection(input: {
   }
   const important = (events: BriefingCalendarEvent[]) =>
     events.some((event) => conflicting.has(eventKey(event)) || notes.has(eventKey(event)));
+  const forecastGroup = (events: BriefingCalendarEvent[]) =>
+    events.some((event) => input.outdoorForecasts?.has(event));
   const selected = [...groups]
     .sort((a, b) => Number(important(b.events)) - Number(important(a.events)))
-    .slice(0, MAX_AGENDA)
+    .filter(({ events }, index) => index < MAX_AGENDA || forecastGroup(events))
     .sort(
       (a, b) =>
         localDayOrder(a.representative, input.timeZone).localeCompare(
@@ -246,14 +252,41 @@ export function agendaSection(input: {
         (latest, event) => (Date.parse(event.end) > Date.parse(latest) ? event.end : latest),
         representative.end,
       );
+      const forecastNote = forecastGroup(events)
+        ? events.some((event) => tidy(event.location) !== tidy(representative.location))
+          ? 'Event location unconfirmed'
+          : events.some(
+                (event) =>
+                  event.allDay !== representative.allDay ||
+                  (event.allDay
+                    ? event.start !== representative.start
+                    : Date.parse(event.start) !== Date.parse(representative.start)),
+              )
+            ? 'Event time unconfirmed'
+            : events.map((event) => input.outdoorForecasts?.get(event)).find(Boolean)
+        : undefined;
+      const calendarNote = note ? truncateAtBoundary(note, DETAIL_LIMIT) : undefined;
+      const details = (
+        input.forecastFirst ? [forecastNote, calendarNote] : [calendarNote, forecastNote]
+      )
+        .filter(Boolean)
+        .join(' · ');
+      const timeUnconfirmed =
+        !representative.allDay &&
+        forecastNote !== undefined &&
+        !hasVerifiedEventStart(representative);
       return {
-        day: eventDay(representative, input.timeZone, input.now),
-        time: eventTime({ ...representative, end }, input.timeZone, input.now),
-        ...(!representative.allDay ? { start: representative.start, end } : {}),
+        day: timeUnconfirmed
+          ? 'Date unconfirmed'
+          : eventDay(representative, input.timeZone, input.now),
+        time: timeUnconfirmed
+          ? 'Time unconfirmed'
+          : eventTime({ ...representative, end }, input.timeZone, input.now),
+        ...(!representative.allDay && !timeUnconfirmed ? { start: representative.start, end } : {}),
         title: tidy(display.summary) || 'Untitled event',
         ...(display.location ? { location: tidy(display.location) } : {}),
         ...(flag ? { flag } : {}),
-        ...(note ? { note: truncateAtBoundary(note, DETAIL_LIMIT) } : {}),
+        ...(details ? { note: details } : {}),
       };
     }),
   };
