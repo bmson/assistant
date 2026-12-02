@@ -95,6 +95,20 @@ export function executorDeps(deps: AgentDeps): ExecutorDeps {
               : createPostgresHouseholdHandoffRepository(deps.db),
           })
         : undefined,
+    thanksgivingPackSources: {
+      holidayCalendarId: deps.config.ASSISTANT_HOLIDAY_CALENDAR_ID || undefined,
+      schoolCalendarIds: deps.config.ASSISTANT_SCHOOL_CALENDAR_IDS,
+      read: async ({ agentId, calendarIds, timeMin, timeMax, query }) => {
+        const client = calendarReadClient();
+        if (!client.configured() || !calendarIds.length) return { events: [], complete: false };
+        const result = await listEventsInWindow(
+          client,
+          { calendarIds, timeMin, timeMax, query, maxResults: 50 },
+          { agentId, ownerEmail: deps.config.OWNER_EMAIL },
+        );
+        return { events: result.events, complete: result.complete };
+      },
+    },
     calendarReader: async ({ timeMin, timeMax, agentId }) => {
       const client = calendarReadClient();
       if (!client.configured()) return { events: [], complete: false };
