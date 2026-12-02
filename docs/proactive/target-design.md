@@ -144,7 +144,9 @@ The C7 Google reader should use only that calendar and a bounded date window. C7
 
 - `occasions` (existing): add `sourceRefs`, `confidence`, `confirmedByOwner`, `deceased` on the person. Duplicate kinds for one person and date merge.
 - `giftLedger`: `{ personId, occasionId, ideas[], budget, orderedAt, shipBy, status }`. `shipBy` is computed from the destination's shipping lead time.
-- Relationship cadence lives on the People projection (`lastContact` already exists): add `closenessTier` and `reconnectEveryDays`.
+- Relationship cadence uses the existing canonical People contact. The owner saves a tier and an interval of 1–365 days, and selects one uniquely bound saved sender for the current direct inbox. Legacy contacts start unset. Turning cadence off clears the setting. The mailbox and sender are permission bindings; last observed contact is derived on read from the admitted source.
+- The first People preview uses only authenticated, admitted direct mail. It uses the provider receipt timestamp and labels it as observed email. An experience date, a shared sender, an unconfirmed preference, or a different mailbox cannot ground an entry. Calendar and personal messages have separate permissions and are outside this slice.
+- D10 can use `RelationshipCadenceRepository.read(asOf)` and `selectWeeklyReconnects` from `@assistant/persistence/relationship-cadence`. The owner-scoped read returns canonical person IDs, saved preferences, source kind and internal reference for eligible evidence, and source coverage. A successful mail read covers observed mail only. Missing evidence stays unknown, and a bounded read that exceeds capacity reports unavailable. The selector uses the owner's local date, orders by days overdue, and returns up to three people. Weekly delivery and suggestion controls remain D10 work.
 
 ### 3.4 Device and news
 

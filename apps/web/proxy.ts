@@ -124,7 +124,7 @@ export function proxy(request: NextRequest) {
   // authenticates its owner before any configured-owner read.
   if (memoryBrowsePage && !memoryBrowseRead)
     return Response.json({ error: 'Memory browsing is read-only.' }, { status: 405 });
-  if (path === '/api/people/family-occasions')
+  if (['/api/people/family-occasions', '/api/people/reconnect-cadence'].includes(path))
     return request.method === 'POST'
       ? NextResponse.next()
       : Response.json(

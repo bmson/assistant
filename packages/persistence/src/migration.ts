@@ -17,6 +17,7 @@ import {
 import { parseOwnerCorrection } from './owner-memory-correction.js';
 import { parseContactIdentityAuthority } from './profile-contact-identity.js';
 import { isPulseCardVerdict, isPulseRatingCard } from './pulse-card-rating.js';
+import { relationshipCadencePreference } from './relationship-cadence.js';
 import { savedPlaceRecord } from './saved-places.js';
 import { schoolRhythmKey, schoolRhythmRecord } from './school-rhythm.js';
 import { isDeliveryReplacement, parseSignal } from './signals.js';
@@ -1231,7 +1232,10 @@ export function validateMigrationReferences(
           throw new Error('Invalid delivery migration predecessor');
       }
     }
-    if (record.table === 'contacts') parseContactIdentityAuthority(record.data.identityAuthority);
+    if (record.table === 'contacts') {
+      parseContactIdentityAuthority(record.data.identityAuthority);
+      relationshipCadencePreference.nullish().parse(record.data.relationshipCadence);
+    }
     if (
       record.table !== 'agents' &&
       'agentId' in record.data &&

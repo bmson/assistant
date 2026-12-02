@@ -127,6 +127,7 @@ export { createPostgresPulseMailFeedbackRepository } from './pulse-mail-feedback
 export { createPostgresRecallFeedbackRepository } from './recall-feedback-repository.js';
 export { createPostgresRecallMetricsRepository } from './recall-metrics-repository.js';
 export { createPostgresRecallSurfacingRepository } from './recall-surfacing-repository.js';
+export { createPostgresRelationshipCadenceRepository } from './relationship-cadence.js';
 export { createPostgresReminderRepository } from './reminder-repository.js';
 export * from './research-assignment-repository.js';
 export { assertPostgresRestoreRehearsalReadOnly } from './restore-readonly.js';

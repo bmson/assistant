@@ -9,6 +9,7 @@ import { isModuleEnabled } from '@assistant/config/modules';
 import {
   createPostgresLeaveTripRepository,
   createPostgresPayrollSourceRepository,
+  createPostgresRelationshipCadenceRepository,
   previousPostgresNews,
   readPostgresNewsClaim,
   readPostgresSavedBriefing,
@@ -16,6 +17,7 @@ import {
 import {
   createFirestoreLeaveTripRepository,
   createFirestorePayrollSourceRepository,
+  createFirestoreRelationshipCadenceRepository,
   previousFirestoreNews,
   readFirestoreNewsClaim,
   readFirestoreSavedBriefing,
@@ -456,6 +458,28 @@ export async function getCallsPorts(): Promise<CallsPorts> {
     calls: createPostgresCallSessionRepository(getDb()),
     agentId: (await getAgent(getDb())).id,
   };
+}
+
+/** Bound to the installation's direct inbox. Household and personal source connections stay separate. */
+export async function getRelationshipCadence() {
+  const config = loadConfig();
+  const enabled =
+    config.EMAIL_INGEST_MODE === 'direct' && config.ASSISTANT_MODULES.includes('google');
+  if (config.PERSISTENCE_DRIVER === 'firestore') {
+    if (validateAgentPersistenceConfig(config).length)
+      throw new Error('Relationship cadence persistence is unavailable');
+    return createFirestoreRelationshipCadenceRepository(
+      getFirestoreInstallationStore(),
+      config.FIRESTORE_AGENT_ID,
+      enabled,
+    );
+  }
+  const db = getDb();
+  return createPostgresRelationshipCadenceRepository(
+    db,
+    await assertPostgresInstallationOwner(db),
+    enabled,
+  );
 }
 
 export async function getPayrollSource() {
