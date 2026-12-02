@@ -3,7 +3,7 @@ import type { GoalSessionState } from './goals.js';
 import type { Records } from './records.js';
 import { reminderScheduleTemplate } from './reminders.js';
 import type { TaskCreateInput, TaskCreateResult } from './task-creation.js';
-import { isWeeklyReviewSchedule } from './weekly-review.js';
+import { isCareLeadSchedule, isWeeklyReviewSchedule } from './weekly-review.js';
 
 export type ScheduleRecord = Records['schedules'];
 export interface ScheduleCreateInput {
@@ -25,7 +25,12 @@ export interface ScheduleOccurrence {
   goalGuard?: GoalOccurrenceGuard;
   now: Date;
   /** Early wake briefs must supply an unchanged snapshot just like ordinary firings. */
-  mode: 'due' | 'early' | 'rebase-missed-briefing' | 'rebase-missed-weekly-review';
+  mode:
+    | 'due'
+    | 'early'
+    | 'rebase-missed-briefing'
+    | 'rebase-missed-weekly-review'
+    | 'rebase-missed-care-lead';
   nextRunAt: Date | null;
   enabled: boolean;
   /** Null advances a skipped/disabled job without creating work. */
@@ -143,14 +148,20 @@ export function validateScheduleCreate(input: ScheduleCreateInput): void {
 export function occurrenceIsCurrent(current: ScheduleRecord, input: ScheduleOccurrence): boolean {
   scheduleTime(input.now);
   if (input.nextRunAt !== null) scheduleTime(input.nextRunAt);
-  if (input.mode === 'rebase-missed-briefing' || input.mode === 'rebase-missed-weekly-review') {
+  if (
+    input.mode === 'rebase-missed-briefing' ||
+    input.mode === 'rebase-missed-weekly-review' ||
+    input.mode === 'rebase-missed-care-lead'
+  ) {
     const job = (current.taskTemplate as { job?: unknown } | null)?.job;
     const eligible =
       input.mode === 'rebase-missed-weekly-review'
         ? isWeeklyReviewSchedule(current) &&
           input.nextRunAt !== null &&
           input.nextRunAt <= input.now
-        : current.name === DAILY_BRIEFING && job === 'briefing.compose';
+        : input.mode === 'rebase-missed-care-lead'
+          ? isCareLeadSchedule(current) && input.nextRunAt !== null && input.nextRunAt <= input.now
+          : current.name === DAILY_BRIEFING && job === 'briefing.compose';
     if (!eligible || input.task || input.goalGuard || !input.enabled || !input.nextRunAt)
       throw new Error('Schedule does not support this missed-slot rebase');
     return (

@@ -33,16 +33,17 @@ import {
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
 import {
+  CARE_LEAD_SCHEDULE,
   GOOGLE_CALENDAR_READ_SCOPE,
   type PhoneCalendarSnapshotInput,
   WEEKLY_REVIEW_SCHEDULE,
   type WeeklyCarePlanInput,
 } from '@assistant/persistence';
 import { GoogleClient } from '@assistant/tools/modules/google';
-import { eq, sql as statement } from 'drizzle-orm';
+import { eq, inArray, sql as statement } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
-import { ensureWeeklyReviewSchedule } from './awareness-schedule.js';
+import { ensureCareLeadSchedule, ensureWeeklyReviewSchedule } from './awareness-schedule.js';
 import { type OwnerCareSources, readOwnerWeeklyCareCoverage } from './care-coverage.js';
 import { buildDeps, composeFirestoreAgent } from './deps.js';
 import { executorDeps } from './executor-deps.js';
@@ -83,9 +84,11 @@ const event = (calendarId: string, summary: string, start: string, end: string, 
 });
 
 for (const driver of ['PostgreSQL', 'Firestore'] as const) {
-  it.skipIf(driver === 'Firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
-    `replays S05 and S11 through the read-only care path on ${driver}`,
-    async () => {
+  it
+    .skipIf(driver === 'Firestore' && !process.env.FIRESTORE_EMULATOR_HOST)
+    .each(['timely', 'missed'] as const)(
+    `replays S05 and S11 through saved school care on ${driver} (%s lead)`,
+    async (leadCase) => {
       if (!process.env.ASSISTANT_TEST_TARGET_TOKEN || process.env.NODE_ENV === 'production')
         throw new Error('Use pnpm test with isolated targets');
       let fixtureTime = now;
@@ -337,6 +340,11 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
           return answer;
         };
 
+        // Save school authority and the weekly plan before the morning lead slot.
+        const leadAt = new Date('2026-11-09T16:00:00Z');
+        const earlyPrep = new Date(+leadAt - 60_000);
+        vi.setSystemTime(earlyPrep);
+        fixtureTime = earlyPrep;
         // Use the persisted C6/B2 settings path with only the provider emulated.
         const selected = 'fixture-school@example.test';
         const childId = randomUUID();
@@ -365,10 +373,10 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
           nonce: 'fixture',
           verifierEncrypted: 'fixture',
           stateHash: hash,
-          expiresAt: new Date(+now + 60_000).toISOString(),
+          expiresAt: new Date(+leadAt + 60_000).toISOString(),
           outcome: 'pending',
         });
-        const consent = await connection.consume(ownerId, connectionId, hash, now);
+        const consent = await connection.consume(ownerId, connectionId, hash, earlyPrep);
         if (!consent) throw new Error('Expected synthetic owner connection');
         expect(
           await connection.finish(
@@ -385,10 +393,10 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               refreshTokenEncrypted: encryptStoredCredential('fixture-refresh'),
               accessTokenEncrypted: encryptStoredCredential('fixture-access'),
               scopes: ['openid', 'email', GOOGLE_CALENDAR_READ_SCOPE],
-              connectedAt: now.toISOString(),
+              connectedAt: earlyPrep.toISOString(),
               accessTokenExpiresAt: new Date(+now + 3_600_000).toISOString(),
             },
-            now,
+            earlyPrep,
           ),
         ).toBe(true);
         const selectionRevision = randomUUID();
@@ -551,22 +559,34 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             await sql.db
               .update(schedules)
               .set({ enabled: true, nextRunAt: null })
-              .where(eq(schedules.name, WEEKLY_REVIEW_SCHEDULE.name));
+              .where(
+                inArray(schedules.name, [WEEKLY_REVIEW_SCHEDULE.name, CARE_LEAD_SCHEDULE.name]),
+              );
           } else if (actualStore) {
-            await ensureWeeklyReviewSchedule(actualStore, ownerId, now);
+            await ensureCareLeadSchedule(actualStore, ownerId, earlyPrep);
+            await ensureWeeklyReviewSchedule(actualStore, ownerId, earlyPrep);
           }
-          await runDueSchedules(scheduleRepository, timeZone, { now });
-          const sunday = new Date('2026-11-23T02:00:00Z');
-          vi.setSystemTime(sunday);
-          fixtureTime = sunday;
-          const runs = await runDueSchedules(scheduleRepository, timeZone, { now: sunday });
-          const weeklyTaskId = runs[0]?.taskId;
-          expect(runs).toHaveLength(1);
-          if (!weeklyTaskId) throw new Error('Expected the Sunday schedule to fire');
-          const task = await persistence.executionContext.getTask(ownerId, weeklyTaskId);
-          if (!task) throw new Error('Missing scheduled task');
-          const cursorName = `weekly-review-v1:${ownerId}`;
-          const readPublication = async () => {
+          const clockAt = (date: Date) => {
+            vi.setSystemTime(date);
+            fixtureTime = date;
+          };
+          clockAt(earlyPrep);
+          expect(await runDueSchedules(scheduleRepository, timeZone, { now: earlyPrep })).toEqual(
+            [],
+          );
+          const readCursor = async (name: string): Promise<string | null> =>
+            (sql
+              ? (
+                  await sql.db
+                    .select()
+                    .from(maintenanceCursors)
+                    .where(eq(maintenanceCursors.name, name))
+                )[0]?.cursor
+              : (await actualStore?.doc('maintenanceCursors', name).get())?.get('cursor')) ?? null;
+          const readPublication = async (
+            prefix = 'Weekly review',
+            cursorName = `weekly-review-v1:${ownerId}`,
+          ) => {
             const reviewChats = await chat.listConversations(ownerId, { archived: false });
             const summaries = (
               await Promise.all(
@@ -574,17 +594,91 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               )
             )
               .flatMap((page) => page?.messages ?? [])
-              .filter(({ text }) => text?.startsWith('Weekly review ·'));
-            const rawCursor = sql
-              ? (
-                  await sql.db
-                    .select()
-                    .from(maintenanceCursors)
-                    .where(eq(maintenanceCursors.name, cursorName))
-                )[0]?.cursor
-              : (await actualStore?.doc('maintenanceCursors', cursorName).get())?.get('cursor');
+              .filter(({ text }) => text?.startsWith(`${prefix} ·`));
+            const rawCursor = await readCursor(cursorName);
             return { summaries, cursor: JSON.parse(rawCursor ?? 'null') };
           };
+
+          const proofDirectory = process.env.ASSISTANT_SCHEMA152_PRODUCT_PROOF_DIR;
+          const earlyCursor = `school-care-lead-v1:${ownerId}`;
+          const readLead = () => readPublication('School break coverage', earlyCursor);
+          const sunday = new Date('2026-11-23T02:00:00Z');
+          if (leadCase === 'timely') {
+            clockAt(leadAt);
+            const runs = await runDueSchedules(scheduleRepository, timeZone, { now: leadAt });
+            expect(runs).toHaveLength(1);
+            const leadRun = runs.find(({ schedule }) => schedule === CARE_LEAD_SCHEDULE.name);
+            if (!leadRun) throw new Error('Expected the morning lead to fire');
+            const leadTask = await persistence.executionContext.getTask(ownerId, leadRun.taskId);
+            if (!leadTask) throw new Error('Expected the morning task to reopen');
+            expect(leadTask.externalEventId).toMatch(/:2026-11-09T16:00:00.000Z$/);
+            const earlyExecutor = executorDeps(weeklyRuntime, () => leadAt);
+            expect(await earlyExecutor.weeklyReviewJob?.(leadTask)).toMatchObject({ done: false });
+            expect(await readLead()).toEqual({ summaries: [], cursor: null });
+            const confirmed = await savePlan(complete);
+            expect(await executeTask(earlyExecutor, leadTask.id)).toMatchObject({
+              outcome: 'done',
+              detail: 'Weekly review saved',
+            });
+            const lead = await readLead();
+            expect(lead.summaries).toHaveLength(1);
+            const message = lead.summaries[0];
+            expect(message?.text).toMatch(/Fri, Nov 27.*9:00 AM.*5:00 PM/);
+            expect(message?.createdAt.toISOString()).toBe(leadAt.toISOString());
+            expect(lead.cursor).toMatchObject({
+              messageId: message?.id,
+              delivered: [expect.any(String)],
+            });
+            expect(await earlyExecutor.weeklyReviewJob?.(leadTask)).toMatchObject({ done: true });
+            expect(await readLead()).toEqual(lead);
+            const receipt = `school-care-delivery:${ownerId}:${lead.cursor.delivered[0]}`;
+            expect(await readCursor(receipt)).toBe(message?.id);
+
+            clockAt(sunday);
+            const due = await runDueSchedules(scheduleRepository, timeZone, { now: sunday });
+            const sundayRun = due.find(({ schedule }) => schedule === WEEKLY_REVIEW_SCHEDULE.name);
+            if (!sundayRun) throw new Error('Expected the Sunday schedule to fire');
+            const sundayExecutor = executorDeps(weeklyRuntime, () => sunday);
+            expect(await executeTask(sundayExecutor, sundayRun.taskId)).toMatchObject({
+              outcome: 'done',
+              detail: 'Weekly review quiet',
+            });
+            const sundayReadback = await readPublication();
+            expect(sundayReadback.summaries).toEqual([]);
+            expect(sundayReadback.cursor).toMatchObject({ week: weekStart, messageId: null });
+            expect(await readLead()).toEqual(lead);
+            expect(await readCursor(receipt)).toBe(message?.id);
+            expect(await carePlans.read(ownerId, childId, weekStart)).toMatchObject({
+              revision: confirmed.revision,
+              days: complete,
+            });
+            if (proofDirectory) {
+              await writeFile(
+                join(proofDirectory, `lead-${driver.toLowerCase()}-readback.json`),
+                JSON.stringify(
+                  { lead, sunday: sundayReadback, receipt, receiptValue: message?.id },
+                  null,
+                  2,
+                ),
+                { mode: 0o600 },
+              );
+            }
+            return;
+          }
+          const afterMissedLead = new Date('2026-11-10T15:59:00Z');
+          clockAt(afterMissedLead);
+          expect(
+            await runDueSchedules(scheduleRepository, timeZone, { now: afterMissedLead }),
+          ).toEqual([]);
+          expect(await readLead()).toEqual({ summaries: [], cursor: null });
+          clockAt(sunday);
+          const runs = await runDueSchedules(scheduleRepository, timeZone, { now: sunday });
+          const weeklyTaskId = runs.find(
+            ({ schedule }) => schedule === WEEKLY_REVIEW_SCHEDULE.name,
+          )?.taskId;
+          if (!weeklyTaskId) throw new Error('Expected the Sunday schedule to fire');
+          const task = await persistence.executionContext.getTask(ownerId, weeklyTaskId);
+          if (!task) throw new Error('Missing scheduled task');
 
           const sundayClock = () => sunday;
           const weeklyExecutor = executorDeps(weeklyRuntime, sundayClock);
@@ -710,7 +804,9 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             }),
           );
           expect(cursor).toMatchObject({ week: weekStart, messageId: weeklyMessage?.id });
-          const proofDirectory = process.env.ASSISTANT_SCHEMA152_PRODUCT_PROOF_DIR;
+          const receipt = `school-care-delivery:${ownerId}:${cursor.delivered[0]}`;
+          expect(await readCursor(receipt)).toBe(weeklyMessage?.id);
+          expect(await readLead()).toEqual({ summaries: [], cursor: null });
           if (proofDirectory) {
             await writeFile(
               join(proofDirectory, `scheduled-${driver.toLowerCase()}-readback.json`),
@@ -723,6 +819,8 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                   afterStale,
                   afterRollback,
                   savedPlan,
+                  receipt,
+                  receiptValue: weeklyMessage?.id,
                   occurrenceId: task.externalEventId,
                   weeklyMessage,
                   cursor,

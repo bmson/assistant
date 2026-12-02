@@ -1,6 +1,7 @@
 import { loadConfig } from '@assistant/config';
 import {
   ASSISTANT_HEALTH_MONITOR_SCHEDULE,
+  CARE_LEAD_SCHEDULE,
   PROACTIVE_AWARENESS_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
 } from '@assistant/persistence';
@@ -212,6 +213,7 @@ await db.transaction(async (tx) => {
 
 const scheduleSeed = [
   PROACTIVE_AWARENESS_SCHEDULE,
+  CARE_LEAD_SCHEDULE,
   // 'morning-brief' (cron 30 7 * * *) was retired: it ran fifteen minutes
   // before 'daily-briefing' below, read the same calendar/mail tables with no
   // cross-surface dedupe, and duplicated every category daily-briefing already
