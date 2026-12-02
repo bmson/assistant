@@ -175,6 +175,7 @@ export * from './profile-overview.js';
 export * from './profile-people-command.js';
 export * from './profile-people-read.js';
 export * from './pulse.js';
+export * from './pulse-plan-review-dismissals.js';
 export * from './recall-feedback.js';
 export * from './recall-metrics.js';
 export * from './recall-surfacing.js';

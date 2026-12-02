@@ -65,7 +65,7 @@ function snapshotIdFor(agentId: string, calendarId: string, eventId: string): st
 }
 
 /** UUID-shaped notice identity remains fixed across transaction and task retries. */
-function messageIdFor(agentId: string, momentKey: string): string {
+export function pulseNoticeMessageId(agentId: string, momentKey: string): string {
   const hex = createHash('sha256')
     .update(JSON.stringify(['pulse-notice', agentId, momentKey]))
     .digest('hex');
@@ -486,7 +486,7 @@ export class FirestorePulseRepository implements PulseRepository {
     validatePulseNotice(input);
     const id = proactiveMomentDocumentId(input.agentId, input.moment.key);
     const ref = this.store.doc('proactiveMoments', id);
-    const messageId = messageIdFor(input.agentId, input.moment.key);
+    const messageId = pulseNoticeMessageId(input.agentId, input.moment.key);
     const messageRef = this.store.doc('messages', messageId);
     const coordinationRef = this.store.doc('coordination', `pulse-admission:${input.agentId}`);
     const imported = this.store
