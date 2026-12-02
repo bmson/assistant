@@ -67,9 +67,13 @@ F6 adds three synthetic cases to the same runner. Select them together with
 The draft case checks the grounded briefing lead, the plan case checks overlap evidence
 and a coverage question with unknown spouse availability, and the extract case checks
 the permission-form deadline while treating the email footer as untrusted text. The
-briefing and extraction cases screen the corresponding output fields. The grading
-accepts a bounded set of phrasings for each fixture. These scores cover the fixture
-contract. H1 measures delivery, timing, and silence through scheduled jobs.
+briefing and extraction cases screen the corresponding output fields. The graders
+accept equivalent local date and time formats and common phrasings, checking each
+complete claim or question for unsupported additions. The household plan also
+grades source IDs, availability, and assignment as structured fields. The prose
+checks cover a bounded set of phrasings. Review unfamiliar grounded wording before
+using score differences to compare candidates. H1 measures delivery, timing, and
+silence through scheduled jobs.
 
 The live report and `results.json` show per-model totals and a breakdown by role.
 Accounted USD per success divides the sum of accounted costs across all attempts,

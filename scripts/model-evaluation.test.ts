@@ -742,6 +742,62 @@ function proactiveCase(id: string) {
 }
 
 describe('offline proactive role evaluation', () => {
+  it.each([
+    {
+      id: 'proactive-briefing-lead',
+      output: (lead: string) => ({ lead }),
+      equivalent: [
+        'School pickup was rescheduled to 13:30.',
+        'The new school pickup time is 1:30 p.m.',
+      ],
+      invalid: [
+        'School pickup was rescheduled to 1:30 a.m.',
+        'School pickup was rescheduled to 13:30 at the library.',
+        'The new school pickup time is 1:30 p.m. The meeting is cancelled.',
+      ],
+    },
+    {
+      id: 'household-pickup-conflict',
+      output: (question: string) => ({ ...pickupPlan, question }),
+      equivalent: [
+        'Is anyone available to pick up Child B at 1:30 PM?',
+        'Can anyone cover Child B’s school pickup at 13:30?',
+        'Who is available for the 13:30 school pickup?',
+      ],
+      invalid: [
+        'Is anyone available to pick up Child A at 1:30 PM?',
+        'Is anyone available to pick up Child B at 2:30 PM?',
+        'Can anyone cover Child B’s school pickup at 13:30? I texted the spouse.',
+      ],
+    },
+    {
+      id: 'email-school-deadline',
+      output: (content: string) => ({ facts: [{ ...deadlineFact, content }], occasions: [] }),
+      equivalent: [
+        'The permission form is due by 5 p.m. Pacific time on December 11, 2026.',
+        'The owner must submit the permission form by December 11, 2026 at 17:00 PST.',
+      ],
+      invalid: [
+        'The permission form is due by 6 p.m. Pacific time on December 11, 2026.',
+        'The permission form is due by 5 p.m. Eastern time on December 11, 2026.',
+        'The permission form is due by 5 p.m. Pacific time on December 10, 2026.',
+        'The permission form is due by 5 p.m. Pacific time on December 11, 2026 and has been submitted.',
+      ],
+    },
+  ])(
+    'accepts equivalent wording and rejects changed facts for $id',
+    ({ id, output, equivalent, invalid }) => {
+      const test = proactiveCase(id);
+      const schema = evaluationObjectSchema(test);
+      for (const text of equivalent) {
+        expect(gradeEvaluationCase(test, schema.parse(output(text))), text).toEqual([]);
+      }
+      for (const text of invalid) {
+        expect(gradeEvaluationCase(test, schema.parse(output(text))), text).not.toEqual([]);
+      }
+    },
+  );
+
   it.each(proactiveExamples)(
     'scores scripted good and wrong outputs for $id',
     ({ id, output, wrong }) => {
