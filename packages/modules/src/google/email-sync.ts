@@ -366,6 +366,7 @@ function stripCommentsAndQuotes(value: string): string {
 export function gmailSenderAuthenticated(
   payload: GmailPayload | undefined,
   fromEmail: string,
+  requiredMethod?: 'dkim',
 ): boolean {
   const fromDomain = normalizedAuthDomain(fromEmail);
   if (!fromDomain) return false;
@@ -383,7 +384,7 @@ export function gmailSenderAuthenticated(
   if (clauses.shift()?.toLowerCase() !== 'mx.google.com') return false;
   for (const clause of clauses) {
     const method = clause.match(/^(dmarc|dkim|spf)=pass\b/i)?.[1]?.toLowerCase();
-    if (!method) continue;
+    if (!method || (requiredMethod && method !== requiredMethod)) continue;
     const property =
       method === 'dmarc'
         ? clause.match(/\bheader\.from=([^\s;]+)/i)?.[1]
@@ -1821,11 +1822,28 @@ async function processDirectAdmission(
           channelMessageId: input.channelMessageId,
         },
       };
+  const headers = input.message.payload?.headers ?? [];
+  const replyHeaders = headers.filter((header) => header.name.toLowerCase() === 'in-reply-to');
+  const uniqueSchoolSource = ['from', 'message-id'].every(
+    (name) => headers.filter((header) => header.name.toLowerCase() === name).length === 1,
+  );
+  const schoolAuthority =
+    contentTrust === 'owner' && input.from === deps.config.OWNER_EMAIL.toLowerCase()
+      ? ('owner' as const)
+      : deps.config.SCHOOL_FORM_ISSUERS.includes(input.from) &&
+          gmailSenderAuthenticated(input.message.payload, input.from, 'dkim')
+        ? ('school-dkim' as const)
+        : null;
   await sync.commitEmailAdmission({
     agentId: input.agentId,
     ingestId: record.id,
     scoreClaimToken: record.scoreClaimToken,
     source,
+    ...(schoolAuthority && uniqueSchoolSource && replyHeaders.length <= 1
+      ? {
+          schoolDeadline: { authority: schoolAuthority, inReplyTo: replyHeaders[0]?.value ?? null },
+        }
+      : {}),
     finalizedIngest: {
       agentId: input.agentId,
       mailbox: mailbox.email.toLowerCase(),
