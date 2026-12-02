@@ -84,6 +84,7 @@ import { requestCardPolling } from './card-refresh-events';
 import { CardRefreshReceiptStorageError, submitCardRefresh } from './card-refresh-operations';
 import { CardSteps, cardStepsOf } from './card-steps';
 import { type CardRefreshAttempt, cardIsRefreshing } from './generated-card-state';
+import { NewsStoryFeedback } from './news-story-feedback';
 import { PulseCardRating } from './pulse-card-rating';
 import { PulseMailActions } from './pulse-mail-actions';
 import { RouteCard } from './route-card';
@@ -691,14 +692,22 @@ function newsArticleHref(value: unknown): string | undefined {
   }
 }
 
-function BriefingNews({ section }: { section: Raw }) {
+function BriefingNews({
+  section,
+  conversationId,
+  messageId,
+}: {
+  section: Raw;
+  conversationId?: string;
+  messageId?: string;
+}) {
   return (
     <div>
       <BriefingHeading>{str(section.title)}</BriefingHeading>
       <ul className="flex flex-col gap-2 text-sm">
         {recs(section.items)
           .slice(0, 5)
-          .map((item) => {
+          .map((item, index) => {
             const href = newsArticleHref(item.url);
             return (
               <li key={str(item.title)}>
@@ -710,6 +719,13 @@ function BriefingNews({ section }: { section: Raw }) {
                   <span className="text-strong">{str(item.title)}</span>
                 )}
                 <p className="text-xs text-muted">{str(item.detail)}</p>
+                {conversationId && messageId && (
+                  <NewsStoryFeedback
+                    conversationId={conversationId}
+                    messageId={messageId}
+                    index={index}
+                  />
+                )}
               </li>
             );
           })}
@@ -910,7 +926,17 @@ function SharedCalendarDisclosure({ path, timeZone }: { path: string; timeZone: 
   );
 }
 
-function BriefingCard({ data, timeZone }: { data: Raw; timeZone: string }) {
+function BriefingCard({
+  data,
+  timeZone,
+  conversationId,
+  messageId,
+}: {
+  data: Raw;
+  timeZone: string;
+  conversationId?: string;
+  messageId?: string;
+}) {
   const sections = recs(data.sections).filter(validBriefingSection);
   return (
     <CardShell
@@ -934,7 +960,14 @@ function BriefingCard({ data, timeZone }: { data: Raw; timeZone: string }) {
             case 'agenda':
               return <BriefingAgenda key={key} section={section} />;
             case 'news':
-              return <BriefingNews key={key} section={section} />;
+              return (
+                <BriefingNews
+                  key={key}
+                  section={section}
+                  conversationId={conversationId}
+                  messageId={messageId}
+                />
+              );
             case 'weather':
               return <BriefingWeather key={key} section={section} />;
             default:
@@ -3111,7 +3144,12 @@ function ResponseCardView({
           data={data}
         />
       ) : (
-        <BriefingCard data={data} timeZone={timeZone} />
+        <BriefingCard
+          data={data}
+          timeZone={timeZone}
+          conversationId={conversationId}
+          messageId={messageId}
+        />
       );
     case 'route':
       return (
