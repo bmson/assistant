@@ -1,4 +1,9 @@
 import { makeCommunicationReceipt } from '@assistant/core';
+import {
+  EMAIL_BODY_BINDING,
+  emailBodyBinding,
+  MAX_EMAIL_BODY_LENGTH,
+} from '@assistant/persistence';
 import { gmailSearchReceiptSourceId } from '@assistant/persistence/gmail-search-identity';
 import { z } from 'zod';
 import { markdownToEmailHtml, markdownToPlainText } from '../markdown-email.js';
@@ -49,6 +54,7 @@ export interface GmailToolDeps {
   prepareOutbound?: (
     text: string,
     register: 'email_professional' | 'email_casual',
+    options?: { omitSignature: boolean },
   ) => Promise<{ text: string; flagged?: string }>;
   /** Workspace reader, required only to send attachments. */
   workspace?: Pick<WorkspaceStore, 'readBytes'>;
@@ -382,6 +388,20 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
     args: z.infer<typeof outboundSchema>,
     ctx: ToolContext,
   ): Promise<z.infer<typeof outboundSchema>> => {
+    if (emailBodyBinding(args)) {
+      if (!ctx.emailBodyRewriteRequested || ctx.tainted || !deps.prepareOutbound) return args;
+      const result = await deps.prepareOutbound(args.body, args.register, { omitSignature: true });
+      if (
+        result.flagged ||
+        !result.text.trim() ||
+        result.text === args.body ||
+        result.text.length > MAX_EMAIL_BODY_LENGTH ||
+        result.text.includes('\0')
+      )
+        return args;
+      const prepared = { ...args, [EMAIL_BODY_BINDING]: { version: 1, proposed: result.text } };
+      return prepared;
+    }
     // External content must never be placed beside the owner's private writing
     // samples in a rewrite prompt, even when it entered an owner-started task.
     if (
@@ -400,7 +420,7 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
     {
       name: 'gmail.create_draft',
       description:
-        "Create a draft in the assistant's own Gmail (does not send). Default action for replying to humans — the owner reviews drafts.",
+        "Create a draft in the assistant's own Gmail (does not send). The dispatcher inserts any confirmed literal email body automatically.",
       inputSchema: outboundSchema,
       risk: 'autonomous',
       acceptsUntrustedInput: true,
@@ -421,8 +441,9 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
           from: fromHeader(deps),
           to: args.to,
           subject: args.subject,
-          body: markdownToPlainText(args.body),
-          html: markdownToEmailHtml(args.body),
+          ...(emailBodyBinding(args)
+            ? { body: args.body, literalBody: true }
+            : { body: markdownToPlainText(args.body), html: markdownToEmailHtml(args.body) }),
           attachments: await loadAttachments(args),
           ...threadingHeaders(args),
         });
@@ -460,6 +481,7 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
         'Send an email from the assistant’s own address. Requires owner approval unless a saved recipient or recipient-group rule permits this email without attachments — prefer gmail.create_draft unless sending was explicitly requested.',
       inputSchema: outboundSchema,
       risk: 'approval',
+      approvalBindingArgument: EMAIL_BODY_BINDING,
       // Owner-led research and reply workflows may legitimately quote web or
       // email content. The outward-facing registry flag removes this tool from
       // unknown tasks, and networkEgress forces exact approval after taint.
@@ -485,8 +507,9 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
           from: fromHeader(deps),
           to: args.to,
           subject: args.subject,
-          body: markdownToPlainText(args.body),
-          html: markdownToEmailHtml(args.body),
+          ...(emailBodyBinding(args)
+            ? { body: args.body, literalBody: true }
+            : { body: markdownToPlainText(args.body), html: markdownToEmailHtml(args.body) }),
           attachments: await loadAttachments(args),
           ...threadingHeaders(args),
         });

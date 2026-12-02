@@ -73,7 +73,11 @@ import {
   chatAdmissionPayload,
   chatReplyOrigin,
   composerChecklistCancellationRequestHash,
+  confirmedEmailInstruction,
   EMAIL_REVIEW_CHAT_BUDGET_PROFILE,
+  EmailRecipientNeedsConfirmation,
+  parseConfirmedEmail,
+  parseEmailBodyRequest,
 } from '@assistant/persistence';
 import {
   convertToModelMessages,
@@ -713,6 +717,7 @@ export async function handleChatTurn(
     autonomous?: boolean;
     force?: boolean;
     spoken?: boolean;
+    confirmedEmail?: unknown;
   };
   if (body.conversationId && !UUID_RE.test(body.conversationId)) {
     return Response.json(
@@ -775,17 +780,38 @@ export async function handleChatTurn(
   }
 
   const rawUserText = textOf(userMessage);
-  const userText = rawUserText.trim();
+  const confirmedEmail = parseConfirmedEmail(body.confirmedEmail);
+  if (body.confirmedEmail !== undefined && !confirmedEmail)
+    return Response.json(
+      { error: 'Check the recipient and email message.', code: 'invalid_email_body' },
+      { status: 400 },
+    );
+  const userText = confirmedEmail ? confirmedEmailInstruction(confirmedEmail) : rawUserText.trim();
   if (!userText) {
     return Response.json(
       { error: 'Type a message first, then send.', code: 'bad_request' },
       { status: 400 },
     );
   }
-  if (byteLength(userText) > MAX_USER_MESSAGE_BYTES) {
+  if (
+    byteLength(userText) + (confirmedEmail ? byteLength(confirmedEmail.body) : 0) >
+    MAX_USER_MESSAGE_BYTES
+  ) {
     return Response.json(
       { error: 'That message is too large to send — trim it and try again.', code: 'too_large' },
       { status: 413 },
+    );
+  }
+
+  const emailBody = confirmedEmail ? { instruction: userText } : parseEmailBodyRequest(userText);
+  if (emailBody === 'ambiguous') {
+    return Response.json(
+      {
+        error:
+          'Start with Send email or Draft email. Put the exact body between “Email body (verbatim):” and “End email body.” on their own lines.',
+        code: 'bad_request',
+      },
+      { status: 400 },
     );
   }
 
@@ -901,7 +927,15 @@ export async function handleChatTurn(
   const conversation = existingConversation ?? (await chat.createConversation(agent.id));
 
   const requestHash = createHash('sha256')
-    .update(JSON.stringify([userText, autonomousRequested, forceRequested, spokenRequested]))
+    .update(
+      JSON.stringify([
+        userText,
+        autonomousRequested,
+        forceRequested,
+        spokenRequested,
+        ...(confirmedEmail ? [confirmedEmail] : []),
+      ]),
+    )
     .digest('hex');
   // Derived from the exact owner turn on the server; the request schema does
   // not accept a client-selected step-budget profile.
@@ -941,6 +975,7 @@ export async function handleChatTurn(
         ...(nativeClientId ? { clientId: nativeClientId } : {}),
         requestHash,
         text: userText,
+        ...(confirmedEmail ? { confirmedEmail } : {}),
         ...(expectedBudgetProfile ? { budgetProfile: expectedBudgetProfile } : {}),
         autonomous: autonomousRequested,
         force: forceRequested,
@@ -951,6 +986,14 @@ export async function handleChatTurn(
           : {}),
       });
     } catch (error) {
+      if (error instanceof EmailRecipientNeedsConfirmation)
+        return Response.json(
+          {
+            error: 'Enter the email address for this recipient.',
+            code: 'email_recipient_needs_confirmation',
+          },
+          { status: 422 },
+        );
       if (
         error instanceof Error &&
         error.message.includes('already used for a different request')
@@ -1105,11 +1148,17 @@ export async function handleChatTurn(
   // durable user message so a retry/concurrent send cannot absorb newer input.
   const historyRows = triggerIndex >= 0 ? pageRows.slice(0, triggerIndex + 1) : [persistedUser];
   const noticeRows = await applicationBackgroundNoticeIds(chat, agent.id, historyRows);
-  const modelHistory = boundedModelHistory(historyRows, noticeRows);
+  const modelHistory = boundedModelHistory(historyRows, noticeRows).map((message) => {
+    const email = message.role === 'user' ? parseEmailBodyRequest(textOf(message)) : null;
+    return email && email !== 'ambiguous'
+      ? { ...message, parts: [{ type: 'text' as const, text: email.instruction }] }
+      : message;
+  });
   // These are persisted, owner-scoped rows anchored at this admission, not
   // model history labels or recalled private content.
   const activeReadIntent = resolveActiveReadIntent({
-    text: extractOwnerIntent({ text: persistedUser.text, trust: 'owner' }).ownerAuthoredText,
+    text: extractOwnerIntent({ text: emailBody?.instruction ?? persistedUser.text, trust: 'owner' })
+      .ownerAuthoredText,
     now: admittedTask.createdAt,
     timeZone: agent.timezone,
     provenance: {
@@ -1317,7 +1366,10 @@ export async function handleChatTurn(
       conversationalIntent.ownerAuthoredText,
       conversationalIntent.externalText,
     );
-  if (resumedConversationalReply) {
+  if (emailBody) {
+    needsAction = true;
+    ruledOnAction = true;
+  } else if (resumedConversationalReply) {
     needsAction = false;
   } else if (
     activeReadIntent.kind === 'public_activity' ||
@@ -1840,6 +1892,9 @@ export async function resumeAdmittedChatTask(
       autonomous: trigger?.payload?.autonomous === true,
       force: trigger?.payload?.force === true,
       spoken: trigger?.payload?.spoken === true,
+      ...(trigger?.payload?.confirmedEmail
+        ? { confirmedEmail: parseConfirmedEmail(trigger.payload.confirmedEmail) }
+        : {}),
       messages: [
         {
           id: admission.triggerMessageId,

@@ -1,5 +1,6 @@
 import type { ChatTurnBudgetProfile } from './chat-admission.js';
 import type { AppendMessageInput, TaskLease } from './contracts.js';
+import type { ConfirmedEmailBody } from './email-body-review.js';
 import type { ExecutionEvidenceRecord } from './execution-evidence.js';
 import type { Records } from './records.js';
 import type { ChecklistCancellationPolicy } from './task-activity-commands.js';
@@ -25,6 +26,7 @@ export interface ChatTurnAdmissionInput {
   clientId?: string;
   requestHash: string;
   text: string;
+  confirmedEmail?: ConfirmedEmailBody;
   /** Server-derived from the owner text; never accepted from a client request. */
   budgetProfile?: ChatTurnBudgetProfile;
   autonomous: boolean;
@@ -171,6 +173,7 @@ export interface ApplicationChatApproval {
   summary: string;
   status: string;
   payload?: unknown;
+  resolutionPayload?: unknown;
   expiresAt: Date;
 }
 
