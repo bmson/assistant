@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { eveningCalendarChangesReader, readCalendarEvent } from './calendar.js';
+import { eveningCalendarChangesReader, listEventsInWindow, readCalendarEvent } from './calendar.js';
 import type { GoogleClient } from './client.js';
 
 describe('authoritative calendar point read', () => {
@@ -101,4 +101,43 @@ it('discovers owned recurring exceptions outside the new date window and recheck
   await expect(
     reader.current({ calendarId: source.id, eventId: moved.id, signal }),
   ).resolves.toBeNull();
+});
+
+it('reads a selected holiday calendar by exact ID with a bounded search', async () => {
+  const api = vi.fn(async (path: string) => {
+    if (path.includes('/calendarList')) {
+      return {
+        items: [
+          { id: 'holidays', summary: 'Holidays', accessRole: 'reader' },
+          { id: 'other', summary: 'holidays', accessRole: 'reader' },
+        ],
+      };
+    }
+    const url = new URL(path);
+    expect(url.pathname).toMatch(/\/calendars\/holidays\/events$/);
+    expect(url.searchParams.get('q')).toBe('Thanksgiving');
+    return {
+      items: [
+        {
+          id: 'thanksgiving',
+          summary: 'Thanksgiving Day',
+          status: 'confirmed',
+          start: { date: '2026-11-26' },
+          end: { date: '2026-11-27' },
+        },
+      ],
+    };
+  });
+  const result = await listEventsInWindow({ api } as unknown as GoogleClient, {
+    calendarIds: ['holidays'],
+    timeMin: new Date('2026-01-01T08:00:00Z'),
+    timeMax: new Date('2027-01-01T08:00:00Z'),
+    query: 'Thanksgiving',
+  });
+  expect(api).toHaveBeenCalledTimes(2);
+  expect(result).toMatchObject({
+    complete: true,
+    calendarsSearchedIds: ['holidays'],
+    events: [{ calendarId: 'holidays', start: '2026-11-26', allDay: true }],
+  });
 });

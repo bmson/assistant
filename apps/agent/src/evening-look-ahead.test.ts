@@ -414,21 +414,39 @@ describe('Evening look-ahead through the ordinary scheduler', () => {
           expect(calendarCurrent).not.toHaveBeenCalled();
           expect(await readCards()).toHaveLength(1);
 
-          calendarCurrent.mockResolvedValueOnce(regularEvent);
+          const invalidTimestampEvents = [
+            { ...movedEvent, originalStartTime: '2026-11-02T02:00:00' },
+            { ...movedEvent, start: '2026-11-31T17:00:00Z', end: '2026-12-01T18:00:00Z' },
+          ];
+          calendarList.mockResolvedValueOnce({ events: invalidTimestampEvents, complete: true });
           await executeLegacy(await takeOccurrence(15));
-          calendarCurrent.mockRejectedValueOnce(new Error('provider permission withdrawn'));
+          expect(calendarCurrent).not.toHaveBeenCalled();
+
+          calendarCurrent.mockResolvedValueOnce({
+            ...movedEvent,
+            recurringEventId: 'other-series',
+          });
           await executeLegacy(await takeOccurrence(16));
+          calendarCurrent.mockResolvedValueOnce(regularEvent);
+          await executeLegacy(await takeOccurrence(17));
+          calendarCurrent.mockRejectedValueOnce(new Error('provider permission withdrawn'));
+          await executeLegacy(await takeOccurrence(18));
           expect(await readCards()).toHaveLength(1);
 
           calendarCurrent.mockImplementationOnce(async () => {
             await editSchedule({ enabled: false });
             return movedEvent;
           });
-          await executeLegacy(await takeOccurrence(17));
+          await executeLegacy(await takeOccurrence(19));
           expect(await readCards()).toHaveLength(1);
 
-          await executeLegacy(await takeOccurrence(18));
-          await executeLegacy(await takeOccurrence(19));
+          calendarCurrent.mockResolvedValueOnce({
+            ...movedEvent,
+            originalStartTime: '2026-11-01T18:00:00-08:00',
+          });
+          await executeLegacy(await takeOccurrence(20));
+          expect(await readCards()).toHaveLength(2);
+          await executeLegacy(await takeOccurrence(21));
           const withMove = await readCards();
           expect(withMove).toHaveLength(2);
           expect(withMove.flatMap((message) => message.parts)).toContainEqual({
