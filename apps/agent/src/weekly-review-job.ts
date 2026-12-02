@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   type BriefingCalendarReader,
+  careLeadWindow,
   findConflicts,
   ownerNoticeObservationFence,
   weeklyReviewWindow,
@@ -24,11 +25,13 @@ import {
   readPrivacyErasureFence,
 } from '@assistant/firestore';
 import {
+  CARE_LEAD_SCHEDULE,
+  isCareLeadSchedule,
   isWeeklyReviewSchedule,
   type Records,
   type WeeklyCarePlanFence,
 } from '@assistant/persistence';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { AgentDeps } from './deps.js';
 
 /** C7 supplies assessed intervals and a current, owner-scoped evidence witness. */
@@ -41,11 +44,16 @@ export interface WeeklyCareCoverage {
 }
 
 type ReadCare = (request: CareWeekRequest) => Promise<WeeklyCareCoverage | null>;
-type Finding = { key: string; title: string; detail: string };
+type Finding = { key: string; title: string; detail: string; careGap?: true };
 type Decision = { week: string; messageId: string | null; delivered: string[] };
 
 function findingKey(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+// Keep Stack delivery receipts out of the pulse pacing ledger.
+function careReceiptName(agentId: string, key: string) {
+  return `school-care-delivery:${agentId}:${key}`;
 }
 
 function readDecision(value: unknown): Decision | null {
@@ -63,14 +71,31 @@ export async function weeklyReviewJob(
     source?: string;
     payload?: { schedule?: string; scheduleId?: string; occurrenceId?: string };
   };
-  const { scheduleId, occurrenceId } = trigger.payload ?? {};
+  const { schedule: scheduleName, scheduleId, occurrenceId } = trigger.payload ?? {};
+  const lead = scheduleName === CARE_LEAD_SCHEDULE.name;
+  const windowFor = lead
+    ? (zone: string, at: Date) => {
+        const leadWindow = careLeadWindow(zone, at);
+        return (
+          leadWindow && {
+            ...leadWindow,
+            scope: leadWindow.dueAt.toISOString(),
+            start: at,
+            end: at,
+          }
+        );
+      }
+    : (zone: string, at: Date) => {
+        const weekly = weeklyReviewWindow(zone, at);
+        return weekly && { ...weekly, scope: weekly.monday, breakStart: null };
+      };
   const inactive = { done: true, summary: 'Weekly review skipped (stale or disabled occurrence)' };
   if (
     task.type !== 'scheduled' ||
     task.trust !== 'assistant' ||
     task.conversationId ||
     trigger.source !== 'schedule' ||
-    trigger.payload?.schedule !== 'weekly-review' ||
+    (!lead && scheduleName !== 'weekly-review') ||
     !scheduleId ||
     occurrenceId !== task.externalEventId ||
     !occurrenceId?.startsWith(`schedule:${scheduleId}:`)
@@ -90,22 +115,23 @@ export async function weeklyReviewJob(
   if (owner?.id !== agentId || typeof owner.timezone !== 'string') return inactive;
   const timeZone = owner.timezone;
   const now = clock();
-  const window = weeklyReviewWindow(timeZone, now);
+  if (lead && !readCare) return inactive;
+  const window = windowFor(timeZone, now);
   if (!window || occurrenceId !== `schedule:${scheduleId}:${window.dueAt.toISOString()}`)
     return inactive;
   const current = (schedule: Records['schedules'] | undefined, zone: unknown, at: Date) =>
     schedule?.id === scheduleId &&
     schedule.agentId === agentId &&
     schedule.enabled &&
-    isWeeklyReviewSchedule(schedule) &&
+    (lead ? isCareLeadSchedule(schedule) : isWeeklyReviewSchedule(schedule)) &&
     schedule.lastRunAt !== null &&
     schedule.lastRunAt >= window.dueAt &&
     schedule.nextRunAt !== null &&
     schedule.nextRunAt > window.dueAt &&
     zone === timeZone &&
-    weeklyReviewWindow(timeZone, at)?.monday === window.monday;
+    windowFor(timeZone, at)?.scope === window.scope;
 
-  const cursor = `weekly-review-v1:${agentId}`;
+  const cursor = `${lead ? 'school-care-lead-v1' : 'weekly-review-v1'}:${agentId}`;
   const schedule = store
     ? decodeRecord<Records['schedules'] | undefined>(
         (await store.doc('schedules', scheduleId).get()).data(),
@@ -123,13 +149,13 @@ export async function weeklyReviewJob(
     done: true,
     summary: decision.messageId ? 'Weekly review saved' : 'Weekly review quiet',
   });
-  if (old?.week === window.monday) return result(old);
+  if (old?.week === window.scope) return result(old);
 
   const fence = store
     ? await readPrivacyErasureFence(store, agentId)
     : await ownerNoticeObservationFence(deps.db, agentId);
   const [calendar, care] = await Promise.all([
-    calendarReader?.({
+    (lead ? undefined : calendarReader)?.({
       agentId,
       timeMin: new Date(Math.max(+window.start, +now)),
       timeMax: window.end,
@@ -179,9 +205,33 @@ export async function weeklyReviewJob(
       care.expiresAt > clock() &&
       (await care.isCurrent(clock()).catch(() => false)),
   );
+  const leadDates = new Map<string, Set<string>>();
+  if (lead && careCurrent && care && window.breakStart) {
+    // Use the confirmed closure run in this saved plan's week. A later day of
+    // the same closure must not generate a new two-week notice for its gaps.
+    for (const { childId } of care.carePlanFences ?? []) {
+      const dates = care.days
+        .filter((day) => day.childId === childId && day.school === 'closed')
+        .map(({ date }) => date)
+        .sort();
+      const start = dates.indexOf(window.breakStart);
+      if (start === -1) continue;
+      const dayMs = 86_400_000;
+      const first = Date.parse(window.breakStart);
+      const previous = dates[start - 1];
+      if (previous && first - Date.parse(previous) === dayMs) continue;
+      const run = new Set<string>();
+      for (const [index, date] of dates.slice(start).entries()) {
+        if (Date.parse(date) !== first + index * dayMs) break;
+        run.add(date);
+      }
+      leadDates.set(childId, run);
+    }
+  }
   const careFindings =
     careCurrent && care
       ? care.days.flatMap((day): Finding[] => {
+          if (lead && !leadDates.get(day.childId)?.has(day.date)) return [];
           const label = day.childLabel?.replace(/\s+/g, ' ').trim().slice(0, 80);
           const identify = (title: string) => (label ? `${label} · ${title}` : title);
           const gaps =
@@ -191,10 +241,16 @@ export async function weeklyReviewJob(
                   .map((gap) => ({
                     key: findingKey(['care', day.childId, gap.start, gap.end]),
                     title: identify('Care coverage needed'),
+                    ...(day.school === 'closed' ? { careGap: true as const } : {}),
                     detail: `${stamp(gap.start)} – ${stamp(gap.end)}. Confirm who can cover this time.`,
                   }))
               : [];
-          if (day.school === 'early-dismissal' && day.pickupAt && Date.parse(day.pickupAt) > +now) {
+          if (
+            !lead &&
+            day.school === 'early-dismissal' &&
+            day.pickupAt &&
+            Date.parse(day.pickupAt) > +now
+          ) {
             const detail = day.coverage === 'unverified' ? ' Care after pickup is unverified.' : '';
             gaps.unshift({
               key: findingKey(['early-pickup', day.childId, day.date, day.pickupAt]),
@@ -205,22 +261,29 @@ export async function weeklyReviewJob(
           return gaps;
         })
       : [];
-  const partialCalendar = Boolean(calendarReader && calendar?.complete !== true);
+  const partialCalendar = Boolean(!lead && calendarReader && calendar?.complete !== true);
   const partialCare = Boolean(
     readCare && (!careCurrent || care?.days.some((day) => day.coverage === 'unverified')),
   );
   const complete = !partialCalendar && !partialCare;
-  const { monday, lastDay } = window;
+  const { monday, lastDay, scope } = window;
+  const gapKeys = [...new Set(careFindings.filter(({ careGap }) => careGap).map(({ key }) => key))];
 
   let rejectedCareWrite = false;
-  function prepare(previous: Decision | null, at: Date, boundCurrent: boolean) {
+  function prepare(
+    previous: Decision | null,
+    at: Date,
+    boundCurrent: boolean,
+    received: Set<string>,
+  ) {
     const seen = new Set(previous?.delivered ?? []);
     const expiredCare = Boolean(care && (!boundCurrent || care.expiresAt <= at));
     const fresh = [...calendarFindings, ...(expiredCare ? [] : careFindings)];
-    const items = [...new Map(fresh.map((finding) => [finding.key, finding])).values()]
-      .filter((finding) => !seen.has(finding.key))
-      .slice(0, 7);
-    const title = `Weekly review · ${monday} to ${lastDay}`;
+    const items = [...new Map(fresh.map((finding) => [finding.key, finding])).values()].filter(
+      ({ key }) => !seen.has(key) && !received.has(key),
+    );
+    if (!lead) items.splice(7);
+    const title = `${lead ? 'School break coverage' : 'Weekly review'} · ${monday} to ${lastDay}`;
     const limitations = [
       partialCalendar ? 'Some calendars could not be checked.' : '',
       partialCare || expiredCare ? 'Some care coverage could not be verified.' : '',
@@ -229,8 +292,8 @@ export async function weeklyReviewJob(
       .join(' ');
     const card = {
       kind: 'briefing',
-      id: `${cursor}:${monday}`,
-      review: 'weekly',
+      id: `${cursor}:${scope}`,
+      ...(lead ? {} : { review: 'weekly' }),
       date: `${monday} to ${lastDay}`,
       timeZone,
       lead: limitations,
@@ -242,17 +305,29 @@ export async function weeklyReviewJob(
         },
       ],
     };
+    const parts = (
+      lead
+        ? items.map(({ key, title, detail }) => ({
+            ...card,
+            id: `break-coverage:${key}`,
+            sections: [
+              { type: 'attention', title: 'School break coverage', items: [{ title, detail }] },
+            ],
+          }))
+        : [card]
+    ).map((data) => ({ type: 'data-card', data }));
     return {
+      gapKeys: items.filter(({ careGap }) => careGap).map(({ key }) => key),
       complete: complete && !expiredCare,
       decision: {
-        week: monday,
+        week: scope,
         messageId: items.length ? randomUUID() : null,
         delivered: [...seen, ...items.map(({ key }) => key)].slice(-84),
       },
       text: [title, limitations, ...items.map((item) => `${item.title}. ${item.detail}`)]
         .filter(Boolean)
         .join('\n'),
-      card,
+      parts,
     };
   }
 
@@ -267,7 +342,7 @@ export async function weeklyReviewJob(
           cursorRef,
           store.doc('privacyErasureJobs', agentId),
         );
-        const at = clock();
+        let at = clock();
         if (
           !current(
             decodeRecord<Records['schedules'] | undefined>(scheduleRow?.data()),
@@ -282,8 +357,8 @@ export async function weeklyReviewJob(
         )
           return null;
         const previous = readDecision(cursorRow?.get('cursor'));
-        if (previous?.week === window.monday) return previous;
-        if (previous && previous.week > window.monday) return null;
+        if (previous?.week === scope) return previous;
+        if (previous && previous.week > scope) return null;
         const boundCurrent = (
           await Promise.all(
             (care?.carePlanFences ?? []).map((binding) =>
@@ -294,8 +369,20 @@ export async function weeklyReviewJob(
           )
         ).every(Boolean);
         rejectedCareWrite ||= !boundCurrent;
-        const draft = prepare(previous, at, boundCurrent);
-        const { decision: next, text, card } = draft;
+        const refs = gapKeys.map((key) =>
+          store.doc('maintenanceCursors', careReceiptName(agentId, key)),
+        );
+        const receipts = refs.length ? await tx.getAll(...refs) : [];
+        const receivedNames = new Set(receipts.map((row) => row.get('name')));
+        const received = new Set(
+          gapKeys.filter((key) => receivedNames.has(careReceiptName(agentId, key))),
+        );
+        if (lead) {
+          at = clock();
+          if (windowFor(timeZone, at)?.scope !== scope) return null;
+        }
+        const draft = prepare(previous, at, boundCurrent, received);
+        const { decision: next, text, parts } = draft;
         if (!next.messageId && !draft.complete) return null;
         if (next.messageId) {
           const notices = new FirestoreOwnerNoticeRepository(store, agentId);
@@ -304,9 +391,19 @@ export async function weeklyReviewJob(
             id: next.messageId,
             text,
             taskId: task.id,
-            extraParts: [{ type: 'data-card', data: card }],
+            extraParts: parts,
             now: at,
           });
+        }
+        if (next.messageId) {
+          for (const key of draft.gapKeys) {
+            const name = careReceiptName(agentId, key);
+            tx.create(store.doc('maintenanceCursors', name), {
+              name,
+              cursor: next.messageId,
+              updatedAt: at,
+            });
+          }
         }
         tx.set(cursorRef, { name: cursor, cursor: JSON.stringify(next), updatedAt: at });
         return next;
@@ -323,11 +420,11 @@ export async function weeklyReviewJob(
           .select()
           .from(maintenanceCursors)
           .where(eq(maintenanceCursors.name, cursor));
-        const at = clock();
+        let at = clock();
         if (!current(scheduleRow, ownerRow?.timezone, at)) return null;
         const previous = readDecision(cursorRow?.cursor);
-        if (previous?.week === window.monday) return previous;
-        if (previous && previous.week > window.monday) return null;
+        if (previous?.week === scope) return previous;
+        if (previous && previous.week > scope) return null;
         let boundCurrent = true;
         for (const binding of care?.carePlanFences ?? []) {
           if (
@@ -340,8 +437,27 @@ export async function weeklyReviewJob(
           }
         }
         rejectedCareWrite ||= !boundCurrent;
-        const draft = prepare(previous, at, boundCurrent);
-        const { decision: next, text, card } = draft;
+        const priorReceipts = gapKeys.length
+          ? await tx
+              .select({ name: maintenanceCursors.name })
+              .from(maintenanceCursors)
+              .where(
+                inArray(
+                  maintenanceCursors.name,
+                  gapKeys.map((key) => careReceiptName(agentId, key)),
+                ),
+              )
+          : [];
+        const receivedNames = new Set(priorReceipts.map(({ name }) => name));
+        const received = new Set(
+          gapKeys.filter((key) => receivedNames.has(careReceiptName(agentId, key))),
+        );
+        if (lead) {
+          at = clock();
+          if (windowFor(timeZone, at)?.scope !== scope) return null;
+        }
+        const draft = prepare(previous, at, boundCurrent, received);
+        const { decision: next, text, parts } = draft;
         if (!next.messageId && !draft.complete) return null;
         if (next.messageId) {
           const [primary] = await tx
@@ -377,16 +493,22 @@ export async function weeklyReviewJob(
             role: 'assistant',
             origin: 'assistant',
             text,
-            parts: [
-              { type: 'text', text },
-              { type: 'data-card', data: card },
-            ],
+            parts: [{ type: 'text', text }, ...parts],
             createdAt: at,
           });
           await tx
             .update(conversations)
             .set({ updatedAt: at })
             .where(eq(conversations.id, destination.id));
+        }
+        if (draft.gapKeys.length && next.messageId) {
+          await tx.insert(maintenanceCursors).values(
+            draft.gapKeys.map((key) => ({
+              name: careReceiptName(agentId, key),
+              cursor: next.messageId,
+              updatedAt: at,
+            })),
+          );
         }
         const values = { cursor: JSON.stringify(next), updatedAt: at };
         await tx
@@ -400,10 +522,7 @@ export async function weeklyReviewJob(
       });
   if (decision) return result(decision);
   const retryAt = new Date(clock().getTime() + 15 * 60_000);
-  if (
-    (!complete || rejectedCareWrite) &&
-    weeklyReviewWindow(timeZone, retryAt)?.monday === window.monday
-  )
+  if ((!complete || rejectedCareWrite) && windowFor(timeZone, retryAt)?.scope === scope)
     return { done: false, summary: 'Weekly review waiting for source coverage', runAfter: retryAt };
   return { done: true, summary: 'Weekly review withheld (source or permission unavailable)' };
 }

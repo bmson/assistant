@@ -1,6 +1,7 @@
 import {
   DAILY_BRIEFING,
   type GoalOccurrenceGuard,
+  isCareLeadSchedule,
   isWeeklyReviewSchedule,
   REPAIR_POLL_INTERVAL_MS,
   type ScheduleRecord,
@@ -13,7 +14,7 @@ import { isCodeJobEnabled } from '../memory/jobs.js';
 import type { AutonomyGrant } from './autonomy.js';
 import { deriveTaskTitle, type TaskType } from './machine.js';
 import { nextRun, startOfZonedDay, zonedParts } from './schedule-time.js';
-import { weeklyReviewWindow } from './weekly-review-time.js';
+import { careLeadWindow, weeklyReviewWindow } from './weekly-review-time.js';
 
 export interface ScheduledTaskTemplate {
   type?: TaskType;
@@ -56,8 +57,10 @@ export async function runScheduleBatch(
   const now = options.now ?? new Date();
   const batch = scheduleBatch(options.batch);
   for (const row of await repository.listUninitialized(batch)) {
-    if (scheduleCanRun(row))
-      await repository.initialize(row, nextRun(row.cron, timezone, now), now);
+    if (scheduleCanRun(row)) {
+      const lead = isCareLeadSchedule(row) ? careLeadWindow(timezone, now) : null;
+      await repository.initialize(row, lead?.dueAt ?? nextRun(row.cron, timezone, now), now);
+    }
   }
   const fired: Array<{ schedule: string; taskId: string }> = [];
   for (const candidate of await repository.listDue(now, batch)) {
@@ -85,15 +88,19 @@ export async function runScheduleBatch(
       row = rebased.schedule;
     }
     const weekly = template.job === 'weekly-review.compose';
-    const reviewWindow =
-      weekly && isWeeklyReviewSchedule(row) ? weeklyReviewWindow(timezone, now) : null;
+    const careLead = weekly && isCareLeadSchedule(row);
+    const reviewWindow = careLead
+      ? careLeadWindow(timezone, now)
+      : weekly && isWeeklyReviewSchedule(row)
+        ? weeklyReviewWindow(timezone, now)
+        : null;
     if (reviewWindow && row.nextRunAt && row.nextRunAt < reviewWindow.dueAt) {
-      // Commit the eligible Sunday without granting it the old slot's identity.
+      // Commit the eligible slot without granting it the old occurrence's identity.
       // A crash here leaves the new occurrence due for the next sweep.
       const rebased = await repository.commitOccurrence({
         expected: row,
         now,
-        mode: 'rebase-missed-weekly-review',
+        mode: careLead ? 'rebase-missed-care-lead' : 'rebase-missed-weekly-review',
         nextRunAt: reviewWindow.dueAt,
         enabled: true,
         task: null,
