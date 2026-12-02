@@ -109,11 +109,14 @@ export function scoreReplayCase(
         findings.push(`${name}: expected no selection with ${expected.reason}`);
       continue;
     }
+    const selectedForDelivery =
+      stack && tick.briefing
+        ? tick.briefing.outcome === 'delivered'
+        : tick.selected === expected.kind;
     const grounded = tick.moments.filter(
       (moment) =>
-        (stack
-          ? tick.briefing?.outcome === 'delivered' && tick.ownerNotices > 0
-          : tick.selected === expected.kind) &&
+        selectedForDelivery &&
+        (!stack || tick.ownerNotices > 0) &&
         moment.kind === expected.kind &&
         moment.exactSource &&
         moment.durableCard &&
