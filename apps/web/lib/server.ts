@@ -111,11 +111,11 @@ import {
 } from '@assistant/application/profile';
 import { getProviderBilling } from '@assistant/application/provider-billing';
 import { createSchoolRhythmService } from '@assistant/application/school-rhythm';
-import { createWeeklyCarePlanService } from '@assistant/application/weekly-care-plan';
 import {
   createPostgresSettingsPersistence,
   createSettingsFacade,
 } from '@assistant/application/settings';
+import { createWeeklyCarePlanService } from '@assistant/application/weekly-care-plan';
 import {
   estimatedCostApprovalEnabled,
   loadConfig,
