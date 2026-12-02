@@ -44,6 +44,7 @@ import {
   isSelfContainedTextTransformation,
   needsConversationReasoning,
   ownerAuthoredReadWindow,
+  quotedOwnerCalendarScope,
   resolveActiveReadIntent,
   resolveRecallMode,
 } from '@assistant/core/workflow/owner-intent';
@@ -1108,11 +1109,16 @@ export async function handleChatTurn(
   const modelHistory = boundedModelHistory(historyRows, noticeRows);
   // These are persisted, owner-scoped rows anchored at this admission, not
   // model history labels or recalled private content.
+  const admittedOwnerIntent = extractOwnerIntent({ text: persistedUser.text, trust: 'owner' });
   const activeReadIntent = resolveActiveReadIntent({
-    text: extractOwnerIntent({ text: persistedUser.text, trust: 'owner' }).ownerAuthoredText,
+    text: admittedOwnerIntent.ownerAuthoredText,
+    quotedCalendarScope: quotedOwnerCalendarScope(persistedUser.text, admittedOwnerIntent),
     now: admittedTask.createdAt,
     timeZone: agent.timezone,
     locale: agent.locale,
+    holidayCalendarId: config.ASSISTANT_HOLIDAY_CALENDAR_ID,
+    schoolCalendarIds: config.ASSISTANT_SCHOOL_CALENDAR_IDS,
+    schoolSenders: config.ASSISTANT_SCHOOL_SENDERS,
     provenance: {
       agentId: agent.id,
       conversationId: conversation.id,
@@ -1140,7 +1146,7 @@ export async function handleChatTurn(
     ),
     personalHistory: ownerAuthoredReadWindow(
       modelHistory.map((message) => ({ role: message.role, content: textOf(message) })),
-      extractOwnerIntent({ text: persistedUser.text, trust: 'owner' }),
+      admittedOwnerIntent,
     ),
   });
   // Only actually rendered messages are covered by the prompt. Earlier rows
@@ -1323,10 +1329,13 @@ export async function handleChatTurn(
   } else if (
     activeReadIntent.kind === 'public_activity' ||
     activeReadIntent.kind === 'combined' ||
-    activeReadIntent.kind === 'clarify_public'
+    activeReadIntent.kind === 'clarify_public' ||
+    (activeReadIntent.kind === 'personal' &&
+      (activeReadIntent.personal.schoolRead ||
+        activeReadIntent.personal.datedSourceRead ||
+        activeReadIntent.personal.holidayLookup))
   ) {
-    // Public discovery and public clarification need the same executor path;
-    // the private-read detector must not overrule an explicit source correction.
+    // Bounded reads and their clarifications go through the tool-aware executor.
     needsAction = true;
     ruledOnAction = true;
   } else if (localTransformation && !autonomousRequested && !forceRequested) {

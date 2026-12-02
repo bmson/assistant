@@ -165,6 +165,7 @@ import {
   type PersonalReadRequest,
   type ReadToolEvidence,
   readIntentText,
+  resolveSelectedHoliday,
 } from '../read-intent.js';
 import {
   bindReminderEventDependency,
@@ -737,7 +738,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
           : [lookup],
   );
   const liveLookup = liveLookups.length > 0;
-  const lookupContext = { now: readReferenceAt, timeZone: requestTimeZone };
+  const lookupContext = { now: readReferenceAt, timeZone: requestTimeZone, locale: agent.locale };
   // "How long to get to my 3pm" reads the calendar as the first step of the
   // trip. The private-read router must not also claim it: its answer contract
   // checks every stated time against the calendar alone, and "leave by 2:40"
@@ -808,7 +809,27 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
             now: readReferenceAt,
             timeZone: requestTimeZone,
             locale: agent.locale,
+            ...deps.personalReadSources,
           });
+  if (readRequest?.schoolRead && readRequest.sourceReads) {
+    const available = new Set(dispatcher.toolDefs(task.trust as Trust).map((tool) => tool.name));
+    readRequest = {
+      ...readRequest,
+      sourceReads: readRequest.sourceReads.map((child) =>
+        child.scopeIssue ||
+        (available.has(child.firstToolName) &&
+          (!child.requiresThreadRead || available.has('gmail.read_thread')))
+          ? child
+          : {
+              ...child,
+              scopeIssue:
+                child.explicitSource === 'calendar'
+                  ? 'The school calendar source is unavailable.'
+                  : 'The school mailbox is unavailable.',
+            },
+      ),
+    };
+  }
   const disclosure =
     directOwner && task.type === 'chat_turn'
       ? bookingDisclosureForRead(ownerText, rc.resolvedReadIntent, readRequest)
@@ -1051,6 +1072,8 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       verifiedCompoundTripChecklist,
       ...(compoundTripExtraction ? { compoundTripExtraction } : {}),
     };
+    if (readRequest?.schoolRead || readRequest?.datedSourceRead)
+      return stageFinalResponse(deps, lease, state, rc.window, pending);
     // Empty model output and exhausted read budgets still use the same
     // deterministic primary agenda as the normal final-response path.
     if (!publicOnly && !restrictedChecklistResume && !requestedCardIntent(ownerText)) {
@@ -1801,6 +1824,8 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
             );
           })
         : allReadToolEvidence;
+    if (readRequest?.holidayLookup)
+      readRequest = resolveSelectedHoliday(readRequest, readToolEvidence);
     if (readRequest?.compoundTripDiscovery || readRequest?.upcomingFlightDiscovery) {
       if (
         !compoundTripExtractionAttempted &&

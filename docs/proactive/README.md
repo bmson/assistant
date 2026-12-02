@@ -134,7 +134,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | F4  | Dictated email bodies stay verbatim                                    | 2     | S    | —          | open                                                          |
 | F5  | Follow-up context and spoken register                                  | 5     | M    | A15        | open                                                          |
 | F6  | Model evaluation for proactive jobs                                    | 4     | M    | H1         | open                                                          |
-| F7  | Relative dates in every calendar and mail path                         | 2     | S    | —          | in review (spelled day and week intervals)                    |
+| F7  | Relative dates in every calendar and mail path                         | 2     | S    | —          | in review (regional holidays and school search)               |
 | G1  | Sensitive-topic filter                                                 | 4     | M    | —          | booking lookup and routine briefing privacy implemented       |
 | G2  | Health data minimization                                               | 4     | M    | —          | open                                                          |
 | G3  | Permissions live in policy, not memory                                 | 5     | S    | —          | open                                                          |
@@ -143,3 +143,17 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | open                                                          |
 | H3  | Proactive telemetry                                                    | 5     | M    | —          | open                                                          |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)        |
+
+### F7 search scope
+
+Calendar periods use the owner’s time zone and the queued question’s timestamp.
+Thanksgiving uses the owner’s explicit U.S. or Canadian locale or a unique all-day
+occurrence on the authorized calendar selected by `ASSISTANT_HOLIDAY_CALENDAR_ID`.
+Conflicting or ambiguous dates produce a clarification.
+
+For the school overview, configure exact IDs of already shared school calendars
+in `ASSISTANT_SCHOOL_CALENDAR_IDS` and exact sender addresses for the authorized
+mailbox in `ASSISTANT_SCHOOL_SENDERS`. The assistant reports the checked school
+sources and any gaps. Mail about school events can arrive before the event window.
+When the request specifies when mail was received, the mailbox search uses the
+provider receipt timestamp.
