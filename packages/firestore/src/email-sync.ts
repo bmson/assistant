@@ -11,6 +11,7 @@ import type {
   EmailObserverIdentity,
   EmailObserverSource,
   EmailObserverWorkRecord,
+  EmailReplyScanScope,
   EmailSyncLease,
   EmailSyncRepository,
   EmailSyncState,
@@ -35,18 +36,25 @@ import {
   emailObserverMessageBody,
   emailObserverSourceId,
   emailObserverWorkId,
+  emailReplyCommitmentPrefix,
+  emailReplyScanAfter,
+  emailReplyScanCheckpoint,
+  encodeEmailReplyScanAfter,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
   notificationDashboardMessageId,
+  openEmailReplyCommitment,
   parseSignal,
   planAppointmentCommitment,
   planDeliveryAdmission,
   prepareDeliverySignal,
+  readEmailReplyBinding,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
   securityIncidentId,
   securityIncidentIdentity,
   securityIncidentMailboxHash,
+  sentReplyResolution,
 } from '@assistant/persistence';
 import { FieldPath, type Transaction } from '@google-cloud/firestore';
 import { conversationDocument } from './conversation-document.js';
@@ -151,6 +159,109 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
     )
       throw new Error('Privacy erasure is in progress or malformed');
     return generation;
+  }
+
+  async listLinkedEmailReplies(scope: EmailReplyScanScope, limit: number) {
+    const { agentId, mailbox } = scope;
+    if (agentId !== this.agentId) return { bindings: [], after: null, nextAfter: null };
+    const checkpoint = await this.store
+      .doc('maintenanceCursors', emailReplyScanCheckpoint(scope))
+      .get();
+    const after = emailReplyScanAfter(checkpoint.get('cursor'), scope);
+    const page = await this.store
+      .collection('commitments')
+      .where('agentId', '==', agentId)
+      .where('status', 'in', ['open', 'snoozed', 'stale'])
+      .where('sourceOccurrenceKey', after ? '>' : '>=', after ?? emailReplyCommitmentPrefix)
+      .where('sourceOccurrenceKey', '<', `${emailReplyCommitmentPrefix}g`)
+      .orderBy('sourceOccurrenceKey')
+      .limit(limit)
+      .get();
+    const rows = await Promise.all(
+      page.docs.map(async (doc) => {
+        const row = decodeRecord<Records['commitments']>(doc.data());
+        if (!row.sourceMessageId) return null;
+        const message = await this.store.doc('messages', row.sourceMessageId).get();
+        const channelMessageId: unknown = message.get('channelMessageId');
+        if (typeof channelMessageId !== 'string') return null;
+        const ingest = await this.store
+          .doc('emailIngest', uuidFrom(['email-ingest', channelMessageId]))
+          .get();
+        if (ingest.get('mailbox') !== mailbox) return null;
+        return readEmailReplyBinding(decodeRecord<Records['emailIngest']>(ingest.data()), row);
+      }),
+    );
+    const end: unknown = page.docs.at(-1)?.get('sourceOccurrenceKey');
+    return {
+      bindings: rows.flatMap((binding) => (binding ? [binding] : [])),
+      after,
+      nextAfter: page.size === limit && typeof end === 'string' ? end : null,
+    };
+  }
+
+  async saveLinkedEmailReplyScan(
+    scope: EmailReplyScanScope,
+    after: string | null,
+    lease: EmailSyncLease,
+  ) {
+    if (scope.agentId !== this.agentId) return;
+    const name = emailReplyScanCheckpoint(scope);
+    await this.store.db.runTransaction(async (tx) => {
+      await this.assertOperationalInTransaction(tx);
+      await assertPrivacyErasureGenerationInTransaction(
+        tx,
+        this.store,
+        scope.agentId,
+        scope.expectedPrivacyGeneration,
+      );
+      await this.assertLeaseInTransaction(tx, lease);
+      const owner = await tx.get(this.store.doc('agents', scope.agentId));
+      if (String(owner.get('email')).toLowerCase() !== scope.mailbox) return;
+      tx.set(
+        this.store.doc('maintenanceCursors', name),
+        encodeRecord({
+          name,
+          cursor: encodeEmailReplyScanAfter(after, scope),
+          updatedAt: this.store.now(),
+        }),
+      );
+    });
+  }
+
+  async settleSentReply(
+    input: import('@assistant/persistence').SentReplySettlement,
+  ): Promise<boolean> {
+    const { agentId, mailbox, commitmentId, originalProviderId } = input.binding;
+    if (agentId !== this.agentId) return false;
+    return this.store.db.runTransaction(async (tx) => {
+      await this.assertOperationalInTransaction(tx);
+      await assertPrivacyErasureGenerationInTransaction(
+        tx,
+        this.store,
+        agentId,
+        input.expectedPrivacyGeneration,
+      );
+      await this.assertLeaseInTransaction(tx, input.lease);
+      const ref = this.store.doc('commitments', commitmentId);
+      const [owner, source, row] = await Promise.all([
+        tx.get(this.store.doc('agents', agentId)),
+        tx.get(
+          this.store.doc('emailIngest', uuidFrom(['email-ingest', `gmail:${originalProviderId}`])),
+        ),
+        tx.get(ref),
+      ]);
+      const sourceRecord = source.exists
+        ? decodeRecord<Records['emailIngest']>(source.data())
+        : null;
+      const commitment = row.exists ? decodeRecord<Records['commitments']>(row.data()) : null;
+      if (
+        String(owner.get('email')).toLowerCase() !== mailbox ||
+        !isDeepStrictEqual(readEmailReplyBinding(sourceRecord, commitment), input.binding)
+      )
+        return false;
+      tx.update(ref, encodeRecord(sentReplyResolution(input, this.store.now())));
+      return true;
+    });
   }
 
   async mailbox(): Promise<{ agentId: string; name: string; email: string }> {
@@ -1698,6 +1809,17 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
         if (plan?.open) {
           tx.create(this.store.doc('commitments', plan.open.id), encodeRecord(plan.open));
         }
+      }
+      if (input.trackReplyRequest && sourceKind === 'message' && input.source.kind === 'message') {
+        const reply = openEmailReplyCommitment(
+          stored,
+          {
+            id: sourceId,
+            conversationId: input.source.message.conversationId,
+          },
+          now,
+        );
+        if (reply) tx.create(this.store.doc('commitments', reply.id), encodeRecord(reply));
       }
       const updatedIngest: Records['emailIngest'] = {
         ...stored,

@@ -75,6 +75,7 @@ export * from './email-ingest-readiness.js';
 export * from './email-observer-identity.js';
 export * from './email-observer-validation.js';
 export * from './email-provenance-text.js';
+export * from './email-reply-commitment.js';
 export * from './email-sync.js';
 export * from './embedding.js';
 export * from './estimated-cost-approval.js';
