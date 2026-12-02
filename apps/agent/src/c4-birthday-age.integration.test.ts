@@ -5,6 +5,7 @@ import { toPersonCardView, toPersonSummaryView } from '@assistant/application/pe
 import {
   addPersonOccasion,
   confirmReviewedFamilyOccasion,
+  mergePeople,
   type PersonOccasionInput,
   updatePersonOccasion,
 } from '@assistant/application/profile';
@@ -254,6 +255,46 @@ for (const driver of ['postgres', 'firestore'] as const) {
       });
       expect(reaffirmed).toMatchObject({ id: legacyFuture.id, year: 2026, ownerConfirmed: true });
       expect((await labels()).get(person.id)).toBe('27 November · tomorrow');
+
+      if (pg) {
+        const source = await read.getContact(corrected.contactId);
+        if (!source) throw new Error('Missing synthetic merge source');
+        const targetId = personId(1); // The rejected future date left this person without a birthday.
+        expect(await read.listOccasions(targetId)).toEqual([]);
+        expect(
+          await updatePersonOccasion(
+            commands,
+            corrected.id,
+            input({ month: 11, day: 27, year: 1916 }),
+          ),
+        ).toEqual({});
+        expect(await mergePeople(pg.db, source.id, targetId)).toEqual({});
+        expect(await read.getContact(source.id)).toBeNull();
+        expect(await read.getContact(targetId)).toMatchObject({
+          id: targetId,
+          aliases: [source.name],
+        });
+        const merged = await read.listOccasions(targetId);
+        expect(merged).toEqual([
+          expect.objectContaining({ id: corrected.id, day: 27, year: 1916, ownerConfirmed: true }),
+        ]);
+        for (const day of [26, 27]) {
+          const replay = await pg.saveOccasion({
+            agentId,
+            contactId: targetId,
+            kind: 'birthday',
+            month: 11,
+            day,
+            year: 1981,
+            originTrust: 'assistant',
+            quarantined: true,
+            source: 'extraction',
+          });
+          expect(replay).toMatchObject({ saved: false, occasion: { id: corrected.id } });
+        }
+        expect(await read.listOccasions(targetId)).toEqual(merged);
+        expect((await labels()).get(targetId)).toBe('27 November · turns 110 tomorrow');
+      }
 
       if (process.env.C4_AGE_READBACK === '1') {
         const readback = await Promise.all(
