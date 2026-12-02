@@ -11,7 +11,14 @@ import {
   explicitlyDisallowsTools,
   isConversationLocalContext,
 } from './conversation-local-context.js';
-import { detectFutureWatchIntent } from './future-watch-intent.js';
+import { detectFutureWatchIntent, namedWatchCancellation } from './future-watch-intent.js';
+
+export {
+  detectFutureWatchIntent,
+  namedWatchCancellation,
+  normalizeWatchTopic,
+} from './future-watch-intent.js';
+
 import { detectLiveLookup } from './live-lookup.js';
 import { occasionMutationTool } from './occasion-correction.js';
 import { detectPersonalReadRequest } from './read-intent.js';
@@ -663,6 +670,7 @@ function scopesFor(text: string): OwnerIntentScope[] {
   // present-state questions, so quoted mail or a historical watch cannot grant
   // this scope.
   if (detectFutureWatchIntent(text)) scopes.add('watch_create');
+  if (namedWatchCancellation(text)) scopes.add('personal_write');
   const sendVerbs = '(?:send|email|reply|text|message|invite|respond|rsvp|forward|contact)';
   if (ownerRequestedPhoneCall(text)) scopes.add('phone_call');
   if (affirmativeAction(text, sendVerbs) || orderedReadThenSend(text, sendVerbs))
