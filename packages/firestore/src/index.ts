@@ -209,6 +209,7 @@ export { FirestoreVoiceContextRepository } from './voice-context.js';
 export { FirestoreVoiceProfileRepository } from './voice-profile.js';
 export { FirestoreVoiceSamplePurgeRepository } from './voice-purge.js';
 export { FirestoreWatchRepository } from './watches.js';
+export * from './weekly-care-plans.js';
 export { FirestoreWorkspaceAnomalyRepository } from './workspace-anomalies.js';
 export { FirestoreWorkspaceCapabilityRepository } from './workspace-capabilities.js';
 export { FirestoreWorkspaceFileLookup } from './workspace-files.js';

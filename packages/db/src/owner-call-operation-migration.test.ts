@@ -321,28 +321,26 @@ beforeAll(async () => {
     const expectedSavedPlacesHash = createHash('sha256')
       .update(await readFile(join(folder, '0145_saved_places.sql')))
       .digest('hex');
-    const expectedHandoffHash = createHash('sha256')
-      .update(await readFile(join(folder, '0146_household_handoffs.sql')))
-      .digest('hex');
-    const expectedFamilyOccasionHash = createHash('sha256')
-      .update(await readFile(join(folder, '0147_family_occasion_deceased.sql')))
-      .digest('hex');
-    const expectedAttributionHash = createHash('sha256')
-      .update(await readFile(join(folder, '0148_google_household_attribution.sql')))
-      .digest('hex');
-    const expectedCalendarConsentHash = createHash('sha256')
-      .update(await readFile(join(folder, '0149_household_calendar_consents.sql')))
-      .digest('hex');
-    const expectedSchoolRhythmsHash = createHash('sha256')
-      .update(await readFile(join(folder, '0150_school_rhythms.sql')))
-      .digest('hex');
-    const expectedFinalHash = createHash('sha256')
-      .update(await readFile(join(folder, '0151_commitment_digest_mentions.sql')))
-      .digest('hex');
-    expect(journal.entries.at(-1)?.tag).toBe('0151_commitment_digest_mentions');
+    const expectedIntegrationTags = [
+      '0146_household_handoffs',
+      '0147_family_occasion_deceased',
+      '0148_google_household_attribution',
+      '0149_household_calendar_consents',
+      '0150_school_rhythms',
+      '0151_commitment_digest_mentions',
+      '0152_weekly_care_plans',
+    ];
+    expect(journal.entries.slice(-7).map(({ tag }) => tag)).toEqual(expectedIntegrationTags);
+    const expectedIntegrationHashes = await Promise.all(
+      expectedIntegrationTags.map(async (tag) =>
+        createHash('sha256')
+          .update(await readFile(join(folder, `${tag}.sql`)))
+          .digest('hex'),
+      ),
+    );
     const [endpoint] = await client`
       SELECT hash FROM drizzle.__drizzle_migrations ORDER BY id DESC LIMIT 1`;
-    expect(endpoint?.hash).toBe(expectedFinalHash);
+    expect(endpoint?.hash).toBe(expectedIntegrationHashes.at(-1));
     const [ledgerCount] =
       await client`SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations`;
     expect(ledgerCount?.count).toBe(journal.entries.length);
@@ -350,7 +348,7 @@ beforeAll(async () => {
       SELECT hash,created_at::text AS "createdAt"
       FROM drizzle.__drizzle_migrations ORDER BY id`;
     expect(ledgerBeforeRerun).toHaveLength(journal.entries.length);
-    expect(ledgerBeforeRerun.slice(-18).map(({ hash }) => hash)).toEqual([
+    expect(ledgerBeforeRerun.slice(-19).map(({ hash }) => hash)).toEqual([
       expectedOwnerMemoryHash,
       expectedWitnessHash,
       expectedCalendarHash,
@@ -363,12 +361,7 @@ beforeAll(async () => {
       expectedHouseholdCalendarHash,
       expectedHomeWeatherHash,
       expectedSavedPlacesHash,
-      expectedHandoffHash,
-      expectedFamilyOccasionHash,
-      expectedAttributionHash,
-      expectedCalendarConsentHash,
-      expectedSchoolRhythmsHash,
-      expectedFinalHash,
+      ...expectedIntegrationHashes,
     ]);
     await client.end();
     client = undefined;

@@ -18,7 +18,10 @@ import type { SavedPlaceRecord } from './saved-places.js';
 import type { SchoolRhythmRecord } from './school-rhythm.js';
 import type { Signal } from './signals.js';
 
+import type { WeeklyCarePlanRecord } from './weekly-care-plan.js';
+
 export interface Records {
+  weeklyCarePlans: { id: string; agentId: string; revision: string; record: WeeklyCarePlanRecord };
   savedPlaces: SavedPlaceRecord;
   schoolRhythms: { id: string; agentId: string; revision: string; record: SchoolRhythmRecord };
   householdHandoffs: HouseholdHandoffRecord;

@@ -199,6 +199,8 @@ export * from './voice-context.js';
 export * from './voice-profile.js';
 export * from './voice-purge.js';
 export * from './watches.js';
+export * from './weekly-care-plan.js';
+export * from './weekly-review.js';
 export * from './workspace-anomalies.js';
 export * from './workspace-capabilities.js';
 export * from './workspace-files.js';
