@@ -95,7 +95,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | B3  | Reliable iPhone calendar snapshots                                     | 1     | M    | —          | open                                                          |
 | B4  | iPhone Contacts import (opt-in)                                        | 4     | M    | C4         | open                                                          |
 | B5  | Places and home-place weather fallback                                 | 1     | M    | —          | in progress (Home and Saved places local)                     |
-| B6  | Weather at each outdoor event's place and time                         | 1     | S    | B5         | open                                                          |
+| B6  | Weather at each outdoor event's place and time                         | 1     | S    | B5         | in review (owner-selected calendars and saved venues)         |
 | B7  | News profile and feeds; public reads without approval                  | 4     | M    | —          | open                                                          |
 | B8  | HealthKit sleep and activity (opt-in)                                  | 4     | L    | G2         | open                                                          |
 | B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | open                                                          |
