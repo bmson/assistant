@@ -1,5 +1,6 @@
 import type { BirthdayGiftReference, BirthdayGiftTarget } from './birthday-gift-idea.js';
 import type { BriefingDelivery } from './briefing-delivery.js';
+import type { GroundedBill, GroundedBillWindow } from './grounded-bill.js';
 /**
  * The owner's Notifications chat: where background work without a chat of its
  * own reports. It is created on first use, and concurrent first uses converge
@@ -61,6 +62,7 @@ export interface OwnerNoticeDecisionFenceInput {
   requiredSuggestionSourceRefs: readonly string[];
   deliveries?: readonly BriefingDelivery[];
   birthdayGift?: BirthdayGiftReference;
+  groundedBill?: { bill: GroundedBill; window: GroundedBillWindow };
   securityIncidents: readonly { incidentId: string; revision: number }[];
 }
 
@@ -71,5 +73,6 @@ export type OwnerNoticeDecisionFenceResult =
       inactiveBirthdayGift?: true;
       inactiveSuggestionSourceRefs: string[];
       inactiveDeliveryKeys?: string[];
+      inactiveGroundedBill?: true;
       inactiveSecurityIncidents: Array<{ incidentId: string; revision: number }>;
     };

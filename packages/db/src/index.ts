@@ -8,7 +8,11 @@ export { createPostgresApplicationConfirmationRepository } from './application-c
 export { createPostgresApprovalPolicyRepository } from './approval-policy-repository.js';
 export { createPostgresApprovalRepository } from './approval-repository.js';
 export { createPostgresAuditInvestigationRepository } from './audit-investigation-repository.js';
-export { readPostgresEmailBillStatus } from './bill-email-evidence.js';
+export {
+  readPostgresEmailBillStatus,
+  readPostgresGroundedBill,
+  readPostgresGroundedBillNomination,
+} from './bill-email-evidence.js';
 export {
   lockPostgresBirthdayGiftPreferences,
   readPostgresBirthdayGift,
