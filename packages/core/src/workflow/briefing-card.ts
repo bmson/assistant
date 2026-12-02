@@ -45,6 +45,8 @@ export interface BriefingAgendaItem {
 
 export interface BriefingListItem {
   title: string;
+  source?: { href: string };
+  invitationEmailReply?: import('@assistant/persistence').InvitationEmailReplyAnchor;
   detail?: string;
   /** A short right-aligned tag: an approval code, a date, a count. */
   meta?: string;

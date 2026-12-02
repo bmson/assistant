@@ -210,6 +210,10 @@ export function proxy(request: NextRequest) {
     /^\/api\/mobile\/v1\/cards\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   const chatMessagePath =
     /^\/api\/mobile\/v1\/chats\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/messages\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const invitationRsvpPath =
+    /^\/api\/mobile\/v1\/chats\/[0-9a-f-]{36}\/messages\/(?:briefing(?::|%3a))?[0-9a-f-]{36}\/invitation-rsvp$/i.test(
+      path,
+    );
   const securityReviewIdPath = /^\/api\/mobile\/v1\/security-reviews\/([^/]+)$/;
   if (
     path.startsWith('/api/auth/') ||
@@ -232,6 +236,7 @@ export function proxy(request: NextRequest) {
     (path === '/api/mobile/v1/connections/google-calendar/flow' &&
       ['GET', 'DELETE'].includes(request.method)) ||
     // Passkey owner auth; each route returns 404 unless OWNER_AUTH_MODE=passkey.
+    (invitationRsvpPath && ['GET', 'POST'].includes(request.method)) ||
     (path.startsWith('/api/owner/') && ['GET', 'POST', 'DELETE'].includes(request.method)) ||
     (['/setup', '/signin', '/security'].includes(path) && request.method === 'GET') ||
     (path === '/api/health' && request.method === 'GET') ||

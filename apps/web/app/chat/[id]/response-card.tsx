@@ -84,6 +84,7 @@ import { requestCardPolling } from './card-refresh-events';
 import { CardRefreshReceiptStorageError, submitCardRefresh } from './card-refresh-operations';
 import { CardSteps, cardStepsOf } from './card-steps';
 import { type CardRefreshAttempt, cardIsRefreshing } from './generated-card-state';
+import { InvitationRsvp } from './invitation-rsvp';
 import { RouteCard } from './route-card';
 import { savedMailDateLabel } from './saved-mail-date';
 import { ScoreboardCard } from './scoreboard-card';
@@ -647,7 +648,25 @@ function BriefingWeather({ section }: { section: Raw }) {
   );
 }
 
-function BriefingList({ section }: { section: Raw }) {
+function sourceMessageLink(value: unknown) {
+  const href = str(rec(value)?.href);
+  if (!/^https:\/\/mail\.google\.com\/mail\/u\/0\/#all\/[\w%-]+$/.test(href)) return null;
+  return (
+    <a className="block text-xs text-muted underline" href={href} target="_blank" rel="noreferrer">
+      Open source message
+    </a>
+  );
+}
+
+function BriefingList({
+  section,
+  conversationId,
+  messageId,
+}: {
+  section: Raw;
+  conversationId?: string;
+  messageId?: string;
+}) {
   return (
     <div>
       <BriefingHeading>{str(section.title)}</BriefingHeading>
@@ -665,6 +684,16 @@ function BriefingList({ section }: { section: Raw }) {
                   <span className="block text-xs text-muted [overflow-wrap:anywhere]">
                     {str(item.detail)}
                   </span>
+                ) : null}
+                {sourceMessageLink(item.source)}
+                {conversationId &&
+                messageId &&
+                /^[a-f0-9]{64}$/.test(str(rec(item.invitationEmailReply)?.signalId)) ? (
+                  <InvitationRsvp
+                    conversationId={conversationId}
+                    messageId={messageId}
+                    signalId={str(rec(item.invitationEmailReply)?.signalId)}
+                  />
                 ) : null}
               </span>
               {str(item.meta) ? (
@@ -868,7 +897,17 @@ function SharedCalendarDisclosure({ path, timeZone }: { path: string; timeZone: 
   );
 }
 
-function BriefingCard({ data, timeZone }: { data: Raw; timeZone: string }) {
+function BriefingCard({
+  data,
+  timeZone,
+  conversationId,
+  messageId,
+}: {
+  data: Raw;
+  timeZone: string;
+  conversationId?: string;
+  messageId?: string;
+}) {
   const sections = recs(data.sections).filter(validBriefingSection);
   return (
     <CardShell icon={Sun} label={['Briefing', str(data.date)].filter(Boolean).join(' · ')}>
@@ -889,7 +928,14 @@ function BriefingCard({ data, timeZone }: { data: Raw; timeZone: string }) {
             case 'weather':
               return <BriefingWeather key={key} section={section} />;
             default:
-              return <BriefingList key={key} section={section} />;
+              return (
+                <BriefingList
+                  key={key}
+                  section={section}
+                  conversationId={conversationId}
+                  messageId={messageId}
+                />
+              );
           }
         })}
       </div>
@@ -2993,6 +3039,7 @@ function ResponseCardView({
   data,
   timeZone,
   conversationId,
+  messageId,
   formSessionScope,
   formDraft,
   formError,
@@ -3006,6 +3053,7 @@ function ResponseCardView({
   data: Raw;
   timeZone: string;
   conversationId?: string;
+  messageId?: string;
   formSessionScope?: string;
   formDraft?: CardFormDraft | null;
   formError?: string | null;
@@ -3032,7 +3080,12 @@ function ResponseCardView({
           data={data}
         />
       ) : (
-        <BriefingCard data={data} timeZone={timeZone} />
+        <BriefingCard
+          data={data}
+          timeZone={timeZone}
+          conversationId={conversationId}
+          messageId={messageId}
+        />
       );
     case 'route':
       return (
@@ -3679,6 +3732,7 @@ export function ResponseCards({
   cards,
   timeZone,
   conversationId,
+  messageId,
   formSessionScope,
   formDraft,
   formError,
@@ -3692,6 +3746,7 @@ export function ResponseCards({
   cards: Raw[];
   timeZone: string;
   conversationId?: string;
+  messageId?: string;
   formSessionScope?: string;
   formDraft?: CardFormDraft | null;
   formError?: string | null;
@@ -3736,6 +3791,7 @@ export function ResponseCards({
           data={card}
           timeZone={timeZone}
           conversationId={conversationId}
+          messageId={messageId}
           formSessionScope={formSessionScope}
           formDraft={formDraft}
           formError={formError}
@@ -3759,6 +3815,7 @@ export function ResponseCards({
                 data={card}
                 timeZone={timeZone}
                 conversationId={conversationId}
+                messageId={messageId}
                 formSessionScope={formSessionScope}
                 formDraft={formDraft}
                 formError={formError}

@@ -21,6 +21,7 @@ export interface StagedBrowserJob extends ToolExecutionIdentity {
 }
 
 export interface ToolContext {
+  invitationRsvp?: import('@assistant/persistence').InvitationRsvpSendBinding;
   taskId: string;
   /** Lease token from the currently claimed durable task, when running one. */
   taskLeaseToken?: string | null;

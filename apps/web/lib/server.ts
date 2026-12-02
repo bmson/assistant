@@ -148,6 +148,10 @@ import {
 import { documentStats } from '@assistant/core/memory/document-catalog';
 import { createConnectedModelProviders, ModelRouter } from '@assistant/core/model-router';
 import {
+  readInvitationRsvp,
+  requestInvitationRsvp,
+} from '@assistant/core/workflow/invitation-rsvp';
+import {
   goalAutomationCadence,
   goalAutomationInstruction,
   nextRun,
@@ -167,6 +171,7 @@ import {
   createPostgresEstimatedCostApprovalRepository,
   createPostgresEstimatedCostQuotePreparer,
   createPostgresEstimatedCostTurnParking,
+  createPostgresExecutionPersistence,
   createPostgresGeneratedCardRepository,
   createPostgresGoogleCalendarConnectionRepository,
   createPostgresHomeWeatherRepository,
@@ -248,6 +253,7 @@ import {
   readPrivacyErasureFence,
 } from '@assistant/firestore';
 import { FirestoreSkillLibraryRepository } from '@assistant/firestore/skill-library';
+import type { InvitationRsvpChoice, InvitationRsvpScope } from '@assistant/persistence';
 import {
   allowsManualMcpCredential,
   embeddingSpaceIdentityKey,
@@ -1979,6 +1985,34 @@ function getFirestoreChatApplication() {
 
 export function embedFirestoreSkillText(text: string): Promise<number[]> {
   return getFirestoreChatApplication().embedSkillText(text);
+}
+
+export async function savedInvitationRsvp(
+  scope: InvitationRsvpScope,
+  choice?: InvitationRsvpChoice,
+) {
+  const config = loadConfig();
+  const firestore = config.PERSISTENCE_DRIVER === 'firestore';
+  if (
+    choice &&
+    (config.RESTORE_REHEARSAL ||
+      config.ASSISTANT_RELEASE_WRITES_PAUSED ||
+      (!firestore && config.POSTGRES_SOURCE_WRITES_FENCED))
+  )
+    return null;
+  const ports = firestore
+    ? createFirestoreExecutionPersistence(
+        getFirestoreInstallationStore(),
+        config.FIRESTORE_AGENT_ID,
+        parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
+      )
+    : createPostgresExecutionPersistence(getDb());
+  const owner = firestore
+    ? config.FIRESTORE_AGENT_ID
+    : await assertPostgresInstallationOwner(getDb());
+  return choice
+    ? requestInvitationRsvp(ports, owner, { scope, choice }, new Date())
+    : readInvitationRsvp(ports, owner, scope);
 }
 
 export function getChatApplication() {

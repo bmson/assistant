@@ -2270,6 +2270,19 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         return receipt
     }
 
+    func invitationRsvp(conversationId: String, messageId: String, signalId: String, choice: String?) async throws -> InvitationRsvpReadback {
+        let url = configuration.baseURL
+            .appending(path: "api/mobile/v1/chats/\(conversationId)/messages/\(messageId)/invitation-rsvp")
+            .appending(queryItems: [URLQueryItem(name: "signalId", value: signalId)])
+        var request = makeRequest(url: url)
+        if let choice {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            request.httpBody = try JSONEncoder().encode(["choice": choice])
+        }
+        return try await perform(request, as: InvitationRsvpReadback.self)
+    }
+
     func acknowledgeMessageDelivery(conversationId: String, messageId: String) async throws {
         guard let clientID else { throw APIError.invalidResponse }
         var request = makeRequest(

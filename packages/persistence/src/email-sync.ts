@@ -1,6 +1,8 @@
 import { Buffer } from 'node:buffer';
 import type { AppendMessageInput } from './contracts.js';
 import type { InvitationAdmission } from './invitation-email.js';
+import type { InvitationEmailReplyAnchor } from './invitation-reminder.js';
+import type { InvitationRsvpScope } from './invitation-rsvp.js';
 import type { InvitationResponseCheckpoint, InvitationSignal } from './invitation-signal.js';
 import type { Records } from './records.js';
 import type {
@@ -455,6 +457,11 @@ export interface EmailSyncRepository {
   readonly kind: 'email-sync-repository';
   /** Privacy-erasure generation captured before provider-backed source reads. */
   privacyObservationFence?(agentId: string): Promise<string | null>;
+  /** Confirm the owner-scoped receipt for a reminder on the exact saved message. */
+  readInvitationRsvpDelivery?(
+    agentId: string,
+    scope: InvitationRsvpScope,
+  ): Promise<InvitationEmailReplyAnchor | null>;
   /** Find a unique current admitted invitation for the exact owner thread. */
   currentInvitation?(
     agentId: string,
@@ -462,6 +469,7 @@ export interface EmailSyncRepository {
   ): Promise<{
     invitation: InvitationSignal;
     providerMessageId: string;
+    emailReplySubject?: string;
     privacyGeneration: string | null;
   } | null>;
   /** Recheck owner, revision and consent under the same fence as ordinary admission. */

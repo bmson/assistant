@@ -2903,6 +2903,29 @@ final class AppModel {
         }
     }
 
+    func invitationRsvp(messageId: String, signalId: String, choice: String? = nil) async -> InvitationRsvpReadback? {
+        guard let client, let conversationId,
+              messages.contains(where: { $0.id == messageId && $0.isDurableLogRow }) else { return nil }
+        let version = connectionVersion
+        let ownerId = bootstrap?.identity.id
+        let result: InvitationRsvpReadback?
+        do {
+            result = try await client.invitationRsvp(
+                conversationId: conversationId, messageId: messageId, signalId: signalId, choice: choice
+            )
+        } catch {
+            guard choice != nil, !Task.isCancelled,
+                  connectionIsCurrent(client, version: version),
+                  self.conversationId == conversationId, bootstrap?.identity.id == ownerId else { return nil }
+            result = try? await client.invitationRsvp(
+                conversationId: conversationId, messageId: messageId, signalId: signalId, choice: nil
+            )
+        }
+        guard connectionIsCurrent(client, version: version),
+              self.conversationId == conversationId, bootstrap?.identity.id == ownerId else { return nil }
+        return result
+    }
+
     func hideMessage(_ message: ChatMessage) async {
         guard let client, let conversationId, message.isDurableLogRow else { return }
         guard let index = messages.firstIndex(where: { $0.id == message.id }) else { return }

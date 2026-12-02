@@ -44,6 +44,7 @@ export function approvalRule(toolName: string, payload: unknown): RememberedAppr
     );
   }
   if (toolName === 'gmail.send') {
+    if (args.invitationRsvpMailbox !== undefined) return null;
     if (
       !Array.isArray(args.to) ||
       args.to.length === 0 ||
