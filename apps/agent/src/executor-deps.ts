@@ -7,14 +7,19 @@ import {
 } from '@assistant/config/google-calendar';
 import { type ExecutorDeps, firestoreCodeJobUnavailable } from '@assistant/core';
 import { mapKitCredentials } from '@assistant/core/maps';
+import { createScheduledNewsSearch } from '@assistant/core/workflow/saved-news-search';
 import {
   assertPostgresInstallationOwner,
   createPostgresHouseholdCalendarConsentRepository,
   createPostgresSavedPlacesRepository,
+  createPostgresScheduleRepository,
 } from '@assistant/db';
 import {
+  assertFirestoreInstallationOwner,
   createFirestoreHouseholdCalendarConsentRepository,
   createFirestoreSavedPlacesRepository,
+  FirestoreOwnerAuthRepository,
+  FirestoreScheduleRepository,
 } from '@assistant/firestore';
 import { calendarModule, googleModule } from '@assistant/modules';
 import {
@@ -22,6 +27,8 @@ import {
   finalChannelDelivery,
   finalChannelDeliveryReport,
   readPhoneCalendars,
+  savedNewsSearchOccurrence,
+  savedNewsSearchScope,
 } from '@assistant/persistence';
 import {
   gmailThreadHeadReader,
@@ -52,6 +59,65 @@ export function approvalNoticeEmail(
     '',
     'Approve or deny it on the Approvals page of the dashboard, or reply to my text message with YES or NO and the code. I will continue with the listed actions after your decision.',
   ].join('\n');
+}
+
+function savedNewsSearchForAgent(deps: AgentDeps) {
+  const { config, db, firestoreStore: store } = deps;
+  if (!deps.persistence) return undefined;
+  const execution = deps.persistence.executionContext;
+  return createScheduledNewsSearch({
+    db,
+    dispatcher: deps.dispatcher,
+    repository: store
+      ? new FirestoreScheduleRepository(store)
+      : createPostgresScheduleRepository(db),
+    async ownerScope(agentId) {
+      if (
+        config.RESTORE_REHEARSAL ||
+        config.ASSISTANT_RELEASE_WRITES_PAUSED ||
+        (!store && config.POSTGRES_SOURCE_WRITES_FENCED)
+      )
+        return null;
+      let storage: string[];
+      const ownerEpoch: string[] = [config.OWNER_AUTH_MODE];
+      if (store) {
+        if (agentId !== config.FIRESTORE_AGENT_ID) return null;
+        await assertFirestoreInstallationOwner(store, agentId);
+        if (!store.projectId || store.installationId !== config.ASSISTANT_WORKSPACE_ID) return null;
+        storage = ['firestore', store.projectId, store.databaseId ?? '(default)'];
+        if (config.OWNER_AUTH_MODE === 'passkey') {
+          const state = await new FirestoreOwnerAuthRepository(store).state();
+          if (!state.claimedAt) return null;
+          ownerEpoch.push(state.claimedAt.toISOString(), String(state.sessionGeneration));
+        }
+      } else {
+        await assertPostgresInstallationOwner(db, agentId);
+        const database = new URL(config.DATABASE_URL);
+        storage = ['postgres', database.host, database.pathname];
+      }
+      return savedNewsSearchScope({
+        installationId: config.ASSISTANT_WORKSPACE_ID,
+        ownerEmail: config.OWNER_EMAIL,
+        storage,
+        ownerEpoch,
+      });
+    },
+    async isTaskCurrent(task) {
+      const latest = await execution.getTask(task.agentId, task.id);
+      const actual = savedNewsSearchOccurrence(latest?.trigger);
+      const expected = savedNewsSearchOccurrence(task.trigger);
+      return (
+        !!actual &&
+        !!expected &&
+        actual.occurrenceId === expected.occurrenceId &&
+        actual.newsSearchRevision === expected.newsSearchRevision &&
+        latest?.status === 'running' &&
+        latest.leaseToken === task.leaseToken &&
+        !!latest.lockedUntil &&
+        latest.lockedUntil.getTime() > Date.now()
+      );
+    },
+  });
 }
 
 /**
@@ -183,6 +249,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
           }),
       ),
     dispatcher: deps.dispatcher,
+    savedNewsSearch: savedNewsSearchForAgent(deps),
     workspace: deps.workspace,
     documentProcessor: deps.documentProcessor,
     // Prefer the bot client, falling back to the portable calendar-only module.
