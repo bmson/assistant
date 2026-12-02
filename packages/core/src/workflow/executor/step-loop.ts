@@ -5073,6 +5073,10 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
         readRequest,
         groundingCorpus: state.untrustedContext ? undefined : ambientBlock,
         lookupContext,
+        reminderToolAvailable:
+          !readAnswerTurn &&
+          !airportClarificationTurn &&
+          toolDefs.some(({ name }) => name === 'reminder.create'),
       },
     );
   }
