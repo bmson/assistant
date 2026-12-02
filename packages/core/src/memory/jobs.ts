@@ -932,6 +932,7 @@ export async function runCodeJob(
           heartbeat: deps.heartbeat,
           ...(health && deps.persistence ? { health, graphSync: deps.persistence.graphSync } : {}),
           canaries: deps.persistence?.proactiveCanaries,
+          googleCalendarConnection: persistence?.googleCalendarConnection,
           readTotals: persistence ? () => persistence.costs.totals() : undefined,
           ownerTimeZone: persistence
             ? async () => {

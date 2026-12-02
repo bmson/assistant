@@ -262,6 +262,7 @@ import {
   fetchHouseholdCalendarDetails,
   fetchHouseholdCalendarRoster,
   GoogleClient,
+  readFamilyOccasionCalendar,
 } from '@assistant/tools/modules/google';
 import {
   GcsWorkspaceStore,
@@ -522,7 +523,9 @@ export async function startFirestoreGoalWork(id: string) {
 // these ports without introducing a second persistence composition boundary.
 export {
   assertPostgresInstallationOwner,
+  createPostgresFamilyOccasionWriter,
   createPostgresOwnerEditorOperationRepository,
+  createPostgresProfilePeopleReadRepository,
 } from '@assistant/db';
 
 /** Use only the caller's already fenced leased read handle, including pool-max-one installations. */
@@ -2364,6 +2367,37 @@ export function getGoogleHouseholdCalendarService() {
       };
     },
     googleHouseholdExtendedPurposesReady(loadConfig()),
+  );
+}
+
+/** B2's current personal connection and Household settings are the read authority. */
+export async function getFamilyOccasionCalendarClaims(ownerId: string) {
+  const { repository, oauth } = googleCalendarConnectionRuntime();
+  if (!oauth) return { events: [], status: 'unavailable' } as const;
+  return readFamilyOccasionCalendar(
+    repository,
+    (connectionId, assertCurrent) =>
+      new GoogleClient({
+        clientId: '',
+        clientSecret: '',
+        refreshToken: '',
+        tokenProvider: {
+          cursorSecret: '',
+          authorizeRequest: assertCurrent,
+          accessToken: async (forceRefresh, rejectedAccessToken) => {
+            await assertCurrent();
+            return getGoogleCalendarAccessToken({
+              config: oauth,
+              repository,
+              ownerId,
+              expectedConnectionId: connectionId,
+              forceRefresh,
+              rejectedAccessToken,
+            });
+          },
+        },
+      }),
+    ownerId,
   );
 }
 

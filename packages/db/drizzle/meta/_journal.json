@@ -1030,6 +1030,13 @@
       "when": 1795711047896,
       "tag": "0146_household_handoffs",
       "breakpoints": true
+    },
+    {
+      "idx": 147,
+      "version": "7",
+      "when": 1795713930481,
+      "tag": "0147_family_occasion_deceased",
+      "breakpoints": true
     }
   ]
 }
