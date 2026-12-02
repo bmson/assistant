@@ -17,6 +17,7 @@ import {
   messages,
   postgresPrivacyObservationFence,
   proactiveMoments,
+  readPostgresGroundedBillNomination,
   readPostgresSavedBriefing,
   securityIncidentAttention,
   securityIncidents,
@@ -36,6 +37,7 @@ import type {
 import {
   briefingDeliveryFromSource,
   briefingMessageKey,
+  groundedBillMorning,
   morningCommitmentIsCurrent,
   morningCommitmentSourceIds,
   parseSignal,
@@ -925,6 +927,29 @@ export async function postOwnerNoticeWithDecisionFence(
         inactiveMorningCommitmentIds.push(expected.id);
       }
     }
+    const grounded = input.groundedBill;
+    let inactiveGroundedBill = false;
+    if (grounded) {
+      const [previous] = await tx
+        .select({ id: proactiveMoments.id })
+        .from(proactiveMoments)
+        .where(
+          and(
+            eq(proactiveMoments.agentId, input.agentId),
+            eq(proactiveMoments.momentKey, grounded.bill.momentKey),
+          ),
+        );
+      const current = previous
+        ? null
+        : await readPostgresGroundedBillNomination(tx, input.agentId, {
+            ...grounded.window,
+            now: new Date(),
+          });
+      inactiveGroundedBill =
+        current?.revision !== grounded.bill.revision ||
+        current?.momentKey !== grounded.bill.momentKey ||
+        !groundedBillMorning({ ...grounded.window, now: new Date() });
+    }
     const publicationNow = new Date();
     for (const row of pendingSuggestionWindows) {
       if (
@@ -937,7 +962,8 @@ export async function postOwnerNoticeWithDecisionFence(
       inactiveSuggestionSourceRefs.length ||
       inactiveSecurityIncidents.length ||
       inactiveDeliveryKeys.length ||
-      inactiveMorningCommitmentIds.length
+      inactiveMorningCommitmentIds.length ||
+      inactiveGroundedBill
     )
       return {
         status: 'stale',
@@ -945,6 +971,7 @@ export async function postOwnerNoticeWithDecisionFence(
         inactiveSecurityIncidents,
         ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
         ...(inactiveMorningCommitmentIds.length ? { inactiveMorningCommitmentIds } : {}),
+        ...(inactiveGroundedBill ? { inactiveGroundedBill: true } : {}),
       } as const;
 
     const txDb = tx as unknown as Db;
@@ -989,6 +1016,16 @@ export async function postOwnerNoticeWithDecisionFence(
           deliveredAt: input.now,
         })),
       );
+    }
+    if (grounded) {
+      await tx.insert(proactiveMoments).values({
+        agentId: input.agentId,
+        kind: 'bill-due',
+        momentKey: grounded.bill.momentKey,
+        summary: 'Invoice due this morning',
+        pinged: false,
+        deliveredAt: publicationNow,
+      });
     }
     if (!message) throw new Error('Briefing publication could not be verified');
     return { status: 'posted', conversationId, messageId: message.id } as const;

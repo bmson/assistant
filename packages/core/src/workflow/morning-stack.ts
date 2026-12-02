@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import {
   type BriefingDelivery,
   commitmentIsActive,
+  type GroundedBill,
   morningCommitmentSourceIds,
   ownerLocalDay,
   type Records,
@@ -51,12 +52,31 @@ export function selectMorningStack(input: {
   now: Date;
   timeZone: string;
   deliveries: readonly BriefingDelivery[];
+  groundedBill: GroundedBill | null;
   commitments: readonly Records['commitments'][];
   calendar: readonly EventSalience[];
   displayEvent: (event: BriefingCalendarEvent) => BriefingCalendarEvent;
 }) {
   const { now, timeZone } = input;
   const today = ownerLocalDay(timeZone, now);
+  // Preserve the due-this-morning invoice even when timed items fill the stack.
+  const bill = input.groundedBill;
+  const invoice = bill
+    ? [
+        moment(
+          bill.momentKey,
+          'email',
+          -Infinity,
+          `Invoice ${bill.invoice.invoiceId}`,
+          `${new Intl.NumberFormat('en-US', {
+            style: 'currency',
+            currency: bill.invoice.currency,
+          }).format(bill.invoice.amountMinor / 100)} due today · ${bill.invoice.issuer}`,
+          'Review the invoice.',
+          timeZone,
+        ),
+      ]
+    : [];
   const shipments = input.deliveries.map(({ momentKey, shipmentReference, deliveryDate }) =>
     moment(
       momentKey,
@@ -131,7 +151,7 @@ export function selectMorningStack(input: {
     },
   );
 
-  const ranked = [...shipments, ...commitments, ...calendarMoments].sort(
+  const ranked = [...invoice, ...shipments, ...commitments, ...calendarMoments].sort(
     (a, b) => a.due - b.due || a.part.data.id.localeCompare(b.part.data.id),
   );
   return [...new Map(ranked.map(({ part }) => [part.data.id, part])).values()].slice(0, MAX_CARDS);

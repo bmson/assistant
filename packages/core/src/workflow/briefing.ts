@@ -16,6 +16,7 @@ import {
   messages,
   proactiveMoments,
   readPostgresEmailBillStatus,
+  readPostgresGroundedBillNomination,
   readPostgresSavedBriefing,
   signals,
   tasks as taskTable,
@@ -33,6 +34,7 @@ import {
   DAILY_BRIEFING,
   deliveryMorning,
   type ExecutionPersistence,
+  groundedBillMorning,
   type OwnerNoticeDecisionFenceResult,
   parseSignal,
   resolveBookingLocalDateTime,
@@ -1133,7 +1135,13 @@ async function briefingDeliveriesFromSql(db: Db, agentId: string, now: Date, tim
 /** The briefing's portable stores; without them it reads and writes PostgreSQL. */
 type BriefingPersistence = Pick<
   ExecutionPersistence,
-  'executionContext' | 'ownerContext' | 'briefing' | 'suggestions' | 'ownerNotices' | 'emailSync'
+  | 'executionContext'
+  | 'ownerContext'
+  | 'briefing'
+  | 'suggestions'
+  | 'ownerNotices'
+  | 'emailSync'
+  | 'dream'
 >;
 
 /** The schedule records the original occurrence independently of worker start time. */
@@ -1256,6 +1264,20 @@ async function composeBriefing(
       result.outcome = { kind: 'aborted' };
       return result;
     }
+
+    const billWindow =
+      intendedDate && opts.taskId ? { day: intendedDate, timeZone: agent.timezone, now } : null;
+    let groundedBill =
+      billWindow && groundedBillMorning(billWindow)
+        ? await (portable
+            ? (deps.persistence?.dream?.billNomination(agent.id, billWindow) ??
+              Promise.resolve(null))
+            : readPostgresGroundedBillNomination(db, agent.id, billWindow)
+          ).catch(() => {
+            console.error('briefing: verified morning anticipation unavailable');
+            return null;
+          })
+        : null;
 
     // The calendar read is the one input that can fail noisily (an expired
     // grant, a provider outage): it degrades to no section rather than
@@ -1515,6 +1537,7 @@ async function composeBriefing(
             now,
             timeZone: agent.timezone,
             deliveries,
+            groundedBill,
             commitments: stackCommitments,
             calendar: calendar?.complete ? salient : [],
             displayEvent: displayCalendarEvent,
@@ -1632,6 +1655,7 @@ async function composeBriefing(
       });
     if (
       deliveries.length === 0 &&
+      !groundedBill &&
       !hasOtherNews(securityCandidates.length + (priorClaims?.length ?? 0))
     ) {
       result.outcome = quietOutcome;
@@ -1803,7 +1827,7 @@ async function composeBriefing(
         }),
       );
     }
-    if (deliveries.length === 0 && !hasOtherNews(claimedSecurity.length)) {
+    if (deliveries.length === 0 && !groundedBill && !hasOtherNews(claimedSecurity.length)) {
       result.outcome = quietOutcome;
       return result;
     }
@@ -1828,7 +1852,11 @@ async function composeBriefing(
       truncateAtBoundary(`${data.title}. ${data.summary}`, 240),
     );
     const shouldDraft = morningStack
-      ? selected.some(({ data }) => data.category !== 'email') && !hasPrivateBooking && !priorClaims
+      ? selected.some(
+          ({ data }) => data.category === 'calendar' || data.category === 'commitment',
+        ) &&
+        !hasPrivateBooking &&
+        !priorClaims
       : hasOtherNews(claimedSecurity.length);
     let composed: ObjectOutcome<z.infer<typeof BriefingSchema>> | null;
     try {
@@ -2118,7 +2146,10 @@ async function composeBriefing(
         card = buildCard();
         parts[0] = { type: 'data-card', data: card };
       }
-      if (morningStack && selected.some(({ data }) => data.category !== 'email')) {
+      if (
+        morningStack &&
+        selected.some(({ data }) => data.category === 'calendar' || data.category === 'commitment')
+      ) {
         const [currentCommitments, currentCalendar] = await Promise.all([
           selected.some(({ data }) => data.category === 'commitment')
             ? (portable?.ownerContext ?? createPostgresOwnerContextRepository(db))
@@ -2173,6 +2204,9 @@ async function composeBriefing(
                 ),
               }
             : {}),
+          ...(groundedBill && billWindow
+            ? { groundedBill: { bill: groundedBill, window: billWindow } }
+            : {}),
           now,
           observationFence,
           suggestionSourceRefs: [
@@ -2213,6 +2247,7 @@ async function composeBriefing(
         );
         result.openCommitments = life.commitments.length;
       }
+      if (publication.inactiveGroundedBill) groundedBill = null;
       const inactiveDeliveries = new Set(publication.inactiveDeliveryKeys);
       deliveries = deliveries.filter((delivery) => !inactiveDeliveries.has(delivery.momentKey));
       const inactiveRefs = new Set(publication.inactiveSuggestionSourceRefs);
@@ -2245,7 +2280,7 @@ async function composeBriefing(
       result.upcoming = upcoming.length;
       result.bookingCancellations = cancelledBookingProposals.length;
       result.securityIncidents = claimedSecurity.length;
-      if (deliveries.length === 0 && !hasOtherNews(claimedSecurity.length)) {
+      if (deliveries.length === 0 && !groundedBill && !hasOtherNews(claimedSecurity.length)) {
         result.outcome = quietOutcome;
         await settleSecurity(
           'unknown',
