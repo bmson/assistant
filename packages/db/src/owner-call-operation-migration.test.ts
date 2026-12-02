@@ -324,13 +324,29 @@ beforeAll(async () => {
     const expectedHandoffHash = createHash('sha256')
       .update(await readFile(join(folder, '0146_household_handoffs.sql')))
       .digest('hex');
-    const expectedFinalHash = createHash('sha256')
+    const expectedFamilyOccasionHash = createHash('sha256')
       .update(await readFile(join(folder, '0147_family_occasion_deceased.sql')))
       .digest('hex');
-    expect(journal.entries.at(-1)?.tag).toBe('0147_family_occasion_deceased');
+    const expectedAttributionHash =
+      '3de6874868e0c2ccd2f6f699b65dec63d15c00205a9eed3460ed7e74e35e17d5';
+    const expectedAttributionTime = 1795717725181;
+    expect(
+      createHash('sha256')
+        .update(await readFile(join(folder, '0148_google_household_attribution.sql')))
+        .digest('hex'),
+    ).toBe(expectedAttributionHash);
+    expect(journal.entries.at(-1)).toMatchObject({
+      idx: 148,
+      tag: '0148_google_household_attribution',
+      when: expectedAttributionTime,
+    });
     const [endpoint] = await client`
-      SELECT hash FROM drizzle.__drizzle_migrations ORDER BY id DESC LIMIT 1`;
-    expect(endpoint?.hash).toBe(expectedFinalHash);
+      SELECT hash, created_at::text AS "createdAt"
+      FROM drizzle.__drizzle_migrations ORDER BY id DESC LIMIT 1`;
+    expect(endpoint).toEqual({
+      hash: expectedAttributionHash,
+      createdAt: String(expectedAttributionTime),
+    });
     const [ledgerCount] =
       await client`SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations`;
     expect(ledgerCount?.count).toBe(journal.entries.length);
@@ -338,7 +354,7 @@ beforeAll(async () => {
       SELECT hash,created_at::text AS "createdAt"
       FROM drizzle.__drizzle_migrations ORDER BY id`;
     expect(ledgerBeforeRerun).toHaveLength(journal.entries.length);
-    expect(ledgerBeforeRerun.slice(-14).map(({ hash }) => hash)).toEqual([
+    expect(ledgerBeforeRerun.slice(-15).map(({ hash }) => hash)).toEqual([
       expectedOwnerMemoryHash,
       expectedWitnessHash,
       expectedCalendarHash,
@@ -352,7 +368,8 @@ beforeAll(async () => {
       expectedHomeWeatherHash,
       expectedSavedPlacesHash,
       expectedHandoffHash,
-      expectedFinalHash,
+      expectedFamilyOccasionHash,
+      expectedAttributionHash,
     ]);
     await client.end();
     client = undefined;
