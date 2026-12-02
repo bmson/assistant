@@ -5,8 +5,7 @@ import {
   type PulseRenewalCheck,
   type PulseRenewalFence,
   type PulseRepository,
-  RENEWAL_DIGEST_MESSAGE_PART,
-  renewalMomentKey,
+  renewalDigestMomentKey,
   type SignalRepository,
   type SubscriptionPriceChange,
 } from '@assistant/persistence';
@@ -82,7 +81,7 @@ async function currentFacts(
   reads: RenewalDigestReads,
   owner: Owner,
   now: Date,
-  onlyCycle?: string,
+  onlyCycles?: ReadonlySet<string>,
 ) {
   const groups = new Map<string, Map<string, RenewalFact>>();
   const today = ownerLocalDay(owner.timeZone, now);
@@ -132,7 +131,7 @@ async function currentFacts(
       fact.renewalDate,
       priceChange?.effectiveDate,
     );
-    if (onlyCycle !== undefined && key !== onlyCycle) continue;
+    if (onlyCycles && !onlyCycles.has(key)) continue;
     // A projected price is historical evidence. A withdrawn source cannot
     // create an ambiguity or displace a surviving canonical duplicate.
     if (priceChange && !(await resolveFence(reads, fact))) continue;
@@ -176,29 +175,37 @@ async function resolveFence(reads: RenewalDigestReads, fact: RenewalFact) {
 }
 
 /** The database adapter must supply reads from inside the notice admission transaction. */
-export async function recheckRenewal(
+export async function recheckRenewals(
   reads: RenewalDigestReads,
   owner: Owner,
-  fence: PulseRenewalFence,
+  fences: readonly PulseRenewalFence[],
   now: Date,
 ): Promise<PulseRenewalCheck> {
-  if (!(await reads.mayReadMail(owner.agentId))) return 'permission-revoked';
-  const key = cycle(
-    fence.issuer,
-    fence.subscriptionReference,
-    fence.renewalDate,
-    fence.renewalDate === null ? fence.priceChange.effectiveDate : null,
+  if (!(await reads.mayReadMail(owner.agentId))) return { status: 'permission-revoked' };
+  const keys = fences.map((fence) =>
+    cycle(
+      fence.issuer,
+      fence.subscriptionReference,
+      fence.renewalDate,
+      fence.renewalDate === null ? fence.priceChange.effectiveDate : null,
+    ),
   );
-  const group = (await currentFacts(reads, owner, now, key)).get(key);
-  if (group?.size !== 1) return 'stale-source';
-  const [fact] = group.values();
-  if (!fact || revisionOf(fact) !== fence.revision) return 'stale-source';
-  const current = await resolveFence(reads, fact);
-  return current?.signalId === fence.signalId &&
-    current.sourceId === fence.sourceId &&
-    current.providerMessageId === fence.providerMessageId
-    ? 'current'
-    : 'stale-source';
+  const groups = await currentFacts(reads, owner, now, new Set(keys));
+  const current: boolean[] = [];
+  for (const [index, fence] of fences.entries()) {
+    const group = groups.get(keys[index] ?? '');
+    const [fact] = group?.values() ?? [];
+    const resolved =
+      group?.size === 1 && fact && revisionOf(fact) === fence.revision
+        ? await resolveFence(reads, fact)
+        : null;
+    current.push(
+      resolved?.signalId === fence.signalId &&
+        resolved.sourceId === fence.sourceId &&
+        resolved.providerMessageId === fence.providerMessageId,
+    );
+  }
+  return { status: 'checked', current };
 }
 
 function inline(text: string): string {
@@ -255,6 +262,7 @@ export async function runRenewalDigest(
   if (!(await reads.mayReadMail(owner.agentId))) return { status: 'permission-revoked' };
   const groups = await currentFacts(reads, owner, now);
   const outcomes: RenewalOutcome[] = [];
+  const renewalDigest: { fence: PulseRenewalFence; text: string }[] = [];
   for (const group of groups.values()) {
     const [fact] = group.values();
     if (group.size !== 1 || !fact) {
@@ -266,6 +274,9 @@ export async function runRenewalDigest(
       outcomes.push({ status: 'missing-source' });
       continue;
     }
+    renewalDigest.push({ fence, text: renderRenewal(fact, fence) });
+  }
+  if (renewalDigest.length)
     outcomes.push(
       await admission.admitNotice({
         agentId: owner.agentId,
@@ -279,16 +290,12 @@ export async function runRenewalDigest(
         },
         moment: {
           kind: 'renewal',
-          key: renewalMomentKey(owner.agentId, fence),
-          summary: fact.renewalDate === null ? 'Price change' : 'Upcoming renewal',
+          key: renewalDigestMomentKey(owner.timeZone, now),
+          summary: 'Monthly renewals',
         },
-        notice: {
-          text: renderRenewal(fact, fence),
-          extraParts: [{ type: RENEWAL_DIGEST_MESSAGE_PART, data: {} }],
-        },
-        renewalSource: fence,
+        notice: { text: '**Monthly renewals**', extraParts: [] },
+        renewalDigest,
       }),
     );
-  }
   return { status: 'processed', outcomes };
 }

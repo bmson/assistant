@@ -72,7 +72,7 @@ The C2 renewal projection uses authenticated direct mail and retains the admitte
 
 ## Status board
 
-The D7 monthly renewal schedule starts disabled. After owner opt-in it runs at 09:00 local time on the first of each month and saves eligible source-linked notices in Notifications.
+The D7 monthly renewal schedule starts disabled. After owner opt-in it runs at 09:00 local time on the first of each month and saves one digest of eligible source-linked items in Notifications.
 
 The monthly digest includes standalone price changes supported by a readable, authenticated renewal email that states both prices. It displays the stated effective date when available and links to the exact admitted source.
 
