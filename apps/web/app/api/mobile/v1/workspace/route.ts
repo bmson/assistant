@@ -10,6 +10,7 @@ import { getAgentReadinessSource } from '@/lib/agent-readiness-source';
 import { capabilityStatus, getCapabilityDiagnostics } from '@/lib/capabilities';
 import { getFirestoreMobileWorkspace } from '@/lib/firestore-mobile-workspace';
 import { mobileAutomations } from '@/lib/mobile-automations';
+import { encodeMobileImportCursor } from '@/lib/mobile-workspace-pages';
 import { readMobileWorkspaceSection } from '@/lib/mobile-workspace-sections';
 import { getSelfRepairOverview } from '@/lib/self-repair-server';
 import {
@@ -222,7 +223,11 @@ export async function GET(request: Request): Promise<Response> {
               imports?.sourceAvailability.status === 'available'
                 ? !imports.sourcePagination.hasMore
                 : false,
-            nextCursor: imports?.sourcePagination.nextCursor ?? null,
+            nextCursor: encodeMobileImportCursor(
+              'import-sources',
+              ownerId,
+              imports?.sourcePagination.nextCursor,
+            ),
           },
           importFiles: {
             endpoint: '/api/mobile/v1/workspace/sections/import-files',
@@ -234,7 +239,11 @@ export async function GET(request: Request): Promise<Response> {
               imports?.filesAvailability.status === 'available'
                 ? !imports.filesPagination.hasMore
                 : false,
-            nextCursor: imports?.filesPagination.nextCursor ?? null,
+            nextCursor: encodeMobileImportCursor(
+              'import-files',
+              ownerId,
+              imports?.filesPagination.nextCursor,
+            ),
           },
         },
         repairs,

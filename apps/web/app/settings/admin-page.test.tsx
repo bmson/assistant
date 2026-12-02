@@ -5,6 +5,7 @@ const state = vi.hoisted(() => ({
   owner: vi.fn(),
   token: vi.fn(),
   connections: vi.fn(),
+  schoolDeadlineSetting: vi.fn(),
   mode: 'google',
 }));
 vi.mock('@/auth', () => ({
@@ -37,7 +38,10 @@ vi.mock('@/lib/server', () => ({
   listOwnerMcpConnections: state.connections,
   isMcpOAuthConfigured: () => false,
 }));
-vi.mock('./actions', () => ({}));
+vi.mock('./actions', () => ({
+  getSchoolDeadlineSetting: state.schoolDeadlineSetting,
+  setSchoolDeadlineSetting: async () => {},
+}));
 vi.mock('./mobile-token', () => ({
   MobileTokenPanel: ({ maskedToken, serverUrl }: { maskedToken: string; serverUrl: string }) => (
     <p>
@@ -56,6 +60,7 @@ beforeEach(() => {
   state.mode = 'google';
   state.owner.mockResolvedValue({ user: { email: 'owner@example.test' } });
   state.connections.mockResolvedValue([]);
+  state.schoolDeadlineSetting.mockResolvedValue(false);
   state.token.mockResolvedValue('abcdef-secret-token-1234');
 });
 it('shows mobile access immediately and sends only a masked credential', async () => {
@@ -99,4 +104,15 @@ it('shows a load error when the connection inventory is unavailable', async () =
   const html = renderToStaticMarkup(await SettingsPage());
   expect(html).toContain('Couldn’t load connected tools');
   expect(html).not.toContain('No MCP connections yet');
+});
+
+it('renders the independent school reminder control for each saved preference', async () => {
+  const disabled = renderToStaticMarkup(await SettingsPage());
+  expect(disabled).toContain('Turn on school form reminders');
+  expect(disabled).not.toContain('Turn off school form reminders');
+
+  state.schoolDeadlineSetting.mockResolvedValue(true);
+  const enabled = renderToStaticMarkup(await SettingsPage());
+  expect(enabled).toContain('Turn off school form reminders');
+  expect(enabled).not.toContain('Turn on school form reminders');
 });

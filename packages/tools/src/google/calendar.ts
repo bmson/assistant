@@ -773,6 +773,7 @@ async function collectEvents(
   deps: CalendarToolDeps,
   opts: {
     calendarIds?: string[];
+    calendarIdsOnly?: boolean;
     agentId: string;
     timeMin?: string;
     timeMax?: string;
@@ -807,15 +808,17 @@ async function collectEvents(
       const matches =
         byId.length > 0
           ? byId
-          : available.filter(
-              (calendar) =>
-                calendar.name.normalize('NFKC').toLowerCase() ===
-                  requested.normalize('NFKC').toLowerCase() ||
-                (calendar.id.startsWith('iphone:') &&
-                  calendar.name.endsWith(' (iPhone)') &&
-                  calendar.name.slice(0, -' (iPhone)'.length).normalize('NFKC').toLowerCase() ===
-                    requested.normalize('NFKC').toLowerCase()),
-            );
+          : opts.calendarIdsOnly
+            ? []
+            : available.filter(
+                (calendar) =>
+                  calendar.name.normalize('NFKC').toLowerCase() ===
+                    requested.normalize('NFKC').toLowerCase() ||
+                  (calendar.id.startsWith('iphone:') &&
+                    calendar.name.endsWith(' (iPhone)') &&
+                    calendar.name.slice(0, -' (iPhone)'.length).normalize('NFKC').toLowerCase() ===
+                      requested.normalize('NFKC').toLowerCase()),
+              );
       if (matches.length === 1) {
         const match = matches[0];
         if (match && !resolved.some((calendar) => calendar.id === match.id)) resolved.push(match);
@@ -1674,6 +1677,7 @@ export function registerCalendarTools(
         pageToken: z.string().max(MAX_CALENDAR_CURSOR_BYTES).optional(),
         /** Names or ids from calendar.list_calendars. Omit to read every one. */
         calendarIds: z.array(z.string().min(1).max(200)).max(25).optional(),
+        calendarIdsOnly: z.boolean().optional(),
       }),
       risk: 'autonomous',
       acceptsUntrustedInput: true,
@@ -1683,6 +1687,7 @@ export function registerCalendarTools(
           timeMin: args.timeMin,
           timeMax: args.timeMax,
           calendarIds: args.calendarIds,
+          calendarIdsOnly: args.calendarIdsOnly,
           maxResults: args.maxResults,
           pageToken: args.pageToken,
           queryKey: `events:${args.timeMin}:${args.timeMax}:singleEvents=true:orderBy=startTime`,
@@ -1720,6 +1725,7 @@ export function registerCalendarTools(
         pageToken: z.string().max(MAX_CALENDAR_CURSOR_BYTES).optional(),
         /** Names or ids from calendar.list_calendars. Omit to search every one. */
         calendarIds: z.array(z.string().min(1).max(200)).max(25).optional(),
+        calendarIdsOnly: z.boolean().optional(),
       }),
       risk: 'autonomous',
       acceptsUntrustedInput: true,
@@ -1729,6 +1735,7 @@ export function registerCalendarTools(
           timeMin: args.timeMin,
           timeMax: args.timeMax,
           calendarIds: args.calendarIds,
+          calendarIdsOnly: args.calendarIdsOnly,
           maxResults: args.maxResults,
           pageToken: args.pageToken,
           queryKey: `search:${args.query}:${args.timeMin ?? ''}:${args.timeMax ?? ''}:singleEvents=true:orderBy=startTime`,
