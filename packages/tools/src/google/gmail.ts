@@ -66,8 +66,45 @@ interface GmailMessage {
   threadId: string;
   /** Gmail's provider timestamp; message Date headers are owner-controlled text. */
   internalDate?: string;
+  labelIds?: string[];
   snippet?: string;
   payload?: GmailPayload;
+}
+
+const receiptRange = z
+  .object({
+    start: z.string().datetime({ offset: true }),
+    endExclusive: z.string().datetime({ offset: true }),
+  })
+  .refine(({ start, endExclusive }) => Date.parse(start) < Date.parse(endExclusive));
+
+const senderAddresses = z.array(z.email()).min(1).max(8);
+
+function providerReceiptTime(message: GmailMessage): number | undefined {
+  const value = message.internalDate;
+  if (typeof value !== 'string' || !/^\d{1,16}$/.test(value)) return undefined;
+  const milliseconds = Number(value);
+  return milliseconds <= 8_640_000_000_000_000 ? milliseconds : undefined;
+}
+
+function matchesMailScope(
+  message: GmailMessage,
+  scope: { received?: z.infer<typeof receiptRange>; fromAddresses?: string[] },
+): boolean {
+  if (scope.fromAddresses) {
+    const from = gmailHeader(message.payload, 'From').trim();
+    const sender = (/<([^<>]+)>$/.exec(from)?.[1] ?? from).toLowerCase();
+    if (!scope.fromAddresses.some((value) => value.toLowerCase() === sender)) return false;
+  }
+  if (scope.received) {
+    const time = providerReceiptTime(message);
+    return (
+      time !== undefined &&
+      time >= Date.parse(scope.received.start) &&
+      time < Date.parse(scope.received.endExclusive)
+    );
+  }
+  return true;
 }
 
 function gmailSearchPageUrl(query: string, maxResults: number, pageToken?: string): string {
@@ -100,6 +137,8 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
         query: z.string().min(1).max(1024),
         maxResults: z.number().int().min(1).max(100).default(10),
         pageToken: z.string().min(1).max(4096).optional(),
+        received: receiptRange.optional(),
+        fromAddresses: senderAddresses.optional(),
       }),
       risk: 'autonomous',
       acceptsUntrustedInput: true,
@@ -111,12 +150,21 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
         }>(gmailSearchPageUrl(args.query, args.maxResults, args.pageToken));
         const ids = (list.messages ?? []).slice(0, args.maxResults);
         const results = [];
-        const unavailable: Array<{ messageId: string; reason: 'metadata_unavailable' }> = [];
+        const unavailable: Array<{
+          messageId: string;
+          reason: 'metadata_unavailable' | 'receipt_time_unavailable';
+        }> = [];
         for (const { id } of ids) {
           try {
             const msg = await deps.client.api<GmailMessage>(
               `${GMAIL}/messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date`,
             );
+            const received = providerReceiptTime(msg);
+            if (args.received && received === undefined) {
+              unavailable.push({ messageId: id, reason: 'receipt_time_unavailable' });
+              continue;
+            }
+            if (!matchesMailScope(msg, args)) continue;
             results.push({
               messageId: msg.id,
               threadId: msg.threadId,
@@ -125,6 +173,12 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
               subject: gmailHeader(msg.payload, 'Subject'),
               date: gmailHeader(msg.payload, 'Date'),
               snippet: msg.snippet ?? '',
+              ...(args.received && received !== undefined
+                ? { receivedAt: new Date(received).toISOString() }
+                : {}),
+              ...(args.fromAddresses
+                ? { unread: Array.isArray(msg.labelIds) ? msg.labelIds.includes('UNREAD') : null }
+                : {}),
             });
           } catch {
             unavailable.push({ messageId: id, reason: 'metadata_unavailable' });
@@ -145,6 +199,8 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
                 query: args.query,
                 maxResults: args.maxResults,
                 pageToken: list.nextPageToken,
+                ...(args.received ? { received: args.received } : {}),
+                ...(args.fromAddresses ? { fromAddresses: args.fromAddresses } : {}),
               },
             }
           : null;
@@ -207,6 +263,8 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
         startMessageOffset: z.number().int().min(0).max(100_000).default(0),
         maxMessages: z.number().int().min(1).max(100).default(20),
         maxChars: z.number().int().min(100).max(50_000).default(20_000),
+        received: receiptRange.optional(),
+        fromAddresses: senderAddresses.optional(),
       }),
       risk: 'autonomous',
       acceptsUntrustedInput: true,
@@ -214,7 +272,9 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
         const thread = await deps.client.api<{ messages?: GmailMessage[] }>(
           `${GMAIL}/threads/${args.threadId}?format=full`,
         );
-        const sourceMessages = thread.messages ?? [];
+        const sourceMessages = (thread.messages ?? []).filter((message) =>
+          matchesMailScope(message, args),
+        );
         const startMessageIndex = args.startMessageIndex ?? 0;
         const startMessageOffset = args.startMessageOffset ?? 0;
         const maxMessages = args.maxMessages ?? 20;
@@ -240,10 +300,7 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
           if (remainingChars <= 0) break;
           const fullText = extractGmailText(m.payload);
           const sourceIndex = startMessageIndex + index;
-          const receivedMs =
-            typeof m.internalDate === 'string' && /^\d{1,16}$/.test(m.internalDate)
-              ? Number(m.internalDate)
-              : NaN;
+          const receivedMs = providerReceiptTime(m);
           const startOffset = sourceIndex === startMessageIndex ? startMessageOffset : 0;
           const page = boundedTextPage(fullText, startOffset, Math.min(remainingChars, 8_000));
           remainingChars -= page.text.length;
@@ -261,9 +318,7 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
             from: gmailHeader(m.payload, 'From'),
             to: gmailHeader(m.payload, 'To'),
             date: gmailHeader(m.payload, 'Date'),
-            ...(Number.isFinite(receivedMs) && Math.abs(receivedMs) <= 8_640_000_000_000_000
-              ? { receivedAt: new Date(receivedMs).toISOString() }
-              : {}),
+            ...(receivedMs !== undefined ? { receivedAt: new Date(receivedMs).toISOString() } : {}),
             subject: gmailHeader(m.payload, 'Subject'),
             text: page.text,
             truncated: page.end < fullText.length,
@@ -284,6 +339,8 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
               input: {
                 threadId: args.threadId,
                 startMessageIndex: nextMessageIndex,
+                ...(args.received ? { received: args.received } : {}),
+                ...(args.fromAddresses ? { fromAddresses: args.fromAddresses } : {}),
                 startMessageOffset: nextMessageOffset,
                 maxMessages,
                 maxChars,

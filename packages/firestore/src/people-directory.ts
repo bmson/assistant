@@ -294,6 +294,7 @@ export async function getFirestoreMobilePeopleDirectory(
   )) {
     if (
       occasion.kind === 'birthday' &&
+      !occasion.deceased &&
       !occasion.quarantined &&
       contactIds.has(occasion.contactId) &&
       !birthdays.has(occasion.contactId)

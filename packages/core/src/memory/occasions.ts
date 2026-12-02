@@ -6,6 +6,7 @@ import {
   type OccasionRow,
   occasions,
 } from '@assistant/db';
+import { FAMILY_OCCASION_SOURCE, isFamilyOccasionSlot } from '@assistant/persistence';
 import { occasionTrustRank } from '@assistant/persistence/occasion-trust';
 import { and, asc, eq, or, sql } from 'drizzle-orm';
 
@@ -187,6 +188,7 @@ export async function upcomingOccasions(
       and(
         eq(occasions.agentId, agentId),
         eq(occasions.quarantined, false),
+        or(sql`${occasions.kind} <> 'birthday'`, eq(occasions.deceased, false)),
         or(eq(occasions.ownerConfirmed, true), eq(occasions.originTrust, 'owner')),
       ),
     );
@@ -282,6 +284,27 @@ export async function saveOccasionInTransaction(
   if (!isOccasionKind(input.kind)) throw new Error(`invalid occasion kind: ${input.kind}`);
   if (!validMonthDay(input.month, input.day)) {
     throw new Error(`invalid occasion date: month ${input.month}, day ${input.day}`);
+  }
+  const [reviewed] = await db
+    .select()
+    .from(occasions)
+    .where(
+      and(
+        eq(occasions.agentId, input.agentId),
+        eq(occasions.contactId, input.contactId),
+        eq(occasions.kind, input.kind),
+        eq(occasions.source, FAMILY_OCCASION_SOURCE),
+        eq(occasions.ownerConfirmed, true),
+        eq(occasions.quarantined, false),
+      ),
+    )
+    .limit(1);
+  const familySlot = isFamilyOccasionSlot(input.kind, input.label ?? '');
+  const sameDate = reviewed?.month === input.month && reviewed.day === input.day;
+  if (reviewed && (familySlot || sameDate)) {
+    if (input.source === 'profile' && (!familySlot || !sameDate))
+      throw new Error('Edit the confirmed occasion to change its date');
+    return { saved: false, occasion: reviewed };
   }
   const notes = (input.notes ?? '').trim().slice(0, 2000);
   const [row] = await db
