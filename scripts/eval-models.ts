@@ -16,11 +16,12 @@ import {
   EvaluationLedger,
   type EvaluationStatus,
   evaluationCompletionStatus,
-  evaluationCoverage,
-  evaluationDecisionSchema,
+  evaluationObjectSchema,
   evaluationRoutingRepository,
   gradeEvaluationCase,
   MODEL_EVALUATION_CASES,
+  renderEvaluationCostTable,
+  summarizeEvaluationCosts,
 } from './model-evaluation.js';
 
 const { values } = parseArgs({
@@ -347,7 +348,7 @@ for (let repeat = 1; repeat <= repeats; repeat++) {
         if (test.kind === 'object') {
           const response = await router.object(test.role, {
             ...options,
-            schema: evaluationDecisionSchema,
+            schema: evaluationObjectSchema(test),
           });
           if (!response.ok) errors = ['budget blocked'];
           else if (response.modelId !== candidate.id) errors = ['model substituted'];
@@ -446,6 +447,7 @@ for (let repeat = 1; repeat <= repeats; repeat++) {
     }
   }
 }
+const costSummary = summarizeEvaluationCosts(ids, cases, repeats, results);
 await save(
   'results.json',
   JSON.stringify(
@@ -457,6 +459,7 @@ await save(
       accountingSnapshot: ledger.accountingSnapshot,
       receiptScope:
         'Safe existing accounting callback evidence only. Missing endpoint/request identity remains unknown; provider-side attempts/retries and exact request parity are not reconstructed. Reconciled estimates and historical released ceilings are not verified invoice charges.',
+      costSummary,
       results,
     },
     null,
@@ -468,19 +471,9 @@ const report = [
   '',
   'Measured through the production ModelRouter with isolated accounting ports. No owner DB, external tool execution, deployment or routing configuration was changed.',
   '',
-  '| Model | Attempted / planned | Passed | Behavior failures | Request/compatibility failures | Budget interrupted | Not run | Accounted USD | Mean seconds |',
-  '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
-];
-for (const id of ids) {
-  const rows = results.filter((result) => result.model === id);
-  const attempted = rows.filter((result) => result.status !== 'not_run');
-  const planned = cases.length * repeats;
-  const coverage = evaluationCoverage(rows, planned);
-  report.push(
-    `| ${id} | ${coverage.attempted} / ${planned} | ${coverage.passed} | ${coverage.behaviorFailures} | ${coverage.requestFailures} | ${coverage.budgetInterruptions} | ${coverage.notRun} | ${rows.reduce((sum, row) => sum + row.costUsd, 0).toFixed(6)} | ${attempted.length ? (attempted.reduce((sum, row) => sum + row.durationMs, 0) / attempted.length / 1000).toFixed(2) : 'unmeasured'} |`,
-  );
-}
-report.push(
+  ...renderEvaluationCostTable(costSummary),
+  '',
+  'Accounted USD per success includes failed and retried attempts. Missing rows, missing cost, unresolved holds, or zero passes make the ratio unavailable. Explicit not-run outcomes stay visible and make coverage partial. Cost bases distinguish provider reports, estimates, and retained ceilings.',
   '',
   `Accounted total: $${ledger.spentUsd.toFixed(6)}; unresolved held liability: $${ledger.heldUsd.toFixed(6)}. Failed/aborted requests retain their reservation ceiling; this can exceed eventual invoice cost. Missing usage is never reported as free.`,
   '',
@@ -488,7 +481,7 @@ report.push(
   '',
   'The report checks narrow synthetic contracts. It does not establish conversational warmth, long-context recall, vision/speech quality, durable task correctness, provider-wide p95 latency, or real integration performance. A single repetition is a screening sample. All critical cases must pass repeatedly before proposing a role change; pair finalists with the question-regression harness and manual blind response review.',
   '',
-);
+];
 await save('report.md', report.join('\n'));
 await save(
   'completion.json',
