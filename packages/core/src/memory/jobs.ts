@@ -29,6 +29,7 @@ import {
   sqlMailHealthCounts,
 } from '../proactive/pipeline-health.js';
 import { pulseSummary, runPulse } from '../proactive/pulse.js';
+import type { ThanksgivingPackSources } from '../proactive/thanksgiving-pack.js';
 import { fetchScoreboard, leagueByKey, type ScoreboardGame } from '../sports/index.js';
 import { runAnomalyScan } from '../workflow/anomaly.js';
 import {
@@ -40,6 +41,10 @@ import {
 import { runDream } from '../workflow/dream.js';
 import { runAssistantHealthMonitor } from '../workflow/health-monitor.js';
 import { runSelfImprove } from '../workflow/improve.js';
+import type {
+  OutdoorCalendarReader,
+  OutdoorVenueDependencies,
+} from '../workflow/outdoor-event-weather.js';
 import { createGitHubRepairWorker } from '../workflow/repair-github.js';
 import { createHostedRepairWorker } from '../workflow/repair-hosted.js';
 import { createRepairPatchReviewer } from '../workflow/repair-review.js';
@@ -255,6 +260,9 @@ export async function runCodeJob(
      * the google module is installed (core holds no provider credentials).
      */
     calendarReader?: BriefingCalendarReader;
+    thanksgivingPackSources?: ThanksgivingPackSources;
+    outdoorCalendarReader?: OutdoorCalendarReader;
+    outdoorVenue?: OutdoorVenueDependencies;
     calendarEventReader?: CalendarEventReader;
     emailThreadReader?: EmailThreadHeadReader;
     calendarCancellationEnabled?: boolean;
@@ -926,6 +934,7 @@ export async function runCodeJob(
           heartbeat: deps.heartbeat,
           ...(health && deps.persistence ? { health, graphSync: deps.persistence.graphSync } : {}),
           canaries: deps.persistence?.proactiveCanaries,
+          googleCalendarConnection: persistence?.googleCalendarConnection,
           readTotals: persistence ? () => persistence.costs.totals() : undefined,
           ownerTimeZone: persistence
             ? async () => {

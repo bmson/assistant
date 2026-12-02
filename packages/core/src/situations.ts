@@ -12,6 +12,7 @@ import { isSensitiveCardFact, publicCardText } from './card-privacy.js';
 import { GenerativeCardSpecV1Schema } from './generative-card.js';
 import {
   affectedItems,
+  initialSituationPackData,
   PackCommandSchema,
   type PackData,
   PackDataSchema,
@@ -192,7 +193,7 @@ export async function commandSituationPack(
             agentId,
             title: command.title,
             creationKey: command.creationKey,
-            data: { items: [], decisions: [] },
+            data: initialSituationPackData(command.initialNotes),
           })
           .onConflictDoNothing()
           .returning();

@@ -40,6 +40,12 @@ Brief template:
 | B8  | HealthKit (opt-in): sleep, wake, steps, workouts → `deviceDaily`                                                                                                                                                                | New `HealthSync.swift`, entitlements, usage strings, mobile route                                                                | Wake time known by 7:00 on 90% of opted-in days                        |
 | B9  | Mail coverage: verify forwarded ingest; optional read-only OAuth on the owner's mailbox                                                                                                                                         | Google module, H4                                                                                                                | Mail scored every day; health green                                    |
 
+### B1 · Personal Google Calendar connection health
+
+The managed health monitor checks the linked personal grant at minutes 15 and 45. Migrate untouched active schedules and preserve owner-customized and paused schedules. Use the existing refresh lease to check the current grant and skip accounts that are disconnected or already need reconnect.
+
+An explicit revocation preserves the account and makes the reconnect warning available on the phone within an hour on a healthy managed schedule. A temporary provider outage is shown as unavailable and retried on the next run. Noticing reads stored health. Denied consent preserves the warning. Successful same-account reconnect clears the active warning and retains the original Notifications message. Push delivery follows the existing health alert policy. Verify with both disposable stores before an authorized check on the owner's iPhone.
+
 ## C · Understanding
 
 | ID  | Spec                                                                                                                                                                                                                                                                     | Key code                                                                                                                 | Done when                                                                  |
