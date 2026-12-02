@@ -15,14 +15,17 @@ import {
   FirestoreApplicationChatPersistence,
 } from '@assistant/firestore';
 import { noopOwnerNotifier, watchesModule } from '@assistant/modules';
+import type { EmailObserverSource } from '@assistant/persistence';
 import { ToolDispatcher, ToolRegistry } from '@assistant/tools';
 import { LocalWorkspaceStore } from '@assistant/tools/workspace';
 import { expect, it } from 'vitest';
+import { z } from 'zod';
 import {
   disposeStore,
   emulatorStore,
   seedBudget,
 } from '../../../packages/firestore/src/test-store.js';
+import { drainEmailObservers } from '../../../packages/modules/src/email-observers.js';
 
 const fixedClock = () => new Date('2026-11-19T17:00:00.000Z');
 const timezone = 'America/Los_Angeles';
@@ -47,6 +50,8 @@ type Watch = {
   status?: string;
   cancelled?: boolean;
   reason?: string;
+  matching?: string;
+  conversationId?: string;
 };
 
 function scriptedRouter(call?: ToolCall) {
@@ -85,7 +90,7 @@ function scriptedRouter(call?: ToolCall) {
             | {
                 type: string;
                 toolName?: string;
-                output?: { value?: Watch & { watches?: Watch[] } };
+                output?: { value?: Watch & { watches?: Watch[]; results?: unknown[] } };
               }[];
         }[];
       },
@@ -105,23 +110,28 @@ function scriptedRouter(call?: ToolCall) {
         .flatMap(({ content }) => (typeof content === 'string' ? [] : content))
         .findLast((part) => part.type === 'tool-result' && part.toolName === call.name)
         ?.output?.value;
-      const text = receipt?.watches
-        ? receipt.watches
-            .map((watch) => `${watch.name} (${watch.watchId}) is ${watch.status}.`)
-            .join('\n')
-        : receipt?.cancelled
-          ? `I cancelled the ${receipt.name} watch. Watch ID ${receipt.watchId}.`
-          : receipt?.reason === 'ambiguous'
-            ? 'I cancelled the library watch.'
-            : receipt?.status === 'active'
-              ? `Your inbox watch for “${receipt.topic}” is active until ${receipt.expiresAt}. Watch ID ${receipt.watchId}.`
-              : 'The watch change could not be confirmed.';
+      const text = receipt?.results
+        ? 'No messages matched the current inbox query.'
+        : receipt?.watches
+          ? receipt.watches
+              .map(
+                (watch) =>
+                  `${watch.name} (${watch.watchId}) is ${watch.status}. ${watch.matching} Chat ${watch.conversationId}.`,
+              )
+              .join('\n')
+          : receipt?.cancelled
+            ? `I cancelled the ${receipt.name} watch. Watch ID ${receipt.watchId}.`
+            : receipt?.reason === 'ambiguous'
+              ? 'I cancelled the library watch.'
+              : receipt?.status === 'active'
+                ? `Your inbox watch for “${receipt.topic}” is active until ${receipt.expiresAt}. Watch ID ${receipt.watchId}.`
+                : 'The watch change could not be confirmed.';
       return { ...MODEL, text, toolCalls: [], finishReason: 'stop' };
     },
   } as unknown as ModelRouter;
 }
 
-it('creates, delivers, lists and cancels the owner inbox topic watch', async () => {
+it('creates, delivers, lists and cancels owner inbox topic and importance watches', async () => {
   const firestore = process.env.FIRESTORE_EMULATOR_HOST ? emulatorStore() : undefined;
   const pg = firestore ? undefined : createDb(postgresUrl);
   const db =
@@ -196,6 +206,7 @@ it('creates, delivers, lists and cancels the owner inbox topic watch', async () 
 
     const observe = hooks?.emailObservers?.[0];
     if (!observe) throw new Error('The watches module did not register its email observer');
+    const observedSources: EmailObserverSource[] = [];
     const services = {
       config,
       db,
@@ -206,7 +217,17 @@ it('creates, delivers, lists and cancels the owner inbox topic watch', async () 
       persistence,
       ownerNotifier: noopOwnerNotifier,
       emailObservers: [],
-      durableEmailObservers: [],
+      durableEmailObservers: (hooks?.durableEmailObservers ?? []).map((handler) => ({
+        ...handler,
+        prepare(
+          services: Parameters<typeof handler.prepare>[0],
+          source: EmailObserverSource,
+          claim: Parameters<typeof handler.prepare>[2],
+        ) {
+          observedSources.push(source);
+          return handler.prepare(services, source, claim);
+        },
+      })),
     };
     const turn = async (requestText: string, call?: ToolCall, replay = false, replyTo?: string) => {
       const router = scriptedRouter(call);
@@ -387,6 +408,293 @@ it('creates, delivers, lists and cancels the owner inbox topic watch', async () 
     const finalNotices = await notices();
     expect(finalNotices).toEqual(firstNotice);
     expect((await read()).find((row) => row.id === saved.id)).toEqual(cancelledRow);
+
+    const beforeImportance = await read();
+    registry.register(
+      {
+        name: 'gmail.search',
+        description: 'Read the synthetic inbox snapshot.',
+        inputSchema: z.object({ query: z.string() }).passthrough(),
+        risk: 'autonomous',
+        acceptsUntrustedInput: true,
+        execute: async () => ({ results: [], complete: true }),
+      },
+      { confidentialRead: true, returnsUntrustedContent: true },
+    );
+    const lookup = await turn('Anything important in my inbox?', {
+      name: 'gmail.search',
+      input: {},
+    });
+    expect(lookup.ledger, JSON.stringify(lookup)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ toolName: 'gmail.search', status: 'succeeded' }),
+      ]),
+    );
+    expect(lookup.published).not.toMatch(/watch (?:is active|was created)/i);
+    expect(await read()).toEqual(beforeImportance);
+
+    const unknownSource = await turn('Let me know when anything important arrives.');
+    expect(unknownSource.published).toContain('Where should I watch');
+    expect(unknownSource.ledger).toEqual([]);
+    expect(await read()).toEqual(beforeImportance);
+
+    const importance = await turn(
+      'Let me know when anything important arrives in my inbox.',
+      { name: 'watch.create', input: { mode: 'importance', name: 'important inbox' } },
+      true,
+    );
+    const importantRow = (await read()).find((row) => row.name === 'important inbox');
+    if (!importantRow) throw new Error(`Expected importance watch: ${JSON.stringify(importance)}`);
+    expect(importantRow).toMatchObject({
+      conversationId: importance.conversationId,
+      status: 'active',
+      match: { mode: 'importance', minImportance: 4, actionableOnly: true },
+    });
+    expect(importance.ledger).toHaveLength(1);
+    expect(importance.published).toContain(importantRow.id);
+    expect(importance.published).toContain('your action soon or today');
+    const freshImportant = await turn('What watches are active?', list);
+    expect(freshImportant.ledger[0]?.result).toMatchObject({
+      watches: expect.arrayContaining([
+        expect.objectContaining({
+          watchId: importantRow.id,
+          conversationId: importance.conversationId,
+          mode: 'importance',
+          matching: 'Authenticated email that needs your action soon or today',
+        }),
+      ]),
+    });
+    expect(freshImportant.published).toContain(importance.conversationId);
+
+    const emailSync = persistence.emailSync;
+    if (!emailSync?.privacyObservationFence)
+      throw new Error('Email ingress persistence is required');
+    const expectedPrivacyGeneration = await emailSync.privacyObservationFence(agentId);
+    const inbox = await chat.createConversation(agentId);
+    const originNotices = async (conversationId = importance.conversationId) =>
+      (await chat.listMessages(agentId, conversationId, { limit: 50 }))?.messages.filter(
+        (message) => message.channelMessageId?.startsWith(`watch-fire:${importantRow.id}:`),
+      ) ?? [];
+    const admitScored = async (
+      subject: string,
+      body: string,
+      score: number,
+      actionable: boolean,
+      unknown = false,
+      providerReceivedAt?: Date,
+    ) => {
+      const providerMessageId = randomUUID();
+      const channelMessageId = `gmail:${providerMessageId}`;
+      const base = {
+        agentId,
+        mailbox: 'owner@example.test',
+        providerMessageId,
+        channelMessageId,
+        providerReceivedAt,
+        conversationId: inbox.id,
+        fromEmail: 'volunteers@example.test',
+        fromName: null,
+        subject,
+        contentTrust: 'unknown',
+        authenticated: true,
+        ingestMode: 'direct' as const,
+        hasExternalOrUnknown: false,
+        category: 'other',
+        importance: 1,
+        actionable: false,
+        reason: '',
+        dates: [],
+      };
+      const ingest = await emailSync.beginDirectEmailIngest(base, { expectedPrivacyGeneration });
+      const classificationToken = randomUUID();
+      expect(
+        await emailSync.claimIngestClassification(
+          agentId,
+          ingest.id,
+          classificationToken,
+          expectedPrivacyGeneration,
+        ),
+      ).toBe(true);
+      await emailSync.prepareIngestClassification(
+        agentId,
+        ingest.id,
+        classificationToken,
+        { automated: false },
+        expectedPrivacyGeneration,
+      );
+      const scoreClaimToken = randomUUID();
+      expect(
+        await emailSync.claimIngestScore(
+          agentId,
+          ingest.id,
+          scoreClaimToken,
+          expectedPrivacyGeneration,
+        ),
+      ).toBe(true);
+      const verdict = {
+        category: 'commitment',
+        importance: score,
+        actionable,
+        reason: 'Synthetic triage verdict',
+        dates: [],
+        cardCandidate: false,
+        nextStep: null,
+      };
+      if (unknown) {
+        await emailSync.prepareIngestScoreFallbackUnknown(
+          agentId,
+          ingest.id,
+          scoreClaimToken,
+          verdict,
+          expectedPrivacyGeneration,
+        );
+      } else {
+        await emailSync.prepareIngestScore(
+          agentId,
+          ingest.id,
+          scoreClaimToken,
+          verdict,
+          expectedPrivacyGeneration,
+        );
+      }
+      const commit = () =>
+        emailSync.commitEmailAdmission({
+          agentId,
+          ingestId: ingest.id,
+          scoreClaimToken,
+          expectedPrivacyGeneration,
+          source: {
+            kind: 'message',
+            message: {
+              conversationId: inbox.id,
+              channelMessageId,
+              role: 'user',
+              origin: 'unknown',
+              parts: [{ type: 'text', text: body }],
+              text: body,
+            },
+          },
+          finalizedIngest: base,
+          observers: services.durableEmailObservers.map((handler) => handler.identity),
+        });
+      const admitted = await commit();
+      const durable = await emailSync.ingestRecord(channelMessageId);
+      expect(durable).toMatchObject({
+        importance: score,
+        actionable,
+        scoreStatus: unknown ? 'unknown' : 'prepared',
+      });
+      const drained = await drainEmailObservers(services, agentId);
+      expect(drained).toMatchObject({ completed: 1 });
+      const observed = observedSources.find((source) => source.messageId === admitted.messageId);
+      expect(observed).toMatchObject({ authenticated: true, sourceVerification: 'authenticated' });
+      if (unknown) expect(observed?.committedImportance).toBeUndefined();
+      else expect(observed?.committedImportance).toMatchObject({ score, actionable });
+      return { admitted, durable, commit, drained, observed };
+    };
+    const quiet = await admitScored(
+      'Volunteer newsletter',
+      'Read about last month’s volunteers.',
+      2,
+      false,
+    );
+    const unconfirmed = await admitScored(
+      'Unclear change',
+      'A volunteer shift may have changed.',
+      5,
+      true,
+      true,
+    );
+    const inconsistent = await admitScored(
+      'Shift FYI',
+      'For your information. No confirmation needed.',
+      5,
+      false,
+    );
+    expect(await originNotices()).toEqual([]);
+    const predatesWatch = await admitScored(
+      'Old volunteer confirmation',
+      'Previous shift still needs a confirmation.',
+      5,
+      true,
+      false,
+      new Date(importantRow.createdAt.getTime() - 60_000),
+    );
+    expect(await originNotices()).toEqual([]);
+    const positive = await admitScored(
+      'Please confirm Friday’s volunteer shift',
+      'Reply by 5 p.m. to confirm the shift.',
+      4,
+      true,
+    );
+    const posted = await originNotices();
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({
+      channelMessageId: `watch-fire:${importantRow.id}:${positive.admitted.messageId}`,
+    });
+    expect(await originNotices(freshImportant.conversationId)).toEqual([]);
+    const sourceReplay = await positive.commit();
+    expect(sourceReplay).toMatchObject({ duplicate: true, sourceId: positive.admitted.sourceId });
+    expect(await drainEmailObservers(services, agentId)).toMatchObject({ completed: 0 });
+    expect(await originNotices()).toEqual(posted);
+
+    const stopImportance = await turn(
+      'Cancel my important inbox watch.',
+      cancel('important'),
+      true,
+    );
+    expect(stopImportance.ledger[0]?.result).toMatchObject({
+      watchId: importantRow.id,
+      status: 'cancelled',
+      cancelled: true,
+    });
+    expect(stopImportance.published).toContain(importantRow.id);
+    const importantCancelledRow = (await read()).find((row) => row.id === importantRow.id);
+    expect(importantCancelledRow).toMatchObject({
+      id: importantRow.id,
+      status: 'cancelled',
+      fireCount: 1,
+    });
+    const afterImportantCancellation = await turn('Which watches do I have?', list);
+    expect(afterImportantCancellation.ledger[0]?.result).toMatchObject({
+      watches: expect.arrayContaining([
+        expect.objectContaining({
+          watchId: importantRow.id,
+          status: 'cancelled',
+          conversationId: importance.conversationId,
+        }),
+      ]),
+    });
+    const lateImportant = await admitScored(
+      'Confirm next week’s shift',
+      'Please tell us today if you can attend.',
+      5,
+      true,
+    );
+    expect(await originNotices()).toEqual(posted);
+    console.log(
+      'F2_IMPORTANCE_WATCH_EVIDENCE',
+      JSON.stringify({
+        revision: process.env.F2_REVISION,
+        store: persistence.driver,
+        lookup,
+        unknownSource,
+        importance,
+        importantRow,
+        freshImportant,
+        quiet,
+        unconfirmed,
+        inconsistent,
+        predatesWatch,
+        positive,
+        sourceReplay,
+        posted,
+        stopImportance,
+        importantCancelledRow,
+        afterImportantCancellation,
+        lateImportant,
+      }),
+    );
 
     console.log(
       'F2_TOPIC_WATCH_EVIDENCE',

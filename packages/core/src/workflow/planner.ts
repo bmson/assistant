@@ -14,6 +14,7 @@ import {
   futureWatchRequestGuidance,
   namedWatchCancellation,
   normalizeFutureWatchPlan,
+  requiresImportanceWatchSource,
   requiresTopicWatchSource,
 } from './future-watch-intent.js';
 import {
@@ -46,7 +47,7 @@ import { detectPersonalReadRequest, type PersonalReadRequest } from './read-inte
 // memory, graph, and Drive reads as calendar/email lookups.
 // v17: explicit no-tool constraints take precedence over automatic source/watch routing.
 // v18: preserve balanced inline quoted literals in owner-request context as inert data segments.
-export const PLANNER_VERSION = 22;
+export const PLANNER_VERSION = 23;
 
 type PlannerBudgetDecision = Extract<BudgetDecision, { mode: 'park' | 'block' }>;
 
@@ -398,7 +399,10 @@ export async function planTask(
     !recurringDigest &&
     !explicitlyDisallowsTools(latestOwnerRequest)
   ) {
-    if (requiresTopicWatchSource(latestOwnerRequest)) {
+    if (
+      requiresTopicWatchSource(latestOwnerRequest) ||
+      requiresImportanceWatchSource(latestOwnerRequest)
+    ) {
       const plan: Plan = {
         action: 'clarify',
         reasoning: 'The watch needs a source.',
