@@ -14,6 +14,7 @@ import {
   createPostgresApplicationChatPersistence,
   createPostgresExecutionPersistence,
   type Db,
+  tasks,
 } from '@assistant/db';
 import { assertAllocatedTestTarget } from '@assistant/db/test-target';
 import {
@@ -32,7 +33,7 @@ import {
   type GoogleClient,
   registerGmailTools,
 } from '@assistant/tools/modules/google';
-import { inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 
@@ -361,7 +362,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
       expect((await chat.listMessages(owner, conversation.id, { limit: 10 }))?.messages).toEqual(
         [],
       );
-      expect((await listApprovalInbox(reviewStore())).pending).toEqual([]);
+      const admittedTasks = store
+        ? (await store.collection('tasks').where('conversationId', '==', conversation.id).get())
+            .docs
+        : await db
+            .select({ id: tasks.id })
+            .from(tasks)
+            .where(and(eq(tasks.agentId, owner), eq(tasks.conversationId, conversation.id)));
+      expect(admittedTasks).toEqual([]);
       const accepted = await submit('Review email', 'gmail.send', conversation.id, {
         spoken: true,
         confirmedEmail: { recipient: 'one@example.com', body },
@@ -471,7 +479,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(
           await decideApproval(reviewStore(), id, 'approved', { body: 'Unreviewed edit' }),
         ).toMatchObject({ ok: false });
-        expect(await listApprovalInbox(reviewStore())).toMatchObject({ pending: [card] });
+        const afterRejection = await listApprovalInbox(reviewStore());
+        expect(afterRejection.pending.filter((item) => item.approval.taskId === send.id)).toEqual([
+          card,
+        ]);
         expect(captures).toEqual([]);
         expect(await approveReviewedEmail(reviewStore(), id, { revision, choice })).toMatchObject({
           ok: true,
@@ -520,7 +531,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
           confirmedEmail: { address: 'robin@example.test', body: transcript, intent: 'draft' },
         },
       });
-      expect((await listApprovalInbox(reviewStore())).pending).toEqual([]);
+      const draftState = await chat.getHydrationState(owner, {
+        approvalIds: [],
+        approvalTaskIds: [draft.id],
+        budgetTaskIds: [],
+        suggestionIds: [],
+      });
+      expect(draftState.taskApprovals).toEqual([]);
       const send = await runEmail(request('Send', transcript), 'gmail.send');
       expect(send.result.outcome).toBe('parked');
       const { pending } = await listApprovalInbox(reviewStore());
