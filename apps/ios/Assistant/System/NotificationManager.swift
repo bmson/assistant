@@ -368,10 +368,10 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
             options: [.authenticationRequired, .destructive]
         )
         let shipmentSnooze = UNNotificationAction(
-            identifier: Self.shipmentSnoozeAction, title: "Snooze", options: [.authenticationRequired, .foreground]
+            identifier: Self.shipmentSnoozeAction, title: "Snooze delivery", options: [.authenticationRequired, .foreground]
         )
         let shipmentDone = UNNotificationAction(
-            identifier: Self.shipmentDoneAction, title: "Done", options: [.authenticationRequired, .foreground]
+            identifier: Self.shipmentDoneAction, title: "Mark delivery done", options: [.authenticationRequired, .foreground]
         )
         center.setNotificationCategories([
             UNNotificationCategory(

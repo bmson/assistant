@@ -142,11 +142,13 @@ describe('push navigation identity', () => {
       messageId: `briefing:${messageId}`,
       cardId: 'delivery-today:gmail:synthetic',
     };
-    const input = { text: 'Morning briefing', conversationId, shipmentTarget };
+    const input = { text: 'Briefing: 1 calendar conflict.', conversationId, shipmentTarget };
     await notifyOwnerByPush(deps, input);
     await notifyOwnerByPush(deps, { ...input, deliveryKey: 'reconstructed-fixture-key' });
     const [first, second] = send.mock.calls.map(([request]) => request);
     expect(first).toMatchObject({
+      title: 'Ada',
+      body: 'Delivery today. Briefing: 1 calendar conflict.',
       category: 'ASSISTANT_SHIPMENT',
       data: {
         route: 'chat',
@@ -170,6 +172,7 @@ describe('push navigation identity', () => {
     expect(send).toHaveBeenLastCalledWith(
       expect.objectContaining({
         category: 'ASSISTANT_UPDATE',
+        body: 'Briefing: 1 calendar conflict.',
         data: { route: 'chat', agentId: 'owner', conversationId },
       }),
     );

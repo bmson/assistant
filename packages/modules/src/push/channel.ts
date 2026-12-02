@@ -359,7 +359,7 @@ export async function notifyOwnerByPush(
           ? WATCHDOG_BODY
           : answerReady
             ? 'Your reply is ready.'
-            : plain(input.text),
+            : plain(shipmentData ? `Delivery today. ${input.text}` : input.text),
       ...(healthCanaryDay ? { purpose: 'health-canary' as const, healthCanaryDay } : {}),
       ...(watchdog ? { purpose: 'watchdog-outage' as const } : {}),
       ...(answerReady ? { purpose: 'answer-ready' as const } : {}),

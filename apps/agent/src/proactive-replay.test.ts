@@ -1,4 +1,8 @@
-import { randomUUID } from 'node:crypto';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { writeFileSync } from 'node:fs';
+import type { ClientHttp2Session } from 'node:http2';
+import { join } from 'node:path';
 import { loadConfig } from '@assistant/config';
 import { runBriefing } from '@assistant/core';
 import { runScheduleBatch } from '@assistant/core/workflow/schedules';
@@ -33,6 +37,7 @@ import {
   type Records,
   type ShipmentNotificationTarget,
 } from '@assistant/persistence';
+import { ApnsClient } from '@assistant/tools/modules/push';
 import { and, eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { postgresPulseRepository, runPulse } from '../../../packages/core/src/proactive/pulse.js';
@@ -46,6 +51,7 @@ import {
   type EmailSyncDeps,
   processMessage,
 } from '../../../packages/modules/src/google/email-sync.js';
+import { notifyOwnerByPush } from '../../../packages/modules/src/push/channel.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 import {
   deliveryMail,
@@ -77,6 +83,31 @@ function forbidden<T>(name: string): T {
       },
     },
   ) as T;
+}
+
+function capturePush(payloads: string[]): ApnsClient {
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const key = Buffer.from(privateKey.export({ type: 'pkcs8', format: 'pem' })).toString('base64');
+  const session = Object.assign(new EventEmitter(), {
+    closed: false,
+    destroyed: false,
+    unref() {},
+    request() {
+      const stream = new EventEmitter();
+      return Object.assign(stream, {
+        end(payload: string) {
+          payloads.push(payload);
+          queueMicrotask(() => {
+            stream.emit('response', { ':status': 200, 'apns-id': 'fictional-briefing' });
+            stream.emit('end');
+          });
+        },
+      });
+    },
+  }) as unknown as ClientHttp2Session;
+  return new ApnsClient('fixture', 'fixture', key, 'com.baldvinsmarason.assistant', {
+    connect: () => session,
+  });
 }
 
 describe('frozen proactive replay', () => {
@@ -1097,6 +1128,25 @@ describe('frozen proactive replay', () => {
             validTo: replacementReceivedAt.toISOString(),
           });
 
+          const shipmentPushes: string[] = [];
+          const apns = capturePush(shipmentPushes);
+          const notifyBriefing: NonNullable<
+            Parameters<typeof runBriefing>[0]['notifyOwner']
+          > = async (input) => {
+            await notifyOwner(input);
+            return notifyOwnerByPush(
+              {
+                apns,
+                owner: async () => owner,
+                devices: {
+                  listActive: async () => [{ token: 'fictional-device', environment: 'sandbox' }],
+                  invalidate: async () => {},
+                },
+                notificationOutbox: persistence.notificationOutbox,
+              },
+              input,
+            );
+          };
           const deliveryBriefing = (
             options: { taskId?: string; trigger?: unknown } = {},
             withPhoneNews = false,
@@ -1105,19 +1155,34 @@ describe('frozen proactive replay', () => {
               {
                 db,
                 persistence,
-                // Report incomplete outdoor coverage as independent briefing news.
                 ...(withPhoneNews
-                  ? { outdoorCalendarReader: async () => ({ events: [], complete: false }) }
+                  ? {
+                      calendarReader: async () => ({
+                        complete: true,
+                        events: [
+                          { eventId: 'class', summary: 'Fictional ceramics class', offset: 120 },
+                          { eventId: 'visit', summary: 'Fictional library visit', offset: 150 },
+                        ].map(({ offset, ...event }) => ({
+                          ...event,
+                          start: new Date(clock.getTime() + offset * 60_000).toISOString(),
+                          end: new Date(clock.getTime() + (offset + 60) * 60_000).toISOString(),
+                          calendar: 'Fictional calendar',
+                          allDay: false,
+                          blocksTime: true,
+                          calendarPurpose: 'commitments' as const,
+                        })),
+                      }),
+                    }
                   : {}),
                 router: withPhoneNews
                   ? ({
                       object: async () => ({
                         ok: true,
-                        object: { lead: 'Outdoor calendar coverage is incomplete.' },
+                        object: { lead: 'There is a conflict on your calendar.' },
                       }),
                     } as unknown as Parameters<typeof runBriefing>[0]['router'])
                   : forbidden('delivery-only briefing model calls'),
-                notifyOwner,
+                notifyOwner: notifyBriefing,
               },
               { agentId, now: clock, ...options },
             );
@@ -1221,7 +1286,11 @@ describe('frozen proactive replay', () => {
           if (!scheduledTask) throw new Error('Missing scheduled briefing task');
           const invocation = { taskId: scheduledTask.id, trigger: scheduledTask.trigger };
           const scheduledBriefing = await deliveryBriefing(invocation, true);
-          expect(scheduledBriefing.outcome).toMatchObject({ kind: 'delivered' });
+          expect(scheduledBriefing).toMatchObject({
+            outcome: { kind: 'delivered' },
+            pinged: true,
+            calendarConflicts: 1,
+          });
           expect((await deliveryBriefing(invocation, true)).outcome).toEqual(
             scheduledBriefing.outcome,
           );
@@ -1251,18 +1320,45 @@ describe('frozen proactive replay', () => {
               ? firestoreDeliveryNotice(store, input)
               : postgresDeliveryNotice(db, input, () => clock);
           const messageBefore = await readMessageParts(messageId);
+          expect(shipmentPushes).toHaveLength(1);
+          const [mixedPayload] = shipmentPushes;
+          if (!mixedPayload) throw new Error('Expected one mixed briefing push');
+          const mixedPush = JSON.parse(mixedPayload);
+          expect(mixedPush).toMatchObject({
+            aps: {
+              alert: { title: owner.name, body: 'Delivery today. Briefing: 1 calendar conflict.' },
+              category: 'ASSISTANT_SHIPMENT',
+            },
+            route: 'chat',
+            agentId,
+            conversationId,
+            shipmentMessageId: messageId,
+            shipmentCardId: cardId,
+            snoozeOperationId: expect.any(String),
+            doneOperationId: expect.any(String),
+          });
+          expect(JSON.stringify(messageBefore)).toContain('Fictional ceramics class');
+          expect(JSON.stringify(messageBefore)).toContain('Fictional library visit');
+          const evidenceDirectory = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+          if (evidenceDirectory) {
+            writeFileSync(join(evidenceDirectory, `${driver}-mixed-shipment.apns`), mixedPayload);
+            writeFileSync(
+              join(evidenceDirectory, `${driver}-mixed-shipment-parts.json`),
+              JSON.stringify(messageBefore),
+            );
+          }
           const currentSourceId = currentMail.admittedSourceId;
           if (!currentSourceId) throw new Error('Expected an admitted shipment source');
           const mailBefore = await readMessageParts(currentSourceId);
           const ledgerBefore = await deliveryMoments();
           expect(await readOrDecide(target)).toMatchObject({ status: 'active', version: 0 });
           const snooze = {
-            operationId: randomUUID(),
+            operationId: mixedPush.snoozeOperationId,
             decision: 'snooze',
             expectedVersion: 0,
           } as const;
           const doneFromOldView = {
-            operationId: randomUUID(),
+            operationId: mixedPush.doneOperationId,
             decision: 'done',
             expectedVersion: 0,
           } as const;
@@ -1421,8 +1517,11 @@ describe('frozen proactive replay', () => {
             messageId: laterBriefing.outcome.messageId,
             cardId: laterCardId,
           };
+          expect(shipmentPushes).toHaveLength(2);
+          const laterPayload = shipmentPushes[1];
+          if (!laterPayload) throw new Error('Expected the later shipment push');
           const doneFromPush = {
-            operationId: randomUUID(),
+            operationId: JSON.parse(laterPayload).doneOperationId,
             decision: 'done',
             expectedVersion: 0,
           } as const;
