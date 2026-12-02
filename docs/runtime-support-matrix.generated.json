@@ -5,8 +5,8 @@
     "packages/config/src/index.ts": "5a0cf4e452a404f48f2a0b9c3bbd3dcd5627244931a1b5370990570e8879136c",
     "apps/agent/src/deps.ts": "26a68d1c94562a103fa4eb7fbdb2deac2546202b5cb75c81e8df9f44bca4b2d6",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "2b9bc224aa9fb4a2a5ff0c8ff3240c526df1fe8104583298094a7d1085789411",
-    "apps/web/proxy.ts": "7001cd318bd493f6f2d7e738a734780589dad1da63a056cf4bcd5e9925f4a207",
+    "apps/web/lib/server.ts": "1fef70b6e48243fb22660f5114f71218be276d49a669b6ae1dceaa9ea9769ee8",
+    "apps/web/proxy.ts": "d2ed9875c713b1ed46cf332c7c29b910da4d5156a8e55b5cefea3c2330eb1a07",
     "packages/db/drizzle/meta/_journal.json": "0542270ccf582130e02710f4f7d9cdc51505215cd867ba6265916764719ce667",
     "infra/gcp/release-contracts.json": "9b71e23bff97c24f2196d1e43a396bbedc77d774345bd7127e72a0edb9b1236e"
   },
@@ -75,7 +75,7 @@
     }
   },
   "agentWebSchemaCompatible": true,
-  "webApiRouteCount": 122,
+  "webApiRouteCount": 123,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {
       "methods": ["GET"],
@@ -192,6 +192,10 @@
     "apps/web/app/api/mobile/v1/chat/cancel/route.ts": {
       "methods": ["POST"],
       "sha256": "e05355b355491e52c60dece42c3d232c5aa5ceb0f06c50e4dcced622313b18da"
+    },
+    "apps/web/app/api/mobile/v1/chat/delivery-notice/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "8b91d9ec5b71a8bf5ec8b60b0c24c419bf9f5917942ecaf1fc11dcb2351ad292"
     },
     "apps/web/app/api/mobile/v1/chat/estimated-cost/decision/route.ts": {
       "methods": ["GET", "POST"],

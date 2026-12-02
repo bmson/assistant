@@ -83,6 +83,7 @@ import type { CardFormDraft, CardFormIdentity } from './card-form-operations';
 import { requestCardPolling } from './card-refresh-events';
 import { CardRefreshReceiptStorageError, submitCardRefresh } from './card-refresh-operations';
 import { CardSteps, cardStepsOf } from './card-steps';
+import { DeliveryNotice } from './delivery-notice';
 import { type CardRefreshAttempt, cardIsRefreshing } from './generated-card-state';
 import { RouteCard } from './route-card';
 import { ScoreboardCard } from './scoreboard-card';
@@ -2798,6 +2799,7 @@ function ResponseCardView({
   data,
   timeZone,
   conversationId,
+  messageId,
   formSessionScope,
   formDraft,
   formError,
@@ -2811,6 +2813,7 @@ function ResponseCardView({
   data: Raw;
   timeZone: string;
   conversationId?: string;
+  messageId?: string;
   formSessionScope?: string;
   formDraft?: CardFormDraft | null;
   formError?: string | null;
@@ -2876,8 +2879,23 @@ function ResponseCardView({
       return <KnowledgeGraphCard data={data} />;
     case 'calendar-conflicts':
       return <CalendarConflictsCard data={data} timeZone={timeZone} />;
-    case 'proactive-alert':
-      return <ProactiveAlertCard data={data} timeZone={timeZone} />;
+    case 'proactive-alert': {
+      const alert = <ProactiveAlertCard data={data} timeZone={timeZone} />;
+      const id = str(data.id);
+      return conversationId && messageId && id.startsWith('delivery-today:gmail:') ? (
+        <DeliveryNotice
+          key={JSON.stringify([conversationId, messageId, id])}
+          conversationId={conversationId}
+          messageId={messageId}
+          cardId={id}
+          title={str(data.title)}
+        >
+          {alert}
+        </DeliveryNotice>
+      ) : (
+        alert
+      );
+    }
     case 'generated-card':
       return (
         <GeneratedCard
@@ -3489,6 +3507,7 @@ export function ResponseCards({
   cards,
   timeZone,
   conversationId,
+  messageId,
   formSessionScope,
   formDraft,
   formError,
@@ -3502,6 +3521,7 @@ export function ResponseCards({
   cards: Raw[];
   timeZone: string;
   conversationId?: string;
+  messageId?: string;
   formSessionScope?: string;
   formDraft?: CardFormDraft | null;
   formError?: string | null;
@@ -3546,6 +3566,7 @@ export function ResponseCards({
           data={card}
           timeZone={timeZone}
           conversationId={conversationId}
+          messageId={messageId}
           formSessionScope={formSessionScope}
           formDraft={formDraft}
           formError={formError}
@@ -3569,6 +3590,7 @@ export function ResponseCards({
                 data={card}
                 timeZone={timeZone}
                 conversationId={conversationId}
+                messageId={messageId}
                 formSessionScope={formSessionScope}
                 formDraft={formDraft}
                 formError={formError}

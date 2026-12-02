@@ -2893,6 +2893,20 @@ final class AppModel {
         }
     }
 
+    func deliveryNotice(conversationId: String, messageId: String, cardId: String,
+                        choice: DeliveryNoticeChoice?) async throws -> DeliveryNoticeState? {
+        guard let client, let owner = bootstrap?.identity.id, self.conversationId == conversationId,
+              messages.contains(where: { $0.id == messageId && $0.isDurableLogRow }) else {
+            throw CancellationError()
+        }
+        let version = connectionVersion
+        let state = try await client.deliveryNotice(conversationId: conversationId, messageId: messageId,
+                                                    cardId: cardId, choice: choice)
+        guard connectionIsCurrent(client, version: version), self.conversationId == conversationId,
+              bootstrap?.identity.id == owner else { throw CancellationError() }
+        return state
+    }
+
     func hideMessage(_ message: ChatMessage) async {
         guard let client, let conversationId, message.isDurableLogRow else { return }
         guard let index = messages.firstIndex(where: { $0.id == message.id }) else { return }
