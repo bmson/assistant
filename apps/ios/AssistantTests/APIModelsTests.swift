@@ -4,6 +4,52 @@ import CoreLocation
 @testable import Assistant
 
 extension APIModelsTests {
+    func testRouteClocksUseOwnerDateAcrossMidnight() throws {
+        let route = try timedRoute(depart: "2026-11-26T07:45:00.000Z", arrive: "2026-11-26T08:15:00.000Z")
+        let locale = Locale(identifier: "en_US")
+        XCTAssertEqual(route.timeLabel(ownerTimeZoneID: "America/Los_Angeles", locale: locale)?.replacingOccurrences(of: "\u{202F}", with: " "),
+                       "leave Wed, Nov 25, 2026 at 11:45 PM, arrive Thu, Nov 26, 2026 at 12:15 AM")
+        XCTAssertEqual(route.timeLabel(ownerTimeZoneID: "Asia/Tokyo", locale: locale)?.replacingOccurrences(of: "\u{202F}", with: " "),
+                       "leave 4:45 PM, arrive 5:15 PM")
+        XCTAssertEqual(route.durationSeconds, 1800)
+        XCTAssertEqual(try XCTUnwrap(route.arriveAt).timeIntervalSince(XCTUnwrap(route.departAt)), 1800)
+    }
+
+    func testRouteClocksDisambiguateFallBack() throws {
+        let route = try timedRoute(depart: "2026-11-01T01:45:00-07:00", arrive: "2026-11-01T01:15:00-08:00")
+        XCTAssertEqual(route.timeLabel(ownerTimeZoneID: "America/Los_Angeles", locale: Locale(identifier: "en_US"))?
+            .replacingOccurrences(of: "\u{202F}", with: " "),
+                       "leave 1:45 AM PDT, arrive 1:15 AM PST")
+        XCTAssertEqual(try XCTUnwrap(route.arriveAt).timeIntervalSince(XCTUnwrap(route.departAt)), 1800)
+    }
+
+    func testRouteClocksAvoidGuessingMissingOrInvalidAuthority() throws {
+        let depart = "2026-11-26T07:45:00Z", arrive = "2026-11-26T08:15:00Z"
+        let route = try timedRoute(depart: depart, arrive: arrive)
+        for zone in [nil, "", "invalid/zone"] {
+            XCTAssertEqual(route.timeLabel(ownerTimeZoneID: zone), "Time unavailable")
+        }
+        for invalid in ["", "invalid", "2026-11-26", "2026-11-26T07:45:00"] {
+            XCTAssertEqual(try timedRoute(depart: invalid, arrive: arrive)
+                .timeLabel(ownerTimeZoneID: "America/Los_Angeles"), "Time unavailable")
+        }
+        XCTAssertNil(try timedRoute(depart: "", arrive: "").timeLabel(ownerTimeZoneID: "America/Los_Angeles"))
+    }
+
+    private func timedRoute(depart: String, arrive: String) throws -> RouteInfo {
+        try XCTUnwrap(RouteInfo(data: [
+            "id": .string("route-fixture"),
+            "origin": .object(["label": .string("Origin"), "lat": .number(10), "lng": .number(10)]),
+            "destination": .object(["label": .string("Destination"), "lat": .number(10.1), "lng": .number(10.1)]),
+            "durationSeconds": .number(1800),
+            "distanceMeters": .number(10000),
+            "departAt": .string(depart),
+            "arriveAt": .string(arrive)
+        ]))
+    }
+}
+
+extension APIModelsTests {
     func testEstimatedCostOverviewPreservesUnavailableInventoryAndAmounts() throws {
         let data = Data(#"{"ok":true,"requests":null,"tracking":{"observedAt":"2029-01-01T00:00:00Z","complete":false,"recordedDailyMicros":null,"recordedMonthlyMicros":200000,"totalHeldMicros":300000,"historicalUnknownMicros":null,"pendingApprovalMicros":null,"dailyPlannedExposureMicros":null,"monthlyPlannedExposureMicros":null}}"#.utf8)
         let decoded = try JSONDecoder().decode(EstimatedCostOverviewResponse.self, from: data)
@@ -4509,25 +4555,15 @@ final class CardTextTests: XCTestCase {
 
     // MARK: Date labels
 
-    private var fixedCalendar: Calendar = {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles") ?? .gmt
-        return calendar
-    }()
-
-    private func label(_ value: String, now: Date) -> String? {
-        return CardText.compactDateLabel(
-            value,
-            now: now,
-            calendar: fixedCalendar,
-            locale: Locale(identifier: "en_US")
-        )
-        // `Date.FormatStyle` separates the time from AM/PM with U+202F, a
-        // narrow no-break space. That is correct output and the card wants it;
-        // it just cannot be typed into an expectation below, so both sides of
-        // the comparison get ordinary spaces.
-        .map { $0.replacingOccurrences(of: "\u{202F}", with: " ")
-                 .replacingOccurrences(of: "\u{00A0}", with: " ") }
+    private func label(
+        _ value: String,
+        now: Date,
+        ownerTimeZoneID: String? = "America/Los_Angeles",
+        locale: String = "en_US"
+    ) -> String? {
+        CardText.mailDateLabel(value, ownerTimeZoneID: ownerTimeZoneID, now: now, locale: Locale(identifier: locale))
+            .map { $0.replacingOccurrences(of: "\u{202F}", with: " ")
+                     .replacingOccurrences(of: "\u{00A0}", with: " ") }
     }
 
     func testTodayIsATimeThisYearIsADayOlderEarnsItsYear() {
@@ -4550,10 +4586,54 @@ final class CardTextTests: XCTestCase {
         XCTAssertFalse(stamp?.contains("-0700") ?? true)
     }
 
-    func testShortUnparseableValuesPassThroughAndLongOnesAreDropped() {
-        XCTAssertEqual(label("today", now: reference), "today")
-        XCTAssertNil(label("", now: reference))
-        XCTAssertNil(label("an unparseable forty character date value", now: reference))
+    func testMailRowsUseOwnerMidnightAndKeepTheReadersLocale() {
+        let before = "Thu, 26 Nov 2026 23:45:00 -0800"
+        let after = "Fri, 27 Nov 2026 00:15:00 -0800"
+        let now = ISO8601DateFormatter().date(from: "2026-11-27T13:20:00Z")!
+
+        XCTAssertEqual(label(before, now: now), "Nov 26")
+        XCTAssertEqual(label(after, now: now), "12:15 AM")
+        XCTAssertEqual(label(before, now: now, ownerTimeZoneID: "Asia/Tokyo"), "4:45 PM")
+        XCTAssertEqual(label(before, now: now, locale: "fr_FR"), "26 nov.")
+        XCTAssertEqual(label(after, now: now, locale: "fr_FR"), "0:15")
+
+        let nextOwnerDay = ISO8601DateFormatter().date(from: "2026-11-28T08:05:00Z")!
+        XCTAssertEqual(label(after, now: nextOwnerDay), "Nov 27")
+    }
+
+    func testDateOnlyMailValuesKeepTheirNamedDayWithoutAZone() {
+        for zone in ["America/Los_Angeles", "Asia/Tokyo", "Not/AZone", nil] {
+            XCTAssertEqual(label("2026-11-27", now: reference, ownerTimeZoneID: zone), "Nov 27, 2026")
+        }
+        XCTAssertEqual(label("2026-11-27", now: reference, locale: "fr_FR"), "27 nov. 2026")
+        XCTAssertNil(label("2026-02-30", now: reference))
+    }
+
+    func testMailRowsHaveNoStampWithoutClockAuthority() {
+        let header = "Fri, 27 Nov 2026 00:15:00 -0800"
+        for zone in [nil, "", "Not/AZone"] {
+            XCTAssertNil(label(header, now: reference, ownerTimeZoneID: zone))
+        }
+        for value in [
+            "today", "", "Fri, 27 Nov 2026 00:15:00", "Fri, 27 Nov 2026 00:15:00 +0060",
+            "Fri, 27 Nov 2026 00:15:00 -080000", "Fri, 27 Nov 2026 00:15:00 XYZ",
+            "2026-11-27T00:15:00", "2026-11-27T00:15:00+24:00", "2026-11-27T00:15:00+00:60",
+            "2026-11-27T00:15:00Zgarbage", "2026-11-27T00:15:00+00:60 GMT",
+            "an unparseable forty character date value"
+        ] {
+            XCTAssertNil(label(value, now: reference), value)
+        }
+    }
+
+    func testMailRowsKeepSupportedExplicitSourceOffsets() {
+        let now = ISO8601DateFormatter().date(from: "2026-11-27T13:20:00Z")!
+        for value in [
+            "Fri, 27 Nov 2026 00:15:00 -0800 (PST)", "Fri, 27 Nov 2026 00:15:00 PST",
+            "Fri, 27 Nov 2026 08:15:00 -0000", "2026-11-27T08:15:00.000Z",
+            "2026-11-27T00:15:00-08:00", "2026-11-27T00:15:00-08"
+        ] {
+            XCTAssertEqual(label(value, now: now), "12:15 AM", value)
+        }
     }
 
     // MARK: Sender names
