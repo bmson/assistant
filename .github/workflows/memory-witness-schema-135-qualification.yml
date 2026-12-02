@@ -103,7 +103,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]]
-          schema="$(jq -er '.entries[-1].idx | select(. == 161 or . == 162 or . == 163 or . == 165 or . == 166)' packages/db/drizzle/meta/_journal.json)"
+          schema="$(jq -er '.entries[-1].idx | select(. == 161 or . == 162 or . == 163 or . == 165 or . == 166 or . == 167)' packages/db/drizzle/meta/_journal.json)"
           printf 'schema=%s\n' "$schema" >> "$GITHUB_OUTPUT"
           printf 'CANDIDATE_SCHEMA=%s\n' "$schema" >> "$GITHUB_ENV"
       - name: Prepare credential-free local Docker client
@@ -645,20 +645,29 @@ jobs:
           path: .qualification-0165
           fetch-depth: 1
           persist-credentials: false
+      - name: Check out the 0166 predecessor for a local migration-image rebuild
+        if: needs.build.outputs.schema == '167'
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        timeout-minutes: 3
+        with:
+          ref: fd764e4e05798b7de39988924d5a5d0106cff849
+          path: .qualification-0166
+          fetch-depth: 1
+          persist-credentials: false
       - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
-        if: needs.build.outputs.schema == '162' || needs.build.outputs.schema == '163' || needs.build.outputs.schema == '165' || needs.build.outputs.schema == '166'
+        if: needs.build.outputs.schema == '162' || needs.build.outputs.schema == '163' || needs.build.outputs.schema == '165' || needs.build.outputs.schema == '166' || needs.build.outputs.schema == '167'
         timeout-minutes: 3
         with:
           distribution: temurin
           java-version: "21"
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db
-        if: needs.build.outputs.schema == '162' || needs.build.outputs.schema == '163' || needs.build.outputs.schema == '165' || needs.build.outputs.schema == '166'
+        if: needs.build.outputs.schema == '162' || needs.build.outputs.schema == '163' || needs.build.outputs.schema == '165' || needs.build.outputs.schema == '166' || needs.build.outputs.schema == '167'
         timeout-minutes: 5
         with:
           version: "576.0.0"
           install_components: cloud-firestore-emulator
       - name: Qualify the populated upgrade from the pinned predecessor migration image
-        if: needs.build.outputs.schema == '162' || needs.build.outputs.schema == '163' || needs.build.outputs.schema == '165' || needs.build.outputs.schema == '166'
+        if: needs.build.outputs.schema == '162' || needs.build.outputs.schema == '163' || needs.build.outputs.schema == '165' || needs.build.outputs.schema == '166' || needs.build.outputs.schema == '167'
         timeout-minutes: 35
         env:
           ASSISTANT_TEST_NO_EXTERNAL_CREDENTIALS: "1"

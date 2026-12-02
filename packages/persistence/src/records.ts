@@ -18,6 +18,7 @@ import type { OwnerCorrection } from './owner-memory-correction.js';
 import type { OwnerMemoryWriteWitness } from './owner-memory-write-witness.js';
 import type { PayrollSourceState } from './payroll-source.js';
 import type { OwnerCallActionGrantUsage } from './phone-call-owner-action-grant.js';
+import type { RelationshipCadencePreference } from './relationship-cadence.js';
 import type { SavedPlaceRecord } from './saved-places.js';
 import type { SchoolRhythmRecord } from './school-rhythm.js';
 import type { Signal } from './signals.js';
@@ -574,6 +575,7 @@ export interface Records {
     trust: string;
     /** Null/absent legacy metadata is unknown and cannot authorize inferred renames. */
     identityAuthority?: 'owner' | 'inferred' | null;
+    relationshipCadence?: RelationshipCadencePreference | null;
     aliases: string[];
     emails: string[];
     phones: string[];
