@@ -1,5 +1,17 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import type { NewsFeedRead, NewsProfile, NewsProfileRepository } from '@assistant/persistence';
+import {
+  type NewsBriefingStory,
+  type NewsFeedbackRule,
+  type NewsFeedRead,
+  type NewsProfile,
+  type NewsProfileRepository,
+  type NewsStoryCommand,
+  type NewsStoryTarget,
+  newsFeedbackRules,
+  newsRuleKey,
+  newsStoryIdentity,
+  normalizeNewsTerm,
+} from '@assistant/persistence';
 import { newsFeedUrl, readNewsFeed } from './news-feed.js';
 import type { PublicWebFetch } from './public-web.js';
 
@@ -10,13 +22,18 @@ export interface NewsProfileView {
   revision: string | null;
   enabled: boolean;
   canEnable: boolean;
+  feedback: NewsFeedbackRule[];
 }
 
 export type NewsProfileEdit =
   | { kind: 'save'; topics: string[]; places: string[]; feedUrl: string }
-  | { kind: 'enable' | 'disable' | 'remove' };
+  | { kind: 'add-interest'; interest: 'topic' | 'place'; term: string }
+  | { kind: 'enable' | 'disable' | 'remove' }
+  | { kind: 'story-feedback'; target: NewsStoryTarget; command: NewsStoryCommand }
+  | { kind: 'undo-feedback'; key: string };
 
 export type { NewsFeedRead } from '@assistant/persistence';
+export { matchNewsPreview, type NewsPreviewStory } from './news-preview.js';
 
 interface NewsProfileDependencies {
   repository: NewsProfileRepository;
@@ -60,6 +77,29 @@ function normalizeChoices(choices: string[]): string[] {
   return [...new Set(choices.map((choice) => choice.trim()).filter(Boolean))];
 }
 
+function storyRule(
+  command: NewsStoryCommand,
+  story: NewsBriefingStory,
+  profile: NewsProfile,
+): NewsFeedbackRule | undefined {
+  if (command === 'mute-story')
+    return {
+      kind: 'story',
+      key: newsRuleKey('story', ...newsStoryIdentity(story)),
+      label: story.title,
+    };
+  const { kind: interest, value } = story.reason;
+  const choices = interest === 'topic' ? profile.topics : profile.places;
+  const term = normalizeNewsTerm(value);
+  const label = choices.find((choice) => normalizeNewsTerm(choice) === term);
+  if (!label) return;
+  if (command === 'mute-topic')
+    return interest === 'topic'
+      ? { kind: 'topic', key: newsRuleKey('topic', term), label }
+      : undefined;
+  return { kind: 'prefer', key: newsRuleKey('prefer', interest, term), label, interest };
+}
+
 export function createNewsProfileService(deps: NewsProfileDependencies) {
   const { agentId, repository } = deps;
 
@@ -90,6 +130,27 @@ export function createNewsProfileService(deps: NewsProfileDependencies) {
         revision: profile?.revision ?? null,
         enabled: !!profile && hasSourcePermission(profile, authority),
         canEnable: !!authority?.secret,
+        feedback: profile?.feedback ?? [],
+      };
+    },
+
+    async storyFeedback(target: NewsStoryTarget) {
+      const [profile, story] = await Promise.all([
+        readProfile(),
+        repository.readStory?.(agentId, target),
+      ]);
+      if (!profile || !story) return null;
+      const choices = (['mute-story', 'mute-topic', 'prefer'] as const).flatMap((command) => {
+        const rule = storyRule(command, story, profile);
+        return rule
+          ? [{ command, active: (profile.feedback ?? []).some(({ key }) => key === rule.key) }]
+          : [];
+      });
+      return {
+        revision: profile.revision,
+        choices,
+        headlineOnly: !story.url,
+        interest: story.reason.value,
       };
     },
 
@@ -104,17 +165,45 @@ export function createNewsProfileService(deps: NewsProfileDependencies) {
         revision: randomUUID(),
         sourceAuthority: null,
       };
+      let feedback: Parameters<NewsProfileRepository['save']>[2];
+      if (change.kind === 'story-feedback') {
+        if (!current) return false;
+        const story = await repository.readStory?.(agentId, change.target);
+        const rule = story && storyRule(change.command, story, current);
+        if (!story || !rule) return false;
+        const rules = current.feedback ?? [];
+        if (rules.some(({ key }) => key === rule.key)) return true;
+        feedback = {
+          rules: newsFeedbackRules.parse([...rules, rule]),
+          witness: { target: change.target, story },
+        };
+      }
+      if (change.kind === 'undo-feedback') {
+        if (!current) return false;
+        const rules = current.feedback ?? [];
+        const filtered = rules.filter(({ key }) => key !== change.key);
+        if (filtered.length === rules.length) return true;
+        feedback = { rules: filtered };
+      }
       if (change.kind === 'save') {
         next.topics = normalizeChoices(change.topics);
         next.places = normalizeChoices(change.places);
         next.feedUrl = change.feedUrl.trim() ? newsFeedUrl(change.feedUrl) : null;
-        if (
-          current &&
-          current.feedUrl === next.feedUrl &&
-          hasSourcePermission(current, authority)
-        ) {
-          next.sourceAuthority = sourceSignature(next, authority);
-        }
+      }
+      if (change.kind === 'add-interest') {
+        if (!current || !change.term.trim()) return false;
+        const choices = change.interest === 'topic' ? next.topics : next.places;
+        const updated = normalizeChoices([...new Set([...choices, change.term.trim()])]);
+        if (change.interest === 'topic') next.topics = updated;
+        else next.places = updated;
+      }
+      if (
+        (change.kind === 'save' || change.kind === 'add-interest' || feedback) &&
+        current &&
+        current.feedUrl === next.feedUrl &&
+        hasSourcePermission(current, authority)
+      ) {
+        next.sourceAuthority = sourceSignature(next, authority);
       }
       if (change.kind === 'remove') next.feedUrl = null;
       if (change.kind === 'enable') {
@@ -122,7 +211,7 @@ export function createNewsProfileService(deps: NewsProfileDependencies) {
         next.sourceAuthority = sourceSignature(next, authority);
         if (!next.sourceAuthority) return false;
       }
-      return repository.save(next, expectedRevision);
+      return repository.save(next, expectedRevision, feedback);
     },
 
     /** The caller supplies a saved profile revision, never a network destination. */

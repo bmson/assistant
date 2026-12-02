@@ -49,6 +49,7 @@ export async function qualifyScheduledNews(input: {
     fields?: Record<string, string>,
   ): Promise<{ message: string }>;
   savedRevision(): Promise<string>;
+  settingsPage(): Promise<string>;
   resetConfig(): void;
 }) {
   const { db, store, agentId, act, savedRevision, fixture, ownerSecret } = input;
@@ -414,6 +415,190 @@ export async function qualifyScheduledNews(input: {
     expect(dispatch).not.toHaveBeenCalled();
     expect(JSON.stringify(notify.mock.calls)).not.toContain('Robotics Race');
     expect(fixture.get.mock.calls.map(([url]) => url)).toEqual(Array(7).fill(endpoint));
+    mutateAfterRead = undefined;
+    const { newsStoryFeedbackAction } = await import('../chat/news-feedback-actions');
+    const { newsSettingsService } = await import('@/lib/server');
+    const { messageId, conversationId } = first.receipt;
+    const anchor = (index: number) => ({ messageId, conversationId, index });
+    const change = async (
+      index: number,
+      command: import('@assistant/persistence').NewsStoryCommand,
+    ) => newsStoryFeedbackAction(anchor(index), { command, revision: await savedRevision() });
+
+    await resetSource();
+    const beforeFeedback = fixture.get.mock.calls.length;
+    expect(
+      await newsStoryFeedbackAction({ ...anchor(0), conversationId: randomUUID() }),
+    ).toBeNull();
+    const rev = await savedRevision();
+    const competing = await Promise.all([
+      newsStoryFeedbackAction(anchor(0), { command: 'mute-story', revision: rev }),
+      newsStoryFeedbackAction(anchor(2), { command: 'mute-topic', revision: rev }),
+    ]);
+    expect(competing.filter((result) => result?.saved)).toHaveLength(1);
+    expect(await change(0, 'mute-story')).toMatchObject({ saved: true });
+    const mutedStoryRevision = await savedRevision();
+    expect(
+      await newsStoryFeedbackAction(anchor(0), { command: 'mute-story', revision: rev }),
+    ).toMatchObject({
+      saved: false,
+      revision: mutedStoryRevision,
+      choices: expect.arrayContaining([{ command: 'mute-story', active: true }]),
+    });
+    expect(await change(2, 'mute-topic')).toMatchObject({ saved: true });
+    expect(await change(1, 'prefer')).toMatchObject({ saved: true });
+    expect(
+      await act('save', await savedRevision(), { ...newsFields, topics: 'Robotics\nGardens' }),
+    ).toEqual({
+      message: 'News settings saved.',
+    });
+    input.authenticate();
+    const choices = (await (await newsSettingsService()).view()).feedback;
+    expect(choices.map(({ kind }) => kind).sort()).toEqual(['prefer', 'story', 'topic']);
+    const settingsHtml = await input.settingsPage();
+    for (const label of [
+      'Saved news preferences',
+      'Harbor Vale Library',
+      'Muted topic',
+      'Prioritize',
+      'North Reach',
+    ]) {
+      expect(settingsHtml).toContain(label);
+    }
+    expect(await newsStoryFeedbackAction(anchor(1))).toMatchObject({
+      choices: expect.arrayContaining([{ command: 'prefer', active: true }]),
+    });
+    expect(await openSaved(firstId)).toEqual(first);
+    expect(fixture.get).toHaveBeenCalledTimes(beforeFeedback);
+    if (store) {
+      expect((await store.doc('newsProfiles', agentId).get()).data()).not.toHaveProperty(
+        'feedback',
+      );
+      expect((await store.doc('newsFeedback', agentId).get()).get('rules')).toEqual(choices);
+    }
+
+    const fresh = (day: number, minutes = 1) =>
+      new Date(+clock(day) - minutes * 60_000).toUTCString();
+    const mutedId = await scheduleDue(7);
+    fixture.get.mockResolvedValueOnce(
+      feedResponse(
+        rss(
+          article('Harbor Vale Library', 'library', fresh(7)),
+          article('Robotics in Harbor Vale', 'mixed-topic', fresh(7)),
+          ...Array.from({ length: 5 }, (_, i) =>
+            article(`Harbor Vale Roundup ${i}`, `roundup-${i}`, fresh(7, i + 2)),
+          ),
+          article('North Reach Ferry Extension', 'prefer-new', fresh(7, 20)),
+        ),
+      ),
+    );
+    expect(await executeAgentTask(deps, mutedId)).toMatchObject({ outcome: 'done' });
+    const muted = await openSaved(mutedId, 'Saved feedback applied');
+    expect(muted.stories.map(({ title }) => title)).toEqual([
+      'North Reach Ferry Extension',
+      'Harbor Vale Roundup 0',
+      'Harbor Vale Roundup 1',
+      'Harbor Vale Roundup 2',
+      'Harbor Vale Roundup 3',
+    ]);
+    expect(muted.stories[0]?.reason).toEqual({ kind: 'place', value: 'North Reach' });
+
+    const readsBeforeReplay = fixture.get.mock.calls.length;
+    await loseLease(mutedId, 'pending');
+    expect(await executeAgentTask(deps, mutedId)).toMatchObject({ outcome: 'done' });
+    expect(await openSaved(mutedId)).toEqual(muted);
+    expect(fixture.get).toHaveBeenCalledTimes(readsBeforeReplay);
+
+    const undo = async (kind: string) => {
+      const rule = choices.find((choice) => choice.kind === kind);
+      if (!rule) throw new Error('Missing feedback for undo');
+      expect(await act('undo-feedback', await savedRevision(), { key: rule.key })).toEqual({
+        message: 'News settings saved.',
+      });
+    };
+    for (const kind of ['story', 'topic', 'prefer']) await undo(kind);
+    expect((await (await newsSettingsService()).view()).feedback).toEqual([]);
+    expect(await input.settingsPage()).not.toContain('Saved news preferences');
+    expect(await newsStoryFeedbackAction(anchor(0))).toMatchObject({
+      choices: expect.arrayContaining([{ command: 'mute-story', active: false }]),
+    });
+
+    const controlId = await scheduleDue(8);
+    fixture.get.mockResolvedValueOnce(
+      feedResponse(
+        rss(
+          article('Harbor Vale Library', 'library', fresh(8)),
+          article('Robotics in Harbor Vale', 'mixed-topic', fresh(8)),
+          ...Array.from({ length: 3 }, (_, i) =>
+            article(`Harbor Vale Follow-up ${i}`, `follow-up-${i}`, fresh(8, i + 3)),
+          ),
+          article('North Reach New Pier', 'north-control', fresh(8, 20)),
+        ),
+      ),
+    );
+    expect(await executeAgentTask(deps, controlId)).toMatchObject({ outcome: 'done' });
+    const control = await openSaved(controlId, 'Undo and exact-story positive control');
+    expect(control.stories.map(({ title }) => title)).toEqual([
+      'Robotics in Harbor Vale',
+      'Harbor Vale Library',
+      'Harbor Vale Follow-up 0',
+      'Harbor Vale Follow-up 1',
+      'Harbor Vale Follow-up 2',
+    ]);
+
+    const raceId = await scheduleDue(9);
+    const attention = {
+      agentId,
+      type: 'adhoc',
+      trust: 'owner',
+      status: 'needs_attention',
+      title: 'Independent item after feedback',
+      progress: 'Review due.',
+      updatedAt: clock(9),
+      createdAt: clock(9),
+    };
+    if (db) await db.insert(postgres.tasks).values(attention);
+    else {
+      const id = randomUUID();
+      await store!.doc('tasks', id).set({ id, ...attention, lockedUntil: null, archivedAt: null });
+    }
+    mutateAfterRead = async (_taskId, revision) => {
+      expect(
+        await newsStoryFeedbackAction(anchor(0), { command: 'prefer', revision }),
+      ).toMatchObject({ saved: true });
+    };
+    fixture.get.mockResolvedValueOnce(
+      feedResponse(rss(article('Harbor Vale Race', 'feedback-race', fresh(9)))),
+    );
+    await executeAgentTask(deps, raceId);
+    const race = await openSaved(raceId, 'Preference changed before commit');
+    expect(race.stories).toEqual([]);
+    expect(race.html).toContain('Independent item after feedback');
+    expect(completedWithdrawals).toBe(5);
+    expect(statuses).toEqual(Array(10).fill(200));
+    expect(fixture.get.mock.calls.map(([url]) => url)).toEqual(Array(10).fill(endpoint));
+
+    const { forgetLongTermMemoryAction } = await import('../profile/actions');
+    await forgetLongTermMemoryAction();
+    const afterErasure = await (await newsSettingsService()).view();
+    expect(afterErasure).toMatchObject({
+      feedback: [],
+      topics: [],
+      places: [],
+      feedUrl: null,
+      revision: null,
+    });
+    if (db) {
+      expect(
+        await db
+          .select()
+          .from(postgres.newsFeedback)
+          .where(eq(postgres.newsFeedback.agentId, agentId)),
+      ).toEqual([]);
+    } else if (store) {
+      expect((await store.doc('newsFeedback', agentId).get()).exists).toBe(false);
+      expect((await store.doc('newsProfiles', agentId).get()).exists).toBe(false);
+    }
     const evidencePath = process.env.D11_SCHEDULED_EVIDENCE_DIR;
     if (evidencePath)
       await writeFile(

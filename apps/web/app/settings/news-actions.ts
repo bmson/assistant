@@ -1,13 +1,17 @@
 'use server';
 
-import type { NewsFeedRead, NewsProfileEdit } from '@assistant/application/news-profile';
+import {
+  matchNewsPreview,
+  type NewsPreviewStory,
+  type NewsProfileEdit,
+} from '@assistant/application/news-profile';
 import { revalidatePath } from 'next/cache';
 import { requireOwner } from '@/auth';
 import { newsSettingsService, newsSettingsWritesAllowed } from '@/lib/server';
 
 export type NewsSettingsResult = {
   message: string;
-  feed?: Extract<NewsFeedRead, { kind: 'read' }> & { revision: string };
+  feed?: { source: string; items: NewsPreviewStory[]; revision: string };
 };
 
 function readText(form: FormData, key: string): string {
@@ -24,11 +28,23 @@ export async function changeNewsSettings(
   const revision = readText(form, 'revision') || null;
   try {
     if (command === 'read' && revision) {
-      const result = await (await newsSettingsService()).read(revision);
+      const settings = await newsSettingsService();
+      const result = await settings.read(revision);
       if (result.kind === 'read') {
+        const profile = await settings.view();
+        if (!profile.enabled || !profile.feedModuleEnabled || profile.revision !== revision) {
+          return {
+            message: 'This source is no longer enabled. Reopen Settings to check your selection.',
+          };
+        }
+        const items = matchNewsPreview(result.items, profile, new Date());
         return {
-          message: result.items.length ? 'Feed read.' : 'This feed has no items.',
-          feed: { ...result, revision },
+          message: items.length
+            ? 'Matching stories found.'
+            : result.items.length
+              ? 'No recent stories matched your saved topics or places.'
+              : 'This feed has no items.',
+          feed: { source: result.source, items, revision },
         };
       }
       if (result.kind === 'disabled') return { message: 'The feeds module is disabled.' };
@@ -55,6 +71,24 @@ export async function changeNewsSettings(
         places: places.split(/\r?\n/),
         feedUrl,
       };
+    } else if (command === 'add-interest') {
+      const interest = readText(form, 'interest');
+      const term = readText(form, 'term').trim();
+      if (
+        !revision ||
+        (interest !== 'topic' && interest !== 'place') ||
+        !term ||
+        term.length > 80 ||
+        /[\r\n]/u.test(term)
+      ) {
+        return { message: 'Enter a topic or place of up to 80 characters.' };
+      }
+      change = { kind: command, interest, term };
+    } else if (command === 'undo-feedback') {
+      const key = readText(form, 'key');
+      if (!revision || !/^[a-f0-9]{64}$/.test(key))
+        return { message: 'Choose a saved news preference.' };
+      change = { kind: command, key };
     } else if (command === 'enable' || command === 'disable' || command === 'remove') {
       if (!revision) return { message: 'Save a source first.' };
       change = { kind: command };
@@ -66,7 +100,11 @@ export async function changeNewsSettings(
     revalidatePath('/settings');
     return {
       message: saved
-        ? 'News settings saved.'
+        ? change.kind === 'disable'
+          ? 'This whole feed is muted.'
+          : change.kind === 'add-interest'
+            ? 'Preference saved. Preview again to see matching stories.'
+            : 'News settings saved.'
         : 'The change could not be applied. Check the current settings and try again.',
     };
   } catch {
@@ -74,7 +112,9 @@ export async function changeNewsSettings(
       message:
         command === 'save'
           ? 'Could not save News settings. Use up to 12 short entries per list and a public HTTPS RSS address without a query or fragment.'
-          : 'News settings are unavailable right now.',
+          : command === 'add-interest'
+            ? 'Could not save the preference. You can save up to 12 topics and 12 places.'
+            : 'News settings are unavailable right now.',
     };
   }
 }

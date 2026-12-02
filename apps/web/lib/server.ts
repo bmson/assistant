@@ -889,6 +889,7 @@ export async function newsSettingsService() {
   const reader = installedFeedReader(profile.read);
   return {
     view: async () => ({ ...(await profile.view()), feedModuleEnabled: !!reader }),
+    storyFeedback: profile.storyFeedback,
     edit: (revision: string | null, change: NewsProfileEdit) =>
       change.kind === 'enable' && !reader ? Promise.resolve(false) : profile.edit(revision, change),
     read: (revision: string) =>
