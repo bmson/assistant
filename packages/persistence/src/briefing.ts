@@ -1,5 +1,10 @@
 import type { BriefingDelivery } from './briefing-delivery.js';
 import type { OccasionToolRow } from './builtin-tools.js';
+import { commitmentIsActive } from './commitment-maintenance.js';
+import {
+  isOwnerContextFixtureConversationMetadata,
+  isOwnerContextFixtureMessageSource,
+} from './owner-context.js';
 import type { Records } from './records.js';
 
 export * from './briefing-delivery.js';
@@ -63,6 +68,81 @@ export interface BriefingRepository {
   ): Promise<BriefingInputs>;
 }
 
+export type MorningCommitment = Pick<
+  Records['commitments'],
+  | 'id'
+  | 'agentId'
+  | 'conversationId'
+  | 'sourceMessageId'
+  | 'sourceOccurrenceKey'
+  | 'kind'
+  | 'status'
+  | 'resolvedAt'
+  | 'snoozedUntil'
+  | 'dueAt'
+  | 'title'
+  | 'nextAction'
+>;
+
+export function morningCommitmentSourceIds(row: MorningCommitment): string[] {
+  const prefix = `v1:${row.agentId}:${row.conversationId}:${row.kind}:`;
+  if (!row.sourceMessageId || !row.sourceOccurrenceKey?.startsWith(prefix)) return [];
+  const ids = row.sourceOccurrenceKey.slice(prefix.length).split(',');
+  return ids.length <= 12 &&
+    new Set(ids).size === ids.length &&
+    ids.includes(row.sourceMessageId) &&
+    ids.every((id) => /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id))
+    ? ids
+    : [];
+}
+
+export function morningCommitmentIsCurrent(input: {
+  expected: MorningCommitment;
+  current: MorningCommitment | undefined;
+  conversation: Records['conversations'] | undefined;
+  messages: readonly Records['messages'][];
+  agentId: string;
+  now: Date;
+}): boolean {
+  const { expected, current, conversation, messages, agentId, now } = input;
+  if (
+    !current ||
+    current.id !== expected.id ||
+    current.agentId !== agentId ||
+    current.conversationId !== expected.conversationId ||
+    current.sourceMessageId !== expected.sourceMessageId ||
+    current.sourceOccurrenceKey !== expected.sourceOccurrenceKey ||
+    current.kind !== 'promise' ||
+    current.status === 'stale' ||
+    !commitmentIsActive(current, now) ||
+    (current.snoozedUntil && current.snoozedUntil > now) ||
+    current.dueAt?.getTime() !== expected.dueAt?.getTime() ||
+    current.title !== expected.title ||
+    current.nextAction !== expected.nextAction ||
+    conversation?.id !== current.conversationId ||
+    conversation.agentId !== agentId ||
+    conversation.channel !== 'chat' ||
+    conversation.trust !== 'owner' ||
+    isOwnerContextFixtureConversationMetadata(conversation.metadata)
+  )
+    return false;
+  const ids = morningCommitmentSourceIds(current);
+  return (
+    ids.length > 0 &&
+    ids.every((id) =>
+      messages.some(
+        (message) =>
+          message.id === id &&
+          message.conversationId === conversation.id &&
+          message.role === 'user' &&
+          message.origin === 'owner' &&
+          message.hiddenAt == null &&
+          !isOwnerContextFixtureMessageSource(message.channelMessageId),
+      ),
+    )
+  );
+}
+
 export type BriefingRunOutcome =
   | { kind: 'delivered'; messageId: string }
   | { kind: 'quiet' }
@@ -101,6 +181,16 @@ export function briefingCursorName(agentId: string, scheduleId: string) {
 
 export function briefingMessageKey(taskId: string) {
   return `briefing:${taskId}`;
+}
+
+export function savedMorningStackCount(parts: unknown): number | undefined {
+  if (!Array.isArray(parts)) return undefined;
+  const envelope = parts.find(
+    (part: { type?: unknown; data?: { kind?: unknown } } | null) =>
+      part?.type === 'data-card' && part.data?.kind === 'briefing',
+  );
+  const value = envelope?.data?.morningStackCount;
+  return Number.isInteger(value) && value >= 0 && value <= 7 ? value : undefined;
 }
 
 export function savedBriefingMatches(message: unknown, taskId: string): boolean {

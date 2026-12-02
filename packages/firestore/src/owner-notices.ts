@@ -13,6 +13,8 @@ import {
   briefingMessageKey,
   matchesApplicationConfirmationNoticeLineage,
   matchesPreparedEmailObserverClaim,
+  morningCommitmentIsCurrent,
+  morningCommitmentSourceIds,
   parseSignal,
   sameBriefingDelivery,
   securityIncidentId,
@@ -608,16 +610,43 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           deliveredAt: input.now,
         });
       }
+      const inactiveMorningCommitmentIds: string[] = [];
+      for (const expected of input.morningCommitments ?? []) {
+        const [current, conversation, ...sources] = await tx.getAll(
+          this.store.doc('commitments', expected.id),
+          this.store.doc('conversations', expected.conversationId),
+          ...morningCommitmentSourceIds(expected).map((id) => this.store.doc('messages', id)),
+        );
+        if (
+          !morningCommitmentIsCurrent({
+            expected,
+            current: current?.exists
+              ? decodeRecord<Records['commitments']>(current.data())
+              : undefined,
+            conversation: conversation?.exists
+              ? decodeRecord<Records['conversations']>(conversation.data())
+              : undefined,
+            messages: sources
+              .filter((snapshot) => snapshot.exists)
+              .map((snapshot) => decodeRecord<Records['messages']>(snapshot.data())),
+            agentId: this.agentId,
+            now: this.store.now(),
+          })
+        )
+          inactiveMorningCommitmentIds.push(expected.id);
+      }
       if (
         inactiveSuggestionSourceRefs.length ||
         inactiveSecurityIncidents.length ||
-        inactiveDeliveryKeys.length
+        inactiveDeliveryKeys.length ||
+        inactiveMorningCommitmentIds.length
       )
         return {
           status: 'stale',
           inactiveSuggestionSourceRefs,
           inactiveSecurityIncidents,
           ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
+          ...(inactiveMorningCommitmentIds.length ? { inactiveMorningCommitmentIds } : {}),
         };
 
       const destination = await this.prepareNoticeInTransaction(tx, input.taskId);

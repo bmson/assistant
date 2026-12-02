@@ -1,3 +1,4 @@
+import type { MorningCommitment } from './briefing.js';
 import type { BriefingDelivery } from './briefing-delivery.js';
 /**
  * The owner's Notifications chat: where background work without a chat of its
@@ -24,7 +25,7 @@ export interface OwnerNoticeRepository {
   readBriefingPublication?(
     agentId: string,
     taskId: string,
-  ): Promise<{ conversationId: string; messageId: string } | null>;
+  ): Promise<{ conversationId: string; messageId: string; morningStackCount?: number } | null>;
   post(input: {
     agentId: string;
     text: string;
@@ -54,14 +55,22 @@ export interface OwnerNoticeDecisionFenceInput {
   /** Missing rows are stale only for sources known to have an existing card. */
   requiredSuggestionSourceRefs: readonly string[];
   deliveries?: readonly BriefingDelivery[];
+  morningCommitments?: readonly MorningCommitment[];
   securityIncidents: readonly { incidentId: string; revision: number }[];
 }
 
 export type OwnerNoticeDecisionFenceResult =
-  | { status: 'posted'; conversationId: string; messageId?: string; replayed?: boolean }
+  | {
+      status: 'posted';
+      conversationId: string;
+      messageId?: string;
+      replayed?: boolean;
+      morningStackCount?: number;
+    }
   | {
       status: 'stale';
       inactiveSuggestionSourceRefs: string[];
       inactiveDeliveryKeys?: string[];
+      inactiveMorningCommitmentIds?: string[];
       inactiveSecurityIncidents: Array<{ incidentId: string; revision: number }>;
     };

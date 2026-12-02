@@ -1196,8 +1196,14 @@ describe('frozen proactive replay', () => {
           if (!scheduledTask) throw new Error('Missing scheduled briefing task');
           const invocation = { taskId: scheduledTask.id, trigger: scheduledTask.trigger };
           const scheduledBriefing = await deliveryBriefing(invocation);
-          expect(scheduledBriefing.outcome).toMatchObject({ kind: 'delivered' });
-          expect((await deliveryBriefing(invocation)).outcome).toEqual(scheduledBriefing.outcome);
+          expect(scheduledBriefing).toMatchObject({
+            outcome: { kind: 'delivered' },
+            morningStackCount: 1,
+          });
+          expect(await deliveryBriefing(invocation)).toMatchObject({
+            outcome: scheduledBriefing.outcome,
+            morningStackCount: 1,
+          });
           expect(await countOwnerNotices()).toBe(noticesAfterRevisedDate + 1);
           expect(await deliveryMoments()).toHaveLength(2);
 

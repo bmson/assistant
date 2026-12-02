@@ -5,6 +5,7 @@ import {
   agents,
   budgets,
   type ConversationRow,
+  commitments,
   conversations,
   createPostgresGoalRuntimeRepository,
   createPostgresMessageRepository,
@@ -35,6 +36,8 @@ import type {
 import {
   briefingDeliveryFromSource,
   briefingMessageKey,
+  morningCommitmentIsCurrent,
+  morningCommitmentSourceIds,
   parseSignal,
   sameBriefingDelivery,
 } from '@assistant/persistence';
@@ -881,6 +884,47 @@ export async function postOwnerNoticeWithDecisionFence(
       )
         inactiveDeliveryKeys.push(delivery.momentKey);
     }
+    const inactiveMorningCommitmentIds: string[] = [];
+    for (const expected of input.morningCommitments ?? []) {
+      const [current] = await tx
+        .select()
+        .from(commitments)
+        .where(and(eq(commitments.id, expected.id), eq(commitments.agentId, input.agentId)))
+        .for('share');
+      const [conversation] = await tx
+        .select()
+        .from(conversations)
+        .where(
+          and(
+            eq(conversations.id, expected.conversationId),
+            eq(conversations.agentId, input.agentId),
+          ),
+        )
+        .for('share');
+      const sourceIds = morningCommitmentSourceIds(expected);
+      const source =
+        conversation && sourceIds.length
+          ? await tx
+              .select()
+              .from(messages)
+              .where(
+                and(inArray(messages.id, sourceIds), eq(messages.conversationId, conversation.id)),
+              )
+              .for('share')
+          : [];
+      if (
+        !morningCommitmentIsCurrent({
+          expected,
+          current,
+          conversation,
+          messages: source,
+          agentId: input.agentId,
+          now: new Date(),
+        })
+      ) {
+        inactiveMorningCommitmentIds.push(expected.id);
+      }
+    }
     const publicationNow = new Date();
     for (const row of pendingSuggestionWindows) {
       if (
@@ -892,13 +936,15 @@ export async function postOwnerNoticeWithDecisionFence(
     if (
       inactiveSuggestionSourceRefs.length ||
       inactiveSecurityIncidents.length ||
-      inactiveDeliveryKeys.length
+      inactiveDeliveryKeys.length ||
+      inactiveMorningCommitmentIds.length
     )
       return {
         status: 'stale',
         inactiveSuggestionSourceRefs,
         inactiveSecurityIncidents,
         ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
+        ...(inactiveMorningCommitmentIds.length ? { inactiveMorningCommitmentIds } : {}),
       } as const;
 
     const txDb = tx as unknown as Db;
