@@ -44,6 +44,7 @@ import {
   securityIncidentId,
   securityIncidentIdentity,
   securityIncidentMailboxHash,
+  vehicleServiceFromMail,
 } from '@assistant/persistence';
 import { FieldPath, type Transaction } from '@google-cloud/firestore';
 import { conversationDocument } from './conversation-document.js';
@@ -1614,6 +1615,8 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
             );
         }
       }
+      const service = vehicleServiceFromMail(stored, canonicalText, sourceId);
+      if (service) tx.create(this.store.doc('signals', service.id), encodeRecord(service));
       const now = this.store.now();
       if (input.source.kind === 'message') {
         if (!messageId) {
