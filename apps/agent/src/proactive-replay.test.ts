@@ -3,12 +3,14 @@ import { EventEmitter } from 'node:events';
 import { writeFileSync } from 'node:fs';
 import type { ClientHttp2Session } from 'node:http2';
 import { join } from 'node:path';
+import { getChatConversationView } from '@assistant/application/chat';
 import { loadConfig } from '@assistant/config';
 import { runBriefing } from '@assistant/core';
 import { runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
   agents,
   conversations,
+  createPostgresApplicationChatPersistence,
   createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
   createPostgresScheduleRepository,
@@ -22,6 +24,7 @@ import {
 import {
   createFirestoreExecutionPersistence,
   createFirestoreSignalRepository,
+  FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
   firestoreDeliveryNotice,
 } from '@assistant/firestore';
@@ -1319,6 +1322,37 @@ describe('frozen proactive replay', () => {
             store
               ? firestoreDeliveryNotice(store, input)
               : postgresDeliveryNotice(db, input, () => clock);
+          // Exercise the same owner-scoped saved-row adapter on both stores,
+          // with the briefing deliberately outside the returned latest page.
+          const chat = store
+            ? new FirestoreApplicationChatPersistence(store, agentId)
+            : createPostgresApplicationChatPersistence(db);
+          if (!store) {
+            const [savedOwner] = await db.select().from(agents).where(eq(agents.id, agentId));
+            if (!savedOwner) throw new Error('Expected a saved replay owner');
+            // The isolated SQL harness contains its seed owner too.
+            vi.spyOn(chat, 'resolveAgent').mockResolvedValue(savedOwner);
+          }
+          const latestPage = chat.listMessages.bind(chat);
+          vi.spyOn(chat, 'listMessages').mockImplementation(async (...args) => {
+            const page = await latestPage(...args);
+            return (
+              page && { ...page, messages: page.messages.filter((row) => row.id !== messageId) }
+            );
+          });
+          const ordinaryOpen = await getChatConversationView(chat, conversationId, { now: clock });
+          expect(ordinaryOpen?.messages.some(({ id }) => id === messageId)).toBe(false);
+          const anchoredOpen = await getChatConversationView(chat, conversationId, {
+            messageId,
+            shipmentCardId: cardId,
+            now: clock,
+          });
+          expect(anchoredOpen?.messages[0]?.id).toBe(messageId);
+          expect(anchoredOpen?.notificationMessageOutsideWindow).toBe(true);
+          expect(anchoredOpen?.cursor).toBe(ordinaryOpen?.cursor);
+          expect(JSON.stringify(anchoredOpen?.messages[0]?.parts)).toContain(
+            'Fictional ceramics class',
+          );
           const messageBefore = await readMessageParts(messageId);
           expect(shipmentPushes).toHaveLength(1);
           const [mixedPayload] = shipmentPushes;

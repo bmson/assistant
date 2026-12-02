@@ -260,6 +260,7 @@ struct HeldTalkUtterance: Equatable {
 
 struct NotificationMessageFocus: Equatable {
     let messageID: String
+    var shipmentCardID: String? = nil
     // A second tap on the same saved card still requests a new scroll.
     private let requestID = UUID()
 }
@@ -976,7 +977,7 @@ final class AppModel {
             do {
                 let conversation = try await client.conversation(
                     id: target,
-                    notificationMessageID: destination.messageID
+                    notificationMessageID: destination.messageID, shipmentCardID: destination.shipmentCardID
                 )
                 guard version == notificationNavigationVersion,
                       self.client?.configuration == client.configuration,
@@ -990,8 +991,10 @@ final class AppModel {
                 }
                 let notificationMessage: ChatMessage?
                 if let messageID = destination.messageID {
-                    guard let message = conversation.messages.first(where: { $0.id.lowercased() == messageID }),
-                          message.isDeliveredPulseMailCard else {
+                    guard destination.shipmentCardID == nil
+                              || destination.shipmentCardID == conversation.notificationShipmentCardId,
+                          let message = conversation.messages.first(where: { $0.id.lowercased() == messageID }),
+                          message.matchesNotificationCard(shipmentCardID: destination.shipmentCardID) else {
                         errorMessage = "This notification’s card is no longer available."
                         errorSource = .notification
                         continue
@@ -1008,7 +1011,9 @@ final class AppModel {
                     if conversation.notificationMessageOutsideWindow == true {
                         notificationMessageOutsideWindowID = notificationMessage.id
                     }
-                    notificationMessageFocus = NotificationMessageFocus(messageID: notificationMessage.id)
+                    notificationMessageFocus = NotificationMessageFocus(
+                        messageID: notificationMessage.id, shipmentCardID: destination.shipmentCardID
+                    )
                 }
             } catch {
                 guard version == notificationNavigationVersion,
@@ -1021,7 +1026,11 @@ final class AppModel {
                 // A failed card-targeted read keeps the current view. It must
                 // not present an unrelated card as the result of the tap.
                 if destination.messageID != nil {
-                    errorMessage = "Couldn’t open that notification’s card."
+                    if case APIError.server(status: 404, message: _) = error, destination.shipmentCardID != nil {
+                        errorMessage = "This notification’s card is no longer available."
+                    } else {
+                        errorMessage = "Couldn’t open that notification’s card."
+                    }
                     errorSource = .notification
                     continue
                 }
@@ -1036,9 +1045,10 @@ final class AppModel {
     }
 
     private func applyShipmentNotification(
-        _ target: ShipmentNotificationChoice, conversationID: String, ownerID: String,
+        _ selection: ShipmentNotificationChoice, conversationID: String, ownerID: String,
         client: APIClient, navigationVersion: Int
     ) async {
+        let target = selection.target
         let connection = connectionVersion
         func isCurrent() -> Bool {
             connectionIsCurrent(client, version: connection)
@@ -1050,7 +1060,7 @@ final class AppModel {
                                             cardId: target.cardID, choice: nil)
         }
         func report(_ state: DeliveryNoticeState) {
-            switch (target.action, state.status) {
+            switch (selection.action, state.status) {
             case (.snooze, .snoozed): notificationDeliveryFeedback = "Delivery snoozed for 30 minutes."
             case (.snooze, _): notificationDeliveryFeedback = "This delivery’s snooze has ended."
             case (.done, .done): notificationDeliveryFeedback = "Delivery marked Done."
@@ -1065,18 +1075,18 @@ final class AppModel {
                 notificationDeliveryFeedback = "This delivery notice is no longer available."
                 return
             }
-            if current.operationId == target.operationID, current.version == 1 {
+            if current.operationId == selection.operationID, current.version == 1 {
                 report(current)
                 return
             }
             // This category is emitted only for a newly published card. An old
             // notification must never adopt a later version read from the card.
             guard current.version == 0, current.status == .active,
-                  target.action != .snooze || current.canSnooze else {
+                  selection.action != .snooze || current.canSnooze else {
                 notificationDeliveryFeedback = "This delivery notice has changed. Open the saved card to see its state."
                 return
             }
-            let choice = DeliveryNoticeChoice(decision: target.action, expectedVersion: 0, operationId: target.operationID)
+            let choice = DeliveryNoticeChoice(decision: selection.action, expectedVersion: 0, operationId: selection.operationID)
             // A lost mutation response may still mean the server saved it.
             // Reconcile once through the authenticated read for this target.
             _ = try? await client.deliveryNotice(conversationId: conversationID, messageId: target.messageID,
@@ -1084,7 +1094,7 @@ final class AppModel {
             guard isCurrent() else { return }
             let saved = try await read()
             guard isCurrent() else { return }
-            if let saved, saved.operationId == target.operationID, saved.version == 1 {
+            if let saved, saved.operationId == selection.operationID, saved.version == 1 {
                 report(saved)
             } else {
                 notificationDeliveryFeedback = "The delivery change couldn’t be confirmed."

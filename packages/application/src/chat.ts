@@ -841,7 +841,13 @@ export function isValidChatCursor(value: string): boolean {
 export async function getChatConversationView(
   store: ChatStore,
   conversationId: string,
-  input: { taskId?: string; cursor?: string; now?: Date; messageId?: string },
+  input: {
+    taskId?: string;
+    cursor?: string;
+    now?: Date;
+    messageId?: string;
+    shipmentCardId?: string;
+  },
 ) {
   const persistence = chatPersistence(store);
   const agent = await persistence.resolveAgent();
@@ -883,7 +889,9 @@ export async function getChatConversationView(
   let notificationMessage: PersistedMessage | undefined;
   if (
     input.messageId &&
-    UUID_RE.test(input.messageId) &&
+    UUID_RE.test(
+      input.shipmentCardId ? input.messageId.replace(/^briefing:/, '') : input.messageId,
+    ) &&
     !messageRows.some((row) => row.id === input.messageId)
   ) {
     const [saved] =
@@ -893,9 +901,8 @@ export async function getChatConversationView(
       saved.role === 'assistant' &&
       saved.origin === 'assistant'
     ) {
-      // The push anchors a delivered Pulse mail card. Keep this extra row out of
-      // the polling cursor and only include it on the notification's read.
-      const hasPulseMailCard = persistedParts(saved).some((part) => {
+      // Keep the extra notification row out of the polling cursor.
+      const hasNotificationCard = persistedParts(saved).some((part) => {
         if (!part || typeof part !== 'object') return false;
         const { type, data } = part as {
           type?: unknown;
@@ -906,12 +913,14 @@ export async function getChatConversationView(
           data?.kind === 'proactive-alert' &&
           data.category === 'email' &&
           typeof data.id === 'string' &&
-          (data.id.startsWith('mail-action:') || data.id.startsWith('security-incident:')) &&
+          (input.shipmentCardId
+            ? data.id === input.shipmentCardId
+            : data.id.startsWith('mail-action:') || data.id.startsWith('security-incident:')) &&
           typeof data.title === 'string' &&
           data.title.trim().length > 0
         );
       });
-      if (hasPulseMailCard) notificationMessage = saved;
+      if (hasNotificationCard) notificationMessage = saved;
     }
   }
   const messages = await hydrateChatApprovals(

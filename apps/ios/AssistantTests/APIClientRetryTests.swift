@@ -8768,6 +8768,47 @@ extension APIClientRetryTests {
         return try XCTUnwrap(manager.pendingDestination)
     }
 
+    func testShipmentDefaultResponseSharesTheSavedTargetAndLeavesGenericOpenAlone() throws {
+        let messageID = "briefing:\(pulseNotificationMessageID)"
+        let cardID = "delivery-today:gmail:fictional"
+        let operation = UUID()
+        var payload: [AnyHashable: Any] = [
+            "route": "chat", "agentId": notificationOwner, "conversationId": notificationSideID,
+            "shipmentMessageId": messageID, "shipmentCardId": cardID,
+            "snoozeOperationId": operation.uuidString,
+        ]
+        let open = try XCTUnwrap(NotificationManager.responseDestination(
+            actionIdentifier: UNNotificationDefaultActionIdentifier,
+            category: NotificationManager.shipmentCategory, userInfo: payload
+        ))
+        XCTAssertEqual(open.messageID, messageID)
+        XCTAssertEqual(open.shipmentCardID, cardID)
+        XCTAssertNil(open.shipmentChoice)
+
+        let snooze = try XCTUnwrap(NotificationManager.responseDestination(
+            actionIdentifier: NotificationManager.shipmentSnoozeAction,
+            category: NotificationManager.shipmentCategory, userInfo: payload
+        ))
+        XCTAssertEqual(snooze.shipmentChoice?.target.messageID, messageID)
+        XCTAssertEqual(snooze.shipmentChoice?.target.cardID, cardID)
+        XCTAssertEqual(snooze.shipmentChoice?.operationID, operation)
+        XCTAssertNil(snooze.messageID)
+
+        let generic = try XCTUnwrap(NotificationManager.responseDestination(
+            actionIdentifier: UNNotificationDefaultActionIdentifier,
+            category: NotificationManager.updateCategory, userInfo: payload
+        ))
+        XCTAssertEqual(generic.conversationID, notificationSideID)
+        XCTAssertNil(generic.messageID)
+        XCTAssertNil(generic.shipmentCardID)
+
+        payload["shipmentCardId"] = "../other-card"
+        XCTAssertNil(NotificationManager.responseDestination(
+            actionIdentifier: UNNotificationDefaultActionIdentifier,
+            category: NotificationManager.shipmentCategory, userInfo: payload
+        ))
+    }
+
     @MainActor
     func testPulseMailNotificationOpensExactSavedCardAfterBootstrapAndOnRepeat() async throws {
         let center = UNUserNotificationCenter.current()
