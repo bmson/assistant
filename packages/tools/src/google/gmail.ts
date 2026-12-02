@@ -2,6 +2,7 @@ import { makeCommunicationReceipt } from '@assistant/core';
 import {
   EMAIL_BODY_BINDING,
   emailBodyBinding,
+  type InvitationResponseReadback,
   MAX_EMAIL_BODY_LENGTH,
 } from '@assistant/persistence';
 import { gmailSearchReceiptSourceId } from '@assistant/persistence/gmail-search-identity';
@@ -50,6 +51,13 @@ export interface GmailToolDeps {
   ownerEmail?: string;
   /** Display name stamped on outbound From headers (falls back to the bare address). */
   botName?: string;
+  /** Private C2 evidence from a direct owner's existing exact-thread read. */
+  invitationResponse?: (input: {
+    agentId: string;
+    threadId: string;
+    now: () => Date;
+    signal: AbortSignal;
+  }) => Promise<InvitationResponseReadback | null>;
   /** Voice pipeline hook — rewrites outbound body text before approval/execution. */
   prepareOutbound?: (
     text: string,
@@ -274,7 +282,7 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
       }),
       risk: 'autonomous',
       acceptsUntrustedInput: true,
-      execute: async (args) => {
+      execute: async (args, ctx) => {
         const thread = await deps.client.api<{ messages?: GmailMessage[] }>(
           `${GMAIL}/threads/${args.threadId}?format=full`,
         );
@@ -353,9 +361,28 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
               },
             }
           : null;
+        const intent = ctx.ownerIntent;
+        // The invitation check reads the current thread beyond a page's filters.
+        const invitationResponse =
+          args.received === undefined &&
+          args.fromAddresses === undefined &&
+          (args.startMessageIndex ?? 0) === 0 &&
+          (args.startMessageOffset ?? 0) === 0 &&
+          ctx.trust === 'owner' &&
+          intent?.sourceActor === 'owner' &&
+          intent.requestKind === 'new_request' &&
+          intent.authorizedScopes.includes('private_read')
+            ? await deps.invitationResponse?.({
+                agentId: ctx.agentId,
+                threadId: args.threadId,
+                now: ctx.now,
+                signal: ctx.signal,
+              })
+            : null;
         return {
           threadId: args.threadId,
           messages,
+          ...(invitationResponse ? { invitationResponse } : {}),
           coverage: {
             requested: maxMessages,
             discovered: sourceMessages.length,
