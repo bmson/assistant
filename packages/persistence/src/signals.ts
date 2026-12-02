@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { admittedBillEmailEvidence } from './bill-email-evidence.js';
 import type { Records } from './records.js';
-import type { SchoolDeadlineCandidate } from './school-deadline-reminder.js';
 import { extractDeliveryEmailEvidence } from './rescheduled-delivery.js';
+import type { SchoolDeadlineCandidate } from './school-deadline-reminder.js';
 import {
   type SchoolDeadlineSignal,
   schoolDeadlineFields,
