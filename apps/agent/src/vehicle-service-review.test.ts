@@ -7,6 +7,7 @@ import {
   createPostgresExecutionPersistence,
   createPostgresScheduleRepository,
   type Db,
+  emailIngest,
   maintenanceCursors,
   messages,
   proactiveMoments,
@@ -34,11 +35,13 @@ const currentLink = 'https://dealer.example.test/service/book';
 const oldLink = 'https://dealer.example.test/service/old';
 const firstSunday = new Date('2026-12-21T02:00:00.000Z');
 
-describe('D9 maintenance-due Sunday review', () => {
+describe('D9 vehicle-service Sunday review', () => {
   for (const driver of ['postgres', 'firestore'] as const) {
-    it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
-      `publishes one current-link card and ledger entry on ${driver}`,
-      async () => {
+    it
+      .skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)
+      .each(['maintenance-due', 'missed-recovery'] as const)(
+      `publishes one %s card and ledger entry on ${driver}`,
+      async (scenario) => {
         let clock = new Date('2026-12-11T17:00:00Z');
         const sql = driver === 'postgres' ? await createIsolatedTestDatabase() : undefined;
         const store = driver === 'firestore' ? emulatorStore(() => clock) : undefined;
@@ -87,11 +90,21 @@ describe('D9 maintenance-due Sunday review', () => {
           const notices = vi.fn(async () => {
             throw new Error('Unexpected notification');
           });
-          const admit = async (cycle: string, revision: number, links: string[], day: number) => {
+          const appointment = 'Service appointment: SYN-BOOKING at 2026-12-18T16:00:00Z.';
+          const rebooking = 'Service appointment: SYN-NEW-BOOKING at 2026-12-29T16:00:00Z.';
+          const admit = async (
+            cycle: string,
+            revision: number,
+            links: string[],
+            day: number,
+            status: 'due' | 'booked' | 'missed' | 'rebooked' = 'due',
+            appointmentLine = appointment,
+          ) => {
             clock = new Date(`2026-12-${day}T17:00:00Z`);
             const id = randomUUID();
             const body = [
-              `Vehicle service: IONIQ 5; Vehicle: SYN-VEHICLE; Cycle: ${cycle}; Revision: ${revision}; Status: due.`,
+              `Vehicle service: IONIQ 5; Vehicle: SYN-VEHICLE; Cycle: ${cycle}; Revision: ${revision}; Status: ${status}.`,
+              ...(status === 'due' ? [] : [appointmentLine]),
               ...links.map((url) => `Dealer booking link: ${url}`),
             ].join('\n');
             const deps = {
@@ -145,6 +158,7 @@ describe('D9 maintenance-due Sunday review', () => {
             expect(
               await processMessage(deps, agentId, owner.email, new Map([[from, 'known']]), id),
             ).toBe('triaged');
+            return `gmail:${id}`;
           };
 
           for (let index = 0; index < 6; index++) {
@@ -153,6 +167,35 @@ describe('D9 maintenance-due Sunday review', () => {
           }
           await admit('AMBIGUOUS', 1, [currentLink, oldLink], 17);
           await admit('UNRELATED', 1, ['https://unrelated.example.test/book'], 18);
+
+          if (scenario === 'missed-recovery') {
+            await admit('SYN-CYCLE', 3, [], 17, 'booked');
+            await admit('SYN-CYCLE', 4, [currentLink], 18, 'missed');
+            await admit('SYN-CYCLE', 1, [], 19, 'rebooked', rebooking);
+
+            await admit('PAST-ONLY', 1, [currentLink], 17, 'booked');
+
+            await admit('REBOOKED', 1, [], 17, 'booked');
+            await admit('REBOOKED', 2, [currentLink], 18, 'missed');
+            await admit('REBOOKED', 3, [], 19, 'rebooked', rebooking);
+
+            await admit('WRONG-OCCURRENCE', 1, [], 17, 'booked');
+            await admit('WRONG-OCCURRENCE', 2, [], 17, 'rebooked', rebooking);
+            await admit('WRONG-OCCURRENCE', 3, [currentLink], 18, 'missed');
+
+            await admit('WITHDRAWN', 1, [], 17, 'booked');
+            const withdrawn = await admit('WITHDRAWN', 2, [currentLink], 18, 'missed');
+            const ingest = await persistence.emailSync?.ingestRecord(withdrawn);
+            if (!ingest) throw new Error('Missing withdrawn intake');
+            const withdrawnId = store
+              ? (await store.doc('emailIngest', ingest.id).get()).get('admittedSourceId')
+              : (await db.select().from(emailIngest).where(eq(emailIngest.id, ingest.id)))[0]
+                  ?.admittedSourceId;
+            if (typeof withdrawnId !== 'string')
+              throw new Error('Missing withdrawn canonical message');
+            if (store) await store.doc('messages', withdrawnId).delete();
+            else await db.delete(messages).where(eq(messages.id, withdrawnId));
+          }
 
           const repo = store
             ? new FirestoreScheduleRepository(store)
@@ -222,11 +265,19 @@ describe('D9 maintenance-due Sunday review', () => {
                 kind: 'status',
                 id: expect.stringMatching(/^vehicle-service:/),
                 title: 'IONIQ 5 maintenance due',
-                detail: 'A dealer reminder says this service is due.',
+                detail:
+                  scenario === 'missed-recovery'
+                    ? 'The dealer reported that the service appointment was missed.'
+                    : 'A dealer reminder says this service is due.',
                 link: { label: 'Book dealer service', url: currentLink },
               },
             },
           ]);
+          if (scenario === 'maintenance-due') {
+            const later = 'Service appointment: SYN-LATER at 2026-12-24T16:00:00Z.';
+            await admit('SYN-CYCLE', 3, [], 23, 'booked', later);
+            await admit('SYN-CYCLE', 4, [currentLink], 24, 'missed', later);
+          }
           expect((await runReview(new Date('2026-12-28T02:00:00Z'), false)).messageId).toBeNull();
           const ledger = store
             ? (
