@@ -4,11 +4,16 @@ import UIKit
 
 /// A notification is navigation intent, never authority to access a thread.
 /// The model verifies the owner and loads its destination through the server.
+enum SavedNotificationMessageKind: String, Sendable {
+    case briefing
+}
+
 struct AssistantNotificationDestination: Equatable, Sendable {
     let route: AssistantRoute
     let agentID: String?
     let conversationID: String?
     let messageID: String?
+    let messageKind: SavedNotificationMessageKind?
 
     init?(userInfo: [AnyHashable: Any]) {
         guard let rawRoute = userInfo["route"] as? String,
@@ -21,11 +26,25 @@ struct AssistantNotificationDestination: Equatable, Sendable {
             agentID = nil
         }
         conversationID = Self.uuid(userInfo["conversationId"])
-        if let value = userInfo["messageId"] {
-            guard route == .chat, agentID != nil, conversationID != nil,
-                  let id = Self.uuid(value) else { return nil }
-            messageID = id
+        if let value = userInfo["messageKind"] {
+            guard let rawKind = value as? String,
+                  let kind = SavedNotificationMessageKind(rawValue: rawKind) else { return nil }
+            messageKind = kind
         } else {
+            messageKind = nil
+        }
+        if let value = userInfo["messageId"] {
+            guard route == .chat, agentID != nil, conversationID != nil else { return nil }
+            if messageKind == .briefing, let raw = value as? String,
+               raw.lowercased().hasPrefix("briefing:"),
+               let id = Self.uuid(String(raw.dropFirst("briefing:".count))) {
+                messageID = "briefing:\(id)"
+            } else {
+                guard let id = Self.uuid(value) else { return nil }
+                messageID = id
+            }
+        } else {
+            guard messageKind == nil else { return nil }
             messageID = nil
         }
     }

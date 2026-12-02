@@ -260,6 +260,7 @@ struct HeldTalkUtterance: Equatable {
 
 struct NotificationMessageFocus: Equatable {
     let messageID: String
+    let startsAtTop: Bool
     // A second tap on the same saved card still requests a new scroll.
     private let requestID = UUID()
 }
@@ -968,7 +969,9 @@ final class AppModel {
             do {
                 let conversation = try await client.conversation(
                     id: target,
-                    notificationMessageID: destination.messageID
+                    notificationMessageID: destination.messageID,
+                    notificationMessageKind: destination.messageKind,
+                    notificationOwnerID: destination.agentID
                 )
                 guard version == notificationNavigationVersion,
                       self.client?.configuration == client.configuration,
@@ -983,7 +986,7 @@ final class AppModel {
                 let notificationMessage: ChatMessage?
                 if let messageID = destination.messageID {
                     guard let message = conversation.messages.first(where: { $0.id.lowercased() == messageID }),
-                          message.isDeliveredPulseMailCard else {
+                          matchesNotificationMessage(message, destination: destination, view: conversation) else {
                         errorMessage = "This notification’s card is no longer available."
                         errorSource = .notification
                         continue
@@ -1000,7 +1003,10 @@ final class AppModel {
                     if conversation.notificationMessageOutsideWindow == true {
                         notificationMessageOutsideWindowID = notificationMessage.id
                     }
-                    notificationMessageFocus = NotificationMessageFocus(messageID: notificationMessage.id)
+                    notificationMessageFocus = NotificationMessageFocus(
+                        messageID: notificationMessage.id,
+                        startsAtTop: destination.messageKind == .briefing
+                    )
                 }
             } catch {
                 guard version == notificationNavigationVersion,
@@ -1024,6 +1030,23 @@ final class AppModel {
                 returnToChat()
                 errorMessage = "Couldn’t open that conversation. Showing your main conversation."
             }
+        }
+    }
+
+    private func matchesNotificationMessage(
+        _ message: ChatMessage,
+        destination: AssistantNotificationDestination,
+        view: ConversationView
+    ) -> Bool {
+        switch destination.messageKind {
+        case .briefing:
+            return view.notificationMessageId == message.id && message.role == .assistant &&
+                message.parts.contains { part in
+                    if case .briefing? = MessageResponseCard(part: part) { return true }
+                    return false
+                }
+        case nil:
+            return message.isDeliveredPulseMailCard
         }
     }
 

@@ -3540,7 +3540,7 @@ struct ChatView: View {
             var transaction = Transaction(animation: nil)
             transaction.disablesAnimations = true
             withTransaction(transaction) {
-                transcriptScrollPosition.scrollTo(id: focus.messageID, anchor: .center)
+                transcriptScrollPosition.scrollTo(id: focus.messageID, anchor: focus.startsAtTop ? .top : .center)
             }
             model.consumeNotificationMessageFocus(focus)
         }

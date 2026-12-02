@@ -1,10 +1,17 @@
-import { randomUUID } from 'node:crypto';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { writeFileSync } from 'node:fs';
+import type { ClientHttp2Session } from 'node:http2';
+import { join } from 'node:path';
+import { getChatConversationView } from '@assistant/application/chat';
 import { loadConfig } from '@assistant/config';
 import { runBriefing } from '@assistant/core';
 import { runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
   agents,
+  approvalPolicies,
   conversations,
+  createPostgresApplicationChatPersistence,
   createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
   createPostgresScheduleRepository,
@@ -13,23 +20,28 @@ import {
   emailIngest,
   messages,
   proactiveMoments,
+  schedules,
 } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
   createFirestoreSignalRepository,
+  FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
 import {
   admittedBillEmailEvidence,
   type BriefingRunOutcome,
   DAILY_BRIEFING,
+  DEFAULT_CHAT_MESSAGE_LIMIT,
   type ExecutionPersistence,
   emailIngestReadable,
   notificationLeg,
   practiceChangeFromMail,
   type Records,
+  type SavedMessageNotificationTarget,
 } from '@assistant/persistence';
-import { and, eq } from 'drizzle-orm';
+import { ApnsClient } from '@assistant/tools/modules/push';
+import { and, eq, ne } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { postgresPulseRepository, runPulse } from '../../../packages/core/src/proactive/pulse.js';
 import {
@@ -42,6 +54,7 @@ import {
   type EmailSyncDeps,
   processMessage,
 } from '../../../packages/modules/src/google/email-sync.js';
+import { notifyOwnerByPush } from '../../../packages/modules/src/push/channel.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 import {
   deliveryMail,
@@ -73,6 +86,31 @@ function forbidden<T>(name: string): T {
       },
     },
   ) as T;
+}
+
+function capturePush(payloads: string[]): ApnsClient {
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const key = Buffer.from(privateKey.export({ type: 'pkcs8', format: 'pem' })).toString('base64');
+  const session = Object.assign(new EventEmitter(), {
+    closed: false,
+    destroyed: false,
+    unref() {},
+    request() {
+      const stream = new EventEmitter();
+      return Object.assign(stream, {
+        end(payload: string) {
+          payloads.push(payload);
+          queueMicrotask(() => {
+            stream.emit('response', { ':status': 200, 'apns-id': 'fictional-briefing' });
+            stream.emit('end');
+          });
+        },
+      });
+    },
+  }) as unknown as ClientHttp2Session;
+  return new ApnsClient('fixture', 'fixture', key, 'com.baldvinsmarason.assistant', {
+    connect: () => session,
+  });
 }
 
 describe('frozen proactive replay', () => {
@@ -1004,18 +1042,21 @@ describe('frozen proactive replay', () => {
             router: { object: deliveryScore } as unknown as EmailSyncDeps['router'],
           };
           known.set(deliveryMail.from, 'known');
-          const admitDeliveryMail = async (mail: typeof deliveryMail.original) => {
+          const admitDeliveryMail = async (
+            mail: typeof deliveryMail.original,
+            threadId = deliveryMail.threadId,
+          ) => {
             const id = randomUUID();
             const receivedAt = new Date(mail.receivedAt);
             clock = receivedAt;
             fixtureMail.set(id, {
-              threadId: deliveryMail.threadId,
+              threadId,
               from: deliveryMail.from,
               subject: mail.subject,
               body: mail.body,
               at: receivedAt,
             });
-            threadHeads.set(deliveryMail.threadId, id);
+            threadHeads.set(threadId, id);
             expect(await processMessage(deliveryDeps, agentId, owner.email, known, id)).toBe(
               'triaged',
             );
@@ -1025,7 +1066,7 @@ describe('frozen proactive replay', () => {
               agentId,
               channelMessageId: key,
               providerMessageId: id,
-              providerThreadId: deliveryMail.threadId,
+              providerThreadId: threadId,
               providerReceivedAt: receivedAt,
               fromEmail: deliveryMail.from,
               subject: mail.subject,
@@ -1245,6 +1286,174 @@ describe('frozen proactive replay', () => {
           expect(await countOwnerNotices()).toBe(noticesAfterRevisedDate + 1);
           expect(await deliveryMoments()).toHaveLength(2);
           expect(notifyOwner).toHaveBeenCalledTimes(pushesAfterRevisedDate);
+
+          // Exercise a normal scheduled briefing with multiple delivery cards and an
+          // independent conflict. The existing shipment-only cases above keep their no-ping path.
+          if (!store) {
+            // The replay has its own owner. Drop the unrelated seed identity
+            // before exercising the real single-owner chat read.
+            await db.delete(approvalPolicies).where(ne(approvalPolicies.agentId, agentId));
+            await db.delete(schedules).where(ne(schedules.agentId, agentId));
+            await db.delete(agents).where(ne(agents.id, agentId));
+          }
+          for (const tag of ['21', '22']) {
+            await admitDeliveryMail(
+              {
+                ...deliveryMail.original,
+                date: '2026-12-14',
+                receivedAt: '2026-12-14T15:00:00.000Z',
+                body: `Store delivery SYN-DELIVERY-${tag} is scheduled for 2026-12-14.`,
+              },
+              `ordinary-briefing-delivery-${tag}`,
+            );
+          }
+          clock = new Date('2026-12-14T15:45:00.000Z');
+          const [mixedOccurrence] = await runScheduleBatch(scheduler, owner.timezone, {
+            now: clock,
+          });
+          const mixedTask =
+            mixedOccurrence && (await persistence.tasks.getTask(mixedOccurrence.taskId));
+          if (!mixedTask) throw new Error('Missing scheduled mixed briefing task');
+          const pushes: string[] = [];
+          const apns = capturePush(pushes);
+          const chat = store
+            ? new FirestoreApplicationChatPersistence(store, agentId)
+            : createPostgresApplicationChatPersistence(db);
+          const mixedOptions = {
+            agentId,
+            now: clock,
+            taskId: mixedTask.id,
+            trigger: mixedTask.trigger,
+          };
+          const runMixed = () =>
+            runBriefing(
+              {
+                db,
+                persistence,
+                router: {
+                  object: async () => ({
+                    ok: true,
+                    object: { lead: 'Fictional calendar conflict and two deliveries.' },
+                  }),
+                } as unknown as Parameters<typeof runBriefing>[0]['router'],
+                calendarReader: async () => ({
+                  complete: true,
+                  events: [
+                    { eventId: 'class', summary: 'Fictional ceramics class', offset: 120 },
+                    { eventId: 'visit', summary: 'Fictional library visit', offset: 150 },
+                  ].map(({ offset, ...event }) => ({
+                    ...event,
+                    start: new Date(clock.getTime() + offset * 60_000).toISOString(),
+                    end: new Date(clock.getTime() + (offset + 60) * 60_000).toISOString(),
+                    calendar: 'Fictional calendar',
+                    allDay: false,
+                    blocksTime: true,
+                    calendarPurpose: 'commitments' as const,
+                  })),
+                }),
+                notifyOwner: (input) =>
+                  notifyOwnerByPush(
+                    {
+                      apns,
+                      owner: async () => owner,
+                      devices: {
+                        listActive: async () => [
+                          { token: 'fictional-device', environment: 'sandbox' },
+                        ],
+                        invalidate: async () => {},
+                      },
+                      notificationOutbox: persistence.notificationOutbox,
+                    },
+                    input,
+                  ),
+              },
+              mixedOptions,
+            );
+          const mixed = await runMixed();
+          expect(mixed).toMatchObject({ delivered: true, pinged: true, calendarConflicts: 1 });
+          if (mixed.outcome?.kind !== 'delivered') throw new Error('Missing briefing receipt');
+          const messageId = mixed.outcome.messageId;
+          if (store) expect(messageId).toBe(`briefing:${mixedTask.id}`);
+          expect((await runMixed()).outcome).toEqual(mixed.outcome);
+          expect(pushes).toHaveLength(1);
+          const [payload] = pushes;
+          if (!payload) throw new Error('Missing generated briefing system payload');
+          const push = JSON.parse(payload);
+          expect(push).toMatchObject({
+            aps: { category: 'ASSISTANT_UPDATE', alert: { title: owner.name } },
+            route: 'chat',
+            agentId,
+            conversationId: expect.any(String),
+            messageId,
+            messageKind: 'briefing',
+          });
+          const conversationId = push.conversationId as string;
+          const target: SavedMessageNotificationTarget = {
+            kind: 'briefing',
+            agentId,
+            conversationId,
+            messageId,
+          };
+          const [saved] =
+            (await chat.listMessagesByIds(agentId, conversationId, [messageId])) ?? [];
+          if (!saved) throw new Error('Missing committed briefing message');
+          expect(saved).toMatchObject({ id: messageId, conversationId, taskId: mixedTask.id });
+          expect(saved.parts).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ data: expect.objectContaining({ kind: 'briefing' }) }),
+              ...['21', '22'].map((tag) =>
+                expect.objectContaining({
+                  data: expect.objectContaining({
+                    title: expect.stringContaining(`SYN-DELIVERY-${tag}`),
+                  }),
+                }),
+              ),
+            ]),
+          );
+
+          clock = new Date(clock.getTime() + 60_000);
+          for (let index = 0; index <= DEFAULT_CHAT_MESSAGE_LIMIT; index++) {
+            await persistence.messages.append({
+              conversationId,
+              role: 'assistant',
+              origin: 'assistant',
+              text: `Newer fictional update ${index}`,
+              parts: [{ type: 'text', text: `Newer fictional update ${index}` }],
+            });
+          }
+          const lookup = (
+            savedMessageTarget: SavedMessageNotificationTarget = target,
+            id = conversationId,
+          ) => getChatConversationView(chat, id, { now: clock, savedMessageTarget });
+          const latest = await getChatConversationView(chat, conversationId, { now: clock });
+          const anchored = await lookup();
+          expect(latest?.messages.some((message) => message.id === messageId)).toBe(false);
+          expect(anchored?.messages[0]?.id).toBe(messageId);
+          expect(anchored?.notificationMessageId).toBe(messageId);
+          expect(anchored?.notificationMessageOutsideWindow).toBe(true);
+          expect(anchored?.cursor).toBe(latest?.cursor);
+          expect(await lookup()).toEqual(anchored);
+          const foreignId = randomUUID();
+          expect(await lookup({ ...target, agentId: foreignId })).toBeNull();
+          expect(await lookup({ ...target, messageId: foreignId })).toBeNull();
+          if (!store)
+            expect(await lookup({ ...target, messageId: `briefing:${foreignId}` })).toBeNull();
+          const wrongChat = await chat.createConversation(agentId);
+          if (wrongChat.id === conversationId)
+            throw new Error('Expected an independent owner chat');
+          expect(
+            await lookup({ ...target, conversationId: wrongChat.id }, wrongChat.id),
+          ).toBeNull();
+          expect(await chat.setMessageHidden(agentId, conversationId, messageId, true)).toBe(true);
+          expect(await lookup()).toBeNull();
+          const evidenceDirectory = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+          if (evidenceDirectory) {
+            writeFileSync(join(evidenceDirectory, `${driver}-ordinary-briefing.apns`), payload);
+            writeFileSync(
+              join(evidenceDirectory, `${driver}-ordinary-briefing.json`),
+              JSON.stringify({ target, owner, saved, latest, anchored, wrongChat }),
+            );
+          }
 
           const scored = scores();
           expect(scored.filter(({ passed, id }) => !passed && id !== billLeadCase)).toEqual([]);

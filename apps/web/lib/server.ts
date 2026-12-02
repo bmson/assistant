@@ -10,6 +10,7 @@ import {
   applyImprovementProposal,
   archiveChatConversation,
   archiveInactiveChats,
+  type ChatConversationViewInput,
   type ChatHistoryStageObserver,
   cancelChatTurn,
   changeChatModel,
@@ -1038,10 +1039,8 @@ function createApplication(options: { profileMemory?: ProfileMemoryCommandPersis
       observeStage?: ChatHistoryStageObserver,
       observePostgresAgentResolutionStage?: PostgresAgentResolutionStageObserver,
     ) => listChatHistory(db, archived, observeStage, observePostgresAgentResolutionStage),
-    getChatConversation: (
-      conversationId: string,
-      input: { taskId?: string; cursor?: string; messageId?: string },
-    ) => getChatConversationView(db, conversationId, input),
+    getChatConversation: (conversationId: string, input: ChatConversationViewInput) =>
+      getChatConversationView(db, conversationId, input),
     getChatUpdates: (input: {
       conversationId: string;
       taskId?: string;
@@ -1911,10 +1910,8 @@ function createFirestoreChatApplication() {
       observeStage?: ChatHistoryStageObserver,
       _observePostgresAgentResolutionStage?: PostgresAgentResolutionStageObserver,
     ) => listChatHistory(chat, archived, observeStage),
-    getChatConversation: (
-      conversationId: string,
-      input: { taskId?: string; cursor?: string; messageId?: string },
-    ) => getChatConversationView(chatReads, conversationId, input),
+    getChatConversation: (conversationId: string, input: ChatConversationViewInput) =>
+      getChatConversationView(chatReads, conversationId, input),
     cancelChatTurn: (input: { conversationId: string; clientOperationId: string }) =>
       cancelChatTurn(chat, input),
     handleChatTurn: (request: Request) =>

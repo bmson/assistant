@@ -20,6 +20,20 @@ export interface PulseMailNotificationTarget {
   messageId: string;
 }
 
+/** Navigation identity returned by a committed proactive chat publication. */
+export interface SavedMessageNotificationTarget {
+  kind: 'briefing';
+  agentId: string;
+  conversationId: string;
+  messageId: string;
+}
+
+export function isBriefingNotificationMessageId(value: string): boolean {
+  return /^(?:briefing:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+    value,
+  );
+}
+
 export const HEALTH_CANARY_PUSH_TEXT = 'Assistant needs attention. Open the app to review.';
 
 export function healthCanaryDeliveryDay(key: string): string | null {

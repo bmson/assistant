@@ -2145,6 +2145,16 @@ export async function runBriefing(
     result.pinged = await pingOwner(deps.notifyOwner, {
       conversationId,
       text: briefingHeadline(result),
+      ...(publicationReceipt.messageId
+        ? {
+            savedMessageTarget: {
+              kind: 'briefing',
+              agentId: agent.id,
+              conversationId,
+              messageId: publicationReceipt.messageId,
+            },
+          }
+        : {}),
       ...(opts.taskId ? { taskId: opts.taskId } : {}),
     });
     return result;

@@ -3,6 +3,7 @@ import {
   notificationLeg,
   type OwnerNoticePurpose,
   type PulseMailNotificationTarget,
+  type SavedMessageNotificationTarget,
 } from '@assistant/persistence';
 
 /**
@@ -26,6 +27,7 @@ type ProactiveNotice = {
   conversationId: string | null;
   text: string;
   pulseMailTarget?: PulseMailNotificationTarget;
+  savedMessageTarget?: SavedMessageNotificationTarget;
 };
 
 export type ProactiveNotifier = (

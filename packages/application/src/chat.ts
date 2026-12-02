@@ -15,7 +15,9 @@ import type {
   ApplicationChatPersistence,
   ChatTurnCancellationResult,
   GeneratedCardRepository,
+  SavedMessageNotificationTarget,
 } from '@assistant/persistence';
+import { isBriefingNotificationMessageId } from '@assistant/persistence';
 import type { UIMessage } from 'ai';
 import { listSavedCards } from './cards.js';
 import { taskActivityComposerChecklistCancellationPolicy } from './tasks/commands.js';
@@ -838,15 +840,63 @@ export function isValidChatCursor(value: string): boolean {
   return decodeMessageCursor(value) !== undefined;
 }
 
+export interface ChatConversationViewInput {
+  taskId?: string;
+  cursor?: string;
+  now?: Date;
+  messageId?: string;
+  savedMessageTarget?: SavedMessageNotificationTarget;
+}
+
+async function readSavedNotificationMessage(
+  persistence: ApplicationChatPersistence,
+  agentId: string,
+  conversationId: string,
+  target: SavedMessageNotificationTarget,
+): Promise<PersistedMessage | undefined> {
+  if (
+    target.agentId !== agentId ||
+    target.conversationId !== conversationId ||
+    target.kind !== 'briefing' ||
+    !isBriefingNotificationMessageId(target.messageId)
+  )
+    return;
+  const [row] =
+    (await persistence.listMessagesByIds(agentId, conversationId, [target.messageId])) ?? [];
+  if (
+    row?.id !== target.messageId ||
+    row.conversationId !== conversationId ||
+    row.role !== 'assistant' ||
+    row.origin !== 'assistant'
+  )
+    return;
+  return persistedParts(row).some((part) => {
+    if (!part || typeof part !== 'object') return false;
+    const { type, data } = part as { type?: unknown; data?: { kind?: unknown; id?: unknown } };
+    return type === 'data-card' && data?.kind === 'briefing' && typeof data.id === 'string';
+  })
+    ? row
+    : undefined;
+}
+
 export async function getChatConversationView(
   store: ChatStore,
   conversationId: string,
-  input: { taskId?: string; cursor?: string; now?: Date; messageId?: string },
+  input: ChatConversationViewInput,
 ) {
   const persistence = chatPersistence(store);
   const agent = await persistence.resolveAgent();
   const conversation = await persistence.getConversation(agent.id, conversationId);
   if (!conversation) return null;
+  const savedNotificationMessage = input.savedMessageTarget
+    ? await readSavedNotificationMessage(
+        persistence,
+        agent.id,
+        conversation.id,
+        input.savedMessageTarget,
+      )
+    : undefined;
+  if (input.savedMessageTarget && !savedNotificationMessage) return null;
   // Every load of this view is the owner opening the thread — the dashboard
   // page and both mobile reads funnel here — so it doubles as the read
   // cursor. The chat list marks a thread unread when activity lands after
@@ -880,8 +930,12 @@ export async function getChatConversationView(
     ]);
   const messageRows = messagePage?.messages ?? [];
   const visibleRows = collapseRuntimeMessageDuplicates(messageRows);
-  let notificationMessage: PersistedMessage | undefined;
+  let notificationMessage =
+    savedNotificationMessage && !visibleRows.some((row) => row.id === savedNotificationMessage.id)
+      ? savedNotificationMessage
+      : undefined;
   if (
+    !input.savedMessageTarget &&
     input.messageId &&
     UUID_RE.test(input.messageId) &&
     !messageRows.some((row) => row.id === input.messageId)
@@ -941,6 +995,7 @@ export async function getChatConversationView(
     // starts with no cursor and picks one up on its first tick.
     cursor: advanceCursor(messageRows, undefined),
     ...(notificationMessage ? { notificationMessageOutsideWindow: true } : {}),
+    ...(savedNotificationMessage ? { notificationMessageId: savedNotificationMessage.id } : {}),
     asyncTurn:
       requestedTaskStatus && requestedTaskId && requestedCursor && input.cursor
         ? { taskId: requestedTaskId, cursor: input.cursor }
