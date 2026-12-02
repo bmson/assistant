@@ -60,6 +60,7 @@ const files = [
   'apps/agent/src/firestore-owner-notices.test.ts',
   'apps/agent/src/firestore-boot.test.ts',
   'apps/agent/src/firestore-portable-web-workspace.test.ts',
+  'apps/agent/src/a6-chat-replay.e2e.test.ts',
   'apps/agent/src/firestore-chat-stop.e2e.test.ts',
   'apps/agent/src/firestore-chat-operation-isolation.e2e.test.ts',
   'apps/agent/src/occasion-chat-correction.e2e.test.ts',

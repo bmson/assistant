@@ -394,6 +394,78 @@ export async function fetchHouseholdCalendarDetails(
   return { rows, complete: !page.nextPageToken && rows.length === events.length };
 }
 
+/** Metadata only. This request never reads an unverified source's events. */
+export async function fetchOutdoorCalendarSource(
+  client: GoogleClient,
+  calendarId: string,
+  signal: AbortSignal,
+) {
+  const fields = new URLSearchParams({
+    fields: 'id,summary,primary,dataOwner,accessRole,timeZone,deleted',
+  });
+  return client.api<{
+    id?: string;
+    summary?: string;
+    primary?: boolean;
+    dataOwner?: string;
+    accessRole?: string;
+    timeZone?: string;
+    deleted?: boolean;
+  }>(`${CAL}/users/me/calendarList/${encodeURIComponent(calendarId)}?${fields}`, { signal });
+}
+
+export async function fetchOutdoorCalendarPage(
+  client: GoogleClient,
+  calendar: Pick<CalendarEntry, 'id' | 'name' | 'accessRole' | 'timeZone'>,
+  input: { timeMin: Date; timeMax: Date; pageToken?: string; signal: AbortSignal },
+) {
+  const params = new URLSearchParams({
+    timeMin: input.timeMin.toISOString(),
+    timeMax: input.timeMax.toISOString(),
+    singleEvents: 'true',
+    orderBy: 'startTime',
+    maxResults: '50',
+    fields:
+      'nextPageToken,items(id,summary,start,end,status,visibility,location,description,iCalUID,recurringEventId,originalStartTime)',
+  });
+  if (input.pageToken) params.set('pageToken', input.pageToken);
+  const page = await client.api<{
+    items?: Array<RawEvent & { visibility?: string }>;
+    nextPageToken?: string;
+  }>(`${CAL}/calendars/${encodeURIComponent(calendar.id)}/events?${params}`, {
+    signal: input.signal,
+  });
+  return {
+    nextPageToken: page.nextPageToken,
+    events: (page.items ?? [])
+      .filter(
+        (event) =>
+          event.id &&
+          event.status !== 'cancelled' &&
+          event.visibility !== 'private' &&
+          event.visibility !== 'confidential',
+      )
+      .map((raw) => {
+        const event = normalizeEvent(raw, { ...calendar, primary: false });
+        return {
+          summary: event.summary,
+          start: event.start,
+          end: event.end,
+          calendar: event.calendar,
+          allDay: event.allDay,
+          eventId: event.eventId,
+          calendarId: event.calendarId,
+          iCalUID: event.iCalUID,
+          recurringEventId: event.recurringEventId,
+          originalStartTime: event.originalStartTime,
+          calendarTimeZone: event.calendarTimeZone,
+          location: event.location,
+          description: event.description,
+        };
+      }),
+  };
+}
+
 function dateFor(raw: RawEvent['start'], value: string, timeZone?: string) {
   const ms = startedAt({
     start: raw?.date && !raw.dateTime ? `${raw.date}T00:00:00` : value,
