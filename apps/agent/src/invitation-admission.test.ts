@@ -509,8 +509,17 @@ describe('C2 invitation mail admission', () => {
             } satisfies ModulePlatformContext);
             const tool = registry.get('gmail.read_thread')?.tool;
             if (!tool) throw new Error('Ordinary Gmail read was not registered');
-            return (threadId: string, now: Date, scoped = true, readerId = agentId) =>
-              tool.execute(tool.inputSchema.parse({ threadId }), {
+            return (
+              threadId: string,
+              now: Date,
+              scoped = true,
+              readerId = agentId,
+              mailScope?: {
+                received?: { start: string; endExclusive: string };
+                fromAddresses?: string[];
+              },
+            ) =>
+              tool.execute(tool.inputSchema.parse({ threadId, ...mailScope }), {
                 taskId: randomUUID(),
                 agentId: readerId,
                 db,
@@ -564,6 +573,21 @@ describe('C2 invitation mail admission', () => {
             await sync.withLock((lease) => sync.raiseBaseline(owner.email, 91n, lease));
             const initialSync = await sync.syncState(owner.email);
             expect(initialSync?.lastHistoryId).toBe(91n);
+
+            for (const filter of [
+              { received: { start: monday.toISOString(), endExclusive: tuesday.toISOString() } },
+              { fromAddresses: [organizer] },
+            ]) {
+              provider.mockClear();
+              const result = await readThread(thread, wednesday, true, agentId, filter);
+              expect(result).toMatchObject({ messages: [{ messageId: root.id }] });
+              expect(result).not.toHaveProperty('invitationResponse');
+              expect(provider.mock.calls).toHaveLength(1);
+              expect(await readInvitation(ref, wednesday)).toMatchObject({
+                id: old?.id,
+                responseStatus: 'awaiting',
+              });
+            }
 
             provider.mockClear();
             expect(await readThread(thread, wednesday, false)).not.toHaveProperty(
