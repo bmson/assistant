@@ -108,6 +108,18 @@ export interface PersonalReadRequest {
   personCalendar?: { name: string };
   /** Literal owner-named calendar scope; model-proposed calendar IDs are ignored. */
   calendarScope?: OwnerCalendarScope;
+  /** Exact owner-configured IDs; these never widen to a provider's full roster. */
+  calendarIds?: readonly string[];
+  holidayLookup?: {
+    calendarId: string;
+    messages: readonly ReadIntentMessage[];
+    options: PersonalReadDetectionOptions;
+    window: PersonalReadTimeWindow;
+  };
+  schoolRead?: true;
+  datedSourceRead?: true;
+  schoolSenders?: readonly string[];
+  mailEventWindow?: PersonalReadTimeWindow;
   /** Deterministic review-only proposal requiring availability and event-list reads. */
   weeklyCalendarPlan?: boolean;
   calendarPlanOptions?: CalendarPlanOptions;
@@ -155,6 +167,8 @@ export interface PersonalReadRequest {
   scopeContext?: { kind: 'flight'; date?: string };
   /** Gmail query derived from the owner's words, not model-proposed narrowing. */
   mailQuery?: string;
+  /** Provider receipt time, distinct from the event date discussed in a message. */
+  mailReceived?: { start: string; endExclusive: string };
   /** Typed trip discovery keeps flight and lodging coverage independently bound. */
   mailQueries?: ReadonlyArray<{ category: 'flight' | 'lodging'; query: string }>;
   /** Explicit trip period used only to rank returned lodging metadata. */
@@ -220,6 +234,13 @@ export interface PersonalReadRequest {
 export interface PersonalReadDetectionOptions {
   now?: Date;
   timeZone?: string;
+  locale?: string;
+  quotedCalendarScope?: OwnerCalendarScope;
+  /** A complete, authorized selected holiday calendar read for the requested year. */
+  thanksgivingDates?: readonly string[];
+  holidayCalendarId?: string;
+  schoolCalendarIds?: readonly string[];
+  schoolSenders?: readonly string[];
 }
 
 export interface ReadIntentMessage {
@@ -546,6 +567,10 @@ const READ_THEN_MUTATION =
 function readThenMutationText(text: string): string {
   return text
     .replace(
+      /\b((?:my|our)\s+calendars?)\s+and\s+(?:(?:my|our)\s+)?e-?mail(?=\s+(?:for|about|regarding|received|over|during|this|next|last)\b)/gi,
+      '$1 and inbox',
+    )
+    .replace(
       /\b(?:no|zero|without)\b[^.!?;\n]{0,220}\b(?:writes?|changes?|updates?)\b[^.!?;\n]*/giu,
       ' ',
     )
@@ -557,6 +582,7 @@ function readThenMutationText(text: string): string {
 }
 
 interface DirectEmailReviewIntent {
+  exactPeriod?: boolean;
   windowDays: number;
   requestedCount: number;
   localCalendarDays: boolean;
@@ -633,10 +659,11 @@ function directEmailReviewIntent(text: string): DirectEmailReviewIntent | undefi
   const count = readNumber(period?.[1]);
   const windowDays = (count ?? 7) * (period?.[3]?.toLowerCase().startsWith('week') ? 7 : 1);
   const localCalendarDays = Boolean(period?.[2]);
+  const exactPeriod = THANKSGIVING.test(text) || /\bnext\s+(?:two|2)\s+weeks?\b/i.test(text);
   const asksToReviewRecentMail =
     /\b(?:review|look through|go through|scan|check|prepare|make|create|build)\b/i.test(text) &&
     /\b(?:emails?|inbox|mailbox|mail)\b/i.test(text) &&
-    Boolean(period);
+    Boolean(period || exactPeriod);
   const asksForReplyWorthyRequests =
     /\b(?:requests?|messages?|emails?)\b[^.!?\n]{0,100}\b(?:outstanding|need(?:s|ed)?\s+(?:my|a)\s+(?:reply|response)|(?:still\s+)?need(?:s)?\s+(?:me\s+to\s+)?reply|awaiting\s+(?:my|a)\s+(?:reply|response))\b/i.test(
       text,
@@ -679,7 +706,7 @@ function directEmailReviewIntent(text: string): DirectEmailReviewIntent | undefi
       localCalendarDays,
       unsupportedScope: 'Email review can verify at most five reply requests at a time.',
     };
-  return { windowDays, requestedCount, localCalendarDays };
+  return { windowDays, requestedCount, localCalendarDays, exactPeriod };
 }
 
 const WEEKDAYS = [
@@ -1139,7 +1166,9 @@ function hasExplicitTemporalPhrase(text: string): boolean {
   return (
     /\b(?:today|tomorrow|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|(?:last|next|this)\s+(?:week|month|year)|20\d{2}-\d{2}-\d{2}|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2})\b/i.test(
       text,
-    ) || RELATIVE_PERIOD.test(text)
+    ) ||
+    RELATIVE_PERIOD.test(text) ||
+    THANKSGIVING.test(text)
   );
 }
 
@@ -1315,6 +1344,83 @@ function temporalIssueFor(text: string, temporal: TemporalIntentResolution): str
   return undefined;
 }
 
+const THANKSGIVING =
+  /\b(?:this|next|last)\s+(?:(?:u\.?s\.?|american|canadian)\s+)?thanksgiving\b|\bthanksgiving(?:\s+day)?\s+(?:in\s+)?(?:19|20)\d{2}\b/i;
+
+const TWO_WEEK_PERIOD = /\b(?:next|last|past)\s+(?:two|2)\s+weeks?\b/i;
+const MAIL_RECEIPT_WORDS = /\b(?:receiv(?:ed|e)|arriv(?:ed|e)|came\s+in)\b/i;
+
+function hasF7Period(text: string): boolean {
+  return THANKSGIVING.test(text) || TWO_WEEK_PERIOD.test(text);
+}
+
+function thanksgivingWindow(
+  text: string,
+  today: CivilDate,
+  options: PersonalReadDetectionOptions & { timeZone: string },
+): PersonalReadTimeWindow | string {
+  const years = [...new Set(text.match(/\b(?:19|20)\d{2}\b/g) ?? [])];
+  if (years.length > 1) return 'Which year should I use for Thanksgiving?';
+  const year = years.length === 1 ? Number(years[0]) : today.year;
+  let region: string | undefined;
+  try {
+    // Do not maximize the locale. Language alone is not evidence of a region.
+    region = options.locale ? new Intl.Locale(options.locale).region : undefined;
+  } catch {
+    // An invalid locale cannot supply a region.
+  }
+  const canada = /\bcanadian\s+thanksgiving\b|\bthanksgiving(?: day)?\s+in\s+canada\b/i.test(text);
+  const america =
+    /\b(?:u\.?s\.?|american)\s+thanksgiving\b|\bthanksgiving(?: day)?\s+in\s+(?:the\s+)?(?:u\.?s\.?|united states)\b/i.test(
+      text,
+    );
+  if (canada && america) return 'Which region should I use for Thanksgiving?';
+  const requestedRegion = canada ? 'CA' : america ? 'US' : undefined;
+  const supportedRegion = region === 'US' || region === 'CA' ? region : undefined;
+  const regionDate = (value: 'US' | 'CA'): CivilDate => {
+    const first = { year, month: value === 'US' ? 11 : 10, day: 1 };
+    const target = value === 'US' ? 4 : 1;
+    return addCivilDays(
+      first,
+      ((target - civilWeekday(first) + 7) % 7) + (value === 'US' ? 21 : 7),
+    );
+  };
+  const localeDate = supportedRegion ? regionDate(supportedRegion) : undefined;
+  const selectedDates = options.thanksgivingDates;
+  const selected = selectedDates?.[0];
+  if (selectedDates && (selectedDates.length !== 1 || !selected?.startsWith(`${year}-`)))
+    return 'Which Thanksgiving date should I use? The selected holiday calendar did not identify one matching day.';
+  if (
+    (requestedRegion && supportedRegion && requestedRegion !== supportedRegion) ||
+    (selected && localeDate && selected !== civilDateKey(localeDate)) ||
+    (selected && requestedRegion && selected !== civilDateKey(regionDate(requestedRegion)))
+  )
+    return 'Which region and date should I use for Thanksgiving? The available references disagree.';
+  const parts = selected?.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const date = parts
+    ? { year: Number(parts[1]), month: Number(parts[2]), day: Number(parts[3]) }
+    : localeDate;
+  if (!date) return 'Which region or date should I use for Thanksgiving?';
+  if (civilDateKey(addCivilDays(date, 0)) !== civilDateKey(date))
+    return 'Which valid date should I use for Thanksgiving?';
+  const direction = text.match(THANKSGIVING)?.[0] ?? '';
+  if (
+    years.length === 0 &&
+    (/^(?:next|last)\b/i.test(direction) ||
+      (civilDateKey(date) < civilDateKey(today) &&
+        /\b(?:will|upcoming|going to|plans?|am i free|are we free|what is on|what(?:'s|’s) on)\b/i.test(
+          text,
+        )))
+  )
+    return 'Which year should I use for Thanksgiving?';
+  return timeWindow(
+    date,
+    addCivilDays(date, 1),
+    `Thanksgiving (${civilDateKey(date)})`,
+    options.timeZone,
+  );
+}
+
 export function resolveTemporalIntent(
   text: string,
   kind: PersonalReadKind,
@@ -1341,8 +1447,24 @@ export function resolveTemporalIntent(
       message: `I can’t safely search that calendar period (“${unsupported}”). Please give me a specific date or a period such as last week or last year.`,
     };
   }
+  if (THANKSGIVING.test(periodText)) {
+    try {
+      new Intl.DateTimeFormat('en', { timeZone: options.timeZone }).format(now);
+    } catch {
+      return {
+        kind: 'unsupported',
+        granularity: 'day',
+        message: 'What time zone should I use for Thanksgiving?',
+      };
+    }
+  }
   const today = civilDateAt(now, options.timeZone);
-  let window = resolveTimeWindowBounds(periodText, kind, hasNamedTerms, boundOptions);
+  const holiday = THANKSGIVING.test(periodText)
+    ? thanksgivingWindow(periodText, today, { ...boundOptions, timeZone: options.timeZone })
+    : undefined;
+  if (typeof holiday === 'string')
+    return { kind: 'unsupported', granularity: 'day', message: holiday };
+  let window = holiday ?? resolveTimeWindowBounds(periodText, kind, hasNamedTerms, boundOptions);
   if (purpose === 'trip' && !hasExplicitTemporalPhrase(text)) {
     window = {
       timeMin: now.toISOString(),
@@ -1356,7 +1478,7 @@ export function resolveTemporalIntent(
     (purpose === 'next-event' || purpose === 'trip') &&
     !hasHistoricalTemporalCue(text) &&
     Date.parse(window.timeMax) > now.getTime();
-  if (futureAnchored) {
+  if (futureAnchored && !hasF7Period(text)) {
     const anchor = now.toISOString();
     const start = Date.parse(window.timeMin);
     const end = Date.parse(window.timeMax);
@@ -1393,7 +1515,7 @@ export function resolveTemporalIntent(
         localDate: civilDateKey(today),
       },
       interval,
-      granularity: temporalGranularity(periodText, kind, hasNamedTerms),
+      granularity: holiday ? 'day' : temporalGranularity(periodText, kind, hasNamedTerms),
       window,
     },
   };
@@ -1408,6 +1530,48 @@ export function resolveTimeWindow(
 ): PersonalReadTimeWindow | undefined {
   const resolved = resolveTemporalIntent(text, kind, hasNamedTerms, options);
   return resolved.kind === 'resolved' ? resolved.intent.window : undefined;
+}
+
+function withoutReadPeriod(text: string): string {
+  return text.replace(THANKSGIVING, '').replace(new RegExp(RELATIVE_PERIOD.source, 'gi'), '');
+}
+
+function gmailReceiptQuery({
+  start,
+  endExclusive,
+}: NonNullable<PersonalReadRequest['mailReceived']>) {
+  return `after:${Date.parse(start) / 1000 - 1} before:${Date.parse(endExclusive) / 1000}`;
+}
+
+function mailTemporalScope(
+  request: PersonalReadRequest,
+  text: string,
+  options: PersonalReadDetectionOptions,
+  eventSearch = false,
+) {
+  const eventDates = eventSearch || /\b(?:about|regarding|concerning|for)\b/i.test(text);
+  const receiptDates = MAIL_RECEIPT_WORDS.test(text) || (!eventDates && hasF7Period(text));
+  if (!hasF7Period(text) && !(receiptDates && RELATIVE_PERIOD.test(text))) return;
+  const result = resolveTemporalIntent(text, 'email', false, options);
+  if (result.kind !== 'resolved') {
+    const issue = temporalIssueFor(text, result);
+    if (issue && options.timeZone) request.temporalIssue = issue;
+    return;
+  }
+  if (!receiptDates) {
+    if (eventDates) {
+      request.mailEventWindow = result.intent.window;
+      request.timeZone = options.timeZone;
+      request.requiresThreadRead = true;
+    }
+    return;
+  }
+  request.mailReceived = result.intent.interval;
+  // Gmail calendar-date strings use Pacific midnight. Query in epoch seconds
+  // and let the adapter enforce the precise inclusive lower boundary.
+  request.mailQuery = [request.mailQuery, gmailReceiptQuery(request.mailReceived)]
+    .filter(Boolean)
+    .join(' ');
 }
 
 function gmailQuery(text: string, terms: string[]): string {
@@ -2066,7 +2230,7 @@ function emailQueryTerms(text: string): string[] {
           !QUERY_STOP_WORDS.has(word) &&
           !QUERY_MODIFIERS.has(word) &&
           !EMAIL_SURFACE.test(word) &&
-          !/^(?:already|company|days?|important|job|last|latest|mention(?:ed)?|months?|new|position|recent|role|something|unread|weeks?)$/.test(
+          !/^(?:already|company|days?|important|job|last|latest|receiv(?:ed|e)|arriv(?:ed|e)|mention(?:ed)?|months?|new|position|recent|role|something|unread|weeks?)$/.test(
             word,
           ),
       );
@@ -2150,7 +2314,7 @@ function explicitPrivateSourceRequest(
   if (!history && (isCompoundTripDiscovery(text) || isUpcomingFlightDiscovery(text)))
     return undefined;
   const mail =
-    /\b(?:emails?|gmail|mailbox|inbox|travel mail|billing messages?|(?:authorized|my|our) messages)\b/i.test(
+    /\b(?:e-?mails?|gmail|mail(?:box)?|inbox|billing messages?|(?:authorized|my|our) messages)\b/i.test(
       positive,
     ) && !explicitlyProhibitsPrivateRead(text, 'email');
   const calendar =
@@ -2163,7 +2327,7 @@ function explicitPrivateSourceRequest(
   const question = positive.split(/[?.!\n]/u)[0]?.trim() || positive;
   // Reuse literal topic extraction. Sentence-leading verbs and source/window
   // instructions are not proper names. A broad review has no keyword scope.
-  const topicText = question
+  const topicText = withoutReadPeriod(question)
     .replace(/\b(?:review|compare|summari[sz]e|examine|check|read|search|find|show|build)\b/giu, '')
     .replace(
       /\b(?:next|last|past)\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:(?:local|calendar)\s+)*days?\b/giu,
@@ -2178,7 +2342,7 @@ function explicitPrivateSourceRequest(
       question,
     )?.[1];
   const terms = privateQueryTerms(
-    (topicHead ?? topicText).replace(
+    withoutReadPeriod(topicHead ?? topicText).replace(
       /\b(?:emails?|messages?|calendars?|history|assistant|authorized|relevant|all|local|private|personal)\b/giu,
       '',
     ),
@@ -2216,13 +2380,13 @@ function explicitPrivateSourceRequest(
       firstToolName: 'gmail.search',
       requiresThreadRead: true,
     });
+  const mailChild = children.find((child) => child.explicitSource === 'mail');
+  if (mailChild) mailTemporalScope(mailChild, text, options, calendar);
   if (calendar) {
     const child: PersonalReadRequest = {
       kind: 'calendar',
       explicitSource: 'calendar',
-      ...(requestedOwnerCalendarScope(question)
-        ? { calendarScope: requestedOwnerCalendarScope(question) }
-        : {}),
+      calendarScope: options.quotedCalendarScope ?? requestedOwnerCalendarScope(question),
       queryTerms: [topic],
       firstToolName: 'calendar.search_events',
       requiresThreadRead: false,
@@ -2274,6 +2438,9 @@ function explicitPrivateSourceRequest(
       : /\btable\b/i.test(positive)
         ? { sourceOutputFormat: 'table' as const }
         : {}),
+    ...(THANKSGIVING.test(text) && children.some((child) => child.temporalIssue)
+      ? { temporalIssue: children.find((child) => child.temporalIssue)?.temporalIssue }
+      : {}),
     sourceReadBefore: (options.now ?? new Date()).toISOString(),
     queryTerms: [],
     firstToolName: children[0]?.firstToolName ?? 'conversations.search',
@@ -2308,7 +2475,7 @@ export function explicitSourceEvidence(
       (request.firstToolName === 'calendar.list_events'
         ? args?.query === undefined
         : args?.query === request.queryTerms.join(' ')) &&
-      calendarScopeMatchesArgs(request.calendarScope, args?.calendarIds) &&
+      calendarIdsMatch(request, args?.calendarIds) &&
       args?.timeMin === request.timeWindow?.timeMin &&
       args?.timeMax === (request.timeWindow?.timeMax ?? request.sourceReadBefore) &&
       Array.isArray(objectRecord(row.result)?.events)
@@ -2378,11 +2545,159 @@ function explicitSourceChild(
   return children.find((child) => nextRequiredReadTool(child, evidence));
 }
 
+function schoolReadRequest(
+  text: string,
+  options: PersonalReadDetectionOptions,
+): PersonalReadRequest | undefined {
+  const positive = positivePrivateReadText(text);
+  if (
+    !/\b(?:my|our|the)\s+(?:kids['’]|children['’]s)\s+schools?\b/i.test(positive) ||
+    !/\b(?:what(?:['’]s| is)|show|check|summari[sz]e|tell me)\b/i.test(positive) ||
+    !hasExplicitTemporalPhrase(positive) ||
+    READ_THEN_MUTATION.test(readThenMutationText(text))
+  )
+    return undefined;
+  const calendarAllowed = !explicitlyProhibitsPrivateRead(text, 'calendar');
+  const mailAllowed = !explicitlyProhibitsPrivateRead(text, 'email');
+  if (!calendarAllowed && !mailAllowed) return undefined;
+
+  const resolution = resolveTemporalIntent(positive, 'calendar', false, options);
+  const temporalIssue =
+    resolution.kind === 'resolved'
+      ? undefined
+      : (temporalIssueFor(positive, resolution) ??
+        'What dates and time zone should I use for the school search?');
+  const window = resolution.kind === 'resolved' ? resolution.intent.window : undefined;
+  const calendarIds = options.schoolCalendarIds ?? [];
+  const schoolSenders = options.schoolSenders ?? [];
+  const children: PersonalReadRequest[] = [];
+  if (calendarAllowed)
+    children.push({
+      kind: 'calendar',
+      explicitSource: 'calendar',
+      firstToolName: 'calendar.list_events',
+      queryTerms: [],
+      requiresThreadRead: false,
+      ...(calendarIds.length
+        ? { calendarIds }
+        : { scopeIssue: 'No authorized school calendar was identified.' }),
+      timeWindow: window,
+      temporalIssue,
+      timeZone: options.timeZone,
+    });
+  if (mailAllowed)
+    children.push({
+      kind: 'email',
+      explicitSource: 'mail',
+      firstToolName: 'gmail.search',
+      queryTerms: [],
+      requiresThreadRead: true,
+      ...(schoolSenders.length
+        ? {
+            schoolSenders,
+            mailQuery: `{${schoolSenders.map((sender) => `from:${sender}`).join(' ')}}`,
+          }
+        : { scopeIssue: 'No authorized school senders were identified.' }),
+      mailEventWindow: window,
+      temporalIssue,
+      timeZone: options.timeZone,
+    });
+  return {
+    kind: 'memory',
+    schoolRead: true,
+    sourceReads: children,
+    sourceReadText: text,
+    queryTerms: [],
+    firstToolName: calendarAllowed ? 'calendar.list_events' : 'gmail.search',
+    requiresThreadRead: false,
+    temporalIssue,
+  };
+}
+
 export function detectPersonalReadRequest(
   messages: ReadonlyArray<ReadIntentMessage>,
   options: PersonalReadDetectionOptions = {},
 ): PersonalReadRequest | null {
-  return detectPersonalReadRequestInternal(messages, options, 0);
+  const request = detectPersonalReadRequestInternal(messages, options, 0);
+  const text = readIntentText(messages.findLast((message) => message.role === 'user'));
+  const calendarId = options.holidayCalendarId;
+  if (
+    !request ||
+    !calendarId ||
+    !options.now ||
+    !options.timeZone ||
+    !THANKSGIVING.test(positivePrivateReadText(text)) ||
+    explicitlyProhibitsPrivateRead(text, 'calendar') ||
+    !(
+      request.kind === 'calendar' ||
+      request.kind === 'calendar_email' ||
+      request.kind === 'email' ||
+      request.sourceReads?.some((child) => child.explicitSource !== 'history')
+    )
+  )
+    return request;
+  const years = [...new Set(text.match(/\b(?:19|20)\d{2}\b/g) ?? [])];
+  if (years.length > 1) return request;
+  const year = years.length ? Number(years[0]) : civilDateAt(options.now, options.timeZone).year;
+  const window = timeWindow(
+    { year, month: 1, day: 1 },
+    { year: year + 1, month: 1, day: 1 },
+    `Thanksgiving ${year}`,
+    options.timeZone,
+  );
+  return {
+    kind: 'calendar',
+    queryTerms: ['Thanksgiving'],
+    firstToolName: 'calendar.search_events',
+    requiresThreadRead: false,
+    maxResults: 50,
+    calendarIds: [calendarId],
+    timeWindow: window,
+    holidayLookup: { calendarId, messages, options, window },
+  };
+}
+
+export function resolveSelectedHoliday(
+  request: PersonalReadRequest,
+  evidence: readonly ReadToolEvidence[],
+): PersonalReadRequest {
+  const lookup = request.holidayLookup;
+  if (!lookup) return request;
+  const reads = evidence.filter(
+    (row) =>
+      row.fromCurrentTask !== false &&
+      row.toolName === 'calendar.search_events' &&
+      argsRecord(row)?.query === 'Thanksgiving' &&
+      calendarIdsMatch(request, argsRecord(row)?.calendarIds) &&
+      argsRecord(row)?.timeMin === lookup.window.timeMin &&
+      argsRecord(row)?.timeMax === lookup.window.timeMax,
+  );
+  const receipt = reads.find((row) => succeeded(row));
+  if (!receipt && reads.length < 2) return request;
+  const result = objectRecord(receipt?.result);
+  const dates =
+    result?.complete === true && !result.nextPageToken && Array.isArray(result.events)
+      ? result.events.flatMap((entry) => {
+          const event = objectRecord(entry);
+          return event?.calendarId === lookup.calendarId &&
+            event.allDay === true &&
+            event.status !== 'cancelled' &&
+            typeof event.summary === 'string' &&
+            /^thanksgiving(?: day)?$/i.test(event.summary.trim()) &&
+            typeof event.start === 'string' &&
+            /^\d{4}-\d{2}-\d{2}$/.test(event.start)
+            ? [event.start]
+            : [];
+        })
+      : [];
+  const { holidayCalendarId: _consumed, ...options } = lookup.options;
+  return (
+    detectPersonalReadRequest(lookup.messages, { ...options, thanksgivingDates: dates }) ?? {
+      ...request,
+      holidayLookup: undefined,
+      temporalIssue: 'Which date should I use for Thanksgiving?',
+    }
+  );
 }
 
 function detectPersonalReadRequestInternal(
@@ -2453,6 +2768,8 @@ function detectPersonalReadRequestInternal(
   // A future notification request needs an executable watch plan. Do not let
   // broad words such as "tell me when" force a read-only answer route.
   if (detectFutureWatchIntent(latest)) return null;
+  const school = schoolReadRequest(latest, options);
+  if (school) return school;
   const person =
     !calendarReadProhibited && !READ_THEN_MUTATION.test(readThenMutationText(latest))
       ? requestedCalendarPerson(latest)
@@ -2558,7 +2875,7 @@ function detectPersonalReadRequestInternal(
     };
   }
   if (!emailReadProhibited && directLatestUnansweredEmailIntent(latest)) {
-    return {
+    const request: PersonalReadRequest = {
       kind: 'email',
       queryTerms: [],
       firstToolName: 'gmail.search',
@@ -2566,20 +2883,45 @@ function detectPersonalReadRequestInternal(
       mailQuery: 'in:inbox -from:me',
       emailReview: { requestedCount: 1, latestUnanswered: true },
     };
+    if (hasF7Period(latest)) {
+      mailTemporalScope(request, latest, options);
+      if (request.mailReceived && request.emailReview) {
+        request.emailReview.startAt = request.mailReceived.start;
+        request.emailReview.endAt = request.mailReceived.endExclusive;
+      }
+      if (request.temporalIssue) request.scopeIssue = request.temporalIssue;
+    }
+    return request;
   }
   const emailReviewIntent = !emailReadProhibited ? directEmailReviewIntent(latest) : undefined;
   if (emailReviewIntent) {
-    const localScope = emailReviewIntent.localCalendarDays
-      ? emailReviewLocalCalendarScope(emailReviewIntent.windowDays, options)
+    const temporal = emailReviewIntent.exactPeriod
+      ? resolveTemporalIntent(latest, 'email', false, options)
       : undefined;
+    const interval = temporal?.kind === 'resolved' ? temporal.intent.interval : undefined;
+    const localScope = interval
+      ? {
+          query: `${gmailReceiptQuery(interval)} -from:me`,
+          startAt: interval.start,
+          endAt: interval.endExclusive,
+        }
+      : emailReviewIntent.localCalendarDays
+        ? emailReviewLocalCalendarScope(emailReviewIntent.windowDays, options)
+        : undefined;
     const scopeIssue =
       emailReviewIntent.unsupportedScope ??
+      (temporal && temporal.kind !== 'resolved'
+        ? (temporalIssueFor(latest, temporal) ??
+          'Which dates and time zone should I use for the mailbox search?')
+        : undefined) ??
       (emailReviewIntent.localCalendarDays && !localScope
         ? 'I need a valid local time zone to calculate the exact calendar-day inbox boundary.'
         : undefined);
-    const mailQuery = emailReviewIntent.localCalendarDays
-      ? (localScope?.query ?? EMAIL_REVIEW_QUERY)
-      : `newer_than:${emailReviewIntent.windowDays}d -from:me`;
+    const mailQuery =
+      localScope?.query ??
+      (emailReviewIntent.localCalendarDays
+        ? EMAIL_REVIEW_QUERY
+        : `newer_than:${emailReviewIntent.windowDays}d -from:me`);
     return {
       kind: 'email',
       queryTerms: [],
@@ -2587,8 +2929,9 @@ function detectPersonalReadRequestInternal(
       requiresThreadRead: true,
       mailQuery,
       ...(scopeIssue ? { scopeIssue } : {}),
+      ...(interval ? { mailReceived: interval } : {}),
       emailReview: {
-        windowDays: emailReviewIntent.windowDays,
+        windowDays: interval ? (THANKSGIVING.test(latest) ? 1 : 14) : emailReviewIntent.windowDays,
         requestedCount: emailReviewIntent.requestedCount,
         ...(localScope ? { startAt: localScope.startAt, endAt: localScope.endAt } : {}),
       },
@@ -2803,8 +3146,17 @@ function detectPersonalReadRequestInternal(
     };
   }
   if (compoundTripDiscovery) {
-    const timeWindow = compoundTripWindow(options.now ?? new Date());
+    const temporal = hasF7Period(latest)
+      ? resolveTemporalIntent(latest, 'calendar_email', false, options)
+      : undefined;
+    const timeWindow =
+      temporal?.kind === 'resolved'
+        ? temporal.intent.window
+        : compoundTripWindow(options.now ?? new Date());
     return {
+      ...(temporal && temporal.kind !== 'resolved'
+        ? { temporalIssue: temporalIssueFor(latest, temporal) }
+        : {}),
       kind: 'calendar_email',
       ...(requestedOwnerCalendarScope(latest)
         ? { calendarScope: requestedOwnerCalendarScope(latest) }
@@ -2877,7 +3229,11 @@ function detectPersonalReadRequestInternal(
     : contextualQuery
       ? `${latest}\n${recentContext}`
       : latest;
-  let terms = queryTerms(hypothesis);
+  let terms = queryTerms(
+    THANKSGIVING.test(hypothesis) || /\b(?:next|last|past)\s+(?:two|2)\s+weeks?\b/i.test(hypothesis)
+      ? withoutReadPeriod(hypothesis)
+      : hypothesis,
+  );
   const flightTerms = flightDestinationTerms(hypothesis);
   if (flightTerms.length > 0) terms = flightTerms;
   const scheduledNoun = SCHEDULED_THING.exec(hypothesis)?.[1]?.toLowerCase();
@@ -2899,8 +3255,15 @@ function detectPersonalReadRequestInternal(
     /\b(?:my|our|the|this|that|do i|did i|is there|are there)\b/i.test(latest) ||
     (verification && flightLanguage.test(latest)) ||
     terms.some((term) => !SCHEDULED_THING.test(term));
+  const personalMailAction =
+    /\b(?:search|check|find|look\s+up|read|review)\s+(?:my|our)\s+(?:inbox|email|mail|gmail)\b/i.test(
+      latest,
+    );
+  const datedMailOnly =
+    hasF7Period(latest) && personalMailAction && !/\b(?:calendars?|agendas?)\b/i.test(latest);
   const publicTransitSchedule = isPublicTransitScheduleRequest(latest);
   const namedSchedule =
+    !datedMailOnly &&
     !calendarReadProhibited &&
     !calendarDayList &&
     !genericScheduleList &&
@@ -2910,6 +3273,7 @@ function detectPersonalReadRequestInternal(
     (READ_OR_QUESTION.test(latest) || verification || whyLookup);
   const daySchedule = DAY_SCHEDULE.test(latest);
   const calendar =
+    !datedMailOnly &&
     !calendarReadProhibited &&
     (upcomingFlightDiscovery ||
       daySchedule ||
@@ -2918,10 +3282,6 @@ function detectPersonalReadRequestInternal(
         (!publicTransitSchedule || /\b(?:my|our)\s+(?:calendar|schedule|agenda)\b/i.test(latest)) &&
         (READ_OR_QUESTION.test(latest) || verification || whyLookup)) ||
       (verification && CALENDAR_SURFACE.test(recentContext)));
-  const personalMailAction =
-    /\b(?:search|check|find|look\s+up|read|review)\s+(?:my|our)\s+(?:inbox|email|mail|gmail)\b/i.test(
-      latest,
-    );
   const sourceSentences = latest
     .split(/[.!?;\n]+/)
     .map((sentence) => sentence.split(/(?:,|\b(?:and|then|also|but)\b)/i));
@@ -2996,7 +3356,10 @@ function detectPersonalReadRequestInternal(
   const weeklyCalendarPlan = calendarPlanOptions !== undefined;
 
   if (!calendar && !email && !availability && !weeklyCalendarPlan) return null;
-  if (terms.length === 0 && email) terms = emailQueryTerms(hypothesis);
+  if (terms.length === 0 && email) {
+    const exactPeriod = hasF7Period(hypothesis) || MAIL_RECEIPT_WORDS.test(hypothesis);
+    terms = emailQueryTerms(exactPeriod ? withoutReadPeriod(hypothesis) : hypothesis);
+  }
 
   // Named appointments are commonly confirmed in email before (or instead of)
   // appearing on a calendar. Search both configured sources without asking the
@@ -3068,7 +3431,9 @@ function detectPersonalReadRequestInternal(
         : {}),
   };
   const calendarScope =
-    calendar && !calendarReadProhibited ? requestedOwnerCalendarScope(latest) : undefined;
+    calendar && !calendarReadProhibited
+      ? (options.quotedCalendarScope ?? requestedOwnerCalendarScope(latest))
+      : undefined;
   if (calendarScope) {
     request.calendarScope = calendarScope;
     // Keep richer request flags intact, but move a named lookup off tools that
@@ -3121,14 +3486,30 @@ function detectPersonalReadRequestInternal(
     }
   }
   if (upcomingFlightDiscovery) {
-    request.timeWindow = upcomingFlightWindow(options.now ?? new Date());
+    const temporal = hasF7Period(latest)
+      ? resolveTemporalIntent(latest, 'calendar_email', false, options)
+      : undefined;
+    if (temporal?.kind === 'resolved') {
+      request.timeWindow = temporal.intent.window;
+      request.temporalIntent = temporal.intent;
+    } else {
+      request.timeWindow = upcomingFlightWindow(options.now ?? new Date());
+      if (temporal) request.temporalIssue = temporalIssueFor(latest, temporal);
+    }
   } else if (kind !== 'calendar' && !weeklyCalendarPlan && !upcomingFlightDiscovery) {
-    if (!upcomingFlightDiscovery) request.mailQuery = gmailQuery(hypothesis, terms);
+    request.mailQuery = gmailQuery(
+      hasF7Period(hypothesis) ||
+        (MAIL_RECEIPT_WORDS.test(hypothesis) && RELATIVE_PERIOD.test(hypothesis))
+        ? withoutReadPeriod(hypothesis)
+        : hypothesis,
+      terms,
+    );
+    mailTemporalScope(request, hypothesis, options, kind === 'calendar_email');
     // A relative travel date describes the itinerary, not when its confirmation
     // arrived. Older booking confirmations can still be authoritative for a
     // future flight, so only an explicitly stated mail-age filter narrows them.
     const explicitMailAge = /\b(?:last|past)\s+(?:\d{1,2}\s+days?|week|month)\b/i.test(hypothesis);
-    if (request.answerFocus === 'flight' && !explicitMailAge) {
+    if (request.answerFocus === 'flight' && !explicitMailAge && !request.mailReceived) {
       request.mailQuery = (request.mailQuery ?? '').replace(/\s+newer_than:\d+d\b/gi, '').trim();
     }
   }
@@ -3151,6 +3532,17 @@ function detectPersonalReadRequestInternal(
     // Model history does not carry the original turn's timestamp. Re-resolving
     // its "tomorrow" at this task's clock could move the trip across midnight.
     request.scopeIssue = 'What is the date of the flight you want me to recheck?';
+  }
+  if (kind === 'email' && request.mailEventWindow && !request.temporalIssue) {
+    return {
+      kind: 'memory',
+      datedSourceRead: true,
+      sourceReads: [{ ...request, explicitSource: 'mail' }],
+      sourceReadText: latest,
+      firstToolName: 'gmail.search',
+      queryTerms: [],
+      requiresThreadRead: false,
+    };
   }
   if (options.timeZone) request.timeZone = options.timeZone;
   if (verification) request.verification = true;
@@ -3190,6 +3582,22 @@ function calendarReadInterval(
     : undefined;
 }
 
+function calendarIdsMatch(request: PersonalReadRequest, ids: unknown): boolean {
+  return request.calendarIds
+    ? Array.isArray(ids) &&
+        ids.length === request.calendarIds.length &&
+        request.calendarIds.every((id, index) => ids[index] === id)
+    : calendarScopeMatchesArgs(request.calendarScope, ids);
+}
+
+function calendarIdsInput(request: PersonalReadRequest) {
+  return request.calendarIds
+    ? { calendarIds: [...request.calendarIds], calendarIdsOnly: true }
+    : request.calendarScope
+      ? { calendarIds: [ownerCalendarToolName(request.calendarScope)] }
+      : {};
+}
+
 function calendarScopeMatchesArgs(
   scope: OwnerCalendarScope | undefined,
   calendarIds: unknown,
@@ -3205,7 +3613,7 @@ function calendarScopeMatchesArgs(
 function matchingCalendarRead(row: ReadToolEvidence, request: PersonalReadRequest): boolean {
   if (!succeeded(row) || row.toolName !== request.firstToolName) return false;
   const args = argsRecord(row);
-  if (!calendarScopeMatchesArgs(request.calendarScope, args?.calendarIds)) return false;
+  if (!calendarIdsMatch(request, args?.calendarIds)) return false;
   if (
     row.toolName === 'calendar.search_events' &&
     !queryIncludes(args?.query, request.queryTerms)
@@ -3233,7 +3641,7 @@ function calendarListPages(
       const result = objectRecord(row.result);
       const interval = calendarReadInterval(request);
       return (
-        calendarScopeMatchesArgs(request.calendarScope, args?.calendarIds) &&
+        calendarIdsMatch(request, args?.calendarIds) &&
         Array.isArray(result?.events) &&
         (!interval || (args?.timeMin === interval.start && args?.timeMax === interval.endExclusive))
       );
@@ -3264,7 +3672,8 @@ function calendarEventAnalysisNextPageToken(
 }
 
 function matchingGmailSearch(row: ReadToolEvidence, request: PersonalReadRequest): boolean {
-  if (!succeeded(row) || row.toolName !== 'gmail.search') return false;
+  if (!succeeded(row) || row.toolName !== 'gmail.search' || !matchesGmailScope(request, row))
+    return false;
   const query = argsRecord(row)?.query;
   if (request.mailQueries?.length) {
     return (
@@ -3453,10 +3862,11 @@ function lodgingMetadataScore(
   );
 }
 
-function metadataDateOverlapsWindow(
+export function metadataDateOverlapsWindow(
   text: string,
   timeWindow?: PersonalReadTimeWindow,
   timeZone?: string,
+  receivedAt?: string,
 ): boolean {
   if (!timeWindow || !timeZone) return false;
   const startInstant = Date.parse(timeWindow.timeMin);
@@ -3470,7 +3880,11 @@ function metadataDateOverlapsWindow(
   }
   const startKey = civilDateKey(civilDateAt(new Date(startInstant), timeZone));
   const endKey = civilDateKey(civilDateAt(new Date(endInstant), timeZone));
-  const intervals = metadataDateIntervals(text);
+  const receipt = receivedAt ? Date.parse(receivedAt) : NaN;
+  const receivedOn = Number.isFinite(receipt)
+    ? civilDateAt(new Date(receipt), timeZone)
+    : undefined;
+  const intervals = metadataDateIntervals(text, receivedOn);
   return intervals.some(({ start, endExclusive }) => start < endKey && endExclusive > startKey);
 }
 
@@ -3491,7 +3905,10 @@ function containsWordSequence(words: string[], sequence: string[]): boolean {
   return false;
 }
 
-function metadataDateIntervals(text: string): Array<{ start: string; endExclusive: string }> {
+function metadataDateIntervals(
+  text: string,
+  receivedOn?: CivilDate,
+): Array<{ start: string; endExclusive: string }> {
   const monthPattern = Object.keys(MONTH_NUMBER)
     .sort((left, right) => right.length - left.length)
     .join('|');
@@ -3574,6 +3991,37 @@ function metadataDateIntervals(text: string): Array<{ start: string; endExclusiv
     if (!date) continue;
     const key = civilDateKey(date);
     intervals.push({ start: key, endExclusive: civilDateKey(addCivilDays(date, 1)) });
+    if (match.index !== undefined)
+      consumed.push({ start: match.index, end: match.index + match[0].length });
+  }
+  if (receivedOn) {
+    // A yearless date in old mail belongs to that message's clock, never the
+    // current query year. Pick the nearest valid occurrence across New Year.
+    const receiptDay = Date.UTC(receivedOn.year, receivedOn.month - 1, receivedOn.day);
+    const yearlessDates = new RegExp(
+      `\\b(${monthPattern})\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?![,]?\\s+\\d{4}\\b|\\s*[-–—])`,
+      'gi',
+    );
+    for (const match of text.matchAll(yearlessDates)) {
+      if (match.index !== undefined && isConsumed(match.index)) continue;
+      const month = monthValue(match[1]);
+      if (!month) continue;
+      const candidates = [-1, 0, 1]
+        .flatMap((offset) => {
+          const date = validDate(receivedOn.year + offset, month, Number(match[2]));
+          return date
+            ? [{ date, distance: Math.abs(Date.UTC(date.year, month - 1, date.day) - receiptDay) }]
+            : [];
+        })
+        .sort((left, right) => left.distance - right.distance);
+      const first = candidates[0];
+      if (!first || candidates[1]?.distance === first.distance || first.distance > 183 * 86_400_000)
+        continue;
+      intervals.push({
+        start: civilDateKey(first.date),
+        endExclusive: civilDateKey(addCivilDays(first.date, 1)),
+      });
+    }
   }
   return intervals;
 }
@@ -3694,7 +4142,11 @@ function compoundThreadReadInput(
   evidence: ReadonlyArray<ReadToolEvidence>,
   request: PersonalReadRequest,
 ): Record<string, unknown> | undefined {
-  return compoundTripThreadReadInputs(evidence, request)[0];
+  const first = compoundTripThreadReadInputs(
+    evidence.filter((row) => !row.toolName.startsWith('gmail.') || matchesGmailScope(request, row)),
+    request,
+  )[0];
+  return first ? { ...first, ...gmailScopeInput(request) } : undefined;
 }
 
 function nextGmailSearchPage(
@@ -3789,6 +4241,7 @@ export function nextRequiredReadTool(
   evidence: ReadonlyArray<ReadToolEvidence>,
 ): string | undefined {
   if (request.temporalIssue || request.scopeIssue) return undefined;
+  if (request.holidayLookup) return 'calendar.search_events';
   if (request.sourceReads) {
     const child = explicitSourceChild(request, evidence);
     return child ? nextRequiredReadTool(child, evidence) : undefined;
@@ -3801,7 +4254,7 @@ export function nextRequiredReadTool(
         (row) =>
           row.fromCurrentTask !== false &&
           row.toolName === request.firstToolName &&
-          calendarScopeMatchesArgs(request.calendarScope, argsRecord(row)?.calendarIds) &&
+          calendarIdsMatch(request, argsRecord(row)?.calendarIds) &&
           (request.firstToolName === 'calendar.list_events' ||
             argsRecord(row)?.query === request.queryTerms.join(' ')) &&
           argsRecord(row)?.timeMin === request.timeWindow?.timeMin &&
@@ -3821,7 +4274,7 @@ export function nextRequiredReadTool(
         (row) =>
           row.fromCurrentTask !== false &&
           row.toolName === request.firstToolName &&
-          calendarScopeMatchesArgs(request.calendarScope, argsRecord(row)?.calendarIds) &&
+          calendarIdsMatch(request, argsRecord(row)?.calendarIds) &&
           argsRecord(row)?.pageToken === token,
       ).length;
       return attempted < 2 ? request.firstToolName : undefined;
@@ -3831,7 +4284,7 @@ export function nextRequiredReadTool(
         (row) =>
           row.fromCurrentTask !== false &&
           row.toolName === request.firstToolName &&
-          calendarScopeMatchesArgs(request.calendarScope, argsRecord(row)?.calendarIds) &&
+          calendarIdsMatch(request, argsRecord(row)?.calendarIds) &&
           argsRecord(row)?.pageToken == null,
       ).length;
       return attempted < 2 ? request.firstToolName : undefined;
@@ -3897,7 +4350,7 @@ export function nextRequiredReadTool(
       .filter((row) => {
         if (row.toolName !== 'calendar.list_events' || !succeeded(row)) return false;
         const args = argsRecord(row);
-        if (!calendarScopeMatchesArgs(request.calendarScope, args?.calendarIds)) return false;
+        if (!calendarIdsMatch(request, args?.calendarIds)) return false;
         return (
           !interval || (args?.timeMin === interval.start && args?.timeMax === interval.endExclusive)
         );
@@ -4063,6 +4516,37 @@ export function nextRequiredReadTool(
   return undefined;
 }
 
+export function matchesGmailScope(request: PersonalReadRequest, row: ReadToolEvidence): boolean {
+  if (!request.mailReceived && !request.schoolSenders) return true;
+  if (row.fromCurrentTask === false) return false;
+  const args = argsRecord(row);
+  if (request.mailReceived) {
+    const received = objectRecord(args?.received);
+    if (
+      received?.start !== request.mailReceived.start ||
+      received?.endExclusive !== request.mailReceived.endExclusive
+    )
+      return false;
+  }
+  if (request.schoolSenders) {
+    const addresses = args?.fromAddresses;
+    if (
+      !Array.isArray(addresses) ||
+      addresses.length !== request.schoolSenders.length ||
+      !request.schoolSenders.every((address, index) => addresses[index] === address)
+    )
+      return false;
+  }
+  return true;
+}
+
+function gmailScopeInput(request: PersonalReadRequest) {
+  return {
+    ...(request.mailReceived ? { received: request.mailReceived } : {}),
+    ...(request.schoolSenders ? { fromAddresses: [...request.schoolSenders] } : {}),
+  };
+}
+
 /** Runtime-owned bindings for a forced private read. */
 export function groundReadToolInput(
   request: PersonalReadRequest,
@@ -4083,9 +4567,7 @@ export function groundReadToolInput(
     const pages = explicitCalendarPages(request, evidence);
     const token = objectRecord(pages.at(-1)?.result)?.nextPageToken;
     return {
-      ...(request.calendarScope
-        ? { calendarIds: [ownerCalendarToolName(request.calendarScope)] }
-        : {}),
+      ...calendarIdsInput(request),
       ...(request.firstToolName === 'calendar.search_events'
         ? { query: request.queryTerms.join(' ') }
         : {}),
@@ -4126,9 +4608,7 @@ export function groundReadToolInput(
       : undefined;
     return {
       ...allCalendars,
-      ...(request.calendarScope
-        ? { calendarIds: [ownerCalendarToolName(request.calendarScope)] }
-        : {}),
+      ...calendarIdsInput(request),
       ...(interval ? { timeMin: interval.start, timeMax: interval.endExclusive } : {}),
       maxResults: request.maxResults ?? 50,
       ...(request.calendarScope && typeof scopedPageToken === 'string' && scopedPageToken
@@ -4146,9 +4626,10 @@ export function groundReadToolInput(
   }
   if (toolName === 'calendar.search_events') {
     const { calendarIds: _ignored, ...allCalendars } = input;
-    const scopedArgs = request.calendarScope
-      ? (({ pageToken: _untrustedPageToken, ...args }) => args)(allCalendars)
-      : allCalendars;
+    const scopedArgs =
+      request.calendarScope || request.calendarIds
+        ? (({ pageToken: _untrustedPageToken, ...args }) => args)(allCalendars)
+        : allCalendars;
     const interval = calendarReadInterval(request);
     const scopedPageToken = request.calendarScope
       ? objectRecord(evidence.filter((row) => matchingCalendarRead(row, request)).at(-1)?.result)
@@ -4156,9 +4637,7 @@ export function groundReadToolInput(
       : undefined;
     return {
       ...scopedArgs,
-      ...(request.calendarScope
-        ? { calendarIds: [ownerCalendarToolName(request.calendarScope)] }
-        : {}),
+      ...calendarIdsInput(request),
       ...(interval ? { timeMin: interval.start, timeMax: interval.endExclusive } : {}),
       ...(request.queryTerms.length > 0 ? { query: request.queryTerms.join(' ') } : {}),
       maxResults: request.maxResults ?? 50,
@@ -4173,12 +4652,18 @@ export function groundReadToolInput(
   }
   if (toolName === 'gmail.search') {
     const target = nextGmailSearchTarget(request, evidence);
-    const { pageToken: _untrustedPageToken, ...searchInput } = input;
+    const {
+      pageToken: _untrustedPageToken,
+      received: _untrustedReceived,
+      fromAddresses: _untrustedFromAddresses,
+      ...searchInput
+    } = input;
     return {
       ...searchInput,
       query:
         target?.query || request.mailQuery || request.queryTerms.join(' ') || '-in:spam -in:trash',
       maxResults: request.emailReview ? 100 : 20,
+      ...gmailScopeInput(request),
       ...(target?.pageToken ? { pageToken: target.pageToken } : {}),
     };
   }
@@ -4209,11 +4694,14 @@ export function groundReadToolInput(
     if (compoundPage) return compoundPage;
     if (request.emailReview) {
       const next = emailReviewNextThreadRead(request.emailReview.selectedThreadIds ?? [], evidence);
-      return next?.input ?? {};
+      return next ? { ...next.input, ...gmailScopeInput(request) } : {};
     }
     const target =
       nextGmailThreadId(evidence, request) ?? gmailThreadIdsToRead(evidence, request)[0];
-    if (target) return { ...input, threadId: target };
+    if (target) {
+      const { received: _ignoredRange, fromAddresses: _ignoredSenders, ...threadInput } = input;
+      return { ...threadInput, threadId: target, ...gmailScopeInput(request) };
+    }
   }
   if (request.compoundTripDiscovery && toolName === 'maps.directions') {
     const route = compoundTripRoute(request, evidence);
@@ -4341,10 +4829,8 @@ export function buildReadToolInput(
   if (toolName === 'gmail.read_thread' && request.explicitSource === 'mail')
     return compoundThreadReadInput(evidence, request) ?? null;
   if (toolName === 'gmail.read_thread' && request.emailReview) {
-    return (
-      emailReviewNextThreadRead(request.emailReview.selectedThreadIds ?? [], evidence)?.input ??
-      null
-    );
+    const next = emailReviewNextThreadRead(request.emailReview.selectedThreadIds ?? [], evidence);
+    return next ? { ...next.input, ...gmailScopeInput(request) } : null;
   }
   if (
     toolName === 'gmail.read_thread' &&
