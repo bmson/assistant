@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import type { AppendMessageInput } from './contracts.js';
+import type { InvitationAdmission } from './invitation-email.js';
 import type { Records } from './records.js';
 import type {
   SecurityIncidentAttentionCandidate,
@@ -400,6 +401,7 @@ export interface EmailAdmissionCommitInput {
   scoreClaimToken: string;
   source: EmailAdmissionSource;
   finalizedIngest: NewEmailIngest;
+  invitation?: InvitationAdmission;
   observers: readonly EmailObserverIdentity[];
   expectedPrivacyGeneration: string | null;
   lease?: EmailSyncLease;
