@@ -27,10 +27,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { postgresPulseRepository } from '../../../packages/core/src/proactive/pulse.js';
 import { encodeRecord, type InstallationStore } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import { createIsolatedTestDatabase } from '../../../scripts/isolated-test-database.fixture.js';
 import { calendarDigestObserver } from './calendar-change-digest.js';
 import { withDigestBrowser } from './calendar-change-digest-browser.fixture.js';
 import type { AgentDeps } from './deps.js';
-import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
 const resolver = vi.hoisted(() => vi.fn());
 vi.mock('@assistant/tools/modules/google', async (importOriginal) => ({
