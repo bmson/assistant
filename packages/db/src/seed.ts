@@ -361,7 +361,7 @@ const scheduleSeed = [
     cron: '*/15 * * * *',
     taskTemplate: { type: 'scheduled', budgetUsdLimit: '0.50', job: 'self.repair' },
   },
-  // An hourly check surfaces six-hour mail stalls promptly. Durable claims
+  // A half-hour check leaves time to surface a revoked Calendar grant. Durable claims
   // limit mail notices to daily and other repeated notices to weekly.
   ASSISTANT_HEALTH_MONITOR_SCHEDULE,
   // Document-processor backstop (Phase 14): ingest enqueues a per-document
@@ -380,6 +380,8 @@ for (const s of scheduleSeed) {
     .select()
     .from(schedules)
     .where(and(eq(schedules.agentId, agent.id), eq(schedules.name, s.name)));
+  const isHealthMonitor = s.name === ASSISTANT_HEALTH_MONITOR_SCHEDULE.name;
+  if (isHealthMonitor && existing?.enabled === false) continue;
   const definition = { cron: s.cron, taskTemplate: { ...s.taskTemplate } };
   const seedTemplateKey = `assistant.schedule.${s.name}`;
   const decision = decideScheduleSeed(existing ?? null, {
@@ -400,6 +402,14 @@ for (const s of scheduleSeed) {
       seedReviewRequired: false,
     });
   } else if (decision.kind === 'update' && existing) {
+    // A pause or owner edit that races the health cadence upgrade wins.
+    const healthUpgradeGuard = isHealthMonitor
+      ? and(
+          eq(schedules.enabled, true),
+          eq(schedules.cron, existing.cron),
+          eq(schedules.taskTemplate, existing.taskTemplate),
+        )
+      : undefined;
     await db
       .update(schedules)
       .set({
@@ -413,7 +423,7 @@ for (const s of scheduleSeed) {
         nextRunAt: null,
         updatedAt: sql`now()`,
       })
-      .where(eq(schedules.id, existing.id));
+      .where(and(eq(schedules.id, existing.id), healthUpgradeGuard));
   } else if (decision.kind === 'adopt' && existing) {
     await db
       .update(schedules)
