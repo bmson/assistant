@@ -4,9 +4,11 @@ import { fetchVenueHours } from '../memory/ambient.js';
 import { collapseWhitespace } from '../owner-text.js';
 import type { BriefingCalendarEvent } from './briefing.js';
 import { zonedParts } from './schedule-time.js';
+import { fetchVenueRain, type VenueRainEstimate, venueRainAt } from './venue-rain.js';
 
 const HOUR_MS = 3_600_000;
 const WEATHER_READ_BUDGET_MS = 12_000;
+const RAIN_OBSERVATION_MAX_AGE_MS = 10 * 60_000;
 const MAX_CONCURRENT_EVENT_FORECASTS = 4;
 const OFFSET = /(?:Z|[+-]\d{2}:\d{2})$/i;
 const ADDRESS_LIKE = /\d.*[,]|^\d+\s/;
@@ -86,12 +88,18 @@ export async function outdoorForecastNotes(
   agentId: string,
   displayTimeZone: string,
   deps?: OutdoorVenueDependencies,
+  rainPhase?: { eligible(event: OutdoorCalendarEvent): boolean; only?: boolean },
 ) {
   const signal = AbortSignal.timeout(WEATHER_READ_BUDGET_MS);
   const readPlaces = () => (deps?.places ? deps.places.list(agentId).catch(() => null) : null);
   const snapshot = await readPlaces();
   const places = new Map<string, Promise<Point | null>>();
   const forecasts = new Map<string, ReturnType<typeof fetchVenueHours>>();
+  const rainForecasts = new Map<string, ReturnType<typeof fetchVenueRain>>();
+  const rainEstimates = new Map<
+    OutdoorCalendarEvent,
+    { estimate: VenueRainEstimate; at: number }
+  >();
   const usedPlaces = new Map<OutdoorCalendarEvent, ActiveSavedPlace>();
   const notes = new Map<OutdoorCalendarEvent, string>();
   function matchesCurrent(
@@ -152,44 +160,64 @@ export async function outdoorForecastNotes(
 
     const point = `${place.lat},${place.lng}`;
     let request = forecasts.get(point);
-    if (!request) {
+    if (!rainPhase?.only && !request) {
       request = fetchVenueHours(place.lat, place.lng, signal).catch(() => null);
       forecasts.set(point, request);
     }
-    const forecast = await request;
-    if (signal.aborted) return 'Hourly forecast unavailable';
-    if (!(await authorize())) return 'Event location unconfirmed';
-    const eventStart = Date.parse(event.start);
-    const rows = forecast?.hourly.filter((row) => {
-      // Use the provider's absolute interval, including venues whose local
-      // hour starts on a half-hour boundary in UTC.
-      const sampleStart = Date.parse(`${row.time}Z`);
-      return sampleStart <= eventStart && eventStart < sampleStart + HOUR_MS;
-    });
-    const row = rows?.length === 1 ? rows[0] : undefined;
-    if (!row || !forecast?.timezone) return 'Hourly forecast unavailable';
+    const observeRain = async () => {
+      let rainRequest = rainForecasts.get(point);
+      if (!rainRequest) {
+        rainRequest = fetchVenueRain(
+          place.lat,
+          place.lng,
+          AbortSignal.any([signal, AbortSignal.timeout(6_000)]),
+        ).catch(() => null);
+        rainForecasts.set(point, rainRequest);
+      }
+      const estimate = venueRainAt(await rainRequest, new Date(event.start));
+      const at = Date.now();
+      if (estimate && (await authorize())) rainEstimates.set(event, { estimate, at });
+    };
+    const rain = rainPhase?.eligible(event) ? observeRain() : null;
     try {
-      const sample = new Date(`${row.time}Z`);
-      const venueTime = new Intl.DateTimeFormat('en-US', {
-        timeZone: forecast.timezone,
-        hour: 'numeric',
-        minute: '2-digit',
-        timeZoneName: 'short',
-      }).format(sample);
-      const differentDay =
-        zonedParts(forecast.timezone, sample).date !==
-        zonedParts(displayTimeZone, new Date(eventStart)).date;
-      const venueDate = differentDay
-        ? ` (${new Intl.DateTimeFormat('en-US', {
-            timeZone: forecast.timezone,
-            weekday: 'short',
-            month: 'short',
-            day: 'numeric',
-          }).format(sample)} at venue)`
-        : '';
-      return `Forecast at ${venueTime} · ${row.description} · ${row.tempC} °C${venueDate}`;
-    } catch {
-      return 'Hourly forecast unavailable';
+      if (!request) return 'Hourly forecast unavailable';
+      const forecast = await request;
+      if (signal.aborted) return 'Hourly forecast unavailable';
+      if (!(await authorize())) return 'Event location unconfirmed';
+      const eventStart = Date.parse(event.start);
+      const rows = forecast?.hourly.filter((row) => {
+        // Use the provider's absolute interval, including venues whose local
+        // hour starts on a half-hour boundary in UTC.
+        const sampleStart = Date.parse(`${row.time}Z`);
+        return sampleStart <= eventStart && eventStart < sampleStart + HOUR_MS;
+      });
+      const row = rows?.length === 1 ? rows[0] : undefined;
+      if (!row || !forecast?.timezone) return 'Hourly forecast unavailable';
+      try {
+        const sample = new Date(`${row.time}Z`);
+        const venueTime = new Intl.DateTimeFormat('en-US', {
+          timeZone: forecast.timezone,
+          hour: 'numeric',
+          minute: '2-digit',
+          timeZoneName: 'short',
+        }).format(sample);
+        const differentDay =
+          zonedParts(forecast.timezone, sample).date !==
+          zonedParts(displayTimeZone, new Date(eventStart)).date;
+        const venueDate = differentDay
+          ? ` (${new Intl.DateTimeFormat('en-US', {
+              timeZone: forecast.timezone,
+              weekday: 'short',
+              month: 'short',
+              day: 'numeric',
+            }).format(sample)} at venue)`
+          : '';
+        return `Forecast at ${venueTime} · ${row.description} · ${row.tempC} °C${venueDate}`;
+      } catch {
+        return 'Hourly forecast unavailable';
+      }
+    } finally {
+      await rain;
     }
   }
 
@@ -208,7 +236,12 @@ export async function outdoorForecastNotes(
       await Promise.all([...sources].map(async (check) => [check, await check()] as const)),
     );
     const current = usedPlaces.size ? await readPlaces() : null;
-    const visible: Array<{ event: BriefingCalendarEvent; note: string }> = [];
+    const visible: Array<{
+      event: BriefingCalendarEvent;
+      note: string;
+      rain?: VenueRainEstimate;
+      source: OutdoorCalendarEvent;
+    }> = [];
     let revoked = false;
     for (const event of events) {
       if (!checks.get(event.isAuthorized)) {
@@ -232,7 +265,12 @@ export async function outdoorForecastNotes(
           ADDRESS_LIKE.test(value) &&
           normalized(event.summary).includes(normalized(value)),
       );
+      const rain = currentPlace && rainEstimates.get(event);
       visible.push({
+        source: event,
+        ...(rain && Date.now() - rain.at <= RAIN_OBSERVATION_MAX_AGE_MS
+          ? { rain: rain.estimate }
+          : {}),
         event: {
           summary: privateAddress ? 'Outdoor event' : event.summary,
           calendar: event.calendar,

@@ -240,3 +240,9 @@ export function goalOccurrenceIsCurrent(
     throw new Error('Invalid stalled task supersession');
   return true;
 }
+
+export const WEATHER_IMPACT_EVENING_SCHEDULE = {
+  name: 'weather-impact-evening',
+  cron: '30 19 * * *',
+  taskTemplate: { type: 'scheduled', budgetUsdLimit: '0.00', job: 'weather-impact.evening' },
+} as const;
