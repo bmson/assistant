@@ -191,6 +191,10 @@ const OUTBOUND_OBJECTS = 'email|message|sms|text|call|outreach|reply|follow-?up'
 const APPLICATION_OBJECTS =
   'application|applications|job application|application form|career portal|form submission|jobs?|roles?|positions?';
 const CALENDAR_OBJECTS = 'calendar|calendar event|event|appointment|meeting|interview';
+const CALENDAR_NAMED_REMINDER = new RegExp(
+  String.raw`(?:“[^”\n]{1,500}”|"[^"\n]{1,500}"|\b(?:${CALENDAR_OBJECTS})\b)\s+reminders?\b`,
+  'gi',
+);
 const CALENDAR_READ_OBJECTS = 'calendars?|schedule|agenda|upcoming events|appointments';
 const INBOX_READ_OBJECTS = 'inbox|e-?mails?|mail|messages|threads|texts';
 // Read claims are past-tense only, so "check your calendar" (advice) and
@@ -893,7 +897,8 @@ function claimedKinds(text: string): ActionKind[] {
   }
   if (
     completedActionClaim(
-      text,
+      // In “cancelled the dentist appointment reminder”, the action is on the reminder.
+      text.replace(CALENDAR_NAMED_REMINDER, 'reminder'),
       CALENDAR_OBJECTS,
       'scheduled|booked|created|updated|cancelled|canceled|confirmed|added|set up|put',
       'scheduled|booked|created|updated|cancelled|canceled|confirmed|added|set up|put|ready|set|on your calendar',

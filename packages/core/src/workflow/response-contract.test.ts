@@ -4041,6 +4041,45 @@ describe('groundReadDraft', () => {
 
 describe('production home audit regressions', () => {
   it.each([
+    [
+      'I scheduled the “Dentist appointment” reminder for 10 AM.',
+      'reminder.create',
+      { created: true, reminderId: 'r1' },
+      'reminder_create',
+    ],
+    [
+      'I cancelled the “Dentist appointment” reminder.',
+      'reminder.cancel',
+      { cancelled: true, reminderId: 'r1' },
+      'reminder_cancel',
+    ],
+    [
+      'I cancelled the “Bring appointment form” reminder.',
+      'reminder.cancel',
+      { cancelled: true, reminderId: 'r1' },
+      'reminder_cancel',
+    ],
+    [
+      'I cancelled the dentist appointment reminder.',
+      'reminder.cancel',
+      { cancelled: true, reminderId: 'r1' },
+      'reminder_cancel',
+    ],
+  ])('requires only the reminder receipt for %s', (text, toolName, result, action) => {
+    const receipt = { toolName, status: 'succeeded', result } as const;
+    expect(enforceResponseContract(text, [receipt])).toMatchObject({ blocked: false, text });
+    expect(enforceResponseContract(text, [])).toMatchObject({
+      blocked: true,
+      unsupported: [action],
+    });
+    expect(
+      enforceResponseContract(`${text} I cancelled the dentist appointment on your calendar.`, [
+        receipt,
+      ]),
+    ).toMatchObject({ blocked: true, unsupported: ['calendar'] });
+  });
+
+  it.each([
     { cancelled: false, reason: 'not_found' },
     { cancelled: false, reason: 'ambiguous', matches: [{ text: 'Take sunglasses' }] },
     {},
