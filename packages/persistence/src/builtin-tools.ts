@@ -50,6 +50,7 @@ export interface OccasionToolSaveInput {
 
 /** A non-quarantined occasion joined to its person's current name. */
 export interface OccasionToolRow {
+  deceased?: boolean;
   id: string;
   contactId: string;
   contactName: string;
