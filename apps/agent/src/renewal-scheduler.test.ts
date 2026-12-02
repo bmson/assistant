@@ -25,6 +25,7 @@ import { googleModule, installModules, type OwnerNotifier } from '@assistant/mod
 import {
   embeddingModelId,
   PROACTIVE_AWARENESS_SCHEDULE,
+  RENEWAL_DIGEST_MESSAGE_PART,
   RENEWAL_DIGEST_SCHEDULE,
 } from '@assistant/persistence';
 import { ToolRegistry } from '@assistant/tools/registry';
@@ -161,7 +162,10 @@ describe('monthly renewal digest through the scheduler', () => {
 
           async function admit(reference: string, statement: string) {
             const id = randomUUID();
-            const body = `Subscription ID: ${reference}.\n${statement}`;
+            const terms = /^\d{4}-\d{2}-\d{2}$/u.test(statement)
+              ? `Renewal date: ${statement}.`
+              : statement;
+            const body = `Subscription ID: ${reference}.\n${terms}`;
             const fixtureClient = {
               configured: () => true,
               api: async (path: string) => {
@@ -245,16 +249,13 @@ describe('monthly renewal digest through the scheduler', () => {
             (await scheduleRepo.getByName(agentId, optIn.name))?.nextRunAt?.toISOString();
           expect(await nextRun()).toBe('2026-01-01T17:00:00.000Z');
 
-          async function setClockWithoutOutage(date: string) {
+          async function runSlot(date: string) {
             now = new Date(date);
             // Fixture time jumps omit routine sweeps. Clear their heartbeat so
             // this run does not simulate an unrelated scheduler outage.
             const heartbeat = 'scheduler-sweep-heartbeat-v1';
             if (store) await store.doc('maintenanceCursors', heartbeat).delete();
             else await db.delete(maintenanceCursors).where(eq(maintenanceCursors.name, heartbeat));
-          }
-          async function runSlot(date: string) {
-            await setClockWithoutOutage(date);
             expect(await sweep()).toBe(1);
             const externalEventId = `schedule:${optIn?.id}:${now.toISOString()}`;
             const matches = store
@@ -271,6 +272,9 @@ describe('monthly renewal digest through the scheduler', () => {
             return id;
           }
 
+          const signalReader = store
+            ? createFirestoreSignalRepository(store)
+            : createPostgresSignalRepository(db);
           async function readDigest() {
             const chat = store
               ? new FirestoreApplicationChatPersistence(store, agentId)
@@ -279,151 +283,165 @@ describe('monthly renewal digest through the scheduler', () => {
             const notifications = list.conversations.find(({ title }) => title === 'Notifications');
             if (!notifications) return [];
             const page = await chat.listMessages(agentId, notifications.id);
-            return (
-              page?.messages.filter(
-                ({ text }) =>
-                  text?.startsWith('**Upcoming renewal**') || text?.startsWith('**Price change**'),
-              ) ?? []
+            const saved =
+              page?.messages.filter(({ text }) => text?.startsWith('**Monthly renewals**')) ?? [];
+            if (!saved.length) return [];
+            const reopened = await chat.listMessagesByIds(
+              agentId,
+              notifications.id,
+              saved.map(({ id }) => id),
             );
+            expect(reopened).toHaveLength(saved.length);
+            const savedFields = ({
+              id,
+              conversationId,
+              taskId,
+              text,
+              parts,
+              createdAt,
+            }: (typeof saved)[number]) => ({ id, conversationId, taskId, text, parts, createdAt });
+            expect(reopened?.map(savedFields)).toEqual(
+              expect.arrayContaining(saved.map(savedFields)),
+            );
+            expect(
+              await chat.listMessagesByIds(
+                randomUUID(),
+                notifications.id,
+                saved.map(({ id }) => id),
+              ),
+            ).toBeNull();
+            return saved;
           }
 
-          const signalReader = store
-            ? createFirestoreSignalRepository(store)
-            : createPostgresSignalRepository(db);
-          const receipts = async () =>
+          const ledger = async () =>
             store
               ? (
                   await store.collection('proactiveMoments').where('kind', '==', 'renewal').get()
-                ).docs.map((doc) => ({ key: doc.get('momentKey'), pinged: doc.get('pinged') }))
+                ).docs
+                  .map((doc) => doc.get('momentKey') as string)
+                  .sort()
               : (
                   await db
                     .select()
                     .from(proactiveMoments)
                     .where(eq(proactiveMoments.kind, 'renewal'))
-                ).map(({ momentKey, pinged }) => ({ key: momentKey, pinged }));
+                )
+                  .map(({ momentKey }) => momentKey)
+                  .sort();
+          async function withdraw(mail: string) {
+            const ingest = await persistence.emailSync?.ingestRecord(`gmail:${mail}`);
+            if (!ingest?.admittedSourceId) throw new Error('Missing projected withdrawal source');
+            if (store) await store.doc('emailIngest', ingest.id).update({ authenticated: false });
+            else
+              await db
+                .update(emailIngest)
+                .set({ authenticated: false })
+                .where(eq(emailIngest.id, ingest.id));
+          }
+          async function item(
+            mail: string,
+            renewalDate: string | null,
+            effectiveDate: string | null = null,
+          ) {
+            const ingest = await persistence.emailSync?.ingestRecord(`gmail:${mail}`);
+            const current = await signalReader.list({ agentId, kind: 'renewal', asOf: now });
+            const fact = current.find(
+              ({ sourceRefs }) => sourceRefs[0].id === ingest?.admittedSourceId,
+            );
+            if (!fact) throw new Error('Missing projected item');
+            return {
+              signalId: fact.id,
+              sourceId: fact.sourceRefs[0].id,
+              renewalDate,
+              ...(renewalDate === null ? { effectiveDate } : {}),
+              revision: expect.stringMatching(/^[a-f0-9]{64}$/u),
+            };
+          }
 
           const priceTerms = 'Your annual renewal price will increase from USD 12.00 to USD 15.00.';
-          const firstMail = await admit('SYN-DOMAIN-01', priceTerms);
-          const storageMail = await admit('SYN-STORAGE-01', 'Renewal date: 2026-01-30.');
-          const unchanged = await admit(
-            'SYN-EQUAL-01',
-            'Price changes from USD 18.00 to USD 18.00.',
-          );
-          const noChange = await admit('SYN-RATE-01', 'Annual renewal price: USD 18.00.');
-          const unrelated = await admit(
-            'SYN-STATEMENT-01',
-            'Statement date: 2025-12-31.\nBalance: USD 18.00.',
-          );
-          const quoted = await admit('SYN-QUOTED-01', `> ${priceTerms}`);
-          const conflicting = await admit(
-            'SYN-CONFLICT-01',
-            `${priceTerms}\nPrice changes from USD 12.00 to USD 16.00.`,
-          );
-          const firstIngest = await persistence.emailSync?.ingestRecord(`gmail:${firstMail}`);
-          const storageIngest = await persistence.emailSync?.ingestRecord(`gmail:${storageMail}`);
-          expect(firstIngest?.admittedSourceId).toBeTruthy();
-          expect(storageIngest?.admittedSourceId).toBeTruthy();
-          const projected = await signalReader.list({ agentId, kind: 'renewal', asOf: now });
-          expect(projected).toHaveLength(2);
-          expect(projected).toEqual(
-            expect.arrayContaining([
-              expect.objectContaining({
-                sourceRefs: [{ kind: 'email', id: firstIngest?.admittedSourceId }],
-                renewalDate: null,
-                effectiveDate: null,
-                at: now.toISOString(),
-              }),
-              expect.objectContaining({
-                sourceRefs: [{ kind: 'email', id: storageIngest?.admittedSourceId }],
-                renewalDate: '2026-01-30',
-              }),
-            ]),
-          );
-
+          const priceMail = await admit('SYN-PRICE-01', priceTerms);
+          const controls = [
+            await admit('SYN-QUOTE-01', `> ${priceTerms}`),
+            await admit('SYN-RATE-01', 'Annual renewal price: USD 18.00.'),
+            await admit('SYN-EQUAL-01', 'Price changes from USD 18.00 to USD 18.00.'),
+          ];
+          const firstMail = await admit('SYN-JAN-01', '2026-01-21');
+          const secondMail = await admit('SYN-JAN-02', '2026-01-24');
           const first = await runSlot('2026-01-01T17:00:00Z');
-          expect(await executeTask(executorDeps(deps, clock), first)).toMatchObject({
-            outcome: 'sleeping',
-            detail: 'Renewal digest: 1 saved, remaining items paused by notice pacing',
-          });
-          const parked = await persistence.tasks.getTask(first);
-          expect(parked).toMatchObject({
-            id: first,
-            status: 'sleeping',
-            runAfter: new Date('2026-01-01T18:00:01Z'),
-          });
-          expect(await readDigest()).toHaveLength(1);
-          expect(await receipts()).toHaveLength(1);
-
-          if (!parked?.runAfter) throw new Error('Scheduled retry is missing');
-          await setClockWithoutOutage(parked.runAfter.toISOString());
-          expect(await sweep()).toBe(0);
-          expect(
-            await executeTask(executorDeps(deps, clock), first, parked.queueGeneration),
-          ).toMatchObject({ outcome: 'done', detail: 'Renewal digest: 1 saved' });
-          const januaryDigest = await readDigest();
-          expect(januaryDigest).toHaveLength(2);
-          expect(januaryDigest.every(({ taskId }) => taskId === first)).toBe(true);
-          const januaryTexts = januaryDigest.map(({ text }) => text);
-          expect(januaryTexts).toEqual(
+          const queued = await persistence.tasks.getTask(first);
+          if (!queued) throw new Error('Missing queued digest');
+          const outcomes = await Promise.all([
+            executeTask(executorDeps(deps, clock), first, queued.queueGeneration),
+            executeTask(executorDeps(deps, clock), first, queued.queueGeneration),
+          ]);
+          expect(outcomes).toEqual(
             expect.arrayContaining([
-              [
-                '**Price change**',
-                `${issuer} says SYN-DOMAIN-01 has a price change.`,
-                'Stated price change: $12.00 USD to $15.00 USD per year',
-                'Effective date not stated.',
-                `[Open price change email](https://mail.google.com/mail/u/0/#all/${firstMail})`,
-              ].join('\n\n'),
-              [
-                '**Upcoming renewal**',
-                `${issuer} says SYN-STORAGE-01 renews on January 30, 2026.`,
-                `[Open renewal email](https://mail.google.com/mail/u/0/#all/${storageMail})`,
-              ].join('\n\n'),
+              expect.objectContaining({ outcome: 'done', detail: 'Renewal digest: 1 saved' }),
+              expect.objectContaining({ outcome: 'not_claimable' }),
             ]),
           );
-          for (const control of [unchanged, noChange, unrelated, quoted, conflicting]) {
-            expect(januaryTexts.some((text) => text?.includes(control))).toBe(false);
-          }
-          const januaryReceipts = await receipts();
-          expect(januaryReceipts).toHaveLength(2);
-          expect(januaryReceipts.every(({ pinged }) => pinged === false)).toBe(true);
+          const januaryDigest = await readDigest();
+          expect(januaryDigest).toHaveLength(1);
+          const [january] = januaryDigest;
+          expect(january).toMatchObject({
+            taskId: first,
+            createdAt: new Date('2026-01-01T17:00:00Z'),
+            parts: expect.arrayContaining([
+              {
+                type: RENEWAL_DIGEST_MESSAGE_PART,
+                data: {
+                  items: [
+                    await item(priceMail, null),
+                    await item(firstMail, '2026-01-21'),
+                    await item(secondMail, '2026-01-24'),
+                  ],
+                },
+              },
+            ]),
+          });
+          expect(january?.text).toContain(
+            `January 21, 2026.\n\n[Open renewal email](https://mail.google.com/mail/u/0/#all/${firstMail})`,
+          );
+          expect(january?.text).toContain(
+            `January 24, 2026.\n\n[Open renewal email](https://mail.google.com/mail/u/0/#all/${secondMail})`,
+          );
+          expect(january?.text).toContain(
+            `Stated price change: $12.00 USD to $15.00 USD per year\n\nEffective date not stated.\n\n[Open price change email](https://mail.google.com/mail/u/0/#all/${priceMail})`,
+          );
+          for (const control of controls) expect(january?.text).not.toContain(control);
           expect(await sweep()).toBe(0);
           expect(await executeTask(executorDeps(deps, clock), first)).toMatchObject({
             outcome: 'not_claimable',
           });
-          expect(await readDigest()).toEqual(januaryDigest);
-          expect(await receipts()).toEqual(januaryReceipts);
+          expect(await ledger()).toEqual(['renewal:digest:2026-01']);
           expect(await nextRun()).toBe('2026-02-01T17:00:00.000Z');
 
-          const duplicate = await admit('SYN-DOMAIN-01', priceTerms);
+          const nextMail = await admit('SYN-FEB-01', '2026-03-02');
+          const withdrawnMail = await admit('SYN-FEB-WITHDRAWN', '2026-02-19');
+          const duplicate = await admit('SYN-PRICE-01', priceTerms);
           const effectiveLine = 'Effective date: 2026-03-12.';
           const oldPriceLine = 'Price changes from USD 20.00 to USD 23.00.';
-          const correctedPriceLine = 'Price changes from USD 20.00 to USD 24.00.';
-          const oldMail = await admit('SYN-FEB-01', `${oldPriceLine}\n${effectiveLine}`);
-          const nextMail = await admit('SYN-FEB-01', `${correctedPriceLine}\n${effectiveLine}`);
-          const oldIngest = await persistence.emailSync?.ingestRecord(`gmail:${oldMail}`);
-          const nextIngest = await persistence.emailSync?.ingestRecord(`gmail:${nextMail}`);
-          if (!oldIngest?.admittedSourceId || !nextIngest?.admittedSourceId)
-            throw new Error('Both price notices must have admitted sources');
-
-          const conflicts = await Promise.all([
-            admit(
+          const correctedLine = 'Price changes from USD 20.00 to USD 24.00.';
+          const oldPrice = await admit('SYN-PRICE-02', `${oldPriceLine}\n${effectiveLine}`);
+          const correctedPrice = await admit('SYN-PRICE-02', `${correctedLine}\n${effectiveLine}`);
+          const ambiguous = [
+            await admit(
               'SYN-AMBIGUOUS-01',
               `Price changes from USD 30.00 to USD 31.00.\n${effectiveLine}`,
             ),
-            admit(
+            await admit(
               'SYN-AMBIGUOUS-01',
               `Price changes from USD 30.00 to USD 32.00.\n${effectiveLine}`,
             ),
-          ]);
+          ];
           const next = await runSlot('2026-02-01T17:00:00Z');
-          const priceFacts = await signalReader.list({ agentId, kind: 'renewal', asOf: now });
-          for (const [sourceId, amount, priceLine] of [
-            [oldIngest.admittedSourceId, 2300, oldPriceLine],
-            [nextIngest.admittedSourceId, 2400, correctedPriceLine],
+          const facts = await signalReader.list({ agentId, kind: 'renewal', asOf: now });
+          for (const [mail, amount, priceChange] of [
+            [oldPrice, 2300, oldPriceLine],
+            [correctedPrice, 2400, correctedLine],
           ] as const) {
-            expect(
-              priceFacts.find(({ sourceRefs }) => sourceRefs[0].id === sourceId),
-            ).toMatchObject({
+            const { signalId, sourceId } = await item(mail, null, '2026-03-12');
+            expect(facts.find(({ id }) => id === signalId)).toMatchObject({
               agentId,
               kind: 'renewal',
               renewalDate: null,
@@ -431,73 +449,67 @@ describe('monthly renewal digest through the scheduler', () => {
               previousAmountMinor: 2000,
               newAmountMinor: amount,
               currency: 'USD',
-              evidence: { priceChange: priceLine, effectiveDate: effectiveLine, renewalDate: null },
+              evidence: { priceChange, effectiveDate: effectiveLine, renewalDate: null },
               sourceRefs: [{ kind: 'email', id: sourceId }],
             });
           }
-          // Change the old canonical source's trust after the job has already queued.
-          if (store) {
-            await store.doc('emailIngest', oldIngest.id).update({ authenticated: false });
-          } else {
-            await db
-              .update(emailIngest)
-              .set({ authenticated: false })
-              .where(eq(emailIngest.id, oldIngest.id));
-          }
+          await withdraw(oldPrice);
+          await withdraw(withdrawnMail);
           expect(await executeTask(executorDeps(deps, clock), next)).toMatchObject({
             outcome: 'done',
             detail: 'Renewal digest: 1 saved',
           });
-          const februaryDigest = await readDigest();
-          expect(februaryDigest).toHaveLength(3);
-          for (const withheld of [duplicate, oldMail, ...conflicts]) {
-            expect(februaryDigest.some(({ text }) => text?.includes(withheld))).toBe(false);
-          }
-          expect(februaryDigest.find(({ taskId }) => taskId === next)?.text).toBe(
-            [
-              '**Price change**',
-              `${issuer} says SYN-FEB-01 has a price change.`,
-              'Stated price change: $20.00 USD to $24.00 USD',
-              'Effective on March 12, 2026.',
-              `[Open price change email](https://mail.google.com/mail/u/0/#all/${nextMail})`,
-            ].join('\n\n'),
-          );
-          const februaryReceipts = await receipts();
-          expect(februaryReceipts).toHaveLength(3);
-
-          const revokedMail = await admit('SYN-MAR-01', priceTerms);
-          const revoked = await runSlot('2026-03-01T17:00:00Z');
-          const revokedIngest = await persistence.emailSync?.ingestRecord(`gmail:${revokedMail}`);
-          expect(revokedIngest?.admittedSourceId).toBeTruthy();
-          expect(await signalReader.list({ agentId, kind: 'renewal', asOf: now })).toEqual(
+          const february = await readDigest();
+          expect(february).toHaveLength(2);
+          const nextDigest = february.find(({ taskId }) => taskId === next);
+          expect(nextDigest?.parts).toEqual(
             expect.arrayContaining([
-              expect.objectContaining({
-                subscriptionReference: 'SYN-MAR-01',
-                sourceRefs: [{ kind: 'email', id: revokedIngest?.admittedSourceId }],
-              }),
+              {
+                type: RENEWAL_DIGEST_MESSAGE_PART,
+                data: {
+                  items: [
+                    await item(correctedPrice, null, '2026-03-12'),
+                    await item(nextMail, '2026-03-02'),
+                  ],
+                },
+              },
             ]),
           );
+          expect(nextDigest?.text).toContain(nextMail);
+          expect(nextDigest?.text).toContain(
+            `Stated price change: $20.00 USD to $24.00 USD\n\nEffective on March 12, 2026.\n\n[Open price change email](https://mail.google.com/mail/u/0/#all/${correctedPrice})`,
+          );
+          for (const withheld of [withdrawnMail, duplicate, oldPrice, ...ambiguous])
+            expect(nextDigest?.text).not.toContain(withheld);
+          expect(await ledger()).toEqual(['renewal:digest:2026-01', 'renewal:digest:2026-02']);
+
+          const revokedMail = await admit('SYN-MAR-01', '2026-03-21');
+          const march = await runSlot('2026-03-01T17:00:00Z');
+          await withdraw(revokedMail);
+          expect(await executeTask(executorDeps(deps, clock), march)).toMatchObject({
+            outcome: 'done',
+            detail: 'Renewal digest: 0 saved',
+          });
+          expect(await readDigest()).toEqual(february);
+          expect(await ledger()).toEqual(['renewal:digest:2026-01', 'renewal:digest:2026-02']);
           expect(await nextRun()).toBe('2026-04-01T16:00:00.000Z');
+
+          await admit('SYN-APR-01', '2026-04-21');
+          const paused = await runSlot('2026-04-01T16:00:00Z');
           expect(await enable(false)).toBe(true);
           expect(await scheduleRepo.getByName(agentId, optIn.name)).toMatchObject({
             enabled: false,
           });
-          expect(await executeTask(executorDeps(deps, clock), revoked)).toMatchObject({
+          expect(await executeTask(executorDeps(deps, clock), paused)).toMatchObject({
             outcome: 'done',
             detail: 'Renewal digest quiet (permission unavailable)',
           });
-          const afterRevocation = await readDigest();
-          expect(afterRevocation).toEqual(februaryDigest);
-          expect(await receipts()).toEqual(februaryReceipts);
-          expect(afterRevocation.find(({ text }) => text?.includes(revokedMail))).toBeUndefined();
+          expect(await readDigest()).toEqual(february);
           expect(notify).not.toHaveBeenCalled();
           expect(
             embed.mock.calls
               .flatMap(([texts]) => texts)
-              .some(
-                (text) =>
-                  text.startsWith('**Upcoming renewal**') || text.startsWith('**Price change**'),
-              ),
+              .some((text) => text.startsWith('**Monthly renewals**')),
           ).toBe(false);
         } finally {
           resetConfigForTest();

@@ -12,7 +12,7 @@ import type { ApplicationChatPersistence, PulseRepository, Signal } from '@assis
 import { describe, expect, it } from 'vitest';
 import {
   type RenewalDigestReads,
-  recheckRenewal,
+  recheckRenewals,
   runRenewalDigest,
 } from '../../../packages/core/src/proactive/renewal-digest.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
@@ -99,16 +99,35 @@ describe('in-app renewal digest', () => {
           timezone: timeZone,
         };
         const fact = fixture(agentId);
+        const withdrawn = {
+          ...fixture(agentId, '2026-12-12'),
+          id: 'withdrawn-fact',
+          sourceRefs: [{ kind: 'email', id: 'withdrawn-mail' }],
+        };
+        const remaining = {
+          ...fixture(agentId, '2026-12-15'),
+          id: 'remaining-fact',
+          sourceRefs: [{ kind: 'email', id: 'remaining-mail' }],
+        };
         let allowed = true;
         let rows: unknown[] = [fact];
         let resolvedMessage = providerMessageId;
         const reads: RenewalDigestReads = {
           mayReadMail: async () => allowed,
           signals: { list: async () => rows as Signal[] },
-          source: async (requestedOwner, id) =>
-            requestedOwner === agentId && id === fact.sourceRefs[0]?.id
-              ? { agentId, id, issuer: fact.issuer, providerMessageId: resolvedMessage }
-              : null,
+          source: async (requestedOwner, id) => {
+            if (requestedOwner !== agentId) return null;
+            const candidate = [fact, withdrawn, remaining].find(
+              ({ sourceRefs }) => sourceRefs[0]?.id === id,
+            );
+            if (!candidate) return null;
+            return {
+              agentId,
+              id,
+              issuer: candidate.issuer,
+              providerMessageId: candidate === fact ? resolvedMessage : id,
+            };
+          },
         };
         const sql = driver === 'postgres' ? await createIsolatedTestDatabase() : null;
         const store = driver === 'firestore' ? emulatorStore(() => now) : null;
@@ -119,20 +138,20 @@ describe('in-app renewal digest', () => {
             await sql.db.insert(agents).values(seedOwner);
             admission = createPostgresPulseAdmissionRepository(
               sql.db,
-              (_tx, currentOwner, fence, at) => recheckRenewal(reads, currentOwner, fence, at),
+              (_tx, currentOwner, fence, at) => recheckRenewals(reads, currentOwner, fence, at),
             );
             freshChat = () => createPostgresApplicationChatPersistence(sql.db);
           } else if (store) {
             await store.doc('agents', agentId).set(seedOwner);
             admission = new FirestorePulseRepository(store, (_tx, currentOwner, fence, at) =>
-              recheckRenewal(reads, currentOwner, fence, at),
+              recheckRenewals(reads, currentOwner, fence, at),
             );
             freshChat = () => new FirestoreApplicationChatPersistence(store, agentId);
           } else {
             throw new Error('Missing fixture store');
           }
 
-          function run(beforeAdmission?: () => void) {
+          function run(beforeAdmission?: () => void, at = now) {
             return runRenewalDigest(
               reads,
               {
@@ -143,7 +162,7 @@ describe('in-app renewal digest', () => {
                 },
               },
               owner,
-              now,
+              at,
             );
           }
           async function assertQuiet() {
@@ -211,10 +230,28 @@ describe('in-app renewal digest', () => {
           expect(page?.messages).toMatchObject([
             {
               id: persisted.messageId,
-              text: `**Upcoming renewal**\n\nNorthstar Storage says Cloud plan A renews on November 30, 2026.\n\n[Open renewal email](${sourceLink})`,
+              text: `**Monthly renewals**\n\n---\n\n**Upcoming renewal**\n\nNorthstar Storage says Cloud plan A renews on November 30, 2026.\n\n[Open renewal email](${sourceLink})`,
             },
           ]);
           expect(await chat.listMessages(randomUUID(), persisted.conversationId)).toBeNull();
+          rows = [withdrawn, remaining];
+          const partial = await run(() => {
+            rows = [remaining];
+          }, new Date('2026-12-01T18:00:00Z'));
+          expect(partial).toMatchObject({
+            status: 'processed',
+            outcomes: [{ status: 'persisted' }],
+          });
+          if (partial.status !== 'processed') throw new Error('Missing December digest');
+          const [december] = partial.outcomes;
+          if (december?.status !== 'persisted') throw new Error('Missing December message');
+          const [reopened] =
+            (await freshChat().listMessagesByIds(agentId, december.conversationId, [
+              december.messageId,
+            ])) ?? [];
+          expect(reopened?.text).toContain('December 15, 2026.');
+          expect(reopened?.text).toContain('/#all/remaining-mail');
+          expect(reopened?.text).not.toContain('withdrawn-mail');
         } finally {
           await Promise.all([sql?.close(), store && disposeStore(store)]);
         }
