@@ -239,9 +239,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
           newsletter.push({
             ...form,
             id: `revision-${randomUUID()}`,
-            body,
+            body:
+              scenario.startsWith('corrected') || scenario === 'withdrawal-notice'
+                ? `${body}\n> Earlier quoted notice.`
+                : body,
             thread: scenario === 'quoted' ? `archive-${randomUUID()}` : form.thread,
-            receivedAt: schoolArtReplay.receivedAt,
+            receivedAt:
+              scenario === 'legacy-reconciled-revised'
+                ? '2026-12-07T21:00:00.000Z'
+                : schoolArtReplay.receivedAt,
             subject: 'School follow-up',
           });
         }
@@ -748,6 +754,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
                 followup,
                 recovery,
                 marker,
+                admittedHistory: markers,
                 admissionReads,
                 schoolMoments,
                 providerReadsDuringBriefing: inbound.mock.calls.length - admissionReads,
