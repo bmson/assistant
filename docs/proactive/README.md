@@ -72,7 +72,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | ID  | Item                                                                   | Phase | Size | Depends on | Status                                                        |
 | --- | ---------------------------------------------------------------------- | ----- | ---- | ---------- | ------------------------------------------------------------- |
 | A1  | Reconcile cost holds; holds scoped to their period                     | 0     | L    | —          | in review (settlement and period-specific Costs warning)      |
-| A2  | Wake parked work when caps change; honest parked notice                | 0     | M    | —          | in review (show the cause of each pause and open Costs)       |
+| A2  | Wake parked work when caps change; honest parked notice                | 0     | M    | —          | done (saving the cap resumed the same eligible task)          |
 | A3  | Outage watchdog and "while I was away" digest                          | 0     | M    | H4         | in review (outage alert and recovery by source receipt time)  |
 | A4  | Stop mirroring secondary-chat replies into the primary chat            | 0     | M    | —          | in review (private push and Firestore Notifications)          |
 | A5  | Checklist dedupe ignores trailing punctuation                          | 0     | S    | —          | in review                                                     |
@@ -113,7 +113,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | open                                                          |
 | D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | in progress (owner-local bill timing and payment evidence)    |
 | D8  | School: early dismissal, closures, breaks, forms                       | 3     | M    | C6, C7     | open                                                          |
-| D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | delivery briefing and durable source recheck in review         |
+| D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | in progress (rescheduled store deliveries verified)           |
 | D10 | Weekly reconnect suggestions                                           | 4     | S    | C8         | open                                                          |
 | D11 | Personal news digest                                                   | 4     | M    | B7         | open                                                          |
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8         | open                                                          |
