@@ -98,6 +98,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
     .skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)
     .each([
       '120-hours',
+      'school-only',
       'default-off',
       'opt-out',
       'older-than-14-days',
@@ -262,7 +263,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             });
           }
         }
-        newsletter.push(urgent);
+        if (scenario !== 'school-only') newsletter.push(urgent);
         if (scenario.startsWith('legacy-reconciled'))
           newsletter.push({
             ...urgent,
@@ -528,7 +529,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             newsletter.length,
           );
           expect(resumed.reduce((total, page) => total + page.indexed, 0)).toBe(
-            scenario === 'legacy-reconciled' ? 1 : 0,
+            scenario === 'legacy-reconciled' || scenario === 'legacy-reconciled-revised' ? 1 : 0,
           );
           const finalCursor = await readLegacyCursor();
           expect(JSON.parse(String(finalCursor))).toMatchObject({
@@ -540,6 +541,22 @@ for (const driver of ['postgres', 'firestore'] as const) {
             ? (await sql.db.select().from(signals).where(eq(signals.id, marker.id))).length
             : Number((await store?.doc('signals', marker.id).get())?.exists);
           expect(restored).toBe(scenario === 'legacy-reconciled' ? 1 : 0);
+          if (scenario === 'legacy-reconciled-revised') {
+            const indexedDates = sql
+              ? (
+                  await sql.db
+                    .select()
+                    .from(signals)
+                    .where(eq(signals.kind, 'legacy-school-form-deadline'))
+                ).map(({ record }) => parseSignal(record))
+              : (
+                  await store!
+                    .collection('signals')
+                    .where('kind', '==', 'legacy-school-form-deadline')
+                    .get()
+                ).docs.map((doc) => parseSignal(decodeRecord(doc.data())));
+            expect(indexedDates).toEqual([expect.objectContaining({ cutoffDate: '2026-12-11' })]);
+          }
           expect(inbound).toHaveBeenCalledTimes(admissionReads);
           recovery = { first, savedCursor, resumed, retry, finalCursor, restored };
         }
@@ -621,8 +638,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
             : (await store?.doc('maintenanceCursors', key).get())?.get('cursor');
           return readBriefingWatchdogRecord(cursor);
         };
-        expect(model).toHaveBeenCalledTimes(1);
-        expect(phone).toHaveBeenCalledTimes(1);
+        expect(model).toHaveBeenCalledTimes(scenario === 'school-only' ? 0 : 1);
+        expect(phone).toHaveBeenCalledTimes(scenario === 'school-only' ? 0 : 1);
         const checkpoint = await readCheckpoint();
 
         // Reopen the same database and installation with fresh clients and repositories.
@@ -665,12 +682,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(saved.taskId).toBe(task.id);
         expect(checkpoint?.outcome).toEqual({ kind: 'delivered', messageId: saved.id });
         const items = briefingItems(saved.parts);
-        expect(items.filter((item) => item.detail === 'Urgent water shutoff')).toHaveLength(1);
+        expect(items.filter((item) => item.detail === 'Urgent water shutoff')).toHaveLength(
+          scenario === 'school-only' ? 0 : 1,
+        );
         expect(JSON.stringify(saved.parts)).not.toContain(form.subject);
         expect(saved.text).not.toContain('December 15');
         const formItems = items.filter(({ title }) => title === 'art order form');
         const expectedForm = [
           '120-hours',
+          'school-only',
           'older-than-14-days',
           'corrected-source',
           'quoted',
@@ -721,7 +741,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(retried.outcome).toBe('not_claimable');
         expect(repeatedNotice).toEqual(notice);
         expect(await readCheckpoint()).toEqual(checkpoint);
-        expect(phone).toHaveBeenCalledTimes(1);
+        expect(phone).toHaveBeenCalledTimes(scenario === 'school-only' ? 0 : 1);
         const followup: { taskId: string; scheduledAt: Date; saved: boolean }[] = [];
         if (scenario === 'older-than-14-days') {
           for (let day = 9; day <= 15; day++) {
@@ -737,7 +757,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             followup.push({ taskId: run.taskId, scheduledAt: now, saved: Boolean(after) });
           }
         }
-        expect(phone).toHaveBeenCalledTimes(1);
+        expect(phone).toHaveBeenCalledTimes(scenario === 'school-only' ? 0 : 1);
         expect(inbound).toHaveBeenCalledTimes(admissionReads);
         const evidenceDir = process.env.D8_ART_FOCUSED_EVIDENCE;
         if (evidenceDir)
