@@ -15,6 +15,7 @@ import {
 import { eq } from 'drizzle-orm';
 import { loadConfig } from '../config.js';
 import { withSpan } from '../otel.js';
+import { zonedParts } from '../workflow/schedule-time.js';
 import { formatLocationLine, latestLocation } from './location.js';
 
 /**
@@ -190,6 +191,7 @@ function parseHourly(
   hourly: HourlyWeather | undefined,
   units: Record<string, string> | undefined,
   datesWithWarmMinimum: ReadonlySet<string>,
+  dayForHour: (hour: string) => string = (hour) => hour.slice(0, 10),
 ): WeatherHour[] {
   const toCelsius = (value: number, unit?: string) =>
     unit === '°F' ? ((value - 32) * 5) / 9 : value;
@@ -221,7 +223,7 @@ function parseHourly(
           code,
           knownTemperatureUnit &&
             tempC <= MAX_SNOW_CORROBORATION_TEMP_C &&
-            !datesWithWarmMinimum.has(parsed[1]),
+            !datesWithWarmMinimum.has(dayForHour(time)),
         ),
         precipProbability: hourly?.precipitation_probability?.[index] ?? 0,
         windKmh: Math.round(hourly?.wind_speed_10m?.[index] ?? 0),
@@ -349,6 +351,51 @@ export async function fetchWeather(
     ...(typeof data.timezone === 'string' ? { timezone: data.timezone } : {}),
     ...(typeof day?.time?.[0] === 'string' ? { todayDate: day.time[0] } : {}),
     ...(opts.hourly ? { hourly: hours } : {}),
+  };
+}
+
+/** Return absolute hourly timestamps and the coordinate's venue time zone. */
+export async function fetchVenueHours(
+  lat: number,
+  lng: number,
+  signal: AbortSignal,
+): Promise<{ timezone?: string; hourly: WeatherHour[] } | null> {
+  const url =
+    `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}` +
+    '&hourly=temperature_2m,weather_code&daily=temperature_2m_min' +
+    '&forecast_hours=73&timezone=auto&timeformat=unixtime';
+  const response = await fetch(url, { signal: mergeSignals(signal, WEATHER_TIMEOUT_MS) });
+  if (!response.ok) return null;
+  const data = (await response.json()) as {
+    timezone?: string;
+    hourly?: Omit<HourlyWeather, 'time'> & { time: number[] };
+    daily?: { time?: number[]; temperature_2m_min?: number[] };
+    hourly_units?: Record<string, string>;
+  };
+  if (!data.hourly || !Array.isArray(data.hourly.time)) return null;
+  const time = data.hourly.time.map((value) => {
+    const date = new Date(value * 1000);
+    return typeof value === 'number' && Number.isFinite(date.getTime())
+      ? date.toISOString().slice(0, 16)
+      : '';
+  });
+  const timeZone = data.timezone;
+  if (!timeZone) return null;
+  // Provider epochs are absolute. Corroborate snow using the venue's civil day.
+  const warmDays = new Set<string>();
+  for (const [index, epoch] of (data.daily?.time ?? []).entries()) {
+    const date = new Date(epoch * 1000);
+    if (
+      Number.isFinite(date.getTime()) &&
+      minimumRulesOutSnow(data.daily?.temperature_2m_min?.[index])
+    )
+      warmDays.add(zonedParts(timeZone, date).date);
+  }
+  return {
+    timezone: timeZone,
+    hourly: parseHourly({ ...data.hourly, time }, data.hourly_units, warmDays, (hour) =>
+      warmDays.size ? zonedParts(timeZone, new Date(`${hour}Z`)).date : '',
+    ),
   };
 }
 
