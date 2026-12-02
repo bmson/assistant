@@ -356,7 +356,10 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
             }
           : null;
         const intent = ctx.ownerIntent;
+        // The invitation check reads the current thread beyond a page's filters.
         const invitationResponse =
+          args.received === undefined &&
+          args.fromAddresses === undefined &&
           (args.startMessageIndex ?? 0) === 0 &&
           (args.startMessageOffset ?? 0) === 0 &&
           ctx.trust === 'owner' &&
