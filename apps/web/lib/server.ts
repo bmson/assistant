@@ -169,6 +169,7 @@ import {
   createPostgresModelConnectionRepository,
   createPostgresModelRoutingRepository,
   createPostgresProactiveCanaryRepository,
+  createPostgresProfilePeopleReadRepository,
   createPostgresRecallSurfacingRepository,
   createPostgresResearchAssignmentRepository,
   createPostgresSavedPlacesRepository,
@@ -220,6 +221,7 @@ import {
   FirestoreOwnerContextRepository,
   FirestoreOwnerKnowledgeGraphFactRepository,
   FirestoreProactiveHealthRepository,
+  FirestoreProfilePeopleReadRepository,
   FirestoreRecallFeedbackRepository,
   FirestoreRecallSurfacingRepository,
   FirestoreSelfRepairRepository,
@@ -2358,11 +2360,26 @@ export function getGoogleHouseholdCalendarService() {
       });
       return {
         roster: () => fetchHouseholdCalendarRoster(client),
-        details: (source, window) => fetchHouseholdCalendarDetails(client, source, window),
+        details: (source, window, includeAttendees) =>
+          fetchHouseholdCalendarDetails(client, source, window, includeAttendees),
         busy: (sources, window) => fetchHouseholdCalendarBusy(client, sources, window),
       };
     },
     googleHouseholdExtendedPurposesReady(loadConfig()),
+    async (ownerId) => {
+      const config = loadConfig();
+      if (config.PERSISTENCE_DRIVER === 'firestore') {
+        if (config.FIRESTORE_AGENT_ID !== ownerId) return [];
+        const people = await new FirestoreProfilePeopleReadRepository(
+          getFirestoreInstallationStore(),
+          ownerId,
+        ).listContacts();
+        return people.filter((person) => !('agentId' in person) || person.agentId === ownerId);
+      }
+      const db = getDb();
+      if ((await assertPostgresInstallationOwner(db)) !== ownerId) return [];
+      return createPostgresProfilePeopleReadRepository(db, ownerId).listContacts();
+    },
   );
 }
 
