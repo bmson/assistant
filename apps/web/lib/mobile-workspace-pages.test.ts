@@ -1,6 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { skills } from '@assistant/db';
-import { inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   decodeMobileWorkspaceCursor,
@@ -141,20 +139,16 @@ describe('mobile workspace page cursors', () => {
       const ownerId = String(ownerRows[0]?.id ?? '');
       if (!ownerId) throw new Error('The isolated database seed is missing its owner');
 
-      await db.insert(skills).values(
-        ids.map((id) => ({
-          id,
-          agentId: ownerId,
-          name: `API-09 page ${id}`,
-          steps: 'safe test row',
-          originTrust: 'owner',
-          ownerAuthored: true,
-        })),
+      await db.$client.unsafe(
+        `INSERT INTO skills (id, agent_id, name, steps, origin_trust, owner_authored)
+         SELECT id, $2, 'API-09 page ' || id::text, 'safe test row', 'owner', true
+         FROM unnest($1::uuid[]) AS fixture(id)`,
+        [ids, ownerId],
       );
     }, 30_000);
 
     afterAll(async () => {
-      await db?.delete(skills).where(inArray(skills.id, ids));
+      await db?.$client.unsafe('DELETE FROM skills WHERE id = ANY($1::uuid[])', [ids]);
     });
 
     it('pages real PostgreSQL skill rows through the server composition with exact continuation', async () => {
