@@ -872,6 +872,74 @@ final class APIClientRetryTests: XCTestCase {
         StubURLProtocol.beginTestCase(testCaseID)
     }
 
+    func testShipmentNoticeReadsTheSameSavedCardAfterSnoozeExpiryAndDone() async throws {
+        let conversationId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        let messageId = "briefing:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        let cardId = "delivery-today:gmail:synthetic-shipment"
+        let snooze = DeliveryNoticeChoice(decision: .snooze, expectedVersion: 0)
+        let done = DeliveryNoticeChoice(decision: .done, expectedVersion: 1)
+        let deadline = "2026-12-12T16:15:00.000Z"
+        func response(_ status: String, _ version: Int, _ operation: UUID?, _ until: String? = nil) throws -> StubURLProtocol.Outcome {
+            let body = try JSONSerialization.data(withJSONObject: [
+                "status": status, "version": version, "operationId": operation?.uuidString as Any? ?? NSNull(),
+                "snoozedUntil": until as Any? ?? NSNull(), "canSnooze": status == "active",
+                "timeZone": "America/Los_Angeles"
+            ])
+            return .success(status: 200, body: body)
+        }
+        let deferred = try response("snoozed", 1, snooze.operationId, deadline)
+        let settled = try response("done", 2, done.operationId)
+        StubURLProtocol.prime([
+            try response("active", 0, nil), deferred, deferred,
+            try response("active", 1, snooze.operationId, deadline), settled, settled
+        ])
+        let client = makeClient()
+        func load(_ choice: DeliveryNoticeChoice? = nil) async throws -> DeliveryNoticeState {
+            let state = try await client.deliveryNotice(
+                conversationId: conversationId, messageId: messageId, cardId: cardId, choice: choice
+            )
+            return try XCTUnwrap(state)
+        }
+
+        let initial = try await load()
+        let snoozed = try await load(snooze)
+        let reopened = try await load()
+        let expired = try await load()
+        let completed = try await load(done)
+        let readback = try await load()
+        XCTAssertEqual(initial.status, .active)
+        XCTAssertEqual(snoozed.status, .snoozed)
+        XCTAssertEqual(reopened.status, .snoozed)
+        XCTAssertEqual(reopened.operationId, snooze.operationId)
+        XCTAssertEqual(reopened.snoozedUntil, deadline)
+        XCTAssertEqual(expired.status, .active)
+        XCTAssertEqual(expired.version, 1)
+        XCTAssertEqual(expired.operationId, snooze.operationId)
+        XCTAssertEqual(expired.snoozedUntil, deadline)
+        XCTAssertEqual(completed.status, .done)
+        XCTAssertEqual(readback.status, .done)
+        XCTAssertEqual(readback.operationId, done.operationId)
+        XCTAssertEqual(readback.version, 2)
+
+        XCTAssertEqual(StubURLProtocol.attempts, ["GET", "POST", "GET", "GET", "POST", "GET"])
+        let scope = [
+            URLQueryItem(name: "conversationId", value: conversationId),
+            URLQueryItem(name: "messageId", value: messageId),
+            URLQueryItem(name: "cardId", value: cardId)
+        ]
+        for url in StubURLProtocol.urls {
+            XCTAssertEqual(url.path, "/api/mobile/v1/chat/delivery-notice")
+            XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems, scope)
+        }
+        for (index, choice) in [(1, snooze), (4, done)] {
+            let body = try XCTUnwrap(StubURLProtocol.bodies.dropFirst(index).first)
+            let request = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            XCTAssertEqual(request["decision"] as? String, choice.decision.rawValue)
+            XCTAssertEqual(request["expectedVersion"] as? Int, choice.expectedVersion)
+            XCTAssertEqual(request["operationId"] as? String, choice.operationId.uuidString)
+        }
+    }
+
     func testHealthPushOpensNoticingForItsOwner() throws {
         let destination = try XCTUnwrap(AssistantNotificationDestination(userInfo: [
             "route": "settings", "section": "noticing", "agentId": "owner"

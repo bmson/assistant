@@ -181,6 +181,7 @@ import {
   improvementProposals,
   mcpConnections,
   type PostgresAgentResolutionStageObserver,
+  postgresDeliveryNotice,
   readPostgresBriefingHealth,
   skills,
   withPostgresPrivacyObservationFence,
@@ -230,6 +231,7 @@ import {
   FirestoreWorkspaceAnomalyRepository,
   FirestoreWorkspaceFileLookup,
   FirestoreWorkspaceImprovementRepository,
+  firestoreDeliveryNotice,
   getFirestoreClosedCommitmentOverview,
   getFirestoreMobilePeopleDirectoryPage,
   readFirestoreBriefingHealth,
@@ -1970,6 +1972,14 @@ function getFirestoreChatApplication() {
 
 export function embedFirestoreSkillText(text: string): Promise<number[]> {
   return getFirestoreChatApplication().embedSkillText(text);
+}
+
+export function readOrDecideDeliveryNotice(
+  target: import('@assistant/persistence').DeliveryNoticeTarget,
+) {
+  return loadConfig().PERSISTENCE_DRIVER === 'firestore'
+    ? firestoreDeliveryNotice(getFirestoreInstallationStore(), target)
+    : postgresDeliveryNotice(getDb(), target);
 }
 
 export function getChatApplication() {

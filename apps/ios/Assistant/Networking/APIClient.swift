@@ -909,6 +909,27 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         return try await perform(makeRequest(url: url), as: ConversationView.self)
     }
 
+    func deliveryNotice(conversationId: String, messageId: String, cardId: String,
+                        choice: DeliveryNoticeChoice?) async throws -> DeliveryNoticeState? {
+        let endpoint = configuration.baseURL.appending(path: "api/mobile/v1/chat/delivery-notice")
+            .appending(queryItems: [
+                URLQueryItem(name: "conversationId", value: conversationId),
+                URLQueryItem(name: "messageId", value: messageId),
+                URLQueryItem(name: "cardId", value: cardId)
+            ])
+        var request = makeRequest(url: endpoint)
+        if let choice {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            request.httpBody = try JSONEncoder().encode(choice)
+        }
+        do {
+            return try await perform(request, as: DeliveryNoticeState.self)
+        } catch APIError.server(status: 404, message: _) {
+            return nil
+        }
+    }
+
     func updateChat(id: String, action: String, modelId: String? = nil) async throws {
         var request = makeRequest(
             url: configuration.baseURL.appending(path: "api/mobile/v1/chats/\(id)")

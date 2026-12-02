@@ -330,7 +330,8 @@ struct MessageBubble: View {
                     onSend: retry,
                     onRefresh: refreshCard,
                     cardFormActions: cardFormActions,
-                    cardFormTaskRevision: cardFormTaskRevision
+                    cardFormTaskRevision: cardFormTaskRevision,
+                    deliveryNotice: deliveryNoticeContext(for: responseCards)
                 )
             }
 
@@ -340,6 +341,16 @@ struct MessageBubble: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
+    }
+
+    private func deliveryNoticeContext(for responseCards: [MessageResponseCard]) -> DeliveryNoticeContext? {
+        guard let model, let conversationId = model.conversationId, message.isDurableLogRow,
+              responseCards.contains(where: { $0.id.hasPrefix("delivery-today:gmail:") }) else { return nil }
+        let messageId = message.id
+        return DeliveryNoticeContext(messageId: messageId) { cardId, choice in
+            try await model.deliveryNotice(conversationId: conversationId, messageId: messageId,
+                                           cardId: cardId, choice: choice)
+        }
     }
 
     private func sendPhaseLabel(_ phase: ChatSendDisplayPhase) -> some View {
@@ -2836,16 +2847,18 @@ struct RichResponseCards: View {
     let onRefresh: ((String, String?) async -> String?)?
     let cardFormActions: NativeCardFormActions?
     let cardFormTaskRevision: Int
+    let deliveryNotice: DeliveryNoticeContext?
 
     init(cards: [MessageResponseCard], onSend: ((String) -> Void)? = nil,
          onRefresh: ((String, String?) async -> String?)? = nil,
          cardFormActions: NativeCardFormActions? = nil,
-         cardFormTaskRevision: Int = 0) {
+         cardFormTaskRevision: Int = 0, deliveryNotice: DeliveryNoticeContext? = nil) {
         self.cards = cards
         self.onSend = onSend
         self.onRefresh = onRefresh
         self.cardFormActions = cardFormActions
         self.cardFormTaskRevision = cardFormTaskRevision
+        self.deliveryNotice = deliveryNotice
     }
 
     @Environment(AppModel.self) private var model: AppModel?
@@ -2979,8 +2992,9 @@ struct RichResponseCards: View {
                 knowledgeGraphCard(title: title, edges: edges, complete: complete)
             case let .calendarConflicts(_, title, conflicts, complete):
                 calendarConflictsCard(title: title, conflicts: conflicts, complete: complete)
-            case let .proactiveAlert(_, category, urgency, title, summary, startsAt, dueAt, timeZone, details):
+            case let .proactiveAlert(id, category, urgency, title, summary, startsAt, dueAt, timeZone, details):
                 proactiveAlertCard(
+                    id: id,
                     category: category,
                     urgency: urgency,
                     title: title,
@@ -4314,6 +4328,7 @@ struct RichResponseCards: View {
     }
 
     private func proactiveAlertCard(
+        id: String,
         category: String,
         urgency: String,
         title: String,
@@ -4323,9 +4338,19 @@ struct RichResponseCards: View {
         timeZone: TimeZone?,
         details: [MessageResponseCard.Detail]
     ) -> some View {
-        ProactiveAlertContent(category: category, urgency: urgency, title: title, summary: summary,
+        let alert = ProactiveAlertContent(category: category, urgency: urgency, title: title, summary: summary,
             startsAt: startsAt, dueAt: dueAt, timeZone: timeZone, details: details)
-            .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 20)
+        return Group {
+            if let deliveryNotice, id.hasPrefix("delivery-today:gmail:") {
+                DeliveryNoticeCard(title: title, load: { try await deliveryNotice.load(id, $0) }) {
+                    alert
+                }
+                .id("\(deliveryNotice.messageId)/\(id)")
+            } else {
+                alert
+            }
+        }
+        .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 20)
     }
 
     private func generatedCard(_ card: MessageResponseCard.GeneratedCard) -> some View {
