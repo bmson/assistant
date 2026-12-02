@@ -59,6 +59,7 @@ enum APIError: LocalizedError {
     case invalidServerURL
     case invalidResponse
     case chatTurnCancelledBeforeAdmission(conversationId: String, clientOperationId: String)
+    case emailRecipientNeedsConfirmation
     case unauthorized
     case server(status: Int, message: String)
     case decoding(model: String, detail: String)
@@ -71,6 +72,7 @@ enum APIError: LocalizedError {
         case .invalidServerURL: "Enter a valid Assistant server URL."
         case .invalidResponse: "The server returned an unreadable response."
         case .chatTurnCancelledBeforeAdmission: "This turn was cancelled before it was admitted."
+        case .emailRecipientNeedsConfirmation: "Enter the email address for this recipient."
         case .unauthorized: "The access key was not accepted by this Assistant server."
         case let .server(status, message) where status == 428 && message == "review_required":
             "Open this person again to review their current details before saving."
@@ -1966,6 +1968,16 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         try await approvalAction(id: id, body: ApprovalActionBody(action: "remember", payload: nil))
     }
 
+    func approveReviewedEmail(id: String, revision: String, choice: String) async throws -> ApprovalResult {
+        try await approvalAction(
+            id: id,
+            body: ApprovalActionBody(action: "approve_email_body", payload: .object([
+                "revision": .string(revision),
+                "choice": .string(choice)
+            ]))
+        )
+    }
+
     func editAndApprove(id: String, payload: JSONValue) async throws -> ApprovalResult {
         try await approvalAction(id: id, body: ApprovalActionBody(action: "edit", payload: payload))
     }
@@ -2084,7 +2096,8 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         autonomous: Bool,
         force: Bool,
         spoken: Bool,
-        clientMessageId: String
+        clientMessageId: String,
+        confirmedEmail: ConfirmedEmailBody? = nil
     ) throws -> Data {
         let body = ChatRequest(
             conversationId: conversationId,
@@ -2093,6 +2106,7 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
             autonomous: autonomous,
             force: force,
             spoken: spoken,
+            confirmedEmail: confirmedEmail,
             messages: [.init(
                 id: clientMessageId,
                 role: "user",
@@ -2151,6 +2165,11 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
                 throw APIError.chatTurnCancelledBeforeAdmission(
                     conversationId: conversationId, clientOperationId: clientOperationId
                 )
+            }
+            if http.statusCode == 422,
+               let envelope = try? JSONDecoder().decode(ChatErrorCode.self, from: errorData),
+               envelope.code == "email_recipient_needs_confirmation" {
+                throw APIError.emailRecipientNeedsConfirmation
             }
             try await validate(http, data: errorData)
         }
@@ -2560,6 +2579,8 @@ struct ChatCreateReceipt: Decodable, Sendable {
     let conversationId: String
 }
 
+private struct ChatErrorCode: Decodable { let code: String }
+
 private struct ChatRequest: Encodable {
     let conversationId: String
     let clientOperationId: String
@@ -2571,6 +2592,7 @@ private struct ChatRequest: Encodable {
     /// This turn will be heard rather than read. The server answers it in a
     /// register that survives being spoken: short, no tables, no Markdown.
     let spoken: Bool
+    let confirmedEmail: ConfirmedEmailBody?
     let messages: [RequestMessage]
 }
 

@@ -11164,6 +11164,18 @@ extension APIClientRetryTests {
 }
 
 extension APIClientRetryTests {
+    func testReviewedEmailApprovalPostsChoiceAndRevisionOnce() async throws {
+        StubURLProtocol.prime([.success(status: 409, body: Data(#"{"error":"Review changed"}"#.utf8))])
+        do {
+            _ = try await makeClient().approveReviewedEmail(id: "approval", revision: String(repeating: "a", count: 64), choice: "rewrite")
+            XCTFail("A stale review cannot be approved.")
+        } catch {}
+        XCTAssertEqual(StubURLProtocol.attempts, ["POST"])
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(StubURLProtocol.bodies.first)) as? [String: Any])
+        XCTAssertEqual(body["action"] as? String, "approve_email_body")
+        XCTAssertEqual(body["payload"] as? [String: String], ["revision": String(repeating: "a", count: 64), "choice": "rewrite"])
+    }
+
     func testOwnerCallGrantFinalUsesExactlyThreeFieldsAndNoAutomaticTransportRetry() async throws {
         StubURLProtocol.prime([.failure(URLError(.timedOut))])
         do {

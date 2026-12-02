@@ -16,7 +16,7 @@ private struct FixtureArguments {
             guard allowed.contains(key), values[key] == nil else { return nil }
             values[key] = args[index + 1]
         }
-        let scenes = ["approvals", "proactive", "household-calendar",
+        let scenes = ["approvals", "email-review", "email-compose", "email-talk", "email-compose-rewrite", "email-talk-rewrite", "email-ambiguous", "email-ambiguous-rewrite", "email-recipient", "proactive", "household-calendar",
                       "noticing-healthy", "noticing-attention", "noticing-unavailable"]
         guard let scene = values["--fixture-case"], scenes.contains(scene),
               let theme = values["--fixture-theme"], ["light", "dark"].contains(theme),
@@ -52,6 +52,16 @@ private struct FixtureRoot: View {
     @State private var defaults: UserDefaults?
     @State private var session: URLSession?
 
+    private var emailIntake: Bool { ["email-compose", "email-talk", "email-compose-rewrite", "email-talk-rewrite", "email-ambiguous", "email-ambiguous-rewrite", "email-recipient"].contains(arguments.scene) }
+    private var spokenEmail: Bool { arguments.scene.hasPrefix("email-talk") }
+    private var rewriteEmail: Bool { arguments.scene.hasSuffix("-rewrite") }
+    private var transcript: String {
+        if arguments.scene == "email-ambiguous" { return "Email Robin. This is a test." }
+        if arguments.scene == "email-ambiguous-rewrite" { return "Email Robin and Kai and rewrite this, This is a test." }
+        if rewriteEmail { return "Email Robin and rewrite this, This is a test." }
+        return "Email Robin and say, This is a test."
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if failed {
@@ -64,14 +74,45 @@ private struct FixtureRoot: View {
                 }
                 Text(String(registrations)).font(.caption2)
                     .accessibilityIdentifier("fixture.notifications.registrations")
-                if arguments.scene == "approvals", let model {
-                    NavigationStack { ApprovalsView().environment(model) }
-                        .accessibilityIdentifier("fixture.surface.approvals")
+                if let model, emailIntake {
+                    @Bindable var bindable = model
+                    NavigationStack(path: $bindable.navigationPath) {
+                        Group {
+                            if spokenEmail {
+                                TalkView(fixtureTranscript: transcript)
+                            } else {
+                                VStack(spacing: 0) {
+                                    NavigationLink("Open approvals", value: AssistantDestination.route(.approvals))
+                                    composer
+                                }
+                            }
+                        }
+                        .navigationDestination(for: AssistantDestination.self) { route in
+                            if route == .route(.approvals) { ApprovalsView() }
+                        }
+                    }
+                    .environment(model)
+                    .task {
+                        // Publish the inert server's parked approval through
+                        // the real iPhone overview read even if the simulator
+                        // delays the chat stream and its follow-up poll.
+                        while !Task.isCancelled && !FixtureTransport.state.hasPendingEmail {
+                            try? await Task.sleep(for: .milliseconds(200))
+                        }
+                        if !Task.isCancelled { await model.refreshOverview(reportFailure: false) }
+                    }
+                    TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                        Text(FixtureTransport.state.emailReceipt)
+                            .font(.caption2).accessibilityIdentifier("fixture.email.receipt")
+                    }
                 } else if arguments.scene == "household-calendar", let model {
                     NavigationStack { GoogleCalendarConnectionView() }
                         .environment(model)
                 } else if arguments.scene.hasPrefix("noticing-"), let model {
                     NavigationStack { NoticingHealthView().environment(model) }
+                } else if let model {
+                    NavigationStack { ApprovalsView().environment(model) }
+                        .accessibilityIdentifier("fixture.surface.approvals")
                 } else {
                     ScrollView {
                         ProactiveAlertContent(category: "calendar", urgency: "for_your_attention",
@@ -93,6 +134,12 @@ private struct FixtureRoot: View {
         .task { await prepare() }
     }
 
+    private var composer: ChatView {
+        var view = ChatView(safeAreaTopInset: 0, safeAreaBottomInset: 0, safeAreaLeadingInset: 0, safeAreaTrailingInset: 0)
+        view.fixtureTranscript = transcript
+        return view
+    }
+
     @MainActor private func prepare() async {
         guard !ready, !failed else { return }
         if arguments.scene == "proactive" { ready = true; return }
@@ -102,21 +149,36 @@ private struct FixtureRoot: View {
             store.removePersistentDomain(forName: suite)
             defaults = store
             let id = "approval"
-            let pending = PendingApproval(approval: .init(id: id, taskId: "synthetic-task", shortCode: "A12",
-                summary: "Send the synthetic arrival update only to the named recipient. Keep the confirmed time and original scope; do not change the booking, add recipients or agree to a fee.",
-                payload: .object(["to": .string("recipient@example.test"), "body": .string("Synthetic arrival update")]),
+            let emailReview = arguments.scene == "email-review"
+            let body = "This is a test.\n\nKeep **these words**."
+            let rewrite = "This is a test.\n\nPlease keep these words."
+            var pending = PendingApproval(approval: .init(id: id, taskId: "synthetic-task", shortCode: "A12",
+                summary: emailReview ? "Send the test email" : "Send the synthetic arrival update only to the named recipient. Keep the confirmed time and original scope; do not change the booking, add recipients or agree to a fee.",
+                payload: emailReview ? .object([:]) : .object(["to": .string("recipient@example.test"), "body": .string("Synthetic arrival update")]),
                 resolutionPayload: nil, status: "pending", requestedAt: "2026-11-04T09:00:00Z",
                 resolvedAt: nil, resolvedVia: nil, expiresAt: "2099-11-04T09:00:00Z"),
                 taskType: "chat_turn", taskTrust: "owner", toolName: "gmail.send", decision: .object([:]))
+            if emailReview {
+                pending.emailReview = .init(to: ["recipient@example.test"], subject: "Synthetic F4",
+                    body: body, attachmentNames: [], revision: String(repeating: "a", count: 64),
+                    requiresChoice: true, diff: .init(before: body, after: rewrite,
+                        removed: "Keep **these words**", added: "Please keep these words"))
+            }
             let overview = OverviewResponse(generatedAt: "2026-11-04T09:00:00Z",
                 activity: .init(items: [], archivedCount: 0), goals: .init(items: [], archivedCount: 0),
                 approvals: .init(pending: [pending], resolved: []),
                 documents: .init(documents: [], stats: .init(total: 0, ready: 0, pending: 0, chunks: 0), primaryConversationId: "synthetic-main"))
-            FixtureTransport.state.install(
-                try JSONEncoder().encode(overview),
-                householdCalendar: arguments.scene == "household-calendar",
-                noticing: try noticingResponse()
-            )
+            if emailIntake {
+                FixtureTransport.state.installEmail(
+                    spoken: spokenEmail, ambiguousRecipient: arguments.scene == "email-recipient", rewrite: rewriteEmail
+                )
+            } else {
+                FixtureTransport.state.install(
+                    try JSONEncoder().encode(overview),
+                    householdCalendar: arguments.scene == "household-calendar",
+                    noticing: try noticingResponse()
+                )
+            }
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [FixtureTransport.self]
             configuration.urlCache = nil; configuration.httpCookieStorage = nil
@@ -133,7 +195,12 @@ private struct FixtureRoot: View {
                     recordStore: FixtureCalendarRecords(), installationID: "synthetic-installation"),
                 captureCurrentPlace: { nil },
                 cardFormMobileSessionFactory: { _, _ in throw APIError.invalidResponse })
-            if arguments.scene == "household-calendar" {
+            if emailIntake {
+                await model.refreshAll(reportFailure: false)
+                guard model.composerDraftScope != nil, model.canAdmitOrdinarySend, registrations == 1 else {
+                    throw APIError.invalidResponse
+                }
+            } else if arguments.scene == "household-calendar" {
                 await model.refreshAll(reportFailure: false)
                 guard model.bootstrap?.identity.id == "synthetic-owner" else { throw APIError.invalidResponse }
             } else {

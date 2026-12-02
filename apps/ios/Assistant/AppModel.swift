@@ -258,6 +258,7 @@ struct NotificationTurnSettlements {
 struct HeldTalkUtterance: Equatable {
     let scope: ComposerDraftScope
     let text: String
+    var confirmedEmail: ConfirmedEmailBody? = nil
 }
 
 @MainActor
@@ -422,6 +423,7 @@ final class AppModel {
     private(set) var calendarDraftRestoreRevision = 0
     private(set) var isPreparingCalendarContext = false
     private(set) var heldTalkUtterances: [HeldTalkUtterance] = []
+    var emailRecipientReview: EmailConfirmationRequest?
     // Its session and recovery are read through composerDraftScope/helpers.
     // Keep this tracked even though the storage itself is private.
     private var conversationDrafts = ConversationDrafts()
@@ -669,15 +671,28 @@ final class AppModel {
         return conversationDrafts.scope(conversationID: conversationId)
     }
 
+    func takeEmailRecipientReview(spoken: Bool) -> EmailConfirmationRequest? {
+        guard let review = emailRecipientReview, review.spoken == spoken,
+              review.scope == composerDraftScope else { return nil }
+        emailRecipientReview = nil
+        return review
+    }
+
     func heldTalkUtterance(in scope: ComposerDraftScope) -> String? {
-        heldTalkUtterances.first { $0.scope == scope }?.text
+        heldTalkSubmission(in: scope)?.text
+    }
+
+    func heldTalkSubmission(in scope: ComposerDraftScope) -> HeldTalkUtterance? {
+        heldTalkUtterances.first { $0.scope == scope }
     }
 
     @discardableResult
-    func holdTalkUtterance(_ text: String, in scope: ComposerDraftScope) -> Bool {
+    func holdTalkUtterance(_ text: String, in scope: ComposerDraftScope, confirmedEmail: ConfirmedEmailBody? = nil) -> Bool {
         guard composerDraftScope == scope, !text.isEmpty else { return false }
-        if let held = heldTalkUtterances.first(where: { $0.scope == scope }) { return held.text == text }
-        heldTalkUtterances.append(.init(scope: scope, text: text))
+        if let held = heldTalkSubmission(in: scope) {
+            return held.text == text && held.confirmedEmail == confirmedEmail
+        }
+        heldTalkUtterances.append(.init(scope: scope, text: text, confirmedEmail: confirmedEmail))
         return true
     }
 
@@ -2013,6 +2028,7 @@ final class AppModel {
         cardFormStateRevision += 1
         conversationDrafts.reset()
         heldTalkUtterances = []
+        emailRecipientReview = nil
         composerRecoveryRevision += 1
         navigationPath = []
         dismissError()
@@ -4379,10 +4395,12 @@ final class AppModel {
     /// pronounce.
     func send(_ rawText: String, autonomous override: Bool? = nil, force: Bool = false,
               spoken: Bool = false, calendarContextReady: Bool = false,
+              confirmedEmail: ConfirmedEmailBody? = nil,
               composerDraftContext: ComposerDraftSubmissionContext? = nil,
               onComposerDraftStage: (@MainActor (ComposerDraftSubmissionProvenance) -> Void)? = nil,
               onComposerDraftClear: (@MainActor (ComposerDraftSnapshot, ComposerDraftSnapshot) -> Void)? = nil) {
-        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = confirmedEmail?.instruction ?? rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let recoverableText = confirmedEmail?.composerText ?? text
         guard !text.isEmpty, canAdmitOrdinarySend,
               let client,
               let conversationId, let draftScope = composerDraftScope else { return }
@@ -4415,10 +4433,10 @@ final class AppModel {
             let submissionSnapshot: ComposerDraftSnapshot?
             if let context = composerDraftContext {
                 submissionSnapshot = context.mayStageSubmittedText && context.origin.scope == draftScope
-                    ? saveComposerDraft(text, in: draftScope, ifUnchangedFrom: context.origin)
+                    ? saveComposerDraft(recoverableText, in: draftScope, ifUnchangedFrom: context.origin)
                     : nil
             } else {
-                submissionSnapshot = saveComposerDraft(text, in: draftScope)
+                submissionSnapshot = saveComposerDraft(recoverableText, in: draftScope)
             }
             if let context = composerDraftContext, let submissionSnapshot {
                 onComposerDraftStage?(.init(origin: context.origin, staged: submissionSnapshot))
@@ -4451,9 +4469,9 @@ final class AppModel {
                 }
                 if ready {
                     self.errorMessage = nil
-                    self.send(text, autonomous: override, force: force, spoken: spoken, calendarContextReady: true)
+                    self.send(text, autonomous: override, force: force, spoken: spoken, calendarContextReady: true, confirmedEmail: confirmedEmail)
                 } else {
-                    self.send(text, autonomous: override, force: force, spoken: spoken, calendarContextReady: true)
+                    self.send(text, autonomous: override, force: force, spoken: spoken, calendarContextReady: true, confirmedEmail: confirmedEmail)
                     self.errorMessage = self.phoneCalendarSharing.hasPendingRemoval
                         ? "Calendar removal is still pending; the server may still have the last uploaded snapshot."
                         : self.phoneCalendarSharing.requiresPermissionReview
@@ -4474,7 +4492,8 @@ final class AppModel {
         do {
             requestBody = try client.encodeChatRequest(
                 conversationId: conversationId, text: text, clientOperationId: clientOperationId,
-                autonomous: autonomous, force: force, spoken: spoken, clientMessageId: UUID().uuidString
+                autonomous: autonomous, force: force, spoken: spoken, clientMessageId: UUID().uuidString,
+                confirmedEmail: confirmedEmail
             )
         } catch {
             reportError(error)
@@ -4600,10 +4619,18 @@ final class AppModel {
                 self.clearSendDisplayState(turnToken: turnToken)
                 // The composer cleared the draft when it sent; a failed turn
                 // gives the words back rather than losing them to the failure.
-                self.restorableDraft = text
-                self.conversationDrafts.preserveUnsent(text, in: draftScope)
-                self.composerRecoveryRevision += 1
-                self.reportError(error)
+                if case APIError.emailRecipientNeedsConfirmation = error, let confirmedEmail {
+                    self.messages.removeAll { $0.id == localUser.id }
+                    self.emailRecipientReview = .init(
+                        scope: draftScope, spoken: spoken, transcript: rawText,
+                        recipient: "", body: confirmedEmail.body, needsAddress: true, intent: confirmedEmail.intent
+                    )
+                } else {
+                    self.restorableDraft = recoverableText
+                    self.conversationDrafts.preserveUnsent(recoverableText, in: draftScope)
+                    self.composerRecoveryRevision += 1
+                    self.reportError(error)
+                }
                 let settlement = self.notificationTurnSettlements.begin()
                 let sendSettlementID = UUID()
                 self.activeSendSettlementID = sendSettlementID
@@ -4890,6 +4917,13 @@ final class AppModel {
         }
     }
 
+    func approveReviewedEmail(_ item: PendingApproval, revision: String, choice: String) async -> Bool {
+        guard let client else { return false }
+        return await performApprovalMutation(id: item.id, status: "approved") {
+            try await client.approveReviewedEmail(id: item.id, revision: revision, choice: choice)
+        }
+    }
+
     func editAndApprove(_ item: PendingApproval, payload: JSONValue) async -> Bool {
         guard let client else { return false }
         return await performApprovalMutation(id: item.id, status: "approved") {
@@ -4984,7 +5018,7 @@ final class AppModel {
             return true
         case let .server(status, _):
             return status == 409 || status >= 500
-        case .invalidServerURL, .chatTurnCancelledBeforeAdmission, .unauthorized:
+        case .invalidServerURL, .chatTurnCancelledBeforeAdmission, .emailRecipientNeedsConfirmation, .unauthorized:
             return false
         }
     }

@@ -2,11 +2,18 @@
 import Foundation
 import EventKit
 
-/// In-memory responses for explicit synthetic fixture routes. No request is forwarded.
+/// Every supported route is inert. Unknown requests are blocked before the network.
 final class FixtureTransport: URLProtocol, @unchecked Sendable {
+    struct Reply {
+        let status: Int
+        let body: Data
+        var headers = ["Content-Type": "application/json"]
+    }
+
     final class State: @unchecked Sendable {
         private let lock = NSLock()
         private var data: Data?
+        private var email: EmailIntakeFixture?
         private var noticing: Data?
         private var count = 0
         private var householdCalendar = false
@@ -30,18 +37,23 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
             }
         }
 
-        func response(for request: URLRequest) -> Data? {
+        func installEmail(spoken: Bool, ambiguousRecipient: Bool, rewrite: Bool) {
+            lock.lock(); defer { lock.unlock() }
+            email = .init(spoken: spoken, ambiguousRecipient: ambiguousRecipient, rewrite: rewrite)
+        }
+        func response(for request: URLRequest) -> Reply? {
             lock.withLock {
                 if let url = request.url, url.scheme == "https", url.host == "fixture.invalid" {
-                    if request.httpMethod == "GET", url.path == "/api/mobile/v1/overview", url.query == nil {
-                        return data
+                    if let email, let reply = email.response(for: request, path: url.path) { return reply }
+                    if request.httpMethod == "GET", url.path == "/api/mobile/v1/overview", url.query == nil, let data {
+                        return .init(status: 200, body: data)
                     }
                     if request.httpMethod == "GET", url.path == "/api/mobile/v1/proactive-health",
                        url.query == nil, let noticing {
-                        return noticing
+                        return .init(status: 200, body: noticing)
                     }
                     if householdCalendar, let response = householdResponse(for: request, url: url) {
-                        return response
+                        return .init(status: 200, body: response)
                     }
                 }
                 count = min(count + 1, 999)
@@ -132,22 +144,152 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
             ])
         }
         var violations: Int { lock.lock(); defer { lock.unlock() }; return count }
+        var emailReceipt: String { lock.lock(); defer { lock.unlock() }; return email?.receipt ?? "" }
+        var hasPendingEmail: Bool { lock.lock(); defer { lock.unlock() }; return email?.isPending == true }
     }
     static let state = State()
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        guard let data = Self.state.response(for: request), data.count <= 65_536,
+        guard let reply = Self.state.response(for: request), reply.body.count <= 65_536,
               let url = request.url,
-              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
-                  headerFields: ["Content-Type": "application/json"]) else {
+              let response = HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: nil,
+                  headerFields: reply.headers) else {
             client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable)); return
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocol(self, didLoad: reply.body)
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
+}
+
+private final class EmailIntakeFixture {
+    private let spoken: Bool
+    private let ambiguousRecipient: Bool
+    private let rewrite: Bool
+    private let original = "This is a test."
+    private let proposal = "This is a quick check."
+    private let conversation = "e022efd9-bead-4aaf-a0e7-e08d6ea98bb8"
+    private let task = "4a20f4e5-4074-45a0-b559-4eac76b92d2a"
+    private let approval = "86ec2149-c038-42d8-84e8-cafd39b47826"
+    private let stamp = "2026-11-27T12:00:00Z"
+    private let revision = String(repeating: "a", count: 64)
+    private var confirmed: ConfirmedEmailBody?
+    private var operationID: String?
+    private var outcome: String?
+    private var attemptedChat = 0
+
+    init(spoken: Bool, ambiguousRecipient: Bool, rewrite: Bool) {
+        self.spoken = spoken
+        self.ambiguousRecipient = ambiguousRecipient
+        self.rewrite = rewrite
+    }
+
+    var isPending: Bool { confirmed != nil && outcome == nil }
+
+    var receipt: String {
+        "Chat requests \(attemptedChat) · Email \(outcome ?? (confirmed == nil ? "unsubmitted" : "pending"))"
+    }
+
+    func response(for request: URLRequest, path: String) -> FixtureTransport.Reply? {
+        let method = request.httpMethod
+        switch (method, path) {
+        case ("GET", "/api/mobile/v1/bootstrap"):
+            return json(BootstrapResponse(generatedAt: stamp,
+                identity: .init(id: "fixture-owner", name: "Assistant", avatarUrl: nil),
+                shell: .init(dashboard: .init(pendingApprovals: 0, needsAttention: 0, presence: .idle),
+                    memoryHealth: .init(totalUsable: 0, notYetOrganized: 0, awaitingReview: 0, ownerConfirmed: 0, lastOrganizedAt: nil)),
+                conversation: .init(conversation: .init(id: conversation, title: "Synthetic email", modelOverride: nil, archivedAt: nil, isPrimary: true),
+                    agentName: "Assistant", agentTimezone: "UTC", messages: [], models: [], goalTitle: nil, canArchive: false, cursor: nil, asyncTurn: nil)))
+        case ("GET", "/api/mobile/v1/overview"):
+            return overview()
+        case ("POST", "/api/mobile/v1/chat"):
+            attemptedChat += 1
+            guard confirmed == nil, let fields = requestJSON(request),
+                  fields["conversationId"] as? String == conversation,
+                  fields["spoken"] as? Bool == spoken,
+                  let operation = fields["clientOperationId"] as? String,
+                  let email = fields["confirmedEmail"] as? [String: String],
+                  let recipient = email["recipient"],
+                  email["body"]?.utf8.elementsEqual(original.utf8) == true,
+                  email["intent"] == (rewrite ? "rewrite" : nil) else { return nil }
+            if ambiguousRecipient && recipient == "Robin" && attemptedChat == 1 {
+                return .init(status: 422, body: Data(#"{"error":"Enter the email address for this recipient.","code":"email_recipient_needs_confirmation"}"#.utf8))
+            }
+            guard recipient == (ambiguousRecipient ? "robin@example.test" : "Robin") else { return nil }
+            confirmed = .init(recipient: recipient, body: original, intent: rewrite ? .rewrite : nil)
+            operationID = operation
+            return .init(status: 200, body: Data("data: [DONE]\n\n".utf8), headers: [
+                "Content-Type": "text/event-stream", "x-async-task": task, "x-conversation-id": conversation,
+            ])
+        case ("GET", "/api/mobile/v1/chat/status"):
+            return updates()
+        case ("POST", "/api/mobile/v1/approvals/" + approval):
+            guard confirmed != nil, outcome == nil, let fields = requestJSON(request) else { return nil }
+            if fields["decision"] as? String == "denied" {
+                outcome = "denied"
+            } else {
+                guard fields["action"] as? String == "approve_email_body",
+                      let choice = fields["payload"] as? [String: String],
+                      choice == ["choice": "original", "revision": revision] ||
+                          (rewrite && choice == ["choice": "rewrite", "revision": revision]) else { return nil }
+                outcome = rewrite ? "approved \(choice["choice"] == "rewrite" ? proposal : original)" : "approved"
+            }
+            return json(["ok": JSONValue.bool(true), "taskId": .string(task), "toolCallId": .string("synthetic-call"), "approvalId": .string(approval)])
+        case ("GET", "/api/mobile/v1/capabilities"):
+            return .init(status: 404, body: Data("{}".utf8))
+        default:
+            return nil
+        }
+    }
+
+    private func overview() -> FixtureTransport.Reply? {
+        var pending: [PendingApproval] = []
+        if let confirmed, outcome == nil {
+            pending = [.init(approval: .init(id: approval, taskId: task, shortCode: "A12",
+                summary: "Send the test email", payload: .object([:]), resolutionPayload: nil,
+                status: "pending", requestedAt: stamp, resolvedAt: nil, resolvedVia: nil, expiresAt: "2099-01-01T00:00:00Z"),
+                taskType: "chat_turn", taskTrust: "owner", toolName: "gmail.send", decision: .object([:]),
+                emailReview: .init(to: ["robin@example.test"], subject: "Synthetic F4", body: confirmed.body,
+                    attachmentNames: [], revision: revision, requiresChoice: true,
+                    diff: rewrite ? .init(before: original, after: proposal, removed: "test", added: "quick check") : nil))]
+        }
+        return json(OverviewResponse(generatedAt: stamp, activity: .init(items: [], archivedCount: 0),
+            goals: .init(items: [], archivedCount: 0), approvals: .init(pending: pending, resolved: []),
+            documents: .init(documents: [], stats: .init(total: 0, ready: 0, pending: 0, chunks: 0), primaryConversationId: conversation)))
+    }
+
+    private func updates() -> FixtureTransport.Reply? {
+        let parts: [MessagePart] = [.init(type: "approval", approvalId: approval, shortCode: "A12",
+            summary: "Send the test email", status: outcome.map { $0 == "denied" ? "denied" : "approved" } ?? "pending")]
+        let messages: [ChatMessage] = operationID.map { operation in
+            [.init(id: "fixture-email-reply", role: .assistant, parts: parts,
+                metadata: ["taskId": .string(task), "clientOperationId": .string(operation)])]
+        } ?? []
+        return json(ChatUpdates(taskStatus: outcome == nil ? "waiting_approval" : "done",
+            messages: messages, refreshed: [], superseded: nil, nextCursor: nil, hasMore: false, activity: []))
+    }
+
+    private func json<T: Encodable>(_ body: T) -> FixtureTransport.Reply? {
+        guard let data = try? JSONEncoder().encode(body) else { return nil }
+        return .init(status: 200, body: data)
+    }
+
+    private func requestJSON(_ request: URLRequest) -> [String: Any]? {
+        var data = request.httpBody ?? Data()
+        if data.isEmpty, let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while data.count <= 32_768 {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                if count <= 0 { break }
+                data.append(contentsOf: buffer.prefix(count))
+            }
+        }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
 }
 
 @MainActor

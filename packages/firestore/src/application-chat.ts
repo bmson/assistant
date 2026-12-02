@@ -20,7 +20,9 @@ import {
   completeChecklistCorrectionEvidence,
   composerChecklistCancellationRequestHash,
   EMAIL_REVIEW_CHAT_BUDGET_PROFILE,
+  EmailRecipientNeedsConfirmation,
   isChatAdmissionCancellationProjection,
+  isConfirmedEmailAddress,
   isOwnerTaskMemoryEphemeral,
   isPinnedOwnerChatRequestMessage,
   MAX_CHECKLIST_CORRECTION_LEDGER_ROWS,
@@ -32,6 +34,7 @@ import {
   ownerTurnReferencesEphemeralContext,
   ownerTurnRequestsEphemeralMemory,
   recallSurfaceRefs,
+  resolveConfirmedEmail,
   withChatAdmissionPhase,
 } from '@assistant/persistence';
 import { type Query, type QueryDocumentSnapshot, Timestamp } from '@google-cloud/firestore';
@@ -1113,6 +1116,7 @@ export class FirestoreApplicationChatPersistence implements ApplicationChatPersi
       summary: String(doc.get('summary')),
       status: String(doc.get('status')),
       payload: decodeRecord(doc.get('payload')),
+      resolutionPayload: decodeRecord(doc.get('resolutionPayload')),
       toolName:
         toolNameById.get(String(doc.get('toolCallId')))?.taskId === String(doc.get('taskId'))
           ? toolNameById.get(String(doc.get('toolCallId')))?.toolName
@@ -1548,6 +1552,18 @@ export class FirestoreApplicationChatPersistence implements ApplicationChatPersi
       const ephemeralMemory =
         ownerTurnRequestsEphemeralMemory(input.text) || inheritsEphemeralContext;
 
+      let confirmedEmail: ReturnType<typeof resolveConfirmedEmail> | undefined;
+      if (input.confirmedEmail) {
+        const snapshot = isConfirmedEmailAddress(input.confirmedEmail.recipient)
+          ? null
+          : await tx.get(this.store.collection('contacts').limit(1000));
+        if (snapshot && snapshot.size >= 1000) throw new EmailRecipientNeedsConfirmation();
+        confirmedEmail = resolveConfirmedEmail(
+          input.confirmedEmail,
+          snapshot?.docs.map((doc) => ({ name: doc.get('name'), emails: doc.get('emails') })) ?? [],
+        );
+      }
+
       const budget = await tx.get(this.store.doc('budgets', 'task_default'));
       const now = this.store.now();
       const trigger = {
@@ -1557,6 +1573,7 @@ export class FirestoreApplicationChatPersistence implements ApplicationChatPersi
         trust: 'owner',
         payload: {
           text: input.text,
+          ...(confirmedEmail ? { confirmedEmail } : {}),
           ...(ephemeralMemory ? { memoryRetention: OWNER_TASK_MEMORY_RETENTION } : {}),
           triggerMessageId: messageId,
           requestAt: now.toISOString(),

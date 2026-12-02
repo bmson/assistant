@@ -47,7 +47,10 @@ import type {
 import {
   approvalPolicyFingerprint,
   budgetRetry,
+  EMAIL_BODY_BINDING,
+  emailBodyFromChat,
   hasAmbiguousOrWithdrawnPhoneCallOwnerAction,
+  hasEmailBodyBinding,
   ownerPhoneProposalNeedsApproval,
   PROACTIVE_AWARENESS_SCHEDULE,
   parsePhoneCallOwnerActionGrantMatch,
@@ -1644,6 +1647,29 @@ export class ToolDispatcher {
       }
     }
 
+    const trigger = input.task.trigger as { source?: string; payload?: { text?: unknown } } | null;
+    const emailRequest =
+      input.task.type === 'chat_turn' &&
+      input.task.trust === 'owner' &&
+      input.ctx.trust === 'owner' &&
+      trigger?.source === 'chat' &&
+      typeof trigger.payload?.text === 'string'
+        ? emailBodyFromChat(trigger.payload.text, trigger)
+        : null;
+    if (emailRequest && (emailRequest === 'ambiguous' || emailRequest.tool !== input.toolName)) {
+      return {
+        kind: 'rejected',
+        reason: 'Use the explicitly requested email action with a complete, confirmed body.',
+      };
+    }
+    if (emailRequest) {
+      // Only the persisted owner turn may supply literal wording and the rewrite opt-in.
+      args.body = emailRequest.body;
+      if (emailRequest.address) args.to = [emailRequest.address];
+      args[EMAIL_BODY_BINDING] = { version: 1, proposed: null };
+      delete args.voiceFlag;
+    }
+
     // Prepare hook (e.g. voice rewrite) — runs BEFORE the approval card is
     // built so what the owner approves is exactly what executes. It is
     // best-effort: today's only hook is the voice rewrite, which is explicitly
@@ -1652,7 +1678,12 @@ export class ToolDispatcher {
     // or dead-letter the owner's outbound message itself instead of sending it.
     if (tool.prepare) {
       try {
-        args = (await tool.prepare(args, input.ctx)) as Record<string, unknown>;
+        args = (await tool.prepare(
+          args,
+          emailRequest
+            ? { ...input.ctx, emailBodyRewriteRequested: emailRequest.rewrite }
+            : input.ctx,
+        )) as Record<string, unknown>;
       } catch (err) {
         console.error(
           `tool ${input.toolName} prepare hook failed; dispatching with un-prepared args`,
@@ -1910,7 +1941,9 @@ export class ToolDispatcher {
     // fails closed. The taint gate below still overrides ordinary policy allow.
     const personalCalendarCreation =
       input.toolName === 'calendar.create_event' && args.account === 'personal';
+    const emailNeedsReview = input.toolName === 'gmail.send' && hasEmailBodyBinding(args);
     const policyAllows =
+      !emailNeedsReview &&
       !personalCalendarCreation &&
       policyMatch?.effect === 'allow' &&
       (registered.flags.blanketAllowIneligible !== true ||
@@ -1947,7 +1980,9 @@ export class ToolDispatcher {
         : [];
     const recipientUnverified = unverifiedRecipients.length > 0;
     const computedTier: RiskTier =
-      (reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) || taintNeedsApproval
+      emailNeedsReview ||
+      (reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) ||
+      taintNeedsApproval
         ? 'approval'
         : policyAllows
           ? 'autonomous'
@@ -1962,6 +1997,7 @@ export class ToolDispatcher {
     // is still reserved on the autonomous path — both stay enforced.
     const grant = computedTier === 'approval' ? activeAutonomyGrant(input.task, Date.now()) : null;
     const grantApplied =
+      !emailNeedsReview &&
       !personalCalendarCreation &&
       !(reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) &&
       grant !== null &&
