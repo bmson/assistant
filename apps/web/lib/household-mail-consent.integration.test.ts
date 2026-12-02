@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createHouseholdMailConsentService } from '@assistant/application/household-mail-consent';
-import { resetConfigForTest } from '@assistant/config';
+import { loadConfig, resetConfigForTest } from '@assistant/config';
 import {
   createFirestoreHouseholdCalendarConsentRepository,
   createFirestoreHouseholdMailConsentRepository,
@@ -8,13 +8,15 @@ import {
 } from '@assistant/firestore';
 import type {
   HouseholdCalendarConsentRepository,
+  HouseholdMailConsent,
   HouseholdMailConsentRepository,
 } from '@assistant/persistence';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GET, POST } from '@/app/api/household-mail-sharing/route';
 import { HouseholdMailSharing, inviteMailParticipant } from '@/app/settings/household-mail-sharing';
-import { withDisposableTestDatabase } from '../../../packages/db/src/disposable-test-database.js';
+import { createIsolatedTestDatabase } from '../../../scripts/isolated-test-database.fixture.js';
+import { recoverHouseholdMail } from '../../../scripts/recover-household-mail.js';
 
 const fixture = vi.hoisted(() => ({ runtime: vi.fn(), owner: vi.fn(), requireOwner: vi.fn() }));
 vi.mock('@/auth', () => ({
@@ -65,23 +67,23 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
     vi.stubEnv('MCP_ENC_KEY', 'b'.repeat(64));
     vi.stubEnv('PERSISTENCE_DRIVER', 'postgres');
     resetConfigForTest();
-    const ownerId: string = randomUUID();
+    const ownerId = db
+      ? await (await import('@assistant/db')).assertPostgresInstallationOwner(db)
+      : randomUUID();
+    const installationId = `mail-${ownerId}`;
     let repository: HouseholdMailConsentRepository;
     let calendar: HouseholdCalendarConsentRepository;
     let sideEffects: () => Promise<unknown>;
+    let restoreRow: (state: HouseholdMailConsent) => Promise<unknown>;
     if (db) {
       const {
         createPostgresHouseholdMailConsentRepository,
         createPostgresHouseholdCalendarConsentRepository,
       } = await import('@assistant/db');
       const { sql } = await import('drizzle-orm');
-      await db.execute(sql`INSERT INTO agents (id, name, email, workspace_prefix)
-          VALUES (${ownerId}, 'Synthetic owner', ${owner}, 'synthetic-g4-mail')`);
-      // Apply only in the allocator-owned test database while 0152 is being frozen.
-      await db.execute(sql`CREATE TABLE IF NOT EXISTS household_mail_consents (
-        agent_id uuid PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
-        state jsonb NOT NULL
-      )`);
+      restoreRow = (state) =>
+        db.execute(sql`UPDATE household_mail_consents
+        SET state = ${JSON.stringify(state)}::text::jsonb WHERE agent_id = ${ownerId}`);
       repository = createPostgresHouseholdMailConsentRepository(db);
       calendar = createPostgresHouseholdCalendarConsentRepository(db);
       sideEffects = () =>
@@ -91,22 +93,33 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
         (SELECT count(*) FROM tasks) AS tasks,
         (SELECT count(*) FROM memories) AS memories,
         (SELECT count(*) FROM model_calls) AS model_calls,
-        (SELECT count(*) FROM model_call_audit) AS model_audit`);
+        (SELECT count(*) FROM model_call_audit) AS model_audit,
+        (SELECT count(*) FROM notification_outbox) AS notification_outbox`);
     } else {
       const store = createInstallationStore({
         projectId: 'demo-g4-household',
-        installationId: `mail-${ownerId}`,
+        installationId,
       });
       cleanup = async () => {
         await store.db.recursiveDelete(store.root);
         await store.db.terminate();
       };
       await store.doc('agents', ownerId).set({ id: ownerId });
-      repository = createFirestoreHouseholdMailConsentRepository(store);
-      calendar = createFirestoreHouseholdCalendarConsentRepository(store);
+      const priorDocuments = [
+        [
+          store.doc('schoolRhythms', 'example-school'),
+          { revision: randomUUID(), fixture: 'school-settings' },
+        ],
+        [
+          store.doc('weeklyCarePlans', 'example-care'),
+          { revision: randomUUID(), fixture: 'weekly-care' },
+        ],
+      ] as const;
+      await Promise.all(priorDocuments.map(([doc, value]) => doc.set(value)));
       sideEffects = async () =>
-        Promise.all(
-          [
+        Promise.all([
+          ...priorDocuments.map(async ([doc]) => (await doc.get()).data()),
+          ...[
             'emailIngest',
             'messages',
             'tasks',
@@ -115,7 +128,11 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
             'modelCallAudit',
             'ownerNotices',
           ].map(async (name) => (await store.collection(name).limit(1).get()).size),
-        );
+        ]);
+      restoreRow = (state) =>
+        store.doc('householdMailConsentRecords', ownerId).set({ agentId: ownerId, state });
+      repository = createFirestoreHouseholdMailConsentRepository(store);
+      calendar = createFirestoreHouseholdCalendarConsentRepository(store);
     }
 
     const calendarGrant = {
@@ -198,21 +215,36 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
       });
     };
     let clock = Date.parse('2030-01-01T12:00:00Z');
-    const service = createHouseholdMailConsentService({
-      ownerId,
-      ownerEmail: owner,
-      assistantEmail: 'assistant@example.test',
-      installation: `synthetic-${driver}`,
-      epoch: randomUUID(),
-      secret: 'b'.repeat(64),
-      repository,
-      oauth: { clientId: 'mock-mail-client', clientSecret: 'mock-mail-secret', callbackUrl: url },
-      now: () => clock,
-      fetcher: provider,
-      verifyIdentity: async (id, audience) => {
-        expect([id, audience]).toEqual(['synthetic-id', 'mock-mail-client']);
-        return { sub: `subject-for-${user}`, email: user, email_verified: true, nonce };
-      },
+    const serviceFor = (epoch: string) =>
+      createHouseholdMailConsentService({
+        ownerId,
+        ownerEmail: owner,
+        assistantEmail: 'assistant@example.test',
+        installation: installationId,
+        epoch,
+        secret: 'b'.repeat(64),
+        repository,
+        oauth: { clientId: 'mock-mail-client', clientSecret: 'mock-mail-secret', callbackUrl: url },
+        now: () => clock,
+        fetcher: provider,
+        verifyIdentity: async (id, audience) => {
+          expect([id, audience]).toEqual(['synthetic-id', 'mock-mail-client']);
+          return { sub: `subject-for-${user}`, email: user, email_verified: true, nonce };
+        },
+      });
+    const initialEpoch = randomUUID();
+    let service = serviceFor(initialEpoch);
+    const recoveryConfig = (epoch: string) => ({
+      ...loadConfig(),
+      PERSISTENCE_DRIVER: driver,
+      GOOGLE_HOUSEHOLD_MAIL_EPOCH: epoch,
+      GOOGLE_HOUSEHOLD_MAIL_PREVIEW_ENABLED: false,
+      ASSISTANT_RELEASE_WRITES_PAUSED: true,
+      QUEUE_DRIVER: 'inert' as const,
+      ASSISTANT_WORKSPACE_ID: installationId,
+      GCP_PROJECT: 'demo-g4-household',
+      FIRESTORE_AGENT_ID: ownerId,
+      FIRESTORE_DATABASE_ID: '(default)',
     });
     let authed = true;
     fixture.runtime.mockResolvedValue(service);
@@ -258,6 +290,24 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
         ),
       );
     const baseline = await sideEffects();
+    expect(await (await ownerCall('count')).json()).toEqual({ state: 'unavailable' });
+    expect(calls).toEqual([]);
+    await expect(
+      recoverHouseholdMail(
+        {
+          ...recoveryConfig(initialEpoch),
+          ASSISTANT_RELEASE_WRITES_PAUSED: false,
+        },
+        ownerId,
+      ),
+    ).rejects.toThrow(/keep ingress paused/i);
+    await expect(recoverHouseholdMail(recoveryConfig(initialEpoch), ownerId)).resolves.toEqual({
+      confirmed: true,
+    });
+    await expect(recoverHouseholdMail(recoveryConfig(initialEpoch), ownerId)).rejects.toThrow(
+      /fresh mail epoch/i,
+    );
+
     expect(await (await ownerCall('count')).json()).toEqual({ state: 'off' });
     expect(await ownerPanel()).toContain('Household mail sharing is off.');
     expect(calls).toEqual([]);
@@ -340,6 +390,45 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
     unread = 4;
     const active = await (await ownerCall('count')).json();
     expect(active).toEqual({ state: 'active', unread: 4, reference: expect.any(String) });
+    const prior = await repository.read(ownerId);
+    if (!prior?.participant?.grant) throw new Error('Expected the synthetic grant in storage.');
+    if (db && process.env.FIRESTORE_EMULATOR_HOST) {
+      const { exportWorkspaceSnapshot } = await import('@assistant/db/workspace-migration');
+      const { importWorkspaceBundle } = await import('@assistant/firestore/workspace-migration');
+      const target = {
+        projectId: 'demo-g4-household',
+        databaseId: '(default)',
+        installationId: `mail-transfer-${randomUUID()}`,
+      };
+      const transferStore = createInstallationStore(target);
+      try {
+        const databaseUrl = process.env.DATABASE_URL;
+        if (!databaseUrl) throw new Error('Disposable PostgreSQL URL is required.');
+        const bundle = await exportWorkspaceSnapshot({
+          databaseUrl,
+          agentId: ownerId,
+          target,
+          tables: ['agents', 'household_mail_consents'],
+        });
+        const record = bundle.records.find(({ table }) => table === 'household_mail_consents');
+        expect(record?.data.state).toMatchObject({ invitation: null, participant: null });
+        expect(JSON.stringify(record)).not.toContain('credential');
+        await importWorkspaceBundle(transferStore, bundle, {
+          sourceAgentId: ownerId,
+          target,
+          mode: 'write',
+        });
+        const destination =
+          await createFirestoreHouseholdMailConsentRepository(transferStore).read(ownerId);
+        expect(destination).toMatchObject({ invitation: null, participant: null });
+        expect(destination?.epoch).not.toBe(prior.epoch);
+        expect(await repository.read(ownerId)).toEqual(prior);
+      } finally {
+        await transferStore.db.recursiveDelete(transferStore.root);
+        await transferStore.db.terminate();
+      }
+    }
+
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     pending = { entered: entered.resolve, wait: release.promise };
@@ -362,6 +451,31 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
     expect(calls).toEqual([]);
     const stored = JSON.stringify(await repository.read(ownerId));
     expect(stored).not.toMatch(/synthetic-refresh|SYNTHETIC MESSAGE|unread|Label_123/);
+    // Put the older backup state back in storage. The recovery command must
+    // clear it before a runtime configured with the new epoch can serve it.
+    await restoreRow(prior);
+    expect(await repository.read(ownerId)).toEqual(prior);
+    const restoredEpoch = randomUUID();
+    service = serviceFor(restoredEpoch);
+    fixture.runtime.mockResolvedValue(service);
+    expect(await (await ownerCall('count')).json()).toEqual({ state: 'unavailable' });
+    expect(calls).toEqual([]);
+    await expect(recoverHouseholdMail(recoveryConfig(restoredEpoch), ownerId)).resolves.toEqual({
+      confirmed: true,
+    });
+    expect(await repository.read(ownerId)).toMatchObject({
+      epoch: restoredEpoch,
+      invitation: null,
+      participant: null,
+    });
+    expect(await repository.replace(ownerId, prior.revision, prior)).toBe(false);
+    expect(await (await ownerCall('count')).json()).toEqual({ state: 'off' });
+    expect(await (await ownerCall('permission', active.reference)).json()).toEqual({
+      state: 'unavailable',
+    });
+    expect(await await serviceFor(initialEpoch).count()).toEqual({ state: 'unavailable' });
+    expect((await GET(new Request(url, { headers: { cookie: newSession } }))).status).toBe(401);
+    expect(calls).toEqual([]);
     expect(await sideEffects()).toEqual(baseline);
     expect(await calendar.read(ownerId)).toEqual(calendarGrant);
   }
@@ -370,15 +484,13 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
     'enforces independent Settings consent before metadata and discards stale data',
     async () => {
       if (driver === 'firestore') return runJourney();
-      const { createDb } = await import('@assistant/db');
-      return withDisposableTestDatabase(async (_client, databaseUrl) => {
-        const db = createDb(databaseUrl);
-        try {
-          await runJourney(db);
-        } finally {
-          await db.$client.end({ timeout: 5 });
-        }
-      });
+      const installation = await createIsolatedTestDatabase();
+      cleanup = installation.close;
+      vi.stubEnv('DATABASE_URL', installation.databaseUrl);
+      vi.stubEnv('TEST_DATABASE_URL', installation.databaseUrl);
+      vi.stubEnv('ASSISTANT_TEST_TARGET_TOKEN', installation.token);
+      vi.stubEnv('ASSISTANT_TEST_TARGET_KIND', 'standard');
+      return runJourney(installation.db);
     },
     60_000,
   );

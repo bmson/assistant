@@ -1072,6 +1072,13 @@
       "when": 1795749565065,
       "tag": "0152_weekly_care_plans",
       "breakpoints": true
+    },
+    {
+      "idx": 153,
+      "version": "7",
+      "when": 1795753810167,
+      "tag": "0153_household_mail_consents",
+      "breakpoints": true
     }
   ]
 }

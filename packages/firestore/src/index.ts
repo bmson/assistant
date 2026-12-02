@@ -62,7 +62,10 @@ export {
   prepareRestoredHouseholdCalendarConsent,
 } from './household-calendar-consent.js';
 export { createFirestoreHouseholdHandoffRepository } from './household-handoffs.js';
-export { createFirestoreHouseholdMailConsentRepository } from './household-mail-consent.js';
+export {
+  createFirestoreHouseholdMailConsentRepository,
+  prepareRestoredHouseholdMailConsent,
+} from './household-mail-consent.js';
 export { FirestoreImportOverviewRepository } from './import-overview.js';
 export { FirestoreImportCommandRepository, FirestoreImportJobRepository } from './imports.js';
 export { assertFirestoreInstallationOwner } from './installation-owner.js';

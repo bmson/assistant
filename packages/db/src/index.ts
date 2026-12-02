@@ -55,7 +55,10 @@ export {
   prepareRestoredHouseholdCalendarConsent,
 } from './household-calendar-consent.js';
 export { createPostgresHouseholdHandoffRepository } from './household-handoffs.js';
-export { createPostgresHouseholdMailConsentRepository } from './household-mail-consent.js';
+export {
+  createPostgresHouseholdMailConsentRepository,
+  prepareRestoredHouseholdMailConsent,
+} from './household-mail-consent.js';
 export { assertPostgresInstallationOwner } from './installation-owner.js';
 export { createPostgresKnowledgeGraphSyncRepository } from './knowledge-graph-sync-repository.js';
 export { createPostgresLocationPingRepository } from './location-ping-repository.js';

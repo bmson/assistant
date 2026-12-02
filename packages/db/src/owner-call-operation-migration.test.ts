@@ -329,6 +329,7 @@ beforeAll(async () => {
       '0150_school_rhythms',
       '0151_commitment_digest_mentions',
       '0152_weekly_care_plans',
+      '0153_household_mail_consents',
     ];
     expect(journal.entries.slice(-7).map(({ tag }) => tag)).toEqual(expectedIntegrationTags);
     const expectedIntegrationHashes = await Promise.all(
@@ -348,7 +349,7 @@ beforeAll(async () => {
       SELECT hash,created_at::text AS "createdAt"
       FROM drizzle.__drizzle_migrations ORDER BY id`;
     expect(ledgerBeforeRerun).toHaveLength(journal.entries.length);
-    expect(ledgerBeforeRerun.slice(-19).map(({ hash }) => hash)).toEqual([
+    expect(ledgerBeforeRerun.slice(-20).map(({ hash }) => hash)).toEqual([
       expectedOwnerMemoryHash,
       expectedWitnessHash,
       expectedCalendarHash,

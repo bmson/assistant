@@ -18,6 +18,7 @@ import {
   migrationCoverageOmittedTables,
   OWNER_EDITOR_RUNTIME_EXCLUSIONS_V1,
   portableHouseholdCalendarConsent,
+  portableHouseholdMailConsent,
   serializeMigrationTimestamp,
   serializeMigrationValueV3,
   serializeMigrationVector,
@@ -196,7 +197,9 @@ export async function exportWorkspaceSnapshot(
       const sourceTableNames = new Set(sourceTables.map((row) => row.table_name));
       const tables = requestedTables.filter(
         (table) =>
-          table !== 'household_calendar_consents' || options.tables || sourceTableNames.has(table),
+          options.tables ||
+          (table !== 'household_calendar_consents' && table !== 'household_mail_consents') ||
+          sourceTableNames.has(table),
       );
       for (const table of ESTIMATED_COST_AUTHORITY_TABLES) {
         if (!sourceTableNames.has(table)) continue;
@@ -289,7 +292,9 @@ export async function exportWorkspaceSnapshot(
           const portableRow =
             table === 'household_calendar_consents'
               ? { ...row, state: portableHouseholdCalendarConsent(row.state) }
-              : omitInstallationLocalMemoryWitnessColumns(table, row);
+              : table === 'household_mail_consents'
+                ? { ...row, state: portableHouseholdMailConsent() }
+                : omitInstallationLocalMemoryWitnessColumns(table, row);
           const rawId = portableRow[definition.id];
           if (rawId === undefined || rawId === null)
             throw new Error(`Missing ${table}.${definition.id}`);
