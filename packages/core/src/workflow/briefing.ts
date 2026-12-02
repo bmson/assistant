@@ -1972,14 +1972,17 @@ export async function runBriefing(
           ? {
               type: 'attention' as const,
               title: 'RSVP reminders',
-              items: invitationReminders.map(({ title, deadline, providerMessageId }) => ({
-                title,
-                detail: 'RSVP requested · no confirmed response on record',
-                ...(deadline ? { meta: `Reply by ${deadline}` } : {}),
-                source: {
-                  href: `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(providerMessageId)}`,
-                },
-              })),
+              items: invitationReminders.map(
+                ({ title, deadline, providerMessageId, emailReply }) => ({
+                  title,
+                  detail: 'RSVP requested · no confirmed response on record',
+                  ...(emailReply ? { invitationEmailReply: emailReply } : {}),
+                  ...(deadline ? { meta: `Reply by ${deadline}` } : {}),
+                  source: {
+                    href: `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(providerMessageId)}`,
+                  },
+                }),
+              ),
             }
           : undefined,
         listSection('attention', 'Commitments to follow through', life.commitments),

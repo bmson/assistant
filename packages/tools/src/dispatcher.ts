@@ -1910,7 +1910,9 @@ export class ToolDispatcher {
     // fails closed. The taint gate below still overrides ordinary policy allow.
     const personalCalendarCreation =
       input.toolName === 'calendar.create_event' && args.account === 'personal';
+    const invitationRsvp = input.toolName === 'gmail.send' && !!input.ctx.invitationRsvp;
     const policyAllows =
+      !invitationRsvp &&
       !personalCalendarCreation &&
       policyMatch?.effect === 'allow' &&
       (registered.flags.blanketAllowIneligible !== true ||
@@ -1947,7 +1949,9 @@ export class ToolDispatcher {
         : [];
     const recipientUnverified = unverifiedRecipients.length > 0;
     const computedTier: RiskTier =
-      (reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) || taintNeedsApproval
+      (reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) ||
+      invitationRsvp ||
+      taintNeedsApproval
         ? 'approval'
         : policyAllows
           ? 'autonomous'
@@ -1962,6 +1966,7 @@ export class ToolDispatcher {
     // is still reserved on the autonomous path — both stay enforced.
     const grant = computedTier === 'approval' ? activeAutonomyGrant(input.task, Date.now()) : null;
     const grantApplied =
+      !invitationRsvp &&
       !personalCalendarCreation &&
       !(reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) &&
       grant !== null &&

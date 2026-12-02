@@ -89,6 +89,7 @@ export interface DispatcherPort {
 }
 
 export interface ToolContextLike {
+  invitationRsvp?: import('@assistant/persistence').InvitationRsvpSendBinding;
   taskId: string;
   agentId: string;
   conversationId?: string;

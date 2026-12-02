@@ -4306,3 +4306,23 @@ struct NoticingHealth: Decodable, Sendable {
         return value.assistantDate ?? AssistantFormatters.internetDateTime.date(from: value)
     }
 }
+
+struct InvitationRsvpReadback: Decodable, Sendable {
+    struct Approval: Decodable, Sendable {
+        let id: String
+        let shortCode: String
+        let status: String
+    }
+    struct Receipt: Decodable, Sendable {
+        let messageId: String
+        let threadId: String
+    }
+
+    let status: String
+    let mailbox: String
+    let organizer: String
+    let threadId: String
+    let choice: String?
+    let approval: Approval?
+    let receipt: Receipt?
+}

@@ -11,6 +11,7 @@ import {
   type SignalRepository,
   signalQueryTimes,
   signalsValidAt,
+  withInvitationEmailReply,
 } from '@assistant/persistence';
 import { and, arrayContains, asc, eq, gte, isNull, lt } from 'drizzle-orm';
 import type { Db } from './client.js';
@@ -128,7 +129,7 @@ export async function readPostgresInvitationReminder(
   const [canonical] =
     source.admittedSourceKind === 'message'
       ? await tx
-          .select({ id: messages.id })
+          .select({ id: messages.id, text: messages.text })
           .from(messages)
           .innerJoin(conversations, eq(messages.conversationId, conversations.id))
           .where(
@@ -141,7 +142,7 @@ export async function readPostgresInvitationReminder(
           )
           .for('share')
       : await tx
-          .select({ id: emailObserverSources.id })
+          .select({ id: emailObserverSources.id, text: emailObserverSources.body })
           .from(emailObserverSources)
           .where(
             and(
@@ -161,7 +162,7 @@ export async function readPostgresInvitationReminder(
         eq(commitmentDigestMentions.momentKey, candidate.momentKey),
       ),
     );
-  return prior ? null : candidate;
+  return prior ? null : withInvitationEmailReply(candidate, signal, source, canonical.text);
 }
 
 export async function readPostgresInvitationReminders(

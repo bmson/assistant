@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type {
   AppendActivityDiagnosticInput,
   Records,
@@ -116,6 +116,17 @@ export class FirestoreTaskRepository
     const task = decodeRecord<Task>(snapshot.data());
     return task.id === taskId ? task : null;
   }
+  async findOwnerTaskByExternalEvent(agentId: string, eventId: string) {
+    const key = await this.store
+      .doc('taskEventKeys', createHash('sha256').update(eventId).digest('hex'))
+      .get();
+    const taskId = key.get('taskId');
+    const task = typeof taskId === 'string' ? await this.getTask(taskId) : null;
+    return task?.agentId === agentId && task.externalEventId === eventId && task.trust === 'owner'
+      ? task
+      : null;
+  }
+
   async precedingOwnerTasks(input: {
     agentId: string;
     conversationId: string;

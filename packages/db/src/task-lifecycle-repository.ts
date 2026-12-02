@@ -616,6 +616,20 @@ export function createPostgresTaskRepository(db: Db): TaskRepository {
       const [task] = await db.select().from(tasks).where(eq(tasks.id, taskId)).limit(1);
       return task ?? null;
     },
+    async findOwnerTaskByExternalEvent(agentId, eventId) {
+      const [task] = await db
+        .select()
+        .from(tasks)
+        .where(
+          and(
+            eq(tasks.agentId, agentId),
+            eq(tasks.externalEventId, eventId),
+            eq(tasks.trust, 'owner'),
+          ),
+        )
+        .limit(1);
+      return task ?? null;
+    },
     async precedingOwnerTasks(input) {
       const rows = await db
         .select({ id: tasks.id, trigger: tasks.trigger, status: tasks.status })

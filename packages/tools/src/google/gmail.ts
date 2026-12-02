@@ -1,5 +1,6 @@
 import { makeCommunicationReceipt } from '@assistant/core';
 import type { InvitationResponseReadback } from '@assistant/persistence';
+import { singleInvitationAddress } from '@assistant/persistence';
 import { gmailSearchReceiptSourceId } from '@assistant/persistence/gmail-search-identity';
 import { z } from 'zod';
 import { markdownToEmailHtml, markdownToPlainText } from '../markdown-email.js';
@@ -53,6 +54,7 @@ export interface GmailToolDeps {
     now: () => Date;
     signal: AbortSignal;
   }) => Promise<InvitationResponseReadback | null>;
+  invitationRsvpEnabled?: () => boolean;
   /** Voice pipeline hook — rewrites outbound body text before approval/execution. */
   prepareOutbound?: (
     text: string,
@@ -429,6 +431,7 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
         'Email body in Markdown — it is rendered as formatted HTML (with a plain-text fallback), so **bold**, lists, and [links](https://…) display correctly. Do not paste raw URLs when a labelled link reads better.',
       ),
     threadId: z.string().optional(),
+    invitationRsvpMailbox: z.email().optional(),
     /** RFC-822 Message-ID of the message being replied to, for cross-client threading. */
     inReplyToRfcId: z.string().max(998).optional(),
     register: z.enum(['email_professional', 'email_casual']).default('email_casual'),
@@ -466,6 +469,8 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
     args: z.infer<typeof outboundSchema>,
     ctx: ToolContext,
   ): Promise<z.infer<typeof outboundSchema>> => {
+    if (args.invitationRsvpMailbox !== ctx.invitationRsvp?.mailbox)
+      throw new Error('The invitation RSVP send binding could not be verified.');
     // External content must never be placed beside the owner's private writing
     // samples in a rewrite prompt, even when it entered an owner-started task.
     if (
@@ -554,6 +559,8 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
         const files = a.attachments?.length
           ? ` with ${a.attachments.map((x) => attachmentFilename(x.workspacePath)).join(', ')}`
           : '';
+        if (a.invitationRsvpMailbox)
+          return `Send “${a.body}” from ${a.invitationRsvpMailbox} to ${a.to.join(', ')} in Gmail thread ${a.threadId}`;
         return `Send email to ${a.to.join(', ')} — "${a.subject}"${files}`;
       },
       idempotencyKey: (args, ctx) => {
@@ -565,12 +572,104 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
         );
       },
       execute: async (args, ctx) => {
+        const reply = ctx.invitationRsvp;
+        if (args.invitationRsvpMailbox !== reply?.mailbox)
+          throw new Error('The saved RSVP approval does not match the sending mailbox.');
+        if (reply) {
+          const fail = () => {
+            throw new Error('The invitation or sending mailbox changed.');
+          };
+          if (
+            !deps.invitationRsvpEnabled?.() ||
+            !deps.client.configured() ||
+            deps.botEmail.toLowerCase() !== reply.mailbox
+          )
+            fail();
+          const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(4000)]);
+          const profile = await deps.client.api<{ emailAddress?: string }>(`${GMAIL}/profile`, {
+            signal,
+          });
+          if (profile.emailAddress?.toLowerCase() !== reply.mailbox) fail();
+          const query = new URLSearchParams({ format: 'metadata' });
+          for (const header of ['From', 'To', 'Message-ID', 'In-Reply-To', 'Reply-To'])
+            query.append('metadataHeaders', header);
+          const thread = await deps.client.api<{
+            id?: string;
+            messages?: Array<GmailMessage & { labelIds?: string[] }>;
+          }>(`${GMAIL}/threads/${encodeURIComponent(reply.threadId)}?${query}`, { signal });
+          const messages = thread.messages;
+          if (
+            thread.id !== reply.threadId ||
+            !Array.isArray(messages) ||
+            messages.length > 30 ||
+            messages.some(
+              (message) =>
+                !message ||
+                message.threadId !== reply.threadId ||
+                !Array.isArray(message.labelIds) ||
+                !message.internalDate ||
+                !Number.isFinite(Number(message.internalDate)) ||
+                !Array.isArray(message.payload?.headers),
+            )
+          )
+            throw new Error('The invitation thread could not be verified.');
+          const headers = (message: GmailMessage, name: string) =>
+            message.payload?.headers
+              ?.filter((header) => header.name.toLowerCase() === name)
+              .map((header) => header.value) ?? [];
+          const [source, duplicate] = messages.filter(
+            (message) => message.id === reply.providerMessageId,
+          );
+          const single = (message: GmailMessage, name: string) => {
+            const [first, second] = headers(message, name);
+            return first && second === undefined ? first : '';
+          };
+          const receivedAt = Date.parse(reply.sourceReceivedAt);
+          if (
+            !source ||
+            duplicate ||
+            Number(source.internalDate) !== receivedAt ||
+            source.labelIds?.some((label) => ['SENT', 'DRAFT', 'SPAM', 'TRASH'].includes(label)) ||
+            singleInvitationAddress(single(source, 'from')) !== reply.organizer ||
+            singleInvitationAddress(single(source, 'to')) !== reply.mailbox ||
+            single(source, 'message-id') !== args.inReplyToRfcId ||
+            headers(source, 'in-reply-to').length > 1 ||
+            (single(source, 'in-reply-to') || null) !== reply.sourceInReplyTo ||
+            headers(source, 'reply-to').length > 1 ||
+            (headers(source, 'reply-to').length === 1 &&
+              singleInvitationAddress(single(source, 'reply-to')) !== reply.organizer) ||
+            messages.some(
+              (message) =>
+                message !== source &&
+                Number(message.internalDate) >= receivedAt &&
+                (singleInvitationAddress(single(message, 'from')) === reply.organizer ||
+                  (message.labelIds?.includes('SENT') &&
+                    singleInvitationAddress(single(message, 'from')) === reply.mailbox)),
+            )
+          )
+            fail();
+          const current = await reply.current();
+          if (
+            !current ||
+            signal.aborted ||
+            !deps.invitationRsvpEnabled?.() ||
+            args.to.length !== 1 ||
+            args.to[0] !== reply.organizer ||
+            args.threadId !== current.threadId ||
+            args.inReplyToRfcId !== current.inReplyToRfcId ||
+            args.subject !== current.subject ||
+            args.body !== current.body ||
+            args.attachments?.length
+          )
+            fail();
+        }
         const raw = buildRawEmail({
           from: fromHeader(deps),
           to: args.to,
           subject: args.subject,
-          body: markdownToPlainText(args.body),
-          html: markdownToEmailHtml(args.body),
+          // Keep the approved source quote and its plaintext boundary verbatim.
+          body: reply ? args.body : markdownToPlainText(args.body),
+          ...(reply ? {} : { html: markdownToEmailHtml(args.body) }),
           attachments: await loadAttachments(args),
           ...threadingHeaders(args),
         });
@@ -593,6 +692,16 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
             { provider: 'google', kind: 'email', objectId: sent.id, stage: 'sent' },
             error,
           );
+        }
+        if (reply && sent.threadId === reply.threadId) {
+          await deps
+            .invitationResponse?.({
+              agentId: ctx.agentId,
+              threadId: reply.threadId,
+              now: ctx.now,
+              signal: ctx.signal,
+            })
+            .catch(() => null);
         }
         return {
           messageId: sent.id,

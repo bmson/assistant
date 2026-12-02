@@ -29,6 +29,7 @@ import { isKnownSenderReplyTask } from './executor/context-helpers.js';
 import { refreshResumedConversationSearch } from './executor/conversation-search-refresh.js';
 import { finalizePendingResponse, stageFinalResponse } from './executor/finalize.js';
 import { unreadSharedDocumentIntent } from './executor/intent.js';
+import { executeInvitationRsvp } from './executor/invitation-rsvp.js';
 import {
   isBackgroundTask,
   noticeParts,
@@ -501,6 +502,8 @@ async function runSteps(deps: ExecutorDeps, task: TaskLease): Promise<ExecuteRes
     externalEventId?: unknown;
     payload?: Record<string, unknown>;
   } | null;
+  if (trigger?.source === 'internal' && trigger.payload?.invitationRsvp)
+    return executeInvitationRsvp(deps, persistence, task);
   if (trigger?.payload?.kind === 'arrival') {
     const observationId = trigger.payload.arrivalObservationId;
     const validTask =

@@ -109,6 +109,7 @@ export {
   singleInvitationAddress,
 } from './invitation-email.js';
 export * from './invitation-reminder.js';
+export * from './invitation-rsvp.js';
 export {
   type InvitationResponseCheckpoint,
   type InvitationResponseReadback,

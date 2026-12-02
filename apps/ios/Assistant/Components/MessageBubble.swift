@@ -330,7 +330,9 @@ struct MessageBubble: View {
                     onSend: retry,
                     onRefresh: refreshCard,
                     cardFormActions: cardFormActions,
-                    cardFormTaskRevision: cardFormTaskRevision
+                    cardFormTaskRevision: cardFormTaskRevision,
+                    invitationRsvpMessageId: message.isDurableLogRow ? message.id : nil,
+                    invitationRsvpOpenApprovals: openApprovals
                 )
             }
 
@@ -1555,6 +1557,8 @@ enum MessageResponseCard: Identifiable {
             let title: String
             let detail: String
             let meta: String
+            var sourceURL: URL? = nil
+            var invitationRsvpSignalId: String? = nil
         }
         struct Overlap: Hashable {
             let title: String
@@ -1635,7 +1639,19 @@ enum MessageResponseCard: Identifiable {
                                                  temperature: text(section, "temperature"), condition: text(section, "condition"),
                                                  symbol: text(section, "symbol"), detail: detail))
                     case let kind where !kind.isEmpty:
-                        let rows = items.map { ListItem(title: text($0, "title"), detail: text($0, "detail"), meta: text($0, "meta")) }
+                        let rows = items.map { item -> ListItem in
+                            let href = item["source"]?.objectValue?["href"]?.string ?? ""
+                            let sourceURL = href.range(
+                                of: #"^https://mail\.google\.com/mail/u/0/#all/[\w%-]+$"#,
+                                options: .regularExpression
+                            ) != nil ? URL(string: href) : nil
+                            let signalId = item["invitationEmailReply"]?.objectValue?["signalId"]?.string
+                            return ListItem(
+                                title: text(item, "title"), detail: text(item, "detail"), meta: text(item, "meta"),
+                                sourceURL: sourceURL,
+                                invitationRsvpSignalId: signalId?.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil ? signalId : nil
+                            )
+                        }
                             .filter { !$0.title.isEmpty }
                         let overlaps: [Overlap] = {
                             guard case let .array(values)? = section["overlaps"] else { return [] }
@@ -2849,16 +2865,22 @@ struct RichResponseCards: View {
     let onRefresh: ((String, String?) async -> String?)?
     let cardFormActions: NativeCardFormActions?
     let cardFormTaskRevision: Int
+    let invitationRsvpMessageId: String?
+    let invitationRsvpOpenApprovals: (() -> Void)?
 
     init(cards: [MessageResponseCard], onSend: ((String) -> Void)? = nil,
          onRefresh: ((String, String?) async -> String?)? = nil,
          cardFormActions: NativeCardFormActions? = nil,
-         cardFormTaskRevision: Int = 0) {
+         cardFormTaskRevision: Int = 0,
+         invitationRsvpMessageId: String? = nil,
+         invitationRsvpOpenApprovals: (() -> Void)? = nil) {
         self.cards = cards
         self.onSend = onSend
         self.onRefresh = onRefresh
         self.cardFormActions = cardFormActions
         self.cardFormTaskRevision = cardFormTaskRevision
+        self.invitationRsvpMessageId = invitationRsvpMessageId
+        self.invitationRsvpOpenApprovals = invitationRsvpOpenApprovals
     }
 
     @Environment(AppModel.self) private var model: AppModel?
@@ -3006,7 +3028,8 @@ struct RichResponseCards: View {
             case let .generated(card):
                 generatedCard(card)
             case let .briefing(card):
-                BriefingCardView(card: card)
+                BriefingCardView(card: card, invitationRsvpMessageId: invitationRsvpMessageId,
+                                 openApprovals: invitationRsvpOpenApprovals)
                     .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 22)
             case let .scoreboard(_, title, games, fetchedAt, pollSeconds, live):
                 ScoreboardCardView(title: title, initialGames: games, fetchedAt: fetchedAt,
