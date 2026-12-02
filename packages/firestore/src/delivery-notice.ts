@@ -21,6 +21,7 @@ export function firestoreDeliveryNotice(store: InstallationStore, target: Delive
       store.doc('conversations', target.conversationId),
       messageRef,
     );
+    if (!owner || !conversation || !saved) return null;
     const timeZone: unknown = owner.get('timezone');
     const message = decodeRecord<Records['messages'] | undefined>(saved.data());
     if (
