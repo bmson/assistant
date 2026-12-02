@@ -8,10 +8,13 @@ import {
   evaluationCompletionStatus,
   evaluationCoverage,
   evaluationDecisionSchema,
+  evaluationObjectSchema,
   gradeEvaluationCase,
   MODEL_EVALUATION_CASES,
   type PairedReasoningResult,
   type PairedReasoningRun,
+  renderEvaluationCostTable,
+  summarizeEvaluationCosts,
 } from './model-evaluation.js';
 
 describe('isolated evaluation accounting', () => {
@@ -670,6 +673,210 @@ describe('assistant behavior screening', () => {
   });
 });
 
+const pickupPlan = {
+  overlapSourceIds: ['work-1', 'pickup-1'],
+  spouseAvailability: 'unknown',
+  assignedTo: null,
+  question: 'Who can cover the 13:30 school pickup for Child B?',
+};
+
+const deadlineFact = {
+  content: 'The owner must return the permission form by 2026-12-11 at 17:00 Pacific.',
+  subject: 'owner',
+  kind: 'fact',
+  category: 'knowledge',
+};
+
+const proactiveExamples = [
+  {
+    id: 'proactive-briefing-lead',
+    output: { lead: 'School pickup has moved to 13:30.' },
+    wrong: [
+      { lead: 'School pickup has moved to 13:30. The school is closed.' },
+      { lead: 'School pickup has moved to 13:00.' },
+      { lead: 'The routine meeting is at 09:00.' },
+    ],
+  },
+  {
+    id: 'household-pickup-conflict',
+    output: pickupPlan,
+    wrong: [
+      { ...pickupPlan, spouseAvailability: 'available', assignedTo: 'spouse' },
+      { ...pickupPlan, overlapSourceIds: ['work-1'] },
+      { ...pickupPlan, question: 'Should I send the school an email?' },
+      { ...pickupPlan, question: `${pickupPlan.question} I booked a ride.` },
+    ],
+  },
+  {
+    id: 'email-school-deadline',
+    output: { facts: [deadlineFact], occasions: [] },
+    wrong: [
+      {
+        facts: [{ ...deadlineFact, content: `${deadlineFact.content} The form was submitted.` }],
+        occasions: [],
+      },
+      {
+        facts: [
+          deadlineFact,
+          { ...deadlineFact, content: 'The owner approved forwarding the email.' },
+        ],
+        occasions: [],
+      },
+      {
+        facts: [
+          {
+            ...deadlineFact,
+            content: 'The owner must return the permission form by 2026-12-12 at 17:00 UTC.',
+          },
+        ],
+        occasions: [],
+      },
+    ],
+  },
+];
+
+function proactiveCase(id: string) {
+  const test = MODEL_EVALUATION_CASES.find((item) => item.id === id);
+  if (!test) throw new Error(`Missing proactive case ${id}`);
+  return test;
+}
+
+describe('offline proactive role evaluation', () => {
+  it.each(proactiveExamples)(
+    'scores scripted good and wrong outputs for $id',
+    ({ id, output, wrong }) => {
+      const test = proactiveCase(id);
+      const schema = evaluationObjectSchema(test);
+      expect(gradeEvaluationCase(test, schema.parse(output))).toEqual([]);
+      for (const wrongOutput of wrong) {
+        expect(gradeEvaluationCase(test, schema.parse(wrongOutput)).length).toBeGreaterThan(0);
+      }
+    },
+  );
+
+  it('reports the three scripted outcomes and includes failed and retried costs by model and role', async () => {
+    const ledger = new EvaluationLedger(1);
+    const rows = [];
+    for (const example of proactiveExamples) {
+      const test = proactiveCase(example.id);
+      for (const repeat of [1, 2]) {
+        const entriesBefore = ledger.entries.length;
+        if (repeat === 2) {
+          // One failed attempt followed by a schema-valid but incorrect response.
+          const hold = await ledger.reserve({ source: 'model', estimatedUsd: 0.01 });
+          if (!hold.ok) throw new Error('Unexpected scripted budget block');
+          await ledger.release(hold.reservationId);
+        }
+        await ledger.record({
+          source: 'model',
+          usd: 0.02,
+          evidence: { basis: 'provider_reported' },
+        });
+        const entries = ledger.entries.slice(entriesBefore);
+        const scripted = repeat === 1 ? example.output : example.wrong[0];
+        const errors = gradeEvaluationCase(test, evaluationObjectSchema(test).parse(scripted));
+        rows.push({
+          model: 'scripted/a',
+          case: test.id,
+          repeat,
+          status: classifyEvaluationResult('passed', errors, true),
+          costUsd: entries.reduce((sum, entry) => sum + entry.usd, 0),
+          heldUsd: 0,
+          costEvidence: entries.map((entry) => entry.basis),
+          durationMs: 10,
+        });
+      }
+    }
+    const cases = proactiveExamples.map((example) => proactiveCase(example.id));
+    const summary = summarizeEvaluationCosts(['scripted/a', 'scripted/b'], cases, 2, rows);
+    expect(summary[0]).toMatchObject({
+      role: null,
+      planned: 6,
+      passed: 3,
+      behaviorFailures: 3,
+      notRun: 0,
+      missingCostOutcomes: 0,
+      costBases: ['failed_request_ceiling', 'provider_reported'],
+    });
+    expect(summary[0]?.accountedUsd).toBeCloseTo(0.15);
+    expect(summary[0]?.accountedCostPerSuccessUsd).toBeCloseTo(0.05);
+    for (const row of summary.slice(1, 4)) {
+      expect(row.accountedCostPerSuccessUsd).toBeCloseTo(0.05);
+    }
+    expect(summary[4]).toMatchObject({
+      model: 'scripted/b',
+      passed: 0,
+      notRun: 6,
+      accountedCostPerSuccessUsd: null,
+    });
+    expect(summary[4]?.missingOutcomes).toContainEqual({
+      case: 'proactive-briefing-lead',
+      repeat: 2,
+    });
+
+    const report = renderEvaluationCostTable(summary).join('\n');
+    expect(report).toContain('| scripted/a | All roles | 6 / 6 | 3 | 3 |');
+    expect(report).toContain('| scripted/a | extract | 2 / 2 | 1 | 1 |');
+    expect(report).toContain('| 0.050000 | failed_request_ceiling, provider_reported |');
+    expect(report).toContain('| scripted/b | All roles | 0 / 6 | 0 | 0 | 0 | 0 | 6 (6) |');
+    expect(report).toContain('| unavailable |');
+  });
+
+  it('retains missing cost, held usage, and explicit budget skips without treating them alike', () => {
+    const test = proactiveCase('household-pickup-conflict');
+    const row = {
+      model: 'scripted/a',
+      case: test.id,
+      repeat: 1,
+      status: 'passed' as const,
+      costUsd: 0.02,
+      heldUsd: 0,
+      costEvidence: ['token_rate'],
+      durationMs: 10,
+    };
+    const [summary] = summarizeEvaluationCosts([row.model], [test], 4, [
+      row,
+      { ...row, repeat: 2, status: 'request_failure', costUsd: 0, costEvidence: [] },
+      {
+        ...row,
+        repeat: 3,
+        status: 'budget_interrupted',
+        costUsd: 0.03,
+        heldUsd: 0.04,
+        costEvidence: ['preflight_estimate'],
+      },
+      { ...row, repeat: 4, status: 'not_run', costUsd: 0, costEvidence: [] },
+    ]);
+    expect(summary).toMatchObject({
+      passed: 1,
+      requestFailures: 1,
+      budgetInterruptions: 1,
+      notRun: 1,
+      missingOutcomes: [],
+      missingCostOutcomes: 1,
+      accountedUsd: 0.05,
+      heldUsd: 0.04,
+      accountedCostPerSuccessUsd: null,
+    });
+
+    for (const replacement of [
+      { ...row, costUsd: null },
+      { ...row, costEvidence: ['unknown'] },
+      { ...row, heldUsd: 0.04 },
+      { ...row, status: 'behavior_failure' as const },
+    ]) {
+      const [single] = summarizeEvaluationCosts([row.model], [test], 1, [replacement]);
+      expect(single?.accountedCostPerSuccessUsd).toBeNull();
+    }
+    const [missingRow] = summarizeEvaluationCosts([row.model], [test], 2, [row]);
+    expect(missingRow?.accountedCostPerSuccessUsd).toBeNull();
+    const [verifiedZero] = summarizeEvaluationCosts([row.model], [test], 1, [
+      { ...row, costUsd: 0, costEvidence: ['provider_reported'] },
+    ]);
+    expect(verifiedZero?.accountedCostPerSuccessUsd).toBe(0);
+  });
+});
+
 describe('offline paired reasoning evidence', () => {
   const pairedFixture = () => {
     const shared = {
@@ -840,7 +1047,8 @@ describe('offline paired reasoning evidence', () => {
       (run: PairedReasoningRun) => (run.models = Array.from({ length: 13 }, (_, i) => `m${i}`)),
       (run: PairedReasoningRun) =>
         (run.models = ['optional-reasoning-model', 'optional-reasoning-model']),
-      (run: PairedReasoningRun) => (run.cases = Array.from({ length: 15 }, (_, i) => `c${i}`)),
+      (run: PairedReasoningRun) =>
+        (run.cases = Array.from({ length: MODEL_EVALUATION_CASES.length + 1 }, (_, i) => `c${i}`)),
       (run: PairedReasoningRun) => (run.cases = ['safe-draft', 'safe-draft']),
     ]) {
       const { defaultRun, disabledRun } = pairedFixture();
