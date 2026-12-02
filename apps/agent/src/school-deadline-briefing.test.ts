@@ -327,10 +327,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
           (agentId, ingestId, token, score, ...fences) => {
             const cutoff =
               currentFixture && extractSchoolFormDeadline(currentFixture.body.split('\n'));
-            const dates =
-              cutoff && !score.dates.some((item) => item.kind === 'school-notice')
-                ? [...score.dates, cutoff]
-                : score.dates;
+            const priorDates: unknown[] = Array.isArray(score.dates) ? score.dates : [];
+            const hasCutoff = priorDates.some(
+              (item) =>
+                item && typeof item === 'object' && 'kind' in item && item.kind === 'school-notice',
+            );
+            const dates = cutoff && !hasCutoff ? [...priorDates, cutoff] : score.dates;
             return prepare(agentId, ingestId, token, { ...score, dates }, ...fences);
           },
         );
