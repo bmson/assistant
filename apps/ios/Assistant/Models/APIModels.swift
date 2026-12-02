@@ -2773,10 +2773,13 @@ struct Commitment: Codable, Sendable, Identifiable {
     /// ISO-8601, or nil when the loop has no deadline.
     let dueAt: String?
     var status: String
+    var appointment: Bool? = nil
+    var rescheduled: Bool? = nil
 }
 
 struct CommitmentsResponse: Codable, Sendable {
     let commitments: [Commitment]
+    var closedCommitments: [Commitment]? = nil
 }
 
 struct CommitmentMutation: Encodable, Sendable {

@@ -2555,7 +2555,10 @@ final class AppModel {
         do {
             let response = try await client.commitments()
             guard connectionIsCurrent(client, version: version), edits.revision(for: [.commitments]) == revision else { return false }
-            edits.updateRemote(resources: [.commitments]) { $0.commitments = response.commitments }
+            edits.updateRemote(resources: [.commitments]) {
+                $0.commitments = response.commitments
+                $0.closedCommitments = response.closedCommitments ?? []
+            }
             return true
         } catch { return false }
     }
@@ -2590,6 +2593,7 @@ final class AppModel {
     }
 
     var cachedCommitments: [Commitment]? { edits.visible.commitments }
+    var cachedClosedCommitments: [Commitment] { edits.visible.closedCommitments }
 
     private func goalDraft(_ goal: GoalMutation) -> String {
         [goal.title, goal.description, "Priority: \(goal.priority)",
@@ -4040,6 +4044,7 @@ final class AppModel {
                 state.memoryLibraries = [:]
                 state.voiceProfile = nil
                 state.commitments = nil
+                state.closedCommitments = []
             }
             graphCache = [:]
             Task { [weak self] in await self?.refreshWorkspace(reportFailure: false) }

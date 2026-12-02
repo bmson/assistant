@@ -15,6 +15,8 @@ import type {
   RecoverableDirectIngest,
 } from '@assistant/persistence';
 import {
+  activeAppointmentCommitmentId,
+  appointmentCommitmentObservation,
   emailBookingKey,
   emailBookingObservationIsNewer,
   emailBookingOccurrenceId,
@@ -26,6 +28,7 @@ import {
   isValidEmailObserverPreparedResult,
   notificationDashboardMessageId,
   parseSignal,
+  planAppointmentCommitment,
   planDeliveryAdmission,
   prepareDeliverySignal,
   safeEmailObserverErrorCode,
@@ -41,6 +44,7 @@ import {
 import {
   agents,
   channelBindings,
+  commitments,
   contacts,
   conversations,
   emailBookingOccurrences,
@@ -2409,6 +2413,51 @@ export function createPostgresEmailSyncRepository(
                 .where(and(eq(signals.agentId, input.agentId), eq(signals.id, change.close.id)));
             }
           }
+        }
+        const appointment = appointmentCommitmentObservation(
+          ingest,
+          input,
+          ingest.emailContentProvenance ?? input.finalizedIngest.emailContentProvenance ?? null,
+        );
+        if (appointment) {
+          const [booking] = await txDb
+            .select()
+            .from(emailBookingOccurrences)
+            .where(eq(emailBookingOccurrences.id, appointment.id))
+            .for('update');
+          const activeId = activeAppointmentCommitmentId(booking ?? null, appointment.id);
+          const [commitment] = activeId
+            ? await txDb
+                .select()
+                .from(commitments)
+                .where(eq(commitments.id, activeId))
+                .for('update')
+            : [];
+          const plan = planAppointmentCommitment(
+            input.agentId,
+            appointment,
+            booking ?? null,
+            commitment ?? null,
+            {
+              id: sourceId,
+              conversationId:
+                input.source.kind === 'message' ? input.source.message.conversationId : null,
+            },
+            new Date(),
+          );
+          if (plan?.close) {
+            await txDb
+              .update(emailBookingOccurrences)
+              .set(plan.booking)
+              .where(eq(emailBookingOccurrences.id, appointment.id));
+            await txDb
+              .update(commitments)
+              .set(plan.close.patch)
+              .where(eq(commitments.id, plan.close.id));
+          } else if (plan?.open) {
+            await txDb.insert(emailBookingOccurrences).values(plan.booking);
+          }
+          if (plan?.open) await txDb.insert(commitments).values(plan.open);
         }
         const observerIds: string[] = [];
         for (const observer of snapshot) {
