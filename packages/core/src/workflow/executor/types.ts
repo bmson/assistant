@@ -147,6 +147,12 @@ export interface ExecutorDeps {
   importJobRepository?: ImportJobRepository;
   router: ModelRouter;
   estimatedCostInstallationId?: string;
+  /** Owner-selected read scope from the active installation configuration. */
+  personalReadSources?: {
+    holidayCalendarId?: string;
+    schoolCalendarIds?: readonly string[];
+    schoolSenders?: readonly string[];
+  };
   dispatcher: DispatcherPort;
   /** Workspace file store — required only for code jobs that read archives (imports). */
   workspace?: WorkspaceReader;
