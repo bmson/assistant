@@ -16,8 +16,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GET, POST } from '@/app/api/household-calendar-sharing/route';
 import { GET as callback } from '@/app/api/oauth/google-calendar/callback/route';
 import { HouseholdCalendarSharing } from '@/app/settings/household-calendar-sharing';
+import { createIsolatedTestDatabase } from '../../../scripts/isolated-test-database.fixture.js';
 import { recoverHouseholdCalendar } from '../../../scripts/recover-household-calendar.js';
-import { getDb } from './server';
 
 const fixture = vi.hoisted(() => ({
   service: vi.fn(),
@@ -87,7 +87,14 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
           createPostgresHouseholdCalendarConsentRepository,
           createPostgresPrivacyErasureRepository,
         } = await import('@assistant/db');
-        const db = getDb();
+        const installation = await createIsolatedTestDatabase();
+        cleanup = installation.close;
+        vi.stubEnv('DATABASE_URL', installation.databaseUrl);
+        vi.stubEnv('TEST_DATABASE_URL', installation.databaseUrl);
+        vi.stubEnv('ASSISTANT_TEST_TARGET_TOKEN', installation.token);
+        vi.stubEnv('ASSISTANT_TEST_TARGET_KIND', 'standard');
+        resetConfigForTest();
+        const db = installation.db;
         ownerId = await assertPostgresInstallationOwner(db);
         openRepository = (epoch) => createPostgresHouseholdCalendarConsentRepository(db, epoch);
         privacy = createPostgresPrivacyErasureRepository(db);
