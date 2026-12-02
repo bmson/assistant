@@ -88,7 +88,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | A15 | Each turn answers its own message                                      | 0     | M    | —          | in review (originating turns and independent read requests)   |
 | A16 | Weather plausibility                                                   | 0     | S    | —          | in review (daily, current and hourly snow evidence)           |
 | A17 | Texts only for urgent items                                            | 0     | S    | —          | in review (urgent SMS quota and retry checks)                 |
-| B1  | Calendar connection health and warning                                 | 1     | S    | —          | open                                                          |
+| B1  | Calendar connection health and warning                                 | 1     | S    | —          | in progress (scheduled grant check)                           |
 | B2  | Household calendar setup and classification                            | 1     | M    | B1         | Household, Work, School, Activity, Holidays and Ignore        |
 | B3  | Reliable iPhone calendar snapshots                                     | 1     | M    | —          | open                                                          |
 | B4  | iPhone Contacts import (opt-in)                                        | 4     | M    | C4         | open                                                          |
