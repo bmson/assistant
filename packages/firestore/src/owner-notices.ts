@@ -653,9 +653,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           : null;
       const schoolMoments = (school?.items ?? []).map((item) => {
         const momentKey = schoolDeadlineMomentKey(item);
-        const id = `pulse-moment:${createHash('sha256')
-          .update(JSON.stringify([this.agentId, momentKey]))
-          .digest('hex')}`;
+        const id = proactiveMomentDocumentId(this.agentId, momentKey);
         return { item, momentKey, id, ref: this.store.doc('proactiveMoments', id) };
       });
       const already = schoolMoments.length
