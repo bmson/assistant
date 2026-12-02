@@ -800,7 +800,7 @@ const coverageQuestionStart =
     .source;
 const pickupQuestion = new RegExp(
   [
-    `^(?:${coverageQuestionStart} (?:pick up child b|(?:cover|handle|do) ${schoolPickup})|who is available for ${schoolPickup})`,
+    `^(?:${coverageQuestionStart} (?:pick up child b(?: from school)?|(?:cover|handle|do) ${schoolPickup})|who is available for ${schoolPickup})`,
     `(?: at ${pickupTime})?`,
     /(?: on dec(?:\.|ember)? 9(?:,? 2026)?)?\?$/.source,
   ].join(''),
