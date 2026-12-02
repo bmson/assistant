@@ -16,6 +16,7 @@ import type {
 import type { OwnerEditorOperationRecord } from './owner-editor.js';
 import type { OwnerCorrection } from './owner-memory-correction.js';
 import type { OwnerMemoryWriteWitness } from './owner-memory-write-witness.js';
+import type { PayrollSourceState } from './payroll-source.js';
 import type { OwnerCallActionGrantUsage } from './phone-call-owner-action-grant.js';
 import type { SavedPlaceRecord } from './saved-places.js';
 import type { SchoolRhythmRecord } from './school-rhythm.js';
@@ -25,6 +26,7 @@ import type { WeeklyCarePlanRecord } from './weekly-care-plan.js';
 
 export interface Records {
   newsProfiles: NewsProfile;
+  payrollSources: { agentId: string; state: PayrollSourceState };
   newsFeedback: { agentId: string; rules: NewsFeedbackRule[] };
   derivedHealth: { agentId: string; state: unknown };
   weeklyCarePlans: { id: string; agentId: string; revision: string; record: WeeklyCarePlanRecord };

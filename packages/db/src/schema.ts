@@ -14,6 +14,7 @@ import type {
   OwnerEditorCommand,
   OwnerEditorTerminalResult,
   OwnerMemoryWriteWitness,
+  PayrollSourceState,
   Records,
   SavedPlaceDetails,
   Signal,
@@ -153,6 +154,13 @@ export const agents = pgTable('agents', {
   credentialRefs: jsonb('credential_refs').notNull().default({}),
   homeWeather: jsonb('home_weather').$type<HomeWeatherSettings>(),
   ...timestamps,
+});
+
+export const payrollSources = pgTable('payroll_sources', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => agents.id, { onDelete: 'cascade' }),
+  state: jsonb('state').$type<PayrollSourceState>().notNull(),
 });
 
 /** An owner-selected public feed. Missing rows and unsigned sources are inactive. */

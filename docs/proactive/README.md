@@ -72,6 +72,8 @@ G4 mail has a local Settings preview for a separately approved unread count. [Ho
 
 ## Status board
 
+The D7 signed payroll import requires a separately authorized source for one account and payroll originator. The morning briefing saves a private notice for a current settled deposit when the owner has opted in.
+
 Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 2–4 days, L 1–2 weeks.
 
 | ID  | Item                                                                   | Phase | Size | Depends on | Status                                                        |

@@ -34,6 +34,7 @@ const pinnedPredecessors = new Map([
   [162, 'dcb8727bf161591db53ceaf3e768ccdc8f48b862'],
   [163, 'b21488f8e3100910a2296d33e87a693b4f619b12'],
   [165, '7d83a66a4d59f7cb66b8be48ecb301d7bd8f9ed6'],
+  [166, '665cf0e2dee304bb5e66a536093cc665e96d490b'],
 ]);
 const publicPredecessor = pinnedPredecessors.get(candidateSchema);
 assert.ok(publicPredecessor);
@@ -403,6 +404,14 @@ const prior = () =>
   pgSql(`select jsonb_build_object(
   'settings',(select to_jsonb(p) from notification_prefs p where agent_id='${ownerId}'),
   'news',(select to_jsonb(p) from news_profiles p where agent_id='${ownerId}'),
+  ${
+    candidateSchema === 166
+      ? `
+    'derivedHealth',(select to_jsonb(p) from derived_health p where agent_id='${ownerId}'),
+    'newsFeedback',(select to_jsonb(p) from news_feedback p where agent_id='${ownerId}'),
+  `
+      : ''
+  }
   'moment',(select to_jsonb(p) from proactive_moments p where id='${priorMoment}'),
   'holds',(select jsonb_agg(to_jsonb(p) order by id) from proactive_pings p where id in ('${linked}','${unlinked}'))) as value`);
 const api = (path: string, body?: object) =>
@@ -602,6 +611,7 @@ try {
       [162, '3688f0148f33803e69c6d45a063c76e58dea346da644df64923ee3f6846983d0'],
       [163, '9fb98398bef56dde80ca41395f2d843ec559d41cadd333df37cd326ddba5adc8'],
       [165, '8abcb4ab072c94f51af8647dab95b6b1561608159dc4e2f7066f9f818634d7e9'],
+      [166, '6719b0785e074c712847d9c04993a3551aa3f467b1405bb26b2c3ea3e42f274b'],
     ]).get(candidateSchema),
   );
   await superDb.$client.unsafe(`create database "${dbName}"`);
@@ -630,6 +640,16 @@ try {
       ('${linked}','${ownerId}','ambient','out-of-band',false,'quiet-hours','${priorAt}','${priorMoment}'),
       ('${unlinked}','${ownerId}','ambient','out-of-band',false,'daily-cap','${priorAt}',null);
   `);
+  if (candidateSchema === 166) {
+    assert.equal(
+      (await pgSql("select to_regclass('public.payroll_sources') as relation"))[0]?.relation,
+      null,
+    );
+    await pgSql(`
+      insert into derived_health(agent_id,state) values('${ownerId}','{"fixture":"Harbor Vale"}');
+      insert into news_feedback(agent_id,rules) values('${ownerId}','[]');
+    `);
+  }
   const baseline = [...(await prior())];
   await output(`postgres-0${candidateSchema - 1}-populated.json`, {
     ledger: expected.slice(0, candidateSchema),
@@ -644,6 +664,17 @@ try {
     assert.equal(Number((await pgSql('select count(*) from derived_health'))[0]?.count), 0);
     assert.equal(Number((await pgSql('select count(*) from news_feedback'))[0]?.count), 0);
   }
+  const payrollRows = () =>
+    pgSql('select to_jsonb(p) as value from payroll_sources p order by agent_id');
+  let payrollBaseline: Awaited<ReturnType<typeof payrollRows>> | undefined;
+  if (candidateSchema === 166) {
+    assert.deepEqual([...(await payrollRows())], []);
+    await pgSql(
+      `insert into payroll_sources(agent_id,state) values('${ownerId}','{"grant":null,"records":{}}')`,
+    );
+    payrollBaseline = await payrollRows();
+    assert.equal(payrollBaseline.length, 1);
+  }
   await output(`postgres-0${candidateSchema}-upgrade.json`, {
     ledger: expected,
     baselineVerified: true,
@@ -652,6 +683,7 @@ try {
     await migrate('repeat', images.images.migration, images.sourceSha);
     assert.deepEqual([...(await ledger())], expected);
     assert.deepEqual([...(await prior())], baseline);
+    if (payrollBaseline) assert.deepEqual([...(await payrollRows())], [...payrollBaseline]);
     await output('postgres-ledger-repeat.json', {
       counts: [candidateSchema, candidateSchema + 1, candidateSchema + 1],
       ledger: expected,

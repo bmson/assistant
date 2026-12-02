@@ -55,6 +55,7 @@ import type {
 import type { NudgePolicyRepository } from './nudge-policy.js';
 import type { OwnerCardCompilationRepository } from './owner-card-compilation.js';
 import type { AmbientSnapshotRepository, OwnerContextRepository } from './owner-context.js';
+import type { PayrollSourceRepository } from './payroll-source.js';
 import type { ProactiveCanaryRepository } from './proactive-canaries.js';
 import type { ProfileContact } from './profile-people-read.js';
 import type { PulseRepository } from './pulse.js';
@@ -167,6 +168,7 @@ export interface ExecutionPersistence {
   readonly anomalyScan?: AnomalyScanRepository;
   /** Present where background producers post their dashboard copy portably. */
   readonly ownerNotices?: OwnerNoticeRepository;
+  readonly payrollSource?: (agentId: string) => PayrollSourceRepository;
   /** Present where producers record one-tap suggestions portably. */
   readonly suggestions?: SuggestionRepository;
   /** Present where the `briefing.compose` job has a portable adapter. */
