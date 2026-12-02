@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { readCalendarEvent } from './calendar.js';
+import { eveningCalendarChangesReader, readCalendarEvent } from './calendar.js';
 import type { GoogleClient } from './client.js';
 
 describe('authoritative calendar point read', () => {
@@ -45,4 +45,60 @@ describe('authoritative calendar point read', () => {
       ).rejects.toThrow();
     }
   });
+});
+
+it('discovers owned recurring exceptions outside the new date window and rechecks current access', async () => {
+  const source = {
+    id: 'owner@example.test',
+    accessRole: 'reader',
+    dataOwner: 'owner@example.test',
+  };
+  const moved = {
+    id: 'instance-1',
+    recurringEventId: 'series-1',
+    status: 'confirmed',
+    originalStartTime: { dateTime: '2026-11-02T02:00:00Z' },
+    start: { dateTime: '2026-11-03T17:00:00Z' },
+    end: { dateTime: '2026-11-03T18:00:00Z' },
+  };
+  const api = vi
+    .fn()
+    .mockResolvedValueOnce(source)
+    .mockResolvedValueOnce({ items: [moved], nextPageToken: 'next' })
+    .mockResolvedValueOnce({ items: [] })
+    .mockResolvedValueOnce(source)
+    .mockResolvedValueOnce(source)
+    .mockResolvedValueOnce(moved)
+    .mockResolvedValueOnce({ ...source, deleted: true });
+  const reader = eveningCalendarChangesReader({ api } as unknown as GoogleClient, source.id);
+  const signal = new AbortController().signal;
+  const result = await reader.list({ updatedSince: new Date('2026-10-01T00:00:00Z'), signal });
+  expect(result).toMatchObject({
+    complete: true,
+    events: [
+      {
+        calendarId: source.id,
+        eventId: moved.id,
+        originalStartTime: moved.originalStartTime.dateTime,
+        start: moved.start.dateTime,
+      },
+    ],
+  });
+  const firstPage = api.mock.calls[1]?.[0];
+  const secondPage = api.mock.calls[2]?.[0];
+  if (typeof firstPage !== 'string' || typeof secondPage !== 'string')
+    throw new Error('Expected two Calendar page requests');
+  const query = new URL(firstPage).searchParams;
+  expect(query.get('singleEvents')).toBe('false');
+  expect(query.get('showDeleted')).toBe('true');
+  expect(query.get('updatedMin')).toBe('2026-10-01T00:00:00.000Z');
+  expect(query.has('timeMin')).toBe(false);
+  expect(new URL(secondPage).searchParams.get('pageToken')).toBe('next');
+  await expect(
+    reader.current({ calendarId: 'other@example.test', eventId: moved.id, signal }),
+  ).resolves.toBeNull();
+  expect(api).toHaveBeenCalledTimes(4);
+  await expect(
+    reader.current({ calendarId: source.id, eventId: moved.id, signal }),
+  ).resolves.toBeNull();
 });

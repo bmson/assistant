@@ -39,6 +39,7 @@ import {
   briefingMessageKey,
   eveningPublicationIsCurrent,
   eveningPublicationKey,
+  eveningScheduleIsCurrent,
   eveningSourceIds,
   parseSignal,
   sameBriefingDelivery,
@@ -744,7 +745,8 @@ export async function postOwnerNoticeWithDecisionFence(
       if (saved) return { status: 'posted', ...saved, replayed: true };
     }
     const eveningKey =
-      input.evening && eveningPublicationKey(input.agentId, input.evening.tomorrow);
+      input.evening &&
+      eveningPublicationKey(input.agentId, input.evening.tomorrow, input.evening.calendar);
     if (input.evening && eveningKey) {
       const [saved] = await tx
         .select({ messageId: messages.id, conversationId: conversations.id })
@@ -754,7 +756,6 @@ export async function postOwnerNoticeWithDecisionFence(
           and(eq(messages.channelMessageId, eveningKey), eq(conversations.agentId, input.agentId)),
         );
       if (saved) return { status: 'posted', ...saved, replayed: true };
-      const expected = input.evening.commitment;
       const [owner] = await tx
         .select({ timezone: agents.timezone })
         .from(agents)
@@ -766,49 +767,64 @@ export async function postOwnerNoticeWithDecisionFence(
           and(eq(schedules.id, input.evening.scheduleId), eq(schedules.agentId, input.agentId)),
         )
         .for('share');
-      const [commitment] = await tx
-        .select()
-        .from(commitments)
-        .where(and(eq(commitments.id, expected.id), eq(commitments.agentId, input.agentId)))
-        .for('share');
-      const [conversation] = await tx
-        .select()
-        .from(conversations)
-        .where(
-          and(
-            eq(conversations.id, expected.conversationId),
-            eq(conversations.agentId, input.agentId),
-          ),
+      const stale = {
+        status: 'stale',
+        inactiveSuggestionSourceRefs: [],
+        inactiveSecurityIncidents: [],
+        inactiveDeliveryKeys: [],
+      } satisfies OwnerNoticeDecisionFenceResult;
+      const expected = input.evening.commitment;
+      if (!expected) {
+        if (
+          !eveningScheduleIsCurrent(
+            input.evening,
+            input.agentId,
+            owner?.timezone,
+            new Date(),
+            schedule,
+          )
         )
-        .for('share');
-      const sourceMessages = await tx
-        .select()
-        .from(messages)
-        .where(
-          and(
-            eq(messages.conversationId, expected.conversationId),
-            inArray(messages.id, eveningSourceIds(expected)),
-          ),
+          return stale;
+      } else {
+        const [commitment] = await tx
+          .select()
+          .from(commitments)
+          .where(and(eq(commitments.id, expected.id), eq(commitments.agentId, input.agentId)))
+          .for('share');
+        const [conversation] = await tx
+          .select()
+          .from(conversations)
+          .where(
+            and(
+              eq(conversations.id, expected.conversationId),
+              eq(conversations.agentId, input.agentId),
+            ),
+          )
+          .for('share');
+        const sourceMessages = await tx
+          .select()
+          .from(messages)
+          .where(
+            and(
+              eq(messages.conversationId, expected.conversationId),
+              inArray(messages.id, eveningSourceIds(expected)),
+            ),
+          )
+          .for('share');
+        if (
+          !eveningPublicationIsCurrent({
+            fence: input.evening,
+            agentId: input.agentId,
+            timeZone: owner?.timezone,
+            now: new Date(),
+            schedule,
+            commitment,
+            conversation,
+            messages: sourceMessages,
+          })
         )
-        .for('share');
-      if (
-        !eveningPublicationIsCurrent({
-          fence: input.evening,
-          agentId: input.agentId,
-          timeZone: owner?.timezone,
-          now: new Date(),
-          schedule,
-          commitment,
-          conversation,
-          messages: sourceMessages,
-        })
-      )
-        return {
-          status: 'stale',
-          inactiveSuggestionSourceRefs: [],
-          inactiveSecurityIncidents: [],
-          inactiveDeliveryKeys: [],
-        };
+          return stale;
+      }
     }
     const inactiveSuggestionSourceRefs: string[] = [];
     const pendingSuggestionWindows: Array<{

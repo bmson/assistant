@@ -113,15 +113,34 @@ export function eligibleEveningCommitment(
   );
 }
 
-export interface EveningPublicationFence {
+export interface EveningScheduleFence {
   scheduleId: string;
   timeZone: string;
   tomorrow: string;
-  commitment: EveningCommitment;
 }
 
-export function eveningPublicationKey(agentId: string, tomorrow: string): string {
-  return `evening-look-ahead:${agentId}:${tomorrow}`;
+export type EveningPublicationFence = EveningScheduleFence &
+  ({ commitment: EveningCommitment; calendar?: never } | { calendar: true; commitment?: never });
+
+export function eveningPublicationKey(agentId: string, tomorrow: string, calendar = false): string {
+  return `evening-look-ahead:${calendar ? 'calendar:' : ''}${agentId}:${tomorrow}`;
+}
+
+export function eveningScheduleIsCurrent(
+  fence: EveningScheduleFence,
+  agentId: string,
+  timeZone: unknown,
+  now: Date,
+  schedule: Records['schedules'] | undefined,
+): boolean {
+  return (
+    timeZone === fence.timeZone &&
+    nextCivilDay(ownerLocalDay(timeZone, now)) === fence.tomorrow &&
+    schedule?.enabled === true &&
+    schedule.id === fence.scheduleId &&
+    schedule.agentId === agentId &&
+    isBuiltInTomorrowCheck(schedule.name, schedule.taskTemplate)
+  );
 }
 
 /** Current source, privacy scope and schedule must all agree at the write boundary. */
@@ -138,12 +157,8 @@ export function eveningPublicationIsCurrent(input: {
   const { fence, agentId, timeZone, now, schedule, commitment, conversation, messages } = input;
   const expected = fence.commitment;
   if (
-    timeZone !== fence.timeZone ||
-    nextCivilDay(ownerLocalDay(timeZone, now)) !== fence.tomorrow ||
-    !schedule?.enabled ||
-    schedule.id !== fence.scheduleId ||
-    schedule.agentId !== agentId ||
-    !isBuiltInTomorrowCheck(schedule.name, schedule.taskTemplate) ||
+    !eveningScheduleIsCurrent(fence, agentId, timeZone, now, schedule) ||
+    !expected ||
     !commitment ||
     commitment.id !== expected.id ||
     commitment.agentId !== agentId ||
@@ -154,7 +169,7 @@ export function eveningPublicationIsCurrent(input: {
     commitment.dueAt.getTime() !== expected.dueAt?.getTime() ||
     commitment.title !== expected.title ||
     commitment.nextAction !== expected.nextAction ||
-    !eligibleEveningCommitment(commitment, now, timeZone, fence.tomorrow) ||
+    !eligibleEveningCommitment(commitment, now, fence.timeZone, fence.tomorrow) ||
     conversation?.id !== commitment.conversationId ||
     conversation.agentId !== agentId ||
     conversation.channel !== 'chat' ||
