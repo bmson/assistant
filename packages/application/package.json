@@ -56,7 +56,8 @@
     "./google-household-calendar": "./src/google-household-calendar.ts",
     "./household-handoff": "./src/household-handoff.ts",
     "./household-calendar-consent": "./src/household-calendar-consent.ts",
-    "./school-rhythm": "./src/school-rhythm.ts"
+    "./school-rhythm": "./src/school-rhythm.ts",
+    "./weekly-care-plan": "./src/weekly-care-plan.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

@@ -17,7 +17,7 @@ const oldContract = JSON.parse(
 const roles = ['agent', 'web', 'browser', 'code', 'processor'];
 function manifest(driver, version, selected = roles) {
   return createManifest({
-    release: 'schema-151-school-settings-fixture',
+    release: 'schema-152-weekly-care-fixture',
     imageRoot: 'registry/test',
     selected,
     digests: Object.fromEntries(roles.map((role) => [role, `sha256:${'a'.repeat(64)}`])),
@@ -27,11 +27,11 @@ function manifest(driver, version, selected = roles) {
   });
 }
 
-test('candidate images declare exact schema 151 for owner delivery receipts', () => {
-  assert.equal(deriveSchemaVersion('postgres', journal, contract), 151);
+test('candidate images declare exact schema 152 for the weekly care plan migration', () => {
+  assert.equal(deriveSchemaVersion('postgres', journal, contract), 152);
   assert.equal(deriveSchemaVersion('firestore', journal, contract), 1);
   assert.deepEqual(
-    journal.entries.slice(142).map(({ tag }) => tag),
+    journal.entries.slice(-11).map(({ tag }) => tag),
     [
       '0142_signal_store',
       '0143_google_household_calendar_choices',
@@ -43,14 +43,15 @@ test('candidate images declare exact schema 151 for owner delivery receipts', ()
       '0149_household_calendar_consents',
       '0150_school_rhythms',
       '0151_commitment_digest_mentions',
+      '0152_weekly_care_plans',
     ],
   );
-  assert.equal(validateManifest(manifest('postgres', 151)), true);
+  assert.equal(validateManifest(manifest('postgres', 152)), true);
   assert.equal(validateManifest(manifest('firestore', 1)), true);
   for (const role of roles) {
-    assert.deepEqual(contract.components[role].schema.postgres, { min: 151, max: 151 });
+    assert.deepEqual(contract.components[role].schema.postgres, { min: 152, max: 152 });
     assert.deepEqual(contract.components[role].schema.firestore, { min: 1, max: 1 });
-    for (const prior of [142, 143, 144, 145, 146, 147, 148, 149, 150, 152])
+    for (const prior of [142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 153])
       assert.throws(() => validateManifest(manifest('postgres', prior, [role])), /incompatible/);
   }
 });
@@ -74,7 +75,7 @@ test('schema 149 extends the frozen canonical journal and snapshot', async () =>
   assert.equal(JSON.parse(current).prevId, JSON.parse(previous).id);
 });
 
-test('schema 150 extends the frozen canonical journal and snapshot', async () => {
+test('schema 150 extends the frozen Calendar consent prefix', async () => {
   const hash = (source) => createHash('sha256').update(source).digest('hex');
   const drizzle = new URL('../../packages/db/drizzle/', import.meta.url);
   const [previous, current, sql] = await Promise.all([
@@ -104,7 +105,7 @@ test('schema 151 appends only the frozen owner delivery receipt', async () => {
   assert.equal(hash(current), '1feae14c4f6befa3d72ee1d23c9faaadf16300d61ec4942fa6e8feca42382902');
   assert.equal(hash(sql), '6ae218468f39523cb9081d2e5d553a5d5a67e48e470897f9b7020e4ff5362ab4');
   assert.equal(JSON.parse(current).prevId, JSON.parse(previous).id);
-  assert.deepEqual(journal.entries.slice(151), [
+  assert.deepEqual(journal.entries.slice(151, 152), [
     {
       idx: 151,
       version: '7',
@@ -113,6 +114,25 @@ test('schema 151 appends only the frozen owner delivery receipt', async () => {
       breakpoints: true,
     },
   ]);
+});
+
+test('schema 152 extends the immutable 151 journal and snapshot', async () => {
+  const hash = (source) => createHash('sha256').update(source).digest('hex');
+  const drizzle = new URL('../../packages/db/drizzle/', import.meta.url);
+  const [previous, current, sql] = await Promise.all([
+    readFile(new URL('meta/0151_snapshot.json', drizzle)),
+    readFile(new URL('meta/0152_snapshot.json', drizzle)),
+    readFile(new URL('0152_weekly_care_plans.sql', drizzle)),
+  ]);
+  const prefix = { ...journal, entries: journal.entries.slice(0, 152) };
+  assert.equal(
+    hash(JSON.stringify(prefix)),
+    'd2e6eb4f9ac5d9c4838935f1fab6433e1469ed6ffbe92d877837ab3c239a24af',
+  );
+  assert.equal(hash(previous), '1feae14c4f6befa3d72ee1d23c9faaadf16300d61ec4942fa6e8feca42382902');
+  assert.equal(hash(current), 'f0cb83f4ed21c865b14053441b43597d77a903a263ac46c37a01085cacdc5a6e');
+  assert.equal(hash(sql), 'd39f313f6fd29ab38138a23d0cfe71a545dff6d86343fd08f22cc6e57a4094ad');
+  assert.equal(JSON.parse(current).prevId, JSON.parse(previous).id);
 });
 
 test('each mixed Firestore pair fails even though both images read schema 1', () => {
@@ -134,27 +154,27 @@ test('each mixed Firestore pair fails even though both images read schema 1', ()
   assert.equal(validateManifest(webOnly, { ...liveAgent, liveAgentApi: 3 }), true);
 });
 
-test('schema 151 rejects mixed and undeclared candidate pairs', () => {
+test('schema 152 rejects mixed and undeclared candidate pairs', () => {
   for (const role of ['agent', 'web']) {
-    const mixed = manifest('postgres', 151, ['agent', 'web']);
+    const mixed = manifest('postgres', 152, ['agent', 'web']);
     mixed.components[role].schema = { min: 144, max: 144 };
-    assert.throws(() => validateManifest(mixed), /incompatible with postgres schema 151/);
+    assert.throws(() => validateManifest(mixed), /incompatible with postgres schema 152/);
 
-    const undeclared = manifest('postgres', 151, ['agent', 'web']);
+    const undeclared = manifest('postgres', 152, ['agent', 'web']);
     undeclared.components[role].schema = {};
     assert.throws(() => validateManifest(undeclared), /lacks a declared postgres schema range/);
-    undeclared.components[role].schema = { min: 151, max: 151 };
+    undeclared.components[role].schema = { min: 152, max: 152 };
     delete undeclared.components[role].apiContract;
     assert.throws(() => validateManifest(undeclared), /lacks a declared service API contract/);
   }
-  const webOnly = manifest('postgres', 151, ['web']);
+  const webOnly = manifest('postgres', 152, ['web']);
   assert.throws(() => validateManifest(webOnly), /requires proven live-agent/);
   assert.throws(
     () =>
       validateManifest(webOnly, {
         liveAgentApi: 3,
-        liveAgentSchemaMin: 145,
-        liveAgentSchemaMax: 145,
+        liveAgentSchemaMin: 143,
+        liveAgentSchemaMax: 143,
       }),
     /incompatible with the live agent schema/,
   );
@@ -194,7 +214,7 @@ function preflight(driver, agentSchema, webSchema, agentApi, webApi) {
     }
     release_preflight_compatibility agent,web
   `,
-      'schema-151-preflight',
+      'schema-152-preflight',
       preflightPath,
     ],
     {
@@ -214,21 +234,26 @@ function preflight(driver, agentSchema, webSchema, agentApi, webApi) {
 
 test('ordinary release preflight requires both live roles to declare the target schema and peer API', () => {
   for (const [agentSchema, webSchema] of [
-    [150, 151],
+    [147, 152],
+    [152, 147],
+    [148, 152],
+    [152, 148],
+    [149, 152],
+    [150, 152],
+    [152, 150],
     [151, 152],
     [152, 151],
-    [149, 151],
-    [151, 149],
-    [148, 151],
-    [151, 148],
-    [undefined, 151],
-    [151, undefined],
+    [153, 152],
+    [152, 153],
+    [152, 149],
+    [undefined, 152],
+    [152, undefined],
   ]) {
     const closed = preflight('postgres', agentSchema, webSchema, 3, 3);
     assert.equal(closed.status, 1, closed.stderr);
-    assert.match(closed.stderr, /does not declare compatibility with postgres schema 151/);
+    assert.match(closed.stderr, /does not declare compatibility with postgres schema 152/);
   }
-  const accepted = preflight('postgres', 151, 151, 3, 3);
+  const accepted = preflight('postgres', 152, 152, 3, 3);
   assert.equal(accepted.status, 0, accepted.stderr);
 
   for (const [agentApi, webApi] of [

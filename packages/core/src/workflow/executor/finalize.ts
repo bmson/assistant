@@ -19,6 +19,7 @@ import {
   chatReplyOrigin,
   finalChannelDelivery,
   finalChannelDeliveryReport,
+  WeeklyCarePlanChanged,
 } from '@assistant/persistence';
 import type { ModelMessage } from 'ai';
 import { z } from 'zod';
@@ -231,6 +232,7 @@ async function persistFinalConversationOnce(
   contractNotice?: boolean,
   cues?: Cue[],
   responseCards?: Record<string, unknown>[],
+  weeklyCareFences?: PendingFinal['weeklyCareFences'],
 ): Promise<boolean | null> {
   let conversationId = task.conversationId;
   let body = text;
@@ -262,13 +264,17 @@ async function persistFinalConversationOnce(
       replyOrigin: chatReplyOrigin(task),
     }),
     text: body,
+    weeklyCareFences,
   };
   // Stop may have revoked the lease while the existence lookup was awaiting.
   // Recheck immediately before starting this write; an already-started append
   // cannot be undone, and this does not make the cross-service boundary atomic.
   if (!(await canAppend())) return null;
   if (messageRepository) await messageRepository.append(message);
-  else await persistMessage(db, message);
+  else {
+    if (weeklyCareFences?.length) throw new WeeklyCarePlanChanged();
+    await persistMessage(db, message);
+  }
   return true;
 }
 
@@ -339,19 +345,34 @@ export async function finalizePendingResponse(
     (checkpointState ?? taskState(task)).recall ?? undefined,
   );
   const evidence = executionEvidence(deps);
-  const conversationDelivered = await persistFinalConversationOnce(
-    evidence,
-    deps.persistence?.messages,
-    deps.persistence?.notifications ?? createPostgresNotificationsConversationRepository(deps.db),
-    deps.db,
-    task,
-    pending.text,
-    () => renewTaskLease(deps.persistence?.tasks ?? deps.db, task),
-    recallSources,
-    pending.contractNotice,
-    pending.cues,
-    pending.responseCards,
-  );
+  const appendFinal = () =>
+    persistFinalConversationOnce(
+      evidence,
+      deps.persistence?.messages,
+      deps.persistence?.notifications ?? createPostgresNotificationsConversationRepository(deps.db),
+      deps.db,
+      task,
+      pending.text,
+      () => renewTaskLease(deps.persistence?.tasks ?? deps.db, task),
+      recallSources,
+      pending.contractNotice,
+      pending.cues,
+      pending.responseCards,
+      pending.weeklyCareFences,
+    );
+  let conversationDelivered: boolean | null;
+  try {
+    conversationDelivered = await appendFinal();
+  } catch (error) {
+    if (!(error instanceof WeeklyCarePlanChanged)) throw error;
+    const state = checkpointState ?? taskState(task);
+    pending.text =
+      'Coverage unverified. The weekly care plan changed before this answer was saved.';
+    pending.weeklyCareFences = undefined;
+    state.pendingFinal = pending;
+    if (!(await checkpointTask(deps.persistence?.tasks ?? deps.db, task, state))) return LOST_LEASE;
+    conversationDelivered = await appendFinal();
+  }
   if (conversationDelivered === null) return LOST_LEASE;
 
   // Check cancellation/reclaim immediately before the external side effect.

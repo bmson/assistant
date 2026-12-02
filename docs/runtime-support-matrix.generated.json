@@ -3,15 +3,15 @@
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
     "packages/config/src/index.ts": "8ab2de2e511b4e6bb29dcc07c743d767a51d403bc617efa92b4fc1086d397701",
-    "apps/agent/src/deps.ts": "3c1fae52fc0a794e9ba697b0e589da8367dec5cb64ba9bcbe180ca7ce2da050e",
+    "apps/agent/src/deps.ts": "4405f9c198f86ae4ef5a5d06cd2c4a78c3d8ac1ca3f4bf665832c5e2c0cd0ea3",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "23db45809e7e500e9767937ff8d80b888c9095337c77f1abcd01b9c96229bffd",
+    "apps/web/lib/server.ts": "58ed97458c44a5afdb840ba77df8c590de3bc1db2905a2abbdf7588a0b0261f7",
     "apps/web/proxy.ts": "78eab83852bc81a6e3cb1535c705134a69dfddc304c97a8da9a7ec04be33b318",
-    "packages/db/drizzle/meta/_journal.json": "7bc34078596152a894427243f23ac0ab644c753e09a1e25f790afa4d7e9b39b0",
-    "infra/gcp/release-contracts.json": "cc0e297d47ff534a63207b0504bbc7345b33fb93871f18efb00cec939a4675f2"
+    "packages/db/drizzle/meta/_journal.json": "716c280555dbc54bc2edb949a4fc3a101c6f80a67546bc9dbd5205a8d8dc3f7c",
+    "infra/gcp/release-contracts.json": "045a8a9852d84da0c9026fa077370523f42c0e7134e1ae3cbe8ea9ab53468d11"
   },
-  "latestPostgresMigration": "0151_commitment_digest_mentions",
-  "postgresSchemaVersion": 151,
+  "latestPostgresMigration": "0152_weekly_care_plans",
+  "postgresSchemaVersion": 152,
   "releaseContracts": {
     "agent": {
       "apiContract": 3,
@@ -20,8 +20,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 151,
-        "max": 151
+        "min": 152,
+        "max": 152
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -32,8 +32,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 151,
-        "max": 151
+        "min": 152,
+        "max": 152
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -44,8 +44,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 151,
-        "max": 151
+        "min": 152,
+        "max": 152
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -56,8 +56,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 151,
-        "max": 151
+        "min": 152,
+        "max": 152
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -68,8 +68,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 151,
-        "max": 151
+        "min": 152,
+        "max": 152
       },
       "currentPostgresSchemaCompatible": true
     }
@@ -243,7 +243,7 @@
     },
     "apps/web/app/api/mobile/v1/connections/google-calendar/household/route.ts": {
       "methods": ["GET", "PUT"],
-      "sha256": "33b23fc8e367195ba8da8913fcb97918b5fcfa92a9c3e5acd9ff9dd11a0b20eb"
+      "sha256": "9135bf112cf1b3536a0d1779c5df6e7c8d6dd9ad85e3876ba9e4afd4fc340300"
     },
     "apps/web/app/api/mobile/v1/connections/google-calendar/route.ts": {
       "methods": ["DELETE", "GET"],

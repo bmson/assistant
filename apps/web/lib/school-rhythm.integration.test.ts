@@ -20,16 +20,19 @@ const work = 'work@example.test';
 function mobile({
   body,
   child,
+  careWeek,
   version = '4',
   authed = true,
 }: {
   body?: object;
   child?: string;
+  careWeek?: string;
   version?: string;
   authed?: boolean;
 } = {}) {
   const endpoint = new URL(url);
   if (child) endpoint.searchParams.set('schoolChildId', child);
+  if (careWeek) endpoint.searchParams.set('careWeek', careWeek);
   return new Request(endpoint, {
     method: body ? 'PUT' : 'GET',
     headers: {
@@ -256,6 +259,44 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(await connection.get(ownerId)).toEqual(priorPicker);
         expect(await connection.getHousehold?.(ownerId)).toEqual(priorAttribution);
         expect(saved).toMatchObject({ revision: expect.any(String), settings, active: true });
+        const upcoming = new Date();
+        upcoming.setUTCDate(upcoming.getUTCDate() + ((8 - upcoming.getUTCDay()) % 7 || 7));
+        const careWeek = upcoming.toISOString().slice(0, 10);
+        upcoming.setUTCDate(upcoming.getUTCDate() + 4);
+        const friday = upcoming.toISOString().slice(0, 10);
+        const care = await checked(await GET(mobile({ child, careWeek })));
+        expect(care).toMatchObject({
+          editable: true,
+          days: null,
+          revision: null,
+          schoolRevision: saved.revision,
+        });
+        const confirm = {
+          schoolChildId: child,
+          careWeek,
+          expectedRevision: null,
+          schoolRevision: saved.revision,
+          days: [{ date: friday, kind: 'confirmed', camp: null, ownerCare: null }],
+        };
+        const recorded = await checked(await PUT(mobile({ body: confirm })));
+        expect(recorded.days).toEqual(confirm.days);
+        expect((await GET(mobile({ child, careWeek, authed: false }))).status).toBe(401);
+        expect((await PUT(mobile({ body: confirm }))).status).toBe(409);
+        expect(await checked(await GET(mobile({ child, careWeek })))).toMatchObject(recorded);
+        const withdrawn = await checked(
+          await PUT(
+            mobile({
+              body: {
+                ...confirm,
+                expectedRevision: recorded.revision,
+                days: null,
+              },
+            }),
+          ),
+        );
+        expect(withdrawn).toMatchObject({ days: null, revision: expect.any(String) });
+        expect(withdrawn.revision).not.toBe(recorded.revision);
+
         expect(await reopen()).toEqual(saved);
         expect(saved.schoolId).toEqual(expect.any(String));
         expect(saved.schoolId).not.toBe(placeId);

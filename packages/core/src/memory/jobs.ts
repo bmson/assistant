@@ -101,6 +101,7 @@ export type CodeJobName =
   | 'email.extract'
   | 'reminder.notify'
   | 'briefing.compose'
+  | 'weekly-review.compose'
   | 'memory.consolidate'
   | 'memory.sweep_loops'
   | 'memory.graph_sync'
@@ -127,6 +128,7 @@ const CODE_JOBS: ReadonlySet<string> = new Set([
   'email.extract',
   'reminder.notify',
   'briefing.compose',
+  'weekly-review.compose',
   'memory.consolidate',
   'memory.sweep_loops',
   'memory.graph_sync',
@@ -178,6 +180,7 @@ const FIRESTORE_PORTABLE_CODE_JOBS: ReadonlySet<string> = new Set([
   'memory.consolidate',
   'memory.graph_sync',
   'briefing.compose',
+  'weekly-review.compose',
   'chat.segment',
   'ambient.refresh',
   'health.monitor',
@@ -274,6 +277,7 @@ export async function runCodeJob(
     importJobRepository?: ImportJobRepository;
     heartbeat?: () => Promise<void>;
     repairRepositoryReader?: RepairRepositoryReader;
+    weeklyReviewJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
     /**
      * Supplied by the composition root: returns a completion summary when the
      * module owning this job is not installed. A job queued before its module
@@ -620,6 +624,11 @@ export async function runCodeJob(
         summary: pulseSummary(await runPulse(deps, { taskId: task.id, agentId: task.agentId })),
         pulseCompleted: true,
       };
+    }
+    case 'weekly-review.compose': {
+      await deps.heartbeat?.();
+      if (!deps.weeklyReviewJob) throw new Error('Weekly review job is unavailable');
+      return deps.weeklyReviewJob(task);
     }
     case 'briefing.compose': {
       await deps.heartbeat?.();

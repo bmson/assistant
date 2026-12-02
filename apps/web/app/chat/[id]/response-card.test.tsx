@@ -1329,6 +1329,29 @@ describe('ResponseCards', () => {
     expect(html).toContain('2 additional events are not shown.');
   });
 
+  it('renders the weekly review range and care limitation', () => {
+    const card = {
+      kind: 'briefing',
+      id: 'weekly-demo',
+      review: 'weekly',
+      date: '2026-03-30 to 2026-04-05',
+      timeZone: 'America/Los_Angeles',
+      lead: 'Some care coverage could not be verified.',
+      sections: [
+        {
+          type: 'attention',
+          title: 'Week-ahead logistics',
+          items: [{ title: 'Child A · Early pickup', detail: 'Tue, Mar 31, 12:30 PM.' }],
+        },
+      ],
+    };
+    expect(rendersAllCards([card])).toBe(true);
+    const html = render(card);
+    expect(html).toContain('Weekly review · 2026-03-30 to 2026-04-05');
+    expect(html).toContain(card.lead);
+    expect(html).toContain('Child A · Early pickup');
+  });
+
   it('shows only valid positive agenda omission counts', () => {
     const renderOmitted = (omittedCount: unknown) =>
       render({
