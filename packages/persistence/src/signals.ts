@@ -1,10 +1,16 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { admittedBillEmailEvidence } from './bill-email-evidence.js';
+import {
+  type InvitationSignal,
+  invitationSignalFields,
+  invitationSignalId,
+  validInvitationSignal,
+} from './invitation-signal.js';
 import type { Records } from './records.js';
 import { extractDeliveryEmailEvidence } from './rescheduled-delivery.js';
 
-type SignalFields = {
+export type SignalFields = {
   version: 1;
   id: string;
   agentId: string;
@@ -32,7 +38,7 @@ export type DeliverySignal = SignalFields & {
   replaces: string | null;
 };
 
-export type Signal = BillSignal | DeliverySignal;
+export type Signal = BillSignal | DeliverySignal | InvitationSignal;
 
 const signalId = z.string().regex(/^[a-f0-9]{64}$/);
 const signalInstant = z.string().datetime({ precision: 3 });
@@ -66,14 +72,17 @@ const storedSignal = z.discriminatedUnion('kind', [
     signatureRequired: z.boolean().nullable(),
     replaces: signalId.nullable(),
   }),
+  signalFields.extend(invitationSignalFields),
 ]);
 
 export function parseSignal(value: unknown): Signal {
   const signal = storedSignal.parse(value);
   const expectedId =
-    signal.kind === 'delivery'
-      ? deliverySignalId(signal)
-      : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
+    signal.kind === 'invitation'
+      ? invitationSignalId(signal)
+      : signal.kind === 'delivery'
+        ? deliverySignalId(signal)
+        : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
   if (
     signal.id !== expectedId ||
     JSON.stringify(signal.subjectPersonIds) !==
@@ -81,6 +90,7 @@ export function parseSignal(value: unknown): Signal {
     (signal.validTo === null) !== (signal.supersededBy === null) ||
     (signal.validTo !== null && signal.validTo <= signal.validFrom) ||
     (signal.kind === 'payment' && signal.supersededBy !== null) ||
+    (signal.kind === 'invitation' && !validInvitationSignal(signal)) ||
     (signal.kind === 'delivery' &&
       (signal.at !== deliveryDayKey(signal.deliveryDate) ||
         signal.previousDeliveryDate === signal.deliveryDate ||
@@ -184,7 +194,8 @@ export function planSignalWrite(
       throw new Error('Bill already superseded');
   }
 
-  if (existing?.kind === 'delivery') throw new Error('Conflicting replay for signal');
+  if (existing && existing.kind !== 'bill' && existing.kind !== 'payment')
+    throw new Error('Conflicting replay for signal');
   if (existing) {
     // Equivalent evidence retains the first admitted source and validity. JSONB can reorder keys.
     const matches = [
