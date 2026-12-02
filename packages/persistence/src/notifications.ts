@@ -1,4 +1,5 @@
 import type { BriefingDelivery } from './briefing-delivery.js';
+import type { HouseholdHandoffPublication } from './household-handoff.js';
 /**
  * The owner's Notifications chat: where background work without a chat of its
  * own reports. It is created on first use, and concurrent first uses converge
@@ -55,10 +56,17 @@ export interface OwnerNoticeDecisionFenceInput {
   requiredSuggestionSourceRefs: readonly string[];
   deliveries?: readonly BriefingDelivery[];
   securityIncidents: readonly { incidentId: string; revision: number }[];
+  householdHandoff?: HouseholdHandoffPublication;
 }
 
 export type OwnerNoticeDecisionFenceResult =
-  | { status: 'posted'; conversationId: string; messageId?: string; replayed?: boolean }
+  | {
+      status: 'posted';
+      conversationId: string;
+      messageId?: string;
+      replayed?: boolean;
+      householdHandoffPublished?: boolean;
+    }
   | {
       status: 'stale';
       inactiveSuggestionSourceRefs: string[];
