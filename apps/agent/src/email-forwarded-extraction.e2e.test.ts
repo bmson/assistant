@@ -7,12 +7,15 @@ import {
   createPostgresExecutionPersistence,
   type Db,
   emailIngest,
+  emailObserverSources,
   memories,
+  messages,
 } from '@assistant/db';
 import { createFirestoreExecutionPersistence } from '@assistant/firestore';
 import { type EmailSyncDeps, processMessage } from '@assistant/modules';
 import {
   type ExecutionPersistence,
+  emailIngestReadable,
   embeddingSpaceIdentityKey,
   taskActivityDiagnostics,
 } from '@assistant/persistence';
@@ -24,6 +27,11 @@ import {
 } from '../../../packages/core/src/proactive/pipeline-health.js';
 import { runAssistantHealthMonitor } from '../../../packages/core/src/workflow/health-monitor.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import { googleDurableEmailObservers } from '../../../packages/modules/src/google/durable-email-observers.js';
+import {
+  readFirestoreMailCensus,
+  readPostgresMailCensus,
+} from '../../../scripts/mail-pipeline-census.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
 const SPACE = {
@@ -46,9 +54,11 @@ function noSql(): Db {
 }
 
 for (const driver of ['postgres', 'firestore'] as const) {
-  it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
-    `${driver}: forwarded mail reaches scheduled extraction, and unfinished intake alerts once per day`,
-    async () => {
+  it
+    .skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)
+    .each(['direct', 'forwarded'] as const)(
+    `${driver}: %s mail reaches scheduled extraction, and unfinished intake alerts once per day`,
+    async (mode) => {
       const id = randomUUID();
       const channelMessageId = `gmail:${id}`;
       const agentEmail = 'assistant@example.test';
@@ -60,9 +70,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
         let persistence: ExecutionPersistence;
         if (store) {
           persistence = createFirestoreExecutionPersistence(store, agentId, SPACE);
-          await store
-            .doc('agents', agentId)
-            .set({ id: agentId, email: agentEmail, name: 'Synthetic assistant', timezone: 'UTC' });
+          await store.doc('agents', agentId).set({
+            id: agentId,
+            email: agentEmail,
+            name: 'Synthetic assistant',
+            timezone: 'UTC',
+          });
         } else {
           persistence = {
             ...createPostgresExecutionPersistence(db),
@@ -78,7 +91,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
           'Booking QX42 is confirmed. The shuttle leaves the test station at 08:15 UTC on 3 April 2027.';
         const extractedFact = `Synthetic booking ${id} leaves the test station at 08:15 UTC.`;
         const object = vi.fn(
-          async (role: string, input: { schema: { parse(value: unknown): unknown } }) => ({
+          async (
+            role: string,
+            input: { prompt: string; schema: { parse(value: unknown): unknown } },
+          ) => ({
             ok: true,
             modelId: 'fixture',
             degraded: false,
@@ -129,7 +145,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
           config: {
             ASSISTANT_MODULES: ['google'],
             GMAIL_SYNC_ENABLED: 'true',
-            EMAIL_INGEST_MODE: 'forwarded',
+            EMAIL_INGEST_MODE: mode,
+            PROACTIVE_CARDS_ENABLED: false,
+            GENERATIVE_CARDS_ENABLED: false,
             EMAIL_INGEST_IMPORTANCE_THRESHOLD: 3,
             EMAIL_INGEST_NOTIFY_THRESHOLD: 5,
             EMAIL_INGEST_MAX_TRIAGE_PER_DAY: 40,
@@ -139,11 +157,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
             api: vi.fn(async () => ({
               id,
               threadId: `thread-${id}`,
-              labelIds: [],
+              labelIds: mode === 'direct' ? ['INBOX'] : [],
               payload: {
                 mimeType: 'text/plain',
                 headers: [
-                  { name: 'From', value: 'bookings@example.test' },
+                  {
+                    name: 'From',
+                    value: mode === 'direct' ? 'no-reply@example.test' : 'bookings@example.test',
+                  },
                   { name: 'Subject', value: 'Synthetic shuttle booking' },
                   { name: 'Message-ID', value: `<${id}@example.test>` },
                   {
@@ -159,20 +180,16 @@ for (const driver of ['postgres', 'firestore'] as const) {
           observeInboundEmail: vi.fn(async () => {}),
         };
 
-        const readIngest = async () =>
+        if (mode === 'direct') {
+          emailDeps.durableEmailObservers = googleDurableEmailObservers(emailDeps.googleClient);
+        }
+
+        const readIngest = async (key = channelMessageId) =>
           store
             ? (
-                await store
-                  .collection('emailIngest')
-                  .where('channelMessageId', '==', channelMessageId)
-                  .get()
+                await store.collection('emailIngest').where('channelMessageId', '==', key).get()
               ).docs[0]?.data()
-            : (
-                await db
-                  .select()
-                  .from(emailIngest)
-                  .where(eq(emailIngest.channelMessageId, channelMessageId))
-              )[0];
+            : (await db.select().from(emailIngest).where(eq(emailIngest.channelMessageId, key)))[0];
         const diagnosticTaskIds: string[] = [];
         const monitor = async (now: Date) => {
           const { task } = await persistence.tasks.createTask({
@@ -202,12 +219,64 @@ for (const driver of ['postgres', 'firestore'] as const) {
         };
         expect(await monitor(new Date())).toMatchObject({ signals: [], notified: false });
         expect(await processMessage(emailDeps, agentId, agentEmail, new Map(), id)).toBe('skipped');
-        expect(await readIngest()).toMatchObject({
-          pipelineStage: 'complete',
+        const admitted = await readIngest();
+        if (!admitted?.admittedSourceId) throw new Error('Mail source was not admitted');
+        const sourceId = admitted.admittedSourceId;
+        expect(admitted).toMatchObject({
+          pipelineStage: mode === 'direct' ? 'message_persisted' : 'complete',
+          channelMessageId,
+          providerMessageId: id,
+          sourceMessageId: `<${id}@example.test>`,
           extractedAt: null,
           category: 'travel',
           importance: 2,
         });
+        expect(emailIngestReadable(admitted)).toBe(true);
+        if (mode === 'direct') {
+          expect(admitted).toMatchObject({
+            authenticated: true,
+            scoreStatus: 'prepared',
+            admittedSourceKind: 'automated_source',
+          });
+          const source = store
+            ? (await store.doc('emailObserverSources', sourceId).get()).data()
+            : (
+                await db
+                  .select()
+                  .from(emailObserverSources)
+                  .where(eq(emailObserverSources.id, sourceId))
+              )[0];
+          expect(source).toMatchObject({
+            id: sourceId,
+            agentId,
+            channelMessageId,
+            sourceKey: channelMessageId,
+            body: syntheticBody,
+          });
+        } else {
+          const source = store
+            ? (
+                await store
+                  .collection('messages')
+                  .where('channelMessageId', '==', channelMessageId)
+                  .get()
+              ).docs[0]?.data()
+            : (
+                await db
+                  .select()
+                  .from(messages)
+                  .where(eq(messages.channelMessageId, channelMessageId))
+              )[0];
+          expect(admitted).toMatchObject({
+            admittedSourceKind: 'message',
+          });
+          expect(source).toMatchObject({
+            id: sourceId,
+            channelMessageId,
+            conversationId: admitted.conversationId,
+            text: expect.stringContaining(syntheticBody),
+          });
+        }
         expect(emailDeps.notifyOwner).not.toHaveBeenCalled();
 
         async function runScheduled(job: 'email.extract' | 'health.monitor') {
@@ -220,7 +289,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
           return { ...(await executeTask(deps, task.id)), taskId: task.id };
         }
 
-        expect(await runScheduled('email.extract')).toMatchObject({
+        const extraction = await runScheduled('email.extract');
+        expect(extraction).toMatchObject({
           outcome: 'done',
           detail: expect.stringContaining('1 saved (1 recallable, 0 awaiting review)'),
         });
@@ -232,14 +302,17 @@ for (const driver of ['postgres', 'firestore'] as const) {
                 .where('agentId', '==', agentId)
                 .where('content', '==', extractedFact)
                 .get()
-            ).size
-          : (
-              await db
-                .select()
-                .from(memories)
-                .where(and(eq(memories.agentId, agentId), eq(memories.content, extractedFact)))
-            ).length;
-        expect(saved).toBe(1);
+            ).docs.map((document) => document.data())
+          : await db
+              .select()
+              .from(memories)
+              .where(and(eq(memories.agentId, agentId), eq(memories.content, extractedFact)));
+        expect(saved).toMatchObject([
+          { source: 'email-ingest', sourceTaskId: extraction.taskId, quarantined: false },
+        ]);
+        const extractions = object.mock.calls.filter(([role]) => role === 'extract');
+        expect(extractions).toHaveLength(1);
+        expect(extractions[0]?.[1].prompt).toContain(syntheticBody);
         expect(await runScheduled('email.extract')).toMatchObject({
           outcome: 'done',
           detail: expect.stringContaining('from 0 message(s)'),
@@ -319,6 +392,18 @@ for (const driver of ['postgres', 'firestore'] as const) {
           mailExtraction24hState: 'processed',
         });
 
+        const options = { owner: agentId, limit: 20, asOf: now };
+        const census = store
+          ? await readFirestoreMailCensus(store, options)
+          : await readPostgresMailCensus(db, options);
+        expect(census).toMatchObject({
+          coverage: { complete: true, scannedRows: 6 },
+          dimensions: { pipelineStage: { scoring: 1, pending_score: 1, needs_attention: 1 } },
+        });
+        expect(await monitor(new Date(stuck.createdAt.getTime() + 6 * HOUR))).toMatchObject({
+          signals: [],
+          notified: false,
+        });
         const stalledExtraction = await runScheduled('email.extract');
         expect(stalledExtraction.outcome).toBe('done');
         const recorded = await persistence.executionContext?.getTask(
@@ -336,6 +421,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(recorded?.progress).not.toContain(stuck.fromEmail);
         expect(object).toHaveBeenCalledTimes(2);
 
+        expect(await readIngest(stuck.channelMessageId)).toMatchObject({
+          pipelineStage: 'scoring',
+          extractedAt: null,
+        });
         const warning = 'Mail processing has waited over six hours: 1 in scoring.';
         const scheduledHealth = await runScheduled('health.monitor');
         diagnosticTaskIds.push(scheduledHealth.taskId);
