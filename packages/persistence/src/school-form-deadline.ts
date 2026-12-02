@@ -1,366 +1,274 @@
 import { createHash } from 'node:crypto';
-
-import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
-import { emailIngestReadable } from './email-ingest-readiness.js';
 import { completeSenderLines } from './email-provenance-text.js';
-import { isValidEmailContentProvenanceSnapshot } from './email-sync.js';
-import { ownerLocalDay } from './nudge-policy.js';
 import type { Records } from './records.js';
+import type { Signal, SignalFields } from './signals.js';
 
-import { extractSchoolFormDeadline, type SchoolFormDeadline } from './school-form-extraction.js';
+const form = "([\\p{L}\\p{N}][\\p{L}\\p{N} &'-]{0,79} form)";
+const day = '(\\d{4}-\\d{2}-\\d{2})';
+const formats = [
+  new RegExp(`^(?:Please )?submit the ${form} by ${day}\\.$`, 'iu'),
+  new RegExp(`^The ${form} is due (?:on |by )?${day}\\.$`, 'iu'),
+  new RegExp(`^The ${form} deadline has been corrected to ${day}\\.$`, 'iu'),
+  new RegExp(`^The ${form} deadline has been withdrawn\\.$`, 'iu'),
+];
+const rfcId = z.string().regex(/^<[^<>\s]{1,254}>$/u);
+const identity = z.string().regex(/^[a-f0-9]{64}$/u);
+const status = z.enum(['active', 'withdrawn', 'uncertain']);
+export const schoolDeadlineFields = {
+  kind: z.literal('school-form-deadline'),
+  formIdentity: identity,
+  formName: z.string().min(1).max(90),
+  cutoffDate: z.iso.date(),
+  status,
+  action: z.enum(['initial', 'correction', 'withdrawal', 'uncertain']),
+  dateEvidence: z.string().min(1).max(250),
+  authority: z.enum(['school-dkim', 'owner']),
+  mailbox: z.email(),
+  issuer: z.email(),
+  ingestId: z.string().min(1),
+  providerMessageId: z.string().min(1).max(256),
+  providerThreadId: z.string().min(1).max(256),
+  sourceMessageId: rfcId,
+  inReplyTo: rfcId.nullable(),
+  replaces: identity.nullable(),
+};
 
-/** Only the existing recent-mail window participates in the first briefing slice. */
-export const SCHOOL_DEADLINE_MAIL_LIMIT = 2_000;
-export const SCHOOL_DEADLINE_DAY_LIMIT = 32;
-export const SCHOOL_DEADLINE_THREAD_LIMIT = 64;
+export type SchoolDeadlineSignal = SignalFields & z.infer<z.ZodObject<typeof schoolDeadlineFields>>;
+export type SchoolDeadlineAdmission = {
+  authority: SchoolDeadlineSignal['authority'];
+  inReplyTo: string | null;
+};
 
-type Ingest = Pick<
-  Records['emailIngest'],
-  | 'id'
-  | 'agentId'
-  | 'createdAt'
-  | 'dates'
-  | 'ingestMode'
-  | 'authenticated'
-  | 'contentTrust'
-  | 'admittedSourceKind'
-  | 'admittedSourceId'
-  | 'messagePersisted'
-  | 'conversationId'
-  | 'channelMessageId'
-  | 'providerMessageId'
-  | 'providerThreadId'
-  | 'providerReceivedAt'
-  | 'emailContentProvenance'
-  | 'pipelineStage'
-  | 'scoreStatus'
-  | 'scoreOutcome'
-  | 'fromEmail'
-  | 'mailbox'
-  | 'obligationVersion'
-  | 'obligationStatus'
-  | 'obligationDecision'
-  | 'obligationSnoozedUntil'
->;
-type CanonicalMail = Pick<
-  Records['messages'],
-  'id' | 'conversationId' | 'channelMessageId' | 'text' | 'role' | 'origin' | 'hiddenAt'
->;
-
-export interface SchoolDeadlineCandidate {
-  cutoff: SchoolFormDeadline;
-  ingestId: string;
-  channelMessageId: string;
-  messageId: string;
-  conversationId: string;
-  providerMessageId: string;
-  sender: string;
-  mailbox: string | null;
-  threadId: string | null;
-  receivedAt: Date;
-  admittedAt: Date;
-  revision: number;
-  bodyHash: string;
-  cleared: boolean;
-  snoozedUntil: Date | null;
+function formKey(formName: string) {
+  return formName.replace(/\s+/gu, ' ').toLowerCase();
 }
 
-export interface SchoolDeadlineEvidence {
-  candidates: SchoolDeadlineCandidate[];
-  blockedForms: Set<string>;
+function hash(parts: string[]) {
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
 
-export interface SchoolDeadlinePublication {
-  preference: SchoolDeadlinePreference;
-  since?: Date;
-  cutoffDate: string;
-  ownerTimeZone: string;
-  ownerDay: string;
-  items: readonly SchoolDeadlineCandidate[];
+function formIdentity(
+  signal: Pick<
+    SchoolDeadlineSignal,
+    'agentId' | 'mailbox' | 'issuer' | 'providerThreadId' | 'formName'
+  >,
+) {
+  return hash([
+    signal.agentId,
+    signal.mailbox,
+    signal.issuer,
+    signal.providerThreadId,
+    formKey(signal.formName),
+  ]);
 }
 
-export function hasSchoolFormDeadline(dates: unknown): boolean {
+export function schoolDeadlineId(signal: SchoolDeadlineSignal) {
+  return hash([
+    signal.kind,
+    signal.formIdentity,
+    signal.replaces ? signal.providerMessageId : 'initial',
+  ]);
+}
+
+function cutoffKey(cutoff: string) {
+  return `${cutoff}T00:00:00.000Z`;
+}
+
+export function validSchoolDeadline(signal: SchoolDeadlineSignal) {
   return (
-    Array.isArray(dates) &&
-    dates.some((date) => date?.kind === 'school-notice' && date.noticeType === 'form-deadline')
+    signal.formIdentity === formIdentity(signal) &&
+    signal.at === cutoffKey(signal.cutoffDate) &&
+    signal.subjectPersonIds.length === 1 &&
+    signal.subjectPersonIds[0] === signal.agentId &&
+    (signal.action === 'initial') === (signal.replaces === null) &&
+    (signal.replaces === null) === (signal.inReplyTo === null) &&
+    (signal.action === 'withdrawal'
+      ? 'withdrawn'
+      : signal.action === 'uncertain'
+        ? 'uncertain'
+        : 'active') === signal.status
   );
 }
 
-/** The canonical message has already been checked to belong to the requesting owner. */
-function formKey(mailbox: string | null, sender: string, name: string) {
-  return JSON.stringify([mailbox, sender.trim().toLowerCase(), name.toLowerCase()]);
-}
-
-export function collectSchoolDeadlineEvidence(
-  rows: readonly { row: Ingest; message: CanonicalMail | undefined }[],
-  ownerId: string,
-): SchoolDeadlineEvidence {
-  const candidates: SchoolDeadlineCandidate[] = [];
-  const blockedForms = new Set<string>();
-  for (const { row, message } of rows) {
-    const candidate = schoolDeadlineFromMail(row, message, ownerId);
-    if (candidate) candidates.push(candidate);
-    else if (
-      row.agentId === ownerId &&
-      row.ingestMode === 'direct' &&
-      row.authenticated &&
-      (row.contentTrust === 'known' || row.contentTrust === 'owner') &&
-      row.admittedSourceKind === 'message' &&
-      row.admittedSourceId &&
-      Array.isArray(row.dates)
-    ) {
-      for (const date of row.dates) {
-        if (hasSchoolFormDeadline([date]) && typeof date.formName === 'string')
-          blockedForms.add(formKey(row.mailbox, row.fromEmail, date.formName));
-      }
-    }
-  }
-  return { candidates, blockedForms };
-}
-
-/** The admission transaction has already bound this source, body and conversation. */
-export function schoolDeadlineProjectionSource(
-  row: Ingest,
-  id: string,
-  conversationId: string,
+/** Derive only from full sender-authored lines bound to the admitted source. */
+export function prepareSchoolDeadline(
+  row: Partial<Records['emailIngest']>,
   text: string,
+  sourceId: string,
+  admission: SchoolDeadlineAdmission | undefined,
 ) {
-  if (!hasSchoolFormDeadline(row.dates)) return null;
-  return schoolDeadlineFromMail(
-    {
-      ...row,
-      admittedSourceId: id,
-      admittedSourceKind: 'message',
-      conversationId,
-      pipelineStage: 'message_persisted',
-      messagePersisted: true,
-    },
-    {
-      id,
-      conversationId,
-      text,
-      channelMessageId: row.channelMessageId,
-      role: 'user',
-      origin: row.contentTrust === 'owner' ? 'owner' : 'known_contact',
-      hiddenAt: null,
-    },
-    row.agentId,
-  );
-}
-
-export function finishSchoolDeadlineLookup(
-  evidence: SchoolDeadlineEvidence,
-  threads: ReadonlyMap<string, readonly Ingest[] | null>,
-  now: Date,
-) {
-  const names = new Map(
-    evidence.candidates.map((item) => [item.ingestId, item.cutoff.formName.toLowerCase()]),
-  );
-  for (const source of evidence.candidates) {
-    if (!source.threadId || !threads.has(source.threadId)) continue;
-    const thread = threads.get(source.threadId);
-    if (
-      !thread ||
-      thread.some((row) => {
-        if (
-          row.mailbox !== source.mailbox ||
-          row.fromEmail.trim().toLowerCase() !== source.sender ||
-          !row.authenticated ||
-          row.ingestMode !== 'direct' ||
-          (row.contentTrust !== 'known' && row.contentTrust !== 'owner') ||
-          !row.admittedSourceId ||
-          !emailIngestReadable(row) ||
-          !(row.providerReceivedAt instanceof Date) ||
-          row.providerReceivedAt > now ||
-          row.createdAt > now ||
-          row.id === source.ingestId ||
-          row.providerReceivedAt < source.receivedAt
-        )
-          return false;
-        // A newer authoritative message without a verifiable statement for this
-        // form can invalidate the old instructions without providing a new date.
-        return names.get(row.id) !== names.get(source.ingestId);
-      })
-    )
-      evidence.blockedForms.add(formKey(source.mailbox, source.sender, source.cutoff.formName));
-  }
-  return evidence;
-}
-
-function schoolDeadlineFromMail(
-  row: Ingest,
-  message: CanonicalMail | undefined,
-  ownerId: string,
-): SchoolDeadlineCandidate | null {
-  const provenance = row.emailContentProvenance;
+  const {
+    agentId,
+    id: ingestId,
+    mailbox,
+    fromEmail,
+    providerMessageId,
+    providerThreadId,
+    sourceMessageId,
+    providerReceivedAt,
+    emailContentProvenance,
+  } = row;
   if (
-    row.agentId !== ownerId ||
-    !emailIngestReadable(row) ||
+    !admission ||
     row.ingestMode !== 'direct' ||
-    !row.authenticated ||
-    (row.contentTrust !== 'known' && row.contentTrust !== 'owner') ||
-    row.admittedSourceKind !== 'message' ||
-    !row.messagePersisted ||
-    !row.providerMessageId ||
-    !(row.providerReceivedAt instanceof Date) ||
-    !(row.createdAt instanceof Date) ||
-    row.channelMessageId !== `gmail:${row.providerMessageId}` ||
-    !message ||
-    message.role !== 'user' ||
-    message.hiddenAt ||
-    !['owner', 'known_contact'].includes(message.origin) ||
-    message.id !== row.admittedSourceId ||
-    message.conversationId !== row.conversationId ||
-    message.channelMessageId !== row.channelMessageId ||
-    !isValidEmailContentProvenanceSnapshot(provenance) ||
-    provenance.mode !== 'direct' ||
-    !provenance.authenticated
+    row.authenticated !== true ||
+    !agentId ||
+    !ingestId ||
+    !mailbox ||
+    !fromEmail ||
+    !sourceId ||
+    !providerMessageId ||
+    !providerThreadId ||
+    !sourceMessageId ||
+    providerMessageId.length > 256 ||
+    providerThreadId.length > 256 ||
+    row.channelMessageId !== `gmail:${providerMessageId}` ||
+    !rfcId.safeParse(sourceMessageId).success ||
+    (admission.inReplyTo !== null && !rfcId.safeParse(admission.inReplyTo).success) ||
+    !(providerReceivedAt instanceof Date) ||
+    !Number.isFinite(providerReceivedAt.getTime()) ||
+    !emailContentProvenance ||
+    !z.email().safeParse(mailbox).success ||
+    !z.email().safeParse(fromEmail).success ||
+    (admission.authority === 'owner' && row.contentTrust !== 'owner')
   )
     return null;
-  const cutoff = extractSchoolFormDeadline(completeSenderLines(message.text, provenance));
-  const stored = Array.isArray(row.dates)
-    ? row.dates.filter(
-        (item) => item?.kind === 'school-notice' && item.noticeType === 'form-deadline',
-      )
-    : [];
-  if (!cutoff || stored.length !== 1 || !isDeepStrictEqual(stored[0], cutoff)) return null;
-  return {
-    cutoff,
-    ingestId: row.id,
-    channelMessageId: row.channelMessageId,
-    messageId: message.id,
-    conversationId: message.conversationId,
-    providerMessageId: row.providerMessageId,
-    sender: row.fromEmail.trim().toLowerCase(),
-    mailbox: row.mailbox,
-    threadId: row.providerThreadId,
-    receivedAt: row.providerReceivedAt,
-    admittedAt: row.createdAt,
-    revision: row.obligationVersion,
-    bodyHash: provenance.bodyHash,
-    cleared: row.obligationStatus === 'resolved' || row.obligationDecision === 'resolve',
-    snoozedUntil: row.obligationSnoozedUntil,
-  };
-}
 
-export function schoolDeadlineDay(ownerTimeZone: string, now: Date): string {
-  const day = new Date(`${ownerLocalDay(ownerTimeZone, now)}T00:00:00Z`);
-  day.setUTCDate(day.getUTCDate() + 2);
-  return day.toISOString().slice(0, 10);
-}
-
-export function schoolDeadlinesDue(
-  evidence: SchoolDeadlineEvidence,
-  ownerTimeZone: string,
-  now: Date,
-): SchoolDeadlineCandidate[] {
-  const due = schoolDeadlineDay(ownerTimeZone, now);
-  return currentSchoolDeadlineCandidates(evidence, now).filter(({ cutoff }) => cutoff.iso === due);
-}
-
-export function currentSchoolDeadlineCandidates(
-  evidence: SchoolDeadlineEvidence,
-  now: Date,
-  options: { includeSnoozed?: boolean } = {},
-): SchoolDeadlineCandidate[] {
-  const byForm = new Map<string, SchoolDeadlineCandidate[]>();
-  for (const candidate of evidence.candidates) {
-    const key = formKey(candidate.mailbox, candidate.sender, candidate.cutoff.formName);
-    if (candidate.admittedAt > now || candidate.receivedAt > now || evidence.blockedForms.has(key))
-      continue;
-    const group = byForm.get(key) ?? [];
-    group.push(candidate);
-    byForm.set(key, group);
-  }
-  const result: SchoolDeadlineCandidate[] = [];
-  for (const form of byForm.values()) {
-    form.sort(
-      (a, b) => Number(b.receivedAt) - Number(a.receivedAt) || a.ingestId.localeCompare(b.ingestId),
-    );
-    const latest = form[0];
-    if (!latest) continue;
-    // Only a strictly newer message in the same thread can replace an older
-    // cutoff. Disagreement across threads or at the same revision stays quiet.
-    const contenders = form.filter(
-      (record) =>
-        record.threadId === null ||
-        record.threadId !== latest.threadId ||
-        +record.receivedAt >= +latest.receivedAt,
-    );
-    if (
-      contenders.some(
-        (record) =>
-          record.cutoff.iso !== latest.cutoff.iso ||
-          record.cleared ||
-          (!options.includeSnoozed && record.snoozedUntil && record.snoozedUntil > now),
-      )
-    )
-      continue;
-    result.push(latest);
-  }
-  return result;
-}
-
-export function inactiveSchoolDeadlineIds(
-  batch: SchoolDeadlinePublication,
-  evidence: SchoolDeadlineEvidence,
-  ownerZone: unknown,
-  at: Date,
-) {
-  const current =
-    ownerZone === batch.ownerTimeZone &&
-    ownerLocalDay(batch.ownerTimeZone, at) === batch.ownerDay &&
-    schoolDeadlineDay(batch.ownerTimeZone, at) === batch.cutoffDate
-      ? schoolDeadlinesDue(evidence, batch.ownerTimeZone, at)
-      : [];
-  return batch.items
-    .filter((old) => !current.some((item) => isDeepStrictEqual(item, old)))
-    .map(({ ingestId }) => ingestId);
-}
-
-export interface SchoolDeadlinePreference {
-  scheduleId: string;
-  revision: string;
-  scheduleEnabled: boolean;
-}
-
-export function readSchoolDeadlinePreference(
-  schedule:
-    | {
-        id: string;
-        taskTemplate: unknown;
-        enabled: boolean;
-      }
-    | undefined,
-): SchoolDeadlinePreference | null {
-  const template = schedule?.taskTemplate as {
-    job?: unknown;
-    schoolDeadlineRevision?: unknown;
-  } | null;
+  const lines = completeSenderLines(text, emailContentProvenance);
+  const matches = lines.flatMap((line) =>
+    formats.flatMap((pattern, index) => {
+      const match = pattern.exec(line);
+      return match?.[1] ? [{ formName: match[1], cutoff: match[2], line, index }] : [];
+    }),
+  );
+  const [first] = matches;
+  if (!first || matches.some((item) => formKey(item.formName) !== formKey(first.formName)))
+    return null;
+  const conflicting = matches.some(
+    (item) =>
+      item.cutoff !== first.cutoff ||
+      (item.index >= 2 && item.index !== first.index) ||
+      (first.index >= 2 && item.index !== first.index),
+  );
+  const linked = admission.inReplyTo !== null;
   if (
-    !schedule ||
-    template?.job !== 'briefing.compose' ||
-    typeof template.schoolDeadlineRevision !== 'string' ||
-    !z.uuid().safeParse(template.schoolDeadlineRevision).success
+    !linked &&
+    (first.index >= 2 || conflicting || !lines.some((line) => /\bschool\b/iu.test(line)))
   )
     return null;
+  if (linked && first.index < 2 && !conflicting) return null;
+  const action = conflicting
+    ? 'uncertain'
+    : first.index === 3
+      ? 'withdrawal'
+      : linked
+        ? 'correction'
+        : 'initial';
+  const cutoffDate =
+    first.cutoff && z.iso.date().safeParse(first.cutoff).success ? first.cutoff : null;
+  if ((action === 'initial' || action === 'correction') && !cutoffDate) return null;
+
+  const issuer = fromEmail.toLowerCase();
+  const ownerMailbox = mailbox.toLowerCase();
   return {
-    scheduleId: schedule.id,
-    revision: template.schoolDeadlineRevision,
-    scheduleEnabled: schedule.enabled,
+    agentId,
+    ingestId,
+    sourceId,
+    formName: first.formName,
+    cutoffDate,
+    formIdentity: formIdentity({
+      agentId,
+      mailbox: ownerMailbox,
+      issuer,
+      providerThreadId,
+      formName: first.formName,
+    }),
+    action,
+    dateEvidence: first.line,
+    authority: admission.authority,
+    mailbox: ownerMailbox,
+    issuer,
+    providerMessageId,
+    providerThreadId,
+    sourceMessageId,
+    inReplyTo: admission.inReplyTo,
+    validFrom: providerReceivedAt.toISOString(),
+  } as const;
+}
+
+export function isSchoolDeadlineReplacement(
+  prior: SchoolDeadlineSignal,
+  next: SchoolDeadlineSignal,
+) {
+  return (
+    prior.agentId === next.agentId &&
+    prior.formIdentity === next.formIdentity &&
+    prior.sourceMessageId === next.inReplyTo &&
+    prior.status !== 'withdrawn' &&
+    prior.id === next.replaces &&
+    prior.validFrom < next.validFrom &&
+    prior.sourceRefs[0].id !== next.sourceRefs[0].id &&
+    (next.status === 'active' || next.cutoffDate === prior.cutoffDate)
+  );
+}
+
+export function planSchoolDeadlineAdmission(
+  input: NonNullable<ReturnType<typeof prepareSchoolDeadline>>,
+  history: readonly Signal[],
+) {
+  const current = history.filter((item) => item.validTo === null);
+  if (current.length > 1) throw new Error('School form has multiple current signals');
+  const prior = current[0];
+  if (prior && prior.kind !== 'school-form-deadline')
+    throw new Error('Invalid school form history');
+  if (history.some((item) => item.sourceRefs[0].id === input.sourceId)) return null;
+  if ((input.action === 'initial') !== (prior === undefined)) return null;
+  const { sourceId, ...fields } = input;
+  const cutoffDate =
+    input.action === 'initial' || input.action === 'correction'
+      ? input.cutoffDate
+      : prior?.cutoffDate;
+  if (!cutoffDate) return null;
+  const signal: SchoolDeadlineSignal = {
+    ...fields,
+    cutoffDate,
+    id: '',
+    version: 1,
+    kind: 'school-form-deadline',
+    status:
+      input.action === 'withdrawal'
+        ? 'withdrawn'
+        : input.action === 'uncertain'
+          ? 'uncertain'
+          : 'active',
+    at: cutoffKey(cutoffDate),
+    subjectPersonIds: [input.agentId],
+    sourceRefs: [{ kind: 'email', id: sourceId }],
+    validTo: null,
+    supersededBy: null,
+    replaces: prior?.id ?? null,
+  };
+  if (prior && !isSchoolDeadlineReplacement(prior, signal)) return null;
+  const next = { ...signal, id: schoolDeadlineId(signal) };
+  return {
+    next,
+    close: prior ? { ...prior, validTo: next.validFrom, supersededBy: next.id } : null,
   };
 }
 
-export function schoolDeadlineMomentKey(item: SchoolDeadlineCandidate) {
-  return `school-form-deadline:${createHash('sha256')
-    .update(
-      JSON.stringify([
-        item.mailbox,
-        item.sender,
-        item.cutoff.formName.toLowerCase(),
-        item.cutoff.iso,
-      ]),
-    )
-    .digest('hex')}`;
+export function admittedSchoolDeadlineDate(signal: SchoolDeadlineSignal | undefined) {
+  return signal?.status === 'active'
+    ? [
+        {
+          kind: 'school-notice',
+          noticeType: 'form-deadline',
+          formName: signal.formName,
+          iso: signal.cutoffDate,
+          precision: 'date',
+          what: 'School form deadline',
+          dateEvidence: signal.dateEvidence,
+        },
+      ]
+    : [];
 }

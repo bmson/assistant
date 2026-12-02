@@ -1,5 +1,5 @@
 import type { BriefingDelivery } from './briefing-delivery.js';
-import type { SchoolDeadlinePublication } from './school-form-deadline.js';
+import type { SchoolDeadlinePublication } from './school-deadline-reminder.js';
 /**
  * The owner's Notifications chat: where background work without a chat of its
  * own reports. It is created on first use, and concurrent first uses converge

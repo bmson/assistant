@@ -3,7 +3,7 @@ import { ownerLocalDay } from './nudge-policy.js';
 import {
   currentSchoolDeadlineCandidates,
   type SchoolDeadlineEvidence,
-} from './school-form-deadline.js';
+} from './school-deadline-reminder.js';
 import { schoolDeadlineSignalFromCandidate } from './signals.js';
 
 const preciseInstant = z.iso.datetime({ precision: 9 });

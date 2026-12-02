@@ -1,7 +1,7 @@
 import type { BriefingDelivery } from './briefing-delivery.js';
 import type { OccasionToolRow } from './builtin-tools.js';
 import type { Records } from './records.js';
-import type { SchoolDeadlineEvidence } from './school-form-deadline.js';
+import type { SchoolDeadlineEvidence } from './school-deadline-reminder.js';
 
 export * from './briefing-delivery.js';
 
@@ -59,7 +59,7 @@ export interface BriefingRepository {
   reconcileSchoolDeadlines?(agentId: string, now: Date): Promise<unknown>;
   schoolDeadlinePreference?(
     agentId: string,
-  ): Promise<import('./school-form-deadline.js').SchoolDeadlinePreference | null>;
+  ): Promise<import('./school-deadline-reminder.js').SchoolDeadlinePreference | null>;
   deliveries(agentId: string, now: Date, timeZone: string): Promise<BriefingDelivery[]>;
   inputs(
     agentId: string,

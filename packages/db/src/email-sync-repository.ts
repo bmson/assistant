@@ -15,6 +15,7 @@ import type {
   RecoverableDirectIngest,
 } from '@assistant/persistence';
 import {
+  admittedSchoolDeadlineDate,
   emailBookingKey,
   emailBookingObservationIsNewer,
   emailBookingOccurrenceId,
@@ -22,14 +23,14 @@ import {
   emailObserverDeliveryKey,
   emailObserverSourceId,
   emailObserverWorkId,
-  hasSchoolFormDeadline,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
   notificationDashboardMessageId,
   parseSignal,
   planDeliveryAdmission,
+  planSchoolDeadlineAdmission,
   prepareDeliverySignal,
-  prepareSchoolDeadlineSignal,
+  prepareSchoolDeadline,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
 } from '@assistant/persistence';
@@ -57,7 +58,6 @@ import {
   suggestions,
   tasks,
 } from './schema.js';
-import { readPostgresSchoolDeadlinePreference } from './school-deadline-settings.js';
 import { createPostgresSecurityIncidentRepository } from './security-incident-repository.js';
 
 function observerRegistrySnapshot(
@@ -2387,21 +2387,44 @@ export function createPostgresEmailSyncRepository(
             sourceId = created!.id;
           }
         }
-        const school =
-          input.source.kind === 'message' &&
-          hasSchoolFormDeadline(ingest.dates) &&
-          (await readPostgresSchoolDeadlinePreference(txDb, input.agentId))
-            ? prepareSchoolDeadlineSignal(
-                {
-                  ...ingest,
-                  emailContentProvenance:
-                    input.finalizedIngest.emailContentProvenance ?? ingest.emailContentProvenance,
-                },
-                sourceId,
-                input.source.message.conversationId,
-                sourceText,
-              )
-            : null;
+        const school = prepareSchoolDeadline(
+          {
+            ...ingest,
+            emailContentProvenance:
+              input.finalizedIngest.emailContentProvenance ?? ingest.emailContentProvenance,
+          },
+          sourceText,
+          sourceId,
+          input.schoolDeadline,
+        );
+        const schoolChange = school
+          ? planSchoolDeadlineAdmission(
+              school,
+              (
+                await txDb
+                  .select({ record: signals.record })
+                  .from(signals)
+                  .where(
+                    and(
+                      eq(signals.agentId, input.agentId),
+                      eq(signals.kind, 'school-form-deadline'),
+                      sql`${signals.record}->>'formIdentity' = ${school.formIdentity}`,
+                    ),
+                  )
+              ).map(({ record }) => parseSignal(record)),
+            )
+          : null;
+        if (schoolChange) {
+          await txDb.insert(signals).values({ ...schoolChange.next, record: schoolChange.next });
+          if (schoolChange.close) {
+            await txDb
+              .update(signals)
+              .set({ record: schoolChange.close })
+              .where(
+                and(eq(signals.agentId, input.agentId), eq(signals.id, schoolChange.close.id)),
+              );
+          }
+        }
         const delivery = prepareDeliverySignal(ingest, sourceText, sourceId);
         if (delivery) {
           const history = await txDb
@@ -2428,7 +2451,6 @@ export function createPostgresEmailSyncRepository(
             }
           }
         }
-        if (school) await txDb.insert(signals).values({ ...school, record: school });
         const observerIds: string[] = [];
         for (const observer of snapshot) {
           const id = emailObserverWorkId(
@@ -2478,6 +2500,10 @@ export function createPostgresEmailSyncRepository(
           .set({
             conversationId: sourceKind === 'message' ? input.source.message.conversationId : null,
             messagePersisted: sourceKind === 'message',
+            dates: [
+              ...(Array.isArray(ingest.dates) ? ingest.dates : []),
+              ...admittedSchoolDeadlineDate(schoolChange?.next),
+            ],
             pipelineStage: 'message_persisted',
             observerRegistrySnapshot: snapshot,
             observerRegistryHash: registryHash,

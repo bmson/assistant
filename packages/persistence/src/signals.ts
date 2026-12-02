@@ -2,13 +2,16 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { admittedBillEmailEvidence } from './bill-email-evidence.js';
 import type { Records } from './records.js';
+import type { SchoolDeadlineCandidate } from './school-deadline-reminder.js';
 import { extractDeliveryEmailEvidence } from './rescheduled-delivery.js';
 import {
-  type SchoolDeadlineCandidate,
-  schoolDeadlineProjectionSource,
+  type SchoolDeadlineSignal,
+  schoolDeadlineFields,
+  schoolDeadlineId,
+  validSchoolDeadline,
 } from './school-form-deadline.js';
 
-type SignalFields = {
+export type SignalFields = {
   version: 1;
   id: string;
   agentId: string;
@@ -36,13 +39,16 @@ export type DeliverySignal = SignalFields & {
   replaces: string | null;
 };
 
-export type SchoolDeadlineSignal = SignalFields & {
-  kind: 'school-form-deadline';
+type LegacySchoolDeadlineSignal = SignalFields & {
+  kind: 'legacy-school-form-deadline';
   cutoffDate: string;
   ingestId: string;
 };
-
-export type Signal = BillSignal | DeliverySignal | SchoolDeadlineSignal;
+export type Signal =
+  | BillSignal
+  | DeliverySignal
+  | SchoolDeadlineSignal
+  | LegacySchoolDeadlineSignal;
 
 const signalId = z.string().regex(/^[a-f0-9]{64}$/);
 const signalInstant = z.string().datetime({ precision: 3 });
@@ -76,8 +82,9 @@ const storedSignal = z.discriminatedUnion('kind', [
     signatureRequired: z.boolean().nullable(),
     replaces: signalId.nullable(),
   }),
+  signalFields.extend(schoolDeadlineFields),
   signalFields.extend({
-    kind: z.literal('school-form-deadline'),
+    kind: z.literal('legacy-school-form-deadline'),
     cutoffDate: z.iso.date(),
     ingestId: z.string().min(1),
   }),
@@ -86,11 +93,13 @@ const storedSignal = z.discriminatedUnion('kind', [
 export function parseSignal(value: unknown): Signal {
   const signal = storedSignal.parse(value);
   const expectedId =
-    signal.kind === 'delivery'
-      ? deliverySignalId(signal)
-      : signal.kind === 'school-form-deadline'
-        ? schoolDeadlineSignalId(signal)
-        : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
+    signal.kind === 'school-form-deadline'
+      ? schoolDeadlineId(signal)
+      : signal.kind === 'legacy-school-form-deadline'
+        ? legacySchoolDeadlineId(signal)
+        : signal.kind === 'delivery'
+          ? deliverySignalId(signal)
+          : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
   if (
     signal.id !== expectedId ||
     JSON.stringify(signal.subjectPersonIds) !==
@@ -98,7 +107,8 @@ export function parseSignal(value: unknown): Signal {
     (signal.validTo === null) !== (signal.supersededBy === null) ||
     (signal.validTo !== null && signal.validTo <= signal.validFrom) ||
     (signal.kind === 'payment' && signal.supersededBy !== null) ||
-    (signal.kind === 'school-form-deadline' &&
+    (signal.kind === 'school-form-deadline' && !validSchoolDeadline(signal)) ||
+    (signal.kind === 'legacy-school-form-deadline' &&
       (signal.at !== deliveryDayKey(signal.cutoffDate) ||
         signal.validTo !== null ||
         signal.subjectPersonIds.length !== 1 ||
@@ -275,29 +285,19 @@ export function deliveryShipmentIdentity(
   return signalHash([agentId, fromEmail.toLowerCase(), shipmentReference]);
 }
 
-function schoolDeadlineSignalId(signal: SchoolDeadlineSignal) {
+function legacySchoolDeadlineId(signal: LegacySchoolDeadlineSignal) {
   return signalHash([signal.agentId, signal.kind, signal.sourceRefs[0].id, signal.cutoffDate]);
-}
-
-export function prepareSchoolDeadlineSignal(
-  row: Parameters<typeof schoolDeadlineProjectionSource>[0],
-  sourceId: string,
-  conversationId: string,
-  text: string,
-) {
-  const candidate = schoolDeadlineProjectionSource(row, sourceId, conversationId, text);
-  return candidate ? schoolDeadlineSignalFromCandidate(row.agentId, candidate) : null;
 }
 
 export function schoolDeadlineSignalFromCandidate(
   ownerId: string,
   candidate: SchoolDeadlineCandidate,
 ) {
-  const signal: SchoolDeadlineSignal = {
+  const signal: LegacySchoolDeadlineSignal = {
     id: '',
     version: 1,
     agentId: ownerId,
-    kind: 'school-form-deadline',
+    kind: 'legacy-school-form-deadline',
     subjectPersonIds: [ownerId],
     sourceRefs: [{ kind: 'email', id: candidate.messageId }],
     ingestId: candidate.ingestId,
@@ -308,7 +308,7 @@ export function schoolDeadlineSignalFromCandidate(
     validTo: null,
     supersededBy: null,
   };
-  return { ...signal, id: schoolDeadlineSignalId(signal) };
+  return { ...signal, id: legacySchoolDeadlineId(signal) };
 }
 
 export function deliverySignalId(signal: DeliverySignal): string {

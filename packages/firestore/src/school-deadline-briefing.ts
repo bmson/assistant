@@ -6,6 +6,7 @@ import {
   parseSignal,
   type Records,
   SCHOOL_DEADLINE_DAY_LIMIT,
+  type SchoolDeadlineSignal,
   SCHOOL_DEADLINE_MAIL_LIMIT,
   SCHOOL_DEADLINE_THREAD_LIMIT,
 } from '@assistant/persistence';
@@ -33,25 +34,36 @@ export async function readFirestoreSchoolDeadlines(
     store
       .collection('signals')
       .where('agentId', '==', owner)
-      .where('kind', '==', 'school-form-deadline')
+      .where('kind', 'in', ['school-form-deadline', 'legacy-school-form-deadline'])
       .where('at', '==', deliveryDayKey(cutoffDate))
       .orderBy('at')
-      .limit(SCHOOL_DEADLINE_DAY_LIMIT + 1),
+      .limit(2 * SCHOOL_DEADLINE_DAY_LIMIT + 1),
   );
-  if (projection.size > SCHOOL_DEADLINE_DAY_LIMIT) return empty();
+  if (projection.size > 2 * SCHOOL_DEADLINE_DAY_LIMIT) return empty();
   const markers = projection.docs.flatMap((doc) => {
     const signal = parseSignal(decodeRecord(doc.data()));
     return documentKey(signal.id) === doc.id &&
-      signal.kind === 'school-form-deadline' &&
+      (signal.kind === 'school-form-deadline' || signal.kind === 'legacy-school-form-deadline') &&
       signal.agentId === owner &&
       signal.cutoffDate === cutoffDate &&
       signal.validFrom <= now.toISOString()
       ? [signal]
       : [];
   });
+  if (new Set(markers.map(({ ingestId }) => ingestId)).size > SCHOOL_DEADLINE_DAY_LIMIT)
+    return empty();
+  const admitted = new Map(
+    markers.flatMap((signal) =>
+      signal.kind === 'school-form-deadline' ? [[signal.ingestId, signal] as const] : [],
+    ),
+  );
   const ownerMail = store.collection('emailIngest').where('agentId', '==', owner);
   const [indexed, recent] = await Promise.all([
-    readDocs(markers.map(({ ingestId }) => store.doc('emailIngest', ingestId))),
+    readDocs(
+      [...new Set(markers.map(({ ingestId }) => ingestId))].map((id) =>
+        store.doc('emailIngest', id),
+      ),
+    ),
     recentSince
       ? readQuery(
           ownerMail
@@ -78,7 +90,7 @@ export async function readFirestoreSchoolDeadlines(
         ),
       ),
   ];
-  return readFirestoreSchoolDeadlineEvidence(store, owner, roots, now, tx);
+  return readFirestoreSchoolDeadlineEvidence(store, owner, roots, now, tx, admitted);
 }
 
 export function readSchoolDeadlineMail(doc: DocumentSnapshot, owner: string) {
@@ -98,6 +110,7 @@ export async function readFirestoreSchoolDeadlineEvidence(
   roots: readonly Records['emailIngest'][],
   now: Date,
   tx?: Transaction,
+  admitted?: ReadonlyMap<string, SchoolDeadlineSignal>,
 ) {
   const ownerMail = store.collection('emailIngest').where('agentId', '==', owner);
   const readQuery = (query: Query) => (tx ? tx.get(query) : query.get());
@@ -148,5 +161,9 @@ export async function readFirestoreSchoolDeadlineEvidence(
       return { row, message };
     }),
   );
-  return finishSchoolDeadlineLookup(collectSchoolDeadlineEvidence(sources, owner), threads, now);
+  return finishSchoolDeadlineLookup(
+    collectSchoolDeadlineEvidence(sources, owner, admitted),
+    threads,
+    now,
+  );
 }
