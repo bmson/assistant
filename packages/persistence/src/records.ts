@@ -26,6 +26,7 @@ export interface Records {
   schoolRhythms: { id: string; agentId: string; revision: string; record: SchoolRhythmRecord };
   householdHandoffs: HouseholdHandoffRecord;
   householdCalendarConsents: { agentId: string; state: unknown };
+  householdMailConsents: { agentId: string; state: unknown };
   signals: {
     id: string;
     agentId: string;
