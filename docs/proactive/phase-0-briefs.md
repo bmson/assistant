@@ -135,7 +135,7 @@ The recovery digest reads up to 500 messages received during the outage, newest 
 
 **Already fixed in code (#910).** Readers use `emailIngestReadable` (`packages/persistence/src/email-ingest-readiness.ts`), which admits authenticated direct-mode sources at `message_persisted` with a prepared score. Extraction reads automated bodies from `emailObserverSources`, and forwarded observation includes archived mail. See [current-system.md §3.2](current-system.md#32-mail).
 
-**Implementation.** Scheduled extraction now reports the readable backlog separately from fresh intake, items awaiting review and messages stalled in each intake stage for over six hours. The default hourly health monitor raises a counts-only warning and throttles repeated delivery to once per 24 hours. Direct and forwarded mail fixtures verify source identity and scheduled extraction against both databases. The tests also check the stage census and the six-hour boundary for Activity diagnostics.
+**Implementation.** Scheduled extraction now reports the readable backlog separately from fresh intake, items awaiting review and messages stalled in each intake stage for over six hours. The health monitor raises a counts-only warning and throttles repeated delivery to once per 24 hours. Direct and forwarded mail fixtures verify source identity and scheduled extraction against both databases. The tests also check the stage census and the six-hour boundary for Activity diagnostics.
 
 **Census.** Run `pnpm mail:census --help` for the read-only diagnostic. Its counts cover pipeline stage, ingest mode, source kind, score status, age, and the extraction marker. Firestore distinguishes absent fields from explicit nulls. A scan that reaches its configured limit reports whether more rows remain.
 
