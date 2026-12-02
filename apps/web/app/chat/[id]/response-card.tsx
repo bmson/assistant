@@ -85,6 +85,7 @@ import { CardRefreshReceiptStorageError, submitCardRefresh } from './card-refres
 import { CardSteps, cardStepsOf } from './card-steps';
 import { type CardRefreshAttempt, cardIsRefreshing } from './generated-card-state';
 import { RouteCard } from './route-card';
+import { savedMailDateLabel } from './saved-mail-date';
 import { ScoreboardCard } from './scoreboard-card';
 import { SensitiveValue } from './sensitive-value';
 
@@ -1153,26 +1154,25 @@ function ProactiveAlertCard({ data, timeZone }: { data: Raw; timeZone: string })
 
 function EmailResultsCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   const messages = recs(data.messages).filter(validEmailResult);
-  const renderMessage = (message: Raw, index: number) => (
-    <li key={str(message.id) || index} className="min-w-0 text-sm">
-      <p className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-        <span className="min-w-0 truncate font-medium text-strong">
-          {str(message.sender) || 'Unknown sender'}
-        </span>
-        {str(message.date) ? (
-          <span className="shrink-0 text-xs text-muted">
-            {shortDate(str(message.date), timeZone)}
+  const renderMessage = (message: Raw, index: number) => {
+    const dateLabel = savedMailDateLabel(str(message.date), timeZone);
+    return (
+      <li key={str(message.id) || index} className="min-w-0 text-sm">
+        <p className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+          <span className="min-w-0 truncate font-medium text-strong">
+            {str(message.sender) || 'Unknown sender'}
           </span>
-        ) : null}
-      </p>
-      <p className="min-w-0 truncate text-sm text-strong">{str(message.subject)}</p>
-      {str(message.snippet) ? (
-        <p className="mt-0.5 line-clamp-2 break-words text-xs leading-5 text-muted">
-          {str(message.snippet)}
+          {dateLabel ? <span className="shrink-0 text-xs text-muted">{dateLabel}</span> : null}
         </p>
-      ) : null}
-    </li>
-  );
+        <p className="min-w-0 truncate text-sm text-strong">{str(message.subject)}</p>
+        {str(message.snippet) ? (
+          <p className="mt-0.5 line-clamp-2 break-words text-xs leading-5 text-muted">
+            {str(message.snippet)}
+          </p>
+        ) : null}
+      </li>
+    );
+  };
   return (
     <CardShell
       icon={Mail}
@@ -1227,23 +1227,27 @@ function TextPreview({ text, limit = 180 }: { text: string; limit?: number }) {
 function EmailThreadCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   const messages = recs(data.messages).filter(validEmailThreadMessage);
   const count = Math.max(messages.length, num(data.messageCount) ?? messages.length);
-  const renderMessage = (message: Raw, index: number) => (
-    <li key={str(message.id) || index} className="relative min-w-0 border-l border-accent/25 pl-4">
-      <span
-        aria-hidden="true"
-        className="absolute top-1.5 -left-1 size-2 rounded-full bg-accent/60"
-      />
-      <div className="mb-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-        <p className="min-w-0 break-words text-xs font-semibold text-strong [overflow-wrap:anywhere]">
-          {str(message.sender) || 'Unknown sender'}
-        </p>
-        {str(message.date) ? (
-          <span className="text-[11px] text-muted">{shortDate(str(message.date), timeZone)}</span>
-        ) : null}
-      </div>
-      <TextPreview text={str(message.excerpt)} />
-    </li>
-  );
+  const renderMessage = (message: Raw, index: number) => {
+    const dateLabel = savedMailDateLabel(str(message.date), timeZone);
+    return (
+      <li
+        key={str(message.id) || index}
+        className="relative min-w-0 border-l border-accent/25 pl-4"
+      >
+        <span
+          aria-hidden="true"
+          className="absolute top-1.5 -left-1 size-2 rounded-full bg-accent/60"
+        />
+        <div className="mb-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+          <p className="min-w-0 break-words text-xs font-semibold text-strong [overflow-wrap:anywhere]">
+            {str(message.sender) || 'Unknown sender'}
+          </p>
+          {dateLabel ? <span className="text-[11px] text-muted">{dateLabel}</span> : null}
+        </div>
+        <TextPreview text={str(message.excerpt)} />
+      </li>
+    );
+  };
   return (
     <CardShell
       icon={Mail}
@@ -3143,19 +3147,13 @@ function validEvent(value: unknown): boolean {
 function validEmailResult(value: unknown): boolean {
   const message = rec(value);
   return (
-    !!message &&
-    (hasText(message.sender) || hasText(message.subject) || hasText(message.snippet)) &&
-    (!hasText(message.date) || validDateText(message.date))
+    !!message && (hasText(message.sender) || hasText(message.subject) || hasText(message.snippet))
   );
 }
 
 function validEmailThreadMessage(value: unknown): boolean {
   const message = rec(value);
-  return (
-    !!message &&
-    (hasText(message.sender) || hasText(message.excerpt)) &&
-    (!hasText(message.date) || validDateText(message.date))
-  );
+  return !!message && (hasText(message.sender) || hasText(message.excerpt));
 }
 
 function validSheetRow(value: unknown): boolean {
