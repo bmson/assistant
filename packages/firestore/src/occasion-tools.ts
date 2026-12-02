@@ -129,6 +129,7 @@ export class FirestoreOccasionToolRepository
               originTrust: row.originTrust,
               quarantined: row.quarantined,
               ownerConfirmed: row.ownerConfirmed,
+              ...(row.deceased ? { deceased: true } : {}),
             },
           ];
     });
@@ -244,6 +245,7 @@ export class FirestoreOccasionToolRepository
                 originTrust: row.originTrust,
                 quarantined: row.quarantined,
                 ownerConfirmed: row.ownerConfirmed,
+                ...(row.deceased ? { deceased: true } : {}),
               },
             ];
       }),
