@@ -188,7 +188,12 @@ async function installation(driver: 'postgres' | 'firestore') {
       ],
       operationalReady: async () => true,
     } as unknown as ModuleServices;
-    const runtime = googleModule.create(service);
+    const runtime = googleModule.create({
+      ...service,
+      workspacePrefix: 'synthetic-c3',
+      workspaceRoot: process.cwd(),
+      repoRoot: process.cwd(),
+    });
     if (!runtime.exports) throw new Error('Missing Google module client');
     vi.spyOn(runtime.exports, 'configured').mockReturnValue(true);
     vi.spyOn(runtime.exports, 'api').mockImplementation(provider as typeof runtime.exports.api);
