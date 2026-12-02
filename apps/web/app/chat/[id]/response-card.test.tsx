@@ -1737,6 +1737,72 @@ describe('a card read out of the reply', () => {
   });
 });
 
+describe('saved Gmail dates', () => {
+  const cases = [
+    ['Literal day', '2026-11-27', 'Nov 27, 2026'],
+    ['Previous owner day', '2026-11-27T07:45:00.000Z', 'Nov 26, 11:45 PM GMT-8'],
+    ['Next owner day', 'Fri, 27 Nov 2026 00:15:00 -0800', 'Nov 27, 12:15 AM GMT-8'],
+    ['First repeated hour', 'Sun, 1 Nov 2026 01:30:00 -0700 (PDT)', 'Nov 1, 1:30 AM GMT-7'],
+    ['Second repeated hour', 'Sun, 1 Nov 2026 01:30 -0800', 'Nov 1, 1:30 AM GMT-8'],
+    ['Legacy zone', '27 Nov 26 00:15 PST', 'Nov 27, 12:15 AM GMT-8'],
+    ['Missing RFC offset', 'Fri, 27 Nov 2026 00:15:00', undefined],
+    ['Missing ISO offset', '2026-11-27T00:15:00', undefined],
+    ['Bad RFC offset', 'Fri, 27 Nov 2026 00:15:00 +0060', undefined],
+    ['Bad ISO offset', '2026-11-27T00:15:00+24:00', undefined],
+    ['Impossible date', '2026-02-30', undefined],
+    ['Relative date', 'today', undefined],
+    ['Absent date', undefined, undefined],
+  ] as const;
+
+  it.each(['email-results', 'email-thread'])(
+    'preserves each %s row and its date precision',
+    (kind) => {
+      const card = {
+        kind,
+        subject: 'Fixture thread',
+        messages: cases.map(([sender, date]) => ({ sender, date })),
+      };
+      expect(rendersAllCards([card])).toBe(true);
+      const html = renderToStaticMarkup(
+        <ResponseCards cards={[card]} timeZone="America/Los_Angeles" />,
+      );
+      const rows = [...html.matchAll(/<li\b[^>]*>[\s\S]*?<\/li>/g)].map(([row]) => row);
+      expect(rows).toHaveLength(cases.length);
+      for (const [index, [sender, date, label]] of cases.entries()) {
+        const row = rows[index];
+        expect(row).toContain(sender);
+        if (label) expect(row).toContain(label);
+        else {
+          if (date) expect(row).not.toContain(date);
+          expect(row).not.toMatch(/(?:AM|PM|GMT[-+])/);
+        }
+      }
+    },
+  );
+
+  it('leaves literal dates readable when the owner zone is unavailable', () => {
+    for (const timeZone of ['', 'Invalid/Owner']) {
+      const html = renderToStaticMarkup(
+        <ResponseCards
+          timeZone={timeZone}
+          cards={[
+            {
+              kind: 'email-results',
+              messages: [
+                { sender: 'Calendar date', date: '2026-11-27' },
+                { sender: 'Timed message', date: '2026-11-27T08:15:00Z' },
+              ],
+            },
+          ]}
+        />,
+      );
+      expect(html).toContain('Nov 27, 2026');
+      expect(html).toContain('Timed message');
+      expect(html).not.toMatch(/(?:AM|PM|GMT[-+])/);
+    }
+  });
+});
+
 describe('rich result previews', () => {
   const render = (card: Record<string, unknown>) =>
     renderToStaticMarkup(<ResponseCards cards={[card]} timeZone="UTC" />);

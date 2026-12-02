@@ -2863,6 +2863,7 @@ struct RichResponseCards: View {
         self.cardFormTaskRevision = cardFormTaskRevision
     }
 
+    @Environment(AppModel.self) private var model: AppModel?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -4161,7 +4162,9 @@ struct RichResponseCards: View {
                                     .lineLimit(1)
                                     .truncationMode(.tail)
                                 Spacer(minLength: 6)
-                                if let stamp = CardText.compactDateLabel(message.date) {
+                                if let stamp = CardText.mailDateLabel(
+                                    message.date, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone
+                                ) {
                                     Text(stamp)
                                         .font(.caption2.monospacedDigit())
                                         .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
@@ -4811,7 +4814,9 @@ struct RichResponseCards: View {
                     // Tail, not middle: the front of a name carries the identity.
                     .truncationMode(.tail)
                 Spacer(minLength: 6)
-                if let stamp = CardText.compactDateLabel(message.date) {
+                if let stamp = CardText.mailDateLabel(
+                    message.date, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone
+                ) {
                     Text(stamp)
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
@@ -5823,26 +5828,46 @@ enum CardText {
         return style.month(.abbreviated).day().year().format(date)
     }
 
-    /// The row's stamp from the raw card field: a parsed date, or a short
-    /// unparseable value passed through (a server can still send `today`), or
-    /// nothing at all. A wall of raw header is worse than an empty column.
-    static func compactDateLabel(
+    /// Mail Date is either a literal calendar day or an instant with a source offset.
+    /// The owner zone controls both the clock and the comparison with today.
+    static func mailDateLabel(
         _ value: String,
+        ownerTimeZoneID: String?,
         now: Date = Date(),
-        calendar: Calendar = .current,
         locale: Locale = .autoupdatingCurrent
     ) -> String? {
-        if let date = timestamp(value) {
-            return compactDateLabel(for: date, now: now, calendar: calendar, locale: locale)
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.count == 10, let day = mailCalendarDay.date(from: text),
+           mailCalendarDay.string(from: day) == text {
+            return day.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale,
+                                                  calendar: Calendar(identifier: .gregorian), timeZone: .gmt))
         }
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= passthroughDateLimit else { return nil }
-        return trimmed
+
+        guard let ownerTimeZoneID, let timeZone = TimeZone(identifier: ownerTimeZoneID),
+              hasMailDateOffset(text), let date = timestamp(text) else { return nil }
+        var calendar = Calendar.current
+        calendar.timeZone = timeZone
+        return compactDateLabel(for: date, now: now, calendar: calendar, locale: locale)
     }
 
-    /// Anything short enough to fit the column is trusted; anything longer is a
-    /// header we failed to parse, and is dropped rather than shown in pieces.
-    private static let passthroughDateLimit = 12
+    private static let mailCalendarDay: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.timeZone = .gmt
+        formatter.formatOptions = [.withFullDate]
+        return formatter
+    }()
+
+    /// Foundation can normalize invalid offsets or accept text after an ISO zone.
+    /// Require an explicit, bounded offset before using the existing parser.
+    private static func hasMailDateOffset(_ value: String) -> Bool {
+        let header = strippingTrailingComment(value)
+        let offsetHour = #"[+-](?:[01][0-9]|2[0-3])"#
+        let iso = #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\#(offsetHour)(?::?[0-5][0-9])?)$"#
+        let rfcDate = #"(?:[A-Z]{3},\s*)?\d{1,2}\s+[A-Z]{3}\s+\d{2,4}\s+\d{1,2}:\d{2}(?::\d{2})?"#
+        let rfc = #"^\#(rfcDate)\s+(?:(?:GMT)?\#(offsetHour):?[0-5][0-9]|UT|UTC|GMT|[ECMP][DS]T)$"#
+        return header.range(of: iso, options: [.regularExpression, .caseInsensitive]) != nil
+            || header.range(of: rfc, options: [.regularExpression, .caseInsensitive]) != nil
+    }
 
     // MARK: Prose
 

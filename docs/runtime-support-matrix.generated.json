@@ -2,7 +2,7 @@
   "format": 1,
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
-    "packages/config/src/index.ts": "db11700eb588440a3b741d5053491eaeb8c64db2e1696d3bda40ea0b4043b5ce",
+    "packages/config/src/index.ts": "e597e706c9df7639c079e8729a71475832614f41dae8df338a3591a0c33ce133",
     "apps/agent/src/deps.ts": "4405f9c198f86ae4ef5a5d06cd2c4a78c3d8ac1ca3f4bf665832c5e2c0cd0ea3",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
     "apps/web/lib/server.ts": "705ee1eb17e2df3157eb25a48310c224c58983e902b08afbeaa08be9ffdcb95a",
@@ -159,7 +159,7 @@
     },
     "apps/web/app/api/mobile/v1/activity/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "29880201cadea2c72d18bdbe07c3643b8dcbec5d15844fcae5c49aa0114c7adb"
+      "sha256": "dfa1277e2969257ab0bc7261c3cca4172240197b973048a5a016d32589fb7a92"
     },
     "apps/web/app/api/mobile/v1/anomalies/[id]/route.ts": {
       "methods": ["POST"],
@@ -239,7 +239,7 @@
     },
     "apps/web/app/api/mobile/v1/connections/google-calendar/connect/route.ts": {
       "methods": ["POST"],
-      "sha256": "6d1ce7a5092f6d8027b430889386dbe7908e14061570b3b65eaf1e840040be5b"
+      "sha256": "6bf8d46a723be9ec547d3c58fc9e3cd5d41ad4b1409c33dcad1f80f0f8b20454"
     },
     "apps/web/app/api/mobile/v1/connections/google-calendar/flow/route.ts": {
       "methods": ["DELETE", "GET"],
@@ -487,7 +487,7 @@
     },
     "apps/web/app/api/mobile/v1/workspace/route.ts": {
       "methods": ["GET"],
-      "sha256": "a196c70725694e001950fc8709756ad7ffda3000b0b1dbaea1e7a4c8980d92ed"
+      "sha256": "b0f3ddce8ebc15c67703f989c4a43797a787787ddd26bb1f1720614fb3a8e5e3"
     },
     "apps/web/app/api/mobile/v1/workspace/sections/[section]/route.ts": {
       "methods": ["GET"],

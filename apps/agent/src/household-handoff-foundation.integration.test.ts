@@ -21,7 +21,7 @@ import {
   validateMigrationReferences,
 } from '@assistant/persistence';
 import { eq } from 'drizzle-orm';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
@@ -221,32 +221,42 @@ async function exercise(
   expect(await repository.read(owner)).toBeNull();
 }
 
-it('qualifies the dormant PostgreSQL adapter against consent and erasure races', async () => {
-  const target = await createIsolatedTestDatabase();
-  try {
-    const owner = await assertPostgresInstallationOwner(target.db);
-    const other = randomUUID();
+describe('PostgreSQL household handoff foundation', () => {
+  let target: Awaited<ReturnType<typeof createIsolatedTestDatabase>> | undefined;
+  let owner: string;
+  const other = randomUUID();
+
+  beforeAll(async () => {
+    target = await createIsolatedTestDatabase();
+    owner = await assertPostgresInstallationOwner(target.db);
     await target.db.insert(agents).values({
       id: other,
       name: 'Other fixture',
       email: 'other@example.test',
       workspacePrefix: 'fixture-other',
     });
-    const erasure = createPostgresPrivacyErasureRepository(target.db);
+  }, 30_000);
+
+  afterAll(async () => {
+    await target?.close();
+  });
+
+  it('qualifies the dormant PostgreSQL adapter against consent and erasure races', async () => {
+    if (!target) throw new Error('PostgreSQL household handoff fixture was not initialized');
+    const { db } = target;
+    const erasure = createPostgresPrivacyErasureRepository(db);
     await exercise(
-      createPostgresHouseholdHandoffRepository(target.db),
+      createPostgresHouseholdHandoffRepository(db),
       owner,
       other,
       async () => {
-        await target.db.delete(agents).where(eq(agents.id, other));
+        await db.delete(agents).where(eq(agents.id, other));
       },
       () => erasure.erase(),
       () => erasure.complete(),
     );
-  } finally {
-    await target.close();
-  }
-}, 60_000);
+  });
+});
 
 it.skipIf(!localFirestore)(
   'qualifies the dormant Firestore adapter against consent and erasure races',

@@ -1559,6 +1559,8 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
     func connectGoogleCalendar() async throws -> GoogleCalendarConnectResponse {
         var request = makeRequest(url: configuration.baseURL.appending(path: "api/mobile/v1/connections/google-calendar/connect"))
         request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data("{}".utf8)
         return try await perform(request, as: GoogleCalendarConnectResponse.self)
     }
 

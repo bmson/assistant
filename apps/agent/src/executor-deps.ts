@@ -6,11 +6,16 @@ import {
   householdCalendarProtectionEnabled,
 } from '@assistant/config/google-calendar';
 import { type ExecutorDeps, firestoreCodeJobUnavailable } from '@assistant/core';
+import { mapKitCredentials } from '@assistant/core/maps';
 import {
   assertPostgresInstallationOwner,
   createPostgresHouseholdCalendarConsentRepository,
+  createPostgresSavedPlacesRepository,
 } from '@assistant/db';
-import { createFirestoreHouseholdCalendarConsentRepository } from '@assistant/firestore';
+import {
+  createFirestoreHouseholdCalendarConsentRepository,
+  createFirestoreSavedPlacesRepository,
+} from '@assistant/firestore';
 import { calendarModule, googleModule } from '@assistant/modules';
 import {
   type FinalChannelDeliveryResult,
@@ -26,6 +31,7 @@ import {
 } from '@assistant/tools/modules/google';
 import { readOwnerWeeklyCareCoverage } from './care-coverage.js';
 import { type AgentDeps, agentServices } from './deps.js';
+import { outdoorCalendarReader } from './outdoor-calendar-reader.js';
 import { repairRepositoryReader } from './repair-repository.js';
 import { savedSchoolCareSources } from './saved-school-care.js';
 import { type WeeklyCareCoverage, weeklyReviewJob } from './weekly-review-job.js';
@@ -144,6 +150,11 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
     documentExtractionRepository: deps.documentExtractionRepository,
     importJobRepository: deps.importJobRepository,
     router: deps.router,
+    personalReadSources: {
+      holidayCalendarId: deps.config.ASSISTANT_HOLIDAY_CALENDAR_ID,
+      schoolCalendarIds: deps.config.ASSISTANT_SCHOOL_CALENDAR_IDS,
+      schoolSenders: deps.config.ASSISTANT_SCHOOL_SENDERS,
+    },
     estimatedCostInstallationId: estimatedCostApprovalEnabled(deps.config)
       ? deps.config.ASSISTANT_WORKSPACE_ID
       : undefined,
@@ -197,10 +208,38 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
           },
         }
       : {}),
+    thanksgivingPackSources: {
+      holidayCalendarId: deps.config.ASSISTANT_HOLIDAY_CALENDAR_ID || undefined,
+      schoolCalendarIds: deps.config.ASSISTANT_SCHOOL_CALENDAR_IDS,
+      read: async ({ agentId, calendarIds, timeMin, timeMax, query }) => {
+        const client = calendarReadClient();
+        if (!client.configured() || !calendarIds.length) return { events: [], complete: false };
+        const result = await listEventsInWindow(
+          client,
+          { calendarIds, timeMin, timeMax, query, maxResults: 50 },
+          {
+            agentId,
+            ownerEmail: deps.config.OWNER_EMAIL,
+            botEmail: deps.config.ASSISTANT_EMAIL,
+            verifiedOwnedOnly,
+          },
+        );
+        return { events: result.events, complete: result.complete };
+      },
+    },
     calendarReader,
     emailThreadReader: async (input) => {
       const client = deps.modules.requireExports(googleModule);
       return gmailThreadHeadReader(client)(input);
+    },
+    outdoorCalendarReader: outdoorCalendarReader(deps),
+    outdoorVenue: {
+      credentials: mapKitCredentials(deps.config),
+      places: deps.firestoreStore
+        ? createFirestoreSavedPlacesRepository(deps.firestoreStore)
+        : deps.config.PERSISTENCE_DRIVER === 'firestore'
+          ? undefined
+          : createPostgresSavedPlacesRepository(deps.db),
     },
     calendarEventReader: async (input) => {
       const client = calendarReadClient();
