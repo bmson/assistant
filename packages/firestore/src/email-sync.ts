@@ -38,7 +38,9 @@ import {
   notificationDashboardMessageId,
   parseSignal,
   planDeliveryAdmission,
+  planInvitationAdmission,
   prepareDeliverySignal,
+  prepareInvitationObservation,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
   securityIncidentId,
@@ -1587,6 +1589,16 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
         sourceKind === 'message'
           ? (messageId ?? randomUUID())
           : emailObserverSourceId(input.agentId, channelMessageId);
+      const signalSource = {
+        ...stored,
+        emailContentProvenance:
+          stored.emailContentProvenance ?? input.finalizedIngest.emailContentProvenance,
+      };
+      const signalChanges: Array<
+        NonNullable<
+          ReturnType<typeof planDeliveryAdmission> | ReturnType<typeof planInvitationAdmission>
+        >
+      > = [];
       const delivery = prepareDeliverySignal(stored, canonicalText, sourceId);
       if (delivery) {
         const history = await tx.get(
@@ -1602,17 +1614,42 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
             return signal;
           }),
         );
-        if (change) {
-          tx.create(this.store.doc('signals', change.next.id), encodeRecord(change.next));
-          if (change.close)
-            tx.update(
-              this.store.doc('signals', change.close.id),
-              encodeRecord({
-                validTo: change.close.validTo,
-                supersededBy: change.close.supersededBy,
-              }),
-            );
-        }
+        if (change) signalChanges.push(change);
+      }
+      const invitation = prepareInvitationObservation(
+        signalSource,
+        canonicalText,
+        sourceId,
+        input.invitation,
+      );
+      if (invitation) {
+        const history = await tx.get(
+          this.store
+            .collection('signals')
+            .where('invitationIdentity', '==', invitation.invitationIdentity),
+        );
+        const change = planInvitationAdmission(
+          invitation,
+          history.docs.map((doc) => {
+            const item = parseSignal(decodeRecord(doc.data()));
+            if (documentKey(item.id) !== doc.id) throw new Error('Signal identity mismatch');
+            return item;
+          }),
+        );
+        if (change) signalChanges.push(change);
+      }
+      // Firestore requires all reads before the first write, including when
+      // the same canonical email qualifies for more than one signal kind.
+      for (const change of signalChanges) {
+        tx.create(this.store.doc('signals', change.next.id), encodeRecord(change.next));
+        if (change.close)
+          tx.update(
+            this.store.doc('signals', change.close.id),
+            encodeRecord({
+              validTo: change.close.validTo,
+              supersededBy: change.close.supersededBy,
+            }),
+          );
       }
       const now = this.store.now();
       if (input.source.kind === 'message') {

@@ -27,7 +27,9 @@ import {
   notificationDashboardMessageId,
   parseSignal,
   planDeliveryAdmission,
+  planInvitationAdmission,
   prepareDeliverySignal,
+  prepareInvitationObservation,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
 } from '@assistant/persistence';
@@ -2408,6 +2410,40 @@ export function createPostgresEmailSyncRepository(
                 .set({ record: change.close })
                 .where(and(eq(signals.agentId, input.agentId), eq(signals.id, change.close.id)));
             }
+          }
+        }
+        const invitation = prepareInvitationObservation(
+          {
+            ...ingest,
+            emailContentProvenance:
+              ingest.emailContentProvenance ?? input.finalizedIngest.emailContentProvenance,
+          },
+          sourceText,
+          sourceId,
+          input.invitation,
+        );
+        if (invitation) {
+          const history = await txDb
+            .select({ record: signals.record })
+            .from(signals)
+            .where(
+              and(
+                eq(signals.agentId, input.agentId),
+                eq(signals.kind, 'invitation'),
+                sql`${signals.record}->>'invitationIdentity' = ${invitation.invitationIdentity}`,
+              ),
+            );
+          const change = planInvitationAdmission(
+            invitation,
+            history.map(({ record }) => parseSignal(record)),
+          );
+          if (change) {
+            await txDb.insert(signals).values({ ...change.next, record: change.next });
+            if (change.close)
+              await txDb
+                .update(signals)
+                .set({ record: change.close })
+                .where(and(eq(signals.agentId, input.agentId), eq(signals.id, change.close.id)));
           }
         }
         const observerIds: string[] = [];

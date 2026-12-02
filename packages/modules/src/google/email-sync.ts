@@ -25,14 +25,20 @@ import type {
   EmailSyncLease,
   EmailSyncRepository,
   ExecutionPersistence,
+  InvitationAdmission,
   PreparedEmailScore,
   Records,
   RecoverableDirectIngest,
 } from '@assistant/persistence';
 import {
+  completeSenderLines,
   emailAttachmentManifestDigest,
   extractBillEmailEvidence,
+  extractInvitationEvidence,
   extractPracticeChangeMail,
+  invitationMessageId,
+  invitationReplyStatus,
+  singleInvitationAddress,
 } from '@assistant/persistence';
 import {
   collectGmailAttachments,
@@ -1496,6 +1502,164 @@ interface DirectIngestInput {
   lease?: EmailSyncLease;
 }
 
+function soleInvitationHeader(message: GmailMessage, header: string): string {
+  const matches = message.payload?.headers?.filter(({ name }) => name.toLowerCase() === header);
+  return matches?.length === 1 ? (matches[0]?.value ?? '') : '';
+}
+
+async function readInvitationAdmission(
+  deps: EmailSyncDeps,
+  input: DirectIngestInput,
+  mailbox: string,
+  contentTrust: Trust,
+): Promise<InvitationAdmission | undefined> {
+  const recipient = singleInvitationAddress(soleInvitationHeader(input.message, 'to'));
+  const organizer = singleInvitationAddress(soleInvitationHeader(input.message, 'from'));
+  const sourceRfcId = invitationMessageId(soleInvitationHeader(input.message, 'message-id'));
+  const threadId = input.message.threadId;
+  const receivedAt = gmailReceivedAt(input.message);
+  if (
+    !input.authenticated ||
+    (contentTrust !== 'known' && contentTrust !== 'owner') ||
+    !recipient ||
+    recipient !== mailbox.toLowerCase() ||
+    organizer !== input.from ||
+    !sourceRfcId ||
+    sourceRfcId !== input.rfcMessageId ||
+    !receivedAt ||
+    !/^[A-Za-z0-9_-]{1,256}$/u.test(threadId)
+  )
+    return undefined;
+
+  const invitation = extractInvitationEvidence(input.text, input.provenance);
+  if (!invitation) return undefined;
+  const replyHeaders =
+    input.message.payload?.headers?.filter(({ name }) => name.toLowerCase() === 'in-reply-to') ??
+    [];
+  const inReplyTo = invitationMessageId(
+    replyHeaders.length === 1 ? (replyHeaders[0]?.value ?? '') : '',
+  );
+  if (invitation.action === 'invite' ? replyHeaders.length !== 0 : !inReplyTo) return undefined;
+
+  const unknown = { recipient, inReplyTo, response: { complete: false, reply: null } };
+  if (invitation.action === 'cancel' || !deps.googleClient.configured()) return unknown;
+  await input.lease?.assertCurrent();
+  await assertOperationalReady(deps);
+  try {
+    // Same already-configured Gmail read credential and one exact thread.
+    // Provider SENT provenance is useful only in the verified owner mailbox.
+    const signal = AbortSignal.timeout(4000);
+    const profile = await gmailSyncApi<{ emailAddress?: string }>(deps, `${GMAIL}/profile`, {
+      signal,
+    });
+    if (singleInvitationAddress(profile.emailAddress ?? '') !== recipient) return unknown;
+    const thread = await gmailSyncApi<{ id?: string; messages?: GmailMessage[] }>(
+      deps,
+      `${GMAIL}/threads/${encodeURIComponent(threadId)}?format=full&fields=id,messages(id,threadId,internalDate,labelIds,payload)`,
+      { signal },
+    );
+    const messages = thread.messages;
+    if (
+      thread.id !== threadId ||
+      !Array.isArray(messages) ||
+      messages.length > 30 ||
+      new Set(messages.map((item) => item?.id)).size !== messages.length ||
+      messages.some(
+        (item) =>
+          !item ||
+          typeof item.id !== 'string' ||
+          item.threadId !== threadId ||
+          !gmailReceivedAt(item) ||
+          !Array.isArray(item.labelIds) ||
+          !item.payload,
+      )
+    )
+      return unknown;
+    const source = messages.find((item) => item.id === input.message.id);
+    if (
+      !source ||
+      gmailReceivedAt(source)?.getTime() !== receivedAt.getTime() ||
+      soleInvitationHeader(source, 'message-id') !== sourceRfcId ||
+      singleInvitationAddress(soleInvitationHeader(source, 'from')) !== organizer ||
+      singleInvitationAddress(soleInvitationHeader(source, 'to')) !== recipient ||
+      source.labelIds?.some((label) => ['TRASH', 'SPAM', 'DRAFT', 'SENT'].includes(label)) ||
+      extractGmailText(source.payload) !== input.text
+    )
+      return unknown;
+
+    // A newer organizer message may change or close this invitation. Leave
+    // the older admission unassessed until normal sync observes the new source.
+    if (
+      messages.some(
+        (item) =>
+          item.id !== source.id &&
+          (gmailReceivedAt(item)?.getTime() ?? 0) >= receivedAt.getTime() &&
+          singleInvitationAddress(soleInvitationHeader(item, 'from')) === organizer &&
+          singleInvitationAddress(soleInvitationHeader(item, 'to')) === recipient,
+      )
+    )
+      return unknown;
+
+    const linkedSent = messages
+      .flatMap((item) => {
+        const at = gmailReceivedAt(item);
+        if (
+          !at ||
+          at <= receivedAt ||
+          !item.labelIds?.includes('SENT') ||
+          item.labelIds.some((label) => ['TRASH', 'SPAM', 'DRAFT'].includes(label)) ||
+          singleInvitationAddress(soleInvitationHeader(item, 'from')) !== recipient ||
+          singleInvitationAddress(soleInvitationHeader(item, 'to')) !== organizer ||
+          soleInvitationHeader(item, 'in-reply-to') !== sourceRfcId
+        )
+          return [];
+        return [{ item, at }];
+      })
+      .sort((left, right) => right.at.getTime() - left.at.getTime());
+    const [latest, next] = linkedSent;
+    if (!latest) return { recipient, inReplyTo, response: { complete: true, reply: null } };
+    if (next?.at.getTime() === latest.at.getTime()) return unknown;
+
+    const rfcMessageId = invitationMessageId(soleInvitationHeader(latest.item, 'message-id'));
+    const body = extractGmailText(latest.item.payload);
+    if (!rfcMessageId || body.length > 8000) return unknown;
+    const provenance = emailContentProvenance(latest.item.payload, {
+      subject: gmailHeader(latest.item.payload, 'Subject'),
+      fullBody: body,
+      storedBody: body,
+      messagePrefix: '',
+      authenticated: true,
+      mode: 'direct',
+    });
+    const claims = completeSenderLines(body, provenance).flatMap((quote) => {
+      const status = invitationReplyStatus(quote, invitation.reference.value);
+      return status ? [{ quote, status }] : [];
+    });
+    const [claim] = claims;
+    if (claims.length !== 1 || !claim) return unknown;
+    return {
+      recipient,
+      inReplyTo,
+      response: {
+        complete: true,
+        reply: {
+          ...claim,
+          messageId: latest.item.id,
+          rfcMessageId,
+          inReplyTo: sourceRfcId,
+          threadId,
+          from: recipient,
+          to: organizer,
+          sentAt: latest.at.toISOString(),
+        },
+      },
+    };
+  } catch {
+    // An unavailable exact read supplies no response evidence.
+    return unknown;
+  }
+}
+
 async function processDirectAdmission(
   deps: EmailSyncDeps,
   input: DirectIngestInput,
@@ -1801,8 +1965,6 @@ async function processDirectAdmission(
         input.observationFence,
       );
   if (!automated && !conversationId) throw new Error('email_conversation_unavailable');
-  await input.lease?.assertCurrent();
-  await assertOperationalReady(deps);
   const source = automated
     ? { kind: 'automated_source' as const, body: input.text }
     : {
@@ -1821,6 +1983,9 @@ async function processDirectAdmission(
           channelMessageId: input.channelMessageId,
         },
       };
+  const invitation = await readInvitationAdmission(deps, input, mailbox.email, contentTrust);
+  await input.lease?.assertCurrent();
+  await assertOperationalReady(deps);
   await sync.commitEmailAdmission({
     agentId: input.agentId,
     ingestId: record.id,
@@ -1861,6 +2026,7 @@ async function processDirectAdmission(
       classificationClaimToken: record.classificationClaimToken,
       preparedClassification: classification,
     },
+    ...(invitation ? { invitation } : {}),
     observers: directObserverIdentities(deps),
     expectedPrivacyGeneration: input.observationFence,
     ...(input.lease ? { lease: input.lease } : {}),
