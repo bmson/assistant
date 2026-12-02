@@ -167,12 +167,15 @@ export * from './research-assignment-repository.js';
 export * from './saved-places.js';
 export * from './schedule-retirement.js';
 export * from './schedules.js';
+export * from './school-deadline-reconciliation.js';
+export * from './school-deadline-reminder.js';
 export {
   admittedSchoolDeadlineDate,
   planSchoolDeadlineAdmission,
   prepareSchoolDeadline,
   type SchoolDeadlineSignal,
 } from './school-form-deadline.js';
+export { extractSchoolFormDeadline } from './school-form-extraction.js';
 export * from './security-incidents.js';
 export * from './self-improvement.js';
 export * from './self-maintenance.js';
@@ -205,7 +208,3 @@ export * from './workspace-anomalies.js';
 export * from './workspace-capabilities.js';
 export * from './workspace-files.js';
 export * from './workspace-improvements.js';
-
-export * from './school-deadline-reminder.js';
-export * from './school-deadline-reconciliation.js';
-export { extractSchoolFormDeadline } from './school-form-extraction.js';

@@ -5,9 +5,9 @@ import {
   hasSchoolFormDeadline,
   parseSignal,
   SCHOOL_DEADLINE_DAY_LIMIT,
-  type SchoolDeadlineSignal,
   SCHOOL_DEADLINE_MAIL_LIMIT,
   SCHOOL_DEADLINE_THREAD_LIMIT,
+  type SchoolDeadlineSignal,
 } from '@assistant/persistence';
 import { and, eq, gte, inArray, type SQL, sql } from 'drizzle-orm';
 import type { Db } from './client.js';

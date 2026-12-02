@@ -35,16 +35,16 @@ import {
 import { calendarModule } from '@assistant/modules';
 import {
   briefingCursorName,
+  collectSchoolDeadlineEvidence,
   DAILY_BRIEFING,
   extractSchoolFormDeadline,
   notificationLeg,
   parseSignal,
-  collectSchoolDeadlineEvidence,
-  schoolDeadlineSignalFromCandidate,
   type Records,
   readBriefingWatchdogRecord,
   SCHOOL_DEADLINE_DAY_LIMIT,
   schoolDeadlineReconciliationKey,
+  schoolDeadlineSignalFromCandidate,
 } from '@assistant/persistence';
 import { Firestore } from '@google-cloud/firestore';
 import { eq } from 'drizzle-orm';
@@ -475,10 +475,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
                     .where(eq(maintenanceCursors.name, key))
                 )[0]?.cursor
               : (await store?.doc('maintenanceCursors', key).get())?.get('cursor');
-          const run = (owner: string) =>
-            sql
-              ? reconcilePostgresSchoolDeadlines(sql.db, owner, { now, limit: 1 })
-              : reconcileFirestoreSchoolDeadlines(store!, owner, { now, limit: 1 });
+          const run = (owner: string) => {
+            if (sql) return reconcilePostgresSchoolDeadlines(sql.db, owner, { now, limit: 1 });
+            if (!store) throw new Error('Missing reconciliation store');
+            return reconcileFirestoreSchoolDeadlines(store, owner, { now, limit: 1 });
+          };
           const first = await run(ownerId);
           expect(first).toEqual({ examined: 1, indexed: 0, complete: false });
           const savedCursor = await readLegacyCursor();
@@ -518,10 +519,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
                 () => now,
               )
             : null;
-          const resume = () =>
-            restartedDb
-              ? reconcilePostgresSchoolDeadlines(restartedDb, ownerId, { now, limit: 1 })
-              : reconcileFirestoreSchoolDeadlines(restartedStore!, ownerId, { now, limit: 1 });
+          const resume = () => {
+            if (restartedDb)
+              return reconcilePostgresSchoolDeadlines(restartedDb, ownerId, { now, limit: 1 });
+            if (!restartedStore) throw new Error('Missing restarted reconciliation store');
+            return reconcileFirestoreSchoolDeadlines(restartedStore, ownerId, { now, limit: 1 });
+          };
           const resumed = await Promise.all(newsletter.map(() => resume()));
           const retry = await resume();
           expect(retry).toEqual({ examined: 0, indexed: 0, complete: true });
@@ -550,11 +553,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
                     .where(eq(signals.kind, 'legacy-school-form-deadline'))
                 ).map(({ record }) => parseSignal(record))
               : (
-                  await store!
-                    .collection('signals')
-                    .where('kind', '==', 'legacy-school-form-deadline')
-                    .get()
-                ).docs.map((doc) => parseSignal(decodeRecord(doc.data())));
+                  (
+                    await store
+                      ?.collection('signals')
+                      .where('kind', '==', 'legacy-school-form-deadline')
+                      .get()
+                  )?.docs ?? []
+                ).map((doc) => parseSignal(decodeRecord(doc.data())));
             expect(indexedDates).toEqual([expect.objectContaining({ cutoffDate: '2026-12-11' })]);
           }
           expect(inbound).toHaveBeenCalledTimes(admissionReads);
