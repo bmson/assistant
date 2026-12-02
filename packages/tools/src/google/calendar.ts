@@ -411,6 +411,78 @@ export async function fetchHouseholdCalendarDetails(
   return { rows, complete: !page.nextPageToken && rows.length === events.length };
 }
 
+/** Metadata only. This request never reads an unverified source's events. */
+export async function fetchOutdoorCalendarSource(
+  client: GoogleClient,
+  calendarId: string,
+  signal: AbortSignal,
+) {
+  const fields = new URLSearchParams({
+    fields: 'id,summary,primary,dataOwner,accessRole,timeZone,deleted',
+  });
+  return client.api<{
+    id?: string;
+    summary?: string;
+    primary?: boolean;
+    dataOwner?: string;
+    accessRole?: string;
+    timeZone?: string;
+    deleted?: boolean;
+  }>(`${CAL}/users/me/calendarList/${encodeURIComponent(calendarId)}?${fields}`, { signal });
+}
+
+export async function fetchOutdoorCalendarPage(
+  client: GoogleClient,
+  calendar: Pick<CalendarEntry, 'id' | 'name' | 'accessRole' | 'timeZone'>,
+  input: { timeMin: Date; timeMax: Date; pageToken?: string; signal: AbortSignal },
+) {
+  const params = new URLSearchParams({
+    timeMin: input.timeMin.toISOString(),
+    timeMax: input.timeMax.toISOString(),
+    singleEvents: 'true',
+    orderBy: 'startTime',
+    maxResults: '50',
+    fields:
+      'nextPageToken,items(id,summary,start,end,status,visibility,location,description,iCalUID,recurringEventId,originalStartTime)',
+  });
+  if (input.pageToken) params.set('pageToken', input.pageToken);
+  const page = await client.api<{
+    items?: Array<RawEvent & { visibility?: string }>;
+    nextPageToken?: string;
+  }>(`${CAL}/calendars/${encodeURIComponent(calendar.id)}/events?${params}`, {
+    signal: input.signal,
+  });
+  return {
+    nextPageToken: page.nextPageToken,
+    events: (page.items ?? [])
+      .filter(
+        (event) =>
+          event.id &&
+          event.status !== 'cancelled' &&
+          event.visibility !== 'private' &&
+          event.visibility !== 'confidential',
+      )
+      .map((raw) => {
+        const event = normalizeEvent(raw, { ...calendar, primary: false });
+        return {
+          summary: event.summary,
+          start: event.start,
+          end: event.end,
+          calendar: event.calendar,
+          allDay: event.allDay,
+          eventId: event.eventId,
+          calendarId: event.calendarId,
+          iCalUID: event.iCalUID,
+          recurringEventId: event.recurringEventId,
+          originalStartTime: event.originalStartTime,
+          calendarTimeZone: event.calendarTimeZone,
+          location: event.location,
+          description: event.description,
+        };
+      }),
+  };
+}
+
 function dateFor(raw: RawEvent['start'], value: string, timeZone?: string) {
   const ms = startedAt({
     start: raw?.date && !raw.dateTime ? `${raw.date}T00:00:00` : value,
@@ -770,6 +842,7 @@ async function collectEvents(
   deps: CalendarToolDeps,
   opts: {
     calendarIds?: string[];
+    calendarIdsOnly?: boolean;
     agentId: string;
     timeMin?: string;
     timeMax?: string;
@@ -810,7 +883,7 @@ async function collectEvents(
     calendars: [...googleRoster.calendars, ...phoneRoster(phone)],
   };
   const available = restrictCalendarRoster(roster, deps).calendars;
-  const explicit = Boolean(opts.calendarIds?.length);
+  const explicit = opts.calendarIdsOnly === true || Boolean(opts.calendarIds?.length);
   const requestedNames = opts.calendarIds ?? [];
   const resolved: CalendarEntry[] = [];
   const unresolved: Array<{ requested: string; reason: string; candidates?: string[] }> = [];
@@ -820,15 +893,17 @@ async function collectEvents(
       const matches =
         byId.length > 0
           ? byId
-          : available.filter(
-              (calendar) =>
-                calendar.name.normalize('NFKC').toLowerCase() ===
-                  requested.normalize('NFKC').toLowerCase() ||
-                (calendar.id.startsWith('iphone:') &&
-                  calendar.name.endsWith(' (iPhone)') &&
-                  calendar.name.slice(0, -' (iPhone)'.length).normalize('NFKC').toLowerCase() ===
-                    requested.normalize('NFKC').toLowerCase()),
-            );
+          : opts.calendarIdsOnly
+            ? []
+            : available.filter(
+                (calendar) =>
+                  calendar.name.normalize('NFKC').toLowerCase() ===
+                    requested.normalize('NFKC').toLowerCase() ||
+                  (calendar.id.startsWith('iphone:') &&
+                    calendar.name.endsWith(' (iPhone)') &&
+                    calendar.name.slice(0, -' (iPhone)'.length).normalize('NFKC').toLowerCase() ===
+                      requested.normalize('NFKC').toLowerCase()),
+              );
       if (matches.length === 1) {
         const match = matches[0];
         if (match && !resolved.some((calendar) => calendar.id === match.id)) resolved.push(match);
@@ -1271,6 +1346,7 @@ async function collectEvents(
     ...(paginationUnavailable ? { paginationUnavailable: true } : {}),
     complete:
       householdCoverageComplete &&
+      (!opts.calendarIdsOnly || requestedNames.length > 0) &&
       phoneCoverage?.complete !== false &&
       unresolved.length === 0 &&
       unavailable.length === 0 &&
@@ -1480,7 +1556,13 @@ export async function readCalendarEvent(
 
 export async function listEventsInWindow(
   client: GoogleClient,
-  opts: { timeMin: Date; timeMax: Date; maxResults?: number },
+  opts: {
+    timeMin: Date;
+    timeMax: Date;
+    maxResults?: number;
+    calendarIds?: readonly string[];
+    query?: string;
+  },
   context: {
     ownerEmail?: string;
     botEmail?: string;
@@ -1491,6 +1573,8 @@ export async function listEventsInWindow(
     phoneCalendars?: (agentId: string) => Promise<PhoneCalendarSnapshot | null>;
   } = {},
 ) {
+  const timeMin = opts.timeMin.toISOString();
+  const timeMax = opts.timeMax.toISOString();
   const maxResults = Math.min(Math.max(opts.maxResults ?? 20, 1), 50);
   return collectEvents(
     {
@@ -1503,17 +1587,21 @@ export async function listEventsInWindow(
     },
     {
       agentId: context.agentId ?? '',
+      ...(context.household ? { timeMin, timeMax, includeHouseholdBusy: true } : {}),
+      ...(opts.calendarIds === undefined
+        ? { calendarIds: context.calendarIds }
+        : { calendarIds: [...opts.calendarIds], calendarIdsOnly: true }),
       maxResults,
-      calendarIds: context.calendarIds,
-      queryKey: `events:${opts.timeMin.toISOString()}:${opts.timeMax.toISOString()}:singleEvents=true:orderBy=startTime`,
+      queryKey: `events:${timeMin}:${timeMax}:singleEvents=true:orderBy=startTime${opts.query ? `:q=${opts.query}` : ''}`,
       query: (calendarId, pageSize, pageToken) => {
         const params = new URLSearchParams({
-          timeMin: opts.timeMin.toISOString(),
-          timeMax: opts.timeMax.toISOString(),
+          timeMin,
+          timeMax,
           maxResults: String(pageSize),
           singleEvents: 'true',
           orderBy: 'startTime',
         });
+        if (opts.query) params.set('q', opts.query);
         if (pageToken) params.set('pageToken', pageToken);
         return `${CAL}/calendars/${encodeURIComponent(calendarId)}/events?${params.toString()}`;
       },
@@ -1814,6 +1902,7 @@ export function registerCalendarTools(
         pageToken: z.string().max(MAX_CALENDAR_CURSOR_BYTES).optional(),
         /** Names or ids from calendar.list_calendars. Omit to read every one. */
         calendarIds: z.array(z.string().min(1).max(200)).max(25).optional(),
+        calendarIdsOnly: z.boolean().optional(),
       }),
       risk: 'autonomous',
       acceptsUntrustedInput: true,
@@ -1823,6 +1912,7 @@ export function registerCalendarTools(
           timeMin: args.timeMin,
           timeMax: args.timeMax,
           calendarIds: args.calendarIds,
+          calendarIdsOnly: args.calendarIdsOnly,
           maxResults: args.maxResults,
           pageToken: args.pageToken,
           includeHouseholdBusy: true,
@@ -1861,6 +1951,7 @@ export function registerCalendarTools(
         pageToken: z.string().max(MAX_CALENDAR_CURSOR_BYTES).optional(),
         /** Names or ids from calendar.list_calendars. Omit to search every one. */
         calendarIds: z.array(z.string().min(1).max(200)).max(25).optional(),
+        calendarIdsOnly: z.boolean().optional(),
       }),
       risk: 'autonomous',
       acceptsUntrustedInput: true,
@@ -1870,6 +1961,7 @@ export function registerCalendarTools(
           timeMin: args.timeMin,
           timeMax: args.timeMax,
           calendarIds: args.calendarIds,
+          calendarIdsOnly: args.calendarIdsOnly,
           maxResults: args.maxResults,
           pageToken: args.pageToken,
           queryKey: `search:${args.query}:${args.timeMin ?? ''}:${args.timeMax ?? ''}:singleEvents=true:orderBy=startTime`,

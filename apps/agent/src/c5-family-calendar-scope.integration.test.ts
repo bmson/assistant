@@ -27,33 +27,33 @@ for (const driver of ['postgres', 'firestore'] as const) {
   it.skipIf(driver === 'firestore' && !/^(localhost|127\.0\.0\.1):\d+$/.test(host))(
     `draws family claims only from current verified B2 choices on ${driver}`,
     async () => {
-      const target = driver === 'postgres' ? await createIsolatedTestDatabase() : null;
-      const db = target?.db ?? null;
+      const pg = driver === 'postgres' ? await createIsolatedTestDatabase() : null;
       const store = driver === 'firestore' ? emulatorStore() : null;
-      const owner = db ? (await getAgent(db)).id : randomUUID();
-      const ports = db
-        ? {
-            repo: createPostgresGoogleCalendarConnectionRepository(db),
-            cache: createPostgresToolExecutionRepository(db),
-          }
-        : store
-          ? {
-              repo: createFirestoreGoogleCalendarConnectionRepository(store),
-              cache: new FirestoreToolExecutionRepository(store),
-            }
-          : null;
-      if (!ports) throw new Error('Missing synthetic test store');
-      const { repo, cache } = ports;
-      const put = async (state: GoogleCalendarConnectionState) => {
-        if (db)
-          await db
-            .insert(googleCalendarConnections)
-            .values({ agentId: owner, state })
-            .onConflictDoUpdate({ target: googleCalendarConnections.agentId, set: { state } });
-        if (store)
-          await store.doc('googleCalendarConnections', owner).set({ agentId: owner, state });
-      };
       try {
+        const db = pg?.db;
+        const owner = db ? (await getAgent(db)).id : randomUUID();
+        const ports = db
+          ? {
+              repo: createPostgresGoogleCalendarConnectionRepository(db),
+              cache: createPostgresToolExecutionRepository(db),
+            }
+          : store
+            ? {
+                repo: createFirestoreGoogleCalendarConnectionRepository(store),
+                cache: new FirestoreToolExecutionRepository(store),
+              }
+            : null;
+        if (!ports) throw new Error('Missing synthetic test store');
+        const { repo, cache } = ports;
+        const put = async (state: GoogleCalendarConnectionState) => {
+          if (db)
+            await db
+              .insert(googleCalendarConnections)
+              .values({ agentId: owner, state })
+              .onConflictDoUpdate({ target: googleCalendarConnections.agentId, set: { state } });
+          if (store)
+            await store.doc('googleCalendarConnections', owner).set({ agentId: owner, state });
+        };
         const connectionId = randomUUID();
         const state: GoogleCalendarConnectionState = {
           ownerId: owner,
@@ -251,7 +251,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           })}`,
         );
       } finally {
-        if (target) await target.close();
+        await pg?.close();
         if (store) await disposeStore(store);
       }
     },

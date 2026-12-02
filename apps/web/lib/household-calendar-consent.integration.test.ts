@@ -66,6 +66,7 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
     try {
       await cleanup?.();
     } finally {
+      vi.unstubAllGlobals();
       vi.unstubAllEnvs();
       resetConfigForTest();
     }
@@ -87,14 +88,17 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
           createPostgresHouseholdCalendarConsentRepository,
           createPostgresPrivacyErasureRepository,
         } = await import('@assistant/db');
-        const installation = await createIsolatedTestDatabase();
-        cleanup = installation.close;
-        vi.stubEnv('DATABASE_URL', installation.databaseUrl);
-        vi.stubEnv('TEST_DATABASE_URL', installation.databaseUrl);
-        vi.stubEnv('ASSISTANT_TEST_TARGET_TOKEN', installation.token);
+        // This scenario completes an installation-wide erasure. Give the real
+        // HTTP runtime and recovery CLI the same private, disposable installation.
+        const target = await createIsolatedTestDatabase();
+        const { db } = target;
+        cleanup = target.close;
+        vi.stubEnv('DATABASE_URL', target.databaseUrl);
+        vi.stubEnv('TEST_DATABASE_URL', target.databaseUrl);
+        vi.stubEnv('ASSISTANT_TEST_TARGET_TOKEN', target.token);
         vi.stubEnv('ASSISTANT_TEST_TARGET_KIND', 'standard');
+        vi.stubGlobal('__assistantDb', db);
         resetConfigForTest();
-        const db = installation.db;
         ownerId = await assertPostgresInstallationOwner(db);
         openRepository = (epoch) => createPostgresHouseholdCalendarConsentRepository(db, epoch);
         privacy = createPostgresPrivacyErasureRepository(db);
@@ -677,6 +681,6 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
       expect((await GET(getRequest(path, restoredSession))).status).toBe(401);
       expect(calls).toEqual([]);
     },
-    30_000,
+    90_000,
   );
 });

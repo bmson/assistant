@@ -14,6 +14,7 @@ import type {
   TaskActivityCurrentState,
 } from '@assistant/persistence';
 import {
+  ArchiveActivityOperationNotFoundError,
   canArchiveActivityStatus,
   completeChecklistCorrectionEvidence,
   isActivityCanary,
@@ -1068,7 +1069,7 @@ export class FirestoreTaskActivityCommandRepository implements TaskActivityComma
         if (!current.complete) return current;
         if (requestedOperationId) return current;
       }
-      if (requestedOperationId) throw new Error('Archive-old activity operation was not found');
+      if (requestedOperationId) throw new ArchiveActivityOperationNotFoundError();
       const created: ArchiveRun = {
         operationId: randomUUID(),
         agentId,

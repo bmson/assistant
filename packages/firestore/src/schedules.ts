@@ -189,6 +189,7 @@ export class FirestoreScheduleRepository implements DigestScheduleRepository {
       if (snapshot.size !== 1 || !doc) return;
       const row = decodeSchedule(doc.data());
       const seed = row.seedDefinition as { cron?: unknown; taskTemplate?: unknown } | null;
+      const priorCron = definition.priorCrons[row.seedTemplateRevision ?? 0];
       if (
         !row.id ||
         documentKey(row.id) !== doc.id ||
@@ -197,9 +198,9 @@ export class FirestoreScheduleRepository implements DigestScheduleRepository {
         row.enabled !== true ||
         row.seedReviewRequired !== false ||
         row.seedTemplateKey !== key ||
-        row.seedTemplateRevision !== definition.revision - 1 ||
-        row.cron !== definition.previousCron ||
-        seed?.cron !== definition.previousCron ||
+        !priorCron ||
+        row.cron !== priorCron ||
+        seed?.cron !== priorCron ||
         !isDefaultTemplate(row.taskTemplate) ||
         !isDefaultTemplate(seed.taskTemplate)
       )

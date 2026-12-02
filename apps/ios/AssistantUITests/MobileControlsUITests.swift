@@ -26,6 +26,8 @@ final class MobileControlsUITests: XCTestCase {
         ]
         for (scene, status) in cases {
             try launch(app, fixture: scene)
+            try require(app.switches["Quiet hours"].waitForExistence(timeout: waitBudget()),
+                        "Noticing did not load the quiet hours setting", app)
             try require(app.staticTexts[status].waitForExistence(timeout: waitBudget()),
                         "Noticing did not show the reported health state", app)
             try assertTransport(app)
