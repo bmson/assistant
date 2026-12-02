@@ -1,5 +1,4 @@
 import { estimatedCostApprovalEnabled } from '@assistant/config';
-import { isModuleEnabled } from '@assistant/config/modules';
 import { type ExecutorDeps, firestoreCodeJobUnavailable } from '@assistant/core';
 import { mapKitCredentials } from '@assistant/core/maps';
 import {
@@ -60,6 +59,11 @@ export function executorDeps(deps: AgentDeps): ExecutorDeps {
     const google = deps.modules.requireExports(googleModule);
     return google.configured() ? google : deps.modules.requireExports(calendarModule);
   };
+  const householdCalendarPersistence =
+    deps.config.GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED &&
+    deps.config.ASSISTANT_MODULES?.some((module) => module === 'calendar' || module === 'google')
+      ? deps.persistence
+      : undefined;
   return {
     db: deps.db,
     persistence: deps.persistence,
@@ -80,16 +84,14 @@ export function executorDeps(deps: AgentDeps): ExecutorDeps {
     documentProcessor: deps.documentProcessor,
     // Prefer the bot client, falling back to the portable calendar-only module.
     // Both absent exports report configured() false.
-    householdAgendaReader:
-      deps.persistence &&
-      (isModuleEnabled(deps.config, 'calendar') || isModuleEnabled(deps.config, 'google'))
-        ? selectedHouseholdAgendaReader(deps.config, deps.persistence)
-        : undefined,
+    householdAgendaReader: householdCalendarPersistence?.googleCalendarConnection
+      ? selectedHouseholdAgendaReader(deps.config, householdCalendarPersistence)
+      : undefined,
     householdHandoffReader:
-      deps.persistence && deps.registry.get('sms.send')
+      householdCalendarPersistence?.googleCalendarConnection && deps.registry?.get('sms.send')
         ? householdHandoffReader({
             config: deps.config,
-            persistence: deps.persistence,
+            persistence: householdCalendarPersistence,
             repository: deps.firestoreStore
               ? createFirestoreHouseholdHandoffRepository(deps.firestoreStore)
               : createPostgresHouseholdHandoffRepository(deps.db),
