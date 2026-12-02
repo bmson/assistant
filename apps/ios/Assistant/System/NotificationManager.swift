@@ -4,13 +4,36 @@ import UIKit
 
 /// A notification is navigation intent, never authority to access a thread.
 /// The model verifies the owner and loads its destination through the server.
+struct ShipmentNotificationChoice: Equatable, Sendable {
+    let messageID: String
+    let cardID: String
+    let operationID: UUID
+    let action: DeliveryNoticeChoice.Decision
+
+    init?(action: DeliveryNoticeChoice.Decision, userInfo: [AnyHashable: Any]) {
+        let operationKey = action == .snooze ? "snoozeOperationId" : "doneOperationId"
+        guard let id = userInfo["shipmentMessageId"] as? String,
+              id.range(of: #"^(?:briefing:)?[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}$"#,
+                       options: .regularExpression) != nil,
+              let card = userInfo["shipmentCardId"] as? String,
+              card.range(of: #"^delivery-today:gmail:[A-Za-z0-9_-]{1,180}$"#, options: .regularExpression) != nil,
+              let operation = userInfo[operationKey] as? String,
+              let operationID = UUID(uuidString: operation) else { return nil }
+        messageID = id.lowercased()
+        cardID = card
+        self.operationID = operationID
+        self.action = action
+    }
+}
+
 struct AssistantNotificationDestination: Equatable, Sendable {
     let route: AssistantRoute
     let agentID: String?
     let conversationID: String?
     let messageID: String?
+    let shipmentChoice: ShipmentNotificationChoice?
 
-    init?(userInfo: [AnyHashable: Any]) {
+    init?(userInfo: [AnyHashable: Any], shipmentChoice: ShipmentNotificationChoice? = nil) {
         guard let rawRoute = userInfo["route"] as? String,
               let route = AssistantRoute(rawValue: rawRoute) else { return nil }
         self.route = route == .settings && userInfo["section"] as? String == "noticing" ? .noticing : route
@@ -21,6 +44,11 @@ struct AssistantNotificationDestination: Equatable, Sendable {
             agentID = nil
         }
         conversationID = Self.uuid(userInfo["conversationId"])
+        if shipmentChoice != nil {
+            guard route == .chat, agentID != nil, conversationID != nil,
+                  userInfo["messageId"] == nil else { return nil }
+        }
+        self.shipmentChoice = shipmentChoice
         if let value = userInfo["messageId"] {
             guard route == .chat, agentID != nil, conversationID != nil,
                   let id = Self.uuid(value) else { return nil }
@@ -68,6 +96,9 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     // without crossing the main actor (a Swift 6 error otherwise).
     nonisolated static let attentionCategory = "ASSISTANT_ATTENTION"
     nonisolated static let updateCategory = "ASSISTANT_UPDATE"
+    nonisolated static let shipmentCategory = "ASSISTANT_SHIPMENT"
+    nonisolated static let shipmentSnoozeAction = "ASSISTANT_SHIPMENT_SNOOZE"
+    nonisolated static let shipmentDoneAction = "ASSISTANT_SHIPMENT_DONE"
     nonisolated static let approveAction = "ASSISTANT_APPROVE"
     nonisolated static let denyAction = "ASSISTANT_DENY"
 
@@ -258,8 +289,11 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         let actionIdentifier = response.actionIdentifier
-        let userInfo = response.notification.request.content.userInfo
-        let destination = AssistantNotificationDestination(userInfo: userInfo)
+        let content = response.notification.request.content
+        let userInfo = content.userInfo
+        let destination = Self.responseDestination(
+            actionIdentifier: actionIdentifier, category: content.categoryIdentifier, userInfo: userInfo
+        )
         let approvalID = userInfo["approvalId"] as? String
         // UIKit may save its scene snapshot as part of completing a cold Open.
         // Complete on the main actor, including when the payload is rejected.
@@ -269,10 +303,28 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         }
     }
 
-    func handleResponse(actionIdentifier: String, userInfo: [AnyHashable: Any]) async {
+    nonisolated static func responseDestination(
+        actionIdentifier: String, category: String, userInfo: [AnyHashable: Any]
+    ) -> AssistantNotificationDestination? {
+        switch actionIdentifier {
+        case shipmentSnoozeAction, shipmentDoneAction:
+            guard category == shipmentCategory,
+                  let choice = ShipmentNotificationChoice(
+                    action: actionIdentifier == shipmentSnoozeAction ? .snooze : .done, userInfo: userInfo
+                  ) else { return nil }
+            return AssistantNotificationDestination(userInfo: userInfo, shipmentChoice: choice)
+        default:
+            guard category != shipmentCategory || actionIdentifier == UNNotificationDefaultActionIdentifier else {
+                return nil
+            }
+            return AssistantNotificationDestination(userInfo: userInfo)
+        }
+    }
+
+    func handleResponse(actionIdentifier: String, userInfo: [AnyHashable: Any], category: String = "") async {
         await handleResponse(
             actionIdentifier: actionIdentifier,
-            destination: AssistantNotificationDestination(userInfo: userInfo),
+            destination: Self.responseDestination(actionIdentifier: actionIdentifier, category: category, userInfo: userInfo),
             approvalID: userInfo["approvalId"] as? String
         )
     }
@@ -315,7 +367,20 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
             title: "Deny",
             options: [.authenticationRequired, .destructive]
         )
+        let shipmentSnooze = UNNotificationAction(
+            identifier: Self.shipmentSnoozeAction, title: "Snooze", options: [.authenticationRequired, .foreground]
+        )
+        let shipmentDone = UNNotificationAction(
+            identifier: Self.shipmentDoneAction, title: "Done", options: [.authenticationRequired, .foreground]
+        )
         center.setNotificationCategories([
+            UNNotificationCategory(
+                identifier: Self.shipmentCategory,
+                actions: [shipmentSnooze, shipmentDone],
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: "Delivery notice",
+                options: []
+            ),
             UNNotificationCategory(
                 identifier: Self.attentionCategory,
                 actions: [approve, deny],

@@ -246,6 +246,14 @@ struct RootView: View {
                 model.returnToChat()
             }
         }
+        .alert("Delivery notice", isPresented: Binding(
+            get: { model.notificationDeliveryFeedback != nil },
+            set: { if !$0 { model.notificationDeliveryFeedback = nil } }
+        )) {
+            Button("OK", role: .cancel) { model.notificationDeliveryFeedback = nil }
+        } message: {
+            Text(model.notificationDeliveryFeedback ?? "")
+        }
         .onReceive(NotificationManager.shared.$pendingDestination.compactMap { $0 }) { destination in
             Task {
                 await model.openNotificationDestination(destination)

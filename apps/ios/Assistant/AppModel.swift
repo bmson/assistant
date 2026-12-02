@@ -487,6 +487,7 @@ final class AppModel {
     @ObservationIgnored private var pendingNotificationDestination: AssistantNotificationDestination?
     private(set) var notificationMessageFocus: NotificationMessageFocus?
     private(set) var notificationMessageOutsideWindowID: String?
+    var notificationDeliveryFeedback: String?
     @ObservationIgnored private var notificationNavigationVersion = 0
     @ObservationIgnored private var conversationIntentGeneration = 0
     @ObservationIgnored private var isResolvingNotification = false
@@ -957,6 +958,13 @@ final class AppModel {
             let version = notificationNavigationVersion
             pendingNotificationDestination = nil
             guard destination.belongsTo(ownerID: bootstrap.identity.id) else { continue }
+            if let choice = destination.shipmentChoice, let conversationID = destination.conversationID {
+                await applyShipmentNotification(
+                    choice, conversationID: conversationID, ownerID: bootstrap.identity.id, client: client,
+                    navigationVersion: version
+                )
+                continue
+            }
             if destination.messageID != nil { notificationMessageFocus = nil }
             guard destination.route == .chat else {
                 present(destination.route)
@@ -1024,6 +1032,66 @@ final class AppModel {
                 returnToChat()
                 errorMessage = "Couldn’t open that conversation. Showing your main conversation."
             }
+        }
+    }
+
+    private func applyShipmentNotification(
+        _ target: ShipmentNotificationChoice, conversationID: String, ownerID: String,
+        client: APIClient, navigationVersion: Int
+    ) async {
+        let connection = connectionVersion
+        func isCurrent() -> Bool {
+            connectionIsCurrent(client, version: connection)
+                && bootstrap?.identity.id == ownerID
+                && notificationNavigationVersion == navigationVersion
+        }
+        func read() async throws -> DeliveryNoticeState? {
+            try await client.deliveryNotice(conversationId: conversationID, messageId: target.messageID,
+                                            cardId: target.cardID, choice: nil)
+        }
+        func report(_ state: DeliveryNoticeState) {
+            switch (target.action, state.status) {
+            case (.snooze, .snoozed): notificationDeliveryFeedback = "Delivery snoozed for 30 minutes."
+            case (.snooze, _): notificationDeliveryFeedback = "This delivery’s snooze has ended."
+            case (.done, .done): notificationDeliveryFeedback = "Delivery marked Done."
+            case (.done, _): notificationDeliveryFeedback = "The delivery change couldn’t be confirmed."
+            }
+        }
+
+        do {
+            let current = try await read()
+            guard isCurrent() else { return }
+            guard let current else {
+                notificationDeliveryFeedback = "This delivery notice is no longer available."
+                return
+            }
+            if current.operationId == target.operationID, current.version == 1 {
+                report(current)
+                return
+            }
+            // This category is emitted only for a newly published card. An old
+            // notification must never adopt a later version read from the card.
+            guard current.version == 0, current.status == .active,
+                  target.action != .snooze || current.canSnooze else {
+                notificationDeliveryFeedback = "This delivery notice has changed. Open the saved card to see its state."
+                return
+            }
+            let choice = DeliveryNoticeChoice(decision: target.action, expectedVersion: 0, operationId: target.operationID)
+            // A lost mutation response may still mean the server saved it.
+            // Reconcile once through the authenticated read for this target.
+            _ = try? await client.deliveryNotice(conversationId: conversationID, messageId: target.messageID,
+                                                cardId: target.cardID, choice: choice)
+            guard isCurrent() else { return }
+            let saved = try await read()
+            guard isCurrent() else { return }
+            if let saved, saved.operationId == target.operationID, saved.version == 1 {
+                report(saved)
+            } else {
+                notificationDeliveryFeedback = "The delivery change couldn’t be confirmed."
+            }
+        } catch {
+            guard isCurrent(), !isRequestCancellation(error) else { return }
+            notificationDeliveryFeedback = "The delivery change couldn’t be confirmed."
         }
     }
 
@@ -1986,6 +2054,7 @@ final class AppModel {
         pendingNotificationDestination = nil
         notificationMessageFocus = nil
         notificationMessageOutsideWindowID = nil
+        notificationDeliveryFeedback = nil
         notificationNavigationVersion += 1
         notificationTurnSettlements = NotificationTurnSettlements()
         approvalReconciliation?.cancel()
