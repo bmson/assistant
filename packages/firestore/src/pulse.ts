@@ -125,8 +125,20 @@ export class FirestorePulseRepository implements PulseRepository {
       .get();
     if (snapshot.size > PULSE_TRIP_BOOKING_SCAN_LIMIT) return null;
     return snapshot.docs.map((doc) => {
-      assertOwnedIdentity(doc, agentId);
-      return decodeRecord<Records['emailBookingOccurrences']>(doc.data());
+      const row = decodeRecord<Records['emailBookingOccurrences']>(doc.data());
+      // Native email ingestion stores the encoded document ID in the row.
+      // Imported rows may still carry the logical ID.
+      if (row.id === doc.id) {
+        if (
+          row.agentId !== agentId ||
+          !/^[a-f0-9]{64}$/.test(row.bookingKey) ||
+          doc.id !== documentKey(emailBookingOccurrenceId(agentId, row.bookingKey))
+        )
+          throw new Error('Pulse booking ownership or identity mismatch');
+      } else {
+        assertOwnedIdentity(doc, agentId);
+      }
+      return row;
     });
   }
 
