@@ -97,6 +97,14 @@ import {
   presentationOccurrenceGroups,
   verifiedOwnerParticipation,
 } from './calendar-relationship.js';
+import {
+  hasVerifiedEventStart,
+  OUTDOOR_FORECAST_HOURS,
+  type OutdoorCalendarReader,
+  type OutdoorVenueDependencies,
+  outdoorForecastEvents,
+  outdoorForecastNotes,
+} from './outdoor-event-weather.js';
 import { weatherResponseCards } from './response-cards.js';
 import { zonedParts } from './schedule-time.js';
 import {
@@ -284,6 +292,8 @@ export function briefingHasNews(counts: {
   bookingCancellations?: number;
   personalOccasions?: number;
   openCommitments?: number;
+  outdoorEvents?: number;
+  outdoorCoverageIncomplete?: boolean;
 }): boolean {
   return (
     counts.highlights > 0 ||
@@ -297,7 +307,9 @@ export function briefingHasNews(counts: {
     (counts.securityIncidents ?? 0) > 0 ||
     (counts.bookingCancellations ?? 0) > 0 ||
     (counts.personalOccasions ?? 0) > 0 ||
-    (counts.openCommitments ?? 0) > 0
+    (counts.openCommitments ?? 0) > 0 ||
+    (counts.outdoorEvents ?? 0) > 0 ||
+    counts.outdoorCoverageIncomplete === true
   );
 }
 
@@ -1156,6 +1168,8 @@ export async function runBriefing(
     db: Db;
     router: ModelRouter;
     calendarReader?: BriefingCalendarReader;
+    outdoorCalendarReader?: OutdoorCalendarReader;
+    outdoorVenue?: OutdoorVenueDependencies;
     calendarCancellationEnabled?: boolean;
     notifyOwner?: ProactiveNotifier;
     heartbeat?: () => Promise<void>;
@@ -1235,11 +1249,12 @@ export async function runBriefing(
     // The calendar read is the one input that can fail noisily (an expired
     // grant, a provider outage): it degrades to no section rather than
     // costing the owner the whole briefing.
+    const agendaUntil = new Date(now.getTime() + CALENDAR_WINDOW_HOURS * 3600 * 1000);
     const calendarPromise = deps.calendarReader
       ? deps
           .calendarReader({
             timeMin: now,
-            timeMax: new Date(now.getTime() + CALENDAR_WINDOW_HOURS * 3600 * 1000),
+            timeMax: agendaUntil,
             agentId: agent.id,
           })
           .catch((err) => {
@@ -1248,26 +1263,37 @@ export async function runBriefing(
           })
       : Promise.resolve(null);
 
-    const [inputs, calendar, openSuggestionRows, deliveryRows] = await Promise.all([
-      portable
-        ? portable.briefing.inputs(agent.id, {
-            since,
-            now,
-            attentionLimit: 10,
-            pendingLimit: 10,
-            goalLimit: MAX_GOAL_DELTAS,
-            watchLimit: MAX_WATCH_HITS,
-          })
-        : briefingInputsFromSql(db, agent.id, since, now),
-      calendarPromise,
-      listOpenSuggestions(portable?.suggestions ?? db, agent.id, {
-        limit: MAX_OPEN_SUGGESTIONS,
-        now,
-      }),
-      portable
-        ? portable.briefing.deliveries(agent.id, now, agent.timezone)
-        : briefingDeliveriesFromSql(db, agent.id, now, agent.timezone),
-    ]);
+    const outdoorCalendarPromise = deps
+      .outdoorCalendarReader?.({
+        timeMin: now,
+        timeMax: new Date(now.getTime() + OUTDOOR_FORECAST_HOURS * 3600 * 1000),
+        agentId: agent.id,
+      })
+      .catch(() => ({ events: [], complete: false }));
+
+    const [inputs, calendar, outdoorCalendar, openSuggestionRows, deliveryRows] = await Promise.all(
+      [
+        portable
+          ? portable.briefing.inputs(agent.id, {
+              since,
+              now,
+              attentionLimit: 10,
+              pendingLimit: 10,
+              goalLimit: MAX_GOAL_DELTAS,
+              watchLimit: MAX_WATCH_HITS,
+            })
+          : briefingInputsFromSql(db, agent.id, since, now),
+        calendarPromise,
+        outdoorCalendarPromise,
+        listOpenSuggestions(portable?.suggestions ?? db, agent.id, {
+          limit: MAX_OPEN_SUGGESTIONS,
+          now,
+        }),
+        portable
+          ? portable.briefing.deliveries(agent.id, now, agent.timezone)
+          : briefingDeliveriesFromSql(db, agent.id, now, agent.timezone),
+      ],
+    );
     let deliveries = [
       ...new Map(deliveryRows.map((delivery) => [delivery.momentKey, delivery])).values(),
     ];
@@ -1503,6 +1529,78 @@ export async function runBriefing(
           now,
         })
       : undefined;
+    // Protect booking identities even if their dates fell outside the agenda or its display cap.
+    const protectedBookingIdentities = outdoorCalendar?.events.length
+      ? inputs.bookings.flatMap(({ dates }) =>
+          (Array.isArray(dates) ? dates : []).flatMap((date) => {
+            const identity =
+              typeof date?.bookingIdentity === 'string' ? date.bookingIdentity.trim() : '';
+            return identity && bookingReference(identity) ? [identity.toLowerCase()] : [];
+          }),
+        )
+      : [];
+    const outdoorEvents = outdoorForecastEvents(
+      (outdoorCalendar?.events ?? []).filter(
+        (event) =>
+          !bookingMailTitle(event.summary) &&
+          !protectedBookingIdentities.some((identity) =>
+            calendarTextHasBookingIdentity(
+              `${event.summary}\n${event.description ?? ''}`,
+              identity,
+            ),
+          ),
+      ),
+      now,
+    );
+    let outdoorEventCount = outdoorEvents.length;
+    let outdoorCoverageIncomplete = outdoorCalendar?.complete === false;
+    const readOutdoorForecasts = outdoorEvents.length
+      ? await outdoorForecastNotes(outdoorEvents, agent.id, agent.timezone, deps.outdoorVenue)
+      : undefined;
+    async function outdoorSections() {
+      const checked = await readOutdoorForecasts?.();
+      const visible = checked?.visible ?? [];
+      outdoorEventCount = visible.length;
+      outdoorCoverageIncomplete ||= checked?.revoked === true;
+      const forecasts = new Map(visible.map(({ event, note }) => [event, note]));
+      const early: BriefingCalendarEvent[] = [];
+      const late: BriefingCalendarEvent[] = [];
+      const lateDate = zonedParts(agent.timezone, agendaUntil).date;
+      for (const { event } of visible) {
+        const isLate = hasVerifiedEventStart(event)
+          ? Date.parse(event.start) >= agendaUntil.getTime()
+          : event.allDay && event.start.slice(0, 10) > lateDate;
+        (isLate ? late : early).push(event);
+      }
+      const rows = (events: BriefingCalendarEvent[]) => {
+        const section = agendaSection({
+          events,
+          complete: true,
+          conflicts: [],
+          salient: [],
+          outdoorForecasts: forecasts,
+          forecastFirst: true,
+          timeZone: agent.timezone,
+          now,
+        });
+        return section?.type === 'agenda'
+          ? section.items.map((item) => ({
+              title: item.title,
+              detail: [item.day, item.time, item.note, item.location].filter(Boolean).join(' · '),
+            }))
+          : [];
+      };
+      const later = rows(late);
+      if (outdoorCoverageIncomplete)
+        later.push({
+          title: 'Outdoor calendar coverage is incomplete',
+          detail: 'Some selected outdoor events in the next 72 hours may be missing.',
+        });
+      return [
+        listSection('upcoming', 'Outdoor forecasts · next 36 hours', rows(early)),
+        listSection('upcoming', 'Outdoor look-ahead · 36–72 hours', later),
+      ];
+    }
     result.mailScanned = mail.length;
     result.highlights = highlights.length;
     result.needsAttention = attention.length;
@@ -1521,7 +1619,12 @@ export async function runBriefing(
         : { kind: 'quiet' };
 
     const hasOtherNews = (securityIncidents: number) =>
-      briefingHasNews({ ...result, securityIncidents });
+      briefingHasNews({
+        ...result,
+        securityIncidents,
+        outdoorEvents: outdoorEventCount,
+        outdoorCoverageIncomplete,
+      });
     if (!giftIdea && deliveries.length === 0 && !hasOtherNews(securityCandidates.length)) {
       result.outcome = quietOutcome;
       return result;
@@ -1778,11 +1881,12 @@ export async function runBriefing(
     const ambient = await getAmbientBlock(portable?.ownerContext ?? db, agent.id, { now }).catch(
       () => undefined,
     );
-    const buildSections = () =>
+    const buildSections = async () =>
       [
         briefingAgenda?.type === 'agenda' && briefingAgenda.items.length > 0
           ? briefingAgenda
           : undefined,
+        ...(await outdoorSections()),
         calendar && !calendar.complete && calendar.events.length === 0
           ? listSection('attention', 'Calendar coverage', [
               {
@@ -1848,7 +1952,7 @@ export async function runBriefing(
           watchHits.map((row) => ({ title: row.name, detail: row.summary })),
         ),
       ].filter((section): section is BriefingSection => section !== undefined);
-    let sections = buildSections();
+    let sections = await buildSections();
     const deliveryParts = () =>
       deliveries.map(({ momentKey, shipmentReference, deliveryDate }) => ({
         type: 'data-card',
@@ -1932,6 +2036,18 @@ export async function runBriefing(
         await settleSecurity('unknown');
         result.outcome = { kind: 'aborted' };
         return result;
+      }
+      if (outdoorCalendar) {
+        // Authority can change while proposals are saved or between fenced publication attempts.
+        sections = await buildSections();
+        if (occurrenceExpired()) {
+          await settleSecurity('unknown');
+          result.outcome = { kind: 'aborted' };
+          return result;
+        }
+        body = buildBody();
+        card = buildCard();
+        parts[0] = { type: 'data-card', data: card };
       }
       let publication: OwnerNoticeDecisionFenceResult;
       try {
@@ -2018,18 +2134,13 @@ export async function runBriefing(
       // final card and plain-text fallback deterministically from what remains.
       result.composedFallback = true;
       lead = fallbackLead();
-      sections = buildSections();
-      body = buildBody();
-      if (!body && !giftIdea) return result;
-      card = buildCard();
-      const cardPartIndex = parts.findIndex(
-        (part) =>
-          typeof part === 'object' &&
-          part !== null &&
-          (part as { type?: unknown }).type === 'data-card' &&
-          (part as { data?: { kind?: unknown } }).data?.kind === 'briefing',
-      );
-      if (cardPartIndex >= 0) parts[cardPartIndex] = { type: 'data-card', data: card };
+      if (!outdoorCalendar) {
+        sections = await buildSections();
+        body = buildBody();
+        if (!body && !giftIdea) return result;
+        card = buildCard();
+        parts[0] = { type: 'data-card', data: card };
+      }
       for (let index = parts.length - 1; index >= 0; index -= 1) {
         const part = parts[index];
         if (
