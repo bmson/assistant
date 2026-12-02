@@ -347,3 +347,57 @@ struct SchoolRhythmSave: Encodable, Sendable {
         try values.encode(settings, forKey: .settings)
     }
 }
+
+struct WeeklyCareDay: Codable, Sendable {
+    enum Kind: String, Codable, Sendable { case confirmed, exempt }
+
+    struct Hours: Codable, Sendable {
+        var start = ""
+        var end = ""
+    }
+
+    let date: String
+    var kind: Kind
+    var camp: Hours?
+    var ownerCare: Hours?
+
+    private enum CodingKeys: String, CodingKey { case date, kind, camp, ownerCare }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(date, forKey: .date)
+        try values.encode(kind, forKey: .kind)
+        if kind == .confirmed {
+            try values.encode(camp, forKey: .camp)
+            try values.encode(ownerCare, forKey: .ownerCare)
+        }
+    }
+}
+
+struct WeeklyCareSetup: Decodable, Sendable {
+    let revision: String?
+    let schoolRevision: String?
+    let editable: Bool
+    let days: [WeeklyCareDay]?
+}
+
+struct WeeklyCareSave: Encodable, Sendable {
+    let schoolChildId: String
+    let careWeek: String
+    let expectedRevision: String?
+    let schoolRevision: String?
+    let days: [WeeklyCareDay]?
+
+    private enum CodingKeys: String, CodingKey {
+        case schoolChildId, careWeek, expectedRevision, schoolRevision, days
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(schoolChildId, forKey: .schoolChildId)
+        try values.encode(careWeek, forKey: .careWeek)
+        try values.encode(expectedRevision, forKey: .expectedRevision)
+        try values.encode(schoolRevision, forKey: .schoolRevision)
+        try values.encode(days, forKey: .days)
+    }
+}

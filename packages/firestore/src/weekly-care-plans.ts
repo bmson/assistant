@@ -1,0 +1,104 @@
+import {
+  schoolRhythmKey,
+  type WeeklyCarePlanFence,
+  type WeeklyCarePlanRepository,
+  weeklyCarePlanKey,
+  weeklyCarePlanRecord,
+  weeklyCareSchoolPermissionCurrent,
+} from '@assistant/persistence';
+import type { Transaction } from '@google-cloud/firestore';
+import { readFirestoreHouseholdCalendarInTransaction } from './google-calendar-connections.js';
+import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
+import { decodeRecord, encodeRecord, type InstallationStore } from './store.js';
+
+const key = ({ ownerId, childId, weekStart }: WeeklyCarePlanFence) =>
+  weeklyCarePlanKey(ownerId, childId, weekStart);
+
+async function schoolCurrent(
+  tx: Transaction,
+  store: InstallationStore,
+  input: WeeklyCarePlanFence,
+) {
+  const school = await tx.get(
+    store.doc('schoolRhythms', schoolRhythmKey(input.ownerId, input.childId)),
+  );
+  const { base, household } = await readFirestoreHouseholdCalendarInTransaction(
+    tx,
+    store,
+    input.ownerId,
+  );
+  return (
+    school.get('agentId') === input.ownerId &&
+    school.get('revision') === input.schoolRevision &&
+    weeklyCareSchoolPermissionCurrent(input, decodeRecord(school.get('record')), base, household)
+  );
+}
+
+/** Called in the transaction that publishes the answer. */
+export async function firestoreWeeklyCareCurrent(
+  tx: Transaction,
+  store: InstallationStore,
+  input: WeeklyCarePlanFence,
+  now: Date,
+) {
+  if (+now >= Date.parse(input.expiresAt) || !(await schoolCurrent(tx, store, input))) return false;
+  const row = await tx.get(store.doc('weeklyCarePlans', key(input)));
+  const current = weeklyCarePlanRecord.safeParse(decodeRecord(row.get('record')));
+  return (
+    row.get('agentId') === input.ownerId &&
+    row.get('revision') === input.revision &&
+    current.success &&
+    current.data.days !== null &&
+    current.data.revision === input.revision &&
+    current.data.ownerId === input.ownerId &&
+    current.data.childId === input.childId &&
+    current.data.weekStart === input.weekStart &&
+    current.data.schoolRevision === input.schoolRevision &&
+    current.data.expiresAt === input.expiresAt
+  );
+}
+
+export function createFirestoreWeeklyCarePlanRepository(
+  store: InstallationStore,
+): WeeklyCarePlanRepository {
+  return {
+    async read(ownerId, childId, weekStart) {
+      const row = await store
+        .doc('weeklyCarePlans', weeklyCarePlanKey(ownerId, childId, weekStart))
+        .get();
+      if (!row.exists) return null;
+      const record = weeklyCarePlanRecord.parse(decodeRecord(row.get('record')));
+      if (
+        row.get('agentId') !== ownerId ||
+        row.get('revision') !== record.revision ||
+        record.ownerId !== ownerId ||
+        record.childId !== childId ||
+        record.weekStart !== weekStart
+      )
+        throw new Error('Invalid weekly care plan identity');
+      return record;
+    },
+    change(expected, input) {
+      const record = weeklyCarePlanRecord.parse(input);
+      const id = key(record);
+      const ref = store.doc('weeklyCarePlans', id);
+      return store.db.runTransaction(async (tx) => {
+        await assertPrivacyErasureInactiveInTransaction(tx, store, record.ownerId);
+        const owner = await tx.get(store.doc('agents', record.ownerId));
+        const prior = await tx.get(ref);
+        if (
+          owner.get('id') !== record.ownerId ||
+          (prior.get('revision') ?? null) !== expected ||
+          (prior.exists && prior.get('agentId') !== record.ownerId) ||
+          (record.days !== null && !(await schoolCurrent(tx, store, record)))
+        )
+          return false;
+        tx.set(
+          ref,
+          encodeRecord({ id, agentId: record.ownerId, revision: record.revision, record }),
+        );
+        return true;
+      });
+    },
+  };
+}

@@ -3879,3 +3879,16 @@ export const schoolRhythms = pgTable(
   },
   (t) => [index('school_rhythms_agent_idx').on(t.agentId)],
 );
+
+export const weeklyCarePlans = pgTable(
+  'weekly_care_plans',
+  {
+    id: text('id').primaryKey(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    revision: uuid('revision').notNull(),
+    record: jsonb('record').notNull(),
+  },
+  (t) => [index('weekly_care_plans_agent_idx').on(t.agentId)],
+);

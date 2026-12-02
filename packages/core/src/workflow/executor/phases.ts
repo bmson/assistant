@@ -436,6 +436,7 @@ export async function runCodeJobPhase(
         calendarEventReader: deps.calendarEventReader,
         emailThreadReader: deps.emailThreadReader,
         repairRepositoryReader: deps.repairRepositoryReader,
+        weeklyReviewJob: deps.weeklyReviewJob,
         calendarCancellationEnabled:
           job === 'briefing.compose' &&
           deps.dispatcher
