@@ -63,10 +63,12 @@ struct ChatDashboard: View {
                     destination: .route(.approvals)
                 )
             )
-        } else if needsAttentionCount > 0 {
+        }
+
+        if needsAttentionCount > 0 {
             items.append(
                 .init(
-                    marker: "Now",
+                    marker: items.isEmpty ? "Now" : "Next",
                     title: "A task is waiting for your direction",
                     detail: "\(needsAttentionCount) \(needsAttentionCount == 1 ? "item needs" : "items need") your attention.",
                     tag: "Needs you",
