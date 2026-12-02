@@ -79,6 +79,7 @@ import { resolveCalendarWindow } from './calendar-resolution.js';
 import { type EventSalience, salientEvents } from './calendar-salience.js';
 import { isFlightLikeCalendarEvent } from './flight-calendar.js';
 import { type ProactiveNotifier, pingOwner } from './notify.js';
+import { type ThanksgivingPackSources, thanksgivingPackMoment } from './thanksgiving-pack.js';
 
 /**
  * The pulse: the assistant noticing things during the day.
@@ -166,6 +167,7 @@ export type PulseMomentKind =
   | 'bill-due'
   | 'commitment-due'
   | 'situation-change'
+  | 'thanksgiving-pack'
   | 'calendar-unverified'
   | 'calendar-cancelled'
   | 'calendar-moved'
@@ -1259,6 +1261,7 @@ export function postgresPulseRepository(db: Db): PulseRepository {
 export interface PulseDeps {
   db: Db;
   calendarReader?: BriefingCalendarReader;
+  thanksgivingPackSources?: ThanksgivingPackSources;
   calendarEventReader?: CalendarEventReader;
   emailThreadReader?: EmailThreadHeadReader;
   notifyOwner?: ProactiveNotifier;
@@ -1325,7 +1328,10 @@ export async function runPulse(
   const store = deps.persistence?.pulse ?? postgresPulseRepository(db);
 
   return withSpan('proactive.pulse', {}, async () => {
-    let agent: Pick<Awaited<ReturnType<typeof getAgent>>, 'id' | 'name' | 'email' | 'timezone'>;
+    let agent: Pick<
+      Awaited<ReturnType<typeof getAgent>>,
+      'id' | 'name' | 'email' | 'timezone' | 'locale'
+    >;
     if (context) {
       if (!opts.agentId) throw new Error('pulse: portable runs need the task owner');
       const owner = await context.getAgent(opts.agentId);
@@ -1509,8 +1515,15 @@ export async function runPulse(
       .filter(
         (moment): moment is PulseMoment => moment !== null && !seenPackChanges.has(moment.key),
       );
+    const thanksgivingPack = await (deps.thanksgivingPackSources
+      ? thanksgivingPackMoment(deps.thanksgivingPackSources, agent, now).catch(() => {
+          console.error('pulse: Thanksgiving planning sources unavailable');
+          return null;
+        })
+      : null);
     const candidates: PulseMoment[] = [
       ...packMoments,
+      ...(thanksgivingPack ? [thanksgivingPack] : []),
       ...eventLeadMoments(salient, now, rankingDedupeV2),
       ...changedCalendarMoments,
       ...mail.map((row) => ({
@@ -1556,6 +1569,8 @@ export async function runPulse(
     result.delivered = moment.kind;
     acknowledgedCalendarKeys.add(moment.key);
     await saveCalendarSnapshot();
+    // A planning proposal belongs in the conversation without an interrupt.
+    if (moment.kind === 'thanksgiving-pack') return result;
     result.pinged = await pingOwner(deps.notifyOwner, {
       deliveryKey: notificationDeliveryKey('pulse-notice', moment.key),
       conversationId,
