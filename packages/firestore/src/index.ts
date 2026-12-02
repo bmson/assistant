@@ -145,6 +145,7 @@ export * from './owner-editor-retention.js';
 export { readOwnerFamilyRejectionReview } from './owner-family-rejection.js';
 export { FirestoreOwnerKnowledgeGraphFactRepository } from './owner-knowledge-graph-fact.js';
 export { FirestoreOwnerNoticeRepository, firestoreOwnerNotices } from './owner-notices.js';
+export { createFirestorePayrollSourceRepository } from './payroll-source.js';
 export {
   getFirestoreMobilePeopleDirectory,
   getFirestoreMobilePeopleDirectoryPage,

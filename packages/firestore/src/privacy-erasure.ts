@@ -306,11 +306,12 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
     }
   }
 
-  private async eraseNews(agentId: string, generation: string): Promise<void> {
+  private async erasePrivateSourceProfiles(agentId: string, generation: string): Promise<void> {
     await this.store.db.runTransaction(async (tx) => {
       await this.activeJob(tx, agentId, generation);
       tx.delete(this.store.doc('newsProfiles', agentId));
       tx.delete(this.store.doc('newsFeedback', agentId));
+      tx.delete(this.store.doc('payrollSources', agentId));
     });
   }
 
@@ -1513,7 +1514,7 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
     await this.deleteOwned(agentId, job.generation, 'toolCallReceipts');
     await this.deleteOwned(agentId, job.generation, 'toolCallReceiptKeys');
     await this.erasePhoneCalendarSharing(agentId, job.generation);
-    await this.eraseNews(agentId, job.generation);
+    await this.erasePrivateSourceProfiles(agentId, job.generation);
     await this.eraseSituationPacks(agentId, job.generation);
     await this.deleteOwned(agentId, job.generation, 'selfRepairIssues');
     await this.eraseMissionReportText(agentId, job.generation);

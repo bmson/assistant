@@ -8,12 +8,14 @@ import { leaveTripsEnabled } from '@assistant/config';
 import { isModuleEnabled } from '@assistant/config/modules';
 import {
   createPostgresLeaveTripRepository,
+  createPostgresPayrollSourceRepository,
   previousPostgresNews,
   readPostgresNewsClaim,
   readPostgresSavedBriefing,
 } from '@assistant/db';
 import {
   createFirestoreLeaveTripRepository,
+  createFirestorePayrollSourceRepository,
   previousFirestoreNews,
   readFirestoreNewsClaim,
   readFirestoreSavedBriefing,
@@ -454,6 +456,17 @@ export async function getCallsPorts(): Promise<CallsPorts> {
     calls: createPostgresCallSessionRepository(getDb()),
     agentId: (await getAgent(getDb())).id,
   };
+}
+
+export async function getPayrollSource() {
+  const config = loadConfig();
+  if (config.PERSISTENCE_DRIVER === 'firestore')
+    return createFirestorePayrollSourceRepository(
+      getFirestoreInstallationStore(),
+      config.FIRESTORE_AGENT_ID,
+    );
+  const db = getDb();
+  return createPostgresPayrollSourceRepository(db, await assertPostgresInstallationOwner(db));
 }
 
 /** Reuse one Firestore client across requests in a web process. */
