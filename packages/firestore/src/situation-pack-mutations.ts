@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Records } from '@assistant/persistence';
 import {
   affectedItems,
+  initialSituationPackData,
   PackCommandSchema,
   type PackData,
   PackDataSchema,
@@ -120,7 +121,12 @@ export class FirestoreSituationPackMutationRepository {
           throw new Error('Privacy erasure is in progress');
 
         if (command.action === 'create') {
-          return this.create(tx, command.title, command.creationKey);
+          return this.create(
+            tx,
+            command.title,
+            command.creationKey,
+            initialSituationPackData(command.initialNotes),
+          );
         }
         if (!packDoc?.exists) throw new Error('This pack is unavailable.');
         const row = decodePack(packDoc, command.packId, this.configuredAgentId);
@@ -313,7 +319,7 @@ export class FirestoreSituationPackMutationRepository {
     }
   }
 
-  private async create(tx: Transaction, title: string, creationKey: string) {
+  private async create(tx: Transaction, title: string, creationKey: string, data: PackData) {
     const agentId = this.configuredAgentId;
     const key = createHash('sha256')
       .update(JSON.stringify([agentId, creationKey]))
@@ -355,7 +361,7 @@ export class FirestoreSituationPackMutationRepository {
         creationKey,
         version: 1,
         archived: false,
-        data: { items: [], decisions: [] },
+        data,
         createdAt: now,
         updatedAt: now,
       };
