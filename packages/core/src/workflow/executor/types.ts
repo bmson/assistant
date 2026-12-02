@@ -20,6 +20,7 @@ import type { WorkspaceReader } from '../../memory/import.js';
 import type { ReminderSportsScoreboardReader } from '../../memory/jobs.js';
 import type { ModelRouter } from '../../model-router/router.js';
 import type { BriefingCalendarReader, CalendarEventReader } from '../briefing.js';
+import type { OutdoorCalendarReader, OutdoorVenueDependencies } from '../outdoor-event-weather.js';
 import type { OwnerIntent } from '../owner-intent.js';
 import type { RepairRepositoryReader } from '../self-repair.js';
 
@@ -157,6 +158,8 @@ export interface ExecutorDeps {
    * then has no calendar section.
    */
   calendarReader?: BriefingCalendarReader;
+  outdoorCalendarReader?: OutdoorCalendarReader;
+  outdoorVenue?: OutdoorVenueDependencies;
   calendarEventReader?: CalendarEventReader;
   emailThreadReader?: EmailThreadHeadReader;
   repairRepositoryReader?: RepairRepositoryReader;
