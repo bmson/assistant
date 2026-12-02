@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import type { AppendMessageInput } from './contracts.js';
 import type { Records } from './records.js';
+import type { SchoolDeadlineAdmission } from './school-form-deadline.js';
 import type {
   SecurityIncidentAttentionCandidate,
   SecurityIncidentObservation,
@@ -400,6 +401,7 @@ export interface EmailAdmissionCommitInput {
   scoreClaimToken: string;
   source: EmailAdmissionSource;
   finalizedIngest: NewEmailIngest;
+  schoolDeadline?: SchoolDeadlineAdmission;
   observers: readonly EmailObserverIdentity[];
   expectedPrivacyGeneration: string | null;
   lease?: EmailSyncLease;
