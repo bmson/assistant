@@ -2,16 +2,16 @@
   "format": 1,
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
-    "packages/config/src/index.ts": "d97d0d5b7f26720e0983b41267c4379c1a5282c8930c1bd211645b04d38b0ad3",
+    "packages/config/src/index.ts": "b4ce808ca40a9941f887849819171a4cd7913fb196a5d235f9109bb381e45bb4",
     "apps/agent/src/deps.ts": "26a68d1c94562a103fa4eb7fbdb2deac2546202b5cb75c81e8df9f44bca4b2d6",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "67fdf4f6c0ac93e52c0bd18ac00fa0459aed3e2fac13cda82fbe8e448a7fef18",
-    "apps/web/proxy.ts": "7001cd318bd493f6f2d7e738a734780589dad1da63a056cf4bcd5e9925f4a207",
-    "packages/db/drizzle/meta/_journal.json": "0542270ccf582130e02710f4f7d9cdc51505215cd867ba6265916764719ce667",
-    "infra/gcp/release-contracts.json": "9b71e23bff97c24f2196d1e43a396bbedc77d774345bd7127e72a0edb9b1236e"
+    "apps/web/lib/server.ts": "43cac7a16be9f3966ad4a09e64683f1743db2c416a1ebdd9bf4e2e49e43c1354",
+    "apps/web/proxy.ts": "d7f31b885fab0d5280edd689ceff20191ae54244deafec4d089fd199a7eb4b36",
+    "packages/db/drizzle/meta/_journal.json": "04a8d1394c64dec4de2149228a56383c13eb4f2a93b9b418310d96677981d8c3",
+    "infra/gcp/release-contracts.json": "0849aef8467ce01f5bc8f6d0c661d8ca4a64abc227be1af1259ce9f90a097971"
   },
-  "latestPostgresMigration": "0146_household_handoffs",
-  "postgresSchemaVersion": 146,
+  "latestPostgresMigration": "0147_family_occasion_deceased",
+  "postgresSchemaVersion": 147,
   "releaseContracts": {
     "agent": {
       "apiContract": 3,
@@ -20,8 +20,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 146,
-        "max": 146
+        "min": 147,
+        "max": 147
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -32,8 +32,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 146,
-        "max": 146
+        "min": 147,
+        "max": 147
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -44,8 +44,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 146,
-        "max": 146
+        "min": 147,
+        "max": 147
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -56,8 +56,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 146,
-        "max": 146
+        "min": 147,
+        "max": 147
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -68,14 +68,14 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 146,
-        "max": 146
+        "min": 147,
+        "max": 147
       },
       "currentPostgresSchemaCompatible": true
     }
   },
   "agentWebSchemaCompatible": true,
-  "webApiRouteCount": 122,
+  "webApiRouteCount": 123,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {
       "methods": ["GET"],
@@ -151,7 +151,7 @@
     },
     "apps/web/app/api/mobile/v1/activity/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "29880201cadea2c72d18bdbe07c3643b8dcbec5d15844fcae5c49aa0114c7adb"
+      "sha256": "dfa1277e2969257ab0bc7261c3cca4172240197b973048a5a016d32589fb7a92"
     },
     "apps/web/app/api/mobile/v1/anomalies/[id]/route.ts": {
       "methods": ["POST"],
@@ -231,7 +231,7 @@
     },
     "apps/web/app/api/mobile/v1/connections/google-calendar/connect/route.ts": {
       "methods": ["POST"],
-      "sha256": "6d1ce7a5092f6d8027b430889386dbe7908e14061570b3b65eaf1e840040be5b"
+      "sha256": "6bf8d46a723be9ec547d3c58fc9e3cd5d41ad4b1409c33dcad1f80f0f8b20454"
     },
     "apps/web/app/api/mobile/v1/connections/google-calendar/flow/route.ts": {
       "methods": ["DELETE", "GET"],
@@ -479,7 +479,7 @@
     },
     "apps/web/app/api/mobile/v1/workspace/route.ts": {
       "methods": ["GET"],
-      "sha256": "a196c70725694e001950fc8709756ad7ffda3000b0b1dbaea1e7a4c8980d92ed"
+      "sha256": "b0f3ddce8ebc15c67703f989c4a43797a787787ddd26bb1f1720614fb3a8e5e3"
     },
     "apps/web/app/api/mobile/v1/workspace/sections/[section]/route.ts": {
       "methods": ["GET"],
@@ -536,6 +536,10 @@
     "apps/web/app/api/people/editor/route.ts": {
       "methods": ["GET", "POST"],
       "sha256": "fb918e16b5c68860963ef69f6202c4615893f262a24ba495e82e55099d43a7e5"
+    },
+    "apps/web/app/api/people/family-occasions/route.ts": {
+      "methods": ["POST"],
+      "sha256": "cfe29c34fd7e1bb50bd22f29751bc5c32d63616e94e234225559ca4b7243f3cf"
     },
     "apps/web/app/api/profile/knowledge/family/route.ts": {
       "methods": ["GET", "POST"],

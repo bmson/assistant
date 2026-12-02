@@ -18,6 +18,7 @@ import type { AgentReadinessSource } from '@assistant/persistence';
 import { mobileAutomations } from '@/lib/mobile-automations';
 import { getSelfRepairOverview } from '@/lib/self-repair-server';
 import { projectStandingApprovalPolicy } from '@/lib/standing-approval-view';
+import { encodeMobileImportCursor } from './mobile-workspace-pages';
 import { readMobileWorkspaceSection } from './mobile-workspace-sections';
 import {
   getBillingOverview,
@@ -227,7 +228,11 @@ export async function getFirestoreMobileWorkspace(
           imports?.sourceAvailability.status === 'available'
             ? !imports.sourcePagination.hasMore
             : false,
-        nextCursor: imports?.sourcePagination.nextCursor ?? null,
+        nextCursor: encodeMobileImportCursor(
+          'import-sources',
+          agentId,
+          imports?.sourcePagination.nextCursor,
+        ),
       },
       importFiles: {
         endpoint: '/api/mobile/v1/workspace/sections/import-files',
@@ -239,7 +244,11 @@ export async function getFirestoreMobileWorkspace(
           imports?.filesAvailability.status === 'available'
             ? !imports.filesPagination.hasMore
             : false,
-        nextCursor: imports?.filesPagination.nextCursor ?? null,
+        nextCursor: encodeMobileImportCursor(
+          'import-files',
+          agentId,
+          imports?.filesPagination.nextCursor,
+        ),
       },
     },
     chats:
