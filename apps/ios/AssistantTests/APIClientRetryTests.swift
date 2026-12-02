@@ -413,6 +413,17 @@ final class StubURLProtocol: URLProtocol {
                 tokenOutcomes[authorization] = queued
                 return result
             }
+            // A background status read must not consume a scripted reply for another task.
+            if let url, url.path == "/api/mobile/v1/chat/status",
+               let taskID = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                   .queryItems?.first(where: { $0.name == "taskId" })?.value {
+                let key = "\(url.path)?taskId=\(taskID)"
+                if var queued = pathOutcomes[key], !queued.isEmpty {
+                    let result = queued.removeFirst()
+                    pathOutcomes[key] = queued
+                    return result
+                }
+            }
             if let path = url?.path, var queued = pathOutcomes[path], !queued.isEmpty {
                 let result = queued.removeFirst()
                 pathOutcomes[path] = queued
@@ -6126,8 +6137,8 @@ extension APIClientRetryTests {
         StubURLProtocol.prime([], paths: [
             "/api/mobile/v1/chat": [.taskStream(body: Data("data: [DONE]\n\n".utf8), taskId: first),
                                     .taskStream(body: Data("data: [DONE]\n\n".utf8), taskId: second)],
-            path: [.held(status: 200, body: try replyFinalFixture(taskID: first)),
-                   .success(status: 200, body: try replyFinalFixture(taskID: second))],
+            "\(path)?taskId=\(first)": [.held(status: 200, body: try replyFinalFixture(taskID: first))],
+            "\(path)?taskId=\(second)": [.success(status: 200, body: try replyFinalFixture(taskID: second))],
         ])
         defer { StubURLProtocol.retireHeldResponse(path: path, testCaseID: testCaseID) }
         model.send("Synthetic request A")
@@ -6623,9 +6634,8 @@ extension APIClientRetryTests {
                 .success(status: 400, body: Data(#"{"error":"Synthetic known rejection"}"#.utf8)),
                 .taskStream(body: Data("data: [DONE]\n\n".utf8), taskId: firstTask),
             ],
-            statusPath: [
-                .success(status: 200, body: try replyProgressFixture()),
-                .success(status: 200, body: try replyFinalFixture(taskID: firstTask)),
+            "\(statusPath)?taskId=\(firstTask)": [
+                .held(status: 200, body: try replyFinalFixture(taskID: firstTask)),
             ],
             "/api/mobile/v1/bootstrap": [
                 .success(status: 200, body: try notificationBootstrap(owner: "replacement-failure-owner")),
@@ -6633,7 +6643,10 @@ extension APIClientRetryTests {
             "/api/mobile/v1/overview": [.success(status: 401, body: Data())],
             "/api/mobile/v1/workspace": [.success(status: 401, body: Data())],
         ])
-        defer { surfaces.releaseAllFinishes() }
+        defer {
+            StubURLProtocol.retireHeldResponse(path: statusPath, testCaseID: testCaseID)
+            surfaces.releaseAllFinishes()
+        }
 
         func chatPosts() -> Int { StubURLProtocol.urls.filter { $0.path == chatPath }.count }
         func diagnostics() -> String {
@@ -6668,6 +6681,11 @@ extension APIClientRetryTests {
         XCTAssertTrue(model.canAdmitOrdinarySend, diagnostics())
 
         model.send("Replacement owner's independent turn")
+        let replacementPollHeld = try await waitForReplyPollFixture {
+            StubURLProtocol.isHoldingResponse(path: statusPath)
+        }
+        try requireReplyPollFixtureStage(replacementPollHeld, "The replacement task did not poll. \(diagnostics())")
+        StubURLProtocol.releaseHeldResponse(path: statusPath)
         let newOwnerSettlementHeld = try await waitForReplyPollFixture {
             chatPosts() == 2 && surfaces.finishCount == 2
         }

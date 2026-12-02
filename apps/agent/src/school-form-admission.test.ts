@@ -137,10 +137,10 @@ describe('C2 school-form admission', () => {
               },
             };
           };
-          const config = {
+          const config: EmailSyncDeps['config'] = {
             ...loadConfig(),
-            GMAIL_SYNC_ENABLED: 'true' as const,
-            EMAIL_INGEST_MODE: 'direct' as const,
+            GMAIL_SYNC_ENABLED: 'true',
+            EMAIL_INGEST_MODE: 'direct',
             ASSISTANT_MODULES: ['google'],
             SCHOOL_FORM_ISSUERS: [school, anotherSchool],
             OWNER_EMAIL: ownerAddress,
@@ -192,6 +192,28 @@ describe('C2 school-form admission', () => {
               kind: 'school-form-deadline',
               asOf: at(hour),
             });
+
+          // Some direct callers supply an unparsed, partial runtime config.
+          const legacyConfig: Partial<EmailSyncDeps['config']> = { ...config };
+          delete legacyConfig.SCHOOL_FORM_ISSUERS;
+          delete legacyConfig.OWNER_EMAIL;
+          const legacyDeps = { ...deps, config: legacyConfig as EmailSyncDeps['config'] };
+          for (const item of [
+            mail('missing-issuer-config', newsletter, 8),
+            mail('missing-owner-config', newsletter, 8, {
+              from: ownerAddress,
+              authentication: 'mx.google.com; dmarc=pass header.from=home.example.test',
+            }),
+          ]) {
+            expect(await processMessage(legacyDeps, agentId, mailbox, known, item.id)).toBe(
+              'triaged',
+            );
+            expect(await persistence.emailSync?.ingestRecord(`gmail:${item.id}`)).toMatchObject({
+              admittedSourceKind: 'message',
+              dates: [],
+            });
+          }
+          expect(await read(8)).toEqual([]);
 
           const original = mail('school-thread', newsletter, 9);
           expect(await admit(original)).toBe('triaged');

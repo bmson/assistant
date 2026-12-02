@@ -1828,9 +1828,9 @@ async function processDirectAdmission(
     (name) => headers.filter((header) => header.name.toLowerCase() === name).length === 1,
   );
   const schoolAuthority =
-    contentTrust === 'owner' && input.from === deps.config.OWNER_EMAIL.toLowerCase()
+    contentTrust === 'owner' && input.from === deps.config.OWNER_EMAIL?.toLowerCase()
       ? ('owner' as const)
-      : deps.config.SCHOOL_FORM_ISSUERS.includes(input.from) &&
+      : deps.config.SCHOOL_FORM_ISSUERS?.includes(input.from) &&
           gmailSenderAuthenticated(input.message.payload, input.from, 'dkim')
         ? ('school-dkim' as const)
         : null;
