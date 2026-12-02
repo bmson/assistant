@@ -871,7 +871,12 @@ function SharedCalendarDisclosure({ path, timeZone }: { path: string; timeZone: 
 function BriefingCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   const sections = recs(data.sections).filter(validBriefingSection);
   return (
-    <CardShell icon={Sun} label={['Briefing', str(data.date)].filter(Boolean).join(' · ')}>
+    <CardShell
+      icon={Sun}
+      label={[data.review === 'weekly' ? 'Weekly review' : 'Briefing', str(data.date)]
+        .filter(Boolean)
+        .join(' · ')}
+    >
       {str(data.lead) ? (
         <p className="text-sm font-medium text-strong text-pretty">{str(data.lead)}</p>
       ) : null}

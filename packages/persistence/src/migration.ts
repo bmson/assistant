@@ -19,6 +19,7 @@ import { savedPlaceRecord } from './saved-places.js';
 import { schoolRhythmKey, schoolRhythmRecord } from './school-rhythm.js';
 import { isDeliveryReplacement, parseSignal } from './signals.js';
 import { toolCallReceiptKeyId } from './tool-call-receipts.js';
+import { weeklyCarePlanKey, weeklyCarePlanRecord } from './weekly-care-plan.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const FINGERPRINT = /^[a-f0-9]{64}$/;
@@ -80,6 +81,7 @@ export const MIGRATION_TABLES = [
   { table: 'household_handoffs', collection: 'householdHandoffs', id: 'agent_id', scope: 'agent' },
   { table: 'saved_places', collection: 'savedPlaces', id: 'id', scope: 'agent' },
   { table: 'school_rhythms', collection: 'schoolRhythms', id: 'id', scope: 'agent' },
+  { table: 'weekly_care_plans', collection: 'weeklyCarePlans', id: 'id', scope: 'agent' },
   { table: 'ambient_snapshots', collection: 'ambientSnapshots', id: 'id', scope: 'agent' },
   { table: 'anomalies', collection: 'anomalies', id: 'id', scope: 'agent' },
   {
@@ -1126,6 +1128,16 @@ export function validateMigrationReferences(
         state.recoveryEpoch !== undefined
       )
         throw new Error('Household Calendar transfer must carry a scoped consent reset.');
+    }
+    if (record.table === 'weekly_care_plans') {
+      const plan = weeklyCarePlanRecord.parse(decodedData(record).record);
+      if (
+        plan.ownerId !== sourceAgentId ||
+        record.data.agentId !== sourceAgentId ||
+        record.id !== weeklyCarePlanKey(sourceAgentId, plan.childId, plan.weekStart) ||
+        record.data.revision !== plan.revision
+      )
+        throw new Error('Invalid weekly care plan migration identity');
     }
     if (record.table === 'school_rhythms') {
       const rhythm = schoolRhythmRecord.parse(decodedData(record).record);

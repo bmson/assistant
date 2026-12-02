@@ -1,6 +1,7 @@
 import {
   DAILY_BRIEFING,
   type GoalOccurrenceGuard,
+  isWeeklyReviewSchedule,
   REPAIR_POLL_INTERVAL_MS,
   type ScheduleRecord,
   type ScheduleRepository,
@@ -12,6 +13,7 @@ import { isCodeJobEnabled } from '../memory/jobs.js';
 import type { AutonomyGrant } from './autonomy.js';
 import { deriveTaskTitle, type TaskType } from './machine.js';
 import { nextRun, startOfZonedDay, zonedParts } from './schedule-time.js';
+import { weeklyReviewWindow } from './weekly-review-time.js';
 
 export interface ScheduledTaskTemplate {
   type?: TaskType;
@@ -82,6 +84,23 @@ export async function runScheduleBatch(
       if (!rebased) continue;
       row = rebased.schedule;
     }
+    const weekly = template.job === 'weekly-review.compose';
+    const reviewWindow =
+      weekly && isWeeklyReviewSchedule(row) ? weeklyReviewWindow(timezone, now) : null;
+    if (reviewWindow && row.nextRunAt && row.nextRunAt < reviewWindow.dueAt) {
+      // Commit the eligible Sunday without granting it the old slot's identity.
+      // A crash here leaves the new occurrence due for the next sweep.
+      const rebased = await repository.commitOccurrence({
+        expected: row,
+        now,
+        mode: 'rebase-missed-weekly-review',
+        nextRunAt: reviewWindow.dueAt,
+        enabled: true,
+        task: null,
+      });
+      if (!rebased) continue;
+      row = rebased.schedule;
+    }
     if (!row.nextRunAt || row.nextRunAt > now) continue;
     // A second report or restored checkpoint may have armed this occurrence early.
     // The stored last firing survives retries and is fenced by commitOccurrence.
@@ -100,7 +119,9 @@ export async function runScheduleBatch(
         throw new Error('Goal schedule requires a goal preparation adapter');
       preparation = await options.prepareGoal(row, template);
     }
-    const create = preparation.action === 'fire';
+    const create =
+      preparation.action === 'fire' &&
+      (!weekly || reviewWindow?.dueAt.getTime() === row.nextRunAt.getTime());
     const enabled =
       preparation.action !== 'disable' && !(create && template.reminderKind === 'once');
     const event = create

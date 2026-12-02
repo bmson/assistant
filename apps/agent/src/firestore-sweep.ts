@@ -24,7 +24,7 @@ import {
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
 import { ASSISTANT_HEALTH_MONITOR_SCHEDULE, type TaskQueue } from '@assistant/persistence';
-import { ensureAwarenessSchedule } from './awareness-schedule.js';
+import { ensureAwarenessSchedule, ensureWeeklyReviewSchedule } from './awareness-schedule.js';
 import {
   type AgentDeps,
   agentServices,
@@ -149,6 +149,9 @@ export async function runFirestoreSweep(
           deps.config.FIRESTORE_AGENT_ID,
           deps.config.SELF_REPAIR_DAILY_LIMIT,
         );
+      await step('ensureWeeklyReviewSchedule', () =>
+        ensureWeeklyReviewSchedule(store, deps.config.FIRESTORE_AGENT_ID, startedAt),
+      );
       const scheduleRepository = new FirestoreScheduleRepository(store);
       await step('updateDefaultHealthMonitorCadence', async () => {
         await scheduleRepository.updateDefaultHealthMonitorCadence(
