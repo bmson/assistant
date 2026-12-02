@@ -40,6 +40,12 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
                        url.query == nil, let noticing {
                         return noticing
                     }
+                    if request.httpMethod == "GET", url.path == "/api/mobile/v1/settings/quiet-hours",
+                       url.query == nil, noticing != nil {
+                        return Data("""
+                        {"timezone":"America/Los_Angeles","quietStartMin":null,"quietEndMin":null}
+                        """.utf8)
+                    }
                     if householdCalendar, let response = householdResponse(for: request, url: url) {
                         return response
                     }

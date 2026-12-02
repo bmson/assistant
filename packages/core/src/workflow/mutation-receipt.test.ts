@@ -53,6 +53,29 @@ describe('terminal mutation receipts', () => {
   });
 
   it.each([
+    'I permanently deleted the sunglasses reminder.',
+    'I deleted the sunglasses reminder permanently.',
+    'The sunglasses reminder has been permanently deleted.',
+    'The sunglasses reminder was deleted for good.',
+    "I'll permanently delete it now.",
+  ])('does not use a cancellation receipt to support %s', (draft) => {
+    const final = check(draft, 'Delete the sunglasses reminder.', [cancellation]);
+    expect(final).toMatchObject({ blocked: true, unsupported: ['mutation'] });
+    expect(final.text).toContain('I confirmed the requested reminder cancellation.');
+    expect(final.text).toContain('I couldn’t confirm permanent deletion.');
+    expect(final.text).not.toContain(draft);
+  });
+
+  it.each([
+    'Permanently delete the sunglasses reminder.',
+    'Delete the sunglasses reminder for good.',
+  ])('does not let a cancellation receipt settle the explicit request %s', (request) => {
+    const final = check('Done.', request, [cancellation]);
+    expect(final).toMatchObject({ blocked: true, unsupported: ['mutation'] });
+    expect(final.text).toContain('I couldn’t confirm permanent deletion.');
+  });
+
+  it.each([
     { ...cancellation, fromCurrentTask: false },
     { ...cancellation, status: 'running' },
     { ...cancellation, status: 'failed' },
