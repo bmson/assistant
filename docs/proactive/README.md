@@ -65,6 +65,8 @@ The Phase 0 gate requires seven actual days of evidence covering daily briefing 
 
 The local H1 replay at `2dda415724793cb713f7489baabbcd8fea8fd400` covered six of 28 synthetic scenarios on both PostgreSQL and Firestore. Five passed, and S08 recorded a missing revised-date stack item. Each driver measured 7/8 recall, 7/7 precision, and zero quiet violations. The remaining 22 scenarios are unimplemented. Production recall remains unmeasured. [H1 replay](https://github.com/bmson/assistant/pull/972), [D7 bill timing](https://github.com/bmson/assistant/pull/974), [scorecard and coverage](golden-signals.md#running-the-replay).
 
+G4 mail has a local Settings preview for a separately approved unread count. [Household mail](g4-household-mail.md).
+
 ## Status board
 
 Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 2–4 days, L 1–2 weeks.

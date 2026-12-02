@@ -7,7 +7,9 @@ import type {
 } from '@assistant/persistence';
 import {
   emailAttachmentCustodyCleanupIntentId,
+  emptyHouseholdMailConsent,
   erasedHouseholdCalendarConsent,
+  householdMailConsent,
   notificationDashboardMessageId,
   ownerEditorPrivacyDigest,
   parseOwnerEditorEpochCursor,
@@ -202,11 +204,13 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
       const consentPreviewRef = this.store.doc('householdCalendarConsents', agentId);
       const consentPreview = await tx.get(consentPreviewRef);
       const consent = this.store.doc('householdCalendarConsentRecords', agentId);
-      const [jobSnapshot, card, ambient, currentConsent] = await tx.getAll(
+      const mail = this.store.doc('householdMailConsentRecords', agentId);
+      const [jobSnapshot, card, ambient, currentConsent, currentMail] = await tx.getAll(
         jobRef,
         cardRef,
         ambientRef,
         consent,
+        mail,
       );
       const epochRef = this.store.doc('maintenanceCursors', `owner-editor-epoch:${agentId}`);
       const epochSnapshot = await tx.get(epochRef);
@@ -246,6 +250,10 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
       const reset = erasedHouseholdCalendarConsent(currentConsent?.get('state.recoveryEpoch'));
       tx.set(consent, encodeRecord({ agentId, state: reset }));
       if (consentPreview.exists) tx.set(consentPreviewRef, encodeRecord(reset));
+      if (currentMail?.exists) {
+        const { epoch } = householdMailConsent.parse(currentMail.get('state'));
+        tx.set(mail, encodeRecord({ agentId, state: emptyHouseholdMailConsent(epoch) }));
+      }
       tx.set(jobRef, encodeRecord({ ...job, updatedAt: now }));
       tx.set(cardRef, encodeRecord({ agentId, content: '', compiledAt: now, invalidatedAt: now }));
       return job;

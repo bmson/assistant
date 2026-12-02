@@ -3892,3 +3892,10 @@ export const weeklyCarePlans = pgTable(
   },
   (t) => [index('weekly_care_plans_agent_idx').on(t.agentId)],
 );
+
+export const householdMailConsents = pgTable('household_mail_consents', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => agents.id, { onDelete: 'cascade' }),
+  state: jsonb('state').notNull(),
+});

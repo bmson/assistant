@@ -98,6 +98,7 @@ import type { GoalInput } from '@assistant/application/goals';
 import { createGoogleCalendarConnectionService } from '@assistant/application/google-calendar-connection';
 import { createGoogleHouseholdCalendarService } from '@assistant/application/google-household-calendar';
 import { createHouseholdCalendarConsentService } from '@assistant/application/household-calendar-consent';
+import { createHouseholdMailConsentService } from '@assistant/application/household-mail-consent';
 import { GRAPH_EXTRACTION_VERSION } from '@assistant/application/knowledge-graph';
 import type { ModelProviderPorts } from '@assistant/application/model-providers';
 import { listPeopleDirectoryPage, personSummaryFromStoredRow } from '@assistant/application/people';
@@ -172,6 +173,7 @@ import {
   createPostgresGoogleCalendarConnectionRepository,
   createPostgresHomeWeatherRepository,
   createPostgresHouseholdCalendarConsentRepository,
+  createPostgresHouseholdMailConsentRepository,
   createPostgresMcpOAuthRepository,
   createPostgresModelCatalogRepository,
   createPostgresModelConnectionRepository,
@@ -206,6 +208,7 @@ import {
   createFirestoreExecutionPersistence,
   createFirestoreGoogleCalendarConnectionRepository,
   createFirestoreHouseholdCalendarConsentRepository,
+  createFirestoreHouseholdMailConsentRepository,
   createFirestoreMcpOAuthRepository,
   createFirestoreProactiveCanaryRepository,
   createFirestoreProfileMemoryCommandPersistence,
@@ -2314,6 +2317,59 @@ export async function loadOwnerMemoryCorrectionAuthorizationState(
     if (!snapshot) return null;
     const context = await readFirestoreOwnerEditorIssuanceContext(store, ownerId, tx);
     return { snapshot, context };
+  });
+}
+
+export async function householdMailRuntime() {
+  const config = loadConfig();
+  const epoch = config.GOOGLE_HOUSEHOLD_MAIL_EPOCH;
+  const clientId = config.GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_ID;
+  const clientSecret = config.GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_SECRET;
+  if (
+    (process.env.NODE_ENV !== 'test' && process.env.NODE_ENV !== 'development') ||
+    !config.GOOGLE_HOUSEHOLD_MAIL_PREVIEW_ENABLED ||
+    config.RESTORE_REHEARSAL ||
+    config.ASSISTANT_RELEASE_WRITES_PAUSED ||
+    !epoch ||
+    !clientId ||
+    !clientSecret ||
+    [config.GOOGLE_OAUTH_CLIENT_ID, config.AUTH_GOOGLE_ID].includes(clientId) ||
+    !/^[a-f0-9]{64}$/i.test(config.MCP_ENC_KEY)
+  )
+    return null;
+  const callback = URL.parse(config.GOOGLE_HOUSEHOLD_MAIL_OAUTH_CALLBACK_URL);
+  if (
+    callback?.protocol !== 'https:' ||
+    callback.username ||
+    callback.password ||
+    callback.pathname !== '/api/household-mail-sharing' ||
+    callback.search ||
+    callback.hash ||
+    callback.origin !== URL.parse(config.AUTH_URL)?.origin
+  )
+    return null;
+  const firestore = config.PERSISTENCE_DRIVER === 'firestore';
+  if (firestore && validateAgentPersistenceConfig(config).length) return null;
+  const store = firestore ? getFirestoreInstallationStore() : null;
+  const ownerId = store
+    ? config.FIRESTORE_AGENT_ID
+    : await assertPostgresInstallationOwner(getDb());
+  if (store) await assertFirestoreInstallationOwner(store, ownerId);
+  return createHouseholdMailConsentService({
+    ownerId,
+    ownerEmail: config.OWNER_EMAIL,
+    assistantEmail: config.ASSISTANT_EMAIL,
+    installation: JSON.stringify([
+      config.ASSISTANT_WORKSPACE_ID,
+      config.PERSISTENCE_DRIVER,
+      ...(store ? [config.GCP_PROJECT, config.FIRESTORE_DATABASE_ID] : []),
+    ]),
+    epoch,
+    secret: config.MCP_ENC_KEY,
+    oauth: { clientId, clientSecret, callbackUrl: callback.href },
+    repository: store
+      ? createFirestoreHouseholdMailConsentRepository(store)
+      : createPostgresHouseholdMailConsentRepository(getDb()),
   });
 }
 

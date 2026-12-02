@@ -98,6 +98,7 @@ export * from './history-recall.js';
 export * from './home-weather.js';
 export * from './household-calendar-consent.js';
 export * from './household-handoff.js';
+export * from './household-mail-consent.js';
 export * from './import-jobs.js';
 export * from './import-overview.js';
 export * from './knowledge-assertions.js';
