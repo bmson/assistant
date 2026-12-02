@@ -10,6 +10,7 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
         private var noticing: Data?
         private var count = 0
         private var householdCalendar = false
+        private var phoneHealth = false
         private var choices: [String: String] = [:]
         private var revision: String?
         private let calendarRoot = "/api/mobile/v1/connections/google-calendar"
@@ -22,10 +23,11 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
             (id: "holidays", name: "Holiday calendar", purpose: "holidays", title: "Local holiday")
         ]
 
-        func install(_ value: Data, householdCalendar: Bool, noticing: Data?) {
+        func install(_ value: Data, householdCalendar: Bool, phoneHealth: Bool = false, noticing: Data?) {
             lock.withLock {
                 data = value
                 self.householdCalendar = householdCalendar
+                self.phoneHealth = phoneHealth
                 self.noticing = noticing
             }
         }
@@ -46,6 +48,14 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
                         {"timezone":"America/Los_Angeles","quietStartMin":null,"quietEndMin":null}
                         """.utf8)
                     }
+                    if request.httpMethod == "GET", url.path == "/api/mobile/v1/bootstrap", url.query == nil,
+                       householdCalendar || (phoneHealth && request.value(forHTTPHeaderField: "authorization") == "Bearer synthetic-only") {
+                        return syntheticBootstrap
+                    }
+                    if phoneHealth, request.httpMethod == "GET", url.path == "/api/mobile/v1/workspace",
+                       url.query == nil, request.value(forHTTPHeaderField: "authorization") == "Bearer synthetic-only" {
+                        return syntheticWorkspace
+                    }
                     if householdCalendar, let response = householdResponse(for: request, url: url) {
                         return response
                     }
@@ -55,18 +65,33 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
             }
         }
 
+        private var syntheticBootstrap: Data {
+            Data("""
+            {"generatedAt":"2026-11-19T08:00:00Z","identity":{"id":"synthetic-owner","name":"Assistant"},
+             "shell":{"dashboard":{"pendingApprovals":1,"needsAttention":0,"presence":"idle"},
+             "memoryHealth":{"totalUsable":0,"notYetOrganized":0,"awaitingReview":0,"ownerConfirmed":0}},
+             "conversation":{"conversation":{"id":"synthetic-main","isPrimary":true},"agentName":"Assistant",
+             "agentTimezone":"America/Los_Angeles","messages":[],"models":[],"canArchive":false}}
+            """.utf8)
+        }
+
+        private var syntheticWorkspace: Data {
+            Data("""
+            {"generatedAt":"2026-11-19T08:00:00Z","chats":{"current":[],"archived":[]},
+             "memory":{"health":{"totalUsable":0,"notYetOrganized":0,"awaitingReview":0,"ownerConfirmed":0},
+                       "facts":[],"awaitingReview":[],"peopleCount":0},
+             "skills":[],"settings":{"agent":{"name":"Assistant","timezone":"America/Los_Angeles","locale":"en-US","signature":""},
+                                    "schedules":[],"policies":[],"goalAutomationCount":0},
+             "costs":{"dailySpentUsd":0,"monthlySpentUsd":0,"heldUsd":0,"parkedTasks":0,
+                      "bySource":[],"byModel":[],"held":[],"topTasks":[],"recent":[]},
+             "anomalies":[],"improvements":[]}
+            """.utf8)
+        }
+
         private func householdResponse(for request: URLRequest, url: URL) -> Data? {
             if url.path == calendarRoot + "/household",
                request.value(forHTTPHeaderField: "x-assistant-household-calendar-version") != "2" { return nil }
             switch (request.httpMethod, url.path) {
-            case ("GET", "/api/mobile/v1/bootstrap"):
-                return Data("""
-                {"generatedAt":"2026-11-19T08:00:00Z","identity":{"id":"synthetic-owner","name":"Assistant"},
-                 "shell":{"dashboard":{"pendingApprovals":1,"needsAttention":0,"presence":"idle"},
-                 "memoryHealth":{"totalUsable":0,"notYetOrganized":0,"awaitingReview":0,"ownerConfirmed":0}},
-                 "conversation":{"conversation":{"id":"synthetic-main","isPrimary":true},"agentName":"Assistant",
-                 "agentTimezone":"America/Los_Angeles","messages":[],"models":[],"canArchive":false}}
-                """.utf8)
             case ("GET", calendarRoot):
                 return try? JSONEncoder().encode(GoogleCalendarStatus(
                     configured: true, state: "connected",

@@ -16,7 +16,8 @@ private struct FixtureArguments {
             guard allowed.contains(key), values[key] == nil else { return nil }
             values[key] = args[index + 1]
         }
-        let scenes = ["approvals", "proactive", "household-calendar", "phone-health",
+        let scenes = ["approvals", "proactive", "household-calendar", "phone-health", "phone-health-late",
+                      "phone-health-render-settings", "phone-health-render-early", "phone-health-render-late",
                       "noticing-healthy", "noticing-attention", "noticing-unavailable"]
         guard let scene = values["--fixture-case"], scenes.contains(scene),
               let theme = values["--fixture-theme"], ["light", "dark"].contains(theme),
@@ -65,10 +66,32 @@ private struct FixtureRoot: View {
                 }
                 Text(String(registrations)).font(.caption2)
                     .accessibilityIdentifier("fixture.notifications.registrations")
-                if let phoneHealth {
-                    NavigationStack {
-                        PhoneHealthView(timeZone: TimeZone(identifier: "America/Los_Angeles")!, settings: phoneHealth)
+                if let phoneHealth, let model {
+                    if case .summary(let observation) = phoneHealth.statuses[.sleepWake],
+                       let zone = model.bootstrap.flatMap({ TimeZone(identifier: $0.conversation.agentTimezone) }) {
+                        let day = PhoneHealthDay(at: observation.availableAt, timeZone: zone)
+                        Text(observation.wakeKnownByCutoff(on: day) ? "Known by 07:00" : "Missed 07:00")
+                            .font(.caption2)
+                            .accessibilityIdentifier("fixture.phone-health.cutoff")
                     }
+                    NavigationStack {
+                        if rendersWake,
+                           let zone = model.bootstrap.flatMap({ TimeZone(identifier: $0.conversation.agentTimezone) }) {
+                            PhoneHealthView(timeZone: zone, settings: phoneHealth)
+                        } else if arguments.scene == "phone-health-render-settings" {
+                            ScrollViewReader { scroll in
+                                MoreView(fixturePhoneHealthSettings: phoneHealth)
+                                    .task {
+                                        try? await Task.sleep(for: .milliseconds(200))
+                                        guard !Task.isCancelled else { return }
+                                        scroll.scrollTo("phone-health.open", anchor: .center)
+                                    }
+                            }
+                        } else {
+                            MoreView(fixturePhoneHealthSettings: phoneHealth)
+                        }
+                    }
+                    .environment(model)
                 } else if arguments.scene == "approvals", let model {
                     NavigationStack { ApprovalsView().environment(model) }
                         .accessibilityIdentifier("fixture.surface.approvals")
@@ -98,6 +121,10 @@ private struct FixtureRoot: View {
         .task { await prepare() }
     }
 
+    private var rendersWake: Bool {
+        arguments.scene == "phone-health-render-early" || arguments.scene == "phone-health-render-late"
+    }
+
     @MainActor private func prepare() async {
         guard !ready, !failed else { return }
         if arguments.scene == "proactive" { ready = true; return }
@@ -106,13 +133,7 @@ private struct FixtureRoot: View {
             guard let store = UserDefaults(suiteName: suite) else { throw APIError.invalidResponse }
             store.removePersistentDomain(forName: suite)
             defaults = store
-            if arguments.scene == "phone-health" {
-                phoneHealth = PhoneHealthSettings(reader: FixturePhoneHealthReader(), defaults: store) {
-                    ISO8601DateFormatter().date(from: "2026-11-19T14:55:00Z")!
-                }
-                ready = true
-                return
-            }
+            let isPhoneHealth = arguments.scene.hasPrefix("phone-health")
             let id = "approval"
             let pending = PendingApproval(approval: .init(id: id, taskId: "synthetic-task", shortCode: "A12",
                 summary: "Send the synthetic arrival update only to the named recipient. Keep the confirmed time and original scope; do not change the booking, add recipients or agree to a fee.",
@@ -127,6 +148,7 @@ private struct FixtureRoot: View {
             FixtureTransport.state.install(
                 try JSONEncoder().encode(overview),
                 householdCalendar: arguments.scene == "household-calendar",
+                phoneHealth: isPhoneHealth,
                 noticing: try noticingResponse()
             )
             let configuration = URLSessionConfiguration.ephemeral
@@ -145,12 +167,27 @@ private struct FixtureRoot: View {
                     recordStore: FixtureCalendarRecords(), installationID: "synthetic-installation"),
                 captureCurrentPlace: { nil },
                 cardFormMobileSessionFactory: { _, _ in throw APIError.invalidResponse })
-            if arguments.scene == "household-calendar" {
+            if arguments.scene == "household-calendar" || isPhoneHealth {
                 await model.refreshAll(reportFailure: false)
                 guard model.bootstrap?.identity.id == "synthetic-owner" else { throw APIError.invalidResponse }
             } else {
                 guard await model.refreshOverview(reportFailure: false),
                       model.pendingApprovalCount == 1, registrations == 1 else { throw APIError.invalidResponse }
+            }
+            if isPhoneHealth {
+                guard await model.refreshWorkspace(reportFailure: false) else { throw APIError.invalidResponse }
+                let arrival = arguments.scene.hasSuffix("-late") ? "15:01" : "14:55"
+                let observedAt = ISO8601DateFormatter().date(from: "2026-11-19T\(arrival):00Z")!
+                let settings = PhoneHealthSettings(reader: FixturePhoneHealthReader(), defaults: store) { observedAt }
+                if rendersWake,
+                   let zone = model.bootstrap.flatMap({ TimeZone(identifier: $0.conversation.agentTimezone) }) {
+                    await settings.enable(.sleepWake, timeZone: zone)
+                    guard case .summary(let observation) = settings.statuses[.sleepWake],
+                          case .sleep(let sleep) = observation.summary, sleep.estimatedWake != nil else {
+                        throw APIError.invalidResponse
+                    }
+                }
+                phoneHealth = settings
             }
             guard FixtureTransport.state.violations == 0 else { throw APIError.invalidResponse }
             self.model = model
@@ -183,9 +220,10 @@ private struct FixtureRoot: View {
             let formatter = ISO8601DateFormatter()
             let start = formatter.date(from: "2026-11-19T07:00:00Z")!
             let wake = formatter.date(from: "2026-11-19T14:42:00Z")!
+            let evidenceEnd = formatter.date(from: "2026-11-19T14:55:00Z")!
             let samples = [
                 PhoneSleepSample(interval: DateInterval(start: start, end: wake), source: "synthetic", state: .asleep),
-                PhoneSleepSample(interval: DateInterval(start: wake, end: asOf), source: "synthetic", state: .awake)
+                PhoneSleepSample(interval: DateInterval(start: wake, end: evidenceEnd), source: "synthetic", state: .awake)
             ]
             return PhoneSleepSummary.derive(from: samples, day: day, asOf: asOf).map(PhoneHealthSummary.sleep)
         case .steps: return nil
