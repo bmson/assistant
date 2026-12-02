@@ -120,7 +120,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | D10 | Weekly reconnect suggestions                                           | 4     | S    | C8         | open                                                          |
 | D11 | Personal news digest                                                   | 4     | M    | B7         | open                                                          |
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8         | open                                                          |
-| D13 | Proposed situation packs                                               | 5     | M    | C7         | open                                                          |
+| D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (Thanksgiving proposal only)                        |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | open                                                          |
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | open                                                          |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | open                                                          |
