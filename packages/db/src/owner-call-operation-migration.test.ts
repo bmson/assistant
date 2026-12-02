@@ -355,7 +355,8 @@ beforeAll(async () => {
       when: expectedCalendarConsentTime,
     });
 
-    const expectedSchoolRhythmsHash = '31b6db0a103729d278dc14fce48c66ebb4a0c98f43cb58946534eda5467d587b';
+    const expectedSchoolRhythmsHash =
+      '31b6db0a103729d278dc14fce48c66ebb4a0c98f43cb58946534eda5467d587b';
     const expectedSchoolRhythmsTime = 1795720739402;
     expect(
       createHash('sha256')
