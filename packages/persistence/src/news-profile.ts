@@ -1,3 +1,6 @@
+import type { NewsBriefingStory } from './news-briefing.js';
+import type { NewsFeedbackRule, NewsStoryTarget } from './news-feedback.js';
+
 export interface NewsFeedItem {
   title: string;
   url: string | null;
@@ -24,8 +27,18 @@ export interface NewsProfile {
   sourceAuthority: string | null;
 }
 
+export type NewsProfileWithFeedback = NewsProfile & { feedback?: NewsFeedbackRule[] };
+
 export interface NewsProfileRepository {
-  read(agentId: string): Promise<NewsProfile | null>;
+  readStory?(agentId: string, target: NewsStoryTarget): Promise<NewsBriefingStory | null>;
+  read(agentId: string): Promise<NewsProfileWithFeedback | null>;
   /** Compare-and-save so a stale Settings form cannot restore a removed grant. */
-  save(profile: NewsProfile, expectedRevision: string | null): Promise<boolean>;
+  save(
+    profile: NewsProfile,
+    expectedRevision: string | null,
+    feedback?: {
+      rules: NewsFeedbackRule[];
+      witness?: { target: NewsStoryTarget; story: NewsBriefingStory };
+    },
+  ): Promise<boolean>;
 }

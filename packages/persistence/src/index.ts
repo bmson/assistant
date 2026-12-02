@@ -120,11 +120,13 @@ export * from './missions.js';
 export * from './model-routing.js';
 export * from './money.js';
 export * from './news-briefing.js';
+export * from './news-feedback.js';
 export type {
   NewsFeedItem,
   NewsFeedRead,
   NewsProfile,
   NewsProfileRepository,
+  NewsProfileWithFeedback,
   OptedInFeedReader,
 } from './news-profile.js';
 export * from './notification-delivery.js';

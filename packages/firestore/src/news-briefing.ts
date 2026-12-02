@@ -13,6 +13,7 @@ import {
   savedNewsStories,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
+import { decodeNewsFeedback } from './news-profile.js';
 import { FirestoreOwnerAuthRepository } from './owner-auth.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
@@ -26,13 +27,15 @@ export async function readFirestoreNewsClaim(
   const ownersQuery = store.collection('agents').limit(2);
   const schedulesQuery = store.collection('schedules').where('name', '==', DAILY_BRIEFING).limit(2);
   const profileRef = store.doc('newsProfiles', request.agentId);
+  const feedbackRef = store.doc('newsFeedback', request.agentId);
   const taskRef = store.doc('tasks', request.taskId);
-  const [owners, schedules, profileSnap, taskSnap, state] = await Promise.all([
+  const [owners, schedules, profileSnap, taskSnap, state, feedbackSnap] = await Promise.all([
     tx ? tx.get(ownersQuery) : ownersQuery.get(),
     tx ? tx.get(schedulesQuery) : schedulesQuery.get(),
     tx ? tx.get(profileRef) : profileRef.get(),
     tx ? tx.get(taskRef) : taskRef.get(),
     passkey ? new FirestoreOwnerAuthRepository(store).state(tx) : null,
+    tx ? tx.get(feedbackRef) : feedbackRef.get(),
   ]);
   const ownerSnap = owners.docs[0];
   const scheduleSnap = schedules.docs[0];
@@ -58,7 +61,10 @@ export async function readFirestoreNewsClaim(
     (passkey && !state?.claimedAt)
   )
     return null;
-  const authorityHash = newsSourceAuthorityHash(profile);
+  const authorityHash = newsSourceAuthorityHash({
+    ...profile,
+    feedback: decodeNewsFeedback(feedbackSnap, owner.id),
+  });
   if (!authorityHash) return null;
   const fence: NewsBriefingFence = {
     ...request,

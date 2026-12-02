@@ -7,6 +7,7 @@ import type { DocumentExtractionMetadata } from './document-extraction-metadata.
 import type { HomeWeatherSettings } from './home-weather.js';
 import type { HouseholdHandoffRecord } from './household-handoff.js';
 import type { KnowledgeGraphAssertion } from './knowledge-graph-sync.js';
+import type { NewsFeedbackRule } from './news-feedback.js';
 import type { NewsProfile } from './news-profile.js';
 import type {
   OwnerCallGrantOperation,
@@ -24,6 +25,7 @@ import type { WeeklyCarePlanRecord } from './weekly-care-plan.js';
 
 export interface Records {
   newsProfiles: NewsProfile;
+  newsFeedback: { agentId: string; rules: NewsFeedbackRule[] };
   weeklyCarePlans: { id: string; agentId: string; revision: string; record: WeeklyCarePlanRecord };
   savedPlaces: SavedPlaceRecord;
   leaveTrips: import('./leave-trip.js').LeaveTripRecord;
