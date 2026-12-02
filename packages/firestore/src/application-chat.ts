@@ -38,6 +38,7 @@ import { type Query, type QueryDocumentSnapshot, Timestamp } from '@google-cloud
 import { conversationDocument } from './conversation-document.js';
 import { FirestoreExecutionEvidenceRepository } from './execution-evidence.js';
 import { assertFirestoreInstallationOwner } from './installation-owner.js';
+import { FirestoreMcpConnectionReadRepository } from './mcp-connections.js';
 import { createWakeIntent } from './outbox.js';
 import {
   assertPrivacyErasureGenerationInTransaction,
@@ -216,6 +217,13 @@ export class FirestoreApplicationChatPersistence implements ApplicationChatPersi
       throw new Error('Privacy observation is outside the configured Firestore owner');
     const fence = await readPrivacyErasureFence(this.store, agentId);
     return fence ? `${fence.seconds}:${fence.nanoseconds}` : null;
+  }
+
+  async hasEnabledMcpConnection(agentId: string): Promise<boolean> {
+    if (agentId !== this.configuredAgentId)
+      throw new Error('MCP connection read is outside the configured installation');
+    const connections = new FirestoreMcpConnectionReadRepository(this.store, agentId);
+    return (await connections.list(agentId)).some((connection) => connection.enabled);
   }
 
   async resolveAgent() {

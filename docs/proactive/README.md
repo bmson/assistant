@@ -132,7 +132,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in progress (digest lifecycle)                                |
 | F3  | Reply integrity                                                        | 2     | M    | A4         | open                                                          |
 | F4  | Dictated email bodies stay verbatim                                    | 2     | S    | —          | open                                                          |
-| F5  | Follow-up context and spoken register                                  | 5     | M    | A15        | open                                                          |
+| F5  | Follow-up context and spoken register                                  | 5     | M    | A15        | in review (sleep and activity source gaps, text and Talk)     |
 | F6  | Model evaluation for proactive jobs                                    | 4     | M    | H1         | open                                                          |
 | F7  | Relative dates in every calendar and mail path                         | 2     | S    | —          | in review (spelled day and week intervals)                    |
 | G1  | Sensitive-topic filter                                                 | 4     | M    | —          | booking lookup and routine briefing privacy implemented       |
