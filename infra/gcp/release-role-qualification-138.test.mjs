@@ -56,7 +56,7 @@ test('forward qualification retains populated data through the 0135 to 0153 tail
     assert.ok(qualification.includes(migration));
   assert.equal(qualification.split('await migrateCandidate(target.databaseUrl)').length - 1, 2);
   assert.ok(qualification.includes('runMemoryWitnessMigrationImage(imagesReceipt, databaseUrl)'));
-  assert.ok(qualification.includes("toBe('0151_commitment_digest_mentions')"));
+  assert.ok(qualification.includes("toBe('0152_weekly_care_plans')"));
   assert.ok(qualification.includes('expect(careAfter).toEqual(care)'));
   assert.ok(qualification.includes('expect([...forwardLedger]).toEqual(expectedForwardLedger)'));
   assert.ok(qualification.includes('expect([...(await ledger(client))]).toEqual(expectedLedger)'));

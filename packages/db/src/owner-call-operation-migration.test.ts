@@ -331,7 +331,9 @@ beforeAll(async () => {
       '0152_weekly_care_plans',
       '0153_household_mail_consents',
     ];
-    expect(journal.entries.slice(-7).map(({ tag }) => tag)).toEqual(expectedIntegrationTags);
+    expect(journal.entries.slice(-expectedIntegrationTags.length).map(({ tag }) => tag)).toEqual(
+      expectedIntegrationTags,
+    );
     const expectedIntegrationHashes = await Promise.all(
       expectedIntegrationTags.map(async (tag) =>
         createHash('sha256')

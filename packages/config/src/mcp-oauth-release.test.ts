@@ -94,7 +94,7 @@ describe('MCP OAuth release declarations', () => {
         ).toBe(false);
       }
       for (const key of ['ASSISTANT_RELEASE_SCHEMA_MIN', 'ASSISTANT_RELEASE_SCHEMA_MAX']) {
-        for (const schema of ['151', '153'])
+        for (const schema of ['152', '154'])
           expect(mcpOAuthReleaseReady(postgresConfig, role, { ...env, [key]: schema })).toBe(false);
       }
     }
