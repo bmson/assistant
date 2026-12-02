@@ -12,6 +12,7 @@ import type {
   AssistantHealthRepository,
   AssistantHealthSignal,
   CostRepository,
+  GoogleCalendarConnectionRepository,
   KnowledgeGraphSyncRepository,
   ProactiveCanaryRepository,
 } from '@assistant/persistence';
@@ -22,6 +23,12 @@ import {
 } from '@assistant/persistence';
 import { and, eq, gte, inArray, isNull, lt, ne, notInArray, or, sql } from 'drizzle-orm';
 import { loadConfig } from '../config.js';
+import {
+  type GoogleCalendarOAuthConfig,
+  GoogleCalendarOAuthError,
+  getGoogleCalendarAccessToken,
+  googleCalendarOAuthConfig,
+} from '../google-calendar-oauth.js';
 import { pendingKnowledgeGraphSourceCount } from '../memory/knowledge-graph.js';
 import { GOOGLE_CALENDAR_RECONNECT_NOTICE } from '../proactive/canaries.js';
 import type { ProactiveNotifier } from '../proactive/notify.js';
@@ -33,6 +40,29 @@ import {
   proactiveCanaryProblems,
   sqlMailHealthCounts,
 } from '../proactive/pipeline-health.js';
+
+async function verifyPersonalCalendar(
+  repository: GoogleCalendarConnectionRepository,
+  ownerId: string,
+  config: GoogleCalendarOAuthConfig,
+) {
+  const connection = (await repository.get(ownerId))?.connection;
+  if (!connection || connection.status === 'reconnect_required') return;
+  try {
+    // A cached access token can outlive revocation of the underlying grant.
+    await getGoogleCalendarAccessToken({
+      repository,
+      ownerId,
+      config,
+      expectedConnectionId: connection.id,
+      forceRefresh: true,
+    });
+  } catch (error) {
+    // Refresh records the outcome against the credential it checked. If a connection
+    // changed concurrently, the assessment reads the replacement instead.
+    if (!(error instanceof GoogleCalendarOAuthError)) throw error;
+  }
+}
 
 /** A completed graph extraction may hold a five-minute lease; ten minutes is actionable. */
 const STALE_GRAPH_PENDING_MS = 10 * 60 * 1000;
@@ -186,6 +216,7 @@ export async function runAssistantHealthMonitor(
     health?: AssistantHealthRepository;
     graphSync?: KnowledgeGraphSyncRepository;
     canaries?: ProactiveCanaryRepository;
+    googleCalendarConnection?: GoogleCalendarConnectionRepository;
     readTotals?: CostRepository['totals'];
     ownerTimeZone?: () => Promise<string>;
     saveDiagnostic?: (id: string, text: string) => Promise<void>;
@@ -202,6 +233,21 @@ export async function runAssistantHealthMonitor(
   const staleBefore = new Date(now.getTime() - STALE_GRAPH_PENDING_MS);
   const qualitySince = new Date(now.getTime() - QUALITY_WINDOW_MS);
   await deps.heartbeat?.();
+  const oauth = googleCalendarOAuthConfig(config);
+  const assess = async (repository: ProactiveCanaryRepository) => {
+    let refreshFailed = false;
+    if (oauth && deps.googleCalendarConnection) {
+      await verifyPersonalCalendar(deps.googleCalendarConnection, opts.agentId, oauth).catch(() => {
+        // A storage or refresh failure should not stop the other health checks.
+        refreshFailed = true;
+      });
+    }
+    const canaries = await assessProactiveCanaries(repository, opts.agentId, config, now);
+    if (refreshFailed && canaries.googleCalendar.state === 'connected') {
+      canaries.googleCalendar = { state: 'unavailable' };
+    }
+    return canaries;
+  };
 
   const [observed, graphBacklog, mail, canaries, budget, briefing] = await Promise.all([
     health.observe({ agentId: opts.agentId, staleBefore, qualitySince }),
@@ -209,7 +255,7 @@ export async function runAssistantHealthMonitor(
       ? pendingKnowledgeGraphSourceCount(deps.graphSync ?? deps.db, opts.agentId)
       : Promise.resolve(0),
     health.observeMail?.(opts.agentId, mailHealthWindow(now)),
-    deps.canaries ? assessProactiveCanaries(deps.canaries, opts.agentId, config, now) : undefined,
+    deps.canaries ? assess(deps.canaries) : undefined,
     deps.readTotals ? dailyBudgetHoldHealth(deps.readTotals) : undefined,
     deps.canaries?.briefing(opts.agentId, now).catch(() => ({ state: 'unavailable' })),
   ]);
