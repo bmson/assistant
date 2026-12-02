@@ -1,4 +1,4 @@
-import { recheckRenewal, runRenewalDigest } from '@assistant/core';
+import { recheckRenewals, runRenewalDigest } from '@assistant/core';
 import {
   agents,
   createPostgresPulseAdmissionRepository,
@@ -77,7 +77,7 @@ export async function renewalDigestJob(deps: AgentDeps, task: TaskRow, now: Date
           timeZone: timezone,
         });
       const admission = new FirestorePulseRepository(store, (tx, current, fence, at) =>
-        recheckRenewal(
+        recheckRenewals(
           {
             mayReadMail: async (id) =>
               id === agentId && permitted((await tx.get(schedule)).data(), current.timeZone),
@@ -108,7 +108,7 @@ export async function renewalDigestJob(deps: AgentDeps, task: TaskRow, now: Date
       .where(eq(agents.id, agentId));
     if (!owner) return null;
     const admission = createPostgresPulseAdmissionRepository(deps.db, (tx, current, fence, at) =>
-      recheckRenewal(
+      recheckRenewals(
         {
           mayReadMail: (id) =>
             id === agentId
@@ -147,7 +147,7 @@ export async function renewalDigestJob(deps: AgentDeps, task: TaskRow, now: Date
   const held = dailyCap || result.outcomes.some(({ status }) => status === 'min-gap');
   return {
     done: !held,
-    summary: `Renewal digest: ${saved} saved${held ? ', remaining items paused by notice pacing' : ''}`,
+    summary: `Renewal digest: ${saved} saved${held ? ', paused by notice pacing' : ''}`,
     ...(held ? { runAfter: new Date(now.getTime() + (dailyCap ? 24 : 1) * 3_600_000 + 1000) } : {}),
   };
 }

@@ -5,8 +5,7 @@ import {
   type PulseRenewalCheck,
   type PulseRenewalFence,
   type PulseRepository,
-  RENEWAL_DIGEST_MESSAGE_PART,
-  renewalMomentKey,
+  renewalDigestMomentKey,
   type SignalRepository,
 } from '@assistant/persistence';
 import { z } from 'zod';
@@ -122,25 +121,28 @@ async function resolveFence(reads: RenewalDigestReads, fact: RenewalFact) {
 }
 
 /** The database adapter must supply reads from inside the notice admission transaction. */
-export async function recheckRenewal(
+export async function recheckRenewals(
   reads: RenewalDigestReads,
   owner: Owner,
-  fence: PulseRenewalFence,
+  fences: readonly PulseRenewalFence[],
   now: Date,
 ): Promise<PulseRenewalCheck> {
-  if (!(await reads.mayReadMail(owner.agentId))) return 'permission-revoked';
+  if (!(await reads.mayReadMail(owner.agentId))) return { status: 'permission-revoked' };
   const groups = await currentFacts(reads, queryFor(owner, now));
-  const group = groups.get(
-    JSON.stringify([fence.issuer.toLowerCase(), fence.subscriptionReference, fence.renewalDate]),
-  );
-  const fact = group?.get(fence.revision);
-  if (group?.size !== 1 || !fact) return 'stale-source';
-  const current = await resolveFence(reads, fact);
-  return current?.signalId === fence.signalId &&
-    current.sourceId === fence.sourceId &&
-    current.providerMessageId === fence.providerMessageId
-    ? 'current'
-    : 'stale-source';
+  const current: boolean[] = [];
+  for (const fence of fences) {
+    const group = groups.get(
+      JSON.stringify([fence.issuer.toLowerCase(), fence.subscriptionReference, fence.renewalDate]),
+    );
+    const fact = group?.get(fence.revision);
+    const resolved = group?.size === 1 && fact ? await resolveFence(reads, fact) : null;
+    current.push(
+      resolved?.signalId === fence.signalId &&
+        resolved.sourceId === fence.sourceId &&
+        resolved.providerMessageId === fence.providerMessageId,
+    );
+  }
+  return { status: 'checked', current };
 }
 
 function inline(text: string): string {
@@ -189,6 +191,7 @@ export async function runRenewalDigest(
   if (!(await reads.mayReadMail(owner.agentId))) return { status: 'permission-revoked' };
   const groups = await currentFacts(reads, queryFor(owner, now));
   const outcomes: RenewalOutcome[] = [];
+  const renewalDigest: { fence: PulseRenewalFence; text: string }[] = [];
   for (const group of groups.values()) {
     const [fact] = group.values();
     if (group.size !== 1 || !fact) {
@@ -200,6 +203,9 @@ export async function runRenewalDigest(
       outcomes.push({ status: 'missing-source' });
       continue;
     }
+    renewalDigest.push({ fence, text: renderRenewal(fact, fence) });
+  }
+  if (renewalDigest.length)
     outcomes.push(
       await admission.admitNotice({
         agentId: owner.agentId,
@@ -213,16 +219,12 @@ export async function runRenewalDigest(
         },
         moment: {
           kind: 'renewal',
-          key: renewalMomentKey(owner.agentId, fence),
-          summary: 'Upcoming renewal',
+          key: renewalDigestMomentKey(owner.timeZone, now),
+          summary: 'Monthly renewals',
         },
-        notice: {
-          text: renderRenewal(fact, fence),
-          extraParts: [{ type: RENEWAL_DIGEST_MESSAGE_PART, data: {} }],
-        },
-        renewalSource: fence,
+        notice: { text: '**Monthly renewals**', extraParts: [] },
+        renewalDigest,
       }),
     );
-  }
   return { status: 'processed', outcomes };
 }
