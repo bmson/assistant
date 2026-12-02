@@ -1065,7 +1065,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           const isMorning = Date.now() >= +wake;
           const latitude = url.searchParams.get('latitude');
           weatherCalls.push({ phase: isMorning ? 'morning' : 'evening', venue: latitude });
-          if (isMorning && !mutated) {
+          if (isMorning && latitude === '22.57' && !mutated) {
             mutated = true;
             if (scenario === 'withdrawn') await withdraw?.();
             if (scenario === 'venue removed' && venueIdentity) {

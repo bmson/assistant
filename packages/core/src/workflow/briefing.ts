@@ -109,11 +109,7 @@ import {
   inactiveSuggestionSourceRefs,
   listOpenSuggestions,
 } from './suggestions.js';
-import {
-  currentWeatherImpact,
-  weatherImpactEligible,
-  weatherImpactOccurrence,
-} from './weather-impact.js';
+import { currentWeatherImpact, weatherImpactEligible } from './weather-impact.js';
 
 /**
  * The standing briefing (anticipation layer, phase 2): one digest of what
@@ -1557,7 +1553,7 @@ export async function runBriefing(
         )
       : undefined;
     async function outdoorSections(publishing: boolean) {
-      const candidates =
+      const weatherImpact =
         publishing && includeWeatherImpact && deps.outdoorCalendarReader && readOutdoorForecasts
           ? await currentWeatherImpact(
               deps.outdoorCalendarReader,
@@ -1567,15 +1563,12 @@ export async function runBriefing(
               () => opts.now ?? new Date(),
               agent.timezone,
             )
-          : [];
-      const checked = await readOutdoorForecasts?.();
+          : undefined;
+      const checked = weatherImpact?.projection ?? (await readOutdoorForecasts?.());
       const visible = checked?.visible ?? [];
       outdoorEventCount = visible.length;
       outdoorCoverageIncomplete ||= checked?.revoked === true;
-      const currentRain = new Set(
-        visible.filter(({ rain }) => rain).map(({ source }) => weatherImpactOccurrence(source)),
-      );
-      const impacts = candidates.filter((item) => currentRain.has(item.weatherImpact.occurrence));
+      const impacts = weatherImpact?.items ?? [];
       const forecasts = new Map(visible.map(({ event, note }) => [event, note]));
       const early: BriefingCalendarEvent[] = [];
       const late: BriefingCalendarEvent[] = [];

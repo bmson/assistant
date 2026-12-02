@@ -37,7 +37,7 @@ it.each(['current', 'cancelled', 'moved', 'withdrawn', 'incomplete'] as const)(
       thresholdPercent: 60,
     };
 
-    const items = await currentWeatherImpact(
+    const { items } = await currentWeatherImpact(
       async () => {
         if (scenario === 'withdrawn') authorized = false;
         return {

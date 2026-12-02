@@ -96,7 +96,7 @@ There is no news source. `web.search` is registered as `autonomous` (`packages/t
 
 **Weather impact (D5).** With D5 and B6 enabled, `weather-impact-evening` evaluates tomorrow at 19:30 owner-local. The ordinary `daily-briefing` evaluates today at 07:45 or on its earlier wake occurrence. Each reads a fresh forecast for the verified venue and start hour using B6's calendar and saved-place authority. Events with an unverified start or venue and events that have already started are ineligible. A morning event that starts before the ordinary briefing can receive the evening heads-up only.
 
-D5 uses the UK Met Office global 20 km ensemble via Open-Meteo. Each preceding-hour interval must have all 18 liquid-rain samples in millimeters. A member counts at 0.1 mm or more. The unrounded fraction must be at least 60%. Each saved card records the model, interval, member counts and both thresholds. This estimates the share of forecast runs with measurable rain. It does not measure rain at the venue or resolve conditions below the model's grid. The evening heads-up is saved in-app. The morning item is part of the existing briefing.
+D5 uses the UK Met Office global 20 km ensemble via Open-Meteo. Each preceding-hour interval must have all 18 liquid-rain samples in millimeters. A member counts at 0.1 mm or more. The unrounded fraction must be at least 60%. Each saved card records the model, interval, member counts and both thresholds. This estimates the share of forecast runs with measurable rain. The estimate represents the forecast grid cell associated with the venue. The evening heads-up is saved in-app. The morning item is part of the existing briefing.
 
 ### 4.3 Occasions and others
 

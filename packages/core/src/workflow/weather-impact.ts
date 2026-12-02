@@ -76,16 +76,17 @@ export async function currentWeatherImpact(
   phase: WeatherImpactPhase,
   now: () => Date,
   zone: string,
-): Promise<WeatherImpactItem[]> {
+): Promise<{ items: WeatherImpactItem[]; projection: Awaited<ReturnType<Projection>> }> {
   const observed = await project();
   if (
     !observed.visible.some(
       ({ rain }) => rain && rainMeetsThreshold(rain.rainyMembers, rain.memberCount),
     )
   )
-    return [];
+    return { items: [], projection: observed };
   const current = await reader(window).catch(() => null);
-  if (!current?.complete) return [];
+  const checked = await project();
+  if (!current?.complete) return { items: [], projection: checked };
   const active = new Map<string, Set<string>>();
   const currentTime = now();
   for (const event of current.events) {
@@ -95,7 +96,6 @@ export async function currentWeatherImpact(
     facts.add(currentEventFacts(event));
     active.set(identity, facts);
   }
-  const checked = await project();
   const shown = new Set<string>();
   const items: WeatherImpactItem[] = [];
   for (const { event, source, rain } of checked.visible) {
@@ -132,7 +132,7 @@ export async function currentWeatherImpact(
       },
     });
   }
-  return items;
+  return { items, projection: checked };
 }
 
 export async function runWeatherImpactEvening(
@@ -196,7 +196,14 @@ export async function runWeatherImpactEvening(
     eligible,
     only: true,
   });
-  const items = await currentWeatherImpact(reader, project, window, 'evening', now, agent.timezone);
+  const { items } = await currentWeatherImpact(
+    reader,
+    project,
+    window,
+    'evening',
+    now,
+    agent.timezone,
+  );
   if (
     !items.length ||
     zonedParts(agent.timezone, now()).date !== zonedParts(agent.timezone, due).date
