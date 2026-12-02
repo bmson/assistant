@@ -88,6 +88,7 @@ const PORTABLE_TOOLS = [
   'mcp.call',
   'mcp.list_connections',
   'mcp.list_tools',
+  'memory.forget',
   'memory.graph_snapshot',
   'memory.recall',
   'memory.save',

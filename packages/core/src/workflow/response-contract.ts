@@ -49,6 +49,7 @@ import {
 } from './explicit-source-read.js';
 import { correctFlightWriteClaims } from './flight-write-contract.js';
 import { detectFutureWatchIntent, type FutureWatchIntent } from './future-watch-intent.js';
+import { memoryForgetReply } from './memory-forget.js';
 import {
   familyBirthdayReadProjection,
   type MemoryReadSelection,
@@ -5182,7 +5183,9 @@ export function enforceResponseContract(
   evidence: ActionEvidence[],
   opts?: ResponseContractOptions,
 ): ResponseContractResult {
-  const occasionCorrection = occasionCorrectionReply(opts?.admittedMutationText ?? '', evidence);
+  const occasionCorrection =
+    memoryForgetReply(opts?.admittedMutationText ?? '', evidence) ??
+    occasionCorrectionReply(opts?.admittedMutationText ?? '', evidence);
   if (occasionCorrection)
     return {
       text: occasionCorrection.text,

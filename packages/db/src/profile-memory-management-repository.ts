@@ -1,12 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import {
+  type MemoryForgetChatRepository,
+  type MemoryForgetChatResult,
+  type MemoryForgetReason,
   type MemoryMutation,
   nextOwnerCorrection,
   type ProfileMemoryManagementRepository,
+  runConfirmedOwnerChatWrite,
 } from '@assistant/persistence';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
+import { assertPostgresInstallationOwner } from './installation-owner.js';
 import { OWNER_CARD_ADVISORY_LOCK } from './owner-card-compilation-repository.js';
+import { postgresOwnerChatWrite } from './owner-chat-write.js';
 import { agents, contacts, memories, memoryTombstones, ownerCard } from './schema.js';
 
 const ownedForMutation = async (tx: Db, agentId: string, id: string) =>
@@ -267,31 +273,7 @@ export function createPostgresProfileMemoryManagementRepository(
     correct: (input) =>
       mutate((tx, agentId) => correctPostgresProfileMemoryInTransaction(tx, agentId, input)),
     forget: (id, reason) =>
-      mutate(async (tx, agentId) => {
-        const current = await ownedForMutation(tx, agentId, id);
-        if (!current) return { status: 'not-found' };
-        await tx
-          .insert(memoryTombstones)
-          .values({ contentHash: current.contentHash, reason })
-          .onConflictDoNothing();
-        const row = (
-          await tx
-            .delete(memories)
-            .where(
-              and(
-                eq(memories.id, id),
-                eq(memories.agentId, agentId),
-                eq(memories.contentHash, current.contentHash),
-              ),
-            )
-            .returning({
-              id: memories.id,
-              agentId: memories.agentId,
-              contentHash: memories.contentHash,
-            })
-        )[0];
-        return row ? { status: 'updated', memory: row } : { status: 'stale' };
-      }),
+      mutate((tx, agentId) => forgetPostgresMemoryInTransaction(tx, agentId, id, reason)),
     setProminence: (id, level) =>
       existingMutation(async (tx, agentId, ownedId) =>
         changed(
@@ -340,5 +322,103 @@ export function createPostgresProfileMemoryManagementRepository(
           memoryId: randomUUID(),
         }),
       ),
+  };
+}
+
+async function forgetPostgresMemoryInTransaction(
+  tx: Db,
+  agentId: string,
+  id: string,
+  reason: MemoryForgetReason,
+): Promise<MemoryMutation> {
+  const current = await ownedForMutation(tx, agentId, id);
+  if (!current) return { status: 'not-found' };
+  await tx
+    .insert(memoryTombstones)
+    .values({ contentHash: current.contentHash, reason })
+    .onConflictDoNothing();
+  const [deleted] = await tx
+    .delete(memories)
+    .where(
+      and(
+        eq(memories.id, id),
+        eq(memories.agentId, agentId),
+        eq(memories.contentHash, current.contentHash),
+      ),
+    )
+    .returning({ id: memories.id, agentId: memories.agentId, contentHash: memories.contentHash });
+  return deleted ? { status: 'updated', memory: deleted } : { status: 'stale' };
+}
+
+const memoryVersion = sql<string>`xmin::text`;
+
+function eligibleForgetNote(agentId: string, selector: string) {
+  return and(
+    eq(memories.agentId, agentId),
+    eq(memories.quarantined, false),
+    isNull(memories.supersededById),
+    or(isNull(memories.expiresAt), gt(memories.expiresAt, sql`now()`)),
+    sql`position(lower(${selector}) in lower(${memories.content})) > 0`,
+    sql`not exists (select 1 from ${memoryTombstones} where ${memoryTombstones.contentHash} = ${memories.contentHash})`,
+  );
+}
+
+export function createPostgresMemoryForgetChatRepository(db: Db): MemoryForgetChatRepository {
+  return {
+    async prepareForgetByChat({ agentId, selector }) {
+      await assertPostgresInstallationOwner(db, agentId);
+      const matches = await db
+        .select({
+          agentId: memories.agentId,
+          memoryId: memories.id,
+          content: memories.content,
+          contentHash: memories.contentHash,
+          expectedVersion: memoryVersion,
+        })
+        .from(memories)
+        .where(eligibleForgetNote(agentId, selector))
+        .limit(2);
+      if (matches.length > 1) return { outcome: 'ambiguous_memory' };
+      return matches[0] ?? { outcome: 'memory_not_found' };
+    },
+    async forgetByChat({ agentId, selector, binding }, operation) {
+      if (binding.agentId !== agentId)
+        throw new Error('Saved-note confirmation has the wrong owner');
+      return runConfirmedOwnerChatWrite(postgresOwnerChatWrite(db), {
+        agentId,
+        operation,
+        args: { selector, _approvedNote: binding },
+        tool: 'memory.forget',
+        expectedTarget: binding.memoryId,
+        resultTarget: (result: MemoryForgetChatResult) =>
+          'memoryId' in result ? result.memoryId : undefined,
+        async apply(tx): Promise<MemoryForgetChatResult> {
+          await tx.execute(sql`select ${OWNER_CARD_ADVISORY_LOCK}`);
+          const [current] = await tx
+            .select({ id: memories.id })
+            .from(memories)
+            .where(
+              and(
+                eligibleForgetNote(agentId, selector),
+                eq(memories.id, binding.memoryId),
+                eq(memories.content, binding.content),
+                eq(memories.contentHash, binding.contentHash),
+                sql`${memoryVersion} = ${binding.expectedVersion}`,
+              ),
+            )
+            .for('update');
+          if (!current) return { outcome: 'stale_target' };
+          const result = await forgetPostgresMemoryInTransaction(
+            tx as unknown as Db,
+            agentId,
+            binding.memoryId,
+            'owner_forget',
+          );
+          if (result.status !== 'updated') throw new Error('Bound memory was lost during deletion');
+          await invalidatePostgresProfileOwnerCard(tx);
+          return { outcome: 'forgotten', memoryId: result.memory.id };
+        },
+      });
+    },
   };
 }
