@@ -436,7 +436,7 @@ jobs:
   populated-upgrade:
     needs: build
     runs-on: ubuntu-24.04
-    # Bounded steps sum to <=66m; 9m remains for runner scheduling/diagnostics.
+    # Bounded steps sum to 69m, leaving 6m for runner setup and diagnostics.
     timeout-minutes: 75
     permissions:
       contents: read
@@ -462,7 +462,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        timeout-minutes: 3
+        timeout-minutes: 6
         with:
           name: ${{ needs.build.outputs.image-artifact }}
           path: ${{ runner.temp }}/memory-witness-147-images
