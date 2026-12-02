@@ -208,8 +208,9 @@ export function emailReviewSearchCandidates(
         snippet: string(item?.snippet, 400),
       };
       if (scope?.startAt || scope?.endAt) {
-        const candidateTime = Date.parse(candidate.date);
-        const hasExplicitZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(candidate.date);
+        const receivedAt = string(item?.receivedAt, 200) || candidate.date;
+        const candidateTime = Date.parse(receivedAt);
+        const hasExplicitZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(receivedAt);
         const start = scope.startAt ? Date.parse(scope.startAt) : Number.NEGATIVE_INFINITY;
         const end = scope.endAt ? Date.parse(scope.endAt) : Number.POSITIVE_INFINITY;
         if (
