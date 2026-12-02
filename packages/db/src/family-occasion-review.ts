@@ -1,0 +1,100 @@
+import {
+  belongsToFamilyOccasion,
+  FAMILY_OCCASION_SOURCE,
+  type FamilyOccasionWriter,
+  familyOccasionRevision,
+  matchesFamilyOccasionChoice,
+  profileContactIdentityRevision,
+} from '@assistant/persistence';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import type { Db } from './client.js';
+import { lockPostgresPrivacyObservationFence } from './privacy-erasure-repository.js';
+import { contacts, occasionImportLineage, occasions } from './schema.js';
+
+export function createPostgresFamilyOccasionWriter(db: Db, agentId: string): FamilyOccasionWriter {
+  return {
+    async confirmFamilyOccasion(input) {
+      return db.transaction(async (tx) => {
+        await lockPostgresPrivacyObservationFence(tx as unknown as Db, agentId);
+        const [contact] = await tx
+          .select({
+            trust: contacts.trust,
+            native: sql<Record<string, unknown>>`to_jsonb(${contacts})`,
+          })
+          .from(contacts)
+          .where(eq(contacts.id, input.contactId))
+          .for('update');
+        if (!contact || (input.kind === 'anniversary' && contact.trust !== 'owner')) return null;
+        const rows = await tx
+          .select()
+          .from(occasions)
+          .where(
+            and(
+              eq(occasions.agentId, agentId),
+              eq(occasions.contactId, input.contactId),
+              eq(occasions.kind, input.kind),
+            ),
+          )
+          .for('update');
+        const familyRows = rows.filter((row) => belongsToFamilyOccasion(row, input.kind));
+        if (
+          rows.some(
+            (row) =>
+              !belongsToFamilyOccasion(row, input.kind) &&
+              row.month === input.month &&
+              row.day === input.day,
+          )
+        )
+          return null;
+        const active = familyRows.filter((row) => !row.quarantined);
+        if (active.length === 1 && active[0] && matchesFamilyOccasionChoice(active[0], input))
+          return active[0];
+        const identityRevision = profileContactIdentityRevision({
+          driver: 'postgres',
+          ownerId: agentId,
+          native: contact.native,
+        });
+        if (familyOccasionRevision(familyRows, identityRevision) !== input.expected) return null;
+
+        const winner = familyRows.find((row) => row.month === input.month && row.day === input.day);
+        const obsolete = active.filter((row) => row.id !== winner?.id);
+        const accepted = {
+          contactId: input.contactId,
+          kind: input.kind,
+          month: input.month,
+          day: input.day,
+          year: input.year,
+          label: input.label,
+          notes: input.notes,
+          leadDays: input.leadDays,
+          deceased: input.deceased,
+          recurrence: 'annual',
+          source: FAMILY_OCCASION_SOURCE,
+          ownerConfirmed: true,
+          originTrust: 'owner',
+          quarantined: false,
+          updatedAt: new Date(),
+        };
+        if (obsolete.length)
+          await tx.delete(occasions).where(
+            inArray(
+              occasions.id,
+              obsolete.map(({ id }) => id),
+            ),
+          );
+        if (winner)
+          await tx
+            .delete(occasionImportLineage)
+            .where(eq(occasionImportLineage.occasionId, winner.id));
+        const [saved] = winner
+          ? await tx.update(occasions).set(accepted).where(eq(occasions.id, winner.id)).returning()
+          : await tx
+              .insert(occasions)
+              .values({ ...accepted, agentId })
+              .returning();
+        if (!saved) throw new Error('Occasion readback is missing');
+        return saved;
+      });
+    },
+  };
+}

@@ -29,6 +29,7 @@ import {
   sqlMailHealthCounts,
 } from '../proactive/pipeline-health.js';
 import { pulseSummary, runPulse } from '../proactive/pulse.js';
+import type { ThanksgivingPackSources } from '../proactive/thanksgiving-pack.js';
 import { fetchScoreboard, leagueByKey, type ScoreboardGame } from '../sports/index.js';
 import { runAnomalyScan } from '../workflow/anomaly.js';
 import {
@@ -259,6 +260,7 @@ export async function runCodeJob(
      * the google module is installed (core holds no provider credentials).
      */
     calendarReader?: BriefingCalendarReader;
+    thanksgivingPackSources?: ThanksgivingPackSources;
     outdoorCalendarReader?: OutdoorCalendarReader;
     outdoorVenue?: OutdoorVenueDependencies;
     calendarEventReader?: CalendarEventReader;
@@ -932,6 +934,7 @@ export async function runCodeJob(
           heartbeat: deps.heartbeat,
           ...(health && deps.persistence ? { health, graphSync: deps.persistence.graphSync } : {}),
           canaries: deps.persistence?.proactiveCanaries,
+          googleCalendarConnection: persistence?.googleCalendarConnection,
           readTotals: persistence ? () => persistence.costs.totals() : undefined,
           ownerTimeZone: persistence
             ? async () => {

@@ -4643,7 +4643,13 @@ export function enforcePersonalReadResponse(
   if (request.sourceReads) {
     const result = explicitSourceResponse(request, evidence);
     const unsupported = explicitSourceGaps(request, evidence);
-    return { ...result, blocked: unsupported.length > 0, unsupported };
+    return {
+      ...result,
+      blocked:
+        unsupported.length > 0 ||
+        Boolean((request.schoolRead || request.datedSourceRead) && result.blocked),
+      unsupported,
+    };
   }
   if (request.personCalendar && !request.temporalIssue) {
     const result = personCalendarResponse(request, evidence);
