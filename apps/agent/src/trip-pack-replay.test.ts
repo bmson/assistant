@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   agents,
   createPostgresApplicationChatPersistence,
+  createPostgresEmailSyncRepository,
   type Db,
   emailBookingOccurrences,
 } from '@assistant/db';
@@ -13,7 +14,6 @@ import {
   FirestoreSuggestionDecisionRepository,
 } from '@assistant/firestore';
 import { emailBookingKey, emailBookingOccurrenceId } from '@assistant/persistence';
-import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { runPulse } from '../../../packages/core/src/proactive/pulse.js';
 import { commandSituationPack, listSituationPacks } from '../../../packages/core/src/situations.js';
@@ -34,6 +34,7 @@ const timeZone = 'America/Los_Angeles';
 const cases = [
   'seven-day lead and stale writes',
   'reschedule replacement',
+  'authenticated reschedule supersedes a pending proposal',
   'dismissal survives reschedule',
 ] as const;
 describe.each(['postgres', 'firestore'] as const)('trip pack on %s', (driver) => {
@@ -189,6 +190,68 @@ describe.each(['postgres', 'firestore'] as const)('trip pack on %s', (driver) =>
           store
             ? new FirestoreSuggestionDecisionRepository(store, agentId).decide(id, 'accepted', now)
             : acceptSuggestion(db, id, { now });
+        if (scenario === 'authenticated reschedule supersedes a pending proposal') {
+          const repository =
+            persistence?.emailSync ?? createPostgresEmailSyncRepository(db, agentId);
+          const revisionMessageId = randomUUID();
+          const staged = await repository.beginForwardedIngest({
+            agentId,
+            mailbox: owner.email,
+            providerMessageId: revisionMessageId,
+            providerThreadId: 'fictional-trip-thread',
+            providerReceivedAt: now,
+            channelMessageId: `gmail:${revisionMessageId}`,
+            conversationId: conversation.id,
+            fromEmail: 'travel@example.test',
+            fromName: 'Travel',
+            subject: 'Fictional flight rescheduled',
+            contentTrust: 'known',
+            authenticated: true,
+            category: 'travel',
+            importance: 3,
+            actionable: false,
+            reason: '',
+            dates: [],
+          });
+          const token = randomUUID();
+          expect(await repository.claimIngestScore(agentId, staged.id, token, null)).toBe(true);
+          await repository.prepareIngestScore(
+            agentId,
+            staged.id,
+            token,
+            {
+              category: 'travel',
+              importance: 3,
+              actionable: false,
+              reason: 'Explicit reschedule of the same fictional flight.',
+              dates: revised.dates,
+              cardCandidate: true,
+              nextStep: null,
+              securityEvidence: null,
+            },
+            null,
+          );
+          expect(await open()).toEqual([]);
+          expect(await run()).toMatchObject({ delivered: 'trip-pack', suggested: true });
+          const [current] = await open();
+          if (!current) throw new Error('Missing replacement for superseded proposal');
+          expect(current).toMatchObject({
+            sourceRef: `trip-pack:${bookingKey}:r2`,
+            bookingKey,
+            bookingVersion: 2,
+          });
+          expect((await notices())?.flatMap(({ parts }) => parts)).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ type: 'suggestion', suggestionId: suggestion.id }),
+              expect.objectContaining({ type: 'suggestion', suggestionId: current.id }),
+            ]),
+          );
+          expect(await accept(suggestion.id)).toMatchObject({ ok: false });
+          expect(await accept(current.id)).toMatchObject({ ok: true });
+          expect(await packs()).toEqual([]);
+          return;
+        }
+
         const accepted = await accept(suggestion.id);
         expect(accepted).toMatchObject({ ok: true, taskId: expect.any(String) });
         expect(await packs()).toEqual([]);
