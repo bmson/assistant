@@ -153,7 +153,9 @@ it('keeps portable record types compatible with all PostgreSQL tables', () => {
   expectTypeOf<Records['knowledgeGraphAssertionEvidence']>().toEqualTypeOf<
     typeof schema.knowledgeGraphAssertionEvidence.$inferSelect
   >();
-  expectTypeOf<Records['occasions']>().toEqualTypeOf<typeof schema.occasions.$inferSelect>();
+  expectTypeOf<Required<Records['occasions']>>().toEqualTypeOf<
+    typeof schema.occasions.$inferSelect
+  >();
   expectTypeOf<Records['importSources']>().toEqualTypeOf<
     typeof schema.importSources.$inferSelect
   >();
