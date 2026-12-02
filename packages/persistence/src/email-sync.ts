@@ -5,6 +5,8 @@ import type {
   EmailReplyScanScope,
   SentReplySettlement,
 } from './email-reply-commitment.js';
+import type { InvitationAdmission } from './invitation-email.js';
+import type { InvitationResponseCheckpoint, InvitationSignal } from './invitation-signal.js';
 import type { Records } from './records.js';
 import type {
   SecurityIncidentAttentionCandidate,
@@ -405,6 +407,7 @@ export interface EmailAdmissionCommitInput {
   scoreClaimToken: string;
   source: EmailAdmissionSource;
   finalizedIngest: NewEmailIngest;
+  invitation?: InvitationAdmission;
   trackReplyRequest?: true;
   observers: readonly EmailObserverIdentity[];
   expectedPrivacyGeneration: string | null;
@@ -466,6 +469,19 @@ export interface EmailSyncRepository {
 
   /** Privacy-erasure generation captured before provider-backed source reads. */
   privacyObservationFence?(agentId: string): Promise<string | null>;
+  /** Find a unique current admitted invitation for the exact owner thread. */
+  currentInvitation?(
+    agentId: string,
+    threadId: string,
+  ): Promise<{
+    invitation: InvitationSignal;
+    providerMessageId: string;
+    privacyGeneration: string | null;
+  } | null>;
+  /** Recheck owner, revision and consent under the same fence as ordinary admission. */
+  checkpointInvitationResponse?(
+    input: InvitationResponseCheckpoint,
+  ): Promise<InvitationSignal | null>;
   /** The owner agent, its name for the From header, and the mailbox it syncs. */
   mailbox(): Promise<{ agentId: string; name: string; email: string }>;
   /** Addresses of owner and known contacts, lowercased. */
