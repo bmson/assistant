@@ -15,24 +15,26 @@ Prior work to read alongside this page: the [proactive awareness audit](../audit
 
 Seeded in `packages/db/src/seed.ts` (`scheduleSeed`, line 209); cron times are owner-local.
 
-| Schedule               | Cron            | Kind                                     | What it does                                                                                                                          |
-| ---------------------- | --------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `pulse`                | `*/20 * * * *`  | code job `pulse.check`                   | Proactive moments in the next 6 hours (§4.1)                                                                                          |
-| `ambient-refresh`      | `*/30 * * * *`  | code job `ambient.refresh`               | Location and weather snapshot (§3.4)                                                                                                  |
-| `daily-briefing`       | `45 7 * * *`    | code job `briefing.compose`              | Deterministic morning briefing (§4.2)                                                                                                 |
-| `life-awareness`       | `0 11,17 * * *` | **model task**, $0.50 budget             | Twice-daily cross-source review (§4.4). Added by #910                                                                                 |
-| `tomorrow-check`       | `30 19 * * *`   | **model task** (prompt at `seed.ts:272`) | Evening look-ahead; relies on `gmail.search` and the ambient weather block                                                            |
-| `email-extraction`     | `20 */4 * * *`  | code job `email.extract`                 | Facts, dates and occasions from scored mail (§3.2)                                                                                    |
-| `memory-extraction`    | `0 22 * * *`    | code job `memory.extract`                | Facts from the day's conversations                                                                                                    |
-| `memory-consolidation` | `30 22 * * *`   | code job `memory.consolidate`            | Dedupe and resolve per entity                                                                                                         |
-| `open-loop-sweep`      | `35 */6 * * *`  | code job `memory.sweep_loops`            | Commitments and open loops                                                                                                            |
-| `dream`                | `30 0 * * *`    | code job `dream.run`                     | Overnight reflection, "anticipations" with a 7-day TTL (`packages/core/src/workflow/dream.ts:46`)                                     |
-| `self-repair`          | `*/15 * * * *`  | code job `self.repair`                   | Investigates failed tasks; see A7 for the real cadence                                                                                |
-| others                 |                 | code jobs                                | graph sync, curiosity (one question a day), segmentation, anomaly scan, skill reflection, self-improve, self-maintain, health monitor |
+| Schedule               | Cron            | Kind                                                  | What it does                                                                                                                          |
+| ---------------------- | --------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `pulse`                | `*/20 * * * *`  | code job `pulse.check`                                | Proactive moments in the next 6 hours (§4.1)                                                                                          |
+| `ambient-refresh`      | `*/30 * * * *`  | code job `ambient.refresh`                            | Location and weather snapshot (§3.4)                                                                                                  |
+| `daily-briefing`       | `45 7 * * *`    | code job `briefing.compose`                           | Deterministic morning briefing (§4.2)                                                                                                 |
+| `life-awareness`       | `0 11,17 * * *` | **model task**, $0.50 budget                          | Twice-daily cross-source review (§4.4). Added by #910                                                                                 |
+| `tomorrow-check`       | `30 19 * * *`   | scheduled prompt with a deterministic commitment pass | Saves a card for one source-backed promise due tomorrow. The existing calendar, mail and weather prompt still runs.                   |
+| `email-extraction`     | `20 */4 * * *`  | code job `email.extract`                              | Facts, dates and occasions from scored mail (§3.2)                                                                                    |
+| `memory-extraction`    | `0 22 * * *`    | code job `memory.extract`                             | Facts from the day's conversations                                                                                                    |
+| `memory-consolidation` | `30 22 * * *`   | code job `memory.consolidate`                         | Dedupe and resolve per entity                                                                                                         |
+| `open-loop-sweep`      | `35 */6 * * *`  | code job `memory.sweep_loops`                         | Commitments and open loops                                                                                                            |
+| `dream`                | `30 0 * * *`    | code job `dream.run`                                  | Overnight reflection, "anticipations" with a 7-day TTL (`packages/core/src/workflow/dream.ts:46`)                                     |
+| `self-repair`          | `*/15 * * * *`  | code job `self.repair`                                | Investigates failed tasks; see A7 for the real cadence                                                                                |
+| others                 |                 | code jobs                                             | graph sync, curiosity (one question a day), segmentation, anomaly scan, skill reflection, self-improve, self-maintain, health monitor |
 
 - `morning-brief` (`30 7 * * *`, a model task) was retired in the seed (`seed.ts:211-216`, "do not re-add this") but **is still enabled in the production Firestore schedules** (A10).
 - `maybeFireWakeBrief` (`packages/core/src/workflow/schedules.ts:689`) can start `daily-briefing` (`WAKE_BRIEF_SCHEDULE`, `:677`) on the first app open before the cron.
 - `life-awareness` is defined once in `packages/persistence/src/proactive-awareness.ts`. PostgreSQL seeds it; Firestore installations get it from `ensureAwarenessSchedule` (`apps/agent/src/awareness-schedule.ts:10`, called from `firestore-sweep.ts:117`). Owner edits and pauses are preserved.
+- The built-in `tomorrow-check` schedule runs the commitment pass before its existing prompt. The stored schedule identity, cadence and pause are preserved. Owner-authored templates keep their configured instruction.
+- The job reads active, actionable promises from the owner’s retained chat evidence. It leaves quiet, incomplete and stale results without a commitment card. It rechecks the current schedule, commitment and cited owner messages when saving. The saved message is keyed by owner and target local day. It consumes neither morning briefing eligibility nor Pulse admission, and has no phone delivery leg.
 
 ## 3. Sources
 
