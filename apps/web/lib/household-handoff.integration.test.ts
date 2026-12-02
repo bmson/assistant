@@ -508,8 +508,19 @@ describe.each(['postgres', 'firestore'] as const)('normal household handoff on %
               expect(await maybeFireWakeBrief(schedules, agent, NOW)).toBe(true);
               expect(await maybeFireWakeBrief(schedules, agent, NOW)).toBe(false);
               const event = `schedule:${schedule.id}:wake:2030-11-19`;
-              const tasks = await persistence.tasks.findDueTasks();
-              const task = tasks.find(({ externalEventId }) => externalEventId === event);
+              // The shared runner can have older due work from other cases.
+              const matchingId: unknown = store
+                ? (
+                    await store.collection('tasks').where('externalEventId', '==', event).get()
+                  ).docs[0]?.get('id')
+                : (
+                    await db
+                      .select({ id: pg.tasks.id })
+                      .from(pg.tasks)
+                      .where(and(eq(pg.tasks.agentId, owner), eq(pg.tasks.externalEventId, event)))
+                  )[0]?.id;
+              const task =
+                typeof matchingId === 'string' ? await persistence.tasks.getTask(matchingId) : null;
               if (!task) throw new Error('Wake did not schedule the briefing');
               return task;
             })()
