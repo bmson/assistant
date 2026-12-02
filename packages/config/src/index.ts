@@ -175,6 +175,7 @@ const ConfigSchema = z.object({
   /** Local qualification for the extended Household Calendar purposes. */
   GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_ENABLED: booleanString,
   GOOGLE_OUTDOOR_EVENT_FORECASTS_ENABLED: booleanString,
+  PROACTIVE_WEATHER_IMPACT_ENABLED: booleanString,
   GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_COMPATIBILITY_CONFIRMED: booleanString,
   /** projects/<id>/topics/<name> — enables Gmail push; local dev polls instead. */
   GMAIL_PUBSUB_TOPIC: z.string().default(''),

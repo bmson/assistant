@@ -94,6 +94,10 @@ There is no news source. `web.search` is registered as `autonomous` (`packages/t
 - **Missing sections.** Bills, school, news, people and holidays.
 - **Times.** Card times come from `formatTime(value, timeZone?)` (`packages/core/src/workflow/response-cards.ts:200`); without a zone they render in UTC. iOS prints `item.time` verbatim (`apps/ios/Assistant/Components/BriefingCardView.swift:226-234`) (A13).
 
+**Weather impact (D5).** With D5 and B6 enabled, `weather-impact-evening` evaluates tomorrow at 19:30 owner-local. The ordinary `daily-briefing` evaluates today at 07:45 or on its earlier wake occurrence. Each reads a fresh forecast for the verified venue and start hour using B6's calendar and saved-place authority. Events with an unverified start or venue and events that have already started are ineligible. A morning event that starts before the ordinary briefing can receive the evening heads-up only.
+
+D5 uses the UK Met Office global 20 km ensemble via Open-Meteo. Each preceding-hour interval must have all 18 liquid-rain samples in millimeters. A member counts at 0.1 mm or more. The unrounded fraction must be at least 60%. Each saved card records the model, interval, member counts and both thresholds. This estimates the share of forecast runs with measurable rain. It does not measure rain at the venue or resolve conditions below the model's grid. The evening heads-up is saved in-app. The morning item is part of the existing briefing.
+
 ### 4.3 Occasions and others
 
 - **Occasions**: store and tools in `packages/core/src/memory/occasions.ts`. Since #910 only owner-confirmed or owner-sourced occasions surface (`:190`), so assistant-inferred dates stay silent until confirmed. No moment announces an occasion at its lead time, and production data holds duplicates and wrong kinds (C4, C5, D6).

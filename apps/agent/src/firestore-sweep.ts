@@ -24,7 +24,7 @@ import {
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
 import { ASSISTANT_HEALTH_MONITOR_SCHEDULE, type TaskQueue } from '@assistant/persistence';
-import { ensureAwarenessSchedule } from './awareness-schedule.js';
+import { ensureAwarenessSchedule, ensureWeatherImpactSchedule } from './awareness-schedule.js';
 import {
   type AgentDeps,
   agentServices,
@@ -148,6 +148,10 @@ export async function runFirestoreSweep(
           store,
           deps.config.FIRESTORE_AGENT_ID,
           deps.config.SELF_REPAIR_DAILY_LIMIT,
+        );
+      if (isCodeJobEnabled('weather-impact.evening'))
+        await step('ensureWeatherImpactSchedule', () =>
+          ensureWeatherImpactSchedule(store, deps.config.FIRESTORE_AGENT_ID, startedAt),
         );
       const scheduleRepository = new FirestoreScheduleRepository(store);
       await step('updateDefaultHealthMonitorCadence', async () => {
