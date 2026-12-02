@@ -1,4 +1,4 @@
-import { ownerLocalDay, WEEKLY_REVIEW_SCHEDULE } from '@assistant/persistence';
+import { CARE_LEAD_SCHEDULE, ownerLocalDay, WEEKLY_REVIEW_SCHEDULE } from '@assistant/persistence';
 import { calendarCivilBoundary } from './calendar-read-window.js';
 import { nextRun } from './schedule-time.js';
 
@@ -6,6 +6,19 @@ function addDays(date: string, days: number): string {
   const instant = new Date(`${date}T00:00:00Z`);
   instant.setUTCDate(instant.getUTCDate() + days);
   return instant.toISOString().slice(0, 10);
+}
+
+/** The morning Stack slot remains eligible through the end of the same local day. */
+export function careLeadWindow(timeZone: string, now: Date) {
+  const day = ownerLocalDay(timeZone, now);
+  const startOfDay = calendarCivilBoundary(day, timeZone);
+  if (startOfDay === undefined) return null;
+  const dueAt = nextRun(CARE_LEAD_SCHEDULE.cron, timeZone, new Date(startOfDay - 1));
+  if (dueAt > now) return null;
+  const breakStart = addDays(day, 14);
+  const weekday = new Date(`${breakStart}T00:00:00Z`).getUTCDay() || 7;
+  const monday = addDays(breakStart, 1 - weekday);
+  return { dueAt, breakStart, monday, lastDay: addDays(monday, 6) };
 }
 
 /** Sunday at 18:00 until Monday at 09:00, using the installation's civil time. */
