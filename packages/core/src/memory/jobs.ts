@@ -41,6 +41,10 @@ import {
 import { runDream } from '../workflow/dream.js';
 import { runAssistantHealthMonitor } from '../workflow/health-monitor.js';
 import { runSelfImprove } from '../workflow/improve.js';
+import type {
+  OutdoorCalendarReader,
+  OutdoorVenueDependencies,
+} from '../workflow/outdoor-event-weather.js';
 import { createGitHubRepairWorker } from '../workflow/repair-github.js';
 import { createHostedRepairWorker } from '../workflow/repair-hosted.js';
 import { createRepairPatchReviewer } from '../workflow/repair-review.js';
@@ -256,6 +260,8 @@ export async function runCodeJob(
      * the google module is installed (core holds no provider credentials).
      */
     calendarReader?: BriefingCalendarReader;
+    outdoorCalendarReader?: OutdoorCalendarReader;
+    outdoorVenue?: OutdoorVenueDependencies;
     householdCalendarLink?: HouseholdCalendarConsumerLink;
     calendarEventReader?: CalendarEventReader;
     emailThreadReader?: EmailThreadHeadReader;
@@ -928,6 +934,7 @@ export async function runCodeJob(
           heartbeat: deps.heartbeat,
           ...(health && deps.persistence ? { health, graphSync: deps.persistence.graphSync } : {}),
           canaries: deps.persistence?.proactiveCanaries,
+          googleCalendarConnection: persistence?.googleCalendarConnection,
           readTotals: persistence ? () => persistence.costs.totals() : undefined,
           ownerTimeZone: persistence
             ? async () => {

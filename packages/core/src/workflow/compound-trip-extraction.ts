@@ -62,6 +62,7 @@ export interface CompoundTripSourceMessage {
   messageId: string;
   subject: string;
   text: string;
+  receivedAt?: string;
 }
 
 export interface CompoundTripHotelFact {
@@ -305,6 +306,9 @@ export function compoundTripSourceMessages(
         messageId,
         subject: evidenceText(message.subject, 240),
         text: '',
+        ...(request.mailEventWindow && typeof message.receivedAt === 'string'
+          ? { receivedAt: message.receivedAt }
+          : {}),
         pages: [],
       };
       groupedMessage.pages.push({ start, offset, text: message.text });

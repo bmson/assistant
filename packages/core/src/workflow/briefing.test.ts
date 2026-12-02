@@ -1891,6 +1891,7 @@ describe('runBriefing — richer inputs', () => {
     };
     expect(briefingHasNews({ ...quiet, calendarConflicts: 1 })).toBe(true);
     expect(briefingHasNews({ ...quiet, calendarSalient: 1 })).toBe(true);
+    expect(briefingHasNews({ ...quiet, outdoorCoverageIncomplete: true })).toBe(true);
     expect(briefingHasNews({ ...quiet, goalDeltas: 1 })).toBe(true);
     expect(briefingHasNews({ ...quiet, watchHits: 1 })).toBe(true);
     expect(briefingHasNews({ ...quiet, highlights: 1 })).toBe(true);
