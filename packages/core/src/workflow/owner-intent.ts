@@ -2,6 +2,7 @@ import { ownerPhoneRecipientRequest, ownerRequestedPhoneCall } from '@assistant/
 import { emailProvenanceText, isForwardedIngest } from '../email-provenance.js';
 import type { ClarificationContinuation, Trust } from '../events.js';
 import type { ResolvedReadIntent } from './active-read-intent.js';
+import type { OwnerCalendarScope } from './calendar-scope.js';
 import {
   explicitlyDisallowsTools,
   isConversationLocalContext,
@@ -1027,6 +1028,25 @@ export function ownerAuthoredWindow<T extends { role: string; content: unknown }
   return window.map((message, index) =>
     index === latestIndex ? { ...message, content: intent.ownerAuthoredText } : message,
   );
+}
+
+/** A quoted selector is an exact read operand. The surrounding prose grants the read. */
+export function quotedOwnerCalendarScope(
+  text: string,
+  intent: OwnerIntent,
+): OwnerCalendarScope | undefined {
+  if (
+    intent.sourceActor !== 'mixed' ||
+    !intent.authorizedScopes.includes('private_read') ||
+    /[\n\r`]/u.test(text)
+  )
+    return undefined;
+  const match =
+    /\b(?:on|in|from|check|search|review|read)\s+(?:(?:the|my|our)\s+)?["“]([^"“”]{1,60})["”]\s+calendar\b/iu.exec(
+      text,
+    );
+  const name = match?.[1]?.trim();
+  return name && name === intent.externalText ? { name } : undefined;
 }
 
 /** Private-read topic resolution consumes authored prose, never quoted instructions. */
