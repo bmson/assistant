@@ -104,10 +104,14 @@ export async function readBoundedJson(
   request: Request,
   maxBytes = DEFAULT_MAX_JSON_BODY_BYTES,
   maxDurationMs = DEFAULT_MAX_BODY_DURATION_MS,
+  { allowEmptyObject = false }: { allowEmptyObject?: boolean } = {},
 ): Promise<BoundedJsonResult> {
   const bounded = await readBoundedBytes(request, maxBytes, maxDurationMs);
-  if (!bounded.ok)
+  if (!bounded.ok) {
+    if (allowEmptyObject && !request.body && bounded.status === 400) return { ok: true, value: {} };
     return bounded.status === 400 ? { ...bounded, error: 'Request body must be JSON.' } : bounded;
+  }
+  if (allowEmptyObject && bounded.value.length === 0) return { ok: true, value: {} };
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bounded.value);
     return { ok: true, value: JSON.parse(text) as unknown };

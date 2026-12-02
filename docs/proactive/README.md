@@ -50,6 +50,7 @@ Critical paths: A1 → A11 → C2 → D7 (money) and B2 → C6 → D3 (conflict 
 - Budget visibility, parked-work recovery, and briefing continuity. [A1 settlement](https://github.com/bmson/assistant/pull/949), [A2 wake](https://github.com/bmson/assistant/pull/954), [A3 watchdog](https://github.com/bmson/assistant/pull/960), [A3 recovery window](https://github.com/bmson/assistant/pull/970), [A10 legacy brief retirement](https://github.com/bmson/assistant/pull/956).
 - Chat isolation, checklist deduplication, and self-repair pacing. [A4 private replies](https://github.com/bmson/assistant/pull/948), [A5 checklist](https://github.com/bmson/assistant/pull/944), [A7 pacing](https://github.com/bmson/assistant/pull/947), [A15 originating turn](https://github.com/bmson/assistant/pull/965), [A15 read isolation](https://github.com/bmson/assistant/pull/969).
 - Intake health, local time, weather evidence, and urgent delivery. [A11 mail pipeline](https://github.com/bmson/assistant/pull/957), [A13 owner time](https://github.com/bmson/assistant/pull/952), [A13 Pulse time](https://github.com/bmson/assistant/pull/968), [A16 weather](https://github.com/bmson/assistant/pull/945), [A17 urgent SMS](https://github.com/bmson/assistant/pull/950), [H4 canaries](https://github.com/bmson/assistant/pull/966).
+- A13 saved Gmail search and thread rows on iPhone show timed dates in the owner's time zone. Literal dates keep their stated day, and unresolved clocks leave the mail row visible.
 
 The B2 iPhone preview uses the connected personal Google account. It accepts Household, School, Activity and Holidays detail choices for calendars owned by that account and work free/busy choices for readable sources. Unclassified and ignored calendars contribute neither events nor busy times to this preview. Spouse consent, other categories, on-call import and the owner’s full roster are open. The choices have their own record on each store so the existing connection payload stays readable by earlier OAuth code.
 
@@ -62,6 +63,8 @@ Record the exact image digests of every reachable reader and approved rollback t
 Keep the flag off while replacing or draining incompatible readers. Before rolling back, close write admission, drain in-flight requests, and restore only qualified images. Turning the flag off does not erase choices or suppress their preview. Clear the compatibility setting when changing the qualified images, rollback targets, or recovery tooling and requalify before enabling again.
 
 The Phase 0 gate requires seven actual days of evidence covering daily briefing delivery, chat isolation, cost holds under 25% of the daily cap, extraction on days with eligible mail, and zero texts for routine replies. Record owner and household opt-ins before using their optional sources or delivery channels.
+
+The A13 web Gmail review preserves literal calendar dates, displays explicit sender timestamps in the owner's zone, and keeps saved mail visible when its date is unresolved.
 
 The local H1 replay at `2dda415724793cb713f7489baabbcd8fea8fd400` covered six of 28 synthetic scenarios on both PostgreSQL and Firestore. Five passed, and S08 recorded a missing revised-date stack item. Each driver measured 7/8 recall, 7/7 precision, and zero quiet violations. The remaining 22 scenarios are unimplemented. Production recall remains unmeasured. [H1 replay](https://github.com/bmson/assistant/pull/972), [D7 bill timing](https://github.com/bmson/assistant/pull/974), [scorecard and coverage](golden-signals.md#running-the-replay).
 
@@ -76,19 +79,19 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | A3  | Outage watchdog and "while I was away" digest                          | 0     | M    | H4         | in review (outage alert and recovery by source receipt time)  |
 | A4  | Stop mirroring secondary-chat replies into the primary chat            | 0     | M    | —          | in review (private push and Firestore Notifications)          |
 | A5  | Checklist dedupe ignores trailing punctuation                          | 0     | S    | —          | in review                                                     |
-| A6  | Guard against promises without a tool call                             | 2     | M    | —          | in review (cancel and delete receipt checks)                  |
+| A6  | Guard against promises without a tool call                             | 2     | M    | —          | in review (permanent deletion claims checked)                 |
 | A7  | Self-repair cadence respects its daily limit                           | 0     | S    | —          | in review (keep follow-ups due at the daily dispatch limit)   |
 | A8  | Truthful "Needs you" count; archive needs_attention in Firestore       | 1     | M    | —          | in review (consistent counts and attention archival)          |
 | A9  | Firestore parity for every route the phone calls                       | 1     | M    | —          | in review (native route and method checks)                    |
 | A10 | Retire `morning-brief` in Firestore                                    | 0     | S    | —          | in review                                                     |
 | A11 | Email pipeline: verify #910, census, stall alert                       | 0     | M    | —          | in review (both mail modes, census and stall alerts)          |
 | A12 | Isolate QA from production; purge QA data                              | 1     | M    | —          | in review (owned disposable smoke target and QA inventory)    |
-| A13 | Owner time zone in every card                                          | 0     | S    | —          | in review (owner time in calendar, briefing and Pulse cards)  |
+| A13 | Owner time zone in every card                                          | 0     | S    | —          | in review (calendar, briefing, Pulse, iPhone Directions)      |
 | A14 | Brief calendar answers                                                 | 1     | M    | —          | in review (compact agenda and calendar recovery)              |
 | A15 | Each turn answers its own message                                      | 0     | M    | —          | in review (originating turns and independent read requests)   |
 | A16 | Weather plausibility                                                   | 0     | S    | —          | in review (daily, current and hourly snow evidence)           |
 | A17 | Texts only for urgent items                                            | 0     | S    | —          | in review (urgent SMS quota and retry checks)                 |
-| B1  | Calendar connection health and warning                                 | 1     | S    | —          | open                                                          |
+| B1  | Calendar connection health and warning                                 | 1     | S    | —          | in progress (scheduled grant check)                           |
 | B2  | Household calendar setup and classification                            | 1     | M    | B1         | Household, Work, School, Activity, Holidays and Ignore        |
 | B3  | Reliable iPhone calendar snapshots                                     | 1     | M    | —          | open                                                          |
 | B4  | iPhone Contacts import (opt-in)                                        | 4     | M    | C4         | open                                                          |
@@ -101,7 +104,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (#910, plus authenticated practice-change evidence) |
 | C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | open                                                          |
 | C4  | People cleanup                                                         | 1     | M    | —          | merged (#1000: chat and extraction identity safeguards)       |
-| C5  | Rebuild occasions                                                      | 1     | M    | C4         | open (#910: only confirmed occasions surface)                 |
+| C5  | Rebuild occasions                                                      | 1     | M    | C4         | in review (synthetic; owner confirmation pending)             |
 | C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | open                                                          |
 | C7  | Time-off and coverage model                                            | 2     | M    | C6         | open                                                          |
 | C8  | Relationship cadence                                                   | 4     | M    | C4         | open                                                          |
@@ -134,7 +137,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | F4  | Dictated email bodies stay verbatim                                    | 2     | S    | —          | open                                                          |
 | F5  | Follow-up context and spoken register                                  | 5     | M    | A15        | open                                                          |
 | F6  | Model evaluation for proactive jobs                                    | 4     | M    | H1         | open                                                          |
-| F7  | Relative dates in every calendar and mail path                         | 2     | S    | —          | in review (spelled day and week intervals)                    |
+| F7  | Relative dates in every calendar and mail path                         | 2     | S    | —          | in review (regional holidays and school search)               |
 | G1  | Sensitive-topic filter                                                 | 4     | M    | —          | booking lookup and routine briefing privacy implemented       |
 | G2  | Health data minimization                                               | 4     | M    | —          | open                                                          |
 | G3  | Permissions live in policy, not memory                                 | 5     | S    | —          | open                                                          |
@@ -143,3 +146,17 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | open                                                          |
 | H3  | Proactive telemetry                                                    | 5     | M    | —          | open                                                          |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)        |
+
+### F7 search scope
+
+Calendar periods use the owner’s time zone and the queued question’s timestamp.
+Thanksgiving uses the owner’s explicit U.S. or Canadian locale or a unique all-day
+occurrence on the authorized calendar selected by `ASSISTANT_HOLIDAY_CALENDAR_ID`.
+Conflicting or ambiguous dates produce a clarification.
+
+For the school overview, configure exact IDs of already shared school calendars
+in `ASSISTANT_SCHOOL_CALENDAR_IDS` and exact sender addresses for the authorized
+mailbox in `ASSISTANT_SCHOOL_SENDERS`. The assistant reports the checked school
+sources and any gaps. Mail about school events can arrive before the event window.
+When the request specifies when mail was received, the mailbox search uses the
+provider receipt timestamp.

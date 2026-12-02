@@ -4,7 +4,10 @@ import {
   createInstallationStore,
   FirestoreTaskActivityCommandRepository,
 } from '@assistant/firestore';
-import { TaskDiscoveryInputError } from '@assistant/persistence';
+import {
+  ArchiveActivityOperationNotFoundError,
+  TaskDiscoveryInputError,
+} from '@assistant/persistence';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
 import { getDb } from '@/lib/server';
 import { discoverTaskActivity } from '@/lib/task-activity';
@@ -94,6 +97,10 @@ export async function POST(request: Request): Promise<Response> {
         scope,
       );
       return mobileJson({ ok: true, ...progress });
+    } catch (error) {
+      if (error instanceof ArchiveActivityOperationNotFoundError)
+        return mobileJson({ error: error.message, code: 'not_found' }, { status: 404 });
+      throw error;
     } finally {
       await store.db.terminate();
     }
