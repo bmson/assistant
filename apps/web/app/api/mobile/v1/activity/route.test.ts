@@ -151,6 +151,17 @@ describe.skipIf(!localEmulator)('Firestore mobile Activity GET with PostgreSQL o
     expect(working.items.map((item) => item.id)).toEqual(['running']);
   });
 
+  it('returns not found when a requested archive operation does not exist', async () => {
+    const result = await route.POST(
+      new Request('http://localhost/api/mobile/v1/activity', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'archive-old', operationId: randomUUID() }),
+      }),
+    );
+    expect(result.status).toBe(404);
+    expect(await result.json()).toMatchObject({ code: 'not_found' });
+  });
+
   it('archives only old terminal owner tasks and is idempotent', async () => {
     const old = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
     await Promise.all([
