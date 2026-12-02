@@ -101,7 +101,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | B8  | HealthKit sleep and activity (opt-in)                                  | 4     | L    | G2         | open                                                          |
 | B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | open                                                          |
 | C1  | Typed `signals` store                                                  | 2     | L    | —          | invoice/payment contract in review                            |
-| C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (#910, plus authenticated practice-change evidence) |
+| C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (invitation admission and response evidence)        |
 | C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | open                                                          |
 | C4  | People cleanup                                                         | 1     | M    | —          | merged (#1000: chat and extraction identity safeguards)       |
 | C5  | Rebuild occasions                                                      | 1     | M    | C4         | in progress (family date review merged, owner check open)     |
@@ -121,7 +121,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | D11 | Personal news digest                                                   | 4     | M    | B7         | open                                                          |
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8         | open                                                          |
 | D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (Thanksgiving proposal only)                        |
-| D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | open                                                          |
+| D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | invoice slice in local review                                 |
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | open                                                          |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | open                                                          |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | open                                                          |
