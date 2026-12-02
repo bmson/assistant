@@ -74,8 +74,9 @@ export function savedDeliveryNotice(
       ? [{ data: parsed.data.data, index }]
       : [];
   });
-  if (matches.length !== 1) return null;
-  const [{ data, index }] = matches;
+  const [match] = matches;
+  if (!match || matches.length !== 1) return null;
+  const { data, index } = match;
   const dates = data.details.filter(({ label }) => label === 'Delivery date');
   const date = z.iso.date().safeParse(dates[0]?.value);
   if (dates.length !== 1 || !date.success) return null;

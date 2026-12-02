@@ -55,8 +55,9 @@ export function firestoreDeliveryNotice(store: InstallationStore, target: Delive
       ),
     ]);
     const moment = decodeRecord<Records['proactiveMoments'] | undefined>(momentSnapshot.data());
-    if (moment?.id !== momentId || ingests.size !== 1) return null;
-    const ingest = decodeRecord<Records['emailIngest']>(ingests.docs[0].data());
+    const [ingestSnapshot] = ingests.docs;
+    if (moment?.id !== momentId || ingests.size !== 1 || !ingestSnapshot) return null;
+    const ingest = decodeRecord<Records['emailIngest']>(ingestSnapshot.data());
     const text = await readFirestoreDeliveryText(store, target.agentId, ingest, tx);
     if (text === null) return null;
     const ids = deliveryNoticeSignalIds(ingest, text);
