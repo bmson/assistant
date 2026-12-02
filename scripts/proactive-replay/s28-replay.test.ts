@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BriefingWatchdogRecord } from '@assistant/persistence';
 import { expect, it, vi } from 'vitest';
-import { type ReplayTick, scoreReplayCase } from '../../../agent/src/proactive-replay-score';
+import { type ReplayTick, scoreReplayCase } from '../../apps/agent/src/proactive-replay-score.js';
 import {
   feedUrl,
   morning,
@@ -16,7 +16,7 @@ import {
   storyFixtures,
   storyUrl,
   zone,
-} from './s28-replay.fixture';
+} from './s28-replay.fixture.js';
 
 const fixture = vi.hoisted(() => ({
   session: null as { user: { email: string } } | null,
@@ -37,10 +37,16 @@ vi.mock('@assistant/core/public-web', async (original) => ({
   fetchPublicWebResponse: fixture.feed,
 }));
 
+declare global {
+  interface ImportMeta {
+    glob<T>(pattern: string): Partial<Record<string, () => Promise<T>>>;
+  }
+}
+
 const adapters = import.meta.glob<{
   newsSource(input: NewsSourceFixtureInput): Promise<NewsSourceFixture>;
-}>('./s28-candidate.fixture.ts');
-const readerFixture = adapters['./s28-candidate.fixture.ts'];
+}>('../../apps/web/app/settings/s28-candidate.fixture.ts');
+const readerFixture = adapters['../../apps/web/app/settings/s28-candidate.fixture.ts'];
 const email = 'news-s28-owner@example.test';
 const authSecret = 'synthetic-s28-owner-authentication-secret';
 const serviceSecret = 'synthetic-s28-briefing-service-secret';
@@ -108,8 +114,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
           import('drizzle-orm'),
           import('@assistant/core/workflow/schedules'),
         ]);
-        const { getDb, getFirestoreInstallationStore } = await import('@/lib/server');
-        const { signToken } = await import('@/lib/owner-auth/tokens');
+        const { getDb, getFirestoreInstallationStore } = await import(
+          '../../apps/web/lib/server.js'
+        );
+        const { signToken } = await import('../../apps/web/lib/owner-auth/tokens.js');
         const store = driver === 'firestore' ? getFirestoreInstallationStore() : null;
         const db = driver === 'postgres' ? getDb() : null;
         const ownerId = db ? await postgres.assertPostgresInstallationOwner(db) : testOwnerId;
@@ -149,9 +157,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
         }
 
         const [{ buildDeps }, { executeAgentTask }, { executorDeps }] = await Promise.all([
-          import('../../../agent/src/deps'),
-          import('../../../agent/src/task-runner'),
-          import('../../../agent/src/executor-deps'),
+          import('../../apps/agent/src/deps.js'),
+          import('../../apps/agent/src/task-runner.js'),
+          import('../../apps/agent/src/executor-deps.js'),
         ]);
         // The worker's service credential and the web owner's session authority are distinct.
         vi.stubEnv('AUTH_SECRET', '');
