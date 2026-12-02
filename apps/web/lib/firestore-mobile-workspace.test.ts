@@ -296,6 +296,68 @@ describe.skipIf(!localEmulator)('Firestore mobile workspace with PostgreSQL offl
     expect(() => getDb()).toThrow('PostgreSQL-backed web surface is unavailable');
   });
 
+  it('continues both import streams using the cursors from the workspace overview', async () => {
+    const { LocalWorkspaceStore } = await import('@assistant/tools');
+    const { GET: overview } = await import('../app/api/mobile/v1/workspace/route.js');
+    const { GET: sectionPage } = await import(
+      '../app/api/mobile/v1/workspace/sections/[section]/route.js'
+    );
+    const batch = store.db.batch();
+    for (let index = 0; index <= 50; index++) {
+      const source = `synthetic-${String(index).padStart(2, '0')}`;
+      batch.set(store.doc('importSources', source), {
+        id: source,
+        agentId,
+        source,
+        workspacePath: `import/${source}.txt`,
+        kind: 'text',
+        status: 'done',
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    await batch.commit();
+
+    const fileCursor = 'synthetic-file-provider-cursor';
+    const fileList = vi
+      .spyOn(LocalWorkspaceStore.prototype, 'listPage')
+      .mockImplementation(async (_path, { cursor }) => ({
+        items: [{ name: cursor ? 'second-file.txt' : 'first-file.txt', dir: false }],
+        hasMore: !cursor,
+        nextCursor: cursor ? null : fileCursor,
+        consistency: 'process-snapshot',
+      }));
+    try {
+      const url = 'http://localhost/api/mobile/v1/workspace';
+      const initial = await overview(
+        new Request(url, { headers: { 'x-assistant-workspace-sections': '1' } }),
+      );
+      expect(initial.status).toBe(200);
+      const { sectionPagination } = await initial.json();
+      for (const [section, pagination, items] of [
+        ['import-sources', sectionPagination.importSources, [{ source: 'synthetic-50' }]],
+        ['import-files', sectionPagination.importFiles, [{ name: 'second-file.txt' }]],
+      ] as const) {
+        expect(pagination).toMatchObject({ hasMore: true, nextCursor: expect.any(String) });
+        const continuation = new URL(`${url}/sections/${section}`);
+        continuation.searchParams.set('cursor', pagination.nextCursor);
+        continuation.searchParams.set('limit', '50');
+        const next = await sectionPage(new Request(continuation), {
+          params: Promise.resolve({ section }),
+        });
+        expect(next.status).toBe(200);
+        expect(await next.json()).toMatchObject({
+          section,
+          items,
+          pagination: { hasMore: false, nextCursor: null },
+        });
+      }
+      expect(fileList).toHaveBeenCalledWith('import', { cursor: fileCursor, limit: 50 });
+    } finally {
+      fileList.mockRestore();
+    }
+  });
+
   it('requires mobile owner authentication at the GET route', async () => {
     const { GET } = await import('../app/api/mobile/v1/workspace/route.js');
     auth.isMobileAuthed.mockResolvedValueOnce(false);
