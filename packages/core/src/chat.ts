@@ -39,6 +39,7 @@ import {
   birthdayReminderReceiptField,
   briefingDeliveryFromSource,
   briefingMessageKey,
+  expiredBirthdayPreparations,
   parseSignal,
   sameBriefingDelivery,
 } from '@assistant/persistence';
@@ -744,11 +745,13 @@ export async function postOwnerNoticeWithDecisionFence(
     }
     const reminders = input.birthdayReminders ?? [];
     const inactiveBirthdayReminderKeys: string[] = [];
+    let birthdayTimeZone: string | undefined;
     if (reminders.length) {
       const [owner] = await tx
         .select({ timeZone: agents.timezone })
         .from(agents)
         .where(eq(agents.id, input.agentId));
+      birthdayTimeZone = owner?.timeZone;
       for (const source of reminders) {
         const [contact] = await tx
           .select({ name: contacts.name })
@@ -941,9 +944,20 @@ export async function postOwnerNoticeWithDecisionFence(
       } as const;
 
     const txDb = tx as unknown as Db;
+    const primary = await findPrimaryConversation(txDb, input.agentId);
+    // Recheck the owner-local day after the publication reads and locks.
+    const expiredPreparations = birthdayTimeZone
+      ? expiredBirthdayPreparations(reminders, new Date(), birthdayTimeZone)
+      : [];
+    if (expiredPreparations.length)
+      return {
+        status: 'stale',
+        inactiveBirthdayReminderKeys: expiredPreparations,
+        inactiveSuggestionSourceRefs: [],
+        inactiveSecurityIncidents: [],
+      } as const;
     const conversationId =
-      (await findPrimaryConversation(txDb, input.agentId))?.id ??
-      (await getOrCreateNotificationsConversation(txDb, input.agentId));
+      primary?.id ?? (await getOrCreateNotificationsConversation(txDb, input.agentId));
     const message = await persistMessage(txDb, {
       conversationId,
       ...(input.taskId ? { taskId: input.taskId } : {}),

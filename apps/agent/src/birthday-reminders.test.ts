@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { runBriefing } from '@assistant/core';
-import { runScheduleBatch } from '@assistant/core/workflow/schedules';
+import { maybeFireWakeBrief, runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
   agents,
   assertPostgresInstallationOwner,
@@ -12,6 +12,7 @@ import {
   messages,
   occasions,
   schedules,
+  tasks,
 } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
@@ -119,8 +120,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
             .update(schedules)
             .set({ enabled: true, nextRunAt: now, lastRunAt: null })
             .where(eq(schedules.id, schedule.id));
-        const fire = async (at: string) => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const setClock = (at: string) => {
           now = new Date(at);
+          vi.setSystemTime(now);
+        };
+        const fire = async (at: string) => {
+          setClock(at);
           const [occurrence] = await runScheduleBatch(repo, timeZone, { now });
           if (!occurrence || occurrence.schedule !== DAILY_BRIEFING)
             throw new Error('Daily briefing did not fire');
@@ -129,18 +135,24 @@ for (const driver of ['postgres', 'firestore'] as const) {
           return task;
         };
         const notifyOwner = vi.fn(async () => undefined);
+        const draft = vi.fn(async () => ({
+          ok: true,
+          modelId: 'synthetic',
+          object: { lead: 'Your morning briefing' },
+        }));
         const brief = async (
-          task: Awaited<ReturnType<typeof fire>>,
+          task: Pick<Records['tasks'], 'id' | 'trigger'>,
           afterInputs?: () => Promise<void>,
+          heartbeat?: () => Promise<void>,
         ) => {
           const router = {
             async object() {
               await afterInputs?.();
-              return { ok: true, modelId: 'synthetic', object: { lead: 'Your morning briefing' } };
+              return draft();
             },
           } as unknown as Parameters<typeof runBriefing>[0]['router'];
           return runBriefing(
-            { db, persistence, router, notifyOwner },
+            { db, persistence, router, notifyOwner, ...(heartbeat ? { heartbeat } : {}) },
             {
               agentId,
               now,
@@ -204,6 +216,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
           leadDays: 0,
         });
         await seed('Morgan Fixture', 12, 16, null);
+        const collision = await seed('Alex Fixture', 12, 20, 1);
+        const newYear = await seed('New Year Fixture', 1, 1, null);
         const changed = await seed('Taylor Fixture', 12, 22, 14);
         const withdrawn = await seed('Riley Fixture', 12, 24, 14);
         const deceased = await seed('Robin Fixture', 12, 24, 14);
@@ -264,9 +278,89 @@ for (const driver of ['postgres', 'firestore'] as const) {
           'Ship by December 11 · Avery Fixture’s birthday',
           detail,
         );
+        const preparationDetail = 'Get a birthday card ready if you’d like.';
+        const readOccasion = async (id: string) =>
+          store
+            ? decodeRecord<Records['occasions']>((await store.doc('occasions', id).get()).data())
+            : (await db.select().from(occasions).where(eq(occasions.id, id)))[0];
+        expect((await brief(await fire('2030-12-13T15:45:00Z'))).outcome).toEqual({
+          kind: 'quiet',
+        });
+        const preparationTask = await fire('2030-12-14T15:45:00Z');
+        const parallelPreparation = (
+          await persistence.tasks.createTask({
+            agentId,
+            type: 'scheduled',
+            trust: 'assistant',
+            trigger: preparationTask.trigger,
+          })
+        ).task;
+        draft.mockClear();
+        notifyOwner.mockClear();
+        let selected = 0;
+        let release = () => {};
+        const ready = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const bothSelected = async () => {
+          if (++selected === 2) release();
+          await ready;
+        };
+        const preparationRuns = await Promise.all([
+          brief(preparationTask, undefined, bothSelected),
+          brief(parallelPreparation, undefined, bothSelected),
+        ]);
+        const preparationWinner = preparationRuns.find((run) => run.delivered);
+        if (!preparationWinner) throw new Error('No day-before briefing persisted');
+        expect(preparationRuns.filter((run) => run.delivered)).toHaveLength(1);
+        expect(preparationRuns.filter((run) => run.outcome?.kind === 'quiet')).toHaveLength(1);
+        const preparation = await item(
+          preparationWinner,
+          'Casey Fixture’s birthday is tomorrow',
+          preparationDetail,
+        );
+        const preparationWinnerTask = preparationRuns[0]?.delivered
+          ? preparationTask
+          : parallelPreparation;
+        expect((await brief(preparationWinnerTask)).outcome).toEqual(preparationWinner.outcome);
+        expect(await readOccasion(decemberBirthday.id)).toMatchObject({
+          preparationReminderOccurrence: '2030-12-15',
+          shipReminderOccurrence: '2030-12-15',
+        });
+        expect(draft).not.toHaveBeenCalled();
+        expect(notifyOwner).not.toHaveBeenCalled();
+        const birthday = await item(
+          await brief(await fire('2030-12-15T15:45:00Z')),
+          'Casey Fixture’s birthday',
+          'Wish them a happy birthday today.',
+        );
+        expect(JSON.stringify((await read(birthday.id))?.parts)).not.toContain(
+          'Casey Fixture’s birthday is tomorrow',
+        );
         const wish = await item(
           await brief(await fire('2030-12-16T15:45:00Z')),
           'Morgan Fixture’s birthday',
+          'Wish them a happy birthday today.',
+        );
+        expect((await brief(await fire('2030-12-17T15:45:00Z'))).outcome).toEqual({
+          kind: 'quiet',
+        });
+        const collisionResult = await brief(await fire('2030-12-19T15:45:00Z'));
+        const readyAndShip = await item(
+          collisionResult,
+          'Alex Fixture’s birthday is tomorrow',
+          preparationDetail,
+        );
+        expect(
+          (await item(collisionResult, 'Ship by December 19 · Alex Fixture’s birthday', detail)).id,
+        ).toBe(readyAndShip.id);
+        expect(await readOccasion(collision.id)).toMatchObject({
+          preparationReminderOccurrence: '2030-12-20',
+          shipReminderOccurrence: '2030-12-20',
+        });
+        await item(
+          await brief(await fire('2030-12-20T15:45:00Z')),
+          'Alex Fixture’s birthday',
           'Wish them a happy birthday today.',
         );
         const rollover = await item(
@@ -274,11 +368,107 @@ for (const driver of ['postgres', 'firestore'] as const) {
           'Ship by December 27 · Jamie Fixture’s birthday',
           detail,
         );
+        const beforeNewYear = await fire('2030-12-30T15:45:00Z');
+        expect((await brief(beforeNewYear)).outcome).toEqual({ kind: 'quiet' });
+        setClock('2030-12-31T14:00:00Z');
+        const owner = { id: agentId, timezone: timeZone };
+        const wakes = await Promise.all([
+          maybeFireWakeBrief(repo, owner, now),
+          maybeFireWakeBrief(repo, owner, now),
+        ]);
+        expect(wakes.filter(Boolean)).toHaveLength(1);
+        const wakeKey = `schedule:${schedule.id}:wake:2030-12-31`;
+        const wakeTask = store
+          ? ((
+              await store.collection('tasks').where('externalEventId', '==', wakeKey).get()
+            ).docs[0]?.data() as Pick<Records['tasks'], 'id' | 'trigger'> | undefined)
+          : (await db.select().from(tasks).where(eq(tasks.externalEventId, wakeKey)))[0];
+        if (!wakeTask) throw new Error('Early wake task did not persist');
+        setClock('2031-01-01T07:59:00Z'); // Still December 31 for the owner.
+        const early = await brief(wakeTask);
+        const newYearPreparation = await item(
+          early,
+          'New Year Fixture’s birthday is tomorrow',
+          preparationDetail,
+        );
+        expect((await brief(wakeTask)).outcome).toEqual(early.outcome);
+        expect(await readOccasion(newYear.id)).toMatchObject({
+          preparationReminderOccurrence: '2031-01-01',
+        });
+        const januaryWish = await item(
+          await brief(await fire('2031-01-01T15:45:00Z')),
+          'New Year Fixture’s birthday',
+          'Wish them a happy birthday today.',
+        );
+        expect(JSON.stringify((await read(januaryWish.id))?.parts)).not.toContain(
+          'Get a birthday card ready',
+        );
+
+        const edits = await Promise.all([
+          seed('Unconfirmed Fixture', 1, 5, null),
+          seed('Withdraw Confirmation Fixture', 1, 5, null),
+          seed('Quarantine Fixture', 1, 5, null),
+          seed('Deceased Fixture', 1, 5, null),
+          seed('Competing Fixture', 1, 5, null),
+          seed('Change Date Fixture', 1, 5, null),
+        ]);
+        const [unconfirmed, withdraw, quarantine, deceasedNow, competing, changeDate] = edits;
+        if (!(unconfirmed && withdraw && quarantine && deceasedNow && competing && changeDate))
+          throw new Error('Expected six synthetic birthdays');
+        await update(unconfirmed.id, { ownerConfirmed: false, originTrust: 'assistant' });
+        expect(
+          (
+            await brief(await fire('2031-01-04T15:45:00Z'), undefined, async () => {
+              await update(withdraw.id, { ownerConfirmed: false });
+              await update(quarantine.id, { quarantined: true });
+              await update(deceasedNow.id, { deceased: true });
+              await update(changeDate.id, { day: 6 });
+              const conflict = { ...competing, id: randomUUID(), day: 9 };
+              if (store) await store.doc('occasions', conflict.id).set(conflict);
+              else await db.insert(occasions).values(conflict);
+            })
+          ).outcome,
+        ).toEqual({ kind: 'quiet' });
+        for (const row of edits)
+          expect((await readOccasion(row.id))?.preparationReminderOccurrence ?? null).toBeNull();
+        const changedPreparation = await item(
+          await brief(await fire('2031-01-05T15:45:00Z')),
+          'Change Date Fixture’s birthday is tomorrow',
+          preparationDetail,
+        );
+
+        const late = await seed('Late Fixture', 1, 8, null);
+        const staleTask = await fire('2031-01-08T07:59:00Z');
+        const expired = await brief(staleTask, undefined, async () =>
+          setClock('2031-01-08T08:00:00Z'),
+        );
+        expect(expired.outcome).toEqual({ kind: 'quiet' });
+        expect((await readOccasion(late.id))?.preparationReminderOccurrence ?? null).toBeNull();
+        expect((await brief(staleTask)).outcome).toEqual({ kind: 'aborted' });
+        await item(
+          await brief(await fire('2031-01-08T15:45:00Z')),
+          'Late Fixture’s birthday',
+          'Wish them a happy birthday today.',
+        );
         console.log(
           'D6_SAVED_CARDS',
-          JSON.stringify({ driver, shipped, moved, rescheduled, wish, rollover }),
+          JSON.stringify({
+            driver,
+            shipped,
+            moved,
+            rescheduled,
+            wish,
+            rollover,
+            preparation,
+            birthday,
+            readyAndShip,
+            newYearPreparation,
+            januaryWish,
+            changedPreparation,
+          }),
         );
       } finally {
+        vi.useRealTimers();
         if (store) await disposeStore(store);
         await isolated?.close();
       }

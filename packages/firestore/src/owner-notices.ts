@@ -13,6 +13,7 @@ import {
   birthdayReminderReceiptField,
   briefingDeliveryFromSource,
   briefingMessageKey,
+  expiredBirthdayPreparations,
   matchesApplicationConfirmationNoticeLineage,
   matchesPreparedEmailObserverClaim,
   parseSignal,
@@ -657,6 +658,18 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       // completed. A delayed transaction read must not let an item expire
       // against a timestamp captured before that wait.
       const publicationNow = this.store.now();
+      const timeZone = owner.get('timezone');
+      const expiredPreparations =
+        typeof timeZone === 'string'
+          ? expiredBirthdayPreparations(reminders, publicationNow, timeZone)
+          : [];
+      if (expiredPreparations.length)
+        return {
+          status: 'stale',
+          inactiveBirthdayReminderKeys: expiredPreparations,
+          inactiveSuggestionSourceRefs: [],
+          inactiveSecurityIncidents: [],
+        };
       for (const row of pendingSuggestionWindows) {
         if (
           row.expiresAt <= publicationNow ||

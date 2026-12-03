@@ -1837,6 +1837,7 @@ export const occasions = pgTable(
     /** Optional owner-entered planning estimate in calendar days. */
     shippingLeadDays: smallint('shipping_lead_days'),
     shipReminderOccurrence: text('ship_reminder_occurrence'),
+    preparationReminderOccurrence: text('preparation_reminder_occurrence'),
     wishReminderOccurrence: text('wish_reminder_occurrence'),
     /** Gift ideas / context for this occasion. */
     notes: text('notes').notNull().default(''),

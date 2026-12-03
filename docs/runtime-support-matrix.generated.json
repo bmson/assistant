@@ -7,11 +7,11 @@
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
     "apps/web/lib/server.ts": "c021af3004525bc898b1d86c1e3df91dc391cc0853a918c1e3d62ac49bf62bef",
     "apps/web/proxy.ts": "b620d46e6db92ef4ca98d125e1c435d6a02a450ebca94eb3cc479fee0bbeba89",
-    "packages/db/drizzle/meta/_journal.json": "7eadd812dc541b8c73615204507732fb2e24f3e1f36c5ac02131f4b4578de60d",
-    "infra/gcp/release-contracts.json": "73ba558341c9d172f1ea6111b273f552f4683506a36032f1cb6ce7102a65ccf9"
+    "packages/db/drizzle/meta/_journal.json": "211dcfcf4e50b89dc17383b4db50299c7be097771f8c3257624447e54aa05471",
+    "infra/gcp/release-contracts.json": "34a8f8c81761537fdc4fe9b2d7b27efbef7e756cf4663beb816af9ccaca5ac61"
   },
-  "latestPostgresMigration": "0157_pulse_mail_feedback",
-  "postgresSchemaVersion": 157,
+  "latestPostgresMigration": "0158_birthday_preparation_receipt",
+  "postgresSchemaVersion": 158,
   "releaseContracts": {
     "agent": {
       "apiContract": 3,
@@ -20,8 +20,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 157,
-        "max": 157
+        "min": 158,
+        "max": 158
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -32,8 +32,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 157,
-        "max": 157
+        "min": 158,
+        "max": 158
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -44,8 +44,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 157,
-        "max": 157
+        "min": 158,
+        "max": 158
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -56,8 +56,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 157,
-        "max": 157
+        "min": 158,
+        "max": 158
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -68,8 +68,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 157,
-        "max": 157
+        "min": 158,
+        "max": 158
       },
       "currentPostgresSchemaCompatible": true
     }

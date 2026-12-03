@@ -22,11 +22,31 @@ export interface BirthdayReminder {
   contactName: string;
   occurrence: string;
   due: string;
-  stage: 'ship' | 'wish';
+  stage: 'ship' | 'prepare' | 'wish';
 }
 
 const dayMs = 86_400_000;
 const isoDate = (date: Date) => date.toISOString().slice(0, 10);
+
+function birthdayLocalDay(now: Date, timeZone: string): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+}
+
+export function expiredBirthdayPreparations(
+  reminders: readonly BirthdayReminder[],
+  now: Date,
+  timeZone: string,
+): string[] {
+  const preparations = reminders.filter(({ stage }) => stage === 'prepare');
+  if (!preparations.length) return [];
+  const today = birthdayLocalDay(now, timeZone);
+  return preparations.filter(({ due }) => due !== today).map(({ key }) => key);
+}
 
 export function birthdayReminders(
   rows: readonly BirthdayReminderSource[],
@@ -36,12 +56,7 @@ export function birthdayReminders(
 ): BirthdayReminder[] {
   const row = confirmedBirthday(rows);
   if (!row || !contactName.trim()) return [];
-  const today = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(now);
+  const today = birthdayLocalDay(now, timeZone);
   const year = Number(today.slice(0, 4));
   const result: BirthdayReminder[] = [];
   for (const occurrenceYear of [year, year + 1]) {
@@ -54,23 +69,33 @@ export function birthdayReminders(
       lead >= 1 &&
       lead <= 60 &&
       isoDate(new Date(+date - lead * dayMs)) === today;
-    if (occurrence !== today && !ship) continue;
-    const stage = ship ? 'ship' : 'wish';
-    result.push({
-      key: `${row.id}:${occurrence}:${stage}`,
-      occasionId: row.id,
-      contactId: row.contactId,
-      contactName,
-      occurrence,
-      due: today,
-      stage,
-    });
+    const add = (stage: BirthdayReminder['stage']) => {
+      result.push({
+        key: `${row.id}:${occurrence}:${stage}`,
+        occasionId: row.id,
+        contactId: row.contactId,
+        contactName,
+        occurrence,
+        due: today,
+        stage,
+      });
+    };
+    if (ship) add('ship');
+    if (isoDate(new Date(+date - dayMs)) === today) add('prepare');
+    if (occurrence === today) add('wish');
   }
   return result;
 }
 
 export function birthdayReminderReceiptField(stage: BirthdayReminder['stage']) {
-  return stage === 'ship' ? 'shipReminderOccurrence' : 'wishReminderOccurrence';
+  switch (stage) {
+    case 'ship':
+      return 'shipReminderOccurrence';
+    case 'prepare':
+      return 'preparationReminderOccurrence';
+    case 'wish':
+      return 'wishReminderOccurrence';
+  }
 }
 
 export function birthdayReminderIsCurrent(
