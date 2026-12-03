@@ -88,7 +88,7 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | A8  | Truthful "Needs you" count; archive needs_attention in Firestore       | 1     | M    | —          | done (matching inbox counts and Firestore attention archival) |
 | A9  | Firestore parity for every route the phone calls                       | 1     | M    | —          | done (iPhone route and method contract)                       |
 | A10 | Retire `morning-brief` in Firestore                                    | 0     | S    | —          | in review                                                     |
-| A11 | Email pipeline: verify #910, census, stall alert                       | 0     | M    | —          | in review (forwarded extraction, census and stall alerts)     |
+| A11 | Email pipeline: verify #910, census, stall alert                       | 0     | M    | —          | in review (both mail modes, census and stall alerts)          |
 | A12 | Isolate QA from production; purge QA data                              | 1     | M    | —          | in review (disposable smoke and synthetic cleanup preview)    |
 | A13 | Owner time zone in every card                                          | 0     | S    | —          | in review (calendar, briefing, Pulse, iPhone Directions)      |
 | A14 | Brief calendar answers                                                 | 1     | M    | —          | in review (compact agenda and calendar recovery)              |
