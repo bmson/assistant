@@ -123,7 +123,10 @@ export async function runScheduleBatch(
               ? { reminderEventDependency: template.reminderEventDependency }
               : {}),
             ...(row.name === TOMORROW_CHECK_SCHEDULE.name
-              ? { eveningCommitmentCheck: isBuiltInTomorrowCheck(row.name, row.taskTemplate) }
+              ? {
+                  eveningCommitmentCheck: isBuiltInTomorrowCheck(row.name, row.taskTemplate),
+                  eveningCron: row.cron,
+                }
               : {}),
             scheduleId: row.id,
             occurrenceId: `schedule:${row.id}:${row.nextRunAt.toISOString()}`,

@@ -15,29 +15,29 @@ Prior work to read alongside this page: the [proactive awareness audit](../audit
 
 Seeded in `packages/db/src/seed.ts` (`scheduleSeed`, line 209); cron times are owner-local.
 
-| Schedule               | Cron            | Kind                                                  | What it does                                                                                                                          |
-| ---------------------- | --------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `pulse`                | `*/20 * * * *`  | code job `pulse.check`                                | Proactive moments in the next 6 hours (§4.1)                                                                                          |
-| `ambient-refresh`      | `*/30 * * * *`  | code job `ambient.refresh`                            | Location and weather snapshot (§3.4)                                                                                                  |
-| `daily-briefing`       | `45 7 * * *`    | code job `briefing.compose`                           | Deterministic morning briefing (§4.2)                                                                                                 |
-| `life-awareness`       | `0 11,17 * * *` | **model task**, $0.50 budget                          | Twice-daily cross-source review (§4.4). Added by #910                                                                                 |
-| `tomorrow-check`       | `30 19 * * *`   | scheduled prompt with a deterministic commitment pass | Saves a card for one source-backed promise due tomorrow. The existing calendar, mail and weather prompt still runs.                   |
-| `email-extraction`     | `20 */4 * * *`  | code job `email.extract`                              | Facts, dates and occasions from scored mail (§3.2)                                                                                    |
-| `memory-extraction`    | `0 22 * * *`    | code job `memory.extract`                             | Facts from the day's conversations                                                                                                    |
-| `memory-consolidation` | `30 22 * * *`   | code job `memory.consolidate`                         | Dedupe and resolve per entity                                                                                                         |
-| `open-loop-sweep`      | `35 */6 * * *`  | code job `memory.sweep_loops`                         | Commitments and open loops                                                                                                            |
-| `dream`                | `30 0 * * *`    | code job `dream.run`                                  | Overnight reflection, "anticipations" with a 7-day TTL (`packages/core/src/workflow/dream.ts:46`)                                     |
-| `self-repair`          | `*/15 * * * *`  | code job `self.repair`                                | Investigates failed tasks; see A7 for the real cadence                                                                                |
-| others                 |                 | code jobs                                             | graph sync, curiosity (one question a day), segmentation, anomaly scan, skill reflection, self-improve, self-maintain, health monitor |
+| Schedule               | Cron            | Kind                               | What it does                                                                                                                          |
+| ---------------------- | --------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `pulse`                | `*/20 * * * *`  | code job `pulse.check`             | Proactive moments in the next 6 hours (§4.1)                                                                                          |
+| `ambient-refresh`      | `*/30 * * * *`  | code job `ambient.refresh`         | Location and weather snapshot (§3.4)                                                                                                  |
+| `daily-briefing`       | `45 7 * * *`    | code job `briefing.compose`        | Deterministic morning briefing (§4.2)                                                                                                 |
+| `life-awareness`       | `0 11,17 * * *` | **model task**, $0.50 budget       | Twice-daily cross-source review (§4.4). Added by #910                                                                                 |
+| `tomorrow-check`       | `30 19 * * *`   | deterministic built-in evening job | Saves one private message for verified next-day findings. Owner-authored instructions still use the prompt path.                      |
+| `email-extraction`     | `20 */4 * * *`  | code job `email.extract`           | Facts, dates and occasions from scored mail (§3.2)                                                                                    |
+| `memory-extraction`    | `0 22 * * *`    | code job `memory.extract`          | Facts from the day's conversations                                                                                                    |
+| `memory-consolidation` | `30 22 * * *`   | code job `memory.consolidate`      | Dedupe and resolve per entity                                                                                                         |
+| `open-loop-sweep`      | `35 */6 * * *`  | code job `memory.sweep_loops`      | Commitments and open loops                                                                                                            |
+| `dream`                | `30 0 * * *`    | code job `dream.run`               | Overnight reflection, "anticipations" with a 7-day TTL (`packages/core/src/workflow/dream.ts:46`)                                     |
+| `self-repair`          | `*/15 * * * *`  | code job `self.repair`             | Investigates failed tasks; see A7 for the real cadence                                                                                |
+| others                 |                 | code jobs                          | graph sync, curiosity (one question a day), segmentation, anomaly scan, skill reflection, self-improve, self-maintain, health monitor |
 
 - `morning-brief` (`30 7 * * *`, a model task) was retired in the seed (`seed.ts:211-216`, "do not re-add this") but **is still enabled in the production Firestore schedules** (A10).
 - `maybeFireWakeBrief` (`packages/core/src/workflow/schedules.ts:689`) can start `daily-briefing` (`WAKE_BRIEF_SCHEDULE`, `:677`) on the first app open before the cron.
 - `life-awareness` is defined once in `packages/persistence/src/proactive-awareness.ts`. PostgreSQL seeds it; Firestore installations get it from `ensureAwarenessSchedule` (`apps/agent/src/awareness-schedule.ts:10`, called from `firestore-sweep.ts:117`). Owner edits and pauses are preserved.
-- The built-in `tomorrow-check` schedule runs the commitment pass before its existing prompt. The stored schedule identity, cadence and pause are preserved. Owner-authored templates keep their configured instruction.
+- The unchanged built-in `tomorrow-check` runs in code. It saves one private owner-local evening message from independently verified commitments, recurring Calendar cancellations or moves, directly admitted rescheduled deliveries, and eligible D5 venue rain. A routine night or an unavailable source produces no claim of an all-clear. Existing schedule rows, pauses, customized cadence, and owner-authored instructions are preserved.
 - The job reads active, actionable promises from the owner’s retained chat evidence. It leaves quiet, incomplete and stale results without a commitment card. It rechecks the current schedule, commitment and cited owner messages when saving. The saved message is keyed by owner and target local day. It consumes neither morning briefing eligibility nor Pulse admission, and has no phone delivery leg.
-- The Calendar pass checks recurring exceptions updated in the past 30 days on the configured owner calendar. A current provider event read must confirm the original occurrence and, for moves, its replacement date. An unavailable, incomplete or changed result stays quiet. The Calendar card has its own daily publication key and preserves Pulse eligibility. The legacy prompt still covers other Calendar and mail inputs.
+- Calendar coverage is limited to verified recurring cancellations and moves on the configured owner calendar. The job does not yet infer school closures, unusual gaps or conflicts, or cover general mail deadlines, forms, pickups or bookings. Those cases still need verified source rules.
 
-- The staged mail component uses authenticated, admitted delivery updates for the owner’s next civil day. It rechecks the canonical body, current shipment signal, and owner decision before saving the old and new dates. Resolved, snoozed, withdrawn, and routine delivery mail stays quiet. The private evening receipt leaves morning and Pulse eligibility available. The built-in prompt stays in service while the remaining Calendar, mail and weather cases are qualified.
+- The mail source rechecks the canonical sender text, current shipment signal and owner decision before saving the original and revised dates. Resolved, snoozed, withdrawn and routine deliveries stay quiet. The morning and Pulse remain independently eligible.
 
 ## 3. Sources
 
@@ -103,7 +103,7 @@ There is no news source. `web.search` is registered as `autonomous` (`packages/t
 
 D5 uses the UK Met Office global 20 km ensemble via Open-Meteo. Each preceding-hour interval must have all 18 liquid-rain samples in millimeters. A member counts at 0.1 mm or more. The unrounded fraction must be at least 60%. Each saved card records the model, interval, member counts and both thresholds. This estimates the share of forecast runs with measurable rain. The estimate represents the forecast grid cell associated with the venue. The evening heads-up is saved in-app. The morning item is part of the existing briefing.
 
-D5 and the staged Evening look-ahead weather path use the same evaluator. Each evening event has one owner-local publication claim, recorded in the same transaction as the saved message. A customized or paused D5 schedule takes precedence over the staged path. The morning briefing keeps its separate publication receipt. The existing Evening look-ahead prompt remains active while the combined job is staged.
+D5 and the built-in Evening look-ahead share event-level weather receipts on the owner-local day. The saved message and weather receipt commit together. A customized or paused D5 schedule takes precedence. The morning briefing keeps its own receipt.
 
 ### 4.3 Occasions and others
 

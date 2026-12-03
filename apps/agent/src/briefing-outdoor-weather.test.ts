@@ -993,12 +993,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
       'incomplete',
       'handoff',
       'handoff custom time',
+      'built-in replacement',
     ] as const)(
     `saves separate D5 weather occurrences on ${driver} (%s)`,
     async (scenario) => {
       const state = await fixture(driver, () => new Date());
       const evening = new Date('2026-11-20T03:30:00Z');
-      const handoff = scenario === 'handoff' || scenario === 'handoff custom time';
+      const replacement = scenario === 'built-in replacement';
+      const handoff = scenario === 'handoff' || scenario === 'handoff custom time' || replacement;
       const morning = new Date('2026-11-20T15:45:00Z');
       const wake = new Date('2026-11-20T14:10:00Z');
       const target = Date.parse('2026-11-20T18:45:00Z');
@@ -1288,27 +1290,35 @@ for (const driver of ['postgres', 'firestore'] as const) {
           executeTask(
             {
               ...synthetic,
+              builtInEveningLookAhead: replacement,
               eveningWeatherHandoff: true,
               eveningCalendarReader: { list: unknownCalendar, current: async () => null },
               router: {
                 ...synthetic.router,
-                object: async () => ({
-                  ok: true,
-                  object: {
-                    action: 'reply',
-                    reasoning: 'Synthetic quiet result',
-                    steps: [],
-                    missingInfo: [],
-                  },
-                }),
-                step: async () => ({
-                  ok: true,
-                  modelId: 'synthetic-legacy',
-                  degraded: false,
-                  text: '',
-                  finishReason: 'stop',
-                  toolCalls: [],
-                }),
+                object: async () => {
+                  if (replacement)
+                    throw new Error('Built-in replacement reached the legacy planner');
+                  return {
+                    ok: true,
+                    object: {
+                      action: 'reply',
+                      reasoning: 'Synthetic quiet result',
+                      steps: [],
+                      missingInfo: [],
+                    },
+                  };
+                },
+                step: async () => {
+                  if (replacement) throw new Error('Built-in replacement reached the legacy model');
+                  return {
+                    ok: true,
+                    modelId: 'synthetic-legacy',
+                    degraded: false,
+                    text: '',
+                    finishReason: 'stop',
+                    toolCalls: [],
+                  };
+                },
                 embed: async () => [[1, ...Array<number>(1535).fill(0)]],
                 embeddingSpace: () => SPACE,
               } as unknown as typeof synthetic.router,
@@ -1444,8 +1454,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
           : await executeTask(synthetic, eveningTask);
         expect(eveningRun, eveningRun.detail).toMatchObject({ outcome: 'done' });
         const eveningSaved = await state.readFresh(eveningTask);
-        expect(eveningSaved?.text).toContain('Weather impact tomorrow');
-        expect(eveningSaved?.text).toContain(qualifyingTitle);
+        if (replacement) expect(eveningSaved?.text).toBe('Evening look-ahead');
+        else {
+          expect(eveningSaved?.text).toContain('Weather impact tomorrow');
+          expect(eveningSaved?.text).toContain(qualifyingTitle);
+        }
         expect(eveningSaved?.text).not.toContain(INVOICE_ID);
 
         if (withInvoice) {

@@ -75,6 +75,8 @@ export type OwnerNoticeDecisionFenceResult =
       status: 'stale';
       inactiveSuggestionSourceRefs: string[];
       inactiveDeliveryKeys?: string[];
+      inactiveEveningCommitment?: true;
+      inactiveEveningCalendar?: true;
       inactiveWeatherOccurrences?: string[];
       inactiveGroundedBill?: true;
       inactiveSecurityIncidents: Array<{ incidentId: string; revision: number }>;

@@ -37,6 +37,7 @@ import type {
   OwnerNoticeRepository,
 } from '@assistant/persistence';
 import {
+  alreadyPublishedEveningFindings,
   briefingDeliveryFromSource,
   briefingMessageKey,
   eveningDelivery,
@@ -53,6 +54,7 @@ import {
   nextCivilDay,
   ownerLocalDay,
   parseSignal,
+  priorEveningPublicationKeys,
   sameBriefingDelivery,
 } from '@assistant/persistence';
 import {
@@ -783,6 +785,26 @@ export async function postOwnerNoticeWithDecisionFence(
         inactiveSecurityIncidents: [],
         inactiveDeliveryKeys: [],
       } satisfies OwnerNoticeDecisionFenceResult;
+      const priorKeys = priorEveningPublicationKeys(input.agentId, input.evening);
+      const keys = Object.values(priorKeys).filter((key) => key !== undefined);
+      if (keys.length) {
+        const published = await tx
+          .select({ key: messages.channelMessageId })
+          .from(messages)
+          .innerJoin(conversations, eq(messages.conversationId, conversations.id))
+          .where(
+            and(eq(conversations.agentId, input.agentId), inArray(messages.channelMessageId, keys)),
+          );
+        if (published.length)
+          return {
+            ...stale,
+            ...alreadyPublishedEveningFindings(
+              priorKeys,
+              new Set(published.flatMap(({ key }) => key ?? [])),
+              input.evening,
+            ),
+          };
+      }
       const expected = input.evening.commitment;
       if (!expected) {
         if (
@@ -833,7 +855,7 @@ export async function postOwnerNoticeWithDecisionFence(
             messages: sourceMessages,
           })
         )
-          return stale;
+          return { ...stale, inactiveEveningCommitment: true };
       }
     }
     const weather = input.eveningWeather;
