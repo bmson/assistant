@@ -28,6 +28,7 @@ import {
   conversations,
   createDb,
   createPostgresAuditInvestigationRepository,
+  createPostgresContactAliasChatRepository,
   createPostgresConversationSearchRepository,
   createPostgresCostRepository,
   createPostgresExecutionPersistence,
@@ -63,6 +64,7 @@ import {
   FirestoreProfileMemoryMaintenance,
   FirestoreProfileMemoryManagementRepository,
   FirestoreProfileOccasionCommandRepository,
+  FirestoreProfilePeopleCommandRepository,
   FirestoreReminderRepository,
   FirestoreScheduleRepository,
   FirestoreSituationToolRepository,
@@ -112,6 +114,7 @@ import type { BrowserJobLauncher } from '@assistant/tools/browser';
 import {
   registerAuditTools,
   registerBuiltinTools,
+  registerContactAliasChatTools,
   registerPortableBirthdayOccasionTool,
   registerPortableContactLookupTool,
   registerPortableConversationSearchTool,
@@ -1015,6 +1018,10 @@ export function composeFirestoreAgent(config: Config): AgentDeps {
     new FirestoreProfileOccasionCommandRepository(store, config.FIRESTORE_AGENT_ID),
   );
   registerPortableBirthdayOccasionTool(registry, occasions);
+  registerContactAliasChatTools(
+    registry,
+    new FirestoreProfilePeopleCommandRepository(store, config.FIRESTORE_AGENT_ID),
+  );
   registerPortableContactLookupTool(
     registry,
     new FirestoreContactLookupRepository(store, config.FIRESTORE_AGENT_ID),
@@ -1219,6 +1226,7 @@ export function composePostgresAgent(config: Config): AgentDeps {
     createPostgresMemoryForgetChatRepository(db),
     (agentId, memoryId) => refreshOwnerMemoryRemoval(profileMemory, agentId, memoryId),
   );
+  registerContactAliasChatTools(registry, createPostgresContactAliasChatRepository(db));
   registerPortableOccasionCorrectionTool(registry, createPostgresOccasionCorrectionRepository(db));
   registerConfiguredGitHubAppTools(registry, config, () => assertPostgresInstallationOwner(db));
   registerAuditTools(registry, createPostgresAuditInvestigationRepository(db));

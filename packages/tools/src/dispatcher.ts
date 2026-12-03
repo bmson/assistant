@@ -922,10 +922,10 @@ export class ToolDispatcher {
     }
 
     if (
-      call.toolName === 'memory.forget' &&
+      registered.tool.transactionalOutcome &&
       (loaded.approval?.resolvedVia !== 'web' || loaded.approval.resolutionPayload != null)
     )
-      return failApproved('Use the signed-in confirmation for the original saved note');
+      return failApproved('Use signed-in confirmation for the original action');
     let args = (call.args ?? {}) as Record<string, unknown>;
     if (call.approvalId) {
       if (loaded.approval?.resolutionPayload) {
@@ -1437,12 +1437,21 @@ export class ToolDispatcher {
         }
         return { kind: 'rejected', reason: error };
       }
-      if (prior && input.toolName === 'memory.forget') {
-        const recorded = prior.toolCall.args as { selector?: unknown } | null;
-        if (input.args.selector !== recorded?.selector)
+      if (
+        prior &&
+        registered.tool.transactionalOutcome &&
+        registered.tool.approvalBindingArgument
+      ) {
+        const original = registered.tool.inputSchema.safeParse(prior.toolCall.args);
+        const requested = registered.tool.inputSchema.safeParse(input.args);
+        if (
+          !original.success ||
+          !requested.success ||
+          !isDeepStrictEqual(original.data, requested.data)
+        )
           return {
             kind: 'rejected',
-            reason: 'the saved-note request differs from the recorded operation',
+            reason: 'the requested action differs from the recorded operation',
           };
         if (prior.toolCall.status === 'executing' && prior.approval?.status === 'approved')
           return {
@@ -1949,7 +1958,9 @@ export class ToolDispatcher {
     // fails closed. The taint gate below still overrides ordinary policy allow.
     const personalCalendarCreation =
       input.toolName === 'calendar.create_event' && args.account === 'personal';
+    const householdHandoff = input.toolName === 'sms.send' && !!input.ctx.householdHandoff;
     const policyAllows =
+      !householdHandoff &&
       !personalCalendarCreation &&
       policyMatch?.effect === 'allow' &&
       (registered.flags.blanketAllowIneligible !== true ||
@@ -1986,7 +1997,9 @@ export class ToolDispatcher {
         : [];
     const recipientUnverified = unverifiedRecipients.length > 0;
     const computedTier: RiskTier =
-      (reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) || taintNeedsApproval
+      (reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) ||
+      householdHandoff ||
+      taintNeedsApproval
         ? 'approval'
         : policyAllows
           ? 'autonomous'
@@ -2001,6 +2014,7 @@ export class ToolDispatcher {
     // is still reserved on the autonomous path — both stay enforced.
     const grant = computedTier === 'approval' ? activeAutonomyGrant(input.task, Date.now()) : null;
     const grantApplied =
+      !householdHandoff &&
       !personalCalendarCreation &&
       !(reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) &&
       grant !== null &&

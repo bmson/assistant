@@ -6,6 +6,7 @@ import {
   createPostgresSkillLibraryRepository,
   suggestions,
 } from '@assistant/db';
+import { hasEveningCommitmentCheck } from '@assistant/persistence';
 import type { ModelMessage } from 'ai';
 import { and, eq } from 'drizzle-orm';
 import { hashCallbackToken } from '../../browse.js';
@@ -70,6 +71,12 @@ import {
   compoundTripThreadReadInputs,
   MAX_COMPOUND_TRIP_TOOL_CALLS,
 } from '../compound-trip-read.js';
+import {
+  contactAliasChatTool,
+  contactAliasReply,
+  parseContactAliasEdit,
+  parseContactAliasRead,
+} from '../contact-alias-chat.js';
 import {
   CONVERSATION_REASONING_DIRECTIVE,
   explicitlyDisallowsTools,
@@ -701,21 +708,26 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     isSelfContainedTextTransformation(ownerText, ownerIntent.externalText);
   const futureWatchIntent =
     directOwner && !restrictedChecklistResume ? detectFutureWatchIntent(ownerText) : null;
-  const ownerChatMutation =
+  const ownerChatTool =
     directOwner &&
     !restrictedChecklistResume &&
     ctx.directOwnerChatText &&
-    (isMemoryForgetRequest(ctx.directOwnerChatText)
-      ? 'memory.forget'
-      : occasionMutationTool(ctx.directOwnerChatText));
-  const groundedOwnerChatMutation =
-    ownerChatMutation === 'occasions.delete'
+    (contactAliasChatTool(ctx.directOwnerChatText) ??
+      (isMemoryForgetRequest(ctx.directOwnerChatText)
+        ? 'memory.forget'
+        : occasionMutationTool(ctx.directOwnerChatText)));
+  const groundedOwnerChatTool =
+    ownerChatTool === 'occasions.delete'
       ? parseOccasionDeletion(ctx.directOwnerChatText ?? '')
-      : ownerChatMutation === 'occasions.update'
+      : ownerChatTool === 'occasions.update'
         ? parseOccasionCorrection(ctx.directOwnerChatText ?? '')
-        : ownerChatMutation === 'memory.forget'
-          ? parseMemoryForget(ctx.directOwnerChatText ?? '')
-          : undefined;
+        : ownerChatTool === 'contacts.update'
+          ? parseContactAliasEdit(ctx.directOwnerChatText ?? '')
+          : ownerChatTool === 'contacts.aliases'
+            ? parseContactAliasRead(ctx.directOwnerChatText ?? '')
+            : ownerChatTool === 'memory.forget'
+              ? parseMemoryForget(ctx.directOwnerChatText ?? '')
+              : undefined;
   const memoryWrite = directOwner && !restrictedChecklistResume && isMemoryWriteRequest(ownerText);
   const detectedLookups =
     directOwner && !restrictedChecklistResume
@@ -752,7 +764,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     (lookup) => lookup.destination === 'calendar' || lookup.airportIntent,
   );
   const birthdaySaves =
-    directOwner && !restrictedChecklistResume && !ownerChatMutation
+    directOwner && !restrictedChecklistResume && !ownerChatTool
       ? requestedBirthdaySaves(ownerWindow)
       : [];
   const situationRequest =
@@ -803,7 +815,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     !isForwardedIngest(task) &&
     ownerIntent.authorizedScopes.includes('private_read') &&
     !situationRequest &&
-    !ownerChatMutation &&
+    !ownerChatTool &&
     !tripOwnsCalendar;
   let readRequest: PersonalReadRequest | null =
     !eligiblePrivateRead || publicOnly
@@ -1115,7 +1127,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     !restrictedChecklistResume &&
     task.trust === 'owner' &&
     !situationRequest &&
-    !ownerChatMutation &&
+    !ownerChatTool &&
     isConceptualNoToolRequest(ownerText);
   // Route action requests to the reasoning model (see roleForTask): a goal
   // session, a mission, an email to triage, or a chat/SMS turn the planner
@@ -1127,7 +1139,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     restrictedChecklistResume ||
     readRequest ||
     memoryWrite ||
-    ownerChatMutation ||
+    ownerChatTool ||
     liveLookup
       ? 'reason'
       : roleForTask(task, plan);
@@ -3195,10 +3207,14 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
         ? `\nThis automatic session is bound to Goal ID ${task.goalId}. Work only on this goal; the runtime owns progress persistence.`
         : '',
       plan ? `\n${renderPlan(plan)}` : '',
-      ownerChatMutation
-        ? ownerChatMutation === 'memory.forget'
-          ? '\nUse memory.forget with the exact quoted phrase. Wait for the owner’s confirmation before claiming removal.'
-          : `\nThe owner requested a saved-occasion change. Use ${ownerChatMutation} with the stated full saved name, occasion kind or label, saved date and any supplied corrected date. Ask for missing details. Use the current tool result for the reply.`
+      ownerChatTool
+        ? ownerChatTool === 'contacts.update'
+          ? '\nUse contacts.update for the exact ordered replacement alias list. Submit an empty list only for an explicit clear. The owner must confirm before a change.'
+          : ownerChatTool === 'contacts.aliases'
+            ? '\nUse contacts.aliases with the exact full saved name and use only its current result.'
+            : ownerChatTool === 'memory.forget'
+              ? '\nUse memory.forget with the exact quoted phrase. Wait for the owner’s confirmation before claiming removal.'
+              : `\nThe owner requested a saved-occasion change. Use ${ownerChatTool} with the stated full saved name, occasion kind or label, saved date and any supplied corrected date. Ask for missing details. Use the current tool result for the reply.`
         : memoryWrite
           ? '\nThe owner wants information saved. Use memory.save for supplied facts/preferences or occasions.save for supplied dates. Save only owner-provided or verified details, never an earlier assistant guess. If the actual order or fact is missing, ask for it instead of inventing it. Multiple independent saves may share a tool turn; preserve blank dates and deceased markers instead of guessing. Report confirmed saves and unfinished work separately.'
           : '',
@@ -3261,9 +3277,9 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       readToolEvidence.some(
         (row) => row.toolName === 'watch.create' || row.toolName === 'watch.web',
       );
-    const toolDefs = ownerChatMutation
-      ? groundedOwnerChatMutation && state.step === 0
-        ? goalFilteredTools.filter((tool) => tool.name === ownerChatMutation)
+    const toolDefs = ownerChatTool
+      ? groundedOwnerChatTool && state.step === 0
+        ? goalFilteredTools.filter((tool) => tool.name === ownerChatTool)
         : []
       : restrictedChecklistResume
         ? boundedForcedReadTool
@@ -3470,7 +3486,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       !mustRecordGoalProgress &&
       !readAnswerTurn &&
       !conceptualNoTool &&
-      !ownerChatMutation &&
+      !ownerChatTool &&
       state.step === 0 &&
       (isUnattendedGoalSession(task) || plan?.action === 'workflow');
 
@@ -3659,9 +3675,9 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
         system,
         messages: modelWindow(),
         tools: toolSet as never,
-        toolChoice: ownerChatMutation
+        toolChoice: ownerChatTool
           ? toolDefs.length
-            ? { type: 'tool', toolName: ownerChatMutation }
+            ? { type: 'tool', toolName: ownerChatTool }
             : 'none'
           : readAnswerTurn || airportClarificationTurn
             ? 'none'
@@ -3934,16 +3950,16 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
 
     // Recovery turns are model boundaries too. Keep the no-tool guarantee
     // immediately before dispatch so any later retry cannot reopen it.
-    if (!resumingBatch && ownerChatMutation) {
+    if (!resumingBatch && ownerChatTool) {
       stepResult = {
         ...stepResult,
         toolCalls: toolDefs.length
           ? stepResult.toolCalls
-              .filter((call) => call.toolName === ownerChatMutation)
+              .filter((call) => call.toolName === ownerChatTool)
               .slice(0, 1)
               .map((call) => ({
                 ...call,
-                toolCallId: `${task.id}-${ownerChatMutation.replace('.', '-')}`,
+                toolCallId: `${task.id}-${ownerChatTool.replace('.', '-')}`,
               }))
           : [],
       };
@@ -4126,7 +4142,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     // evidence and can leave an otherwise completed lookup sleeping forever.
     const noToolBoundaryFinal =
       !resumingBatch &&
-      (readAnswerTurn || conceptualNoTool || ownerChatMutation) &&
+      (readAnswerTurn || conceptualNoTool || ownerChatTool) &&
       stepResult.toolCalls.length === 0 &&
       stepResult.finishReason === 'tool-calls';
     const successfulFinish =
@@ -4817,7 +4833,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
           })),
         );
         const externalApprovalNotices = approvalNotices.filter(
-          (notice) => notice.toolName !== 'memory.forget',
+          (notice) => notice.toolName !== 'contacts.update' && notice.toolName !== 'memory.forget',
         );
         let ownerNotified = false;
         if (deps.notifyApproval && externalApprovalNotices.length > 0) {
@@ -4933,11 +4949,13 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       continue;
     }
 
-    if (ownerChatMutation && !stepResult.text.trim()) {
+    if (ownerChatTool && !stepResult.text.trim()) {
       const rows = await evidence.taskEvidence({ agentId: task.agentId, taskId: task.id });
+      const request = ctx.directOwnerChatText ?? '';
       const reply =
-        memoryForgetReply(ctx.directOwnerChatText ?? '', rows) ??
-        occasionCorrectionReply(ctx.directOwnerChatText ?? '', rows);
+        contactAliasReply(request, rows) ??
+        memoryForgetReply(request, rows) ??
+        occasionCorrectionReply(request, rows);
       if (reply) stepResult = { ...stepResult, text: reply.text };
     }
 
@@ -4989,7 +5007,9 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
           text: '',
           progress: isScheduledGoalCheck(task)
             ? 'Goal check completed; no material update to report.'
-            : 'Arrival observation completed; no useful notice to send.',
+            : hasEveningCommitmentCheck(task)
+              ? 'Evening check completed.'
+              : 'Arrival observation completed; no useful notice to send.',
           terminalStatus: 'done',
           outcome: 'done',
           contractBlocked: false,
