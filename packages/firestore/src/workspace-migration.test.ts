@@ -3179,6 +3179,23 @@ it.skipIf(!enabled)(
         }) as Record<string, SerializedValue>,
         checksum: '',
       });
+      const attribution = {
+        version: 1,
+        ownerId,
+        connectionId,
+        selectionRevision: household.revision,
+        revision: randomUUID(),
+        state: 'active',
+        roles: [{ contactId: randomUUID(), role: 'caregiver' }],
+        rules: [],
+      };
+      addRecord(source, {
+        table: 'google_household_attribution',
+        collection: 'googleHouseholdAttribution',
+        id: ownerId,
+        data: { agentId: ownerId, settings: attribution },
+        checksum: '',
+      });
       const billAt = '2026-11-19T12:00:00.000Z';
       const paymentAt = '2026-11-20T12:00:00.000Z';
       const root: DeliverySignal = {
@@ -3287,6 +3304,13 @@ it.skipIf(!enabled)(
           refreshLease: null,
         },
         flow: { outcome: 'superseded', verifierEncrypted: null },
+      });
+      expect((await repo.getHousehold?.(ownerId))?.household).toEqual(household);
+      expect(
+        (await store.doc('googleHouseholdAttribution', ownerId).get()).get('settings'),
+      ).toEqual({
+        ...attribution,
+        state: 'review_required',
       });
       expect(await repo.get(randomUUID())).toBeNull();
       expect(

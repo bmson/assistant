@@ -20,8 +20,10 @@ describe('Calendar OAuth ingress', () => {
   it('admits only the exact public callback and supported owner endpoint methods', () => {
     const base = '/api/mobile/v1/connections/google-calendar';
     expect(status('/api/oauth/google-calendar/callback', 'GET')).toBe(200);
-    expect(status('/api/oauth/google-calendar/callback', 'POST')).toBe(503);
+    expect(status('/api/oauth/google-calendar/callback', 'POST')).toBe(200);
+    expect(status('/api/oauth/google-calendar/callback', 'PUT')).toBe(503);
     expect(status('/api/oauth/google-calendar/callback/extra', 'GET')).toBe(503);
+    expect(status('/api/oauth/google-calendar/callback/extra', 'POST')).toBe(503);
     for (const method of ['GET', 'DELETE']) expect(status(base, method)).toBe(200);
     expect(status(base, 'POST')).toBe(503);
     expect(status(`${base}/connect`, 'POST')).toBe(200);
@@ -33,8 +35,10 @@ describe('Calendar OAuth ingress', () => {
   it('preserves release pause and restore fences around the callback', () => {
     config.RESTORE_REHEARSAL = true;
     expect(status('/api/oauth/google-calendar/callback', 'GET')).toBe(503);
+    expect(status('/api/oauth/google-calendar/callback', 'POST')).toBe(503);
     config.RESTORE_REHEARSAL = false;
     config.ASSISTANT_RELEASE_WRITES_PAUSED = true;
     expect(status('/api/oauth/google-calendar/callback', 'GET')).toBe(503);
+    expect(status('/api/oauth/google-calendar/callback', 'POST')).toBe(503);
   });
 });

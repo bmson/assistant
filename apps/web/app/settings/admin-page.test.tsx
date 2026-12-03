@@ -27,6 +27,7 @@ vi.mock('@/lib/mobile-access-token', () => ({
 }));
 vi.mock('@/lib/server', () => ({
   getWorkspaceSettings: async () => ({ policies: [] }),
+  householdHandoffSettingsView: async () => null,
   savedPlacesSettingsPorts: async () => ({
     agentId: 'fixture',
     repository: { list: async () => ({ generation: null, places: [] }) },

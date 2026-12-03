@@ -8,6 +8,7 @@ import {
   validInvitationSignal,
 } from './invitation-signal.js';
 import type { Records } from './records.js';
+import { extractRenewalEvidence, renewalEvidenceFields } from './renewal-email.js';
 import { extractDeliveryEmailEvidence } from './rescheduled-delivery.js';
 import type { SchoolDeadlineCandidate } from './school-deadline-reminder.js';
 import {
@@ -50,10 +51,19 @@ type LegacySchoolDeadlineSignal = SignalFields & {
   cutoffDate: string;
   ingestId: string;
 };
+const renewalSignalFields = {
+  kind: z.literal('renewal'),
+  issuer: z.string().min(1).max(320),
+  ...renewalEvidenceFields,
+};
+
+export type RenewalSignal = SignalFields & z.infer<z.ZodObject<typeof renewalSignalFields>>;
+
 export type Signal =
   | BillSignal
   | DeliverySignal
   | InvitationSignal
+  | RenewalSignal
   | SchoolDeadlineSignal
   | LegacySchoolDeadlineSignal;
 
@@ -90,6 +100,7 @@ const storedSignal = z.discriminatedUnion('kind', [
     replaces: signalId.nullable(),
   }),
   signalFields.extend(invitationSignalFields),
+  signalFields.extend(renewalSignalFields),
   signalFields.extend(schoolDeadlineFields),
   signalFields.extend({
     kind: z.literal('legacy-school-form-deadline'),
@@ -109,14 +120,17 @@ export function parseSignal(value: unknown): Signal {
           ? legacySchoolDeadlineId(signal)
           : signal.kind === 'delivery'
             ? deliverySignalId(signal)
-            : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
+            : signal.kind === 'renewal'
+              ? renewalSignalId(signal)
+              : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
   if (
     signal.id !== expectedId ||
     JSON.stringify(signal.subjectPersonIds) !==
       JSON.stringify([...new Set(signal.subjectPersonIds)].sort()) ||
     (signal.validTo === null) !== (signal.supersededBy === null) ||
     (signal.validTo !== null && signal.validTo <= signal.validFrom) ||
-    (signal.kind === 'payment' && signal.supersededBy !== null) ||
+    ((signal.kind === 'payment' || signal.kind === 'renewal') && signal.supersededBy !== null) ||
+    (signal.kind === 'renewal' && !validRenewalSignal(signal)) ||
     (signal.kind === 'invitation' && !validInvitationSignal(signal)) ||
     (signal.kind === 'school-form-deadline' && !validSchoolDeadline(signal)) ||
     (signal.kind === 'legacy-school-form-deadline' &&
@@ -406,4 +420,65 @@ export function planDeliveryAdmission(signal: DeliverySignal, history: readonly 
     next: { ...next, id },
     close: { ...prior, validTo: next.validFrom, supersededBy: id },
   };
+}
+
+function renewalSignalId(signal: RenewalSignal): string {
+  return signalHash([signal.agentId, 'renewal', signal.sourceRefs[0].id]);
+}
+
+function validRenewalSignal(signal: RenewalSignal): boolean {
+  const { evidence, previousAmountMinor, newAmountMinor, amountChangeMinor } = signal;
+  return (
+    signal.at === `${signal.renewalDate}T00:00:00.000Z` &&
+    (signal.statementDate === null) === (evidence.statementDate === null) &&
+    (signal.effectiveDate === null) === (evidence.effectiveDate === null) &&
+    (signal.cadence === null) === (evidence.cadence === null) &&
+    (signal.currency === null) === (newAmountMinor === null) &&
+    (previousAmountMinor === null) === (evidence.priceChange === null) &&
+    (newAmountMinor === null) ===
+      (evidence.priceChange === null && evidence.renewalPrice === null) &&
+    (amountChangeMinor === null ||
+      (signal.cadence !== null &&
+        previousAmountMinor !== null &&
+        newAmountMinor !== null &&
+        amountChangeMinor === newAmountMinor - previousAmountMinor))
+  );
+}
+
+export function prepareRenewalSignal(
+  row: Partial<Records['emailIngest']>,
+  canonicalText: string,
+  sourceId: string,
+): RenewalSignal | null {
+  const { agentId, fromEmail, providerReceivedAt, emailContentProvenance: provenance } = row;
+  if (
+    row.ingestMode !== 'direct' ||
+    row.authenticated !== true ||
+    (row.contentTrust !== 'owner' && row.contentTrust !== 'known') ||
+    !agentId ||
+    !fromEmail ||
+    fromEmail.length > 320 ||
+    !sourceId ||
+    !provenance ||
+    !(providerReceivedAt instanceof Date) ||
+    !Number.isFinite(providerReceivedAt.getTime())
+  )
+    return null;
+  const evidence = extractRenewalEvidence(canonicalText, provenance);
+  if (!evidence) return null;
+  const signal: RenewalSignal = {
+    ...evidence,
+    version: 1,
+    id: '',
+    agentId,
+    kind: 'renewal',
+    issuer: fromEmail.toLowerCase(),
+    subjectPersonIds: [agentId],
+    sourceRefs: [{ kind: 'email', id: sourceId }],
+    at: `${evidence.renewalDate}T00:00:00.000Z`,
+    validFrom: providerReceivedAt.toISOString(),
+    validTo: null,
+    supersededBy: null,
+  };
+  return { ...signal, id: renewalSignalId(signal) };
 }
