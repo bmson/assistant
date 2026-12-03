@@ -1,0 +1,522 @@
+import { randomUUID } from 'node:crypto';
+import { loadConfig, resetConfigForTest } from '@assistant/config';
+import { executeTask, getAgent } from '@assistant/core';
+import {
+  agents,
+  createPostgresApplicationChatPersistence,
+  createPostgresEmailSyncRepository,
+  createPostgresExecutionPersistence,
+  createPostgresScheduleRepository,
+  createPostgresSignalRepository,
+  type Db,
+  emailIngest,
+  maintenanceCursors,
+  proactiveMoments,
+  schedules,
+  tasks,
+} from '@assistant/db';
+import {
+  createFirestoreExecutionPersistence,
+  createFirestoreSignalRepository,
+  FirestoreApplicationChatPersistence,
+  FirestoreScheduleRepository,
+} from '@assistant/firestore';
+import { googleModule, installModules, type OwnerNotifier } from '@assistant/modules';
+import {
+  embeddingModelId,
+  PROACTIVE_AWARENESS_SCHEDULE,
+  RENEWAL_DIGEST_MESSAGE_PART,
+  RENEWAL_DIGEST_SCHEDULE,
+} from '@assistant/persistence';
+import { ToolRegistry } from '@assistant/tools/registry';
+import { eq } from 'drizzle-orm';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  disposeStore,
+  emulatorStore,
+  seedBudget,
+} from '../../../packages/firestore/src/test-store.js';
+import {
+  type EmailSyncDeps,
+  processMessage,
+} from '../../../packages/modules/src/google/email-sync.js';
+import type { AgentDeps } from './deps.js';
+import { executorDeps } from './executor-deps.js';
+import { runFirestoreSweep } from './firestore-sweep.js';
+import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+import { runPostgresSweep } from './postgres-sweep.js';
+
+const space = { provider: 'synthetic', model: 'renewal-sweep', dimensions: 1536, revision: '1' };
+const timeZone = 'America/Los_Angeles';
+const issuer = 'subscriptions@example.test';
+
+function forbidden<T>(name: string): T {
+  return new Proxy(
+    {},
+    {
+      get() {
+        throw new Error(`Unexpected ${name} access`);
+      },
+    },
+  ) as T;
+}
+
+describe('monthly renewal digest through the scheduler', () => {
+  for (const driver of ['postgres', 'firestore'] as const) {
+    it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+      `sweeps due slots and respects stored opt-in on ${driver}`,
+      async () => {
+        let now = new Date('2025-12-31T17:00:00Z');
+        const clock = () => now;
+        const sql = driver === 'postgres' ? await createIsolatedTestDatabase() : undefined;
+        const store = driver === 'firestore' ? emulatorStore(clock) : undefined;
+        const db = sql?.db ?? forbidden<Db>('PostgreSQL');
+        try {
+          const agentId = sql ? (await getAgent(db)).id : randomUUID();
+          const ownerEmail = 'synthetic-owner@example.test';
+          if (store) {
+            await store.doc('agents', agentId).set({
+              id: agentId,
+              name: 'Synthetic owner',
+              email: ownerEmail,
+              timezone: timeZone,
+            });
+            await seedBudget(store);
+            await store
+              .doc('modelRoles', 'embed')
+              .set({ role: 'embed', primaryModel: embeddingModelId(space) });
+          } else {
+            await db.update(agents).set({ timezone: timeZone }).where(eq(agents.id, agentId));
+            await db.update(schedules).set({ enabled: false });
+          }
+
+          resetConfigForTest();
+          const config = loadConfig({
+            PERSISTENCE_DRIVER: driver,
+            FIRESTORE_AGENT_ID: agentId,
+            FIRESTORE_EMBEDDING_SPACE: JSON.stringify(space),
+            ASSISTANT_MODULES: 'google',
+            GMAIL_SYNC_ENABLED: 'true',
+            EMAIL_INGEST_MODE: 'direct',
+            GOOGLE_OAUTH_CLIENT_ID: 'synthetic-client',
+            GOOGLE_OAUTH_CLIENT_SECRET: 'synthetic-secret',
+            BOT_GOOGLE_REFRESH_TOKEN: 'synthetic-disabled-egress',
+          });
+          const scheduleRepo = store
+            ? new FirestoreScheduleRepository(store)
+            : createPostgresScheduleRepository(db);
+          const persistence = store
+            ? createFirestoreExecutionPersistence(store, agentId, space)
+            : {
+                ...createPostgresExecutionPersistence(db),
+                emailSync: createPostgresEmailSyncRepository(db, agentId),
+              };
+          const registry = new ToolRegistry();
+          const embed = vi.fn(async (texts: string[]) =>
+            texts.map(() => Array.from({ length: 1536 }, () => 1)),
+          );
+          const router = {
+            embed,
+            embeddingSpace: async () => space,
+          } as unknown as AgentDeps['router'];
+          const workspace = forbidden<AgentDeps['workspace']>('workspace');
+          const notify = vi.fn(async () => {
+            throw new Error('Unexpected outward notification');
+          });
+          const outOfBandNotifier: OwnerNotifier = { notifyOwner: notify, notifyApprovals: notify };
+          const modules = installModules([googleModule], {
+            config,
+            db,
+            registry,
+            router,
+            workspace,
+            persistence,
+            workspacePrefix: 'test',
+            workspaceRoot: '/tmp/test',
+            repoRoot: '/tmp/test',
+          });
+          const deps: AgentDeps = {
+            config,
+            db,
+            persistence,
+            firestoreStore: store,
+            registry,
+            router,
+            workspace,
+            dispatcher: forbidden('tool dispatcher'),
+            // Only the platform sweep runs. Mail ingress is driven explicitly by the fixture.
+            modules: { ...modules, sweepSteps: [] },
+            outOfBandNotifier,
+          };
+          async function sweep() {
+            const report = store
+              ? await runFirestoreSweep(deps, { clock })
+              : await runPostgresSweep(deps, { clock });
+            if ('ready' in report) {
+              if (!report.ready) throw new Error(report.error);
+              return report.report.schedulesFired;
+            }
+            expect(report.failedSteps).toEqual([]);
+            return report.schedulesFired;
+          }
+
+          async function admit(reference: string, statement: string) {
+            const id = randomUUID();
+            const terms = /^\d{4}-\d{2}-\d{2}$/u.test(statement)
+              ? `Renewal date: ${statement}.`
+              : statement;
+            const body = `Subscription ID: ${reference}.\n${terms}`;
+            const fixtureClient = {
+              configured: () => true,
+              api: async (path: string) => {
+                expect(path).toContain(`/messages/${id}?`);
+                return {
+                  id,
+                  threadId: id,
+                  internalDate: String(now.getTime()),
+                  labelIds: ['INBOX'],
+                  payload: {
+                    headers: [
+                      { name: 'From', value: issuer },
+                      { name: 'Subject', value: 'Subscription update' },
+                      {
+                        name: 'Authentication-Results',
+                        value: 'mx.google.com; dmarc=pass header.from=example.test',
+                      },
+                    ],
+                    mimeType: 'text/plain',
+                    body: { data: Buffer.from(body).toString('base64url') },
+                  },
+                };
+              },
+            };
+            const scoring = async () => ({
+              ok: true,
+              object: {
+                category: 'other',
+                importance: 3,
+                actionable: false,
+                dates: [],
+                reason: 'Synthetic classification',
+              },
+            });
+            const emailDeps = {
+              config,
+              persistence,
+              googleClient: fixtureClient,
+              durableEmailObservers: [
+                {
+                  identity: {
+                    key: 'google.direct-email-routing',
+                    version: 1,
+                    workClass: 'idempotent_db',
+                  },
+                },
+              ],
+              router: { object: scoring },
+              workspace,
+              notifyOwner: notify,
+              observeInboundEmail: notify,
+              operationalReady: async () => true,
+            } as unknown as EmailSyncDeps;
+            expect(
+              await processMessage(
+                emailDeps,
+                agentId,
+                ownerEmail,
+                new Map([[issuer, 'known']]),
+                id,
+              ),
+            ).toBe('triaged');
+            return id;
+          }
+
+          expect(await sweep()).toBe(0);
+          const awareness = await scheduleRepo.getByName(
+            agentId,
+            PROACTIVE_AWARENESS_SCHEDULE.name,
+          );
+          if (awareness)
+            expect(await scheduleRepo.setOwnerEnabled(agentId, awareness.id, false)).toBe(true);
+          const optIn = await scheduleRepo.getByName(agentId, RENEWAL_DIGEST_SCHEDULE.name);
+          expect(optIn).toMatchObject({ enabled: false, nextRunAt: null });
+          if (!optIn) throw new Error('Renewal opt-in missing');
+          const enable = (enabled: boolean) =>
+            scheduleRepo.setOwnerEnabled(agentId, optIn.id, enabled);
+          expect(await enable(true)).toBe(true);
+          expect(await sweep()).toBe(0);
+          const nextRun = async () =>
+            (await scheduleRepo.getByName(agentId, optIn.name))?.nextRunAt?.toISOString();
+          expect(await nextRun()).toBe('2026-01-01T17:00:00.000Z');
+
+          async function runSlot(date: string) {
+            now = new Date(date);
+            // Fixture time jumps omit routine sweeps. Clear their heartbeat so
+            // this run does not simulate an unrelated scheduler outage.
+            const heartbeat = 'scheduler-sweep-heartbeat-v1';
+            if (store) await store.doc('maintenanceCursors', heartbeat).delete();
+            else await db.delete(maintenanceCursors).where(eq(maintenanceCursors.name, heartbeat));
+            expect(await sweep()).toBe(1);
+            const externalEventId = `schedule:${optIn?.id}:${now.toISOString()}`;
+            const matches = store
+              ? (
+                  await store
+                    .collection('tasks')
+                    .where('externalEventId', '==', externalEventId)
+                    .get()
+                ).docs.map((doc) => ({ id: doc.get('id') }))
+              : await db.select().from(tasks).where(eq(tasks.externalEventId, externalEventId));
+            expect(matches).toHaveLength(1);
+            const id = matches[0]?.id;
+            if (typeof id !== 'string') throw new Error('Scheduled task missing');
+            return id;
+          }
+
+          const signalReader = store
+            ? createFirestoreSignalRepository(store)
+            : createPostgresSignalRepository(db);
+          async function readDigest() {
+            const chat = store
+              ? new FirestoreApplicationChatPersistence(store, agentId)
+              : createPostgresApplicationChatPersistence(db);
+            const list = await chat.listConversations(agentId, { archived: false });
+            const notifications = list.conversations.find(({ title }) => title === 'Notifications');
+            if (!notifications) return [];
+            const page = await chat.listMessages(agentId, notifications.id);
+            const saved =
+              page?.messages.filter(({ text }) => text?.startsWith('**Monthly renewals**')) ?? [];
+            if (!saved.length) return [];
+            const reopened = await chat.listMessagesByIds(
+              agentId,
+              notifications.id,
+              saved.map(({ id }) => id),
+            );
+            expect(reopened).toHaveLength(saved.length);
+            const savedFields = ({
+              id,
+              conversationId,
+              taskId,
+              text,
+              parts,
+              createdAt,
+            }: (typeof saved)[number]) => ({ id, conversationId, taskId, text, parts, createdAt });
+            expect(reopened?.map(savedFields)).toEqual(
+              expect.arrayContaining(saved.map(savedFields)),
+            );
+            expect(
+              await chat.listMessagesByIds(
+                randomUUID(),
+                notifications.id,
+                saved.map(({ id }) => id),
+              ),
+            ).toBeNull();
+            return saved;
+          }
+
+          const ledger = async () =>
+            store
+              ? (
+                  await store.collection('proactiveMoments').where('kind', '==', 'renewal').get()
+                ).docs
+                  .map((doc) => doc.get('momentKey') as string)
+                  .sort()
+              : (
+                  await db
+                    .select()
+                    .from(proactiveMoments)
+                    .where(eq(proactiveMoments.kind, 'renewal'))
+                )
+                  .map(({ momentKey }) => momentKey)
+                  .sort();
+          async function withdraw(mail: string) {
+            const ingest = await persistence.emailSync?.ingestRecord(`gmail:${mail}`);
+            if (!ingest?.admittedSourceId) throw new Error('Missing projected withdrawal source');
+            if (store) await store.doc('emailIngest', ingest.id).update({ authenticated: false });
+            else
+              await db
+                .update(emailIngest)
+                .set({ authenticated: false })
+                .where(eq(emailIngest.id, ingest.id));
+          }
+          async function item(
+            mail: string,
+            renewalDate: string | null,
+            effectiveDate: string | null = null,
+          ) {
+            const ingest = await persistence.emailSync?.ingestRecord(`gmail:${mail}`);
+            const current = await signalReader.list({ agentId, kind: 'renewal', asOf: now });
+            const fact = current.find(
+              ({ sourceRefs }) => sourceRefs[0].id === ingest?.admittedSourceId,
+            );
+            if (!fact) throw new Error('Missing projected item');
+            return {
+              signalId: fact.id,
+              sourceId: fact.sourceRefs[0].id,
+              renewalDate,
+              ...(renewalDate === null ? { effectiveDate } : {}),
+              revision: expect.stringMatching(/^[a-f0-9]{64}$/u),
+            };
+          }
+
+          const priceTerms = 'Your annual renewal price will increase from USD 12.00 to USD 15.00.';
+          const priceMail = await admit('SYN-PRICE-01', priceTerms);
+          const controls = [
+            await admit('SYN-QUOTE-01', `> ${priceTerms}`),
+            await admit('SYN-RATE-01', 'Annual renewal price: USD 18.00.'),
+            await admit('SYN-EQUAL-01', 'Price changes from USD 18.00 to USD 18.00.'),
+          ];
+          const firstMail = await admit('SYN-JAN-01', '2026-01-21');
+          const secondMail = await admit('SYN-JAN-02', '2026-01-24');
+          const first = await runSlot('2026-01-01T17:00:00Z');
+          const queued = await persistence.tasks.getTask(first);
+          if (!queued) throw new Error('Missing queued digest');
+          const outcomes = await Promise.all([
+            executeTask(executorDeps(deps, clock), first, queued.queueGeneration),
+            executeTask(executorDeps(deps, clock), first, queued.queueGeneration),
+          ]);
+          expect(outcomes).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ outcome: 'done', detail: 'Renewal digest: 1 saved' }),
+              expect.objectContaining({ outcome: 'not_claimable' }),
+            ]),
+          );
+          const januaryDigest = await readDigest();
+          expect(januaryDigest).toHaveLength(1);
+          const [january] = januaryDigest;
+          expect(january).toMatchObject({
+            taskId: first,
+            createdAt: new Date('2026-01-01T17:00:00Z'),
+            parts: expect.arrayContaining([
+              {
+                type: RENEWAL_DIGEST_MESSAGE_PART,
+                data: {
+                  items: [
+                    await item(priceMail, null),
+                    await item(firstMail, '2026-01-21'),
+                    await item(secondMail, '2026-01-24'),
+                  ],
+                },
+              },
+            ]),
+          });
+          expect(january?.text).toContain(
+            `January 21, 2026.\n\n[Open renewal email](https://mail.google.com/mail/u/0/#all/${firstMail})`,
+          );
+          expect(january?.text).toContain(
+            `January 24, 2026.\n\n[Open renewal email](https://mail.google.com/mail/u/0/#all/${secondMail})`,
+          );
+          expect(january?.text).toContain(
+            `Stated price change: $12.00 USD to $15.00 USD per year\n\nEffective date not stated.\n\n[Open price change email](https://mail.google.com/mail/u/0/#all/${priceMail})`,
+          );
+          for (const control of controls) expect(january?.text).not.toContain(control);
+          expect(await sweep()).toBe(0);
+          expect(await executeTask(executorDeps(deps, clock), first)).toMatchObject({
+            outcome: 'not_claimable',
+          });
+          expect(await ledger()).toEqual(['renewal:digest:2026-01']);
+          expect(await nextRun()).toBe('2026-02-01T17:00:00.000Z');
+
+          const nextMail = await admit('SYN-FEB-01', '2026-03-02');
+          const withdrawnMail = await admit('SYN-FEB-WITHDRAWN', '2026-02-19');
+          const duplicate = await admit('SYN-PRICE-01', priceTerms);
+          const effectiveLine = 'Effective date: 2026-03-12.';
+          const oldPriceLine = 'Price changes from USD 20.00 to USD 23.00.';
+          const correctedLine = 'Price changes from USD 20.00 to USD 24.00.';
+          const oldPrice = await admit('SYN-PRICE-02', `${oldPriceLine}\n${effectiveLine}`);
+          const correctedPrice = await admit('SYN-PRICE-02', `${correctedLine}\n${effectiveLine}`);
+          const ambiguous = [
+            await admit(
+              'SYN-AMBIGUOUS-01',
+              `Price changes from USD 30.00 to USD 31.00.\n${effectiveLine}`,
+            ),
+            await admit(
+              'SYN-AMBIGUOUS-01',
+              `Price changes from USD 30.00 to USD 32.00.\n${effectiveLine}`,
+            ),
+          ];
+          const next = await runSlot('2026-02-01T17:00:00Z');
+          const facts = await signalReader.list({ agentId, kind: 'renewal', asOf: now });
+          for (const [mail, amount, priceChange] of [
+            [oldPrice, 2300, oldPriceLine],
+            [correctedPrice, 2400, correctedLine],
+          ] as const) {
+            const { signalId, sourceId } = await item(mail, null, '2026-03-12');
+            expect(facts.find(({ id }) => id === signalId)).toMatchObject({
+              agentId,
+              kind: 'renewal',
+              renewalDate: null,
+              effectiveDate: '2026-03-12',
+              previousAmountMinor: 2000,
+              newAmountMinor: amount,
+              currency: 'USD',
+              evidence: { priceChange, effectiveDate: effectiveLine, renewalDate: null },
+              sourceRefs: [{ kind: 'email', id: sourceId }],
+            });
+          }
+          await withdraw(oldPrice);
+          await withdraw(withdrawnMail);
+          expect(await executeTask(executorDeps(deps, clock), next)).toMatchObject({
+            outcome: 'done',
+            detail: 'Renewal digest: 1 saved',
+          });
+          const february = await readDigest();
+          expect(february).toHaveLength(2);
+          const nextDigest = february.find(({ taskId }) => taskId === next);
+          expect(nextDigest?.parts).toEqual(
+            expect.arrayContaining([
+              {
+                type: RENEWAL_DIGEST_MESSAGE_PART,
+                data: {
+                  items: [
+                    await item(correctedPrice, null, '2026-03-12'),
+                    await item(nextMail, '2026-03-02'),
+                  ],
+                },
+              },
+            ]),
+          );
+          expect(nextDigest?.text).toContain(nextMail);
+          expect(nextDigest?.text).toContain(
+            `Stated price change: $20.00 USD to $24.00 USD\n\nEffective on March 12, 2026.\n\n[Open price change email](https://mail.google.com/mail/u/0/#all/${correctedPrice})`,
+          );
+          for (const withheld of [withdrawnMail, duplicate, oldPrice, ...ambiguous])
+            expect(nextDigest?.text).not.toContain(withheld);
+          expect(await ledger()).toEqual(['renewal:digest:2026-01', 'renewal:digest:2026-02']);
+
+          const revokedMail = await admit('SYN-MAR-01', '2026-03-21');
+          const march = await runSlot('2026-03-01T17:00:00Z');
+          await withdraw(revokedMail);
+          expect(await executeTask(executorDeps(deps, clock), march)).toMatchObject({
+            outcome: 'done',
+            detail: 'Renewal digest: 0 saved',
+          });
+          expect(await readDigest()).toEqual(february);
+          expect(await ledger()).toEqual(['renewal:digest:2026-01', 'renewal:digest:2026-02']);
+          expect(await nextRun()).toBe('2026-04-01T16:00:00.000Z');
+
+          await admit('SYN-APR-01', '2026-04-21');
+          const paused = await runSlot('2026-04-01T16:00:00Z');
+          expect(await enable(false)).toBe(true);
+          expect(await scheduleRepo.getByName(agentId, optIn.name)).toMatchObject({
+            enabled: false,
+          });
+          expect(await executeTask(executorDeps(deps, clock), paused)).toMatchObject({
+            outcome: 'done',
+            detail: 'Renewal digest quiet (permission unavailable)',
+          });
+          expect(await readDigest()).toEqual(february);
+          expect(notify).not.toHaveBeenCalled();
+          expect(
+            embed.mock.calls
+              .flatMap(([texts]) => texts)
+              .some((text) => text.startsWith('**Monthly renewals**')),
+          ).toBe(false);
+        } finally {
+          resetConfigForTest();
+          await Promise.all([sql?.close(), store && disposeStore(store)]);
+        }
+      },
+      120_000,
+    );
+  }
+});

@@ -14,10 +14,13 @@ import {
   emailIngest,
   emailObserverSources,
   householdHandoffs,
+  lockPostgresBirthdayGiftPreferences,
   lockPostgresPrivacyObservationFence,
+  maintenanceCursors,
   messages,
   postgresPrivacyObservationFence,
   proactiveMoments,
+  readPostgresBirthdayGift,
   readPostgresGroundedBillNomination,
   readPostgresSavedBriefing,
   schedules,
@@ -37,6 +40,8 @@ import type {
   OwnerNoticeRepository,
 } from '@assistant/persistence';
 import {
+  birthdayGiftPart,
+  birthdayGiftReceipt,
   briefingDeliveryFromSource,
   briefingMessageKey,
   eveningDelivery,
@@ -44,6 +49,7 @@ import {
   eveningPublicationKey,
   eveningScheduleIsCurrent,
   eveningSourceIds,
+  giftLocalDay,
   groundedBillMorning,
   householdHandoffAction,
   householdHandoffNoticePart,
@@ -51,6 +57,7 @@ import {
   nextCivilDay,
   ownerLocalDay,
   parseSignal,
+  sameBirthdayGift,
   sameBriefingDelivery,
 } from '@assistant/persistence';
 import {
@@ -695,6 +702,8 @@ export async function ownerNoticeObservationFence(
   return postgresPrivacyObservationFence(store as Db, agentId);
 }
 
+class BriefingBirthdayGiftExpired extends Error {}
+
 /**
  * Publish a notice only if the exact source decisions still qualify. The
  * source reads and message append share one transaction, so a dismissal that
@@ -737,7 +746,9 @@ export async function postOwnerNoticeWithDecisionFence(
   }
 
   const db = store as Db;
-  return db.transaction(async (tx) => {
+  const publication = db.transaction<OwnerNoticeDecisionFenceResult>(async (tx) => {
+    const gift = input.birthdayGift;
+    if (gift) await lockPostgresBirthdayGiftPreferences(tx);
     const currentFence = await lockPostgresPrivacyObservationFence(tx, input.agentId);
     if (currentFence !== input.observationFence)
       throw new Error('Privacy erasure changed during owner notice composition');
@@ -1018,7 +1029,12 @@ export async function postOwnerNoticeWithDecisionFence(
         current?.momentKey !== grounded.bill.momentKey ||
         !groundedBillMorning({ ...grounded.window, now: new Date() });
     }
+    const verifiedGift = gift
+      ? await readPostgresBirthdayGift(tx, input.agentId, gift, new Date())
+      : null;
     const publicationNow = new Date();
+    const inactiveBirthdayGift =
+      gift && (!verifiedGift || !sameBirthdayGift(verifiedGift.reference, gift));
     if (
       handoff &&
       !householdHandoffPublicationCurrent(handoffPlan, input.agentId, handoff, publicationNow)
@@ -1040,10 +1056,12 @@ export async function postOwnerNoticeWithDecisionFence(
       inactiveSuggestionSourceRefs.length ||
       inactiveSecurityIncidents.length ||
       inactiveDeliveryKeys.length ||
+      inactiveBirthdayGift ||
       inactiveGroundedBill
     )
       return {
         status: 'stale',
+        ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
         inactiveSuggestionSourceRefs,
         inactiveSecurityIncidents,
         ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
@@ -1069,6 +1087,9 @@ export async function postOwnerNoticeWithDecisionFence(
           .onConflictDoNothing({ target: [suggestions.agentId, suggestions.sourceRef] })
           .returning({ id: suggestions.id })
       : [];
+    const writeAt = new Date();
+    if (gift && verifiedGift && giftLocalDay(writeAt, verifiedGift.timeZone) !== gift.due)
+      throw new BriefingBirthdayGiftExpired();
     const message = await persistMessage(txDb, {
       conversationId,
       ...(input.taskId ? { taskId: input.taskId } : {}),
@@ -1082,12 +1103,19 @@ export async function postOwnerNoticeWithDecisionFence(
       parts: [
         { type: 'text', text: input.text },
         ...(input.extraParts ?? []),
+        ...(gift ? [birthdayGiftPart(gift)] : []),
         ...(handoff && createdHandoff
           ? [householdHandoffNoticePart(handoff, createdHandoff.id)]
           : []),
       ],
       text: input.text,
     });
+    if (gift && message)
+      await tx.insert(maintenanceCursors).values({
+        name: birthdayGiftReceipt(input.agentId, gift),
+        cursor: message.id,
+        updatedAt: writeAt,
+      });
     for (const candidate of securityIncidentsToCheck) {
       const accepted = await tx
         .update(securityIncidentAttention)
@@ -1132,6 +1160,15 @@ export async function postOwnerNoticeWithDecisionFence(
       conversationId,
       messageId: message.id,
       ...(createdHandoff ? { householdHandoffPublished: true } : {}),
+    } as const;
+  });
+  return publication.catch((error: unknown) => {
+    if (!(error instanceof BriefingBirthdayGiftExpired)) throw error;
+    return {
+      status: 'stale',
+      inactiveBirthdayGift: true,
+      inactiveSuggestionSourceRefs: [],
+      inactiveSecurityIncidents: [],
     } as const;
   });
 }
