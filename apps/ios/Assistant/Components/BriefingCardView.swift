@@ -6,6 +6,10 @@ import SwiftUI
 struct BriefingCardView: View {
     let card: MessageResponseCard.BriefingCard
 
+    @Environment(AppModel.self) private var model: AppModel?
+    @State private var isSyncingPhoneCalendars = false
+    @State private var phoneCalendarSyncResult: PhoneCalendarManualSyncResult?
+
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.conversationViewportWidth) private var conversationViewportWidth
@@ -90,6 +94,69 @@ struct BriefingCardView: View {
         .accessibilityElement(children: .contain)
     }
 
+    @ViewBuilder
+    private func calendarCoverageLine(_ fallback: String) -> some View {
+        if card.offersPhoneCalendarSync, let model {
+            if isSyncingPhoneCalendars {
+                HStack(spacing: 8) {
+                    ProgressView().accessibilityHidden(true)
+                    Text("Syncing iPhone calendars…")
+                }
+                .font(.footnote)
+                .accessibilityIdentifier("assistant.agenda.calendar-sync.progress")
+            } else if case .complete? = phoneCalendarSyncResult {
+                Text("Calendar snapshot synced. Ask again for updated coverage.")
+                    .font(.footnote)
+                    .accessibilityIdentifier("assistant.agenda.calendar-sync.result")
+            } else {
+                let detail: String = switch phoneCalendarSyncResult {
+                case .incomplete: "Snapshot synced with incomplete coverage."
+                case .unconfirmed: "Calendar sync couldn’t be confirmed."
+                default: "Coverage is incomplete."
+                }
+                let canSync = model.canSyncPhoneCalendarsFromAgenda
+                let action = canSync ? "Sync now" : "Open iPhone calendars"
+                Button {
+                    if canSync {
+                        guard !isSyncingPhoneCalendars, !model.phoneCalendarSharing.isWorking,
+                              model.canSyncPhoneCalendarsFromAgenda else { return }
+                        isSyncingPhoneCalendars = true
+                        Task {
+                            let result = await model.refreshPhoneCalendarSharingSnapshot()
+                            phoneCalendarSyncResult = result
+                            isSyncingPhoneCalendars = false
+                            let announcement: String = switch result {
+                            case .complete: "Calendar snapshot synced. Ask again for updated coverage."
+                            case .incomplete: "Snapshot synced with incomplete coverage."
+                            case .unconfirmed: "Calendar sync couldn’t be confirmed."
+                            }
+                            AccessibilityNotification.Announcement(announcement).post()
+                        }
+                    } else {
+                        model.navigationPath.append(.phoneCalendars)
+                    }
+                } label: {
+                    Text("\(Text(detail).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))) \(Text(action).fontWeight(.semibold))")
+                        .font(.footnote)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                .disabled(model.phoneCalendarSharing.isWorking)
+                .accessibilityLabel(action)
+                .accessibilityValue(detail)
+                .accessibilityIdentifier("assistant.agenda.calendar-sync")
+            }
+        } else {
+            Text(fallback)
+                .font(.footnote)
+                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private var calendarAgendaBody: some View {
         let coverageSections = card.sections.filter { section in
             guard card.compactCoverage != nil,
@@ -106,10 +173,7 @@ struct BriefingCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let coverage = card.compactCoverage, !coverage.isEmpty {
-                Text(coverage)
-                    .font(.footnote)
-                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
+                calendarCoverageLine(coverage)
             }
             householdCalendarLink
             ForEach(Array(card.sections.filter { !coverageSections.contains($0) }.enumerated()), id: \.offset) { _, section in
