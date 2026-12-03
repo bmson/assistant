@@ -20,6 +20,8 @@ import { createPostgresGoalRuntimeRepository } from './goal-runtime-repository.j
 import { createPostgresGoogleCalendarConnectionRepository } from './google-calendar-connection-repository.js';
 import { createPostgresGraphRecallRepository } from './graph-recall-repository.js';
 import { createPostgresHistoryRecallRepository } from './history-recall-repository.js';
+import { readPostgresAcceptedHouseholdSuggestion } from './household-handoffs.js';
+import { assertPostgresInstallationOwner } from './installation-owner.js';
 import { createPostgresKnowledgeGraphSyncRepository } from './knowledge-graph-sync-repository.js';
 import { createPostgresMemorySupersedeRepository } from './memory-supersede-repository.js';
 import { createPostgresMemoryToolRepository } from './memory-tool-repository.js';
@@ -34,6 +36,7 @@ import { createPostgresNudgePolicyRepository } from './nudge-policy-repository.j
 import { createPostgresOwnerCardCompilationRepository } from './owner-card-compilation-repository.js';
 import { createPostgresOwnerContextRepository } from './owner-context-repository.js';
 import { createPostgresProactiveCanaryRepository } from './proactive-canaries.js';
+import { createPostgresProfilePeopleReadRepository } from './profile-people-read-repository.js';
 import { createPostgresRecallMetricsRepository } from './recall-metrics-repository.js';
 import { createPostgresRecallSurfacingRepository } from './recall-surfacing-repository.js';
 import { createPostgresSkillContextRepository } from './skill-context-repository.js';
@@ -49,6 +52,10 @@ export function createPostgresExecutionPersistence(db: Db): ExecutionPersistence
     driver: 'postgres',
     proactiveCanaries: createPostgresProactiveCanaryRepository(db),
     googleCalendarConnection: createPostgresGoogleCalendarConnectionRepository(db),
+    listHouseholdCalendarContacts: async (agentId) => {
+      if ((await assertPostgresInstallationOwner(db)) !== agentId) return [];
+      return createPostgresProfilePeopleReadRepository(db, agentId).listContacts();
+    },
     conversationSearch: createPostgresConversationSearchRepository(db),
     tasks: createPostgresTaskRepository(db),
     costs: createPostgresCostRepository(db),
@@ -61,6 +68,7 @@ export function createPostgresExecutionPersistence(db: Db): ExecutionPersistence
     toolExecution: createPostgresToolExecutionRepository(db),
     executionContext: createPostgresExecutionContextRepository(db),
     executionJobs: createPostgresExecutionJobRepository(db),
+    readAcceptedHouseholdSuggestion: (input) => readPostgresAcceptedHouseholdSuggestion(db, input),
     executionEvidence: createPostgresExecutionEvidenceRepository(db),
     ownerContext: createPostgresOwnerContextRepository(db),
     ownerCardCompilation: createPostgresOwnerCardCompilationRepository(db),

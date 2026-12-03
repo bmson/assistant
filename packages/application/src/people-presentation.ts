@@ -12,6 +12,8 @@
  * "Since 2019", never "6 years" — the source never said which day.
  */
 
+import { type BirthdayDate, validBirthdayDate } from '@assistant/persistence';
+
 /** Coarse buckets the directory groups by. Not stored; derived on read. */
 export type PersonGroup = 'family' | 'work' | 'friends' | 'other';
 
@@ -62,10 +64,11 @@ const DAY = 86_400_000;
  * computing it from the day count keeps this function in step with
  * `nextAnnualOccurrence` instead of re-deriving the roll-over rule.
  */
-export function turningAge(birthYear: number | null, daysUntil: number, now: Date): number | null {
-  if (birthYear === null) return null;
+export function turningAge(birthday: BirthdayDate, daysUntil: number, now: Date): number | null {
+  if (birthday.year == null || !validBirthdayDate(birthday, now)) return null;
   const next = new Date(now.getTime() + daysUntil * DAY);
-  return next.getUTCFullYear() - birthYear;
+  const age = next.getUTCFullYear() - birthday.year;
+  return age >= 0 && age <= 110 ? age : null;
 }
 
 /**
