@@ -609,6 +609,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(fixture.article.mock.calls).toEqual([[articleUrl], [articleUrl], [articleUrl]]);
         expect(fixture.search).toHaveBeenCalledTimes(5);
         expect(fixture.get).toHaveBeenCalledTimes(6);
+        const searchBeforeDigest = await choice();
+        expect(searchBeforeDigest).toMatchObject({ enabled: false, query, count: 2 });
         expect(await sideEffects()).toEqual(initialEffects);
         const evidence = process.env.B7_SEARCH_EVIDENCE_DIR;
         if (evidence) {
@@ -653,6 +655,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           agentId,
           act,
           savedRevision,
+          settingsPage: page,
           authenticate: () => authenticate(store ? 4 : 3),
           resetConfig: resetConfigForTest,
         });

@@ -23,17 +23,44 @@ export const savedNewsSearchChoice = z.object({
 export const savedNewsSearchGrant = savedNewsSearchChoice.extend({
   revision: z.uuid(),
   ownerScope: z.string().nullable(),
+  briefingConsent: z
+    .object({ revision: z.uuid(), enabled: z.boolean() })
+    .optional()
+    .catch(undefined),
 });
 
 export type SavedNewsSearchGrant = z.infer<typeof savedNewsSearchGrant>;
 
 export interface SavedNewsSearchRepository {
   readSavedNewsSearch(agentId: string, scheduleId?: string): Promise<SavedNewsSearchGrant | null>;
+  setSavedNewsBriefingConsent(
+    agentId: string,
+    searchRevision: string,
+    priorConsentRevision: string | null,
+    consent: NonNullable<SavedNewsSearchGrant['briefingConsent']>,
+  ): Promise<boolean>;
   saveNewsSearch(
     agentId: string,
     expectedRevision: string | null,
     grant: SavedNewsSearchGrant,
   ): Promise<boolean>;
+}
+
+export function updateSavedNewsBriefingConsent(
+  row: { enabled: boolean; taskTemplate: unknown } | null | undefined,
+  searchRevision: string,
+  priorConsentRevision: string | null,
+  consent: NonNullable<SavedNewsSearchGrant['briefingConsent']>,
+): SavedNewsSearchGrant | null {
+  const grant = newsSearchFromTemplate(row?.taskTemplate);
+  if (
+    !row?.enabled ||
+    !grant?.ownerScope ||
+    grant.revision !== searchRevision ||
+    (grant.briefingConsent?.revision ?? null) !== priorConsentRevision
+  )
+    return null;
+  return { ...grant, briefingConsent: consent };
 }
 
 export function savedNewsSearchTemplate(grant: SavedNewsSearchGrant) {
@@ -56,6 +83,7 @@ export function savedNewsSearchOccurrence(trigger: unknown) {
         scheduleId: z.uuid(),
         occurrenceId: z.string(),
         newsSearchRevision: z.uuid(),
+        newsBriefingConsentRevision: z.uuid().optional(),
         taintedOrigin: z.literal(false).optional(),
       }),
     })

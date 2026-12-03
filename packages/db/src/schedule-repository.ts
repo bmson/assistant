@@ -23,6 +23,7 @@ import {
   scheduleCanRun,
   scheduleMatches,
   scheduleTime,
+  updateSavedNewsBriefingConsent,
   validateScheduleCreate,
   WEEKLY_REVIEW_TEMPLATE_KEY,
 } from '@assistant/persistence';
@@ -174,6 +175,34 @@ export function createPostgresScheduleRepository(
       if (scheduleId && row?.id !== scheduleId) return null;
       const grant = newsSearchFromTemplate(row?.taskTemplate);
       return grant && !row?.enabled ? { ...grant, ownerScope: null } : grant;
+    },
+
+    async setSavedNewsBriefingConsent(agentId, searchRevision, priorConsentRevision, consent) {
+      return db.transaction(async (tx) => {
+        const [candidate] = await tx
+          .select({ id: schedules.id })
+          .from(schedules)
+          .where(and(eq(schedules.agentId, agentId), eq(schedules.name, SAVED_NEWS_SEARCH)));
+        if (!candidate) return false;
+        await lockSchedule(tx, candidate.id);
+        const row = await lockedSchedule(tx, candidate.id);
+        if (row?.agentId !== agentId || row.name !== SAVED_NEWS_SEARCH) return false;
+        const grant = updateSavedNewsBriefingConsent(
+          row,
+          searchRevision,
+          priorConsentRevision,
+          consent,
+        );
+        if (!grant) return false;
+        await tx
+          .update(schedules)
+          .set({
+            taskTemplate: { ...(row.taskTemplate as object), newsSearch: grant },
+            updatedAt: sql`now()`,
+          })
+          .where(eq(schedules.id, row.id));
+        return true;
+      });
     },
 
     async saveNewsSearch(agentId, expectedRevision, grant) {

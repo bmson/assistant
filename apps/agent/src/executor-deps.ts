@@ -13,6 +13,7 @@ import {
   createPostgresHouseholdCalendarConsentRepository,
   createPostgresSavedPlacesRepository,
   createPostgresScheduleRepository,
+  postgresNewsClock,
 } from '@assistant/db';
 import {
   assertFirestoreInstallationOwner,
@@ -115,7 +116,7 @@ function savedNewsSearchForAgent(deps: AgentDeps) {
         latest?.status === 'running' &&
         latest.leaseToken === task.leaseToken &&
         !!latest.lockedUntil &&
-        latest.lockedUntil.getTime() > Date.now()
+        latest.lockedUntil > (store ? store.now() : await postgresNewsClock(db))
       );
     },
   });

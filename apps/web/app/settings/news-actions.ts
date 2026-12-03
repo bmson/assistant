@@ -89,18 +89,31 @@ export async function changeSavedNewsSearch(
 ): Promise<string> {
   await requireOwner();
   const command = readText(form, 'command');
-  if (command !== 'save' && command !== 'enable' && command !== 'disable')
+  const briefingOn = command === 'briefing-on';
+  const briefingOff = command === 'briefing-off';
+  if (
+    command !== 'save' &&
+    command !== 'enable' &&
+    command !== 'disable' &&
+    !briefingOn &&
+    !briefingOff
+  )
     return 'Choose an action for the saved search.';
   try {
-    const updated = await (await savedNewsSearchSettings()).edit(
-      readText(form, 'revision') || null,
-      command,
-      {
-        topic: readText(form, 'topic'),
-        query: readText(form, 'query'),
-        count: Number(readText(form, 'count')),
-      },
-    );
+    const service = await savedNewsSearchSettings();
+    const revision = readText(form, 'revision');
+    const updated =
+      briefingOn || briefingOff
+        ? await service.setBriefingConsent(
+            revision,
+            readText(form, 'briefingRevision') || null,
+            briefingOn,
+          )
+        : await service.edit(revision || null, command, {
+            topic: readText(form, 'topic'),
+            query: readText(form, 'query'),
+            count: Number(readText(form, 'count')),
+          });
     revalidatePath('/settings');
     return updated
       ? 'Saved search settings updated.'

@@ -15,6 +15,24 @@ function storyIdentity(item: { title: string; url: string | null }) {
   return articleLink(item) ?? normalized(item.title);
 }
 
+function termPattern(term: string) {
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${escaped}(?![\\p{L}\\p{M}\\p{N}])`, 'u');
+}
+
+export function selectObservedNewsStory(
+  story: NewsBriefingStory,
+  previouslyPublished: ReadonlyArray<Pick<NewsBriefingStory, 'title' | 'url'>>,
+): NewsBriefingStory[] {
+  const term = normalized(story.reason.value);
+  const identity = storyIdentity(story);
+  return term &&
+    termPattern(term).test(normalized(story.title)) &&
+    !previouslyPublished.some((prior) => storyIdentity(prior) === identity)
+    ? [story]
+    : [];
+}
+
 export function selectNewsStories(
   items: NewsFeedItem[],
   profile: { topics: string[]; places: string[] },
@@ -31,13 +49,7 @@ export function selectNewsStories(
       if (term && !choices.has(term)) choices.set(term, { kind, value });
     }
   }
-  const rules = [...choices].map(([term, reason]) => {
-    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return {
-      pattern: new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${escaped}(?![\\p{L}\\p{M}\\p{N}])`, 'u'),
-      reason,
-    };
-  });
+  const rules = [...choices].map(([term, reason]) => ({ pattern: termPattern(term), reason }));
   const previous = new Set(previouslyPublished.map(storyIdentity));
   const candidates = items.flatMap((item) => {
     if (previous.has(storyIdentity(item))) return [];
