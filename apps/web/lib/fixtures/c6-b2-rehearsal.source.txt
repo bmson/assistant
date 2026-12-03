@@ -1,0 +1,119 @@
+// Copied into a local archive of B2 fd057f9f by the qualification test.
+import { createDb } from './packages/db/src/client.ts';
+import { createPostgresGoogleCalendarConnectionRepository } from './packages/db/src/google-calendar-connection-repository.ts';
+import { createFirestoreGoogleCalendarConnectionRepository } from './packages/firestore/src/google-calendar-connections.ts';
+import { createInstallationStore } from './packages/firestore/src/store.ts';
+import { createGoogleCalendarConnectionService } from './packages/application/src/google-calendar-connection.ts';
+import { createGoogleHouseholdCalendarService } from './packages/application/src/google-household-calendar.ts';
+import { getGoogleCalendarAccessToken } from './packages/core/src/google-calendar-oauth.ts';
+import { GOOGLE_CALENDAR_READ_SCOPE, GOOGLE_CALENDAR_WRITE_SCOPE } from './packages/persistence/src/google-calendar-connection.ts';
+
+const env = process.env;
+if (env.NODE_ENV !== 'test') throw new Error('Rehearsal requires a synthetic local target');
+const [driver, owner, action, callbackState] = process.argv.slice(2);
+const source = 'family@example.test';
+const work = 'work@example.test';
+const pgUrl = new URL(env.TEST_DATABASE_URL!);
+if (pgUrl.hostname !== '127.0.0.1' || !pgUrl.pathname.endsWith('_test'))
+  throw new Error('Rehearsal requires disposable PostgreSQL');
+if (!/^127\.0\.0\.1:\d+$/.test(env.FIRESTORE_EMULATOR_HOST ?? ''))
+  throw new Error('Rehearsal requires local Firestore');
+const store = driver === 'firestore'
+  ? createInstallationStore({ projectId: env.GCP_PROJECT!, installationId: env.ASSISTANT_WORKSPACE_ID! })
+  : null;
+const db = store ? null : createDb(pgUrl.href);
+const repository = store
+  ? createFirestoreGoogleCalendarConnectionRepository(store)
+  : createPostgresGoogleCalendarConnectionRepository(db!);
+
+const config = { clientId: 'fixture', clientSecret: 'fixture', callbackUrl: 'https://fixture.example.test/callback' };
+const now = new Date('2026-11-26T10:00:00Z');
+const current = await repository.get(owner!);
+const selected = current?.connection;
+if (!selected && action !== 'replace') throw new Error('Expected a fixture connection');
+const calls: string[] = [];
+const oldPicker = createGoogleHouseholdCalendarService(repository, () => ({
+  roster: async () => ({ complete: true, calendars: [
+    { id: source, name: 'Family', accessRole: 'owner', primary: true },
+    { id: work, name: 'Work', accessRole: 'reader', primary: false },
+  ] }),
+  details: async ({ id }) => {
+    calls.push('detail:' + id);
+    return { rows: [], complete: true };
+  },
+  busy: async (calendars) => {
+    calls.push('busy:' + calendars.map(({ id }) => id).join(','));
+    return { rows: [], complete: true };
+  }
+}), true);
+let nonce = '';
+const fetcher: typeof fetch = async (raw, init) => {
+  const url = new URL(String(raw));
+  if (url.hostname === 'oauth2.googleapis.com' && url.pathname === '/token') {
+    const grant = new URLSearchParams(String(init?.body)).get('grant_type');
+    return Response.json({
+      access_token: 'fixture-new-access',
+      expires_in: 3600,
+      refresh_token: 'fixture-new-refresh',
+      id_token: 'fixture-id',
+      scope: ['openid', 'email', GOOGLE_CALENDAR_READ_SCOPE,
+        ...(action === 'upgrade' ? [GOOGLE_CALENDAR_WRITE_SCOPE] : [])].join(' '),
+      token_type: 'Bearer',
+      grant,
+    });
+  }
+  if (url.hostname === 'oauth2.googleapis.com' && url.pathname === '/revoke') return new Response(null);
+  if (url.hostname === 'www.googleapis.com') return Response.json({ kind: 'calendar#calendarList', items: [] });
+  throw new Error('Unexpected provider request');
+};
+const oldOAuth = createGoogleCalendarConnectionService({
+  repository, config, now: () => now, writeContractReady: true, fetcher,
+  verifyIdentity: async () => ({
+    sub: action === 'replace' || action === 'wrong-account' ? 'different-owner-account' : 'fixture-subject',
+    email: 'personal@example.test', email_verified: true, nonce,
+  }),
+});
+try {
+  let result: unknown;
+  if (action === 'picker') {
+    const setup = await oldPicker.setup(owner!, true);
+    const preview = await oldPicker.preview(owner!, {
+      connectionId: setup.connectionId, revision: setup.revision,
+      timeMin: now.toISOString(), timeMax: '2026-11-27T00:00:00Z',
+    }, true);
+    result = { revision: setup.revision, ready: setup.state, preview: preview.complete, calls };
+  } else if (action === 'edit') {
+    const setup = await oldPicker.setup(owner!, true);
+    result = await oldPicker.save(owner!, {
+      connectionId: setup.connectionId, revision: setup.revision,
+      choices: [{ id: source, purpose: 'activity' }, { id: work, purpose: 'work_free_busy' }],
+    }, true);
+  } else if (action === 'refresh') {
+    const refresh = await getGoogleCalendarAccessToken({ repository, ownerId: owner!, config,
+      expectedConnectionId: selected!.id, forceRefresh: true, now: () => now, fetcher });
+    result = { refreshed: refresh.accessToken === 'fixture-new-access', connectionId: refresh.connectionId };
+  } else if (action === 'disconnect') {
+    await oldOAuth.disconnect(owner!);
+    result = { disconnected: !(await repository.get(owner!))?.connection };
+  } else if (action === 'start') {
+    const pending = await oldOAuth.connect(owner!);
+    result = { state: new URL(pending.authorizationUrl).searchParams.get('state') };
+  } else if (action === 'resume') {
+    const callback = await oldOAuth.callback(new URLSearchParams({ state: callbackState!, code: 'fixture' }));
+    result = { accepted: callback.accepted };
+  } else {
+    const pending = await oldOAuth.connect(owner!, action === 'upgrade' ? 'calendarWrite' : undefined);
+    const url = new URL(pending.authorizationUrl);
+    nonce = url.searchParams.get('nonce') ?? '';
+    const params = new URLSearchParams({ state: url.searchParams.get('state') ?? '',
+      ...(action === 'deny' ? { error: 'access_denied' } : { code: 'fixture' }) });
+    const first = await oldOAuth.callback(params);
+    const replay = await oldOAuth.callback(params);
+    const state = await repository.get(owner!);
+    result = { first, replay, outcome: state?.flow?.outcome, id: state?.connection?.id };
+  }
+  process.stdout.write(JSON.stringify(result));
+} finally {
+  await store?.db.terminate();
+  await db?.$client.end();
+}

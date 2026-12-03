@@ -34,11 +34,13 @@ import {
   deliveryMorning,
   type ExecutionPersistence,
   groundedBillMorning,
+  type HouseholdHandoffPublication,
   type OwnerNoticeDecisionFenceResult,
   parseSignal,
   resolveBookingLocalDateTime,
   type SecurityIncidentAttentionCandidate,
 } from '@assistant/persistence';
+import { parseCalendarSubjectAttribution } from '@assistant/persistence/calendar-household-day';
 import { and, desc, eq, gt, gte, isNull, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
@@ -96,6 +98,7 @@ import {
   presentationOccurrenceGroups,
   verifiedOwnerParticipation,
 } from './calendar-relationship.js';
+import { type HouseholdHandoffReader, householdAgendaEvents } from './household-conflict.js';
 import {
   hasVerifiedEventStart,
   OUTDOOR_FORECAST_HOURS,
@@ -208,6 +211,7 @@ export interface BriefingCalendarEvent {
   /** Raw "email (responseStatus)" strings, as the calendar adapter renders them. */
   attendees?: readonly string[];
   links?: readonly unknown[];
+  subjectAttribution?: unknown;
 }
 
 export interface BriefingCalendarWindow {
@@ -221,6 +225,12 @@ export type BriefingCalendarReader = (window: {
   /** The owning agent scopes any locally shared phone calendars. */
   agentId?: string;
 }) => Promise<BriefingCalendarWindow>;
+
+export type BriefingHouseholdAgendaReader = (window: {
+  timeMin: Date;
+  timeMax: Date;
+  agentId: string;
+}) => Promise<unknown>;
 
 /** A point read is independent of the current calendar window. Null proves no cancellation. */
 export type CalendarEventReader = (input: {
@@ -479,6 +489,40 @@ export type CalendarConflictResults = CalendarConflict[] & {
   conflictCount: number;
   detailsOmitted: boolean;
 };
+
+function findHouseholdSetupConflict(
+  agenda: unknown,
+  timeZone: string,
+): BriefingListItem | undefined {
+  const events = householdAgendaEvents(agenda);
+  if (!events) return undefined;
+  const timed = events.filter(
+    ({ start, end }) => /(?:Z|[+-]\d{2}:\d{2})$/.test(start) && /(?:Z|[+-]\d{2}:\d{2})$/.test(end),
+  );
+  function subject(group: BriefingCalendarEvent[]) {
+    const people = group.map((event) => {
+      const attribution = parseCalendarSubjectAttribution(event.subjectAttribution);
+      return attribution?.state === 'attributed' && attribution.people.length === 1
+        ? attribution.people[0]
+        : undefined;
+    });
+    const first = people[0];
+    return first && people.every((person) => person?.id === first.id) ? first : undefined;
+  }
+  for (const pair of findConflicts(timed, timeZone)) {
+    if (pair.sourceIdentityDisagreement || isCalendarAdvisoryRelationship(pair.relationship))
+      continue;
+    const left = subject(pair.a);
+    const right = subject(pair.b);
+    if (!left || !right || left.id === right.id) continue;
+    return {
+      title: `${calendarConflictSummarySideLabel(pair.a)} overlaps ${calendarConflictSummarySideLabel(pair.b)}`,
+      detail:
+        'Open Settings → Household driving to confirm the appointments, shared availability and trip origins.',
+    };
+  }
+  return undefined;
+}
 
 function calendarConflictSideLabel(events: BriefingCalendarEvent[]): string {
   return [
@@ -1019,6 +1063,7 @@ async function briefingInputsFromSql(
             eq(approvals.status, 'pending'),
             gt(approvals.expiresAt, now),
             isNull(taskTable.archivedAt),
+            sql`(${taskTable.trigger}->'payload'->>'householdHandoffRef') IS NULL`,
           ),
         )
         .limit(10),
@@ -1176,6 +1221,8 @@ export async function runBriefing(
     calendarReader?: BriefingCalendarReader;
     outdoorCalendarReader?: OutdoorCalendarReader;
     outdoorVenue?: OutdoorVenueDependencies;
+    householdAgendaReader?: BriefingHouseholdAgendaReader;
+    householdHandoffReader?: HouseholdHandoffReader;
     calendarCancellationEnabled?: boolean;
     notifyOwner?: ProactiveNotifier;
     heartbeat?: () => Promise<void>;
@@ -1294,12 +1341,19 @@ export async function runBriefing(
       timeMax: new Date(now.getTime() + OUTDOOR_FORECAST_HOURS * 3600 * 1000),
       agentId: agent.id,
     };
+    const householdAgendaPromise = deps
+      .householdAgendaReader?.({
+        timeMin: now,
+        timeMax: new Date(now.getTime() + CALENDAR_WINDOW_HOURS * 3600 * 1000),
+        agentId: agent.id,
+      })
+      .catch(() => null);
     const outdoorCalendarPromise = deps
       .outdoorCalendarReader?.(outdoorWindow)
       .catch(() => ({ events: [], complete: false }));
 
-    const [inputs, calendar, outdoorCalendar, openSuggestionRows, deliveryRows] = await Promise.all(
-      [
+    const [inputs, calendar, outdoorCalendar, openSuggestionRows, deliveryRows, householdAgenda] =
+      await Promise.all([
         portable
           ? portable.briefing.inputs(agent.id, {
               since,
@@ -1315,12 +1369,14 @@ export async function runBriefing(
         listOpenSuggestions(portable?.suggestions ?? db, agent.id, {
           limit: MAX_OPEN_SUGGESTIONS,
           now,
+          // A previous handoff is not evidence that its participant still shares.
+          excludeOrigin: 'household_handoff',
         }),
         portable
           ? portable.briefing.deliveries(agent.id, now, agent.timezone)
           : briefingDeliveriesFromSql(db, agent.id, now, agent.timezone),
-      ],
-    );
+        householdAgendaPromise,
+      ]);
     let deliveries = [
       ...new Map(deliveryRows.map((delivery) => [delivery.momentKey, delivery])).values(),
     ];
@@ -1490,6 +1546,11 @@ export async function runBriefing(
     const conflicts = displayOverlaps.filter(
       (overlap) => !isCalendarAdvisoryRelationship(overlap.relationship),
     );
+    const householdOverlap = findHouseholdSetupConflict(householdAgenda, agent.timezone);
+    let handoff = householdOverlap
+      ? await deps.householdHandoffReader?.(agent.id, agent.timezone, now).catch(() => null)
+      : null;
+    const householdSetupConflict = handoff ? null : householdOverlap;
     // Salience is judged against the owner's own addresses so an unanswered
     // invitation can be told from one they already accepted, and an in-house
     // organizer from an outside one.
@@ -1640,7 +1701,7 @@ export async function runBriefing(
     result.upcoming = upcoming.length;
     result.bookingCancellations = cancelledBookingProposals.length;
     result.calendarEvents = calendar?.events.length ?? 0;
-    result.calendarConflicts = overlaps.conflictCount;
+    result.calendarConflicts = Math.max(overlaps.conflictCount, Number(!!householdOverlap));
     result.calendarSalient = salient.length;
     result.goalDeltas = goalDeltas.length;
     result.watchHits = watchHits.length;
@@ -1663,6 +1724,8 @@ export async function runBriefing(
     }
 
     const lines: string[] = [];
+    if (householdSetupConflict)
+      lines.push('Two household appointments overlap. The driving plan still needs confirmation.');
     for (const [title, items] of [
       ['People and important dates', life.occasions],
       ['Commitments to follow through', life.commitments],
@@ -1951,6 +2014,9 @@ export async function runBriefing(
               calendarOverlapBriefingItems(conflicts, overlaps.conflictCount, agent.timezone),
             )
           : undefined,
+        householdSetupConflict
+          ? listSection('attention', 'Household driving', [householdSetupConflict])
+          : undefined,
         weatherSection(weatherResponseCards(ambient)[0]),
         listSection('upcoming', 'People and important dates', life.occasions),
         listSection('attention', 'Commitments to follow through', life.commitments),
@@ -2074,6 +2140,12 @@ export async function runBriefing(
       result.suggested += 1;
     }
 
+    const discardHandoff = () => {
+      handoff = null;
+      result.calendarConflicts = overlaps.conflictCount;
+      result.composedFallback = true;
+      lead = briefingHeadline(result);
+    };
     let conversationId: string | null = null;
     let publicationReceipt: { messageId?: string; replayed?: boolean } | null = null;
     for (let publishAttempt = 0; publishAttempt < 3; publishAttempt += 1) {
@@ -2082,7 +2154,30 @@ export async function runBriefing(
         result.outcome = { kind: 'aborted' };
         return result;
       }
-      if (outdoorCalendar) {
+      if (handoff && !(await handoff.isPublicationCurrent().catch(() => false))) {
+        discardHandoff();
+        if (deliveries.length === 0 && !groundedBill && !hasOtherNews(claimedSecurity.length)) {
+          await settleSecurity('unknown');
+          result.outcome = quietOutcome;
+          return result;
+        }
+      }
+      const handoffPublication: HouseholdHandoffPublication | undefined = handoff
+        ? {
+            planRevision: handoff.planRevision,
+            sourceRef: `household-handoff:${handoff.revision}`,
+            deadline: handoff.deadline,
+            summary: handoff.summary,
+            actionLabel: handoff.actionLabel,
+            details: handoff.details,
+          }
+        : undefined;
+      if (occurrenceExpired()) {
+        await settleSecurity('unknown');
+        result.outcome = { kind: 'aborted' };
+        return result;
+      }
+      if (outdoorCalendar || result.composedFallback) {
         // Authority can change while proposals are saved or between fenced publication attempts.
         sections = await buildSections(true);
         if (occurrenceExpired()) {
@@ -2107,8 +2202,10 @@ export async function runBriefing(
             : {}),
           now,
           observationFence,
+          ...(handoffPublication ? { householdHandoff: handoffPublication } : {}),
           suggestionSourceRefs: [
             ...new Set([
+              ...proposalSourceById.values(),
               ...upcoming.map((entry) => entry.sourceRef),
               ...cancelledBookingProposals.map((entry) => entry.sourceRef),
               ...openSuggestions.map((entry) => entry.sourceRef),
@@ -2131,6 +2228,7 @@ export async function runBriefing(
       }
       if (publication.status === 'posted') {
         conversationId = publication.conversationId;
+        if (publication.householdHandoffPublished) result.suggested += 1;
         publicationReceipt = publication;
         break;
       }
@@ -2139,6 +2237,8 @@ export async function runBriefing(
       const inactiveDeliveries = new Set(publication.inactiveDeliveryKeys);
       deliveries = deliveries.filter((delivery) => !inactiveDeliveries.has(delivery.momentKey));
       const inactiveRefs = new Set(publication.inactiveSuggestionSourceRefs);
+      const handoffWentStale = handoffPublication && inactiveRefs.has(handoffPublication.sourceRef);
+      if (handoffWentStale) discardHandoff();
       const inactiveSecurity = new Set(
         publication.inactiveSecurityIncidents.map(
           (candidate) => `${candidate.incidentId}:r${candidate.revision}`,
