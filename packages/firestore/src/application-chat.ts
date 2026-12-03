@@ -5,6 +5,7 @@ import type {
   ApplicationChatHydrationState,
   ApplicationChatMessage,
   ApplicationChatPersistence,
+  BirthdayGiftReference,
   Records,
   TaskLease,
 } from '@assistant/persistence';
@@ -38,6 +39,7 @@ import {
   withChatAdmissionPhase,
 } from '@assistant/persistence';
 import { type Query, type QueryDocumentSnapshot, Timestamp } from '@google-cloud/firestore';
+import { resolveFirestoreBirthdayGift } from './birthday-gift-idea.js';
 import { conversationDocument } from './conversation-document.js';
 import { FirestoreExecutionEvidenceRepository } from './execution-evidence.js';
 import { assertFirestoreInstallationOwner } from './installation-owner.js';
@@ -213,6 +215,17 @@ export class FirestoreApplicationChatPersistence implements ApplicationChatPersi
     readonly store: InstallationStore,
     private readonly configuredAgentId?: string,
   ) {}
+
+  async resolveBirthdayGift(
+    agentId: string,
+    messageId: string,
+    reference: BirthdayGiftReference,
+    now: Date,
+  ) {
+    if ((await assertFirestoreInstallationOwner(this.store, this.configuredAgentId)) !== agentId)
+      return null;
+    return resolveFirestoreBirthdayGift(this.store, agentId, messageId, reference, now);
+  }
 
   async privacyObservationGeneration(agentId: string): Promise<string | null> {
     if (agentId !== this.configuredAgentId)
