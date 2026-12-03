@@ -679,12 +679,23 @@ export function getEstimatedCostApprovalService() {
   });
 }
 
+export function getPostgresPersonAgendaPeople(ownerId: string) {
+  return createPostgresProfilePeopleReadRepository(getDb(), ownerId, undefined, {
+    browseOnly: true,
+  });
+}
+
 /**
  * The owner's timezone (from the agent row), for rendering local timestamps.
  * cache() dedupes it to one query per request across all server components.
  * Falls back to UTC if the agent can't be read.
  */
-export const getAgentTimezone = cache(async (): Promise<string> => {
+export const getAgentTimezone = cache(async (required = false): Promise<string> => {
+  if (required) {
+    return loadConfig().PERSISTENCE_DRIVER === 'firestore'
+      ? getFirestoreChatApplication().getAgentTimezone()
+      : (await getAgent(getDb())).timezone || 'UTC';
+  }
   if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
     try {
       return await getFirestoreChatApplication().getAgentTimezone();
