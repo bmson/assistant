@@ -10,6 +10,7 @@ import {
   embeddingSpaceIdentityKey,
   findCardForm,
   googleCalendarConnectionAfterMigration,
+  householdAttributionAfterRestore,
   householdHandoffAfterTransfer,
   type MigrationBundle,
   type MigrationRecord,
@@ -470,6 +471,9 @@ function materialize(
   );
   if (record.table === 'signals') return portableSignal(record);
   if (record.table === 'mcp_connections') delete data.oauthState;
+  if (record.table === 'google_household_attribution') {
+    data.settings = householdAttributionAfterRestore(data.settings, String(data.agentId));
+  }
   if (record.table === 'google_calendar_connections') {
     data.state = googleCalendarConnectionAfterMigration(data.state, String(data.agentId));
   }
