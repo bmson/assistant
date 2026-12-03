@@ -101,16 +101,16 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | B8  | HealthKit sleep and activity (opt-in)                                  | 4     | L    | G2         | open                                                          |
 | B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | open                                                          |
 | C1  | Typed `signals` store                                                  | 2     | L    | —          | invoice/payment contract in review                            |
-| C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (#910, plus authenticated practice-change evidence) |
+| C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (invitation admission and response evidence)        |
 | C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | open                                                          |
 | C4  | People cleanup                                                         | 1     | M    | —          | merged (#1000: chat and extraction identity safeguards)       |
 | C5  | Rebuild occasions                                                      | 1     | M    | C4         | in progress (family date review merged, owner check open)     |
-| C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | open                                                          |
+| C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | in review (separate household attribution)                    |
 | C7  | Time-off and coverage model                                            | 2     | M    | C6         | open                                                          |
 | C8  | Relationship cadence                                                   | 4     | M    | C4         | open                                                          |
 | D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1         | open                                                          |
 | D2  | 14-day change detection and change digest                              | 3     | M    | D1         | open                                                          |
-| D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | dormant schema-146 foundation in local review                 |
+| D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | in review (ordinary briefing and approved handoff)            |
 | D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | open                                                          |
 | D5  | Weather impact on outdoor events                                       | 3     | M    | B6, D1     | in review                                                     |
 | D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | open                                                          |
@@ -132,7 +132,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | E8  | Actionable push notifications                                          | 4     | M    | E4         | open                                                          |
 | E9  | More shows only meaningful automations                                 | 3     | S    | A10        | in review (native Automations list)                           |
 | F1  | Tools: `memory.forget`, `contacts.update`, `occasions.update`/`delete` | 2     | M    | —          | open (recoverable named occasion edits and deletes in chat)   |
-| F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in progress (digest lifecycle)                                |
+| F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in progress (digests and inbox topic watches)                 |
 | F3  | Reply integrity                                                        | 2     | M    | A4         | open                                                          |
 | F4  | Dictated email bodies stay verbatim                                    | 2     | S    | —          | open                                                          |
 | F5  | Follow-up context and spoken register                                  | 5     | M    | A15        | open                                                          |

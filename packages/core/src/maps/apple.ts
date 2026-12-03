@@ -372,6 +372,7 @@ export async function appleDirections(input: {
   now?: Date;
   fetchImpl?: MapsFetch;
   signal?: AbortSignal;
+  beforeDirectionsRequest?: () => Promise<void>;
 }): Promise<DirectionsResult | { error: string }> {
   const fetchImpl = input.fetchImpl ?? fetch;
   const token = await accessToken(input.credentials, fetchImpl, input.signal);
@@ -390,6 +391,7 @@ export async function appleDirections(input: {
     params.set('arrivalDate', input.arriveBy.toISOString().replace(/\.\d+Z$/, 'Z'));
   else if (input.departAt)
     params.set('departureDate', input.departAt.toISOString().replace(/\.\d+Z$/, 'Z'));
+  await input.beforeDirectionsRequest?.();
   const response = await fetchImpl(`${API}/directions?${params}`, {
     headers: { authorization: `Bearer ${token}` },
     signal: withTimeout(input.signal),
