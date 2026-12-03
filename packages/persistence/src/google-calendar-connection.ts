@@ -30,7 +30,12 @@ export const householdCalendarPurpose = z.enum([
   'school',
   'activity',
   'holidays',
+  'on_call',
+  'on_call_review_required',
 ]);
+export function isOnCallCalendarPurpose(purpose: string) {
+  return purpose === 'on_call' || purpose === 'on_call_review_required';
+}
 const householdContactId = z.string().trim().min(1).max(512);
 export const householdRole = z.enum([
   'owner',
@@ -227,6 +232,17 @@ export function readHouseholdCalendarSettings(value: unknown, connectionId?: str
   return savedConnectionId === connectionId ? settings : undefined;
 }
 
+export function householdCalendarChoicesAfterRestore(value: unknown) {
+  const settings = storedHouseholdCalendarSettings.parse(value);
+  if (!settings.choices.some(({ purpose }) => purpose === 'on_call')) return undefined;
+  return {
+    ...settings,
+    choices: settings.choices.map((choice) =>
+      choice.purpose === 'on_call' ? { ...choice, purpose: 'on_call_review_required' } : choice,
+    ),
+  };
+}
+
 const extensionRule = storedCalendarChoices.element.omit({ purpose: true });
 export const householdAttributionSettings = z
   .object({
@@ -267,7 +283,10 @@ export function withHouseholdAttribution(
       roles: extension.roles,
       choices: (base.household?.choices ?? []).map((choice) => {
         const rule = rules.get(choice.id);
-        return rule && choice.purpose !== 'ignore' && choice.purpose !== 'work_free_busy'
+        return rule &&
+          choice.purpose !== 'ignore' &&
+          choice.purpose !== 'work_free_busy' &&
+          !isOnCallCalendarPurpose(choice.purpose)
           ? { ...choice, ...rule }
           : choice;
       }),
@@ -304,7 +323,10 @@ export function splitHouseholdAttribution(
     state: 'active',
     roles: next.roles,
     rules: next.choices.flatMap(({ purpose, ...rule }) =>
-      purpose !== 'ignore' && purpose !== 'work_free_busy' && Object.keys(rule).length > 1
+      purpose !== 'ignore' &&
+      purpose !== 'work_free_busy' &&
+      !isOnCallCalendarPurpose(purpose) &&
+      Object.keys(rule).length > 1
         ? [rule]
         : [],
     ),
@@ -376,6 +398,12 @@ export interface GoogleCalendarConnectionRepository extends Partial<CalendarDige
     expectedRevision: string | null,
     settings: HouseholdCalendarSettings,
     attribution?: boolean,
+  ): Promise<boolean>;
+  clearOnCall?(
+    ownerId: string,
+    connectionId: string,
+    revision: string,
+    next: string,
   ): Promise<boolean>;
   clearHouseholdBindings?(
     ownerId: string,
@@ -483,6 +511,26 @@ export function createGoogleCalendarConnectionRepository(
               choices: validated.choices.map(({ id, purpose }) => ({ id, purpose })),
             };
         return { state: { ...s, household }, result: true };
+      }),
+    clearOnCall: (ownerId, connectionId, revision, next) =>
+      updateHousehold(ownerId, (state) => {
+        const settings = state.household;
+        if (
+          state.ownerId !== ownerId ||
+          state.connection?.id !== connectionId ||
+          settings?.revision !== revision ||
+          !settings.choices.some(({ purpose }) => isOnCallCalendarPurpose(purpose))
+        )
+          return { state, result: false };
+        const choices = settings.choices.map(({ id, purpose, ...bindings }) =>
+          isOnCallCalendarPurpose(purpose)
+            ? { id, purpose: 'ignore' }
+            : { id, purpose, ...bindings },
+        );
+        return {
+          state: { ...state, household: { ...settings, revision: next, choices } },
+          result: true,
+        };
       }),
     clearHouseholdBindings: (
       ownerId,

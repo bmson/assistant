@@ -1,6 +1,8 @@
 import {
   HouseholdCalendarConflict,
   householdCalendarClearBindings,
+  householdCalendarOnCallSave,
+  householdCalendarOnCallWindow,
   householdCalendarPreview,
   householdCalendarSave,
   householdCalendarSaveRole,
@@ -62,6 +64,7 @@ function capabilities(request: Request) {
     version === '2' || version === '3' || version === '4',
     attribution && (version === '3' || version === '4'),
     attribution && version === '4',
+    version === '4' && request.headers.get('x-assistant-on-call-rota-version') === '1',
   ] as const;
 }
 
@@ -103,6 +106,25 @@ export async function GET(request: Request): Promise<Response> {
       return mobileJson(await getSchoolRhythmService().setup(owner.ownerId, child.data));
     }
     const service = getGoogleHouseholdCalendarService();
+    if (query.get('onCall') === '1') {
+      if (!capabilities(request)[3]) return mobileJson({ state: 'unavailable' }, { status: 404 });
+      const window = householdCalendarOnCallWindow.safeParse({
+        timeMin: query.get('timeMin'),
+        timeMax: query.get('timeMax'),
+      });
+      if (!window.success) return mobileJson({ error: 'Invalid rota window' }, { status: 400 });
+      const result = await service.readOnCall(owner.ownerId, window.data);
+      if (result.state !== 'ready') return mobileJson({ state: result.state });
+      return mobileJson({
+        state: result.state,
+        timeZone: result.timeZone,
+        window: result.window,
+        revision: result.binding.revision,
+        calendarId: result.binding.calendarId,
+        expiresAt: result.expiresAt,
+        shifts: result.shifts,
+      });
+    }
     if (capabilities(request)[2] && query.get('householdRoles') === '1')
       return mobileJson(await service.roleSetup(owner.ownerId));
     if (!query.has('timeMin') && !query.has('timeMax'))
@@ -128,7 +150,20 @@ export async function PUT(request: Request): Promise<Response> {
   if (!owner) return mobileUnauthorized();
   const body = await readBoundedJson(request);
   if (!body.ok) return mobileJson({ error: body.error }, { status: body.status });
-  const [supportsExtended, supportsBindings, supportsDriver] = capabilities(request);
+  const [supportsExtended, supportsBindings, supportsDriver, supportsOnCall] =
+    capabilities(request);
+  if (body.value && typeof body.value === 'object' && 'onCallCalendarId' in body.value) {
+    if (!supportsOnCall) return mobileJson({ state: 'unavailable' }, { status: 404 });
+    const input = householdCalendarOnCallSave.safeParse(body.value);
+    if (!input.success) return mobileJson({ error: 'Invalid rota selection' }, { status: 400 });
+    try {
+      return mobileJson(
+        await getGoogleHouseholdCalendarService().saveOnCall(owner.ownerId, input.data),
+      );
+    } catch (error) {
+      return unavailable(error);
+    }
+  }
   if (body.value && typeof body.value === 'object' && 'schoolChildId' in body.value) {
     if (!supportsDriver) return mobileJson({ state: 'unavailable' }, { status: 404 });
     if ('careWeek' in body.value) {

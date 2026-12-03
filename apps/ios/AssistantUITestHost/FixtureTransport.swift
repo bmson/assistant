@@ -12,6 +12,8 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
         private var householdCalendar = false
         private var choices: [String: String] = [:]
         private var revision: String?
+        private var rotaScenario = false
+        private var rotaReads = 0
         private var schoolScenario = false
         private var schoolRevision: String?
         private var schoolSettings: [String: Any]?
@@ -27,12 +29,17 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
             (id: "holidays", name: "Holiday calendar", purpose: "holidays", title: "Local holiday")
         ]
 
-        func install(_ value: Data, householdCalendar: Bool, schoolRhythm: Bool, noticing: Data?) {
+        func install(_ value: Data, householdCalendar: Bool, schoolRhythm: Bool, householdRota: Bool, noticing: Data?) {
             lock.withLock {
                 data = value
                 self.householdCalendar = householdCalendar
                 self.noticing = noticing
+                rotaScenario = householdRota
                 schoolScenario = schoolRhythm
+                if householdRota {
+                    choices = ["family": "household", "work": "work_free_busy", "other": "ignore", "school": "school"]
+                    revision = UUID().uuidString.lowercased()
+                }
                 if schoolRhythm {
                     choices = ["family": "household", "school": "school", "work": "work_free_busy",
                                "activity": "ignore", "holidays": "ignore", "other": "ignore"]
@@ -93,6 +100,22 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
                 ))
             case ("GET", calendarRoot + "/household") where url.query == nil:
                 return householdSetup()
+            case ("GET", calendarRoot + "/household") where rotaScenario && url.query?.hasPrefix("onCall=1&") == true:
+                guard choices["rota"] == "on_call" else { return Data(#"{"state":"off"}"#.utf8) }
+                rotaReads += 1
+                if rotaReads == 1 { return Data(#"{"state":"unsupported"}"#.utf8) }
+                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+                guard let timeMin = query?.first(where: { $0.name == "timeMin" })?.value,
+                      let timeMax = query?.first(where: { $0.name == "timeMax" })?.value,
+                      let start = try? Date.ISO8601FormatStyle().parse(timeMin), let revision else { return nil }
+                return try? JSONSerialization.data(withJSONObject: [
+                    "state": "ready", "calendarId": "rota", "revision": revision, "timeZone": "America/Los_Angeles",
+                    "window": ["timeMin": timeMin, "timeMax": timeMax],
+                    "expiresAt": Date().addingTimeInterval(60).ISO8601Format(),
+                    "shifts": [["occurrenceId": "rota-shift", "duty": "secondary",
+                        "start": start.addingTimeInterval(36 * 3600).ISO8601Format(),
+                        "end": start.addingTimeInterval(40 * 3600).ISO8601Format()]]
+                ])
             case ("GET", calendarRoot + "/household"):
                 if schoolScenario,
                    URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(
@@ -113,6 +136,15 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
             case ("PUT", calendarRoot + "/household"):
                 guard let body = request.httpBody ?? request.httpBodyStream.map(readBody),
                       let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return nil }
+                if rotaScenario, let selected = object["onCallCalendarId"] {
+                    guard object["connectionId"] as? String == connectionId,
+                          object["revision"] as? String == revision,
+                          selected is NSNull || selected as? String == "rota" else { return nil }
+                    choices["rota"] = selected is NSNull ? "ignore" : "on_call"
+                    let receipt = UUID().uuidString.lowercased()
+                    revision = receipt
+                    return try? JSONSerialization.data(withJSONObject: ["revision": receipt])
+                }
                 if schoolScenario, object["schoolChildId"] as? String == schoolChildId {
                     guard object["expectedRevision"] as? String == schoolRevision,
                           object["expectedAuthority"] as? String == schoolAuthority else { return nil }
@@ -165,19 +197,29 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
         }
 
         private func householdSetup() -> Data? {
-            let sources = detailSources.map { ($0.id, $0.name, true) } + [
+            var sources = detailSources.map { ($0.id, $0.name, true) } + [
                 ("work", "Work", false), ("other", "Other", false)
             ]
-            let calendars = sources.map { id, name, details in
+            if rotaScenario { sources += [("rota", "Duty rota", true), ("rota-copy", "Duty rota", true)] }
+            let calendars: [[String: Any]] = sources.map { id, name, details in
                 ["id": id, "name": name, "canShowDetails": details, "canShowBusy": true,
+                 "canSelectOnCall": rotaScenario && (id == "rota" || id == "rota-copy"),
                  "purpose": choices[id] as Any? ?? NSNull()]
             }
-            return try? JSONSerialization.data(withJSONObject: [
+            var setup: [String: Any] = [
                 "state": "ready", "connectionId": connectionId, "revision": revision as Any? ?? NSNull(),
                 "remaining": sources.count - choices.count, "calendars": calendars,
                 "extendedPurposesAvailable": true,
                 "householdRoles": schoolScenario ? [["contactId": schoolChildId, "name": "Fixture Child", "role": "child"]] : []
-            ])
+            ]
+            if rotaScenario {
+                setup["accountEmail"] = "personal@example.test"
+                setup["onCallAvailable"] = true
+                if choices["rota"] == "on_call" {
+                    setup["onCall"] = ["id": "rota", "name": "Duty rota", "needsConfirmation": false]
+                }
+            }
+            return try? JSONSerialization.data(withJSONObject: setup)
         }
         private func schoolSetup() -> Data? {
             try? JSONSerialization.data(withJSONObject: [

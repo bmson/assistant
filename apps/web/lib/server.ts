@@ -130,6 +130,7 @@ import {
 import {
   calendarChangeDigestEnabled,
   googleHouseholdExtendedPurposesReady,
+  googleOnCallRotaReady,
   householdCalendarAuthority,
   householdCalendarProtectionEnabled,
 } from '@assistant/config/google-calendar';
@@ -284,6 +285,7 @@ import {
   GoogleClient,
   isVerifiedOwnedGoogleCalendar,
   readFamilyOccasionCalendar,
+  readGoogleOnCallRota,
 } from '@assistant/tools/modules/google';
 import {
   GcsWorkspaceStore,
@@ -2460,7 +2462,8 @@ export function getGoogleCalendarConnectionService() {
 
 export function getGoogleHouseholdCalendarService() {
   const { repository, oauth } = googleCalendarConnectionRuntime();
-  const ownSourcesOnly = householdCalendarProtectionEnabled(loadConfig());
+  const config = loadConfig();
+  const ownSourcesOnly = householdCalendarProtectionEnabled(config);
   if (!oauth) throw new Error('Personal Calendar unavailable');
   return createGoogleHouseholdCalendarService(
     repository,
@@ -2510,6 +2513,8 @@ export function getGoogleHouseholdCalendarService() {
       };
       return {
         roster: () => fetchHouseholdCalendarRoster(client),
+        readOnCall: (calendarId, accountEmail, window, now) =>
+          readGoogleOnCallRota(client, { calendarId, accountEmail, ...window, now, assertCurrent }),
         details: async (source, window, includeAttendees) => {
           await verifySources([source]);
           const preview = await fetchHouseholdCalendarDetails(
@@ -2529,9 +2534,10 @@ export function getGoogleHouseholdCalendarService() {
         },
       };
     },
-    googleHouseholdExtendedPurposesReady(loadConfig()),
+    googleHouseholdExtendedPurposesReady(config),
     listOwnerHouseholdContacts,
     ownSourcesOnly,
+    googleOnCallRotaReady(config),
   );
 }
 
