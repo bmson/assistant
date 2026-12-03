@@ -129,7 +129,7 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (Thanksgiving merged, trip in review)               |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | invoice slice in local review                                 |
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | open                                                          |
-| E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | in review (commitment-only slice)                             |
+| E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | in review (commitment slice, Calendar follow-up)              |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | open                                                          |
 | E4  | Card actions                                                           | 3     | M    | —          | open                                                          |
 | E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | in progress (iPhone quiet hours, caps and kinds pending)      |
