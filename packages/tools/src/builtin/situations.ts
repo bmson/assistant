@@ -110,9 +110,16 @@ export function registerSituationTools(
               })
             : commandSituationPack(ctx.db, ctx.agentId, args, { birthdayGiftTaskId: ctx.taskId });
         }
+        const bookingSource =
+          args.action === 'create' &&
+          args.creationKey.startsWith('trip-pack:') &&
+          ctx.bookingOccurrence?.agentId === ctx.agentId &&
+          ctx.bookingOccurrence.operation !== 'cancel_existing'
+            ? ctx.bookingOccurrence
+            : undefined;
         return repository
-          ? repository.command(ctx.agentId, args)
-          : commandSituationPack(ctx.db, ctx.agentId, args);
+          ? repository.command(ctx.agentId, args, bookingSource)
+          : commandSituationPack(ctx.db, ctx.agentId, args, { bookingSource });
       },
     },
     { privateWrite: true, writesMemory: true, blanketAllowIneligible: true, autonomyFloor: true },

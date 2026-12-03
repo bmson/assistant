@@ -9,11 +9,15 @@ import {
   type Db,
   emailIngest,
   messages,
+  readPostgresRenewalSource,
 } from '@assistant/db';
+import { exportWorkspaceSnapshot } from '@assistant/db/workspace-migration';
 import {
   createFirestoreExecutionPersistence,
   createFirestoreSignalRepository,
+  readFirestoreRenewalSource,
 } from '@assistant/firestore';
+import { importWorkspaceBundle } from '@assistant/firestore/workspace-migration';
 import {
   type ExecutionPersistence,
   emailIngestReadable,
@@ -81,12 +85,14 @@ describe('C2 invitation mail admission', () => {
         let store: InstallationStore | undefined;
         let db = forbidden<Db>('SQL on Firestore');
         let closeSql: (() => Promise<void>) | undefined;
+        let databaseUrl: string | undefined;
         let persistence: ExecutionPersistence;
         try {
           if (driver === 'postgres') {
             const isolated = await createIsolatedTestDatabase();
             db = isolated.db;
             closeSql = isolated.close;
+            databaseUrl = isolated.databaseUrl;
             await db.insert(agents).values([owner, otherOwner]);
             persistence = {
               ...createPostgresExecutionPersistence(db),
@@ -765,17 +771,24 @@ describe('C2 invitation mail admission', () => {
           }
 
           const delivery = inviteMail(
-            'invitation-and-delivery',
+            'invitation-delivery-and-renewal',
             [
               base('member-81'),
               'Store delivery ORD-812 was moved from 2026-12-09. The current delivery date is 2026-12-10.',
               'Carrier for delivery ORD-812: UPS.',
               'A signature is required for delivery ORD-812.',
+              'Subscription ID: SYN-MEMBER-812.',
+              'Your subscription will renew on January 15, 2027.',
+              'Effective date: 2027-01-01.',
+              'Annual renewal price: USD 18.00.',
             ].join('\n'),
             atHour(10),
           );
           const deliverySource = await admitMail(delivery);
-          expect(await readInvitation('member-81')).toMatchObject({
+          const mixedInvitation = await readInvitation('member-81');
+          expect(mixedInvitation).toMatchObject({
+            kind: 'invitation',
+            eventDate: '2026-12-12',
             sourceRefs: [{ kind: 'email', id: deliverySource }],
           });
           expect(
@@ -788,6 +801,75 @@ describe('C2 invitation mail admission', () => {
               sourceRefs: [{ kind: 'email', id: deliverySource }],
             }),
           ]);
+          const renewalQuery = { agentId, kind: 'renewal' as const, asOf: atHour(23) };
+          const renewals = await invitationReader().list(renewalQuery);
+          expect(renewals).toHaveLength(1);
+          const [renewal] = renewals;
+          expect(renewal).toMatchObject({
+            kind: 'renewal',
+            subscriptionReference: 'SYN-MEMBER-812',
+            renewalDate: '2027-01-15',
+            effectiveDate: '2027-01-01',
+            newAmountMinor: 1800,
+            sourceRefs: [{ kind: 'email', id: deliverySource }],
+            evidence: { effectiveDate: 'Effective date: 2027-01-01.' },
+          });
+          if (!mixedInvitation || !renewal) throw new Error('Missing mixed admission');
+          const canonicalRenewal = {
+            agentId,
+            id: deliverySource,
+            issuer: organizer,
+            providerMessageId: delivery.id,
+          };
+          expect(
+            store
+              ? await readFirestoreRenewalSource(store, agentId, deliverySource)
+              : await readPostgresRenewalSource(db, agentId, deliverySource),
+          ).toEqual(canonicalRenewal);
+          expect(await processMessage(deps, agentId, owner.email, known, delivery.id)).toBe(
+            'skipped',
+          );
+          expect(await invitationReader().list(renewalQuery)).toEqual(renewals);
+
+          if (databaseUrl && process.env.FIRESTORE_EMULATOR_HOST) {
+            const destination = emulatorStore();
+            try {
+              const target = {
+                projectId: 'demo-assistant-test',
+                databaseId: '(default)',
+                installationId: destination.installationId,
+              };
+              const bundle = await exportWorkspaceSnapshot({
+                agentId,
+                databaseUrl,
+                target,
+                tables: ['agents', 'conversations', 'email_ingest', 'messages', 'signals'],
+              });
+              expect(
+                bundle.records.some(
+                  ({ table, id }) => table === 'messages' && id === deliverySource,
+                ),
+              ).toBe(true);
+              const imported = await importWorkspaceBundle(destination, bundle, {
+                sourceAgentId: agentId,
+                target,
+                mode: 'write',
+              });
+              expect(imported.verified).toBe(true);
+              const restored = createFirestoreSignalRepository(destination);
+              expect(await restored.get(agentId, mixedInvitation.id)).toEqual(mixedInvitation);
+              expect(await restored.get(agentId, pending.id)).toEqual(
+                await invitationReader().get(agentId, pending.id),
+              );
+              expect(await restored.list(renewalQuery)).toEqual(renewals);
+              expect(await restored.get(otherOwnerId, renewal.id)).toBeNull();
+              expect(
+                await readFirestoreRenewalSource(destination, agentId, deliverySource),
+              ).toEqual(canonicalRenewal);
+            } finally {
+              await disposeStore(destination);
+            }
+          }
         } finally {
           if (store) await disposeStore(store);
           else await closeSql?.();
