@@ -31,6 +31,7 @@
     "./model-providers": "./src/model-providers.ts",
     "./operations": "./src/operations.ts",
     "./people": "./src/people.ts",
+    "./today": "./src/today.ts",
     "./person-agenda": "./src/person-agenda.ts",
     "./people-graph-projection": "./src/people-graph-projection.ts",
     "./people-presentation": "./src/people-presentation.ts",

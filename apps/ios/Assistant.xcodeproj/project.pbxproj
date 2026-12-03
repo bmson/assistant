@@ -59,6 +59,7 @@
 		B00000000000000000000057 /* Resources/mermaid.min.js in Resources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000057 /* Resources/mermaid.min.js */; };
 		B00000000000000000000058 /* Resources/mermaid-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000058 /* Resources/mermaid-LICENSE.txt */; };
 		B00000000000000000000059 /* Views/PeopleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000059 /* Views/PeopleView.swift */; };
+		B00000000000000000000E71 /* Views/TodayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000E71 /* Views/TodayView.swift */; };
 		B00000000000000000000060 /* APIClientRetryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000060 /* APIClientRetryTests.swift */; };
 		B00000000000000000000070 /* Views/SituationPacksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000070 /* Views/SituationPacksView.swift */; };
 		B00000000000000000000072 /* Views/PeopleConnectionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000072 /* Views/PeopleConnectionsView.swift */; };
@@ -156,6 +157,7 @@
 		B10000000000000000000031 /* Views/RelationshipGraphCanvas.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000074 /* Views/RelationshipGraphCanvas.swift */; };
 		B10000000000000000000032 /* Models/RelationshipGraph.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000073 /* Models/RelationshipGraph.swift */; };
 		B10000000000000000000033 /* Views/PeopleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000059 /* Views/PeopleView.swift */; };
+		B10000000000000000000E71 /* Views/TodayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000E71 /* Views/TodayView.swift */; };
 		B10000000000000000000034 /* Views/TalkView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000084 /* Views/TalkView.swift */; };
 		B10000000000000000000035 /* Views/AIProvidersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0000000000000000000008C /* Views/AIProvidersView.swift */; };
 		B10000000000000000000036 /* Views/CallsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0000000000000000000008D /* Views/CallsView.swift */; };
@@ -285,6 +287,7 @@
 		C00000000000000000000057 /* Resources/mermaid.min.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = Resources/mermaid.min.js; sourceTree = "<group>"; };
 		C00000000000000000000058 /* Resources/mermaid-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Resources/mermaid-LICENSE.txt"; sourceTree = "<group>"; };
 		C00000000000000000000059 /* Views/PeopleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/PeopleView.swift; sourceTree = "<group>"; };
+		C00000000000000000000E71 /* Views/TodayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/TodayView.swift; sourceTree = "<group>"; };
 		C00000000000000000000060 /* APIClientRetryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIClientRetryTests.swift; sourceTree = "<group>"; };
 		C00000000000000000000070 /* Views/SituationPacksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/SituationPacksView.swift; sourceTree = "<group>"; };
 		C00000000000000000000072 /* Views/PeopleConnectionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/PeopleConnectionsView.swift; sourceTree = "<group>"; };
@@ -467,6 +470,7 @@
 				C00000000000000000000074 /* Views/RelationshipGraphCanvas.swift */,
 				C00000000000000000000073 /* Models/RelationshipGraph.swift */,
 				C00000000000000000000059 /* Views/PeopleView.swift */,
+				C00000000000000000000E71 /* Views/TodayView.swift */,
 				C00000000000000000000080 /* Components/SpeakableText.swift */,
 				C00000000000000000000088 /* Components/ParagraphReflow.swift */,
 				C00000000000000000000089 /* Components/BriefingCardView.swift */,
@@ -788,6 +792,7 @@
 				B00000000000000000000074 /* Views/RelationshipGraphCanvas.swift in Sources */,
 				B00000000000000000000073 /* Models/RelationshipGraph.swift in Sources */,
 				B00000000000000000000059 /* Views/PeopleView.swift in Sources */,
+				B00000000000000000000E71 /* Views/TodayView.swift in Sources */,
 				B00000000000000000000084 /* Views/TalkView.swift in Sources */,
 				B0000000000000000000008C /* Views/AIProvidersView.swift in Sources */,
 				B0000000000000000000008D /* Views/CallsView.swift in Sources */,
@@ -904,6 +909,7 @@
 				B10000000000000000000031 /* Views/RelationshipGraphCanvas.swift in Sources */,
 				B10000000000000000000032 /* Models/RelationshipGraph.swift in Sources */,
 				B10000000000000000000033 /* Views/PeopleView.swift in Sources */,
+				B10000000000000000000E71 /* Views/TodayView.swift in Sources */,
 				B10000000000000000000034 /* Views/TalkView.swift in Sources */,
 				B10000000000000000000035 /* Views/AIProvidersView.swift in Sources */,
 				B10000000000000000000036 /* Views/CallsView.swift in Sources */,

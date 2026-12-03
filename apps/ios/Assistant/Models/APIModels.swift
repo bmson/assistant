@@ -2219,6 +2219,50 @@ struct DocumentsOverview: Codable, Sendable {
     var pagination: CursorPagination? = nil
 }
 
+struct TodayResponse: Decodable, Sendable {
+    let day: String
+    let timeZone: String
+    let nextRefreshAt: String
+    let generatedAt: String
+    let googleCalendar: Source<CalendarItem>
+    let phoneCalendar: Source<CalendarItem>
+    let occasions: Source<Occasion>
+    let commitments: Source<Commitment>
+
+    enum Coverage: String, Decodable, Sendable {
+        case complete, partial, unavailable
+        case notConfigured = "not_configured"
+    }
+
+    struct Source<Row: Decodable & Sendable>: Decodable, Sendable {
+        let state: Coverage
+        let rows: [Row]
+    }
+
+    struct CalendarItem: Decodable, Identifiable, Sendable {
+        let id: String
+        let title: String
+        let calendar: String
+        let start: String
+        let end: String
+        let allDay: Bool
+    }
+
+    struct Occasion: Decodable, Identifiable, Sendable {
+        let id: String
+        let contactName: String
+        let kind: String
+        let label: String
+    }
+
+    struct Commitment: Decodable, Identifiable, Sendable {
+        let id: String
+        let title: String
+        let nextAction: String
+        let dueAt: String
+    }
+}
+
 struct OverviewResponse: Codable, Sendable {
     let generatedAt: String
     let activity: ActivityList
