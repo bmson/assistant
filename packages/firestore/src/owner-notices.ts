@@ -17,6 +17,7 @@ import {
   briefingMessageKey,
   eveningPublicationIsCurrent,
   eveningPublicationKey,
+  eveningScheduleIsCurrent,
   eveningSourceIds,
   giftLocalDay,
   giftThankYouIsDue,
@@ -219,6 +220,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
   async prepareNoticeInTransaction(
     tx: Transaction,
     taskId?: string,
+    notificationsOnly = false,
   ): Promise<OwnerNoticeDestination> {
     await this.owner(tx);
     if (taskId) {
@@ -226,7 +228,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       if (!task.exists || task.get('id') !== taskId || task.get('agentId') !== this.agentId)
         throw new Error('Owner notice task is outside the configured installation');
     }
-    const primary = await this.primary(tx);
+    const primary = notificationsOnly ? null : await this.primary(tx);
     return primary
       ? { row: primary, created: false, createNotificationsMarker: false }
       : this.resolveNotifications(tx);
@@ -517,7 +519,8 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       }
 
       const eveningKey =
-        input.evening && eveningPublicationKey(this.agentId, input.evening.tomorrow);
+        input.evening &&
+        eveningPublicationKey(this.agentId, input.evening.tomorrow, input.evening.calendar);
       if (input.evening && eveningKey) {
         const saved = await tx.get(this.store.doc('messages', eveningKey));
         if (saved.exists) {
@@ -531,32 +534,49 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           return { status: 'posted', conversationId, messageId: eveningKey, replayed: true };
         }
         const expected = input.evening.commitment;
-        const [schedule, commitment, conversation, ...sourceMessages] = await tx.getAll(
-          this.store.doc('schedules', input.evening.scheduleId),
-          this.store.doc('commitments', expected.id),
-          this.store.doc('conversations', expected.conversationId),
-          ...eveningSourceIds(expected).map((id) => this.store.doc('messages', id)),
-        );
-        if (
-          !eveningPublicationIsCurrent({
-            fence: input.evening,
-            agentId: this.agentId,
-            timeZone: owner.timezone,
-            now: this.store.now(),
-            schedule: decodeRecord<Records['schedules'] | undefined>(schedule?.data()),
-            commitment: decodeRecord<Records['commitments'] | undefined>(commitment?.data()),
-            conversation: decodeRecord<Records['conversations'] | undefined>(conversation?.data()),
-            messages: sourceMessages
-              .filter((message) => message.exists)
-              .map((message) => decodeRecord<Records['messages']>(message.data())),
-          })
-        )
-          return {
-            status: 'stale',
-            inactiveSuggestionSourceRefs: [],
-            inactiveSecurityIncidents: [],
-            inactiveDeliveryKeys: [],
-          };
+        const stale = {
+          status: 'stale',
+          inactiveSuggestionSourceRefs: [],
+          inactiveSecurityIncidents: [],
+          inactiveDeliveryKeys: [],
+        } satisfies OwnerNoticeDecisionFenceResult;
+        if (!expected) {
+          const schedule = await tx.get(this.store.doc('schedules', input.evening.scheduleId));
+          if (
+            !eveningScheduleIsCurrent(
+              input.evening,
+              this.agentId,
+              owner.timezone,
+              this.store.now(),
+              decodeRecord<Records['schedules'] | undefined>(schedule.data()),
+            )
+          )
+            return stale;
+        } else {
+          const [schedule, commitment, conversation, ...sourceMessages] = await tx.getAll(
+            this.store.doc('schedules', input.evening.scheduleId),
+            this.store.doc('commitments', expected.id),
+            this.store.doc('conversations', expected.conversationId),
+            ...eveningSourceIds(expected).map((id) => this.store.doc('messages', id)),
+          );
+          if (
+            !eveningPublicationIsCurrent({
+              fence: input.evening,
+              agentId: this.agentId,
+              timeZone: owner.timezone,
+              now: this.store.now(),
+              schedule: decodeRecord<Records['schedules'] | undefined>(schedule?.data()),
+              commitment: decodeRecord<Records['commitments'] | undefined>(commitment?.data()),
+              conversation: decodeRecord<Records['conversations'] | undefined>(
+                conversation?.data(),
+              ),
+              messages: sourceMessages
+                .filter((message) => message.exists)
+                .map((message) => decodeRecord<Records['messages']>(message.data())),
+            })
+          )
+            return stale;
+        }
       }
       const inactiveSuggestionSourceRefs: string[] = [];
       const pendingSuggestionWindows: Array<{
