@@ -467,8 +467,7 @@ beforeAll(async () => {
       tag: '0158_birthday_preparation_receipt',
       when: expectedPreparationTime,
     });
-    const expectedNewsHash =
-      '6698cebcbdcfd80641ef0be8d3e4fa9416886ce87e42615375336cb635745000';
+    const expectedNewsHash = '6698cebcbdcfd80641ef0be8d3e4fa9416886ce87e42615375336cb635745000';
     const expectedNewsTime = 1795774301743;
     expect(
       createHash('sha256')
