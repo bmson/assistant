@@ -14,8 +14,9 @@ export function listOwnerEmailObligations(
 }
 
 export function decideOwnerEmailObligation(
-  repository: EmailSyncRepository,
+  repository: Pick<EmailSyncRepository, 'decideEmailObligation'>,
   input: {
+    agentId?: string;
     channelMessageId: string;
     expectedVersion: number;
     decision: EmailObligationDecision;

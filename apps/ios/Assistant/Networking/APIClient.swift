@@ -1973,6 +1973,20 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         return try await perform(request, as: ApprovalResult.self)
     }
 
+    func pulseMailCard(conversationId: String, messageId: String, choice: PulseMailCardChoice? = nil, feedback: PulseMailFeedbackChoice? = nil) async throws -> PulseMailCardReadback {
+        let path = "api/mobile/v1/chats/\(conversationId)/messages/\(messageId)/mail-obligation"
+        guard choice != nil || feedback != nil else { return try await get(path) }
+        var request = makeRequest(url: configuration.baseURL.appending(path: path))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        if let feedback {
+            request.httpBody = try JSONEncoder().encode(feedback)
+        } else if let choice {
+            request.httpBody = try JSONEncoder().encode(choice)
+        }
+        return try await perform(request, as: PulseMailCardReadback.self)
+    }
+
     /// Answer a proactive suggestion. A 400 or 409 comes back with the
     /// server's own words, which the card shows where the owner tapped.
     func decideSuggestion(id: String, decision: SuggestionDecision) async throws -> SuggestionResult {

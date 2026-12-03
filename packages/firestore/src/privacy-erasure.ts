@@ -1030,7 +1030,12 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
           );
         }
         for (const channel of channelRows) if (channel.exists) tx.delete(channel.ref);
-        for (const { doc } of messages) tx.delete(doc.ref);
+        for (const { doc } of messages) {
+          tx.delete(doc.ref);
+          const messageId = doc.get('id');
+          if (typeof messageId === 'string')
+            tx.delete(this.store.doc('pulseMailFeedback', messageId));
+        }
         return { last: outboxPage.docs.at(-1), size: outboxPage.size };
       });
       if (!page.last || page.size === 0) return;

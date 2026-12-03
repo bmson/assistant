@@ -299,6 +299,60 @@ enum ChatRole: String, Codable, Sendable {
     case assistant
 }
 
+enum PulseMailCardDecision: String, Encodable {
+    case snooze, resolve, reopen
+}
+
+struct PulseMailCardChoice: Encodable {
+    let decision: PulseMailCardDecision
+    let expectedVersion: Int
+}
+
+enum PulseMailFeedbackReason: String, Codable, CaseIterable, Identifiable {
+    case alreadyKnew = "already_knew"
+    case wrongOrOutdated = "wrong_or_outdated"
+    case notRelevant = "not_relevant"
+
+    var id: Self { self }
+
+    var label: String {
+        switch self {
+        case .alreadyKnew: "Already knew"
+        case .wrongOrOutdated: "Wrong or outdated"
+        case .notRelevant: "Not relevant"
+        }
+    }
+}
+
+struct PulseMailFeedbackChoice: Encodable {
+    let reason: PulseMailFeedbackReason
+    let operationId: String
+}
+
+struct PulseMailFeedbackReceipt: Decodable {
+    let reason: PulseMailFeedbackReason
+    let operationId: String
+}
+
+struct PulseMailCardReadback: Decodable {
+    struct State: Decodable {
+        enum Status: String, Decodable { case open, snoozed, done }
+
+        let status: Status
+        let version: Int
+        let lastDecision: String?
+        let snoozedUntil: String?
+
+        func confirms(_ choice: PulseMailCardChoice) -> Bool {
+            version == choice.expectedVersion + 1 && lastDecision == choice.decision.rawValue
+        }
+    }
+
+    let state: State?
+    let feedback: PulseMailFeedbackReceipt?
+    let supportsFeedback: Bool?
+}
+
 struct MessagePart: Codable, Hashable, Sendable {
     let type: String
     var operationId: String? = nil
