@@ -159,15 +159,16 @@ export default async function TasksPage({
       {showPulseActivity ? (
         <section aria-labelledby="pulse-deliveries" className={`${cardShellClass} mt-6 p-4`}>
           <h2 id="pulse-deliveries" className="text-base font-semibold text-strong">
-            Pulse in-app deliveries
+            Proactive Chat deliveries
           </h2>
           {pulseDeliveries === null ? (
-            <p className="mt-1 text-sm text-muted">Pulse delivery counts are unavailable.</p>
+            <p className="mt-1 text-sm text-muted">Proactive delivery counts are unavailable.</p>
           ) : (
             <>
               <p className="mt-1 text-sm text-muted">
-                {pulseDeliveries.delivered} {pulseDeliveries.delivered === 1 ? 'card' : 'cards'}{' '}
-                with a saved Chat notice in the last 24 hours.
+                {pulseDeliveries.delivered}{' '}
+                {pulseDeliveries.delivered === 1 ? 'delivery' : 'deliveries'} verified in Chat in
+                the last 24 hours.
               </p>
               {pulseDeliveries.recordOnly > 0 ? (
                 <p className="mt-1 text-sm text-muted">

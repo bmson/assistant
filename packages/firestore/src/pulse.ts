@@ -22,11 +22,15 @@ import {
   pulseBillDueThrough,
   pulseBillMailCandidate,
   pulseDailyCap,
+  pulseNoticeMessageId,
   type Records,
   type SuggestionRecord,
   securityIncidentId,
   validatePulseNotice,
 } from '@assistant/persistence';
+
+export { pulseNoticeMessageId } from '@assistant/persistence';
+
 import type { SituationPackView } from '@assistant/persistence/situations';
 import type {
   DocumentReference,
@@ -64,15 +68,6 @@ function snapshotIdFor(agentId: string, calendarId: string, eventId: string): st
   return `calendar-snapshot:${createHash('sha256')
     .update(JSON.stringify([agentId, calendarId, eventId]))
     .digest('hex')}`;
-}
-
-/** UUID-shaped notice identity remains fixed across transaction and task retries. */
-export function pulseNoticeMessageId(agentId: string, momentKey: string): string {
-  const hex = createHash('sha256')
-    .update(JSON.stringify(['pulse-notice', agentId, momentKey]))
-    .digest('hex');
-  const variant = ((Number.parseInt(hex[16] ?? '0', 16) & 0x3) | 0x8).toString(16);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
 function erasureGeneration(snapshot: DocumentSnapshot, agentId: string): string | null {

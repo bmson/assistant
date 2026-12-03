@@ -18,12 +18,13 @@ it('separates record-only claims and deduplicates occurrences backed by Chat', a
   ];
   expect(await pulseDeliveriesView(async () => rows, 'owner', now)).toEqual({
     delivered: 4,
-    recordOnly: 1,
+    recordOnly: 2,
     byKind: [
       { label: 'Upcoming events', delivered: 1, recordOnly: 0 },
       { label: 'Thanksgiving plans', delivered: 1, recordOnly: 0 },
       { label: 'Trip plans', delivered: 1, recordOnly: 0 },
-      { label: 'Other Pulse kinds', delivered: 1, recordOnly: 1 },
+      { label: 'Watchdog outage', delivered: 0, recordOnly: 1 },
+      { label: 'Other proactive kinds', delivered: 1, recordOnly: 1 },
     ],
   });
 });

@@ -148,3 +148,14 @@ Pulse occurrence ID and match the admission timestamp. Each occurrence counts
 once. A retained claim without that message is reported separately. A complete
 empty read and an unavailable read have distinct states. Phone policy outcomes
 and delivery costs are separate measures.
+
+Activity also verifies delivery-today cards by matching the exact shipment key on
+an owned, visible assistant message and its shipment claim. The saved message
+time defines the shipment's 24-hour window, since the briefing admission clock
+can differ. For sweep recovery and watchdog outage, the owner and occurrence
+key derive the text notice's message ID on both stores. Historical PostgreSQL
+notices with random IDs appear as unverified claims. A watchdog episode cursor,
+notification hold, and APNs acknowledgment are separate from a saved Chat
+delivery. Other proactive workflows without a per-kind publication record,
+including ordinary daily and evening briefing output as a whole, remain outside
+this count. Per-moment cost remains unallocated.
