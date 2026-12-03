@@ -154,6 +154,18 @@ export const agents = pgTable('agents', {
   ...timestamps,
 });
 
+/** An owner-selected public feed. Missing rows and unsigned sources are inactive. */
+export const newsProfiles = pgTable('news_profiles', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => agents.id, { onDelete: 'cascade' }),
+  topics: jsonb('topics').$type<string[]>().notNull().default([]),
+  places: jsonb('places').$type<string[]>().notNull().default([]),
+  feedUrl: text('feed_url'),
+  revision: uuid('revision').notNull().defaultRandom(),
+  sourceAuthority: text('source_authority'),
+});
+
 // ── External MCP connections ────────────────────────────────────────────────
 
 /**

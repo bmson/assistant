@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { resetConfigForTest } from '@assistant/config';
 import { createInstallationStore, FirestoreScheduleRepository } from '@assistant/firestore';
 import { NextRequest } from 'next/server';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderToReadableStream } from 'react-dom/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const auth = vi.hoisted(() => ({ owner: vi.fn() }));
@@ -143,7 +143,7 @@ describe.skipIf(!localEmulator)('Firestore owner settings page with PostgreSQL o
     expect(proxy(new NextRequest('http://localhost/settings', { method: 'POST' })).status).toBe(
       200,
     );
-    const html = renderToStaticMarkup(await page.default());
+    const html = await new Response(await renderToReadableStream(await page.default())).text();
     expect(html).toContain('Mobile app connection');
     expect(html).toContain('https://assistant.test');
     expect(html).not.toContain('Recurring jobs');

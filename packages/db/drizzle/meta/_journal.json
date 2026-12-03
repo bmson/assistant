@@ -1114,6 +1114,13 @@
       "when": 1795772937420,
       "tag": "0158_birthday_preparation_receipt",
       "breakpoints": true
+    },
+    {
+      "idx": 159,
+      "version": "7",
+      "when": 1795774301743,
+      "tag": "0159_news_profile",
+      "breakpoints": true
     }
   ]
 }

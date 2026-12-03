@@ -167,6 +167,12 @@ install, and naming it in the environment logs a warning rather than silently do
    definition from `packages/modules/src/index.ts`, and add it to `assistant.config.ts`.
 5. Document its credentials, infrastructure, side effects, and removal behavior.
 
+Owner-web modules use the same metadata and installation registry through the
+server-only `@assistant/modules/owner-web` entry point. Their factory receives
+owner-authorized ports and exposes typed capabilities without model tools.
+Both roles start from the same static composition. Installation selects the
+modules for the role and applies the configured runtime filter.
+
 Nothing else changes: readiness diagnostics, production validation, navigation, worker image
 selection, the deployment plan, route mounting, sweep scheduling, task routing, and channel
 delivery are all derived from metadata and hooks. No module requires a conditional inside the

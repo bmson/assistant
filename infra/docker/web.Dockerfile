@@ -17,6 +17,7 @@ COPY apps/web/package.json ./apps/web/
 RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --filter @assistant/web...
 
+COPY assistant.config.ts ./
 COPY packages ./packages
 COPY apps/web ./apps/web
 # Next also typechecks the Calendar recovery integration test.

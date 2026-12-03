@@ -619,6 +619,7 @@ export const FIRESTORE_PORTABLE_MODULES: readonly AssistantModule[] = [
   'sms',
   'documents',
   'google',
+  'feeds',
 ];
 
 /**

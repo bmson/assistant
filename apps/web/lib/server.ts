@@ -1,8 +1,14 @@
+import {
+  createNewsProfileService,
+  type NewsProfileEdit,
+} from '@assistant/application/news-profile';
 import { leaveTripsEnabled } from '@assistant/config';
 import { createPostgresLeaveTripRepository } from '@assistant/db';
 import { createFirestoreLeaveTripRepository } from '@assistant/firestore';
+import { feedsModule, installOwnerWebModules } from '@assistant/modules/owner-web';
 import { calendarDigestChangeInHorizon } from '@assistant/persistence';
 import { leaveTripCalendar } from '@assistant/tools/modules/google';
+import composition from '../../../assistant.config.js';
 // Server-only singletons. Cached on globalThis so Next dev hot-reload doesn't
 // leak postgres connection pools on every recompile.
 
@@ -185,6 +191,7 @@ import {
   createPostgresModelCatalogRepository,
   createPostgresModelConnectionRepository,
   createPostgresModelRoutingRepository,
+  createPostgresNewsProfileRepository,
   createPostgresProactiveCanaryRepository,
   createPostgresProfilePeopleReadRepository,
   createPostgresPulseMailFeedbackRepository,
@@ -218,6 +225,7 @@ import {
   createFirestoreHouseholdCalendarConsentRepository,
   createFirestoreHouseholdMailConsentRepository,
   createFirestoreMcpOAuthRepository,
+  createFirestoreNewsProfileRepository,
   createFirestoreProactiveCanaryRepository,
   createFirestoreProfileMemoryCommandPersistence,
   createFirestoreSavedPlacesRepository,
@@ -242,6 +250,7 @@ import {
   FirestoreMcpConnectionReadRepository,
   FirestoreModelCatalogRepository,
   FirestoreModelConnectionRepository,
+  FirestoreOwnerAuthRepository,
   FirestoreOwnerContextRepository,
   FirestoreOwnerKnowledgeGraphFactRepository,
   FirestoreProactiveHealthRepository,
@@ -749,6 +758,118 @@ export async function homeWeatherSettingsPorts() {
     agentId: await assertPostgresInstallationOwner(db),
     repository: createPostgresHomeWeatherRepository(db),
   };
+}
+
+export function newsSettingsWritesAllowed() {
+  const config = loadConfig();
+  return (
+    !config.ASSISTANT_RELEASE_WRITES_PAUSED &&
+    !config.RESTORE_REHEARSAL &&
+    !(config.PERSISTENCE_DRIVER === 'postgres' && config.POSTGRES_SOURCE_WRITES_FENCED)
+  );
+}
+
+async function composeNewsProfile(interactive: boolean) {
+  const config = loadConfig();
+  const { authMode } = await import('@/auth');
+  const eligible =
+    config.AUTH_SECRET.length >= 32 && (authMode === 'google' || authMode === 'passkey');
+  const scope = [
+    config.PERSISTENCE_DRIVER,
+    config.ASSISTANT_WORKSPACE_ID,
+    config.OWNER_EMAIL,
+    config.AUTH_URL,
+    authMode,
+  ];
+  if (config.PERSISTENCE_DRIVER === 'firestore') {
+    const problems = validateAgentPersistenceConfig(config);
+    if (problems.length) throw new Error('News profile storage is unavailable');
+    const store = getFirestoreInstallationStore();
+    if (
+      store.installationId !== config.ASSISTANT_WORKSPACE_ID ||
+      store.projectId !== config.GCP_PROJECT ||
+      store.databaseId !== config.FIRESTORE_DATABASE_ID
+    ) {
+      throw new Error('News installation scope changed');
+    }
+    const agentId = config.FIRESTORE_AGENT_ID;
+    await assertFirestoreInstallationOwner(store, agentId);
+    const ownerAuth = authMode === 'passkey' ? new FirestoreOwnerAuthRepository(store) : null;
+    return createNewsProfileService({
+      agentId,
+      repository: createFirestoreNewsProfileRepository(store),
+      authority: async () => {
+        await assertFirestoreInstallationOwner(store, agentId);
+        if (!eligible || config.RESTORE_REHEARSAL) return null;
+        const state = await ownerAuth?.state();
+        if (state && !state.claimed) return null;
+        if (state && interactive) {
+          const { currentOwnerSession } = await import('./owner-auth/runtime');
+          const session = await currentOwnerSession();
+          if (!session || state.sessionGeneration !== session.gen) {
+            throw new Error('Owner session changed');
+          }
+        }
+        return {
+          secret: config.AUTH_SECRET,
+          scope: [
+            ...scope,
+            config.GCP_PROJECT,
+            store.databaseId,
+            state?.claimedAt?.toISOString() ?? '',
+            state?.sessionGeneration ?? 0,
+          ],
+        };
+      },
+    });
+  }
+  const db = getDb();
+  const agentId = await assertPostgresInstallationOwner(db);
+  const database = new URL(config.DATABASE_URL);
+  return createNewsProfileService({
+    agentId,
+    repository: createPostgresNewsProfileRepository(db),
+    authority: async () => {
+      await assertPostgresInstallationOwner(db, agentId);
+      if (!eligible || config.RESTORE_REHEARSAL || config.POSTGRES_SOURCE_WRITES_FENCED) {
+        return null;
+      }
+      return { secret: config.AUTH_SECRET, scope: [...scope, database.host, database.pathname] };
+    },
+  });
+}
+
+function installedFeedReader(read: Awaited<ReturnType<typeof composeNewsProfile>>['read']) {
+  const modules = installOwnerWebModules(composition, {
+    config: loadConfig(),
+    optedInFeed: { read },
+  });
+  return modules.exportsOf(feedsModule);
+}
+
+export async function newsSettingsService() {
+  const profile = await composeNewsProfile(true);
+  const reader = installedFeedReader(profile.read);
+  return {
+    view: async () => ({ ...(await profile.view()), feedModuleEnabled: !!reader }),
+    edit: (revision: string | null, change: NewsProfileEdit) =>
+      change.kind === 'enable' && !reader ? Promise.resolve(false) : profile.edit(revision, change),
+    read: (revision: string) =>
+      reader?.read(revision) ?? Promise.resolve({ kind: 'disabled' } as const),
+  };
+}
+
+/** Internal read-only capability. A future job must authorize its invocation separately. */
+export async function readSavedNewsFeed(revision: string) {
+  const reader = installedFeedReader(async (selectedRevision) =>
+    (await composeNewsProfile(false)).read(selectedRevision),
+  );
+  if (!reader) return { kind: 'disabled' } as const;
+  try {
+    return await reader.read(revision);
+  } catch {
+    return { kind: 'unavailable' } as const;
+  }
 }
 
 /** Compose the private address book against the configured owner. */
