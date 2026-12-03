@@ -93,6 +93,7 @@ export * from './external-effect.js';
 export * from './family-occasion-review.js';
 export * from './final-channel-delivery.js';
 export * from './generated-cards.js';
+export * from './gift-thank-you.js';
 export * from './goals.js';
 export * from './google-calendar-connection.js';
 export * from './graph-curiosity.js';
