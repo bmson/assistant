@@ -53,6 +53,7 @@ import {
   planInvitationResponse,
   prepareDeliverySignal,
   prepareInvitationObservation,
+  prepareRenewalSignal,
   readEmailReplyBinding,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
@@ -1858,6 +1859,13 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
               supersededBy: change.close.supersededBy,
             }),
           );
+      }
+      const renewal =
+        sourceKind === 'message'
+          ? prepareRenewalSignal(signalSource, canonicalText, sourceId)
+          : null;
+      if (renewal) {
+        tx.create(this.store.doc('signals', renewal.id), encodeRecord(renewal));
       }
       const now = this.store.now();
       if (input.source.kind === 'message') {

@@ -7,6 +7,7 @@ export interface FutureWatchIntent {
   explicitEmails: string[];
   explicitUrls: string[];
   targetTerms: string[];
+  topic?: string;
 }
 
 export interface FutureWatchEvidence {
@@ -71,6 +72,54 @@ function unquotedRequest(text: string): string {
   return text.replace(/```[\s\S]*?```|`[^`]*`|"[^"\n]*"|“[^”\n]*”/g, ' ');
 }
 
+export function normalizeWatchTopic(text: string): string {
+  return text.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function namedWatchCancellation(text: string): string | null {
+  return (
+    /^\s*(?:(?:can|could|would) you\s+)?(?:please\s+)?cancel\s+(?:the\s+|my\s+)?(.+?)\s+(?:inbox\s+)?watch[.!?]?\s*$/i
+      .exec(text)?.[1]
+      ?.trim() ?? null
+  );
+}
+
+/** Narrow owner-chat forms with one explicitly selected topic and an email source. */
+function inboxTopic(text: string): string | undefined {
+  const request = text.trim();
+  const topic = (
+    /^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:let me know|(?:tell|notify|alert|ping) me) (?:when|if|once) (?:an? |any |new )?(?:e-?mails?|inbox messages?) (?:about|mentioning) (.+?) (?:arrives?|comes? in|lands?)[.!?]?$/i.exec(
+      request,
+    )?.[1] ??
+    /^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:watch|monitor) (?:my|the) inbox for (?:e-?mails? (?:about|mentioning) )?(.+?)[.!?]?$/i.exec(
+      request,
+    )?.[1]
+  )
+    ?.trim()
+    .replace(/^the\s+/, '')
+    .replace(/^[“"]|[”"]$/g, '');
+  if (
+    !topic ||
+    topic.length < 3 ||
+    topic.length > 100 ||
+    /^(?:anything|whatever|something|anything important|something important|whatever is important|important(?: emails?| mail| messages?)?)$/i.test(
+      topic,
+    ) ||
+    /\bfrom\b|@|https?:|\b(?:or|either)\b/i.test(topic) ||
+    /[!?;\n]/.test(topic)
+  )
+    return;
+  return topic;
+}
+
+export function requiresTopicWatchSource(text: string): boolean {
+  return (
+    /^\s*(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:watch|monitor) for\s+[^!?\n]+[.!?]?\s*$/i.test(
+      text,
+    ) && !/\b(?:mail|inbox|page|web|site|https?)\b/i.test(text)
+  );
+}
+
 /** Detect only explicit future notification requests, leaving present lookup questions alone. */
 export function detectFutureWatchIntent(text: string): FutureWatchIntent | null {
   const request = unquotedRequest(text).trim();
@@ -100,7 +149,8 @@ export function detectFutureWatchIntent(text: string): FutureWatchIntent | null 
   if (!explicitFuture || (!webSurface && !emailSurface)) return null;
   // A page watch without an exact URL cannot be created safely. Keep the intent
   // so the planner asks for the missing page instead of returning a lookup.
-  const channel: FutureWatchChannel = webSurface ? 'web' : 'email';
+  const topic = inboxTopic(text);
+  const channel: FutureWatchChannel = webSurface && !topic ? 'web' : 'email';
   const explicitEmails = [...request.matchAll(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi)].map(
     (match) => (match[0] ?? '').toLowerCase(),
   );
@@ -119,7 +169,14 @@ export function detectFutureWatchIntent(text: string): FutureWatchIntent | null 
   const checkCurrentFirst =
     /\b(?:check|find\s+out|see|verify|look\s+up)\b/i.test(request) &&
     /\b(?:if\s+not|if\s+no|unless|whether)\b/i.test(request);
-  return { channel, checkCurrentFirst, explicitEmails, explicitUrls: urls, targetTerms };
+  return {
+    channel,
+    checkCurrentFirst,
+    explicitEmails,
+    explicitUrls: urls,
+    targetTerms,
+    ...(topic ? { topic } : {}),
+  };
 }
 
 /**
@@ -132,6 +189,7 @@ export function futureWatchTargetIsResolved(
   evidence: readonly FutureWatchEvidence[],
 ): boolean {
   if (intent.checkCurrentFirst) return false;
+  if (intent.topic) return true;
   return intent.channel === 'web'
     ? intent.explicitUrls.length === 1
     : resolveFutureWatchEmailTargets(intent, evidence).length > 0;
@@ -185,6 +243,14 @@ export function futureWatchRecoveryCallMatches(
       return false;
     }
   }
+  if (intent.topic) {
+    return (
+      call.toolName === 'watch.create' &&
+      input.mode === 'topic' &&
+      typeof input.topic === 'string' &&
+      normalizeWatchTopic(input.topic) === normalizeWatchTopic(intent.topic)
+    );
+  }
   if (call.toolName !== 'watch.create' || !Array.isArray(input.expectedSenderEmails)) return false;
   const expected = resolveFutureWatchEmailTargets(intent, evidence);
   const actual = input.expectedSenderEmails
@@ -215,6 +281,12 @@ export function shouldAttemptFutureWatchRecovery(input: {
 
 /** Contract and planner language shared for explicit future notification requests. */
 export function futureWatchRequestGuidance(intent: FutureWatchIntent): string[] {
+  if (intent.topic)
+    return [
+      'The owner selected an inbox topic for future matching. Use watch.create in topic mode with the exact owner phrase. Do not resolve a sender or create a digest.',
+      'Confirm the saved topic, watch ID and expiry only from its active receipt.',
+    ];
+
   if (intent.channel === 'web') {
     return [
       'The owner asked for future monitoring, not only a current page lookup.',
@@ -242,6 +314,14 @@ export function normalizeFutureWatchPlan<
     missingInfo: string[];
   },
 >(plan: T, intent: FutureWatchIntent): T {
+  if (intent.topic)
+    return {
+      ...plan,
+      action: 'workflow',
+      reasoning: 'Save the explicit owner inbox topic watch.',
+      steps: ['Call watch.create in topic mode with the exact owner-selected phrase.'],
+      missingInfo: [],
+    };
   const targetCanBeResolved =
     intent.channel === 'email'
       ? intent.explicitEmails.length > 0 || intent.targetTerms.length > 0
