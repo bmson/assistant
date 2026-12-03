@@ -19,6 +19,7 @@ import {
   type VoiceIngestCursor,
   type VoiceSampleWrite,
   validateEmbedding,
+  validBirthdayDate,
 } from '@assistant/persistence';
 import {
   type DocumentReference,
@@ -32,6 +33,7 @@ import {
 import { isEmulatorClosedTransaction } from './emulator-transaction.js';
 import { embeddingSpaceKey, memoryDocument } from './memory.js';
 import {
+  hasConfirmedBirthday,
   occasionDateKey,
   occasionDateKeyId,
   occasionDateKeyRef,
@@ -666,19 +668,30 @@ export class FirestoreImportJobRepository implements ImportJobRepository {
           reviewed.set(key, dates);
         }
       }
+      const now = this.store.now();
       const occasionResolutions = [];
+      const confirmedBirthdays = new Map<string, boolean>();
       for (const occasion of input.occasions) {
-        const dates = reviewed.get(JSON.stringify([occasion.contactId, occasion.kind]));
+        const { contactId, kind } = occasion;
+        const birthday = kind === 'birthday';
+        const valid = !birthday || validBirthdayDate(occasion, now);
+        if (birthday && valid && !confirmedBirthdays.has(contactId))
+          confirmedBirthdays.set(
+            contactId,
+            await hasConfirmedBirthday(tx, this.store, fence.agentId, contactId),
+          );
+        const reviewedDates = reviewed.get(JSON.stringify([contactId, kind]));
+        const blocked =
+          !valid ||
+          (reviewedDates &&
+            (isFamilyOccasionSlot(kind, occasion.label ?? '') ||
+              reviewedDates.has(`${occasion.month}/${occasion.day}`))) ||
+          (birthday && confirmedBirthdays.get(contactId));
         occasionResolutions.push(
-          dates &&
-            (isFamilyOccasionSlot(occasion.kind, occasion.label ?? '') ||
-              dates.has(`${occasion.month}/${occasion.day}`))
-            ? null
-            : await resolveOccasionIdentity(tx, this.store, fence.agentId, occasion),
+          blocked ? null : await resolveOccasionIdentity(tx, this.store, fence.agentId, occasion),
         );
       }
 
-      const now = this.store.now();
       const memoryIdByHash = new Map<string, string>();
       const seenHashes = new Set<string>();
       const plans = input.facts.map((fact, index) => {

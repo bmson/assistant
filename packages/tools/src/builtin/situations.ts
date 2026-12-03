@@ -97,10 +97,18 @@ export function registerSituationTools(
             : args.action === 'decision'
               ? `${args.decision.outcome === 'rejected' ? 'Reject' : 'Choose'} “${args.decision.option}”: ${args.decision.reason}`
               : `${args.action === 'preview' ? 'Prepare a preview for' : 'Update'} situation pack ${args.packId}`,
-      execute: async (args, ctx) =>
-        repository
-          ? repository.command(ctx.agentId, args)
-          : commandSituationPack(ctx.db, ctx.agentId, args),
+      execute: async (args, ctx) => {
+        const bookingSource =
+          args.action === 'create' &&
+          args.creationKey.startsWith('trip-pack:') &&
+          ctx.bookingOccurrence?.agentId === ctx.agentId &&
+          ctx.bookingOccurrence.operation !== 'cancel_existing'
+            ? ctx.bookingOccurrence
+            : undefined;
+        return repository
+          ? repository.command(ctx.agentId, args, bookingSource)
+          : commandSituationPack(ctx.db, ctx.agentId, args, { bookingSource });
+      },
     },
     { privateWrite: true, writesMemory: true, blanketAllowIneligible: true, autonomyFloor: true },
   );
