@@ -54,6 +54,7 @@ import { FirestoreOwnerCardCompilationRepository } from './owner-card-compilatio
 import { FirestoreOwnerContextRepository } from './owner-context.js';
 import { FirestoreOwnerNoticeRepository, firestoreOwnerNotices } from './owner-notices.js';
 import { createFirestoreProactiveCanaryRepository } from './proactive-canaries.js';
+import { FirestoreProfilePeopleReadRepository } from './profile-people-read.js';
 import { FirestorePulseRepository } from './pulse.js';
 import { FirestoreRecallMetricsRepository } from './recall-metrics.js';
 import { FirestoreRecallSurfacingRepository } from './recall-surfacing.js';
@@ -89,6 +90,14 @@ export function createFirestoreExecutionPersistence(
     driver: 'firestore',
     proactiveCanaries: createFirestoreProactiveCanaryRepository(store),
     googleCalendarConnection: createFirestoreGoogleCalendarConnectionRepository(store),
+    listHouseholdCalendarContacts: async (ownerId) => {
+      if (ownerId !== agentId) return [];
+      const contacts = await new FirestoreProfilePeopleReadRepository(
+        store,
+        agentId,
+      ).listContacts();
+      return contacts.filter((contact) => !('agentId' in contact) || contact.agentId === agentId);
+    },
     conversationSearch: new FirestoreConversationSearchRepository(store, capturedEmbeddingSpace),
     tasks: new FirestoreTaskRepository(store),
     costs: new FirestoreCostRepository(store),

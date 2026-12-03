@@ -37,3 +37,38 @@ Run `pnpm exec tsx scripts/visual-qa/inventory-fixtures.ts` with the allocator
 environment for the disposable PostgreSQL installation to get dry-run counts
 of manifest-attributed chats, memories and people. The inventory reports counts
 only and reports documents as untracked.
+
+## Disposable Firestore cleanup preview
+
+With a loopback Firestore emulator, run the preview against a synthetic version
+1 manifest.
+
+```sh
+FIRESTORE_EMULATOR_HOST=127.0.0.1:8789 pnpm exec tsx scripts/firestore-qa-cleanup-preview.ts /tmp/a12-manifest.json
+```
+
+Use a fresh installation named `a12-qa-<uuid>` in `demo-assistant-a12`. The
+manifest contains `schemaVersion`, `installationId`, `runId`, `agentId`, and an
+`entries` array of `category` and `id` pairs. The installation root must carry
+the matching `a12QaRunId` and `a12QaAgentId`. Each fixture record must match the
+listed ID and carry a matching `a12QaFixture` marker with `runId` and
+`category`. Contacts also carry `agentId` in the marker because Firestore
+contacts are scoped by installation. Other records carry `agentId` on the row.
+
+The command returns exact IDs for synthetic chats, memories, approval-pattern
+memories, people and documents. Listed records with missing or conflicting
+provenance are reported as unverified. Records outside the manifest are
+unverified historical data and are outside the preview's search scope. The
+preview reads Firestore metadata in a read-only transaction and does not open
+document files.
+
+```sh
+FIRESTORE_EMULATOR_HOST=127.0.0.1:8789 pnpm exec vitest run --project scripts scripts/firestore-qa-cleanup-preview.emulator.test.ts
+```
+
+The rehearsal checks the source rows, including their update times, and the
+document file before and after the preview. It reads a synthetic snapshot back
+into a second installation with a separate file directory and verifies record
+links and file hashes. This exercises a logical snapshot of the fixture data.
+A historical production inventory, a managed backup restore and any production
+purge require separate evidence.

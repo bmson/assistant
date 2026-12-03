@@ -18,6 +18,7 @@ import { postgresPrivacyObservationFence } from './privacy-erasure-repository.js
 import {
   agents,
   conversations,
+  emailBookingOccurrences,
   emailIngest,
   messages,
   notificationPrefs,
@@ -105,6 +106,26 @@ export function createPostgresPulseAdmissionRepository(
           if (batch.status !== 'ready') return batch;
           notice = batch.notice;
           summary = batch.summary;
+        }
+        if (input.bookingSource) {
+          const source = input.bookingSource;
+          const [current] = await tx
+            .select()
+            .from(emailBookingOccurrences)
+            .where(
+              and(
+                eq(emailBookingOccurrences.agentId, input.agentId),
+                eq(emailBookingOccurrences.bookingKey, source.bookingKey),
+              ),
+            )
+            .for('update');
+          if (
+            !current ||
+            current.sourceAuthenticated !== true ||
+            current.version !== source.version ||
+            !['confirmed', 'rescheduled'].includes(current.lifecycle)
+          )
+            return { status: 'stale-source' as const };
         }
         if (input.emailSource) {
           const source = input.emailSource;
@@ -294,6 +315,12 @@ export function createPostgresPulseAdmissionRepository(
             .insert(suggestions)
             .values({
               ...input.suggestion,
+              ...(input.bookingSource
+                ? {
+                    bookingKey: input.bookingSource.bookingKey,
+                    bookingVersion: input.bookingSource.version,
+                  }
+                : {}),
               agentId: input.agentId,
               conversationId: destination.id,
               createdAt: input.now,

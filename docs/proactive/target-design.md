@@ -121,6 +121,10 @@ interface SchoolCalendar {
 
 `CalendarHouseholdItemV1` (`packages/persistence/src/calendar-household-day.ts`) grows into V2, with `eventFor: personId[] | 'unknown'`, `driving: personId | 'unknown'`, and `basis` (title prefix, attendee, calendar, owner confirmation). Keep V1 readers working until clients move.
 
+C6 stores household attribution separately from B2 OAuth and calendar choices. Settings bind the current owner, Calendar connection, selection revision, and eligible People IDs. A title prefix, a reviewed attendee identity, or an explicit calendar binding can support attribution. The agenda reports Unknown when evidence is insufficient and Conflicting evidence when current claims disagree. A usual driver is a preference for that subject and calendar. The driver for this event and any sharing grant are confirmed separately.
+
+C6 defaults off through `GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED`. Work stays free/busy-only with either flag setting. Restore preparation leaves C6 settings dormant until the owner reviews and reconfirms them. B2 School classifications remain part of the calendar picker. School-rhythm permissions belong to the later school settings feature.
+
 ### 3.3 Occasions, gifts, relationships
 
 - `occasions` (existing): add `sourceRefs`, `confidence`, `confirmedByOwner`, `deceased` on the person. Duplicate kinds for one person and date merge.
