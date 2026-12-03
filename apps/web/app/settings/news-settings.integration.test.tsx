@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { renderToReadableStream } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
+import { qualifyScheduledNews } from './news-scheduled.fixture';
 
 const fixture = vi.hoisted(() => ({
   session: null as { user: { email: string } } | null,
@@ -46,7 +47,7 @@ const emulator = /^(127\.0\.0\.1|localhost):\d+$/.test(process.env.FIRESTORE_EMU
 
 for (const driver of ['postgres', 'firestore'] as const) {
   it.skipIf(driver === 'firestore' && !emulator)(
-    `runs the owner Settings news flow in ${driver}`,
+    `runs signed-in B7 Settings and the scheduled D11 digest in ${driver}`,
     async () => {
       vi.resetModules();
       // Refresh both the declaration and its module identities for each driver.
@@ -144,11 +145,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
           fixture.session = { user: { email } };
           return;
         }
+        const authTime = Date.now();
         const claims = {
           sid: randomUUID(),
           gen: generation,
-          iat: Math.floor(+now / 1000),
-          exp: Math.floor(+now / 1000) + 3600,
+          iat: Math.floor(authTime / 1000),
+          exp: Math.floor(authTime / 1000) + 3600,
         };
         fixture.cookie = signToken(secret, 'owner-session-v1', claims);
       }
@@ -338,6 +340,18 @@ for (const driver of ['postgres', 'firestore'] as const) {
           ...Array(5).fill(endpoint),
           otherFeed,
         ]);
+        await qualifyScheduledNews({
+          fixture,
+          ownerSecret: secret,
+          driver,
+          db,
+          store,
+          agentId,
+          act,
+          savedRevision,
+          authenticate: () => authenticate(store ? 4 : 3),
+          resetConfig: resetConfigForTest,
+        });
         expect(await sideEffects()).toEqual(initialEffects);
       } finally {
         vi.doUnmock('../../../../assistant.config.js');

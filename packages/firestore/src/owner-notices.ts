@@ -18,6 +18,7 @@ import {
   matchesPreparedEmailObserverClaim,
   parseSignal,
   sameBriefingDelivery,
+  sameNewsAuthority,
   securityIncidentId,
 } from '@assistant/persistence';
 import { type DocumentSnapshot, Timestamp, type Transaction } from '@google-cloud/firestore';
@@ -25,6 +26,7 @@ import { readFirestoreDeliveryText } from './briefing.js';
 import { readFirestoreSavedBriefing } from './briefing-watchdog.js';
 import { conversationDocument } from './conversation-document.js';
 import { messageRecord } from './messages.js';
+import { readFirestoreNewsClaim } from './news-briefing.js';
 import {
   assertPrivacyErasureGenerationInTransaction,
   privacyErasureIsActive,
@@ -654,6 +656,24 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         };
 
       const destination = await this.prepareNoticeInTransaction(tx, input.taskId);
+      let newsLeaseExpiry: Date | null | undefined;
+      if (input.newsBriefing) {
+        const fence = input.newsBriefing;
+        const current =
+          input.deduplicateBriefing &&
+          fence.taskId === input.taskId &&
+          fence.agentId === this.agentId
+            ? await readFirestoreNewsClaim(this.store, fence, !!fence.passkey, tx)
+            : null;
+        if (!current || !sameNewsAuthority(fence, current.fence))
+          return {
+            status: 'stale',
+            inactiveNewsBriefing: true,
+            inactiveSuggestionSourceRefs: [],
+            inactiveSecurityIncidents: [],
+          };
+        newsLeaseExpiry = current.lockedUntil;
+      }
       // Sample the clock only after all source and destination reads have
       // completed. A delayed transaction read must not let an item expire
       // against a timestamp captured before that wait.
@@ -682,6 +702,13 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           status: 'stale',
           inactiveSuggestionSourceRefs,
           inactiveSecurityIncidents,
+        };
+      if (newsLeaseExpiry && !(newsLeaseExpiry > this.store.now()))
+        return {
+          status: 'stale',
+          inactiveNewsBriefing: true,
+          inactiveSuggestionSourceRefs: [],
+          inactiveSecurityIncidents: [],
         };
       const conversationId = destination.row.id;
       const messageId =

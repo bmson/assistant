@@ -1,4 +1,5 @@
 import type { BriefingDelivery } from './briefing-delivery.js';
+import type { NewsBriefingFence } from './news-briefing.js';
 import type { BirthdayReminder } from './occasion-reminders.js';
 /**
  * The owner's Notifications chat: where background work without a chat of its
@@ -57,12 +58,14 @@ export interface OwnerNoticeDecisionFenceInput {
   deliveries?: readonly BriefingDelivery[];
   birthdayReminders?: readonly BirthdayReminder[];
   securityIncidents: readonly { incidentId: string; revision: number }[];
+  newsBriefing?: NewsBriefingFence;
 }
 
 export type OwnerNoticeDecisionFenceResult =
   | { status: 'posted'; conversationId: string; messageId?: string; replayed?: boolean }
   | {
       status: 'stale';
+      inactiveNewsBriefing?: boolean;
       inactiveBirthdayReminderKeys?: string[];
       inactiveSuggestionSourceRefs: string[];
       inactiveDeliveryKeys?: string[];

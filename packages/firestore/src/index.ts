@@ -101,6 +101,7 @@ export {
   FirestoreModelConnectionRepository,
 } from './model-connections.js';
 export { FirestoreModelRoutingRepository } from './model-routing.js';
+export * from './news-briefing.js';
 export { createFirestoreNewsProfileRepository } from './news-profile.js';
 export { FirestoreNotificationOutboxRepository } from './notification-outbox.js';
 export { FirestoreOccasionToolRepository } from './occasion-tools.js';

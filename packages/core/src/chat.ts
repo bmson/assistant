@@ -1,5 +1,7 @@
 export { admitPostgresCuriosityQuestion } from '@assistant/db';
 
+import { loadConfig } from '@assistant/config';
+
 import {
   type AgentRow,
   agents,
@@ -16,8 +18,10 @@ import {
   lockPostgresPrivacyObservationFence,
   messages,
   occasions,
+  postgresNewsClock,
   postgresPrivacyObservationFence,
   proactiveMoments,
+  readPostgresNewsClaim,
   readPostgresSavedBriefing,
   securityIncidentAttention,
   securityIncidents,
@@ -42,6 +46,7 @@ import {
   expiredBirthdayPreparations,
   parseSignal,
   sameBriefingDelivery,
+  sameNewsAuthority,
 } from '@assistant/persistence';
 import {
   and,
@@ -726,7 +731,14 @@ export async function postOwnerNoticeWithDecisionFence(
   }
 
   const db = store as Db;
-  return db.transaction(async (tx) => {
+  const expiredNews = new Error('News briefing lease expired before commit');
+  const staleNews: OwnerNoticeDecisionFenceResult = {
+    status: 'stale',
+    inactiveNewsBriefing: true,
+    inactiveSuggestionSourceRefs: [],
+    inactiveSecurityIncidents: [],
+  };
+  const publication = db.transaction(async (tx): Promise<OwnerNoticeDecisionFenceResult> => {
     const currentFence = await lockPostgresPrivacyObservationFence(tx, input.agentId);
     if (currentFence !== input.observationFence)
       throw new Error('Privacy erasure changed during owner notice composition');
@@ -956,6 +968,23 @@ export async function postOwnerNoticeWithDecisionFence(
         inactiveSuggestionSourceRefs: [],
         inactiveSecurityIncidents: [],
       } as const;
+    let newsLeaseExpiry: Date | undefined;
+    if (input.newsBriefing) {
+      const config = loadConfig();
+      const fence = input.newsBriefing;
+      const current =
+        input.deduplicateBriefing &&
+        fence.taskId === input.taskId &&
+        fence.agentId === input.agentId &&
+        fence.installationId === config.ASSISTANT_WORKSPACE_ID &&
+        !config.POSTGRES_SOURCE_WRITES_FENCED &&
+        !config.RESTORE_REHEARSAL &&
+        !config.ASSISTANT_RELEASE_WRITES_PAUSED
+          ? await readPostgresNewsClaim(tx, fence, true)
+          : null;
+      if (!current || !sameNewsAuthority(fence, current.fence)) return staleNews;
+      newsLeaseExpiry = current.lockedUntil;
+    }
     const conversationId =
       primary?.id ?? (await getOrCreateNotificationsConversation(txDb, input.agentId));
     const message = await persistMessage(txDb, {
@@ -1004,8 +1033,15 @@ export async function postOwnerNoticeWithDecisionFence(
         })),
       );
     }
+    // The locked task and profile cannot change while appending. Check the
+    // server clock again after any writes that could have waited on a lock.
+    if (newsLeaseExpiry && !(newsLeaseExpiry > (await postgresNewsClock(tx)))) throw expiredNews;
     if (!message) throw new Error('Briefing publication could not be verified');
     return { status: 'posted', conversationId, messageId: message.id } as const;
+  });
+  return publication.catch((error) => {
+    if (error === expiredNews) return staleNews;
+    throw error;
   });
 }
 

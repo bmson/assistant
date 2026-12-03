@@ -36,6 +36,7 @@ import {
   readCalendarEvent,
   readWeeklyAuditCalendar,
 } from '@assistant/tools/modules/google';
+import { scheduledNewsReader } from './briefing-news-reader.js';
 import { calendarDigestObserver } from './calendar-change-digest.js';
 import { readOwnerWeeklyCareCoverage } from './care-coverage.js';
 import { type AgentDeps, agentServices } from './deps.js';
@@ -203,6 +204,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
       ? deps.config.ASSISTANT_WORKSPACE_ID
       : undefined,
     repairRepositoryReader: repairRepositoryReader(deps),
+    newsBriefingReader: scheduledNewsReader(deps),
     weeklyReviewJob: (task) =>
       weeklyReviewJob(
         deps,
