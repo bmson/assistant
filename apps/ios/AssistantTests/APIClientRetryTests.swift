@@ -4968,13 +4968,41 @@ extension APIClientRetryTests {
         let coordinator = PhoneCalendarSharingCoordinator(source: PhoneCalendarSharingFixtureSource(), recordStore: PhoneCalendarSharingMemoryRecordStore())
         let client = makeClient()
         await coordinator.refresh(client: client, expectedOwnerID: "owner-1", publishIfEnabled: false)
+        let reviewed = try XCTUnwrap(coordinator.replacementBaseline)
         await coordinator.enable(client: client, expectedOwnerID: "owner-1", command: "replace", selectedCalendars: [
             .init(id: "work", name: "Work", purpose: .commitments, timeZone: nil)
-        ])
+        ], replacementBaseline: reviewed)
         XCTAssertTrue(coordinator.requiresReplace)
-        XCTAssertTrue(coordinator.errorMessage?.contains("active from another iPhone") == true)
+        XCTAssertTrue(coordinator.errorMessage?.contains("changed on the server") == true)
         XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET", "POST"], "A rejected replacement cannot upload a snapshot")
         XCTAssertFalse(coordinator.statusMessage?.contains("up to date") == true)
+    }
+
+    @MainActor
+    func testReplacementReviewCannotUseANewerObservedGeneration() async throws {
+        let coordinator = PhoneCalendarSharingCoordinator(
+            source: PhoneCalendarSharingFixtureSource(), recordStore: PhoneCalendarSharingMemoryRecordStore()
+        )
+        let client = makeClient()
+        let calendar = SharedPhoneCalendar(id: "work", name: "Work", purpose: .commitments, timeZone: nil)
+        StubURLProtocol.prime([], paths: [
+            "/api/mobile/v1/calendars": [
+                .success(status: 200, body: try phoneCalendarRead(
+                    phoneCalendarState(publisher: "old-phone", generation: 4, enabled: true, calendars: [calendar])
+                )),
+                .success(status: 200, body: try phoneCalendarRead(
+                    phoneCalendarState(publisher: "old-phone", generation: 5, enabled: true, calendars: [calendar])
+                ))
+            ]
+        ])
+        await coordinator.refresh(client: client, expectedOwnerID: "owner-1", publishIfEnabled: false)
+        let reviewed = try XCTUnwrap(coordinator.replacementBaseline)
+        await coordinator.refresh(client: client, expectedOwnerID: "owner-1", publishIfEnabled: false)
+        await coordinator.enable(client: client, expectedOwnerID: "owner-1", command: "replace",
+                                 selectedCalendars: [calendar], replacementBaseline: reviewed)
+        XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET", "GET"])
+        XCTAssertEqual(coordinator.replacementBaseline?.generation, 5)
+        XCTAssertTrue(coordinator.errorMessage?.contains("review replacement again") == true)
     }
 
     @MainActor

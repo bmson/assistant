@@ -10,11 +10,17 @@ struct PhoneCalendarsView: View {
     @State private var confirmingDisconnect = false
     @State private var confirmingShareRemoval = false
     @State private var confirmingShareReplacement = false
+    @State private var shareReplacement: ShareReplacement?
     @State private var reviewSharing = false
     @State private var shareCalendarIDs = Set<String>()
     @State private var sharePurposes: [String: PhoneCalendarPurpose] = [:]
     @State private var isVisible = false
     @Environment(\.openURL) private var openURL
+
+    private struct ShareReplacement {
+        let baseline: PhoneCalendarReplacementBaseline
+        let calendars: [SharedPhoneCalendar]
+    }
 
     init(store: PhoneCalendarStore? = nil) {
         _store = State(initialValue: store ?? PhoneCalendarStore())
@@ -109,9 +115,17 @@ struct PhoneCalendarsView: View {
             if scenePhase == .active { store.refresh() }
             await model.loadPhoneCalendarSharing()
             if let state = model.phoneCalendarSharing.serverState, state.enabled,
+               !model.phoneCalendarSharing.requiresReplace,
                state.publisherId == model.phoneCalendarSharing.localPublisherID {
                 shareCalendarIDs = Set(state.calendars.map(\.id))
                 sharePurposes = Dictionary(uniqueKeysWithValues: state.calendars.map { ($0.id, $0.purpose) })
+            }
+        }
+        .onChange(of: model.phoneCalendarSharing.requiresReplace) { _, requiresReplace in
+            if requiresReplace {
+                reviewSharing = false
+                shareCalendarIDs = []
+                sharePurposes = [:]
             }
         }
         .onChange(of: store.day) { _, _ in
@@ -228,12 +242,14 @@ struct PhoneCalendarsView: View {
                 Text(error).font(.footnote).foregroundStyle(.secondary)
             }
 
-            if model.phoneCalendarSharing.canStopSharing, let state = model.phoneCalendarSharing.serverState, state.enabled {
+            if model.phoneCalendarSharing.canStopSharing, !model.phoneCalendarSharing.requiresReplace,
+               let state = model.phoneCalendarSharing.serverState, state.enabled {
                 Label(model.phoneCalendarSharing.isSharingEnabled
                       ? "Sharing setup is on · \(state.calendars.count) calendars"
                       : "Sharing is paused · \(state.calendars.count) calendars",
                       systemImage: model.phoneCalendarSharing.isSharingEnabled ? "arrow.up.to.line" : "pause.circle")
                 Text(snapshotStatus(for: state)).font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("phone-calendar.coverage")
                 if let received = formattedReceipt(state.receivedAt) {
                     Text("Last received by server: \(received)").font(.footnote).foregroundStyle(.secondary)
                 }
@@ -250,8 +266,21 @@ struct PhoneCalendarsView: View {
             if model.phoneCalendarSharing.requiresReplace {
                 Label("Calendar sharing is active from another iPhone or an earlier installation. This installation is not uploading.", systemImage: "iphone.gen3")
                     .font(.footnote).foregroundStyle(.secondary)
+                if let state = model.phoneCalendarSharing.serverState, state.enabled {
+                    Text(snapshotStatus(for: state, canSyncHere: false))
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("phone-calendar.coverage")
+                }
                 Button("Check status") { Task { await model.loadPhoneCalendarSharing() } }
                     .disabled(model.phoneCalendarSharing.isWorking)
+                if !reviewSharing {
+                    Button("Review replacement calendars") {
+                        shareCalendarIDs = []
+                        sharePurposes = [:]
+                        reviewSharing = true
+                    }
+                    .disabled(model.phoneCalendarSharing.replacementBaseline == nil)
+                }
             }
             if model.phoneCalendarSharing.requiresPermissionReview {
                 Label("Uploads are paused. Review the selected calendars and confirm sharing before uploads resume.", systemImage: "pause.circle")
@@ -266,7 +295,7 @@ struct PhoneCalendarsView: View {
                     }
             }
 
-            if reviewSharing || !model.phoneCalendarSharing.isSharingEnabled {
+            if reviewSharing || (!model.phoneCalendarSharing.isSharingEnabled && !model.phoneCalendarSharing.requiresReplace) {
                 if model.phoneCalendarSharing.access != .fullAccess {
                     Button {
                         Task { await model.phoneCalendarSharing.requestCalendarAccess() }
@@ -296,6 +325,7 @@ struct PhoneCalendarsView: View {
                                         .font(.caption2).foregroundStyle(.secondary)
                                 }
                             }
+                            .accessibilityIdentifier("phone-calendar.selection.\(calendar.id)")
                             if shareCalendarIDs.contains(calendar.id) {
                                 Picker("Purpose", selection: Binding(
                                     get: { sharePurposes[calendar.id] ?? .unspecified },
@@ -341,15 +371,27 @@ struct PhoneCalendarsView: View {
                 if !shareCalendarIDs.isEmpty && model.phoneCalendarSharing.isOwnerVerified {
                     let replace = model.phoneCalendarSharing.requiresReplace
                     Button(replace ? "Review and replace calendar sharing" : model.phoneCalendarSharing.requiresPermissionReview ? "Review and resume sharing" : model.phoneCalendarSharing.isSharingEnabled ? "Update shared calendars" : "Turn on calendar sharing") {
-                        if replace { confirmingShareReplacement = true }
-                        else { submitSharedCalendarSelection(replace: false) }
+                        if let baseline = model.phoneCalendarSharing.replacementBaseline, replace {
+                            let calendars = reviewedLocalCalendars()
+                            guard !calendars.isEmpty else { return }
+                            shareReplacement = .init(baseline: baseline, calendars: calendars)
+                            confirmingShareReplacement = true
+                        } else if !replace {
+                            submitSharedCalendarSelection()
+                        }
                     }
                     .disabled(model.phoneCalendarSharing.isWorking || model.phoneCalendarSharing.hasPendingRemoval)
-                    .confirmationDialog("Replace calendar sharing from another iPhone or installation?", isPresented: $confirmingShareReplacement, titleVisibility: .visible) {
+                    .confirmationDialog(
+                        "Replace calendar sharing from another iPhone or installation?",
+                        isPresented: $confirmingShareReplacement, titleVisibility: .visible, presenting: shareReplacement
+                    ) { replacement in
                         Button("Replace and upload from this iPhone", role: .destructive) {
-                            submitSharedCalendarSelection(replace: true)
+                            Task {
+                                await model.startPhoneCalendarSharing(with: replacement.calendars, replacement: replacement.baseline)
+                            }
                         }
-                    } message: {
+                        Button("Cancel", role: .cancel) {}
+                    } message: { _ in
                         Text("This switches the shared calendar source to this iPhone. Review the selected calendars and purposes first. The other iPhone’s snapshots will no longer be accepted.")
                     }
                 }
@@ -371,24 +413,28 @@ struct PhoneCalendarsView: View {
     }
 
     private var selectedMissingCalendars: [SharedPhoneCalendar] {
-        guard let state = model.phoneCalendarSharing.serverState,
+        guard let state = model.phoneCalendarSharing.serverState, !model.phoneCalendarSharing.requiresReplace,
               state.publisherId == model.phoneCalendarSharing.localPublisherID else { return [] }
         let available = Set(model.phoneCalendarSharing.calendars.map(\.id))
         return state.calendars.filter { shareCalendarIDs.contains($0.id) && !available.contains($0.id) }
     }
 
-    private func submitSharedCalendarSelection(replace: Bool) {
-        let available = model.phoneCalendarSharing.calendars.filter { shareCalendarIDs.contains($0.id) }.map { calendar in
+    private func reviewedLocalCalendars() -> [SharedPhoneCalendar] {
+        model.phoneCalendarSharing.calendars.filter { shareCalendarIDs.contains($0.id) }.map { calendar in
             SharedPhoneCalendar(id: calendar.id, name: calendar.title,
                                 purpose: sharePurposes[calendar.id] ?? .unspecified,
                                 timeZone: calendar.timeZoneIdentifier)
         }
+    }
+
+    private func submitSharedCalendarSelection() {
         let retained = selectedMissingCalendars.map { previous in
             SharedPhoneCalendar(id: previous.id, name: previous.name,
                                 purpose: sharePurposes[previous.id] ?? previous.purpose,
                                 timeZone: previous.timeZone)
         }
-        Task { await model.startPhoneCalendarSharing(with: available + retained, replace: replace) }
+        let selected = reviewedLocalCalendars() + retained
+        Task { await model.startPhoneCalendarSharing(with: selected) }
     }
 
     private func actualSnapshotWindow(_ state: PhoneCalendarSharingState) -> String? {
@@ -417,14 +463,18 @@ struct PhoneCalendarsView: View {
         return "Review window in \(zoneID): \(formatter.string(from: first)) through \(formatter.string(from: last))."
     }
 
-    private func snapshotStatus(for state: PhoneCalendarSharingState) -> String {
+    private func snapshotStatus(for state: PhoneCalendarSharingState, canSyncHere: Bool = true) -> String {
         switch PhoneCalendarSnapshotFreshness.evaluate(state, ownerTimeZone: model.phoneCalendarSharing.ownerTimeZone ?? "") {
         case .notSent:
             "Setup is confirmed, but the server hasn’t received a calendar snapshot yet."
         case .stale:
-            "The saved snapshot is older than 30 minutes. Sync to refresh the selected date window."
+            canSyncHere
+                ? "The saved snapshot is older than 30 minutes. Sync to refresh the selected date window."
+                : "The saved snapshot is older than 30 minutes. Refresh it on the sharing iPhone, or review replacement calendars here."
         case .incomplete:
-            "The latest snapshot is incomplete or doesn’t cover the full selected date window. Review calendar access, then sync again."
+            canSyncHere
+                ? "The latest snapshot is incomplete or doesn’t cover the full selected date window. Review calendar access, then sync again."
+                : "The latest snapshot is incomplete or doesn’t cover the full selected date window."
         case .current:
             "The server received a complete snapshot for the full selected date window within the last 30 minutes."
         }
