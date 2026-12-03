@@ -12,6 +12,7 @@ export * from './assistant-health.js';
 export * from './audit-investigation.js';
 export * from './autonomy-grant.js';
 export * from './bill-email-evidence.js';
+export * from './birthday-age.js';
 export * from './briefing.js';
 export * from './budget-caps.js';
 export * from './builtin-tools.js';
@@ -30,6 +31,7 @@ export {
   sameCalendarOccurrence,
 } from './calendar-occurrence.js';
 export * from './calendar-recovery.js';
+export * from './calendar-subject.js';
 export * from './call-sessions.js';
 export * from './card-form.js';
 export * from './card-form-admission.js';
@@ -79,6 +81,7 @@ export * from './embedding.js';
 export * from './estimated-cost-approval.js';
 export * from './estimated-cost-baseline-provision.js';
 export * from './estimated-cost-card-identity.js';
+export * from './evening-look-ahead.js';
 export * from './exact-timestamp.js';
 export * from './execution.js';
 export * from './execution-context.js';

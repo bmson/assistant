@@ -71,6 +71,8 @@ Every job in `CODE_JOBS` has a Firestore port and an emulator test. The State co
 
 No code job is SQL-only: `firestore-sweep.test.ts` asserts `sqlOnlyCodeJobs()` is empty. `firestoreCodeJobUnavailable` stays as a guard that names any future job registered in `CODE_JOBS` without being admitted to `FIRESTORE_PORTABLE_CODE_JOBS`.
 
+The built-in `tomorrow-check` also checks for a current owner commitment due tomorrow before running its original prompt. The commitment pass uses the owner-context and owner-notice ports and is covered by `evening-look-ahead.test.ts`.
+
 Goal sessions run through the portable goal gate. Unlike PostgreSQL, the Firestore sweep does not re-sync goal cadences each tick; the firing's instruction is rebuilt from the goal's current progress, and the cadence is the one the goal's last mobile or tool mutation wrote.
 
 ## Maintenance sweep (`/internal/sweep` and local poller)
