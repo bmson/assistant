@@ -157,3 +157,171 @@ extension GeneratedCardValue {
         return ([card.title, card.subtitle].filter { !$0.isEmpty } + facts).joined(separator: "\n")
     }
 }
+
+struct PulseMailCardContext {
+    let cardId: String
+    let messageId: String
+    let read: (PulseMailCardChoice?, PulseMailFeedbackChoice?) async -> PulseMailCardReadback?
+}
+
+struct PulseMailCardActions: View {
+    let context: PulseMailCardContext
+    let timeZone: TimeZone
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var state: PulseMailCardReadback.State?
+    @State private var unavailable = false
+    @State private var working = false
+    @State private var notice: String?
+    @State private var readGeneration = 0
+    @State private var supportsFeedback = false
+    @State private var feedback: PulseMailFeedbackReceipt?
+    @State private var editingFeedback = false
+    @State private var reason: PulseMailFeedbackReason?
+    @State private var submission: PulseMailFeedbackChoice?
+
+    private var wake: Date? {
+        guard state?.status == .snoozed, let value = state?.snoozedUntil else { return nil }
+        return ISO8601DateFormatter.assistant.date(from: value)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            switch state?.status {
+            case .open:
+                AssistantFlowLayout(spacing: 8) {
+                    button("Snooze for 1 day", decision: .snooze)
+                    button("Done", decision: .resolve)
+                }
+            case .done:
+                Text("Marked done")
+                button("Reopen", decision: .reopen)
+            case .snoozed:
+                if let wake {
+                    Text("Snoozed until \(wake.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: timeZone)))")
+                }
+            case nil:
+                if unavailable { Text("This email no longer has an available action.") }
+            }
+            feedbackControls
+            if working { ProgressView("Saving…").controlSize(.small) }
+            if let notice { Text(notice) }
+        }
+        .font(.footnote)
+        .task(id: scenePhase) {
+            if scenePhase == .active { await refresh() }
+        }
+        .task(id: wake) {
+            guard let wake else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(0, wake.timeIntervalSinceNow) + 0.1))
+                await refresh()
+            } catch is CancellationError {
+                // The card left the screen or its wake time changed.
+            } catch {
+                return
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var feedbackControls: some View {
+        if let feedback {
+            Text("Feedback saved · \(feedback.reason.label)")
+        } else if supportsFeedback {
+            if editingFeedback {
+                Text("Why wasn’t this useful?")
+                ForEach(PulseMailFeedbackReason.allCases) { option in
+                    Button {
+                        reason = option
+                    } label: {
+                        Label(option.label, systemImage: reason == option ? "checkmark.circle.fill" : "circle")
+                    }
+                    .buttonStyle(AssistantActionButtonStyle(kind: .neutral))
+                    .accessibilityAddTraits(reason == option ? .isSelected : [])
+                    .disabled(working)
+                }
+                AssistantFlowLayout(spacing: 8) {
+                    Button("Save feedback") { saveFeedback() }
+                        .buttonStyle(AssistantActionButtonStyle(kind: .neutral))
+                        .disabled(working || reason == nil)
+                    Button("Cancel") {
+                        editingFeedback = false
+                        reason = nil
+                        notice = nil
+                    }
+                    .buttonStyle(AssistantActionButtonStyle(kind: .neutral))
+                    .disabled(working)
+                }
+            } else {
+                Button("Not useful") { editingFeedback = true }
+                    .buttonStyle(AssistantActionButtonStyle(kind: .neutral))
+                    .disabled(working)
+            }
+        }
+    }
+
+    private func saveFeedback() {
+        guard !working, feedback == nil, let reason else { return }
+        let choice = submission.flatMap { $0.reason == reason ? $0 : nil }
+            ?? PulseMailFeedbackChoice(reason: reason, operationId: UUID().uuidString.lowercased())
+        submission = choice
+        working = true
+        readGeneration += 1
+        notice = nil
+        Task {
+            if let receipt = await context.read(nil, choice)?.feedback {
+                feedback = receipt
+                editingFeedback = false
+                if receipt.reason != choice.reason || receipt.operationId != choice.operationId {
+                    notice = "Feedback was already saved for this card."
+                }
+            } else {
+                notice = "Could not confirm feedback. You can try saving again."
+            }
+            working = false
+        }
+    }
+
+    private func button(_ label: String, decision: PulseMailCardDecision) -> some View {
+        Button {
+            guard !working, let state else { return }
+            working = true
+            readGeneration += 1
+            notice = nil
+            let choice = PulseMailCardChoice(decision: decision, expectedVersion: state.version)
+            Task {
+                let result = await context.read(choice, nil)
+                apply(result)
+                if result?.state?.confirms(choice) != true {
+                    notice = result == nil
+                        ? "This change could not be confirmed. Reopen the chat to check the card."
+                        : "This change could not be confirmed. The latest state is shown."
+                }
+                working = false
+            }
+        } label: {
+            Text(label)
+        }
+        .buttonStyle(AssistantActionButtonStyle(kind: .neutral))
+        .disabled(working)
+    }
+
+    private func refresh() async {
+        guard !working else { return }
+        readGeneration += 1
+        let generation = readGeneration
+        let result = await context.read(nil, nil)
+        guard generation == readGeneration, !Task.isCancelled else { return }
+        apply(result)
+        notice = result == nil ? "Could not check this card. Reopen the chat to try again." : nil
+    }
+
+    private func apply(_ result: PulseMailCardReadback?) {
+        if result?.supportsFeedback == true {
+            supportsFeedback = true
+            feedback = result?.feedback
+        }
+        state = result?.state
+        unavailable = result != nil && result?.state == nil
+    }
+}

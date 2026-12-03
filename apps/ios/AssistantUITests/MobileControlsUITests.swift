@@ -189,6 +189,34 @@ final class MobileControlsUITests: XCTestCase {
         }
     }
 
+    func testPulseMailCardReadsWebDoneThenReopensAndSnoozes() throws {
+        guard ProcessInfo.processInfo.environment["E4_RUN"] == "1" else {
+            throw XCTSkip("Requires the disposable E4 loopback server with a pre-delivered card marked done from web.")
+        }
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchArguments = ["--fixture-case", "pulse-mail", "--fixture-theme", "light",
+                               "--fixture-text-size", "default", "--fixture-nonce", UUID().uuidString]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["fixture.ready"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["Synthetic E4 mail"].exists)
+        XCTAssertTrue(app.staticTexts["Legacy synthetic mail"].exists)
+        let reopen = app.buttons["Reopen"]
+        XCTAssertTrue(reopen.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Marked done"].exists)
+        reopen.tap()
+        let snooze = app.buttons["Snooze for 1 day"]
+        XCTAssertTrue(snooze.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.buttons.matching(identifier: "Done").count, 1)
+        snooze.tap()
+        let snoozed = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Snoozed until")).firstMatch
+        XCTAssertTrue(snoozed.waitForExistence(timeout: 10))
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "Delivered pulse mail card after native snooze"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     private func launch(_ app: XCUIApplication, fixture: String, theme: String = "light", textSize: String = "default") throws {
         try checkBudget()
         app.launchArguments = ["--fixture-case", fixture, "--fixture-theme", theme,

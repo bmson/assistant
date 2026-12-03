@@ -99,6 +99,7 @@ import {
 } from '@assistant/application';
 import { readAuditInvestigation } from '@assistant/application/audit-investigation';
 import type { CallsPorts } from '@assistant/application/calls';
+import { pulseMailCard, pulseMailFeedback } from '@assistant/application/chat';
 import type { GoalInput } from '@assistant/application/goals';
 import { createGoogleCalendarConnectionService } from '@assistant/application/google-calendar-connection';
 import { createGoogleHouseholdCalendarService } from '@assistant/application/google-household-calendar';
@@ -186,6 +187,7 @@ import {
   createPostgresModelRoutingRepository,
   createPostgresProactiveCanaryRepository,
   createPostgresProfilePeopleReadRepository,
+  createPostgresPulseMailFeedbackRepository,
   createPostgresRecallSurfacingRepository,
   createPostgresResearchAssignmentRepository,
   createPostgresSavedPlacesRepository,
@@ -244,6 +246,7 @@ import {
   FirestoreOwnerKnowledgeGraphFactRepository,
   FirestoreProactiveHealthRepository,
   FirestoreProfilePeopleReadRepository,
+  FirestorePulseMailFeedbackRepository,
   FirestoreRecallFeedbackRepository,
   FirestoreRecallSurfacingRepository,
   FirestoreSelfRepairRepository,
@@ -1053,6 +1056,23 @@ function createApplication(options: { profileMemory?: ProfileMemoryCommandPersis
     restoreChat: (conversationId: string) => restoreChatConversation(db, conversationId),
     hideChatMessage: (conversationId: string, messageId: string) =>
       hideChatMessage(db, conversationId, messageId),
+    pulseMailCard: (
+      conversationId: string,
+      messageId: string,
+      choice?: Parameters<typeof pulseMailCard>[4],
+    ) => pulseMailCard(db, getEmailObligationRepository(), conversationId, messageId, choice),
+    pulseMailFeedback: (
+      conversationId: string,
+      messageId: string,
+      choice?: Parameters<typeof pulseMailFeedback>[4],
+    ) =>
+      pulseMailFeedback(
+        db,
+        createPostgresPulseMailFeedbackRepository(db),
+        conversationId,
+        messageId,
+        choice,
+      ),
     unhideChatMessage: (conversationId: string, messageId: string) =>
       unhideChatMessage(db, conversationId, messageId),
     acknowledgeMessageDelivery: (conversationId: string, messageId: string, clientId: string) =>
@@ -1924,6 +1944,23 @@ function createFirestoreChatApplication() {
     restoreChat: (conversationId: string) => restoreChatConversation(chat, conversationId),
     hideChatMessage: (conversationId: string, messageId: string) =>
       hideChatMessage(chat, conversationId, messageId),
+    pulseMailCard: (
+      conversationId: string,
+      messageId: string,
+      choice?: Parameters<typeof pulseMailCard>[4],
+    ) => pulseMailCard(chat, getEmailObligationRepository(), conversationId, messageId, choice),
+    pulseMailFeedback: (
+      conversationId: string,
+      messageId: string,
+      choice?: Parameters<typeof pulseMailFeedback>[4],
+    ) =>
+      pulseMailFeedback(
+        chat,
+        new FirestorePulseMailFeedbackRepository(store),
+        conversationId,
+        messageId,
+        choice,
+      ),
     unhideChatMessage: (conversationId: string, messageId: string) =>
       unhideChatMessage(chat, conversationId, messageId),
     acknowledgeMessageDelivery: (conversationId: string, messageId: string, clientId: string) =>

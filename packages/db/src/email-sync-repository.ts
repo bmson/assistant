@@ -4,6 +4,7 @@ import type {
   EmailAdmissionCommitInput,
   EmailAdmissionCommitResult,
   EmailObligationDecision,
+  EmailObligationRecord,
   EmailObserverClaim,
   EmailObserverClaimResult,
   EmailObserverIdentity,
@@ -104,7 +105,12 @@ export function createPostgresEmailSyncRepository(
   const requireFencedUpdate = async (rows: Array<{ mailbox: string }> | undefined) => {
     if (!rows?.length) throw new Error('Gmail sync lease is no longer current');
   };
-  return {
+  const repository: EmailSyncRepository & {
+    listEmailObligations(
+      now: Date,
+      exact?: { agentId: string; channelMessageId: string },
+    ): Promise<EmailObligationRecord[]>;
+  } = {
     kind: 'email-sync-repository',
     privacyObservationFence: (agentId) => postgresPrivacyObservationFence(db, agentId),
     observeSecurityIncident: securityIncidents.observe,
@@ -631,8 +637,16 @@ export function createPostgresEmailSyncRepository(
         return true;
       });
     },
-    async listEmailObligations(_now) {
+    async getEmailObligation(agentId, channelMessageId) {
+      const [row] = await repository.listEmailObligations(new Date(), {
+        agentId,
+        channelMessageId,
+      });
+      return row ?? null;
+    },
+    async listEmailObligations(_now, exact?: { agentId: string; channelMessageId: string }) {
       const owner = await this.mailbox();
+      if (exact && exact.agentId !== owner.agentId) return [];
       return db
         .select({
           id: emailIngest.id,
@@ -651,8 +665,8 @@ export function createPostgresEmailSyncRepository(
         .from(emailIngest)
         .where(sql`
           ${emailIngest.agentId} = ${owner.agentId}
-          AND
-          ${emailIngest.actionable} = true
+          AND ${exact ? eq(emailIngest.channelMessageId, exact.channelMessageId) : sql`true`}
+          AND ${emailIngest.actionable} = true
           AND ${emailIngestReadableSql()}
           AND ${emailIngest.providerThreadId} IS NOT NULL
           AND NOT EXISTS (
@@ -667,6 +681,7 @@ export function createPostgresEmailSyncRepository(
         .limit(100);
     },
     async decideEmailObligation(input: {
+      agentId?: string;
       channelMessageId: string;
       expectedVersion: number;
       decision: EmailObligationDecision;
@@ -677,6 +692,7 @@ export function createPostgresEmailSyncRepository(
         throw new Error('A snooze must end in the future');
       }
       const owner = await this.mailbox();
+      if (input.agentId && input.agentId !== owner.agentId) return false;
       const status =
         input.decision === 'resolve'
           ? 'resolved'
@@ -2570,4 +2586,5 @@ export function createPostgresEmailSyncRepository(
       };
     },
   };
+  return repository;
 }

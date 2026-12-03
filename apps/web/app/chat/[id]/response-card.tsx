@@ -84,6 +84,7 @@ import { requestCardPolling } from './card-refresh-events';
 import { CardRefreshReceiptStorageError, submitCardRefresh } from './card-refresh-operations';
 import { CardSteps, cardStepsOf } from './card-steps';
 import { type CardRefreshAttempt, cardIsRefreshing } from './generated-card-state';
+import { PulseMailActions } from './pulse-mail-actions';
 import { RouteCard } from './route-card';
 import { savedMailDateLabel } from './saved-mail-date';
 import { ScoreboardCard } from './scoreboard-card';
@@ -1319,7 +1320,17 @@ function AgendaCard({ data }: { data: Raw }) {
   );
 }
 
-function ProactiveAlertCard({ data, timeZone }: { data: Raw; timeZone: string }) {
+function ProactiveAlertCard({
+  data,
+  timeZone,
+  conversationId,
+  messageId,
+}: {
+  data: Raw;
+  timeZone: string;
+  conversationId?: string;
+  messageId?: string;
+}) {
   const category = str(data.category);
   const Icon = category === 'email' ? Mail : category === 'commitment' ? Bell : Clock;
   const details = pairs(data.details);
@@ -1343,6 +1354,13 @@ function ProactiveAlertCard({ data, timeZone }: { data: Raw; timeZone: string })
             ]}
           />
         </div>
+      ) : null}
+      {conversationId && messageId && typeof data.pulseMailSource === 'string' ? (
+        <PulseMailActions
+          conversationId={conversationId}
+          messageId={messageId}
+          timeZone={timeZone}
+        />
       ) : null}
     </CardShell>
   );
@@ -2998,6 +3016,7 @@ function ResponseCardView({
   data,
   timeZone,
   conversationId,
+  messageId,
   formSessionScope,
   formDraft,
   formError,
@@ -3011,6 +3030,7 @@ function ResponseCardView({
   data: Raw;
   timeZone: string;
   conversationId?: string;
+  messageId?: string;
   formSessionScope?: string;
   formDraft?: CardFormDraft | null;
   formError?: string | null;
@@ -3078,7 +3098,14 @@ function ResponseCardView({
     case 'calendar-conflicts':
       return <CalendarConflictsCard data={data} timeZone={timeZone} />;
     case 'proactive-alert':
-      return <ProactiveAlertCard data={data} timeZone={timeZone} />;
+      return (
+        <ProactiveAlertCard
+          data={data}
+          timeZone={timeZone}
+          conversationId={conversationId}
+          messageId={messageId}
+        />
+      );
     case 'generated-card':
       return (
         <GeneratedCard
@@ -3684,6 +3711,7 @@ export function ResponseCards({
   cards,
   timeZone,
   conversationId,
+  messageId,
   formSessionScope,
   formDraft,
   formError,
@@ -3697,6 +3725,7 @@ export function ResponseCards({
   cards: Raw[];
   timeZone: string;
   conversationId?: string;
+  messageId?: string;
   formSessionScope?: string;
   formDraft?: CardFormDraft | null;
   formError?: string | null;
@@ -3741,6 +3770,7 @@ export function ResponseCards({
           data={card}
           timeZone={timeZone}
           conversationId={conversationId}
+          messageId={messageId}
           formSessionScope={formSessionScope}
           formDraft={formDraft}
           formError={formError}
@@ -3764,6 +3794,7 @@ export function ResponseCards({
                 data={card}
                 timeZone={timeZone}
                 conversationId={conversationId}
+                messageId={messageId}
                 formSessionScope={formSessionScope}
                 formDraft={formDraft}
                 formError={formError}

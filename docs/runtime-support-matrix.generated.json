@@ -5,13 +5,13 @@
     "packages/config/src/index.ts": "a483a46d266ad21bcbfc290cf8474e5eab42d458c3e272b088baca7379a8687a",
     "apps/agent/src/deps.ts": "7f453d241c3e70e2e95ef5068bf475a3b565d112d094c333f44254b6a8e0df8d",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "b40fdf55b97b2bc8539667d8f55f9eb5cc3041dba4a64813370baa28e27c7bfb",
-    "apps/web/proxy.ts": "c33110dc71c3c108ff858b28d28c8a41de7acc0980bc6b8d7d46c35c7ae641d2",
-    "packages/db/drizzle/meta/_journal.json": "10d9750cef55bace42303de59bb134255e917cb0ee3d0a3643295f8e3a3a2e89",
-    "infra/gcp/release-contracts.json": "f4392b86f9d5f947b5c6c46207463863b0a1e7da18961ab1d726fdd01893a049"
+    "apps/web/lib/server.ts": "c021af3004525bc898b1d86c1e3df91dc391cc0853a918c1e3d62ac49bf62bef",
+    "apps/web/proxy.ts": "b620d46e6db92ef4ca98d125e1c435d6a02a450ebca94eb3cc479fee0bbeba89",
+    "packages/db/drizzle/meta/_journal.json": "7eadd812dc541b8c73615204507732fb2e24f3e1f36c5ac02131f4b4578de60d",
+    "infra/gcp/release-contracts.json": "73ba558341c9d172f1ea6111b273f552f4683506a36032f1cb6ce7102a65ccf9"
   },
-  "latestPostgresMigration": "0156_leave_trips",
-  "postgresSchemaVersion": 156,
+  "latestPostgresMigration": "0157_pulse_mail_feedback",
+  "postgresSchemaVersion": 157,
   "releaseContracts": {
     "agent": {
       "apiContract": 3,
@@ -20,8 +20,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 156,
-        "max": 156
+        "min": 157,
+        "max": 157
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -32,8 +32,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 156,
-        "max": 156
+        "min": 157,
+        "max": 157
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -44,8 +44,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 156,
-        "max": 156
+        "min": 157,
+        "max": 157
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -56,8 +56,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 156,
-        "max": 156
+        "min": 157,
+        "max": 157
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -68,14 +68,14 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 156,
-        "max": 156
+        "min": 157,
+        "max": 157
       },
       "currentPostgresSchemaCompatible": true
     }
   },
   "agentWebSchemaCompatible": true,
-  "webApiRouteCount": 125,
+  "webApiRouteCount": 126,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {
       "methods": ["GET"],
@@ -224,6 +224,10 @@
     "apps/web/app/api/mobile/v1/chat/status/route.ts": {
       "methods": ["GET"],
       "sha256": "ede4a4f39d356d1d36761a9bcccaa430c487052b8b48b040fff7b9d1329985ec"
+    },
+    "apps/web/app/api/mobile/v1/chats/[id]/messages/[messageId]/mail-obligation/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "857926a58d08f55fa537b732e0197af27ab2fb85d806d90733ff162c7a16226f"
     },
     "apps/web/app/api/mobile/v1/chats/[id]/messages/[messageId]/route.ts": {
       "methods": ["POST"],
