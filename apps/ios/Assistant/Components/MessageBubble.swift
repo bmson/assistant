@@ -1581,6 +1581,7 @@ enum MessageResponseCard: Identifiable {
         let title: String
         let presentation: Presentation?
         let compactCoverage: String?
+        let offersPhoneCalendarSync: Bool
         let householdCalendarLink: URL?
         let sections: [Section]
 
@@ -1683,6 +1684,7 @@ enum MessageResponseCard: Identifiable {
             self.title = text(data, "title")
             self.presentation = Presentation(rawValue: text(data, "presentation"))
             self.compactCoverage = data["compactCoverage"]?.string
+            self.offersPhoneCalendarSync = data["compactCoverageAction"]?.string == "phone-calendar-sync"
             let use = self.presentation == .calendarAgenda ? "agenda" : "briefing"
             if let raw = data["householdCalendarLink"]?.string,
                let url = URLComponents(string: raw),
