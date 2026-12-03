@@ -7,6 +7,8 @@ const ACTIVITY_QUESTION =
 const PERIOD_FOLLOW_UP =
   /^(?:and |what about |how about )(today|yesterday|last night|the night before)\??$/i;
 const HEALTH_DETAILS = /\b(?:sleep|slept|woke|wake|steps?|heart[ -]rate|bpm)\b/i;
+const HEALTH_SELF_REPORT =
+  /\b(?:woke|slept|got up|(?:heart[ -]rate|step count|wake time) (?:is|was)|(?:took|walked) [a-z -]+ steps)\b/i;
 
 export function healthSourceGapReply(
   current: ApplicationChatMessage,
@@ -21,7 +23,11 @@ export function healthSourceGapReply(
     .filter((row) => row.role === 'user' && row.origin === 'owner');
   // Preserve the normal answer path if the owner may have already supplied a
   // reading or time. This reply is only for a missing data source.
-  if (previousOwnerTurns.some((row) => /\d/.test(row.text) && HEALTH_DETAILS.test(row.text)))
+  if (
+    previousOwnerTurns.some(
+      ({ text }) => HEALTH_SELF_REPORT.test(text) || (/\d/.test(text) && HEALTH_DETAILS.test(text)),
+    )
+  )
     return undefined;
 
   const topicText = period
@@ -38,6 +44,10 @@ export function healthSourceGapReply(
   const activity = ACTIVITY_QUESTION.exec(topicText);
   const day = period ?? activity?.[1]?.toLowerCase();
   if (activity && (day === 'today' || day === 'yesterday'))
-    return `I don’t have access to ${day}’s step count or heart-rate data.`;
+    return (
+      `I don’t have access to ${day}’s step count or heart-rate data. ` +
+      'This assistant doesn’t connect directly to Apple Health. ' +
+      'If you have a compatible MCP server for these readings, you can add it under Connected tools in web Settings or iPhone More.'
+    );
   return undefined;
 }
