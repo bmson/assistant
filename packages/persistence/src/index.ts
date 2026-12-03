@@ -15,6 +15,7 @@ export * from './bill-email-evidence.js';
 export * from './briefing.js';
 export * from './budget-caps.js';
 export * from './builtin-tools.js';
+export * from './calendar-change-digest.js';
 export * from './calendar-event-match.js';
 export * from './calendar-household-day.js';
 export {

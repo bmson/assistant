@@ -33,6 +33,7 @@ import {
   readCalendarEvent,
   selectedHouseholdAgendaReader,
 } from '@assistant/tools/modules/google';
+import { calendarDigestObserver } from './calendar-change-digest.js';
 import { readOwnerWeeklyCareCoverage } from './care-coverage.js';
 import { type AgentDeps, agentServices } from './deps.js';
 import { outdoorCalendarReader } from './outdoor-calendar-reader.js';
@@ -249,6 +250,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
         return { events: result.events, complete: result.complete };
       },
     },
+    observeCalendarDigest: calendarDigestObserver(deps),
     calendarReader,
     emailThreadReader: async (input) => {
       const client = deps.modules.requireExports(googleModule);

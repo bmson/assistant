@@ -79,6 +79,7 @@ export function createFirestoreExecutionPersistence(
   store: InstallationStore,
   agentId: string,
   skillEmbeddingSpace: EmbeddingSpace,
+  calendarDigestEnabled = false,
 ): ExecutionPersistence & {
   tasks: FirestoreTaskRepository;
   maintenance: FirestoreMaintenanceRepository;
@@ -89,7 +90,10 @@ export function createFirestoreExecutionPersistence(
   return {
     driver: 'firestore',
     proactiveCanaries: createFirestoreProactiveCanaryRepository(store),
-    googleCalendarConnection: createFirestoreGoogleCalendarConnectionRepository(store),
+    googleCalendarConnection: createFirestoreGoogleCalendarConnectionRepository(
+      store,
+      calendarDigestEnabled,
+    ),
     listHouseholdCalendarContacts: async (ownerId) => {
       if (ownerId !== agentId) return [];
       const contacts = await new FirestoreProfilePeopleReadRepository(

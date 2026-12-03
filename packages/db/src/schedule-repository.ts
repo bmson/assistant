@@ -6,6 +6,7 @@ import type {
   TaskCreateResult,
 } from '@assistant/persistence';
 import {
+  CALENDAR_DIGEST_PULSE_SCHEDULE,
   digestLifecycle,
   digestSchedulePatch,
   GOAL_SUPERSEDED_PROGRESS,
@@ -22,6 +23,7 @@ import {
 } from '@assistant/persistence';
 import { and, asc, eq, isNull, lte, notInArray, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
+import { decideScheduleSeed } from './schedule-seed.js';
 import { goals, schedules, tasks } from './schema.js';
 import { createTask } from './task-creation-repository.js';
 
@@ -312,4 +314,46 @@ export function createPostgresScheduleRepository(db: Db): DigestScheduleReposito
       });
     },
   };
+}
+
+/** Upgrade only the enabled, unedited seed at the existing schedule identity. */
+export async function updatePostgresDefaultPulseCadence(db: Db, agentId: string, nextAt: Date) {
+  const schedule = CALENDAR_DIGEST_PULSE_SCHEDULE;
+  const key = `assistant.schedule.${schedule.name}`;
+  await db.transaction(async (tx) => {
+    const matches = await tx
+      .select()
+      .from(schedules)
+      .where(and(eq(schedules.agentId, agentId), eq(schedules.name, schedule.name)))
+      .limit(2);
+    const [existing] = matches;
+    if (
+      matches.length !== 1 ||
+      !existing?.enabled ||
+      existing.cron !== schedule.previousCron ||
+      existing.seedTemplateRevision !== schedule.revision - 1
+    )
+      return;
+    await lockSchedule(tx, existing.id);
+    const current = await lockedSchedule(tx, existing.id);
+    if (
+      !current?.enabled ||
+      current.cron !== schedule.previousCron ||
+      current.seedTemplateRevision !== schedule.revision - 1
+    )
+      return;
+    const definition = { cron: schedule.cron, taskTemplate: schedule.taskTemplate };
+    const decision = decideScheduleSeed(current, { key, revision: schedule.revision, definition });
+    if (decision.kind !== 'update') return;
+    await tx
+      .update(schedules)
+      .set({
+        cron: definition.cron,
+        seedTemplateRevision: decision.seedTemplateRevision,
+        seedDefinition: definition,
+        nextRunAt: nextAt,
+        updatedAt: new Date(),
+      })
+      .where(eq(schedules.id, current.id));
+  });
 }

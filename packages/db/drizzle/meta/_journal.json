@@ -1079,6 +1079,13 @@
       "when": 1795753810167,
       "tag": "0153_household_mail_consents",
       "breakpoints": true
+    },
+    {
+      "idx": 154,
+      "version": "7",
+      "when": 1795755321865,
+      "tag": "0154_calendar_change_digests",
+      "breakpoints": true
     }
   ]
 }

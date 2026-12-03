@@ -1,11 +1,13 @@
 import {
   assertSupportedMigrationTables,
+  CALENDAR_DIGEST_RUNTIME_TABLE,
   checksumV3,
   compositeMigrationId,
   deterministicMigrationCompare,
   ESTIMATED_COST_AUTHORITY_TABLES,
   householdHandoffAfterTransfer,
   INSTALLATION_RUNTIME_EXCLUSIONS_V2,
+  INSTALLATION_RUNTIME_EXCLUSIONS_V3,
   isOwnerEditorRuntimeCursorName,
   MIGRATION_TABLES,
   type MigrationBundle,
@@ -212,10 +214,22 @@ export async function exportWorkspaceSnapshot(
           );
         }
       }
+      const digestTableExists = sourceTableNames.has(CALENDAR_DIGEST_RUNTIME_TABLE);
+      if (completeRequested && digestTableExists) {
+        // Digest baselines bind to the installation's current Calendar consent.
+        // Fail closed if there is content we cannot transfer.
+        const [row] = await connection<
+          { present: boolean }[]
+        >`select exists (select 1 from calendar_change_digests) as present`;
+        if (row?.present)
+          throw new Error('Unsupported portability: Calendar digest storage is not empty');
+      }
       const runtimeExclusions = ESTIMATED_COST_AUTHORITY_TABLES.every((table) =>
         sourceTableNames.has(table),
       )
-        ? INSTALLATION_RUNTIME_EXCLUSIONS_V2
+        ? digestTableExists
+          ? INSTALLATION_RUNTIME_EXCLUSIONS_V3
+          : INSTALLATION_RUNTIME_EXCLUSIONS_V2
         : OWNER_EDITOR_RUNTIME_EXCLUSIONS_V1;
       const timestampRows = await connection<
         { table_name: MigrationTable; column_name: string }[]

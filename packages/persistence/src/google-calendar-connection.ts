@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import type {
+  CalendarDigestAuthority,
+  CalendarDigestRepository,
+} from './calendar-change-digest.js';
 
 export const GOOGLE_CALENDAR_READ_SCOPE = 'https://www.googleapis.com/auth/calendar.readonly';
 export const GOOGLE_CALENDAR_WRITE_SCOPE = 'https://www.googleapis.com/auth/calendar.events';
@@ -314,6 +318,29 @@ export function householdAttributionAfterRestore(raw: unknown, ownerId: string) 
   return { ...settings, state: 'review_required' as const };
 }
 
+// Only explicitly selected personal detail calendars are eligible. Household
+// grants for an agenda or briefing do not authorize unattended digest storage.
+export function calendarDigestAuthority(
+  state: GoogleCalendarConnectionState | null,
+): CalendarDigestAuthority | null {
+  const connection = state?.connection;
+  const selection = state?.household;
+  if (
+    connection?.status !== 'connected' ||
+    !selection ||
+    !connection.scopes.includes(GOOGLE_CALENDAR_READ_SCOPE)
+  )
+    return null;
+  return {
+    sourceId: connection.id,
+    selectionRevision: selection.revision,
+    calendarIds: selection.choices
+      .filter(({ purpose }) => ['household', 'school', 'activity', 'holidays'].includes(purpose))
+      .map(({ id }) => id)
+      .sort(),
+  };
+}
+
 export type GoogleCalendarPendingFlow = NonNullable<GoogleCalendarConnectionState['flow']>;
 export type GoogleCalendarCredential = NonNullable<GoogleCalendarConnectionState['connection']>;
 export interface GoogleCalendarConnectionStorage {
@@ -340,7 +367,7 @@ export type GoogleCalendarRefreshClaim =
   | { kind: 'claimed'; credential: GoogleCalendarCredential }
   | { kind: 'wait' }
   | { kind: 'disconnected' };
-export interface GoogleCalendarConnectionRepository {
+export interface GoogleCalendarConnectionRepository extends Partial<CalendarDigestRepository> {
   get(ownerId: string): Promise<GoogleCalendarConnectionState | null>;
   getHousehold?(ownerId: string): Promise<GoogleCalendarConnectionState | null>;
   saveHousehold(

@@ -436,6 +436,7 @@ export async function runCodeJobPhase(
         householdAgendaReader: deps.householdAgendaReader,
         householdHandoffReader: deps.householdHandoffReader,
         calendarEventReader: deps.calendarEventReader,
+        observeCalendarDigest: deps.observeCalendarDigest,
         emailThreadReader: deps.emailThreadReader,
         repairRepositoryReader: deps.repairRepositoryReader,
         weeklyReviewJob: deps.weeklyReviewJob,

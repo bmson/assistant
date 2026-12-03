@@ -1,4 +1,5 @@
 import { parseFirestoreEmbeddingSpace } from '@assistant/config';
+import { calendarChangeDigestEnabled } from '@assistant/config/google-calendar';
 import {
   backfillMessageEmbeddings,
   dispatchOutbox,
@@ -23,7 +24,11 @@ import {
   FirestoreOutbox,
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
-import { ASSISTANT_HEALTH_MONITOR_SCHEDULE, type TaskQueue } from '@assistant/persistence';
+import {
+  ASSISTANT_HEALTH_MONITOR_SCHEDULE,
+  CALENDAR_DIGEST_PULSE_SCHEDULE,
+  type TaskQueue,
+} from '@assistant/persistence';
 import {
   ensureAwarenessSchedule,
   ensureCareLeadSchedule,
@@ -168,6 +173,15 @@ export async function runFirestoreSweep(
         );
         return 0;
       });
+      if (calendarChangeDigestEnabled(deps.config)) {
+        await step('ensureCalendarDigestPulseCadence', async () => {
+          await scheduleRepository.ensureCalendarDigestPulseCadence(
+            deps.config.FIRESTORE_AGENT_ID,
+            nextRun(CALENDAR_DIGEST_PULSE_SCHEDULE.cron, timezone, new Date()),
+          );
+          return 0;
+        });
+      }
       if (isCodeJobEnabled('briefing.compose') && !firestoreCodeJobUnavailable('briefing.compose'))
         await scheduleRepository.retireDefaultMorningBrief(deps.config.FIRESTORE_AGENT_ID);
       const fired = await runDueSchedules(scheduleRepository, timezone, {

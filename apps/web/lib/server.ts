@@ -1,3 +1,4 @@
+import { calendarDigestChangeInHorizon } from '@assistant/persistence';
 // Server-only singletons. Cached on globalThis so Next dev hot-reload doesn't
 // leak postgres connection pools on every recompile.
 
@@ -127,6 +128,7 @@ import {
   validateRestoreRehearsalConfig,
 } from '@assistant/config';
 import {
+  calendarChangeDigestEnabled,
   googleHouseholdExtendedPurposesReady,
   householdCalendarAuthority,
   householdCalendarProtectionEnabled,
@@ -2418,9 +2420,32 @@ function googleCalendarConnectionRuntime() {
     throw new Error('Calendar connection unavailable');
   const repository =
     config.PERSISTENCE_DRIVER === 'firestore'
-      ? createFirestoreGoogleCalendarConnectionRepository(getFirestoreInstallationStore())
-      : createPostgresGoogleCalendarConnectionRepository(getDb());
+      ? createFirestoreGoogleCalendarConnectionRepository(
+          getFirestoreInstallationStore(),
+          calendarChangeDigestEnabled(config),
+        )
+      : createPostgresGoogleCalendarConnectionRepository(
+          getDb(),
+          calendarChangeDigestEnabled(config),
+        );
   return { repository, oauth: googleCalendarOAuthConfig(config) };
+}
+
+/** Current, owner-scoped Calendar changes for the ordinary Notifications view. */
+export async function getCalendarChangeDigest() {
+  if (!calendarChangeDigestEnabled(loadConfig())) return [];
+  try {
+    const { id } = await getAgentIdentity();
+    const { repository } = googleCalendarConnectionRuntime();
+    const result = await repository.readCalendarDigest?.(id);
+    const now = Date.now();
+    return (result?.state.changes ?? []).filter((change) =>
+      calendarDigestChangeInHorizon(change, now),
+    );
+  } catch {
+    // A withdrawn or unavailable source must not block the Notifications view.
+    return [];
+  }
 }
 
 /** Optional personal Calendar onboarding, using the installation's existing store. */

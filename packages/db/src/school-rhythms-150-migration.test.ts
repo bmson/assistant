@@ -27,7 +27,7 @@ const journal = JSON.parse(await readFile(join(migrations, 'meta/_journal.json')
 };
 const migration150Hash = '31b6db0a103729d278dc14fce48c66ebb4a0c98f43cb58946534eda5467d587b';
 
-it('applies 151 and 152 on populated 150 and preserves earlier records on repeat', async () => {
+it('applies the frozen tail through 154 on populated 150 and preserves earlier records on repeat', async () => {
   const prefix = await mkdtemp(join(tmpdir(), 'assistant-school-149-to-150-'));
   try {
     const next = journal.entries[150];
@@ -319,6 +319,10 @@ it('applies 151 and 152 on populated 150 and preserves earlier records on repeat
           {
             hash: '4df4b8ac44b5075af58a53c5b6af193ff475f45e18773c432c2fa5a00a083127',
             at: '1795753810167',
+          },
+          {
+            hash: 'efa0ad11fb096da78472d962e1447b45f6e9559971c6786566382dec8401eed7',
+            at: '1795755321865',
           },
         ];
         await migrateLatest();

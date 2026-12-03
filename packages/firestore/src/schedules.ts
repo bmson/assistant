@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   ASSISTANT_HEALTH_MONITOR_SCHEDULE,
+  CALENDAR_DIGEST_PULSE_SCHEDULE,
   type DigestChange,
   type DigestScheduleRepository,
   digestLifecycle,
@@ -73,6 +74,13 @@ export class FirestoreScheduleRepository implements DigestScheduleRepository {
   constructor(readonly store: InstallationStore) {}
 
   async ensure(input: ScheduleCreateInput): Promise<ScheduleRecord> {
+    return this.ensureWithSeed(input);
+  }
+
+  private async ensureWithSeed(
+    input: ScheduleCreateInput,
+    seed?: { key: string; revision: number },
+  ): Promise<ScheduleRecord> {
     validateScheduleCreate(input);
     const id = randomUUID();
     const key = scheduleNameKey(input.agentId, input.name);
@@ -130,9 +138,9 @@ export class FirestoreScheduleRepository implements DigestScheduleRepository {
         enabled: input.enabled ?? true,
         cron: input.cron,
         taskTemplate: input.taskTemplate,
-        seedTemplateKey: null,
-        seedTemplateRevision: null,
-        seedDefinition: null,
+        seedTemplateKey: seed?.key ?? null,
+        seedTemplateRevision: seed?.revision ?? null,
+        seedDefinition: seed ? { cron: input.cron, taskTemplate: input.taskTemplate } : null,
         seedReviewRequired: false,
         lastRunAt: null,
         nextRunAt: input.nextRunAt,
@@ -168,9 +176,35 @@ export class FirestoreScheduleRepository implements DigestScheduleRepository {
     return null;
   }
 
-  /** Advance the untouched managed health-monitor default without replacing the schedule. */
   async updateDefaultHealthMonitorCadence(agentId: string, nextAt: Date): Promise<void> {
-    const definition = ASSISTANT_HEALTH_MONITOR_SCHEDULE;
+    await this.updateDefaultCadence(agentId, nextAt, ASSISTANT_HEALTH_MONITOR_SCHEDULE);
+  }
+
+  async ensureCalendarDigestPulseCadence(agentId: string, nextAt: Date): Promise<void> {
+    const definition = CALENDAR_DIGEST_PULSE_SCHEDULE;
+    const existing = await this.getByName(agentId, definition.name);
+    if (!existing) {
+      await this.ensureWithSeed(
+        {
+          agentId,
+          name: definition.name,
+          cron: definition.cron,
+          taskTemplate: definition.taskTemplate,
+          nextRunAt: nextAt,
+        },
+        { key: `assistant.schedule.${definition.name}`, revision: definition.revision },
+      );
+    } else if (existing.enabled && existing.cron === definition.previousCron) {
+      await this.updateDefaultCadence(agentId, nextAt, definition);
+    }
+  }
+
+  /** Advance an untouched managed default without replacing the schedule. */
+  private async updateDefaultCadence(
+    agentId: string,
+    nextAt: Date,
+    definition: typeof ASSISTANT_HEALTH_MONITOR_SCHEDULE | typeof CALENDAR_DIGEST_PULSE_SCHEDULE,
+  ): Promise<void> {
     const key = `assistant.schedule.${definition.name}`;
     const isDefaultTemplate = (template: unknown) => {
       if (!template || typeof template !== 'object') return false;
