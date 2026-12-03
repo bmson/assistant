@@ -9,7 +9,7 @@ import { agents, maintenanceCursors, householdCalendarConsents as records } from
 
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 
-async function lockOutsideErasure(tx: Tx, ownerId: string) {
+export async function lockOutsideErasure(tx: Tx, ownerId: string) {
   const [owner] = await tx
     .select({ id: agents.id })
     .from(agents)

@@ -24,7 +24,7 @@ import { createPostgresWeeklyCarePlanRepository } from './weekly-care-plans.js';
 const folder = fileURLToPath(new URL('../drizzle/', import.meta.url));
 const journal = JSON.parse(await readFile(join(folder, 'meta/_journal.json'), 'utf8'));
 const imagesReceipt = process.env.ASSISTANT_MEMORY_WITNESS_IMAGE_RECEIPT;
-const localSourceProof = process.env.ASSISTANT_SCHEMA152_SOURCE_PROOF === '1';
+const localSourceProof = process.env.ASSISTANT_SCHEMA153_SOURCE_PROOF === '1';
 
 async function migrateCandidate(databaseUrl: string) {
   if (imagesReceipt) return runMemoryWitnessMigrationImage(imagesReceipt, databaseUrl);
@@ -73,8 +73,8 @@ async function dropOwnedDatabase(
 
 it.skipIf(!imagesReceipt && !localSourceProof)(
   imagesReceipt
-    ? 'qualifies the schema 152 migration image, runtime readiness, and generic write compatibility'
-    : 'preserves a populated schema 151 installation through two source migrator runs at 152',
+    ? 'qualifies the schema 153 migration image, runtime readiness, and generic write compatibility'
+    : 'preserves a populated schema 152 installation through two source migrator runs at 153',
   async () => {
     assertAllocatedTestTarget({
       databaseUrl: process.env.DATABASE_URL,
@@ -102,7 +102,7 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
       | undefined;
     try {
       await admin`SET statement_timeout = '15s'`;
-      prefixDir = await mkdtemp(join(tmpdir(), 'assistant-memory-witness-role-152-'));
+      prefixDir = await mkdtemp(join(tmpdir(), 'assistant-memory-witness-role-153-'));
       await admin.unsafe(`CREATE DATABASE "${target.databaseName}"`);
       created = true;
       await admin.unsafe(
@@ -136,6 +136,7 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
         '0150_school_rhythms',
         '0151_commitment_digest_mentions',
         '0152_weekly_care_plans',
+        '0153_household_mail_consents',
       ]);
       const expectedForwardLedger = await Promise.all(
         forwardEntries.map(async (entry: { tag: string; when: number }) => ({
@@ -201,8 +202,8 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
       await client`
         INSERT INTO mcp_connections (id,agent_id,name,endpoint,status,bearer_token_encrypted)
         VALUES (${legacyMcpId},${owner},'Fixture MCP','https://mcp.invalid/', 'ready','sealed-fixture')`;
-      const previousEntries = journal.entries.slice(0, 152);
-      expect(previousEntries.at(-1)?.tag).toBe('0151_commitment_digest_mentions');
+      const previousEntries = journal.entries.slice(0, 153);
+      expect(previousEntries.at(-1)?.tag).toBe('0152_weekly_care_plans');
       for (const entry of previousEntries.slice(prefixEntries.length))
         await writeFile(
           join(prefixDir, `${entry.tag}.sql`),
@@ -219,7 +220,7 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
       );
       const predecessor = drizzle(client, { schema });
       const firstForward = expectedForwardLedger[0];
-      if (!firstForward) throw new Error('Schema 152 forward migration tail is missing.');
+      if (!firstForward) throw new Error('Schema 153 forward migration tail is missing.');
       const [legacyHome] = await client`
         SELECT home_weather AS choice, home_weather IS NULL AS "isSqlNull"
         FROM agents WHERE id=${owner}`;
@@ -331,14 +332,18 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
         expectedForwardLedger.slice(0, -1),
       );
       const lastMigration = expectedForwardLedger.at(-1);
-      expect(lastMigration).toEqual({
+      expect(expectedForwardLedger.at(-2)).toEqual({
         hash: 'd39f313f6fd29ab38138a23d0cfe71a545dff6d86343fd08f22cc6e57a4094ad',
         createdAt: '1795749565065',
       });
+      expect(lastMigration).toEqual({
+        hash: '4df4b8ac44b5075af58a53c5b6af193ff475f45e18773c432c2fa5a00a083127',
+        createdAt: '1795753810167',
+      });
       const expectedLedger = [...previousLedger, lastMigration];
-      const [previousCarePlanTable] =
-        await client`SELECT to_regclass('public.weekly_care_plans') AS entry`;
-      expect(previousCarePlanTable?.entry).toBeNull();
+      const [previousMailTable] =
+        await client`SELECT to_regclass('public.household_mail_consents') AS entry`;
+      expect(previousMailTable?.entry).toBeNull();
       const schools = createPostgresSchoolRhythmRepository(predecessor);
       const [legacySchools] =
         await client`SELECT count(*)::int AS count FROM school_rhythms WHERE agent_id=${owner}`;
@@ -407,15 +412,6 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
       }));
       await predecessor.insert(schema.commitmentDigestMentions).values(digest);
       await predecessor.insert(schema.proactiveMoments).values(moments);
-      await client.end({ timeout: 5 });
-      client = undefined;
-      await migrateCandidate(target.databaseUrl);
-      client = postgres(target.databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} });
-      await client`SET statement_timeout = '15s'`;
-      expect([...(await ledger(client))]).toEqual(expectedLedger);
-      const [carePlanTable] =
-        await client`SELECT to_regclass('public.weekly_care_plans')::text AS entry`;
-      expect(carePlanTable?.entry).toBe('weekly_care_plans');
       const care = {
         ownerId: owner,
         childId,
@@ -431,6 +427,21 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
       const careRepository = createPostgresWeeklyCarePlanRepository(drizzle(client, { schema }));
       expect(await careRepository.read(owner, childId, care.weekStart)).toBeNull();
       expect(await careRepository.change(null, care)).toBe(true);
+      await client.end({ timeout: 5 });
+      client = undefined;
+      await migrateCandidate(target.databaseUrl);
+      client = postgres(target.databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} });
+      await client`SET statement_timeout = '15s'`;
+      expect([...(await ledger(client))]).toEqual(expectedLedger);
+      expect(await client`SELECT state FROM household_mail_consents`).toEqual([]);
+      const mailConsent = {
+        revision: randomUUID(),
+        epoch: randomUUID(),
+        invitation: null,
+        participant: null,
+      };
+      await client`INSERT INTO household_mail_consents (agent_id, state)
+        VALUES (${owner}, ${JSON.stringify(mailConsent)}::text::jsonb)`;
       await migrateCandidate(target.databaseUrl);
       const forwardLedger = await client`
         SELECT hash,created_at::text AS "createdAt" FROM drizzle.__drizzle_migrations
@@ -445,6 +456,9 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
         care.weekStart,
       );
       expect(careAfter).toEqual(care);
+      const [mailAfter] =
+        await client`SELECT state FROM household_mail_consents WHERE agent_id = ${owner}`;
+      expect(mailAfter?.state).toEqual(mailConsent);
       const digestAfter = await reopened.select().from(schema.commitmentDigestMentions);
       const momentsAfter = await reopened.select().from(schema.proactiveMoments);
       expect(digestAfter).toEqual([digest]);
@@ -551,7 +565,7 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
       const proofDirectory = process.env.ASSISTANT_MEMORY_WITNESS_PROOF_DIR;
       if (proofDirectory) {
         await writeFile(
-          join(proofDirectory, 'schema-152-forward-upgrade.json'),
+          join(proofDirectory, 'schema-153-forward-upgrade.json'),
           `${JSON.stringify(
             {
               prefixLastMigration: prefixEntries.at(-1)?.tag,
@@ -569,6 +583,7 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
               previousLedger,
               upgradedLedger: expectedLedger,
               weeklyCarePlanReadback: careAfter,
+              householdMailConsentReadback: mailAfter?.state,
               commitmentDigestReadback: digestAfter,
               eventAndCommitmentReadback: momentsAfter,
               legacySchoolSettingsStartEmpty: legacySchools?.count === 0,

@@ -20,7 +20,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
 COPY packages ./packages
 COPY apps/web ./apps/web
 # Next also typechecks the Calendar recovery integration test.
-COPY scripts/recover-household-calendar.ts scripts/isolated-test-database.fixture.ts scripts/test-target.ts ./scripts/
+COPY scripts/recover-household-calendar.ts scripts/recover-household-mail.ts scripts/isolated-test-database.fixture.ts scripts/test-target.ts ./scripts/
 # Next typechecks the release-policy parity test against this public source declaration.
 COPY infra/gcp/release-contracts.json ./infra/gcp/release-contracts.json
 ARG GIT_SHA=unknown
