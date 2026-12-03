@@ -30,6 +30,7 @@ import {
   documentReadDispatchFailure,
 } from '../artifact-intent.js';
 import { bookingDisclosureForRead, bookingModelWindow } from '../booking-disclosure.js';
+import { calendarDisclosureForRead, calendarDisclosureWindow } from '../calendar-disclosure.js';
 import type {
   ChecklistCancellationResumeProjection,
   ChecklistCorrectionResumeProjection,
@@ -1365,19 +1366,26 @@ function latestOwnerRequestText(window: ModelMessage[]): string {
 export async function runPlanPhase(rc: RunContext): Promise<ExecuteResult | { plan: Plan | null }> {
   const { deps, db, router, task, agent, state, window, dispatcher, artifactIntent } = rc;
   const ownerText = rc.ctx.ownerIntent?.ownerAuthoredText ?? '';
-  const modelWindow = () =>
-    task.type === 'chat_turn' &&
-    task.trust === 'owner' &&
-    rc.ctx.ownerIntent?.separation !== 'unknown' &&
-    bookingDisclosureForRead(
-      ownerText,
-      rc.resolvedReadIntent,
-      rc.ctx.ownerIntent && rc.resolvedReadIntent?.kind !== 'personal'
-        ? detectPersonalReadRequest(ownerAuthoredWindow(window, rc.ctx.ownerIntent))
-        : undefined,
+  const modelWindow = () => {
+    if (
+      task.type !== 'chat_turn' ||
+      task.trust !== 'owner' ||
+      rc.ctx.ownerIntent?.separation === 'unknown'
     )
-      ? bookingModelWindow(window, ownerText)
-      : window;
+      return window;
+    const resolved = rc.resolvedReadIntent;
+    const read =
+      resolved?.kind === 'personal'
+        ? resolved.personal
+        : rc.ctx.ownerIntent
+          ? detectPersonalReadRequest(ownerAuthoredWindow(window, rc.ctx.ownerIntent))
+          : undefined;
+    if (bookingDisclosureForRead(ownerText, resolved, read))
+      return bookingModelWindow(window, ownerText);
+    const disclosure =
+      resolved?.kind === 'combined' ? undefined : calendarDisclosureForRead(read, ownerText);
+    return disclosure ? calendarDisclosureWindow(window, disclosure) : window;
+  };
   const lease = task;
   if (isMissionSessionTask(task) && !missionSessionInstruction(task)) {
     const text = `Mission session ${missionSessionId(task)} has no saved instruction, so I stopped before doing work. Review the mission and wake it again with a clear next step.`;
