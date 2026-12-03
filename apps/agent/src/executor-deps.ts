@@ -1,8 +1,16 @@
 import { estimatedCostApprovalEnabled } from '@assistant/config';
 import { type ExecutorDeps, firestoreCodeJobUnavailable } from '@assistant/core';
 import { mapKitCredentials } from '@assistant/core/maps';
-import { createPostgresSavedPlacesRepository } from '@assistant/db';
-import { createFirestoreSavedPlacesRepository } from '@assistant/firestore';
+import {
+  assertPostgresInstallationOwner,
+  createPostgresHouseholdHandoffRepository,
+  createPostgresSavedPlacesRepository,
+} from '@assistant/db';
+import {
+  assertFirestoreInstallationOwner,
+  createFirestoreHouseholdHandoffRepository,
+  createFirestoreSavedPlacesRepository,
+} from '@assistant/firestore';
 import { calendarModule, googleModule } from '@assistant/modules';
 import {
   type FinalChannelDeliveryResult,
@@ -11,12 +19,16 @@ import {
   readPhoneCalendars,
 } from '@assistant/persistence';
 import {
+  eveningCalendarChangesReader,
   gmailThreadHeadReader,
+  householdHandoffReader,
   listEventsInWindow,
   readCalendarEvent,
+  selectedHouseholdAgendaReader,
 } from '@assistant/tools/modules/google';
 import { type AgentDeps, agentServices } from './deps.js';
 import { outdoorCalendarReader } from './outdoor-calendar-reader.js';
+import { renewalDigestJob } from './renewal-digest-job.js';
 import { repairRepositoryReader } from './repair-repository.js';
 
 /**
@@ -44,12 +56,26 @@ export function approvalNoticeEmail(
  * before sms in assistant.config.ts) preserves the email-then-sms sequence
  * from the hardcoded era. This file names no provider.
  */
-export function executorDeps(deps: AgentDeps): ExecutorDeps {
+export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date()): ExecutorDeps {
   const services = agentServices(deps);
   const channels = deps.modules.channels;
   const calendarReadClient = () => {
     const google = deps.modules.requireExports(googleModule);
     return google.configured() ? google : deps.modules.requireExports(calendarModule);
+  };
+  const householdCalendarPersistence =
+    deps.config.GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED &&
+    deps.config.ASSISTANT_MODULES?.some((module) => module === 'calendar' || module === 'google')
+      ? deps.persistence
+      : undefined;
+  const assertEveningCalendarOwner = async (agentId: string) => {
+    if (deps.config.PERSISTENCE_DRIVER === 'firestore') {
+      if (!deps.firestoreStore || agentId !== deps.config.FIRESTORE_AGENT_ID)
+        throw new Error('Evening Calendar owner is unavailable');
+      await assertFirestoreInstallationOwner(deps.firestoreStore, agentId);
+    } else {
+      await assertPostgresInstallationOwner(deps.db, agentId);
+    }
   };
   return {
     db: deps.db,
@@ -66,11 +92,39 @@ export function executorDeps(deps: AgentDeps): ExecutorDeps {
       ? deps.config.ASSISTANT_WORKSPACE_ID
       : undefined,
     repairRepositoryReader: repairRepositoryReader(deps),
+    renewalDigestJob: (task) => renewalDigestJob(deps, task, clock()),
     dispatcher: deps.dispatcher,
     workspace: deps.workspace,
     documentProcessor: deps.documentProcessor,
     // Prefer the bot client, falling back to the portable calendar-only module.
     // Both absent exports report configured() false.
+    householdAgendaReader: householdCalendarPersistence?.googleCalendarConnection
+      ? selectedHouseholdAgendaReader(deps.config, householdCalendarPersistence)
+      : undefined,
+    householdHandoffReader:
+      householdCalendarPersistence?.googleCalendarConnection && deps.registry?.get('sms.send')
+        ? householdHandoffReader({
+            config: deps.config,
+            persistence: householdCalendarPersistence,
+            repository: deps.firestoreStore
+              ? createFirestoreHouseholdHandoffRepository(deps.firestoreStore)
+              : createPostgresHouseholdHandoffRepository(deps.db),
+          })
+        : undefined,
+    thanksgivingPackSources: {
+      holidayCalendarId: deps.config.ASSISTANT_HOLIDAY_CALENDAR_ID || undefined,
+      schoolCalendarIds: deps.config.ASSISTANT_SCHOOL_CALENDAR_IDS,
+      read: async ({ agentId, calendarIds, timeMin, timeMax, query }) => {
+        const client = calendarReadClient();
+        if (!client.configured() || !calendarIds.length) return { events: [], complete: false };
+        const result = await listEventsInWindow(
+          client,
+          { calendarIds, timeMin, timeMax, query, maxResults: 50 },
+          { agentId, ownerEmail: deps.config.OWNER_EMAIL },
+        );
+        return { events: result.events, complete: result.complete };
+      },
+    },
     calendarReader: async ({ timeMin, timeMax, agentId }) => {
       const client = calendarReadClient();
       if (!client.configured()) return { events: [], complete: false };
@@ -130,6 +184,28 @@ export function executorDeps(deps: AgentDeps): ExecutorDeps {
       const client = calendarReadClient();
       if (!client.configured()) return null;
       return readCalendarEvent(client, input);
+    },
+    eveningCalendarReader: {
+      list: async (input) => {
+        const client = calendarReadClient();
+        if (!client.configured()) return { events: [], complete: false };
+        await assertEveningCalendarOwner(input.agentId);
+        const result = await eveningCalendarChangesReader(client, deps.config.OWNER_EMAIL).list(
+          input,
+        );
+        await assertEveningCalendarOwner(input.agentId);
+        return result;
+      },
+      current: async (input) => {
+        const client = calendarReadClient();
+        if (!client.configured()) return null;
+        await assertEveningCalendarOwner(input.agentId);
+        const result = await eveningCalendarChangesReader(client, deps.config.OWNER_EMAIL).current(
+          input,
+        );
+        await assertEveningCalendarOwner(input.agentId);
+        return result;
+      },
     },
     // Under Firestore, a job that still needs PostgreSQL completes benignly
     // (a task imported or queued before its port landed) rather than failing

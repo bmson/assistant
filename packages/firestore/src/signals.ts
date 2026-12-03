@@ -1,14 +1,16 @@
 import {
+  emailIngestReadable,
   parseSignal,
   planSignalWrite,
   prepareBillSignal,
   type Records,
   type Signal,
+  type SignalQuery,
   type SignalRepository,
   signalQueryTimes,
   signalsValidAt,
 } from '@assistant/persistence';
-import type { DocumentSnapshot } from '@google-cloud/firestore';
+import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import {
   assertPrivacyErasureFenceUnchanged,
   assertPrivacyErasureInactiveInTransaction,
@@ -55,20 +57,77 @@ export function createFirestoreSignalRepository(store: InstallationStore): Signa
       return row;
     },
     async list(query) {
-      const { from, to, asOf } = signalQueryTimes(query);
       const fence = await readPrivacyErasureFence(store, query.agentId);
-      let scoped = store.collection('signals').where('agentId', '==', query.agentId);
-      if (query.kind !== undefined) scoped = scoped.where('kind', '==', query.kind);
-      if (query.personId !== undefined)
-        scoped = scoped.where('subjectPersonIds', 'array-contains', query.personId);
-      if (from !== undefined && to !== undefined)
-        scoped = scoped.where('at', '>=', from).where('at', '<', to);
-      const rows = await scoped.orderBy('at').get();
+      const rows = await listFirestoreSignals(store, query);
       await assertPrivacyErasureFenceUnchanged(store, query.agentId, fence);
-      return signalsValidAt(
-        rows.docs.flatMap((doc) => readSignal(doc, query.agentId) ?? []),
-        asOf,
-      );
+      return rows;
     },
   };
+}
+
+/** Use the admission transaction when rechecking the matched revision. */
+export async function listFirestoreSignals(
+  store: InstallationStore,
+  query: SignalQuery,
+  tx?: Transaction,
+) {
+  const { from, to, asOf } = signalQueryTimes(query);
+  let scoped = store.collection('signals').where('agentId', '==', query.agentId);
+  if (query.kind !== undefined) scoped = scoped.where('kind', '==', query.kind);
+  if (query.personId !== undefined)
+    scoped = scoped.where('subjectPersonIds', 'array-contains', query.personId);
+  if (from !== undefined && to !== undefined)
+    scoped = scoped.where('at', '>=', from).where('at', '<', to);
+  const ordered = scoped.orderBy('at');
+  const rows = await (tx ? tx.get(ordered) : ordered.get());
+  return signalsValidAt(
+    rows.docs.flatMap((doc) => readSignal(doc, query.agentId) ?? []),
+    asOf,
+  );
+}
+
+export async function readFirestoreRenewalSource(
+  store: InstallationStore,
+  agentId: string,
+  id: string,
+  tx?: Transaction,
+) {
+  const ref = store.doc('messages', id);
+  const message = await (tx ? tx.get(ref) : ref.get());
+  const conversationId = message.get('conversationId');
+  const channelMessageId = message.get('channelMessageId');
+  if (
+    message.get('id') !== id ||
+    message.get('hiddenAt') != null ||
+    typeof conversationId !== 'string' ||
+    typeof channelMessageId !== 'string'
+  )
+    return null;
+  const conversationRef = store.doc('conversations', conversationId);
+  const ingestQuery = store
+    .collection('emailIngest')
+    .where('agentId', '==', agentId)
+    .where('channelMessageId', '==', channelMessageId)
+    .limit(2);
+  const [conversation, ingests] = await Promise.all([
+    tx ? tx.get(conversationRef) : conversationRef.get(),
+    tx ? tx.get(ingestQuery) : ingestQuery.get(),
+  ]);
+  if (conversation.get('agentId') !== agentId || ingests.size !== 1) return null;
+  const source = decodeRecord<Records['emailIngest']>(ingests.docs[0]?.data());
+  return source.admittedSourceId === id &&
+    source.admittedSourceKind === 'message' &&
+    source.ingestMode === 'direct' &&
+    source.authenticated &&
+    (source.contentTrust === 'owner' || source.contentTrust === 'known') &&
+    emailIngestReadable(source) &&
+    source.providerMessageId &&
+    channelMessageId === `gmail:${source.providerMessageId}`
+    ? {
+        agentId,
+        id,
+        issuer: source.fromEmail.toLowerCase(),
+        providerMessageId: source.providerMessageId,
+      }
+    : null;
 }

@@ -624,6 +624,53 @@ describe.each(['postgres', 'firestore'] as const)(
             expect.objectContaining({ id: original?.id }),
           );
           expect(afterFamilyReview.filter((row) => row.kind === 'custom')).toEqual(afterDelete);
+          if (!familyDate) throw new Error('Missing birthday for correction');
+          const legacy = { month: 4, day: 14, year: 1900 };
+          if (store) await store.doc('occasions', familyDate.id).update(legacy);
+          else await deps.db.update(occasions).set(legacy).where(eq(occasions.id, familyDate.id));
+          const birthdayArgs = { subject: mira.name, kind: 'birthday', expectedDate: legacy };
+          const rejectedBirthday = await turn(
+            'Change Mira Vale’s saved birthday from 1900-04-14 to 1901-04-15.',
+            'occasions.update',
+            { ...birthdayArgs, date: { month: 4, day: 15, year: 1901 } },
+          );
+          expect(rejectedBirthday.receipt?.result).toMatchObject({
+            ok: false,
+            outcome: 'invalid_date',
+          });
+          expect(await people.listOccasions(mira.id)).toContainEqual(
+            expect.objectContaining({ id: familyDate.id, ...legacy, ownerConfirmed: true }),
+          );
+          const correctedBirthday = await turn(
+            'Change Mira Vale’s saved birthday from 1900-04-14 to 2000-04-15.',
+            'occasions.update',
+            { ...birthdayArgs, date: { month: 4, day: 15, year: 2000 } },
+          );
+          const savedBirthday = {
+            id: familyDate.id,
+            contactId: mira.id,
+            month: 4,
+            day: 15,
+            year: 2000,
+          };
+          expect(correctedBirthday.receipt?.result).toMatchObject({
+            ok: true,
+            outcome: 'updated',
+            occasion: savedBirthday,
+          });
+          expect(await people.listOccasions(mira.id)).toContainEqual(
+            expect.objectContaining({ ...savedBirthday, ownerConfirmed: true }),
+          );
+          const birthdayReadback = await turn(READ, 'occasions.list', { withinDays: 366 });
+          expect(birthdayReadback.receipt?.result).toMatchObject({
+            occasions: expect.arrayContaining([
+              expect.objectContaining({
+                person: mira.name,
+                kind: 'birthday',
+                date: expect.stringMatching(/^\d{4}-04-15$/),
+              }),
+            ]),
+          });
           const rowanAfter = await readRowan();
           expect(rowanAfter).toEqual(rowanBefore);
 
@@ -645,6 +692,9 @@ describe.each(['postgres', 'firestore'] as const)(
               freshAfterDelete,
               rowanBefore,
               rowanAfter,
+              rejectedBirthday,
+              correctedBirthday,
+              birthdayReadback,
             }),
           );
         } finally {

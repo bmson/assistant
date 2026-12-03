@@ -3817,6 +3817,13 @@ export const googleHouseholdCalendarChoices = pgTable('google_household_calendar
   settings: jsonb('settings').notNull(),
 });
 
+export const googleHouseholdAttribution = pgTable('google_household_attribution', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => googleCalendarConnections.agentId, { onDelete: 'cascade' }),
+  settings: jsonb('settings').notNull(),
+});
+
 export const savedPlaces = pgTable(
   'saved_places',
   {

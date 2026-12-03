@@ -14,12 +14,13 @@ export * from './memory/index.js';
 export * from './model-router/index.js';
 export * from './otel.js';
 export * from './phone-call.js';
+export { recheckRenewals, runRenewalDigest } from './proactive/renewal-digest.js';
 export * from './queue.js';
 export * from './sports/index.js';
 export * from './voice.js';
+export { parseContactAliasEdit, parseContactAliasRead } from './workflow/contact-alias-chat.js';
 export { dispatchOutbox } from './workflow/dispatch.js';
 export * from './workflow/index.js';
-
 export {
   matchesOccasionCorrection,
   matchesOccasionTarget,

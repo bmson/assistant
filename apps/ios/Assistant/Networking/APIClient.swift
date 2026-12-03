@@ -1485,8 +1485,21 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
 
     private func googleHouseholdCalendarRequest(url: URL) -> URLRequest {
         var request = makeRequest(url: url)
-        request.setValue("2", forHTTPHeaderField: "X-Assistant-Household-Calendar-Version")
+        request.setValue("4", forHTTPHeaderField: "X-Assistant-Household-Calendar-Version")
         return request
+    }
+
+    func googleHouseholdRoles() async throws -> GoogleHouseholdRolesSetup {
+        let url = googleHouseholdCalendarURL.appending(queryItems: [URLQueryItem(name: "householdRoles", value: "1")])
+        return try await perform(googleHouseholdCalendarRequest(url: url), as: GoogleHouseholdRolesSetup.self)
+    }
+
+    func saveGoogleHouseholdRole(_ input: GoogleHouseholdRoleSave) async throws -> GoogleHouseholdRolesSetup {
+        var request = googleHouseholdCalendarRequest(url: googleHouseholdCalendarURL)
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(input)
+        return try await perform(request, as: GoogleHouseholdRolesSetup.self)
     }
 
     func googleHouseholdCalendar() async throws -> GoogleHouseholdCalendarSetup {
@@ -1494,6 +1507,14 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
     }
 
     func saveGoogleHouseholdCalendar(_ input: GoogleHouseholdCalendarSave) async throws -> GoogleHouseholdCalendarSetup {
+        var request = googleHouseholdCalendarRequest(url: googleHouseholdCalendarURL)
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(input)
+        return try await perform(request, as: GoogleHouseholdCalendarSetup.self)
+    }
+
+    func clearGoogleHouseholdCalendarBindings(_ input: GoogleHouseholdCalendarClearBindings) async throws -> GoogleHouseholdCalendarSetup {
         var request = googleHouseholdCalendarRequest(url: googleHouseholdCalendarURL)
         request.httpMethod = "PUT"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -1830,6 +1851,23 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
 
     func personCard(id: String) async throws -> PersonCard {
         try await get("api/mobile/v1/people/\(id)")
+    }
+
+    func personAgenda(id: String, anchor: Date, timeZone: String?) async throws -> PersonAgenda {
+        var components = URLComponents(
+            url: configuration.baseURL.appending(path: "api/mobile/v1/people/\(id)"),
+            resolvingAgainstBaseURL: false
+        )
+        var items = [
+            URLQueryItem(name: "view", value: "agenda"),
+            URLQueryItem(name: "anchor", value: ISO8601DateFormatter().string(from: anchor)),
+        ]
+        if let timeZone { items.append(URLQueryItem(name: "timeZone", value: timeZone)) }
+        components?.queryItems = items
+        guard let url = components?.url else { throw APIError.invalidResponse }
+        let response = try await perform(makeRequest(url: url), as: PersonAgenda.self)
+        guard response.personId == id else { throw APIError.invalidResponse }
+        return response
     }
 
     func addOccasion(personId: String, occasion: OccasionMutation) async throws {

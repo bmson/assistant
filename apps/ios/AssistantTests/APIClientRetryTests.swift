@@ -872,6 +872,40 @@ final class APIClientRetryTests: XCTestCase {
         StubURLProtocol.beginTestCase(testCaseID)
     }
 
+    func testPersonAgendaBindsTheSamePersonAndAnchorAcrossReads() async throws {
+        let id = "7a20b04c-c40f-4f4e-98fc-0130dedc4301"
+        let otherId = "7a20b04c-c40f-4f4e-98fc-0130dedc4302"
+        let zone = "America/Los_Angeles"
+        let instant = "2026-10-28T17:00:00Z"
+        let anchor = try XCTUnwrap(ISO8601DateFormatter().date(from: instant))
+        func agenda(personId: String) -> Data {
+            Data("""
+            {"personId":"\(personId)","name":"Alex Rivera","relationship":"Sibling",
+             "range":{"timeZone":"\(zone)","startDay":"2026-10-28","endDay":"2026-11-10"},
+             "calendar":{"state":"complete","unresolved":false,"events":[]},
+             "occasions":{"state":"complete","items":[]},"openItems":"unlinked"}
+            """.utf8)
+        }
+        StubURLProtocol.prime([
+            .success(status: 200, body: agenda(personId: id)),
+            .success(status: 200, body: agenda(personId: otherId)),
+        ])
+        let client = makeClient()
+        let original = try await client.personAgenda(id: id, anchor: anchor, timeZone: nil)
+        XCTAssertEqual(original.range.endDay, "2026-11-10")
+        do {
+            _ = try await client.personAgenda(id: id, anchor: anchor, timeZone: original.range.timeZone)
+            XCTFail("The client accepted a response for a different person")
+        } catch APIError.invalidResponse {}
+        XCTAssertEqual(StubURLProtocol.attempts, ["GET", "GET"])
+        XCTAssertEqual(StubURLProtocol.urls.map(\.path), Array(repeating: "/api/mobile/v1/people/\(id)", count: 2))
+        let query = StubURLProtocol.urls.map {
+            URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        }
+        XCTAssertEqual(query.map { $0.first(where: { $0.name == "anchor" })?.value }, [instant, instant])
+        XCTAssertEqual(query.last?.first(where: { $0.name == "timeZone" })?.value, zone)
+    }
+
     func testHealthPushOpensNoticingForItsOwner() throws {
         let destination = try XCTUnwrap(AssistantNotificationDestination(userInfo: [
             "route": "settings", "section": "noticing", "agentId": "owner"
@@ -7577,13 +7611,21 @@ extension APIClientRetryTests {
 
         model.send("Check the task status")
         defer { if model.isSending { model.cancelSend() } }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
-        while model.isSending, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
+        guard model.isSending else {
+            XCTFail("The fixture must start a send before observing its settlement")
+            return
         }
+        let sendSettled = expectation(description: "The send stops after the status polls settle")
+        withObservationTracking { _ = model.isSending } onChange: { sendSettled.fulfill() }
+        // Wait for the model to settle, with headroom for simulator scheduling
+        // across the real poll intervals and URLSession retries.
+        await fulfillment(of: [sendSettled], timeout: 45)
 
         XCTAssertFalse(model.isSending)
-        XCTAssertEqual(StubURLProtocol.urls.filter { $0.path == "/api/mobile/v1/chat/status" }.count, 10,
+        let statusMethods = StubURLProtocol.requests
+            .filter { $0.1.path == "/api/mobile/v1/chat/status" }
+            .map { $0.0 }
+        XCTAssertEqual(statusMethods, Array(repeating: "GET", count: 10),
             "Each of five bounded status polls reaches both the original read and its single retry")
         XCTAssertTrue(model.errorMessage?.localizedCaseInsensitiveContains("outcome is unknown") == true)
         XCTAssertNotEqual(model.activityThought, .finished)
