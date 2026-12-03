@@ -8,6 +8,11 @@ export type OwnerAmbientSnapshot = Pick<
 >;
 export type OwnerLocationPing = Records['locationPings'];
 export type OwnerCommitment = Records['commitments'];
+export type CommitmentDueWindow = { start: Date; endExclusive: Date };
+
+export function commitmentDueInWindow(dueAt: Date | null, window: CommitmentDueWindow): boolean {
+  return dueAt instanceof Date && dueAt >= window.start && dueAt < window.endExclusive;
+}
 
 /**
  * Read-only data needed to assemble the private context for an owner chat.
@@ -33,6 +38,7 @@ export interface OwnerContextRepository {
     agentId: string;
     now: Date;
     limit: number;
+    dueWindow?: CommitmentDueWindow;
   }): Promise<OwnerCommitment[]>;
 }
 

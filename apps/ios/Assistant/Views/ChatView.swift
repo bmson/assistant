@@ -2064,6 +2064,9 @@ struct ChatView: View {
                         openRoute(.settings)
                     }
                 }
+                pullMenuRow {
+                    pullMenuButton("Today", icon: "calendar", index: 9) { openRoute(.today) }
+                }
                 pullMenuDivider
                 menuAutonomyToggle
             }
@@ -2128,13 +2131,11 @@ struct ChatView: View {
                         openRoute(.people)
                     }
                 }
-                // Nine destinations do not pair evenly. More takes the last
-                // row alone, which reads as a footer to the directory rather
-                // than an orphan beside an empty slot.
                 pullMenuRow {
                     pullMenuButton("More", icon: "ellipsis", index: 8) {
                         openRoute(.settings)
                     }
+                    pullMenuButton("Today", icon: "calendar", index: 9) { openRoute(.today) }
                 }
 
                 pullMenuDivider
@@ -2159,9 +2160,9 @@ struct ChatView: View {
 
     /// How many destinations the menu reveals. The fade staggers bottom-up by
     /// row, so this has to match the buttons actually rendered below.
-    private var pullMenuItemCount: Int { 9 }
+    private var pullMenuItemCount: Int { 10 }
 
-    // Nine primary destinations. The lower-traffic areas (Documents, Skills,
+    // Primary destinations. The lower-traffic areas (Documents, Skills,
     // Costs, Anomalies, Improvements) live under More, keeping this directory
     // focused on the routes people revisit during a conversation.
     @ViewBuilder
@@ -2203,6 +2204,7 @@ struct ChatView: View {
         pullMenuButton("More", icon: "ellipsis", index: 8) {
             openRoute(.settings)
         }
+        pullMenuButton("Today", icon: "calendar", index: 9) { openRoute(.today) }
     }
 
     private var menuAutonomyToggle: some View {
