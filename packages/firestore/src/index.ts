@@ -164,6 +164,7 @@ export { FirestoreProfilePeopleCommandRepository } from './profile-people-comman
 export { FirestoreProfilePeopleReadRepository } from './profile-people-read.js';
 export { FirestoreProfilePeopleRemovalRepository } from './profile-people-removal.js';
 export { FirestorePulseRepository } from './pulse.js';
+export * from './pulse-plan-review-dismissals.js';
 export { FirestoreRecallFeedbackRepository } from './recall-feedback.js';
 export { FirestoreRecallMetricsRepository } from './recall-metrics.js';
 export { FirestoreRecallSurfacingRepository } from './recall-surfacing.js';
@@ -183,7 +184,11 @@ export { FirestoreSettingsRepository } from './settings.js';
 export { createFirestoreSettingsPersistence } from './settings-persistence.js';
 export { FirestoreShellPresenceRepository } from './shell-presence.js';
 export { FirestoreShellStatusRepository } from './shell-status.js';
-export { createFirestoreSignalRepository } from './signals.js';
+export {
+  createFirestoreSignalRepository,
+  listFirestoreSignals,
+  readFirestoreRenewalSource,
+} from './signals.js';
 export { FirestoreSituationPackMutationRepository } from './situation-pack-mutations.js';
 export { FirestoreSituationPackReadRepository } from './situation-packs.js';
 export { FirestoreSituationToolRepository } from './situation-tools.js';
