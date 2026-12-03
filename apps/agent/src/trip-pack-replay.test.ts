@@ -113,23 +113,70 @@ describe.each(['postgres', 'firestore'] as const)('trip pack on %s', (driver) =>
               set: row,
             });
         };
-        await put(source);
+        const observeBooking = async (dates: typeof source.dates, receivedAt: Date) => {
+          const repository =
+            persistence?.emailSync ?? createPostgresEmailSyncRepository(db, agentId);
+          const messageId = randomUUID();
+          const staged = await repository.beginForwardedIngest({
+            agentId,
+            mailbox: owner.email,
+            providerMessageId: messageId,
+            providerThreadId: 'fictional-trip-thread',
+            providerReceivedAt: receivedAt,
+            channelMessageId: `gmail:${messageId}`,
+            conversationId: conversation.id,
+            fromEmail: 'travel@example.test',
+            fromName: 'Travel',
+            subject: 'Fictional flight booking update',
+            contentTrust: 'known',
+            authenticated: true,
+            category: 'travel',
+            importance: 3,
+            actionable: false,
+            reason: '',
+            dates: [],
+          });
+          const token = randomUUID();
+          expect(await repository.claimIngestScore(agentId, staged.id, token, null)).toBe(true);
+          await repository.prepareIngestScore(
+            agentId,
+            staged.id,
+            token,
+            {
+              category: 'travel',
+              importance: 3,
+              actionable: false,
+              reason: 'Explicit lifecycle for the same fictional flight.',
+              dates,
+              cardCandidate: true,
+              nextStep: null,
+              securityEvidence: null,
+            },
+            null,
+          );
+        };
+        const nativeLifecycle =
+          scenario === 'authenticated reschedule supersedes a pending proposal';
+        if (nativeLifecycle) await observeBooking(source.dates, source.sourceReceivedAt);
+        else await put(source);
         expect(await run()).toMatchObject({ delivered: null });
         expect(await notices()).toEqual([]);
 
         now = lead;
-        await put({ ...source, sourceAuthenticated: false });
-        expect(await run()).toMatchObject({ delivered: null });
-        await put({ ...source, dates: [{ ...source.dates[0]!, what: 'Hotel check-in' }] });
-        expect(await run()).toMatchObject({ delivered: null });
-        await put({ ...source, dates: [{ ...source.dates[0]!, iso: '2026-10-09T13:45:00' }] });
-        expect(await run()).toMatchObject({ delivered: null });
-        await put({ ...source, lifecycle: 'cancelled' });
-        expect(await run()).toMatchObject({ delivered: null });
-        expect(await notices()).toEqual([]);
-        expect(await open()).toEqual([]);
+        if (!nativeLifecycle) {
+          await put({ ...source, sourceAuthenticated: false });
+          expect(await run()).toMatchObject({ delivered: null });
+          await put({ ...source, dates: [{ ...source.dates[0]!, what: 'Hotel check-in' }] });
+          expect(await run()).toMatchObject({ delivered: null });
+          await put({ ...source, dates: [{ ...source.dates[0]!, iso: '2026-10-09T13:45:00' }] });
+          expect(await run()).toMatchObject({ delivered: null });
+          await put({ ...source, lifecycle: 'cancelled' });
+          expect(await run()).toMatchObject({ delivered: null });
+          expect(await notices()).toEqual([]);
+          expect(await open()).toEqual([]);
 
-        await put(source);
+          await put(source);
+        }
         const concurrent = await Promise.all([run(), run()]);
         expect(concurrent.filter((result) => result.delivered === 'trip-pack')).toHaveLength(1);
         const [notice] = (await notices()) ?? [];
@@ -191,46 +238,7 @@ describe.each(['postgres', 'firestore'] as const)('trip pack on %s', (driver) =>
             ? new FirestoreSuggestionDecisionRepository(store, agentId).decide(id, 'accepted', now)
             : acceptSuggestion(db, id, { now });
         if (scenario === 'authenticated reschedule supersedes a pending proposal') {
-          const repository =
-            persistence?.emailSync ?? createPostgresEmailSyncRepository(db, agentId);
-          const revisionMessageId = randomUUID();
-          const staged = await repository.beginForwardedIngest({
-            agentId,
-            mailbox: owner.email,
-            providerMessageId: revisionMessageId,
-            providerThreadId: 'fictional-trip-thread',
-            providerReceivedAt: now,
-            channelMessageId: `gmail:${revisionMessageId}`,
-            conversationId: conversation.id,
-            fromEmail: 'travel@example.test',
-            fromName: 'Travel',
-            subject: 'Fictional flight rescheduled',
-            contentTrust: 'known',
-            authenticated: true,
-            category: 'travel',
-            importance: 3,
-            actionable: false,
-            reason: '',
-            dates: [],
-          });
-          const token = randomUUID();
-          expect(await repository.claimIngestScore(agentId, staged.id, token, null)).toBe(true);
-          await repository.prepareIngestScore(
-            agentId,
-            staged.id,
-            token,
-            {
-              category: 'travel',
-              importance: 3,
-              actionable: false,
-              reason: 'Explicit reschedule of the same fictional flight.',
-              dates: revised.dates,
-              cardCandidate: true,
-              nextStep: null,
-              securityEvidence: null,
-            },
-            null,
-          );
+          await observeBooking(revised.dates, now);
           expect(await open()).toEqual([]);
           expect(await run()).toMatchObject({ delivered: 'trip-pack', suggested: true });
           const [current] = await open();
