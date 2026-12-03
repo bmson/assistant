@@ -454,6 +454,26 @@ final class AssistantMarkdownTests: XCTestCase {
         }
     }
 
+    func testScoreboardFreshnessUsesTheOwnerDateAndSeparatesTheRepeatedHour() throws {
+        let locale = Locale(identifier: "en_US")
+        let owner = "America/Los_Angeles"
+        let cases = [
+            ("2026-11-27T07:45:00Z", "Nov 26 at 11:45 PM GMT-8"),
+            ("2026-11-27T08:15:00Z", "Nov 27 at 12:15 AM GMT-8"),
+            ("2026-11-01T08:30:00Z", "Nov 1 at 1:30 AM GMT-7"),
+            ("2026-11-01T09:30:00Z", "Nov 1 at 1:30 AM GMT-8"),
+        ]
+        for (instant, expected) in cases {
+            let stamp = try XCTUnwrap(ISO8601DateFormatter.flexible(instant))
+            let label = ScoreboardCardView.freshnessLabel(stamp, ownerTimeZoneID: owner, locale: locale)?
+                .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            XCTAssertEqual(label, expected)
+            XCTAssertNil(ScoreboardCardView.freshnessLabel(stamp, ownerTimeZoneID: nil, locale: locale))
+            XCTAssertNil(ScoreboardCardView.freshnessLabel(stamp, ownerTimeZoneID: "Not/AZone", locale: locale))
+        }
+        XCTAssertNil(ScoreboardCardView.freshnessLabel(nil, ownerTimeZoneID: owner, locale: locale))
+    }
+
     /// A scoreboard decodes both teams, keeps the reply above it, asks the
     /// live endpoint only for games that can still change, and renders.
     @MainActor

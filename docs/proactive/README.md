@@ -76,6 +76,8 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 
 A13 saved iPhone briefing fallback is in review. Both agenda layouts use the authenticated owner zone when a saved card has no valid zone.
 
+A13 Scoreboard freshness is in review. Web and iPhone show the saved or latest confirmed fetch in the owner zone.
+
 | ID  | Item                                                                   | Phase | Size | Depends on | Status                                                        |
 | --- | ---------------------------------------------------------------------- | ----- | ---- | ---------- | ------------------------------------------------------------- |
 | A1  | Reconcile cost holds; holds scoped to their period                     | 0     | L    | —          | in review (settlement and period-specific Costs warning)      |
