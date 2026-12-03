@@ -2,11 +2,11 @@
   "format": 1,
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
-    "packages/config/src/index.ts": "daf9ffd506e197c67de7747caaa3c8decac5d890a5a66b5a5cae0cbae190d77e",
-    "apps/agent/src/deps.ts": "d5a679ff787e234f0e706aa46e2990951d6e1835b833ebc2cf3b77305b02e85e",
+    "packages/config/src/index.ts": "a659704931612d3cfa9cc417d5b662713e3b0aaae4bc43f1915b6374f782550a",
+    "apps/agent/src/deps.ts": "5d14a636193a3b96b371f4b33047357d1dbcad79aeef4ebe74e46b60f2a0592f",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "ba2d8821e9b158a0fe454597c5b03e9ca8d97a154b15303eae817a085f40e59a",
-    "apps/web/proxy.ts": "c7303fe2e0bd3f1b06300de52cca648f8b3463a944af61607790240c8b5c7192",
+    "apps/web/lib/server.ts": "d3c05a69bd54fad40eef8df4d80cd47724262ad10f752f8622f4e24d06bf32ac",
+    "apps/web/proxy.ts": "5f21900d90786fc91b92ab8c2138008b3039be9fb5ae60de76894ee4a3751f59",
     "packages/db/drizzle/meta/_journal.json": "8c2a79dcbc6f41ddf45a0a1e4c6bd482f8007819724cc6c1f6388696dbe74ead",
     "infra/gcp/release-contracts.json": "3735b0fbcd1fe028112f79818fcf34c5723bc34286df7f3a55ac43581fa820b9"
   },
@@ -75,7 +75,7 @@
     }
   },
   "agentWebSchemaCompatible": true,
-  "webApiRouteCount": 128,
+  "webApiRouteCount": 129,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {
       "methods": ["GET"],
@@ -140,6 +140,10 @@
     "apps/web/app/api/import/upload/route.ts": {
       "methods": ["POST"],
       "sha256": "a46770b8145848c7e36a610f8b3f77e426ff43328c854c5a9d9bef7b5e741e2e"
+    },
+    "apps/web/app/api/internal/briefing-news/route.ts": {
+      "methods": ["POST"],
+      "sha256": "d4e995323eca3dd3848876e3ade5175992a3e2bd54816294cc0516f9e7fcfac0"
     },
     "apps/web/app/api/live/scoreboard/route.ts": {
       "methods": ["GET"],

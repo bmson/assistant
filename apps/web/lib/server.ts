@@ -3,13 +3,27 @@ import {
   createNewsProfileService,
   type NewsProfileEdit,
 } from '@assistant/application/news-profile';
+import { selectNewsStories } from '@assistant/application/news-selection';
 import { leaveTripsEnabled } from '@assistant/config';
 import { isModuleEnabled } from '@assistant/config/modules';
-import { createPostgresLeaveTripRepository } from '@assistant/db';
-import { createFirestoreLeaveTripRepository } from '@assistant/firestore';
+import {
+  createPostgresLeaveTripRepository,
+  previousPostgresNews,
+  readPostgresNewsClaim,
+  readPostgresSavedBriefing,
+} from '@assistant/db';
+import {
+  createFirestoreLeaveTripRepository,
+  previousFirestoreNews,
+  readFirestoreNewsClaim,
+  readFirestoreSavedBriefing,
+} from '@assistant/firestore';
 import { feedsModule, installOwnerWebModules } from '@assistant/modules/owner-web';
 import {
   calendarDigestChangeInHorizon,
+  type NewsBriefingRequest,
+  type NewsBriefingResult,
+  sameNewsAuthority,
   supportedWeeklyAuditPulse,
   weeklyPulseAccountKey,
 } from '@assistant/persistence';
@@ -893,6 +907,57 @@ export async function readSavedNewsFeed(revision: string) {
   } catch {
     return { kind: 'unavailable' } as const;
   }
+}
+
+/** Called only after the dedicated service route authenticates the worker. */
+export async function readScheduledNews(
+  request: NewsBriefingRequest,
+): Promise<NewsBriefingResult | null> {
+  const config = loadConfig();
+  if (request.installationId !== config.ASSISTANT_WORKSPACE_ID || !newsSettingsWritesAllowed())
+    return null;
+
+  const read = await composeNewsProfile(false);
+  if (!installedFeedReader(read.read)) return null;
+  const { authMode } = await import('@/auth');
+  const store = config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreInstallationStore() : null;
+  const db = store ? null : getDb();
+  const passkey = authMode === 'passkey';
+  const current = () =>
+    store
+      ? readFirestoreNewsClaim(store, request, passkey)
+      : db
+        ? readPostgresNewsClaim(db, request)
+        : Promise.resolve(null);
+  const before = await current();
+  if (!before) return null;
+  const published = store
+    ? await readFirestoreSavedBriefing(store, request.agentId, request.taskId)
+    : db
+      ? await readPostgresSavedBriefing(db, request.agentId, request.taskId)
+      : null;
+  if (published) return null;
+  const previous = store
+    ? await previousFirestoreNews(store, before)
+    : db
+      ? await previousPostgresNews(db, before)
+      : [];
+  const prefetch = await current();
+  if (!prefetch || !sameNewsAuthority(before.fence, prefetch.fence)) return null;
+  const result = await readSavedNewsFeed(request.revision);
+  if (result.kind !== 'read') return null;
+  const [profile, after] = await Promise.all([read.view(), current()]);
+  if (
+    !profile.enabled ||
+    profile.revision !== request.revision ||
+    profile.feedUrl !== result.source ||
+    !after ||
+    !sameNewsAuthority(before.fence, after.fence) ||
+    !installedFeedReader(read.read)
+  )
+    return null;
+  const stories = selectNewsStories(result.items, profile, new Date(), previous);
+  return stories.length ? { fence: after.fence, stories } : null;
 }
 
 /** Compose the private address book against the configured owner. */

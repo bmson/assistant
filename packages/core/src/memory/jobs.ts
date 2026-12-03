@@ -15,6 +15,7 @@ import type {
   ExecutionPersistence,
   HouseholdCalendarConsumerLink,
   ImportJobRepository,
+  NewsBriefingReader,
   ReminderEventDependency,
 } from '@assistant/persistence';
 import {
@@ -283,6 +284,7 @@ export async function runCodeJob(
      * Calendar read for the briefing, injected by the composition root when
      * the google module is installed (core holds no provider credentials).
      */
+    newsBriefingReader?: NewsBriefingReader;
     calendarReader?: BriefingCalendarReader;
     thanksgivingPackSources?: ThanksgivingPackSources;
     weeklyAuditEvidence?: WeeklyAuditEvidenceReader;
@@ -688,6 +690,7 @@ export async function runCodeJob(
         taskId: task.id,
         agentId: task.agentId,
         trigger: task.trigger,
+        ...(deps.newsBriefingReader ? { readNews: () => deps.newsBriefingReader?.(task) } : {}),
       });
       return { done: true, summary: briefingSummary(result), briefingOutcome: result.outcome };
     }

@@ -21,7 +21,7 @@ import {
   watches,
   watchFires,
 } from '@assistant/db';
-import type { HouseholdCalendarConsumerLink } from '@assistant/persistence';
+import type { HouseholdCalendarConsumerLink, NewsBriefingResult } from '@assistant/persistence';
 import {
   admittedBillEmailEvidence,
   type BriefingInputs,
@@ -1176,7 +1176,13 @@ export async function runBriefing(
     heartbeat?: () => Promise<void>;
     persistence?: BriefingPersistence;
   },
-  opts: { taskId?: string; now?: Date; agentId?: string; trigger?: unknown } = {},
+  opts: {
+    taskId?: string;
+    now?: Date;
+    agentId?: string;
+    trigger?: unknown;
+    readNews?: () => Promise<NewsBriefingResult | null> | undefined;
+  } = {},
 ): Promise<BriefingResult> {
   const { db, router } = deps;
   const now = opts.now ?? new Date();
@@ -1653,7 +1659,8 @@ export async function runBriefing(
         outdoorCoverageIncomplete,
         personalOccasions: occasionItems(includePreparation).length,
       });
-    if (deliveries.length === 0 && !hasOtherNews(securityCandidates.length)) {
+    const readNews = intendedDate && opts.taskId ? opts.readNews : undefined;
+    if (!readNews && deliveries.length === 0 && !hasOtherNews(securityCandidates.length)) {
       result.outcome = quietOutcome;
       return result;
     }
@@ -1822,7 +1829,10 @@ export async function runBriefing(
         }),
       );
     }
-    if (deliveries.length === 0 && !hasOtherNews(claimedSecurity.length)) {
+    // Bind news to the renewed lease. It stays outside model input and the
+    // decision to alert the owner's phone.
+    let news = await readNews?.()?.catch(() => null);
+    if (!news && deliveries.length === 0 && !hasOtherNews(claimedSecurity.length)) {
       result.outcome = quietOutcome;
       return result;
     }
@@ -1901,10 +1911,13 @@ export async function runBriefing(
         noteLines: lines.length,
       });
     }
+    function fallbackLead() {
+      return news && deliveries.length === 0 && !hasOtherNews(claimedSecurity.length)
+        ? 'Here’s your personal news.'
+        : briefingHeadline(result);
+    }
     let lead =
-      hasPrivateBooking || result.composedFallback
-        ? briefingHeadline(result)
-        : (draft as string).trim();
+      hasPrivateBooking || result.composedFallback ? fallbackLead() : (draft as string).trim();
 
     const ambient = await getAmbientBlock(portable?.ownerContext ?? db, agent.id, { now }).catch(
       () => undefined,
@@ -1979,6 +1992,16 @@ export async function runBriefing(
           'Watches that fired',
           watchHits.map((row) => ({ title: row.name, detail: row.summary })),
         ),
+        news
+          ? {
+              type: 'news' as const,
+              title: 'Personal news',
+              items: news.stories.map((story) => ({
+                ...story,
+                detail: `Matches your saved ${story.reason.kind} “${story.reason.value}”.`,
+              })),
+            }
+          : undefined,
       ].filter((section): section is BriefingSection => section !== undefined);
     let sections = await buildSections();
     const deliveryParts = () =>
@@ -2098,6 +2121,7 @@ export async function runBriefing(
           ...(deliveries.length ? { deliveries } : {}),
           now,
           observationFence,
+          ...(news ? { newsBriefing: news.fence } : {}),
           suggestionSourceRefs: [
             ...new Set([
               ...upcoming.map((entry) => entry.sourceRef),
@@ -2127,6 +2151,7 @@ export async function runBriefing(
         break;
       }
 
+      if (publication.inactiveNewsBriefing) news = null;
       const inactiveDeliveries = new Set(publication.inactiveDeliveryKeys);
       deliveries = deliveries.filter((delivery) => !inactiveDeliveries.has(delivery.momentKey));
       const inactiveBirthdays = new Set(publication.inactiveBirthdayReminderKeys ?? []);
@@ -2162,7 +2187,7 @@ export async function runBriefing(
       result.upcoming = upcoming.length;
       result.bookingCancellations = cancelledBookingProposals.length;
       result.securityIncidents = claimedSecurity.length;
-      if (deliveries.length === 0 && !hasOtherNews(claimedSecurity.length)) {
+      if (!news && deliveries.length === 0 && !hasOtherNews(claimedSecurity.length)) {
         result.outcome = quietOutcome;
         await settleSecurity(
           'unknown',
@@ -2174,7 +2199,7 @@ export async function runBriefing(
       // The old model lead may mention a now-dismissed source. Rebuild the
       // final card and plain-text fallback deterministically from what remains.
       result.composedFallback = true;
-      lead = briefingHeadline(result);
+      lead = fallbackLead();
       if (!outdoorCalendar) {
         sections = await buildSections();
         body = buildBody();

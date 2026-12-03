@@ -432,6 +432,7 @@ export async function runCodeJobPhase(
         thanksgivingPackSources: deps.thanksgivingPackSources,
         weeklySignalRuntime: deps.weeklySignalRuntime,
         weeklyAuditEvidence: deps.weeklyAuditEvidence,
+        newsBriefingReader: deps.newsBriefingReader,
         outdoorCalendarReader: deps.outdoorCalendarReader,
         outdoorVenue: deps.outdoorVenue,
         householdCalendarLink: deps.householdCalendarLink,

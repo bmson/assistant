@@ -119,6 +119,7 @@ export * from './migration.js';
 export * from './missions.js';
 export * from './model-routing.js';
 export * from './money.js';
+export * from './news-briefing.js';
 export type {
   NewsFeedItem,
   NewsFeedRead,

@@ -681,6 +681,46 @@ function BriefingList({ section }: { section: Raw }) {
   );
 }
 
+function newsArticleHref(value: unknown): string | undefined {
+  if (typeof value !== 'string') return;
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:' && !url.username && !url.password) return url.href;
+  } catch {
+    // The card can show the headline without an article link.
+  }
+}
+
+function BriefingNews({ section }: { section: Raw }) {
+  return (
+    <div>
+      <BriefingHeading>{str(section.title)}</BriefingHeading>
+      <ul className="flex flex-col gap-2 text-sm">
+        {recs(section.items)
+          .slice(0, 5)
+          .map((item) => {
+            const href = newsArticleHref(item.url);
+            return (
+              <li key={str(item.title)}>
+                {href ? (
+                  <a href={href} rel="noreferrer" className="font-medium text-strong underline">
+                    {str(item.title)}
+                  </a>
+                ) : (
+                  <span className="text-strong">{str(item.title)}</span>
+                )}
+                <p className="text-xs text-muted">{str(item.detail)}</p>
+              </li>
+            );
+          })}
+      </ul>
+      <a href="/settings#news" className="mt-2 inline-block text-xs text-accent underline">
+        News settings
+      </a>
+    </div>
+  );
+}
+
 /**
  * The daily briefing: its one-line lead, then short labelled sections built
  * from the same rows the text fallback lists. Mirrors BriefingCardView on iOS.
@@ -893,6 +933,8 @@ function BriefingCard({ data, timeZone }: { data: Raw; timeZone: string }) {
           switch (str(section.type)) {
             case 'agenda':
               return <BriefingAgenda key={key} section={section} />;
+            case 'news':
+              return <BriefingNews key={key} section={section} />;
             case 'weather':
               return <BriefingWeather key={key} section={section} />;
             default:
@@ -3346,6 +3388,16 @@ function validBriefingSection(value: unknown): boolean {
   if (section.type === 'agenda') return rows(section.items, (item) => validAgendaItem(item, true));
   if (section.type === 'weather')
     return hasText(section.temperature) || hasText(section.condition) || hasText(section.range);
+  if (section.type === 'news')
+    return (
+      Array.isArray(section.items) &&
+      section.items.length > 0 &&
+      section.items.length <= 5 &&
+      section.items.every((value) => {
+        const item = rec(value);
+        return !!item && hasText(item.title) && hasText(item.detail);
+      })
+    );
   if (['attention', 'mail', 'upcoming', 'goals', 'watches'].includes(str(section.type)))
     return rows(section.items, validBriefingItem);
   // Unknown section variants use the text-list fallback today, but cannot be
