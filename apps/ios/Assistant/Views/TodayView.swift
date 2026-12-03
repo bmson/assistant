@@ -27,7 +27,7 @@ struct TodayView: View {
                     row(item.label.isEmpty ? item.kind.sentenceCaseIdentifier : item.label, detail: item.contactName)
                 }
                 daySection("Commitments due today", source: day.commitments, empty: "No open commitments due today.") { item in
-                    row(item.title, detail: [timeLabel(item.dueAt, zone: zone), item.nextAction]
+                    row(item.title, detail: [Self.timeLabel(item.dueAt, zone: zone), item.nextAction]
                         .filter { !$0.isEmpty }.joined(separator: " · "))
                 }
             } else if unavailable {
@@ -96,7 +96,7 @@ struct TodayView: View {
 
     private func event(_ item: TodayResponse.CalendarItem, zone: TimeZone) -> some View {
         let when = item.allDay ? "All day"
-            : "\(timeLabel(item.start, zone: zone)) – \(timeLabel(item.end, zone: zone))"
+            : "\(Self.timeLabel(item.start, zone: zone)) – \(Self.timeLabel(item.end, zone: zone))"
         return row(item.title, detail: "\(when) · \(item.calendar)")
     }
 
@@ -109,8 +109,8 @@ struct TodayView: View {
         }
     }
 
-    private func timeLabel(_ instant: String, zone: TimeZone) -> String {
-        guard let date = instant.assistantDate else { return "Time unavailable" }
+    static func timeLabel(_ instant: String, zone: TimeZone) -> String {
+        guard let date = ISO8601DateFormatter.flexible(instant) else { return "Time unavailable" }
         var style = Date.FormatStyle(date: .omitted, time: .shortened)
         style.timeZone = zone
         let time = date.formatted(style)
