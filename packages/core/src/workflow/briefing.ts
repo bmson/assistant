@@ -88,6 +88,7 @@ import {
   listSection,
   weatherSection,
 } from './briefing-card.js';
+import { calendarDisplayProjection } from './calendar-disclosure.js';
 import {
   type CalendarRelationship,
   calendarGroupRelationship,
@@ -199,6 +200,7 @@ export interface BriefingCalendarEvent {
    * of only ever inferring one from the event going missing on a later read.
    */
   status?: string;
+  visibility?: string;
   /** Explicit provider policy; missing response does not establish personal attendance. */
   blocksTime?: boolean;
   ownerParticipation?: CalendarOwnerParticipation;
@@ -495,6 +497,7 @@ function findHouseholdSetupConflict(
 ): BriefingListItem | undefined {
   const events = householdAgendaEvents(agenda);
   if (!events) return undefined;
+  const privacy = calendarDisplayProjection<BriefingCalendarEvent>(events);
   const timed = events.filter(
     ({ start, end }) => /(?:Z|[+-]\d{2}:\d{2})$/.test(start) && /(?:Z|[+-]\d{2}:\d{2})$/.test(end),
   );
@@ -515,7 +518,7 @@ function findHouseholdSetupConflict(
     const right = subject(pair.b);
     if (!left || !right || left.id === right.id) continue;
     return {
-      title: `${calendarConflictSummarySideLabel(pair.a)} overlaps ${calendarConflictSummarySideLabel(pair.b)}`,
+      title: `${calendarConflictSummarySideLabel(pair.a.map(privacy.display))} overlaps ${calendarConflictSummarySideLabel(pair.b.map(privacy.display))}`,
       detail:
         'Open Settings → Household driving to confirm the appointments, shared availability and trip origins.',
     };
@@ -1464,15 +1467,20 @@ export async function runBriefing(
         calendarBookingInstances.some((entry) => matchesBookingOccurrence(entry, event)),
       ),
     );
+    const calendarPrivacy = calendarDisplayProjection([
+      ...(calendar?.events ?? []),
+      ...(outdoorCalendar?.events ?? []),
+    ]);
+    const hasPrivateCalendar = (calendar?.events ?? []).some(calendarPrivacy.isPrivate);
     const displayCalendarEvent = (event: BriefingCalendarEvent): BriefingCalendarEvent =>
       bookingCalendarEvents.has(event)
         ? {
-            ...event,
+            ...calendarPrivacy.display(event),
             summary: bookingOccurrenceLabel(event.summary),
             calendar: 'Calendar',
             location: undefined,
           }
-        : event;
+        : calendarPrivacy.display(event);
     const isBookingSecurityCandidate = (candidate: SecurityIncidentAttentionCandidate) =>
       bookingMailIds.has(candidate.channelMessageId) || isBriefingBookingMail(candidate);
     upcoming = upcoming.filter((entry) => !exactCalendarMatches.has(entry.sourceRef));
@@ -1570,10 +1578,10 @@ export async function runBriefing(
           })
         : []
     ).map((scored) =>
-      bookingCalendarEvents.has(scored.event)
+      bookingCalendarEvents.has(scored.event) || calendarPrivacy.isPrivate(scored.event)
         ? {
             ...scored,
-            reasons: ['associated with a booking'],
+            reasons: calendarPrivacy.isPrivate(scored.event) ? [] : ['associated with a booking'],
           }
         : scored,
     );
@@ -1601,6 +1609,7 @@ export async function runBriefing(
     const outdoorEvents = outdoorForecastEvents(
       (outdoorCalendar?.events ?? []).filter(
         (event) =>
+          !calendarPrivacy.isPrivate(event) &&
           !bookingMailTitle(event.summary) &&
           !protectedBookingIdentities.some((identity) =>
             calendarTextHasBookingIdentity(
@@ -1920,8 +1929,7 @@ export async function runBriefing(
     // A model failure must not lose the briefing: the sections below are the
     // substance, so a missing lead falls back to the deterministic headline.
     const draft = composed?.ok ? composed.object.lead : undefined;
-    // Booking briefings use a deterministic lead so model phrasing cannot
-    // reintroduce free-form private details into the inbox or phone preview.
+    // Use a deterministic lead when the briefing contains protected source details.
     result.composedFallback = isFallbackDraft(draft);
     if (result.composedFallback && hasOtherNews(claimedSecurity.length)) {
       // The fallback IS the correct behavior (facts beat nothing), but it must
@@ -1935,7 +1943,7 @@ export async function runBriefing(
       });
     }
     let lead =
-      hasPrivateBooking || result.composedFallback
+      hasPrivateBooking || hasPrivateCalendar || result.composedFallback
         ? briefingHeadline(result)
         : (draft as string).trim();
 

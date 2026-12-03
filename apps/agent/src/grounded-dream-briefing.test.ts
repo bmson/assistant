@@ -118,14 +118,22 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           calendarReader: async () => ({
             complete: true,
             events: ordinaryNews
-              ? ['Studio rehearsal', 'Library orientation'].map((summary, index) => ({
+              ? [
+                  'Studio rehearsal',
+                  'Library orientation',
+                  'Medical appointment — g1-test-bill-control',
+                ].map((summary, index) => ({
                   summary,
                   eventId: `event-${index}`,
                   calendarId: 'fixture-calendar',
                   calendar: 'Personal',
                   allDay: false,
-                  start: new Date(+clock + (120 + 15 * index) * 60_000).toISOString(),
-                  end: new Date(+clock + (180 + 15 * index) * 60_000).toISOString(),
+                  start: new Date(
+                    +clock + (index === 2 ? 240 : 120 + 15 * index) * 60_000,
+                  ).toISOString(),
+                  end: new Date(
+                    +clock + (index === 2 ? 300 : 180 + 15 * index) * 60_000,
+                  ).toISOString(),
                 }))
               : [],
           }),
@@ -367,6 +375,9 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                 expect.objectContaining({ pinged: false, kind: 'bill-due' }),
               ]);
               if (ordinaryNews) {
+                expect(saved?.text).toContain('Busy');
+                expect(JSON.stringify(saved)).not.toContain('g1-test-bill-control');
+                expect(JSON.stringify(dreamModel.mock.calls)).not.toContain('g1-test-bill-control');
                 expect(saved?.text).toContain('Studio rehearsal');
                 expect(saved?.text).toContain('Library orientation');
               } else {

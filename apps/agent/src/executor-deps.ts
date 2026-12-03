@@ -140,6 +140,7 @@ export function executorDeps(deps: AgentDeps): ExecutorDeps {
           recurringEventId: event.recurringEventId,
           originalStartTime: event.originalStartTime,
           status: event.status,
+          visibility: event.visibility,
           blocksTime: event.blocksTime,
           ownerParticipation: event.ownerParticipation,
           calendarPurpose: event.calendarPurpose,

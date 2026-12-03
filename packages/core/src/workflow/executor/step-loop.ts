@@ -54,6 +54,12 @@ import {
   requiresBookingProjection,
 } from '../booking-disclosure.js';
 import { calendarAgendaSummary } from '../calendar-agenda.js';
+import {
+  calendarDisclosureEvidence,
+  calendarDisclosureForRead,
+  calendarDisclosureWindow,
+  isCalendarDisclosureTool,
+} from '../calendar-disclosure.js';
 import { requestedCardIntent } from '../card-intent.js';
 import { taskBoundCorrectionReadRequest } from '../checklist-correction-resume.js';
 import {
@@ -834,10 +840,25 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     directOwner && task.type === 'chat_turn'
       ? bookingDisclosureForRead(ownerText, rc.resolvedReadIntent, readRequest)
       : undefined;
+  const calendarDisclosure =
+    directOwner &&
+    task.type === 'chat_turn' &&
+    !disclosure &&
+    rc.resolvedReadIntent?.kind !== 'combined'
+      ? calendarDisclosureForRead(readRequest, ownerText)
+      : undefined;
   const lookupEvidence = <T extends ReadToolEvidence>(row: T): T =>
-    disclosure ? bookingEvidence(row) : row;
+    disclosure
+      ? bookingEvidence(row)
+      : calendarDisclosure
+        ? calendarDisclosureEvidence(row, calendarDisclosure)
+        : row;
   const modelWindow = () =>
-    disclosure ? bookingModelWindow(publicModelWindow(), ownerText) : publicModelWindow();
+    disclosure
+      ? bookingModelWindow(publicModelWindow(), ownerText)
+      : calendarDisclosure
+        ? calendarDisclosureWindow(publicModelWindow(), calendarDisclosure)
+        : publicModelWindow();
   let assessmentStepReserve: 1 | 2 = EMAIL_REVIEW_DEFAULT_ASSESSMENT_RESERVE;
   if (readRequest?.emailReview) {
     const originalMaxSteps = task.maxSteps;
@@ -3243,7 +3264,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     // unverified prose before the ledger-backed checkpoint runs.
     const sourceFilteredTools = publicOnly
       ? availableToolDefs.filter((tool) => /^web\.(?:search|fetch)$/.test(tool.name))
-      : disclosure
+      : disclosure || calendarDisclosure
         ? availableToolDefs.filter((tool) => tool.name !== 'tools.read_result')
         : availableToolDefs;
     const goalFilteredTools = isUnattendedGoalSession(task)
@@ -4579,9 +4600,16 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
               requiredGoalProgressFailure = 'the progress write returned an unfinished job';
             }
           } else {
-            const projectResult = disclosure && requiresBookingProjection(tc.toolName);
+            const projectResult =
+              (disclosure && requiresBookingProjection(tc.toolName)) ||
+              (calendarDisclosure &&
+                (isCalendarDisclosureTool(tc.toolName) || tc.toolName === 'tools.read_result'));
             const modelResult = projectResult
-              ? bookingEvidence({ toolName: tc.toolName, result: outcome.result }).result
+              ? lookupEvidence({
+                  toolName: tc.toolName,
+                  result: outcome.result,
+                  status: 'succeeded',
+                }).result
               : outcome.result;
             replaceToolResultMessage(rc.window, tc.toolCallId, tc.toolName, modelResult, {
               dbToolCallId: projectResult ? undefined : outcome.toolCallId,
@@ -4987,7 +5015,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       const notice = `${receipt ? `${receipt}\n\n` : ''}I couldn't finish the reply. Check Activity for anything that already ran before trying again.`;
       const cards = responseCardsForFinal({
         ownerTimeZone: requestTimeZone,
-        evidence: completed,
+        evidence: completed.map(lookupEvidence),
         readRequest,
         requestText: latestUserText(rc.window),
       });
