@@ -61,7 +61,7 @@ struct GoogleCalendarConnectionView: View {
                                 .buttonStyle(AssistantActionButtonStyle(kind: .secondary, fillsWidth: true, minimumHeight: 44))
                                 .disabled(coordinator.isBusy)
                         }
-                        if (status.isReady || status.canRetryCalendarInChat) && !coordinator.couldNotCheck {
+                        if status.account != nil && !coordinator.couldNotCheck {
                             NavigationLink("Household calendar") {
                                 GoogleHouseholdCalendarView()
                             }
@@ -171,6 +171,10 @@ private struct GoogleHouseholdCalendarView: View {
     @Environment(AppModel.self) private var model
     @State private var setup: GoogleHouseholdCalendarSetup?
     @State private var draft: [String: GoogleHouseholdCalendarPurpose] = [:]
+    @State private var subjectDraft: [String: [String]] = [:]
+    @State private var attendeeDraft: [String: [GoogleHouseholdCalendarAttendee]] = [:]
+    @State private var clearBindings: Set<String> = []
+    @State private var driverEdits: [String: GoogleHouseholdUsualDriver.Edit] = [:]
     @State private var preview: GoogleHouseholdCalendarPreview?
     @State private var notice: String?
     @State private var operation: UUID?
@@ -191,7 +195,12 @@ private struct GoogleHouseholdCalendarView: View {
                     ForEach(setup.calendars) { source in
                         Picker(source.name, selection: Binding(
                             get: { draft[source.id] },
-                            set: { draft[source.id] = $0 }
+                            set: { purpose in
+                                draft[source.id] = purpose
+                                subjectDraft.removeValue(forKey: source.id)
+                                attendeeDraft.removeValue(forKey: source.id)
+                                driverEdits.removeValue(forKey: source.id)
+                            }
                         )) {
                             Text("Unclassified").tag(nil as GoogleHouseholdCalendarPurpose?)
                             if source.canShowDetails {
@@ -214,8 +223,42 @@ private struct GoogleHouseholdCalendarView: View {
                         .pickerStyle(.menu)
                         .accessibilityIdentifier("household-calendar-source-\(source.id)")
                         .disabled(setup.remaining == nil || operation != nil)
+                        if setup.remaining != nil, let people = setup.people,
+                           source.canShowDetails, let purpose = draft[source.id],
+                           purpose != .workFreeBusy, purpose != .ignore {
+                            attributionEditor(
+                                for: source, account: setup.accountEmail, people: people,
+                                showCalendarID: setup.calendars.filter { $0.name == source.name }.count > 1
+                            )
+                                .disabled(operation != nil)
+                            if let roles = setup.householdRoles {
+                                usualDriverEditor(for: source, roles: roles).disabled(operation != nil)
+                            }
+                        }
                     }
-                    if setup.remaining != nil {
+                    ForEach(setup.unavailableBindings ?? []) { source in
+                        Toggle(isOn: Binding(
+                            get: { clearBindings.contains(source.id) },
+                            set: { remove in
+                                if remove { clearBindings.insert(source.id) }
+                                else { clearBindings.remove(source.id) }
+                            }
+                        )) {
+                            VStack(alignment: .leading) {
+                                Text("Remove bindings for \(source.name)")
+                                Text("Event details are unavailable. Earlier agenda cards remain in chat history.")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
+                        .disabled(operation != nil)
+                        if source.hasUsualDriver == true {
+                            Button("Clear usual driver for \(source.name)", role: .destructive) {
+                                Task { await clearUnavailableDriver(source.id, setup: setup) }
+                            }
+                            .disabled(operation != nil)
+                        }
+                    }
+                    if setup.remaining != nil || !clearBindings.isEmpty {
                         Button("Save choices") { Task { await save(setup) } }
                             .disabled(operation != nil || !hasChanges(setup))
                     }
@@ -245,6 +288,13 @@ private struct GoogleHouseholdCalendarView: View {
                                 Text("\(row.calendar) · \(row.timeLabel)")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
+                                if let subject = row.subjectLabel {
+                                    Text("For: \(subject)").font(.subheadline)
+                                }
+                                if let driver = row.usualDriverLabel {
+                                    Text("Usually asked to drive: \(driver). Confirm for this event.")
+                                        .font(.subheadline)
+                                }
                             }
                         }
                     }
@@ -261,8 +311,155 @@ private struct GoogleHouseholdCalendarView: View {
             operation = nil
             setup = nil
             draft = [:]
+            subjectDraft = [:]
+            attendeeDraft = [:]
+            clearBindings = []
+            driverEdits = [:]
             preview = nil
         }
+    }
+
+    private func usualDriverEditor(
+        for source: GoogleHouseholdCalendarSetup.Source,
+        roles: [GoogleHouseholdCalendarSetup.HouseholdPerson]
+    ) -> some View {
+        let existing = source.purpose == draft[source.id] ? source.usualDriver : nil
+        return DisclosureGroup("Usual driver") {
+            UsualDriverPreferenceEditor(
+                key: source.id,
+                existing: existing,
+                eligible: source.usualDriverEligible ?? false,
+                roles: roles,
+                draft: Binding(get: { driverEdits[source.id] }, set: { driverEdits[source.id] = $0 })
+            )
+            .id(source.id)
+        }
+        .accessibilityIdentifier("calendar-usual-driver-\(source.id)")
+    }
+
+    private func clearUnavailableDriver(_ sourceId: String, setup: GoogleHouseholdCalendarSetup) async {
+        guard let revision = setup.revision else { return }
+        let request = GoogleHouseholdCalendarClearBindings(
+            connectionId: setup.connectionId, revision: revision,
+            clearBindingsFor: [sourceId], driverOnly: true
+        )
+        await perform(failure: "Removal couldn’t be confirmed. Reload saved choices before trying again.") { client in
+            let value = try await client.clearGoogleHouseholdCalendarBindings(request)
+            return { apply(value) }
+        }
+    }
+
+    private func attributionEditor(
+        for source: GoogleHouseholdCalendarSetup.Source,
+        account: String?,
+        people: [GoogleHouseholdCalendarSetup.Person],
+        showCalendarID: Bool
+    ) -> some View {
+        let samePurpose = source.purpose == draft[source.id]
+        let savedSubjects = samePurpose ? source.subjectContactIds ?? [] : []
+        let savedAttendees = samePurpose ? source.attendeeSubjectContactIds ?? [] : []
+        let pinned = samePurpose ? source.attendeeSubjectIdentities ?? [] : []
+        let defaults = savedAttendees.map { id in
+            pinned.first { $0.contactId == id } ?? .init(contactId: id, emails: [])
+        }
+        let subjects = subjectDraft[source.id] ?? savedSubjects
+        let attendees = attendeeDraft[source.id] ?? defaults
+        let peopleById = Dictionary(uniqueKeysWithValues: people.map { ($0.id, $0.name) })
+        let selected = Set(subjects + attendees.map(\.contactId))
+        let missing = selected.subtracting(peopleById.keys).sorted()
+        let labels = people.filter { selected.contains($0.id) }.map(\.name)
+
+        return DisclosureGroup {
+            if let account {
+                Text("\(source.name) · \(account)")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            if showCalendarID {
+                Text("Calendar ID: \(source.id)")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            if people.isEmpty {
+                Text("No confirmed household people are available in People.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            Text("Every event on this calendar").font(.subheadline.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            ForEach(people) { person in
+                Toggle(person.name, isOn: Binding(
+                    get: { subjects.contains(person.id) },
+                    set: { value in
+                        var next = subjects.filter { $0 != person.id }
+                        if value { next.append(person.id) }
+                        subjectDraft[source.id] = next
+                    }
+                ))
+                .accessibilityIdentifier("calendar-subject-\(source.id)-\(person.id)")
+                .disabled(subjects.count >= 12 && !subjects.contains(person.id))
+            }
+            Text("When an invite matches one of these addresses").font(.subheadline.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            ForEach(people) { person in
+                let saved = attendees.first { $0.contactId == person.id }
+                if !person.emails.isEmpty || saved != nil {
+                    Toggle(isOn: Binding(
+                        get: { saved != nil },
+                        set: { value in
+                            var next = attendees.filter { $0.contactId != person.id }
+                            if value { next.append(.init(contactId: person.id, emails: person.emails)) }
+                            attendeeDraft[source.id] = next
+                        }
+                    )) {
+                        VStack(alignment: .leading) {
+                            Text(person.name)
+                            if !person.emails.isEmpty {
+                                Text(person.emails.joined(separator: ", "))
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("calendar-attendee-\(source.id)-\(person.id)")
+                    .disabled(saved == nil && attendees.count >= 12)
+                    if let saved, saved.emails != person.emails || saved.emails.isEmpty {
+                        if saved.emails.isEmpty {
+                            Text("An earlier rule follows this person’s current People addresses.")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        } else {
+                            Text("Rule paused. Saved addresses: \(saved.emails.joined(separator: ", "))")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        if !person.emails.isEmpty {
+                            Button("Use current addresses for \(person.name)") {
+                                attendeeDraft[source.id] = attendees.filter { $0.contactId != person.id } +
+                                    [.init(contactId: person.id, emails: person.emails)]
+                            }
+                            .buttonStyle(.borderless)
+                            .frame(minHeight: 44)
+                        }
+                    }
+                }
+            }
+            ForEach(missing, id: \.self) { id in
+                Button("Remove unavailable person", role: .destructive) {
+                    subjectDraft[source.id] = subjects.filter { $0 != id }
+                    attendeeDraft[source.id] = attendees.filter { $0.contactId != id }
+                }
+                .buttonStyle(.borderless)
+                .frame(minHeight: 44)
+            }
+            Text("These choices identify who an event is for. RSVP, driving, and availability are separate. Earlier agenda cards remain in chat history.")
+                .font(.subheadline).foregroundStyle(.secondary)
+        } label: {
+            VStack(alignment: .leading) {
+                Text("Who it’s for")
+                if selected.isEmpty {
+                    Text("No person rules").font(.subheadline).foregroundStyle(.secondary)
+                } else {
+                    Text((labels + (missing.isEmpty ? [] : ["Unavailable person"])).joined(separator: ", "))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .accessibilityIdentifier("calendar-attribution-\(source.id)")
     }
 
     private func countLabel(_ remaining: Int, total: Int) -> String {
@@ -279,12 +476,16 @@ private struct GoogleHouseholdCalendarView: View {
     }
 
     private func hasChanges(_ setup: GoogleHouseholdCalendarSetup) -> Bool {
-        draft != savedDraft(setup)
+        draft != savedDraft(setup) || !subjectDraft.isEmpty || !attendeeDraft.isEmpty || !clearBindings.isEmpty || !driverEdits.isEmpty
     }
 
     private func apply(_ value: GoogleHouseholdCalendarSetup) {
         setup = value
         draft = savedDraft(value)
+        subjectDraft = [:]
+        attendeeDraft = [:]
+        clearBindings = []
+        driverEdits = [:]
     }
 
     private func reload() async {
@@ -297,11 +498,31 @@ private struct GoogleHouseholdCalendarView: View {
     }
 
     private func save(_ setup: GoogleHouseholdCalendarSetup) async {
+        if !clearBindings.isEmpty, let revision = setup.revision {
+            let input = GoogleHouseholdCalendarClearBindings(
+                connectionId: setup.connectionId, revision: revision,
+                clearBindingsFor: clearBindings.sorted()
+            )
+            await perform(failure: "Removal couldn’t be confirmed. Reload saved choices before trying again.") { client in
+                let value = try await client.clearGoogleHouseholdCalendarBindings(input)
+                return { apply(value) }
+            }
+            return
+        }
         let input = GoogleHouseholdCalendarSave(
             connectionId: setup.connectionId,
             revision: setup.revision,
             choices: setup.calendars.compactMap { source in
-                draft[source.id].map { .init(id: source.id, purpose: $0) }
+                draft[source.id].map { purpose in
+                    let attendees = attendeeDraft[source.id]
+                    return .init(
+                        id: source.id, purpose: purpose,
+                        subjectContactIds: subjectDraft[source.id]?.sorted(),
+                        attendeeSubjectContactIds: attendees?.filter { $0.emails.isEmpty }.map(\.contactId).sorted(),
+                        attendeeSubjectIdentities: attendees?.filter { !$0.emails.isEmpty }.sorted { $0.contactId < $1.contactId },
+                        usualDriver: driverEdits[source.id]
+                    )
+                }
             }
         )
         await perform(failure: "Saving couldn’t be confirmed. Reload saved choices before making another change.") { client in
@@ -339,6 +560,65 @@ private struct GoogleHouseholdCalendarView: View {
             setup = nil
             draft = [:]
             notice = failure
+        }
+    }
+}
+
+
+private struct UsualDriverPreferenceEditor: View {
+    let key: String
+    let existing: GoogleHouseholdUsualDriver?
+    let eligible: Bool
+    let roles: [GoogleHouseholdCalendarSetup.HouseholdPerson]
+    @Binding var draft: GoogleHouseholdUsualDriver.Edit?
+    @State private var subject: String?
+    @State private var driver: String?
+
+    private var preference: GoogleHouseholdUsualDriver? {
+        switch draft {
+        case .set(let value): value
+        case .clear: nil
+        case nil: existing
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            if let preference {
+                let subjectName = roles.first { $0.id == preference.subjectId }?.name ?? "Unavailable person"
+                let driverName = roles.first { $0.id == preference.driverId }?.name ?? "Unavailable person"
+                Text("\(driverName) for \(subjectName)")
+                if draft == nil && !eligible {
+                    Text("This preference is unavailable. Review the household roles in People.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            Text("Choose a person and the adult you usually ask to drive on this calendar. Confirm each trip separately.")
+                .font(.subheadline).foregroundStyle(.secondary)
+            Picker("Who needs a ride", selection: $subject) {
+                Text("Choose a person").tag(nil as String?)
+                ForEach(roles) { person in Text(person.name).tag(Optional(person.id)) }
+            }
+            .accessibilityIdentifier("usual-driver-subject-\(key)")
+            Picker("Usually asked to drive", selection: $driver) {
+                Text("Choose an adult").tag(nil as String?)
+                ForEach(roles.filter { $0.role != .child && $0.id != subject }) { person in
+                    Text(person.name).tag(Optional(person.id))
+                }
+            }
+            .accessibilityIdentifier("usual-driver-adult-\(key)")
+            Button("Use as usual driver") {
+                guard let subject, let driver else { return }
+                draft = .set(.init(subjectId: subject, driverId: driver))
+            }
+            .buttonStyle(.borderless)
+            .frame(minHeight: 44)
+            .disabled(subject == nil || !roles.contains { $0.id == driver && $0.role != .child && $0.id != subject })
+            if preference != nil {
+                Button("Clear usual driver", role: .destructive) { draft = .clear }
+                    .buttonStyle(.borderless)
+                    .frame(minHeight: 44)
+            }
         }
     }
 }

@@ -4,9 +4,13 @@ import {
   type CalendarHouseholdItemV1,
   type CalendarHouseholdRSVP,
   calendarHouseholdItemHasAcceptedRSVP,
+  calendarSubjectLabel,
   classifyCalendarOccurrence,
+  combineCalendarSubjectAttributions,
   parseCalendarHouseholdDay,
   parseCalendarHouseholdItem,
+  parseCalendarSubjectAttribution,
+  parseCalendarUsualDriverPreference,
 } from '@assistant/persistence';
 import type { BriefingCalendarEvent } from './briefing.js';
 import {
@@ -837,6 +841,29 @@ function householdItemDetails(event: ResponseCard): CalendarHouseholdItemV1 | un
   const hasSourceVariants = sourceVariants.length > 0;
   const sourceRecords = eventSources(event);
   if (hasSourceVariants && sourceRecords.length !== sourceVariants.length) return undefined;
+  const claims = sourceRecords.flatMap((source) => {
+    const claim = parseCalendarSubjectAttribution(source.subjectAttribution);
+    return claim ? [claim] : [];
+  });
+  const combined = claims.length ? combineCalendarSubjectAttributions(claims) : undefined;
+  // A likely copy is a presentation aid. An unattributed copy does not inherit
+  // a subject from a different provider event until its occurrence is verified.
+  const subjectAttribution =
+    combined?.state === 'attributed' &&
+    event.probableMatch === true &&
+    (claims.length !== sourceRecords.length || claims.some(({ state }) => state === 'unknown'))
+      ? { state: 'unknown' as const }
+      : combined;
+  // A preference is scoped to exactly one calendar. A grouped row spanning
+  // multiple calendar sources cannot carry that scope as a single preference.
+  const preference =
+    sourceRecords.length === 1
+      ? parseCalendarUsualDriverPreference(sourceRecords[0]?.usualDriverPreference)
+      : null;
+  const matchesPreference =
+    subjectAttribution?.state === 'attributed' &&
+    subjectAttribution.people.length === 1 &&
+    subjectAttribution.people[0]?.id === preference?.subjectId;
   const sources = sourceRecords.map((source) => {
     const participation = parseCalendarOwnerParticipation(source.ownerParticipation);
     const verified =
@@ -873,6 +900,8 @@ function householdItemDetails(event: ResponseCard): CalendarHouseholdItemV1 | un
     sources: sources as NonNullable<(typeof sources)[number]>[],
     eventFor: 'not_stated',
     driving: 'not_stated',
+    ...(subjectAttribution ? { subjectAttribution } : {}),
+    ...(preference && matchesPreference ? { usualDriverPreference: preference } : {}),
   };
 }
 
@@ -1136,8 +1165,9 @@ export function calendarAgendaCards(input: {
     ),
   ];
   const zone = validZone(input.ownerTimeZone) ?? validZone(input.request?.timeZone);
-  const scope =
-    names.length === 1
+  const scope = usable.some((row) => record(row.result).householdCalendarSelection === true)
+    ? 'the selected personal calendars'
+    : names.length === 1
       ? boundedAgendaLead(names[0] ?? '', 180)
       : names.length > 1
         ? `${names.length} calendars`
@@ -1159,6 +1189,24 @@ export function calendarAgendaCards(input: {
     const group = groups.get(day);
     if (group) group.push(event);
     else groups.set(day, [event]);
+  }
+  const busyByDay = new Map<string, Set<string>>();
+  const busyKnown = usable.some((row) => record(row.result).householdBusyComplete === true);
+  const busyIncomplete = usable.some((row) => record(row.result).householdBusyComplete === false);
+  for (const row of usable) {
+    for (const raw of list(record(row.result).householdBusy)) {
+      const slot = record(raw);
+      const start = text(slot.start);
+      const end = text(slot.end);
+      if (!INSTANT.test(start) || !INSTANT.test(end) || Date.parse(start) >= Date.parse(end))
+        continue;
+      const event: ResponseCard = { kind: 'calendar-event', id: '', start, end, allDay: false };
+      const day = agendaDayKey(event, zone, window, singleDay ? windowStartDay : 'unverified');
+      const slots = busyByDay.get(day) ?? new Set<string>();
+      slots.add(eventTime(event, zone));
+      busyByDay.set(day, slots);
+      if (!groups.has(day)) groups.set(day, []);
+    }
   }
   if (!groups.size) groups.set(windowStartDay, []);
   const householdDetailsByEvent = new Map(
@@ -1233,7 +1281,14 @@ export function calendarAgendaCards(input: {
           startsOn < day && validDate(startsOn) && validDate(day)
             ? `Started ${dateLabel(startsOn).split(' · ')[0]}.`
             : '',
+          householdDetails?.subjectAttribution
+            ? `For: ${calendarSubjectLabel(householdDetails.subjectAttribution)}.`
+            : '',
           ownerRSVPNote(event),
+          householdDetails?.usualDriverPreference
+            ? `Usually asked to drive: ${householdDetails.usualDriverPreference.driverLabel}. Confirm for this event.`
+            : '',
+          householdDetails?.subjectAttribution ? 'Driving: not stated.' : '',
           status === 'cancelled' ? 'Cancelled' : '',
           event.probableMatch === true
             ? `Likely the same event.${
@@ -1293,6 +1348,29 @@ export function calendarAgendaCards(input: {
       const sections: Record<string, unknown>[] = items.length
         ? [{ type: 'agenda', title: dateLabel(day, zone), complete: groupComplete, items }]
         : [];
+      const busy = busyByDay.get(day);
+      if (busy?.size || busyKnown || busyIncomplete)
+        sections.push({
+          type: 'attention',
+          title: 'Work free/busy',
+          items: [
+            ...[...(busy ?? [])].map((detail) => ({ title: 'Busy', detail })),
+            ...(busyIncomplete
+              ? [
+                  {
+                    title: 'Availability could not be verified for all selected Work calendars.',
+                  },
+                ]
+              : []),
+            ...(!busy?.size && busyKnown && !busyIncomplete
+              ? [
+                  {
+                    title: 'No busy intervals returned for the selected Work calendars.',
+                  },
+                ]
+              : []),
+          ],
+        });
       const eventDetails = organizerDetails(events);
       if (eventDetails.length)
         sections.push({ type: 'attention', title: 'Event details', items: eventDetails });
@@ -1576,7 +1654,7 @@ export function calendarAgendaSummary(
             const household = parseCalendarHouseholdItem(item.householdDetails);
             const sourceRsvps =
               household?.sources.map((source) => `${source.calendar}: ${source.rsvp}`) ?? [];
-            return `${base}${sourceRsvps.length ? `\n  RSVP by source: ${sourceRsvps.join('; ')}. Event for: not stated. Driving: not stated.` : ''}`;
+            return `${base}${sourceRsvps.length ? `\n  RSVP by source: ${sourceRsvps.join('; ')}.${household?.subjectAttribution ? '' : ' Event for: not stated. Driving: not stated.'}` : ''}`;
           });
           if (title && displayed.length) blocks.push(`**${title}**\n${displayed.join('\n')}`);
           const omitted = rows.length - displayed.length;
