@@ -9,6 +9,7 @@ import {
   briefingDeliveryFromSource,
   deliveryMorning,
   emailIngestReadable,
+  isHouseholdHandoffTask,
   practiceChangeFromMail,
 } from '@assistant/persistence';
 import type { QueryDocumentSnapshot, Transaction } from '@google-cloud/firestore';
@@ -242,6 +243,7 @@ export class FirestoreBriefingRepository implements BriefingRepository {
           rows.length < limit &&
           task?.exists &&
           task.get('agentId') === agentId &&
+          !isHouseholdHandoffTask(task.get('trigger')) &&
           !task.get('archivedAt')
         )
           rows.push({ shortCode: approval.shortCode, summary: approval.summary });

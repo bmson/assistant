@@ -42,7 +42,9 @@ const MAX_PENDING = 25;
 export function suggestionDeadline(suggestion: {
   origin: string;
   proposedAction: string;
+  expiresAt?: Date;
 }): Date | undefined {
+  if (suggestion.origin === 'trip-pack') return suggestion.expiresAt;
   if (suggestion.origin !== 'briefing') return undefined;
   const calendar =
     /^Create a calendar event on the owner's own calendar with no attendees for: [\s\S]*\. It starts at (\S+)(?: \([^)]+\))?\. This came from an email from [\s\S]*\. Check the calendar first[\s\S]*\.$/.exec(
@@ -326,6 +328,9 @@ export async function acceptSuggestion(
           // decision, not an exemption.
           taintedOrigin: true,
           suggestionId: claimed.id,
+          ...(claimed.origin === 'household_handoff'
+            ? { householdHandoffRef: claimed.sourceRef }
+            : {}),
           ...(claimed.origin === 'known_sender_reply'
             ? {
                 acceptedProposal: {
@@ -423,7 +428,7 @@ export async function snoozeSuggestion(
 export async function listOpenSuggestions(
   store: Db | SuggestionRepository,
   agentId: string,
-  opts: { now?: Date; limit?: number } = {},
+  opts: { now?: Date; limit?: number; excludeOrigin?: string } = {},
 ): Promise<Array<SuggestionRow | SuggestionRecord>> {
   const now = opts.now ?? new Date();
   const rows = isSuggestionRepository(store)
@@ -442,7 +447,9 @@ export async function listOpenSuggestions(
         .orderBy(asc(suggestions.createdAt));
   // Filter legacy dated proposals before the display cap so stale cards cannot
   // crowd out current work. The query already excludes records beyond their TTL.
-  return rows.filter((row) => suggestionExpiresAt(row) > now).slice(0, opts.limit ?? MAX_PENDING);
+  return rows
+    .filter((row) => row.origin !== opts.excludeOrigin && suggestionExpiresAt(row) > now)
+    .slice(0, opts.limit ?? MAX_PENDING);
 }
 
 /**

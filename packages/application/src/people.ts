@@ -117,7 +117,7 @@ export function personSummaryFromStoredRow(
             day: birthday.day,
             year: birthday.year,
             daysUntil,
-            turningAge: turningAge(birthday.year, daysUntil, now),
+            turningAge: turningAge(birthday, daysUntil, now),
           }
         : null,
     lastContactAt: row.lastContactAt,
@@ -229,18 +229,31 @@ function experienceMemory() {
 const occurredAt = sql<Date>`coalesce(${memories.validFrom}, ${memories.createdAt})`;
 
 function toBirthday(
-  rows: Array<Pick<OccasionRow, 'kind' | 'quarantined' | 'month' | 'day' | 'year' | 'recurrence'>>,
+  rows: Array<
+    Pick<
+      Records['occasions'],
+      | 'kind'
+      | 'quarantined'
+      | 'month'
+      | 'day'
+      | 'year'
+      | 'recurrence'
+      | 'ownerConfirmed'
+      | 'deceased'
+    >
+  >,
   now: Date,
 ): BirthdayView | null {
-  const birthday = rows.find((row) => row.kind === 'birthday' && !row.quarantined);
-  if (!birthday) return null;
+  const birthdays = rows.filter((row) => row.kind === 'birthday' && !row.quarantined);
+  const birthday = birthdays.find((row) => row.ownerConfirmed) ?? birthdays[0];
+  if (!birthday || birthday.deceased) return null;
   const daysUntil = daysUntilOccurrence(birthday, now);
   return {
     month: birthday.month,
     day: birthday.day,
     year: birthday.year,
     daysUntil,
-    turningAge: turningAge(birthday.year, daysUntil, now),
+    turningAge: turningAge(birthday, daysUntil, now),
   };
 }
 
@@ -432,8 +445,17 @@ export function personDossierFromStoredParts(
     /** Non-quarantined occasions for this contact. */
     occasions: Array<
       Pick<
-        OccasionRow,
-        'quarantined' | 'kind' | 'label' | 'month' | 'day' | 'year' | 'recurrence' | 'leadDays'
+        Records['occasions'],
+        | 'quarantined'
+        | 'kind'
+        | 'label'
+        | 'month'
+        | 'day'
+        | 'year'
+        | 'recurrence'
+        | 'leadDays'
+        | 'ownerConfirmed'
+        | 'deceased'
       >
     >;
   },
@@ -630,10 +652,7 @@ async function summarizePeopleDirectory(
       group: derivePersonGroup({ relationship: person.relationship }),
       location: edges?.location ?? null,
       factCount: factCounts.get(person.id) ?? 0,
-      birthday: toBirthday(
-        (occasionsByContact.get(person.id) ?? []).filter((row) => !row.deceased),
-        now,
-      ),
+      birthday: toBirthday(occasionsByContact.get(person.id) ?? [], now),
       lastContactAt: lastContact.get(person.id) ?? null,
     };
   });
