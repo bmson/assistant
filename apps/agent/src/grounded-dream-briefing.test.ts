@@ -577,6 +577,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               if (publishesInvoice) expect(saved?.text).toContain(`Invoice ${invoiceId}`);
               else expect(saved?.text).not.toContain(`Invoice ${invoiceId}`);
               expect(saved?.text).not.toContain('Studio Fixture');
+              expect(saved?.text).not.toContain('Plan this birthday gift');
               if (withdrawInvoice) expect(saved?.text).toBe('');
               if (!receipt) throw new Error('Missing saved mixed briefing');
               const view = await getChatConversationView(chat, receipt.conversationId, {
