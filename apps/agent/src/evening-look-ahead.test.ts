@@ -1,0 +1,396 @@
+import { randomUUID } from 'node:crypto';
+import { type ExecutorDeps, executeTask, runDueSchedules } from '@assistant/core';
+import {
+  agents,
+  commitments,
+  conversations,
+  createPostgresExecutionPersistence,
+  type Db,
+  messages,
+  schedules,
+  tasks,
+} from '@assistant/db';
+import {
+  createFirestoreExecutionPersistence,
+  FirestoreScheduleRepository,
+} from '@assistant/firestore';
+import { EVENING_LOOK_AHEAD_LABEL, TOMORROW_CHECK_SCHEDULE } from '@assistant/persistence';
+import { eq } from 'drizzle-orm';
+import { describe, expect, it, vi } from 'vitest';
+import { postgresPulseRepository } from '../../../packages/core/src/proactive/pulse.js';
+import { encodeRecord } from '../../../packages/firestore/src/store.js';
+import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+
+const TIMEZONE = 'America/Los_Angeles';
+const NIGHT = new Date('2026-11-01T02:30:00Z'); // Saturday 19:30 PDT, before the fall clock change.
+const DEADLINE = new Date('2026-11-02T02:00:00Z'); // Sunday 18:00 PST, Monday in UTC.
+const LEGACY_TEMPLATE = TOMORROW_CHECK_SCHEDULE.taskTemplate;
+const CUSTOM_TEMPLATE = { ...LEGACY_TEMPLATE, instruction: 'My personal evening checklist' };
+const FORM_TITLE = 'Submit the school activity form';
+const NEXT_STEP = 'Open the school portal';
+const SPACE = { provider: 'synthetic', model: 'evening-fixture', dimensions: 1536, revision: '1' };
+
+function forbidden<T>(name: string): T {
+  return new Proxy(
+    {},
+    {
+      get() {
+        throw new Error(`Evening job accessed ${name}`);
+      },
+    },
+  ) as T;
+}
+
+describe('Evening look-ahead through the ordinary scheduler', () => {
+  for (const driver of ['postgres', 'firestore'] as const) {
+    it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+      `saves only a current actionable commitment on ${driver}`,
+      async () => {
+        vi.stubEnv('METADATA_SERVER_DETECTION', 'none');
+        const postgres = driver === 'postgres' ? await createIsolatedTestDatabase() : undefined;
+        const store = driver === 'firestore' ? emulatorStore(() => new Date()) : undefined;
+        const db = postgres?.db ?? forbidden<Db>('SQL');
+        // PostgreSQL timestamps durable messages with its real storage clock.
+        const readbackHorizon = new Date(Math.max(Date.now(), +DEADLINE) + 86_400_000);
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(NIGHT);
+        try {
+          const agentId = randomUUID();
+          const conversationId = randomUUID();
+          const scheduleId = randomUUID();
+          const messageId = randomUUID();
+          const commitmentId = randomUUID();
+          const owner = {
+            id: agentId,
+            name: 'Synthetic Owner',
+            email: `${agentId}@example.test`,
+            timezone: TIMEZONE,
+            workspacePrefix: `test/${agentId}`,
+          };
+          const conversation = {
+            id: conversationId,
+            agentId,
+            channel: 'chat',
+            trust: 'owner',
+            title: 'Owner chat',
+            isPrimary: true,
+            archivedAt: null,
+            metadata: {},
+            createdAt: NIGHT,
+            updatedAt: NIGHT,
+          };
+          const source = {
+            id: messageId,
+            conversationId,
+            role: 'user',
+            origin: 'owner',
+            hiddenAt: null,
+            text: `${FORM_TITLE} Sunday at 6 PM. ${NEXT_STEP}.`,
+            parts: [],
+            createdAt: NIGHT,
+          };
+          const schedule = {
+            id: scheduleId,
+            agentId,
+            name: TOMORROW_CHECK_SCHEDULE.name,
+            cron: '30 19 * * 6',
+            nextRunAt: NIGHT,
+            enabled: false,
+            taskTemplate: LEGACY_TEMPLATE,
+            createdAt: NIGHT,
+            updatedAt: NIGHT,
+          };
+          const commitment = {
+            id: commitmentId,
+            agentId,
+            conversationId,
+            sourceMessageId: messageId,
+            sourceOccurrenceKey: `v1:${agentId}:${conversationId}:promise:${messageId}`,
+            kind: 'promise',
+            title: FORM_TITLE,
+            nextAction: NEXT_STEP,
+            details: 'Synthetic fee $37.41',
+            contentHash: 'fixture',
+            status: 'open',
+            snoozedUntil: null,
+            resolvedAt: null,
+            dueAt: DEADLINE,
+            createdAt: NIGHT,
+            updatedAt: NIGHT,
+          };
+          if (store) {
+            await store.doc('agents', agentId).set(encodeRecord(owner));
+            await store.doc('conversations', conversationId).set(encodeRecord(conversation));
+            await store.doc('messages', messageId).set(encodeRecord(source));
+            await store.doc('schedules', scheduleId).set(encodeRecord(schedule));
+          } else {
+            // This disposable store is already seeded for a different owner.
+            // Its due jobs must not compete with the fixture's clock.
+            await db.update(schedules).set({ enabled: false });
+            await db.insert(agents).values(owner);
+            await db.insert(conversations).values(conversation);
+            await db.insert(messages).values(source);
+            await db.insert(schedules).values(schedule);
+          }
+          const repository = store ? new FirestoreScheduleRepository(store) : db;
+          const persistence = store
+            ? createFirestoreExecutionPersistence(store, agentId, SPACE)
+            : createPostgresExecutionPersistence(db);
+          const notifyOwner = vi.fn<NonNullable<ExecutorDeps['notifyOwner']>>();
+          const plan = vi.fn(
+            async (_role: string, _options: { taskId: string; prompt?: string }) => ({
+              ok: true,
+              object: {
+                action: 'reply',
+                reasoning: 'Routine calendar and mail fixture',
+                steps: [],
+                missingInfo: [],
+              },
+            }),
+          );
+          const step = vi.fn(async (_role: string, _options: { taskId: string }) => ({
+            ok: true,
+            modelId: 'synthetic-legacy',
+            degraded: false,
+            text: '',
+            finishReason: 'stop',
+            toolCalls: [],
+          }));
+          const deps: ExecutorDeps = {
+            db,
+            persistence,
+            notifyOwner,
+            router: {
+              object: plan,
+              step,
+              embed: vi
+                .fn()
+                .mockResolvedValue([
+                  Array.from({ length: 1536 }, (_, index) => (index === 0 ? 1 : 0)),
+                ]),
+              embeddingSpace: () => SPACE,
+            } as unknown as ExecutorDeps['router'],
+            dispatcher: {
+              toolDefs: () => [],
+              dispatch: forbidden('provider tool dispatch'),
+            } as unknown as ExecutorDeps['dispatcher'],
+          };
+          async function editSchedule(
+            update: Partial<Omit<typeof schedule, 'taskTemplate'>> & {
+              taskTemplate?: { type: 'scheduled'; budgetUsdLimit: string; instruction: string };
+            },
+          ) {
+            if (store) await store.doc('schedules', scheduleId).update(encodeRecord(update));
+            else await db.update(schedules).set(update).where(eq(schedules.id, scheduleId));
+          }
+          async function editCommitment(
+            update: Partial<Omit<typeof commitment, 'resolvedAt' | 'snoozedUntil'>> & {
+              resolvedAt?: Date | null;
+              snoozedUntil?: Date | null;
+            },
+          ) {
+            if (store) await store.doc('commitments', commitmentId).update(encodeRecord(update));
+            else await db.update(commitments).set(update).where(eq(commitments.id, commitmentId));
+          }
+          async function hideSource(hiddenAt: Date | null) {
+            if (store) await store.doc('messages', messageId).update({ hiddenAt });
+            else await db.update(messages).set({ hiddenAt }).where(eq(messages.id, messageId));
+          }
+          const fire = () => runDueSchedules(repository, TIMEZONE, { now: new Date() });
+          async function takeOccurrence(minute: number): Promise<string> {
+            const clock = new Date(NIGHT.getTime() + minute * 60_000);
+            vi.setSystemTime(clock);
+            await editSchedule({ nextRunAt: clock, enabled: true });
+            const [result] = await fire();
+            expect(result?.schedule).toBe(schedule.name);
+            if (!result) throw new Error('No ordinary evening occurrence');
+            return result.taskId;
+          }
+          async function executeLegacy(taskId: string) {
+            const result = await executeTask(deps, taskId);
+            expect(result, JSON.stringify(result)).toMatchObject({ outcome: 'done' });
+            expect(plan.mock.calls.some(([, options]) => options.taskId === taskId)).toBe(true);
+            expect(step.mock.calls.some(([, options]) => options.taskId === taskId)).toBe(true);
+          }
+          async function readCards() {
+            const history = await persistence.executionContext.seedHistory({
+              agentId,
+              conversationId,
+              before: readbackHorizon,
+            });
+            return history.filter(
+              (message) =>
+                message.role === 'assistant' && message.text === EVENING_LOOK_AHEAD_LABEL,
+            );
+          }
+
+          expect(await fire()).toEqual([]);
+          async function readSchedule() {
+            return store
+              ? (await store.doc('schedules', scheduleId).get()).data()
+              : (await db.select().from(schedules).where(eq(schedules.id, scheduleId)))[0];
+          }
+          expect((await readSchedule())?.enabled).toBe(false);
+
+          await editSchedule({ taskTemplate: CUSTOM_TEMPLATE });
+          const customId = await takeOccurrence(1);
+          expect(
+            (await persistence.executionContext.getTask(agentId, customId))?.trigger,
+          ).toMatchObject({
+            payload: { instruction: CUSTOM_TEMPLATE.instruction, eveningCommitmentCheck: false },
+          });
+          expect((await readSchedule())?.cron).toBe(schedule.cron);
+
+          const outOfWindow = { ...commitment, dueAt: new Date('2026-11-02T08:00:00Z') };
+          if (store) await store.doc('commitments', commitmentId).set(encodeRecord(outOfWindow));
+          else await db.insert(commitments).values(outOfWindow);
+          await editSchedule({ taskTemplate: LEGACY_TEMPLATE });
+          const quietId = await takeOccurrence(2);
+          expect(
+            (await persistence.executionContext.getTask(agentId, quietId))?.trigger,
+          ).toMatchObject({
+            payload: { eveningCommitmentCheck: true, instruction: LEGACY_TEMPLATE.instruction },
+          });
+          await executeLegacy(quietId);
+          expect(await readCards()).toEqual([]);
+
+          const readCommitments = vi.spyOn(persistence.ownerContext, 'listOpenCommitments');
+          readCommitments.mockRejectedValueOnce(new Error('synthetic source failure'));
+          await executeLegacy(await takeOccurrence(3));
+          expect(await readCards()).toEqual([]);
+
+          await editCommitment({ dueAt: DEADLINE });
+          // Capture the source before a real concurrent source mutation wins the publication race.
+          readCommitments.mockRestore();
+          const read = persistence.ownerContext.listOpenCommitments.bind(persistence.ownerContext);
+          const raceRead = vi.spyOn(persistence.ownerContext, 'listOpenCommitments');
+          raceRead.mockImplementationOnce(async (input) => {
+            const observed = await read(input);
+            await editCommitment({ status: 'resolved', resolvedAt: new Date() });
+            return observed;
+          });
+          await executeLegacy(await takeOccurrence(4));
+          expect(await readCards()).toEqual([]);
+          await editCommitment({ status: 'open', resolvedAt: null });
+          raceRead.mockImplementationOnce(async (input) => {
+            const observed = await read(input);
+            await hideSource(new Date());
+            return observed;
+          });
+          await executeLegacy(await takeOccurrence(5));
+          expect(await readCards()).toEqual([]);
+          await hideSource(null);
+
+          const late = await takeOccurrence(6);
+          vi.setSystemTime(new Date('2026-11-01T08:00:00Z'));
+          await executeLegacy(late);
+          expect(await readCards()).toEqual([]);
+
+          // A real eligible promise stays quiet under the retired stale status.
+          await editCommitment({ status: 'stale' });
+          await executeLegacy(await takeOccurrence(7));
+          expect(await readCards()).toEqual([]);
+          await editCommitment({ status: 'open' });
+
+          // The same promise stays quiet once the owner changes the template.
+          await editSchedule({ taskTemplate: CUSTOM_TEMPLATE });
+          const edited = await takeOccurrence(8);
+          const readsBeforeCustom = raceRead.mock.calls.length;
+          step.mockResolvedValueOnce({
+            ok: true,
+            modelId: 'synthetic-legacy',
+            degraded: false,
+            text: 'Custom checklist checked.',
+            finishReason: 'stop',
+            toolCalls: [],
+          });
+          await executeLegacy(edited);
+          expect(raceRead.mock.calls.length).toBe(readsBeforeCustom);
+          expect(await readCards()).toEqual([]);
+          await editSchedule({ taskTemplate: LEGACY_TEMPLATE });
+
+          // The publication check also fences an owner edit after selection.
+          raceRead.mockImplementationOnce(async (input) => {
+            const observed = await read(input);
+            await editSchedule({ taskTemplate: CUSTOM_TEMPLATE });
+            return observed;
+          });
+          await executeLegacy(await takeOccurrence(9));
+          expect(await readCards()).toEqual([]);
+          await editSchedule({ taskTemplate: LEGACY_TEMPLATE });
+
+          const positiveId = await takeOccurrence(10);
+          const duplicateId = await takeOccurrence(11);
+          await Promise.all([executeLegacy(positiveId), executeLegacy(duplicateId)]);
+          const published = await readCards();
+          expect(published).toHaveLength(1);
+          expect(published[0]).toMatchObject({
+            text: EVENING_LOOK_AHEAD_LABEL,
+            parts: expect.arrayContaining([
+              expect.objectContaining({
+                type: 'data-card',
+                data: expect.objectContaining({
+                  kind: 'proactive-alert',
+                  category: 'commitment',
+                  title: FORM_TITLE,
+                  summary: NEXT_STEP,
+                  dueAt: DEADLINE.toISOString(),
+                  details: [{ label: 'Due', value: 'Tomorrow 6:00 PM' }],
+                }),
+              }),
+            ]),
+          });
+          expect(JSON.stringify(published)).not.toContain('37.41');
+          const pulse = store ? persistence.pulse : postgresPulseRepository(db);
+          expect(
+            await pulse?.dueCommitments(agentId, {
+              now: new Date('2026-11-01T21:00:00Z'),
+              until: DEADLINE,
+              limit: 5,
+            }),
+          ).toMatchObject([{ id: commitmentId }]);
+          expect(
+            await persistence.ownerContext.listOpenCommitments({
+              agentId,
+              now: new Date('2026-11-01T15:30:00Z'),
+              limit: 5,
+            }),
+          ).toMatchObject([{ id: commitmentId }]);
+          expect(notifyOwner).not.toHaveBeenCalled();
+
+          // Tasks queued by the old scheduler still use the shipped prompt.
+          const legacyQueued = await takeOccurrence(12);
+          const queued = await persistence.executionContext.getTask(agentId, legacyQueued);
+          if (!queued?.trigger || typeof queued.trigger !== 'object')
+            throw new Error('Scheduled trigger missing');
+          const { payload, ...trigger } = queued.trigger as { payload: Record<string, unknown> };
+          const { eveningCommitmentCheck: _marker, ...legacyPayload } = payload;
+          const legacyTrigger = {
+            ...trigger,
+            payload: { ...legacyPayload, instruction: LEGACY_TEMPLATE.instruction },
+          };
+          if (store) await store.doc('tasks', legacyQueued).update({ trigger: legacyTrigger });
+          else
+            await db
+              .update(tasks)
+              .set({ trigger: legacyTrigger })
+              .where(eq(tasks.id, legacyQueued));
+          const readsBeforeLegacy = raceRead.mock.calls.length;
+          await executeLegacy(legacyQueued);
+          expect(raceRead.mock.calls.length).toBeGreaterThan(readsBeforeLegacy);
+          expect(await readCards()).toHaveLength(1);
+          const builtInPlan = plan.mock.calls.find(([, options]) => options.taskId === quietId);
+          expect(builtInPlan?.[1].prompt).toContain('calendar.list_events');
+          expect(builtInPlan?.[1].prompt).toContain('gmail.search');
+        } finally {
+          vi.useRealTimers();
+          if (postgres) await postgres.close();
+          if (store) await disposeStore(store);
+          vi.unstubAllEnvs();
+        }
+      },
+      60_000,
+    );
+  }
+});

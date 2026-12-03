@@ -276,6 +276,8 @@ People is a person-centered view of contacts, remembered facts, relationships, r
 
 A person detail shows identity, relationship to the owner, saved facts, direct and related connections, events, and occasions. Applicable controls edit contact details or relationship, manage known status, merge duplicates, and add or review birthdays and anniversaries. The legacy `/profile/people/[id]` route redirects here.
 
+In owner chat, ask to replace saved aliases for the person's full saved name with a comma-separated list, or ask to clear their saved aliases. Review the proposed list before confirming. Ask for the saved aliases in a new chat to read the current list.
+
 Being listed does not establish that every statement from that person is trusted or that the assistant may contact them without a decision. Known-contact status participates in trust and recipient checks; it is not unrestricted authority. Dates extracted from sources may require review before becoming dependable personal context.
 
 Sources: [People list](../apps/web/app/people/page.tsx), [person detail](../apps/web/app/people/[id]/page.tsx), [occasion management](../apps/web/app/people/occasions-panel.tsx), [native People](../apps/ios/Assistant/Views/PeopleView.swift).
