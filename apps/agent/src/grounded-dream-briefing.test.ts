@@ -11,6 +11,7 @@ import {
   createPostgresApplicationChatPersistence,
   createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
+  createPostgresHouseholdHandoffRepository,
   createPostgresScheduleRepository,
   type Db,
   emailIngest,
@@ -20,9 +21,11 @@ import {
   proactiveMoments,
   readPostgresSavedBriefing,
   schedules,
+  suggestions,
 } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
+  createFirestoreHouseholdHandoffRepository,
   createFirestoreProfileMemoryCommandPersistence,
   embeddingSpaceKey,
   FirestoreApplicationChatPersistence,
@@ -33,12 +36,14 @@ import {
   billDueMomentKey,
   birthdayGiftReceipt,
   DAILY_BRIEFING,
+  type HouseholdHandoffRecord,
   notificationLeg,
   type Records,
 } from '@assistant/persistence';
 import { and, eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { runPulse } from '../../../packages/core/src/proactive/pulse.js';
+import type { HouseholdHandoffReader } from '../../../packages/core/src/workflow/household-conflict.js';
 import {
   decodeRecord,
   encodeRecord,
@@ -161,6 +166,94 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             : (
                 await db.select().from(maintenanceCursors).where(eq(maintenanceCursors.name, key))
               )[0]?.cursor;
+        const handoffs = store
+          ? createFirestoreHouseholdHandoffRepository(store)
+          : createPostgresHouseholdHandoffRepository(db);
+        const handoffLedger = async (key: string) =>
+          store
+            ? (await store.collection('suggestions').where('sourceRef', '==', key).get()).docs.map(
+                (doc) => decodeRecord<Records['suggestions']>(doc.data()),
+              )
+            : await db
+                .select()
+                .from(suggestions)
+                .where(and(eq(suggestions.agentId, agentId), eq(suggestions.sourceRef, key)));
+        let readHandoff: HouseholdHandoffReader | undefined;
+        let householdEvents: unknown[] = [];
+        const stageHandoff = async (day: number, revoke: 'before' | 'during' | null) => {
+          const appointment = (index: number) => ({
+            calendarId: 'approved-household',
+            eventId: `appointment-${index}`,
+            subjectId: `child-${index}`,
+            start: new Date(+clock + (120 + 15 * index) * 60_000).toISOString(),
+            end: new Date(+clock + (180 + 15 * index) * 60_000).toISOString(),
+            destination: `Fictional venue ${index}`,
+          });
+          const keeps = appointment(1);
+          const currentlyCovers = appointment(2);
+          householdEvents = [keeps, currentlyCovers].map((event) => ({
+            ...event,
+            summary: `Fictional ${event.eventId}`,
+            calendar: 'Confirmed household choice',
+            allDay: false,
+            subjectAttribution: {
+              state: 'attributed',
+              people: [{ id: event.subjectId, label: event.subjectId }],
+              basis: ['calendar'],
+            },
+          }));
+          const revision = randomUUID();
+          const record = {
+            agentId,
+            revision,
+            plan: {
+              id: randomUUID(),
+              connectionId: randomUUID(),
+              ownerContactId: 'fixture-owner-contact',
+              recipientId: 'fixture-driver',
+              recipientEmail: 'driver@example.test',
+              recipientPhone: '+12025550101',
+              ownerCalendarIds: [keeps.calendarId],
+              ownerOrigin: 'Fictional home',
+              keeps,
+              currentlyCovers,
+              availabilityStart: clock.toISOString(),
+              availabilityEnd: currentlyCovers.end,
+              sharing: { googleSubject: 'fixture-subject', tripOrigin: 'Fictional studio' },
+            },
+          } satisfies HouseholdHandoffRecord;
+          expect(
+            await handoffs.change((await handoffs.read(agentId))?.revision ?? null, record),
+          ).toBe(true);
+          const reference = String(day).padStart(64, '0');
+          readHandoff = async (requestedOwner) => {
+            expect(requestedOwner).toBe(agentId);
+            return {
+              kind: 'proposal',
+              planRevision: revision,
+              revision: reference,
+              deadline: new Date(keeps.start),
+              summary: 'Fixture driver can cover the second appointment.',
+              actionLabel: 'Review fixture handoff',
+              details: [{ label: 'Availability', value: 'Shared fixture window' }],
+              draft: { to: '+12025550101', body: 'Private fixture draft' },
+              isPublicationCurrent: async () => {
+                const current = (await handoffs.read(agentId))?.revision === revision;
+                if (current && revoke) {
+                  expect(
+                    await handoffs.change(revision, {
+                      ...record,
+                      revision: randomUUID(),
+                      plan: { ...record.plan, sharing: null },
+                    }),
+                  ).toBe(true);
+                }
+                return revoke === 'before' ? false : current;
+              },
+            };
+          };
+          return `household-handoff:${reference}`;
+        };
         const notifyOwner = vi.fn(async (..._input: unknown[]) =>
           notificationLeg('phone', 'delivered'),
         );
@@ -171,7 +264,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
         };
         let nomination: number | undefined = 1;
         const dreamModel = vi.fn(async (role: string, { prompt }: { prompt: string }) => {
-          if (role === 'draft' && ordinaryNews)
+          if (role === 'draft' && (ordinaryNews || readHandoff))
             return { ok: true, object: { lead: 'Two calendar events overlap this morning.' } };
           if (role !== 'batch') throw new Error(`Unexpected briefing draft: ${prompt}`);
           expect(prompt).toContain('Verified morning facts');
@@ -191,6 +284,13 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           notifyOwner,
           router: { object: dreamModel },
           dispatcher: { toolDefs: () => [] },
+          householdAgendaReader: async () => ({
+            householdCalendarSelection: true,
+            complete: true,
+            events: householdEvents,
+          }),
+          householdHandoffReader: (...args: Parameters<HouseholdHandoffReader>) =>
+            readHandoff?.(...args) ?? Promise.resolve(null),
           calendarReader: async () => ({
             complete: true,
             events: ordinaryNews
@@ -353,6 +453,8 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             'mixed',
             'mixed invoice withdrawn',
             'mixed gift withdrawn',
+            'mixed handoff withdrawn at commit',
+            'mixed handoff withdrawn before publication',
           ] as const;
           for (const [index, scenario] of cases.entries()) {
             const day = 10 + index;
@@ -404,7 +506,10 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             const noticesBefore = (await noticeRows()).length;
             setClock(`2027-01-${day}T15:45:00Z`);
             let withdrawal: ReturnType<typeof vi.spyOn> | undefined;
-            if (scenario === 'withdrawn' || scenario === 'mixed invoice withdrawn') {
+            const withdrawInvoice =
+              scenario === 'mixed invoice withdrawn' ||
+              scenario === 'mixed handoff withdrawn before publication';
+            if (scenario === 'withdrawn' || withdrawInvoice) {
               const read = sync.listSecurityAttentionCandidates.bind(sync);
               withdrawal = vi
                 .spyOn(sync, 'listSecurityAttentionCandidates')
@@ -428,6 +533,19 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                 });
             }
             ordinaryNews = scenario === 'mixed' || scenario === 'mixed gift withdrawn';
+            readHandoff = undefined;
+            householdEvents = [];
+            const revokeHandoff =
+              scenario === 'mixed handoff withdrawn at commit'
+                ? 'during'
+                : scenario === 'mixed handoff withdrawn before publication'
+                  ? 'before'
+                  : null;
+            const handoffKey =
+              mixed && scenario !== 'mixed invoice withdrawn'
+                ? await stageHandoff(day, revokeHandoff)
+                : null;
+            const publishesHandoff = Boolean(handoffKey && !revokeHandoff);
             if (scenario === 'mixed gift withdrawn' && birthday) {
               dreamModel.mockImplementationOnce(async (role) => {
                 expect(role).toBe('draft');
@@ -443,7 +561,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             }
             const phoneBefore = notifyOwner.mock.calls.length;
             const shouldPublish = scenario === 'current' || mixed;
-            const publishesInvoice = shouldPublish && scenario !== 'mixed invoice withdrawn';
+            const publishesInvoice = shouldPublish && !withdrawInvoice;
             const publishesGift = mixed && scenario !== 'mixed gift withdrawn';
             const { task, receipt } = await briefing();
             if (withdrawal) {
@@ -453,10 +571,11 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             if (shouldPublish) {
               expect(receipt?.messageId).toBeTruthy();
               const saved = (await noticeRows()).find(({ id }) => id === receipt?.messageId);
+              if (!saved) throw new Error('Missing saved briefing message');
               if (publishesInvoice) expect(saved?.text).toContain(`Invoice ${invoiceId}`);
               else expect(saved?.text).not.toContain(`Invoice ${invoiceId}`);
               expect(saved?.text).not.toContain('Studio Fixture');
-              if (scenario === 'mixed invoice withdrawn') expect(saved?.text).toBe('');
+              if (withdrawInvoice) expect(saved?.text).toBe('');
               if (!receipt) throw new Error('Missing saved mixed briefing');
               const view = await getChatConversationView(chat, receipt.conversationId, {
                 now: clock,
@@ -473,7 +592,26 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                   publishesGift ? receipt.messageId : undefined,
                 );
               expect(saved?.text).not.toContain('Invented ferry');
-              expect(saved?.parts).toHaveLength(publishesGift ? 3 : 2);
+              expect(saved?.parts).toHaveLength(
+                2 + Number(publishesGift) + Number(publishesHandoff),
+              );
+              const handoffRows = handoffKey ? await handoffLedger(handoffKey) : [];
+              expect(handoffRows).toHaveLength(Number(publishesHandoff));
+              const handoffPart = (
+                saved.parts as Array<{ type: string; suggestionId?: string }>
+              ).find((part) => part.type === 'suggestion');
+              if (publishesHandoff) {
+                expect(handoffRows[0]).toMatchObject({
+                  conversationId: receipt.conversationId,
+                  status: 'pending',
+                  origin: 'household_handoff',
+                  sourceRef: handoffKey,
+                });
+                expect(handoffPart).toMatchObject({ suggestionId: handoffRows[0]?.id });
+              } else {
+                expect(handoffPart).toBeUndefined();
+              }
+              expect(JSON.stringify(saved)).not.toContain('Private fixture draft');
               if (publishesInvoice)
                 expect(saved?.parts).toContainEqual(
                   expect.objectContaining({
@@ -500,15 +638,30 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                   ? [expect.objectContaining({ pinged: false, kind: 'bill-due' })]
                   : [],
               );
+              if (scenario === 'mixed' && handoffKey && giftKey) {
+                const replay = await runBriefing(executor, {
+                  agentId,
+                  now: clock,
+                  taskId: task.id,
+                  trigger: task.trigger,
+                });
+                expect(replay.outcome).toEqual({ kind: 'delivered', messageId: receipt.messageId });
+                expect(await giftLedger(giftKey)).toBe(receipt.messageId);
+                expect(await billLedger(key)).toEqual(receipts);
+                expect(await handoffLedger(handoffKey)).toEqual(handoffRows);
+              }
               if (mixed) {
                 console.log(
-                  'D6_D14_MIXED_READBACK',
+                  'D3_D6_D14_MIXED_READBACK',
                   JSON.stringify({
                     driver,
                     scenario,
                     publication: receipt,
                     giftKey,
                     giftReceipt: giftKey ? ((await giftLedger(giftKey)) ?? null) : null,
+                    handoffKey,
+                    handoffRows,
+                    handoffPart,
                     billKey: key,
                     billReceipts: receipts,
                     message: reopened,
