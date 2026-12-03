@@ -4,9 +4,11 @@ import {
   type Db,
   generatedCardRevisions,
   generatedCards,
+  readPostgresBirthdayGiftForPlan,
   situationPacks,
   situationPreviews,
 } from '@assistant/db';
+import { birthdayGiftPlanContents, birthdayGiftPlanTitle } from '@assistant/persistence';
 import { and, desc, eq, gt, isNull, or } from 'drizzle-orm';
 import { isSensitiveCardFact, publicCardText } from './card-privacy.js';
 import { GenerativeCardSpecV1Schema } from './generative-card.js';
@@ -178,7 +180,7 @@ export async function commandSituationPack(
   db: Db,
   agentId: string,
   input: unknown,
-  options: { ownerConfirmed?: boolean } = {},
+  options: { ownerConfirmed?: boolean; birthdayGiftTaskId?: string } = {},
 ): Promise<SituationResult> {
   const parsed = PackCommandSchema.safeParse(input);
   if (!parsed.success)
@@ -187,13 +189,33 @@ export async function commandSituationPack(
   try {
     return await db.transaction(async (tx): Promise<SituationResult> => {
       if (command.action === 'create') {
+        let title = command.title;
+        let notes = command.initialNotes;
+        if (command.creationKey.startsWith('birthday-gift-plan:')) {
+          const gift =
+            options.birthdayGiftTaskId && title === birthdayGiftPlanTitle && !notes?.length
+              ? await readPostgresBirthdayGiftForPlan(
+                  tx,
+                  agentId,
+                  command.creationKey,
+                  options.birthdayGiftTaskId,
+                )
+              : null;
+          if (!gift)
+            return {
+              ok: false,
+              error:
+                'The confirmed birthday or gift preference is no longer available for this proposal.',
+            };
+          ({ title, notes } = birthdayGiftPlanContents(gift));
+        }
         const [row] = await tx
           .insert(situationPacks)
           .values({
             agentId,
-            title: command.title,
+            title,
             creationKey: command.creationKey,
-            data: initialSituationPackData(command.initialNotes),
+            data: initialSituationPackData(notes),
           })
           .onConflictDoNothing()
           .returning();

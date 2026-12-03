@@ -11,6 +11,8 @@ import type {
 } from '@assistant/persistence';
 import {
   birthdayGiftPart,
+  birthdayGiftPlanProposal,
+  birthdayGiftPlanSuggestionPart,
   birthdayGiftReceipt,
   briefingDeliveryFromSource,
   briefingMessageKey,
@@ -701,6 +703,25 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       const verifiedGift = gift
         ? await readFirestoreBirthdayGift(this.store, tx, this.agentId, gift, this.store.now())
         : null;
+      const giftProposal = gift
+        ? birthdayGiftPlanProposal(this.agentId, gift, this.store.now())
+        : null;
+      const giftRef = giftProposal
+        ? this.store.doc('suggestions', suggestionIdFor(this.agentId, giftProposal.sourceRef))
+        : null;
+      const [existingGiftProposal, importedGiftProposals] =
+        giftRef && giftProposal
+          ? await Promise.all([
+              tx.get(giftRef),
+              tx.get(
+                this.store
+                  .collection('suggestions')
+                  .where('agentId', '==', this.agentId)
+                  .where('sourceRef', '==', giftProposal.sourceRef)
+                  .limit(1),
+              ),
+            ])
+          : [];
       const publicationNow = this.store.now();
       const inactiveBirthdayGift =
         gift &&
@@ -755,6 +776,15 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             )
           : null;
       if (createdHandoff && handoffRef) tx.create(handoffRef, encodeRecord(createdHandoff));
+      const createdGiftProposal =
+        giftProposal && giftRef && !existingGiftProposal?.exists && importedGiftProposals?.empty
+          ? newSuggestionRecord(
+              { agentId: this.agentId, conversationId, ...giftProposal },
+              suggestionIdFor(this.agentId, giftProposal.sourceRef),
+              publicationNow,
+            )
+          : null;
+      if (createdGiftProposal && giftRef) tx.create(giftRef, encodeRecord(createdGiftProposal));
       const messageId =
         input.deduplicateBriefing && input.taskId ? briefingMessageKey(input.taskId) : randomUUID();
       this.appendNoticeInTransaction(tx, destination, {
@@ -764,6 +794,9 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         extraParts: [
           ...(input.extraParts ?? []),
           ...(gift ? [birthdayGiftPart(gift)] : []),
+          ...(giftProposal && createdGiftProposal
+            ? [birthdayGiftPlanSuggestionPart(createdGiftProposal.id, giftProposal)]
+            : []),
           ...(handoff && createdHandoff
             ? [householdHandoffNoticePart(handoff, createdHandoff.id)]
             : []),

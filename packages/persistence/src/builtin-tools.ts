@@ -213,6 +213,11 @@ export interface SituationToolRepository {
   decisions(agentId: string, query: string, packId?: string): Promise<SituationDecisionMatch[]>;
   /** Tool commands never carry owner confirmation. */
   command(agentId: string, input: unknown): Promise<SituationCommandResult>;
+  commandBirthdayGiftPlan?(
+    agentId: string,
+    input: unknown,
+    taskId: string,
+  ): Promise<SituationCommandResult>;
 }
 
 /** Read-only situation choices used to ground owner chat before planning. */

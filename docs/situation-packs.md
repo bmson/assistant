@@ -19,6 +19,12 @@ Pulse can offer an in-app Thanksgiving-week plan from 10 owner-local days before
 
 The proposal shows the dates and prompts the owner to check camp and caregiver coverage. It uses ordinary Pulse pacing and offers one suggestion per owner and Thanksgiving year. Accepting the suggestion starts the usual approval flow for creating the pack with two planning notes. The proposal itself does not create a pack or send a push alert. Trip and birthday packs and verified coverage gaps remain open.
 
+## Birthday gift plans
+
+The private D6 gift card offers **Plan this birthday gift** when the confirmed birthday and current People preferences support a gift idea 21 owner-local days ahead. The card and suggestion save together in the owner's conversation. D6's same-year receipt keeps the proposal to one per person and birthday year. An opt-out or excluded gift idea leaves the slot unused.
+
+Accepting starts the ordinary pack approval flow. Approval rechecks the saved occasion and current preferences. If they still support the same idea, the pack stores the confirmed birthday, gift idea, and a checklist to verify budget and delivery. A retry returns the same pack. A late opt-out blocks creation, and the saved conversation hides the outdated suggestion when reopened. Purchases, messages, reminders, and bookings are outside the pack flow.
+
 ## Agent integration
 
 `situations.read`, `situations.sources`, `situations.decisions`, and `situations.change` share the same core use cases as the authenticated web/mobile endpoints. Explicit pack/what-if requests use the executor, with a bounded initial pack read rather than tool-less roleplay. Prompt version 39 tells the agent to consult decision reasons and distinguish review from execution.
