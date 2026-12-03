@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type {
   ApplicationConfirmationNoticeFence,
+  BirthdayGiftTarget,
   EmailObserverEffectFence,
   NotificationsConversationRepository,
   OwnerNoticeDecisionFenceInput,
@@ -9,6 +10,8 @@ import type {
   Records,
 } from '@assistant/persistence';
 import {
+  birthdayGiftPart,
+  birthdayGiftReceipt,
   briefingDeliveryFromSource,
   briefingMessageKey,
   eveningDelivery,
@@ -16,6 +19,7 @@ import {
   eveningPublicationKey,
   eveningScheduleIsCurrent,
   eveningSourceIds,
+  giftLocalDay,
   groundedBillMorning,
   householdHandoffAction,
   householdHandoffNoticePart,
@@ -25,10 +29,12 @@ import {
   nextCivilDay,
   ownerLocalDay,
   parseSignal,
+  sameBirthdayGift,
   sameBriefingDelivery,
   securityIncidentId,
 } from '@assistant/persistence';
 import { type DocumentSnapshot, Timestamp, type Transaction } from '@google-cloud/firestore';
+import { readFirestoreBirthdayGift } from './birthday-gift-idea.js';
 import { readFirestoreDeliveryText } from './briefing.js';
 import { readFirestoreSavedBriefing } from './briefing-watchdog.js';
 import { conversationDocument } from './conversation-document.js';
@@ -212,6 +218,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
   async prepareNoticeInTransaction(
     tx: Transaction,
     taskId?: string,
+    notificationsOnly = false,
   ): Promise<OwnerNoticeDestination> {
     await this.owner(tx);
     if (taskId) {
@@ -219,7 +226,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       if (!task.exists || task.get('id') !== taskId || task.get('agentId') !== this.agentId)
         throw new Error('Owner notice task is outside the configured installation');
     }
-    const primary = await this.primary(tx);
+    const primary = notificationsOnly ? null : await this.primary(tx);
     return primary
       ? { row: primary, created: false, createNotificationsMarker: false }
       : this.resolveNotifications(tx);
@@ -438,6 +445,14 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
   async readBriefingPublication(agentId: string, taskId: string) {
     if (agentId !== this.agentId) return null;
     return readFirestoreSavedBriefing(this.store, agentId, taskId);
+  }
+
+  async readBirthdayGift(agentId: string, target: BirthdayGiftTarget, now: Date) {
+    if (agentId !== this.agentId) return null;
+    const idea = await this.store.db.runTransaction((tx) =>
+      readFirestoreBirthdayGift(this.store, tx, agentId, target, now),
+    );
+    return idea?.reference ?? null;
   }
 
   async postWithDecisionFence(
@@ -764,7 +779,16 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       // Sample the clock only after all source and destination reads have
       // completed. A delayed transaction read must not let an item expire
       // against a timestamp captured before that wait.
+      const gift = input.birthdayGift;
+      const verifiedGift = gift
+        ? await readFirestoreBirthdayGift(this.store, tx, this.agentId, gift, this.store.now())
+        : null;
       const publicationNow = this.store.now();
+      const inactiveBirthdayGift =
+        gift &&
+        (!verifiedGift ||
+          !sameBirthdayGift(verifiedGift.reference, gift) ||
+          giftLocalDay(publicationNow, verifiedGift.timeZone) !== gift.due);
       if (
         handoff &&
         !householdHandoffPublicationCurrent(
@@ -796,12 +820,14 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       if (
         inactiveSuggestionSourceRefs.length ||
         inactiveGroundedBill ||
+        inactiveBirthdayGift ||
         inactiveDeliveryKeys.length
       )
         return {
           ...(inactiveGroundedBill ? { inactiveGroundedBill: true } : {}),
           ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
           status: 'stale',
+          ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
           inactiveSuggestionSourceRefs,
           inactiveSecurityIncidents,
         };
@@ -834,12 +860,21 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         ...(input.taskId ? { taskId: input.taskId } : {}),
         extraParts: [
           ...(input.extraParts ?? []),
+          ...(gift ? [birthdayGiftPart(gift)] : []),
           ...(handoff && createdHandoff
             ? [householdHandoffNoticePart(handoff, createdHandoff.id)]
             : []),
         ],
         now: publicationNow,
       });
+      if (gift) {
+        const name = birthdayGiftReceipt(this.agentId, gift);
+        tx.create(this.store.doc('maintenanceCursors', name), {
+          name,
+          cursor: messageId,
+          updatedAt: publicationNow,
+        });
+      }
       for (const attention of attentionToAccept)
         tx.update(attention.ref, { deliveryStatus: 'accepted', updatedAt: publicationNow });
       for (const moment of deliveryMoments)
@@ -1074,6 +1109,7 @@ export function firestoreOwnerNotices(
       return posted;
     },
     readBriefingPublication: (agentId, taskId) => notices.readBriefingPublication(agentId, taskId),
+    readBirthdayGift: (agentId, target, now) => notices.readBirthdayGift(agentId, target, now),
     async postWithDecisionFence(input) {
       if (input.agentId !== notices.agentId)
         throw new Error('Owner notice is outside the configured owner');

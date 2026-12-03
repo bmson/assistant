@@ -467,6 +467,7 @@ export async function runCodeJobPhase(
         calendarEventReader: deps.calendarEventReader,
         emailThreadReader: deps.emailThreadReader,
         repairRepositoryReader: deps.repairRepositoryReader,
+        renewalDigestJob: deps.renewalDigestJob,
         calendarCancellationEnabled:
           job === 'briefing.compose' &&
           deps.dispatcher
@@ -858,7 +859,8 @@ export async function resumePendingApprovals(rc: RunContext): Promise<ExecuteRes
         return approval ? [{ pending, approval }] : [];
       });
       const missingOwner = notices.filter(
-        ({ approval }) => !approval.notifiedChannels.includes('owner'),
+        ({ pending, approval }) =>
+          pending.toolName !== 'contacts.update' && !approval.notifiedChannels.includes('owner'),
       );
       if (deps.notifyApproval && missingOwner.length > 0) {
         try {
