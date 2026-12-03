@@ -95,6 +95,7 @@ const files = [
   'apps/agent/src/sweep-heartbeat.test.ts',
   'apps/agent/src/briefing-watchdog.test.ts',
   'apps/agent/src/birthday-gift-idea.test.ts',
+  'apps/agent/src/gift-thank-you.test.ts',
   'apps/agent/src/proactive-canaries.test.ts',
   'apps/agent/src/sweep-recovery.test.ts',
   'apps/agent/src/firestore-maintenance-parity.test.ts',

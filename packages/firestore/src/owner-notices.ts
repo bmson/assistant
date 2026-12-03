@@ -3,6 +3,7 @@ import type {
   ApplicationConfirmationNoticeFence,
   BirthdayGiftTarget,
   EmailObserverEffectFence,
+  GiftThankYouReference,
   NotificationsConversationRepository,
   OwnerNoticeDecisionFenceInput,
   OwnerNoticeDecisionFenceResult,
@@ -19,6 +20,9 @@ import {
   eveningScheduleIsCurrent,
   eveningSourceIds,
   giftLocalDay,
+  giftThankYouIsDue,
+  giftThankYouPart,
+  giftThankYouReceiptKeys,
   groundedBillMorning,
   householdHandoffAction,
   householdHandoffNoticePart,
@@ -35,6 +39,7 @@ import { readFirestoreBirthdayGift } from './birthday-gift-idea.js';
 import { readFirestoreDeliveryText } from './briefing.js';
 import { readFirestoreSavedBriefing } from './briefing-watchdog.js';
 import { conversationDocument } from './conversation-document.js';
+import { readFirestoreGiftThankYou } from './gift-thank-you.js';
 import { readFirestoreGroundedBillNomination } from './grounded-bill.js';
 import { messageRecord } from './messages.js';
 import {
@@ -444,6 +449,14 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
     return readFirestoreSavedBriefing(this.store, agentId, taskId);
   }
 
+  async readGiftThankYou(agentId: string, now: Date): Promise<GiftThankYouReference | null> {
+    if (agentId !== this.agentId) return null;
+    return this.store.db.runTransaction(
+      async (tx) =>
+        (await readFirestoreGiftThankYou(this.store, tx, agentId, now))?.reference ?? null,
+    );
+  }
+
   async readBirthdayGift(agentId: string, target: BirthdayGiftTarget, now: Date) {
     if (agentId !== this.agentId) return null;
     const idea = await this.store.db.runTransaction((tx) =>
@@ -767,7 +780,14 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       const verifiedGift = gift
         ? await readFirestoreBirthdayGift(this.store, tx, this.agentId, gift, this.store.now())
         : null;
+      const thanks = input.giftThankYou;
+      const verifiedThanks = thanks
+        ? await readFirestoreGiftThankYou(this.store, tx, this.agentId, this.store.now(), thanks)
+        : null;
       const publicationNow = this.store.now();
+      const inactiveGiftThankYou =
+        thanks &&
+        (!verifiedThanks || !giftThankYouIsDue(thanks, publicationNow, verifiedThanks.timeZone));
       const inactiveBirthdayGift =
         gift &&
         (!verifiedGift ||
@@ -795,11 +815,17 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         (currentBill?.revision !== grounded.bill.revision ||
           currentBill?.momentKey !== grounded.bill.momentKey ||
           !groundedBillMorning({ ...grounded.window, now: publicationNow }));
-      if (inactiveSuggestionSourceRefs.length || inactiveGroundedBill || inactiveBirthdayGift)
+      if (
+        inactiveSuggestionSourceRefs.length ||
+        inactiveGroundedBill ||
+        inactiveBirthdayGift ||
+        inactiveGiftThankYou
+      )
         return {
           ...(inactiveGroundedBill ? { inactiveGroundedBill: true } : {}),
           status: 'stale',
           ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
+          ...(inactiveGiftThankYou ? { inactiveGiftThankYou: true } : {}),
           inactiveSuggestionSourceRefs,
           inactiveSecurityIncidents,
         };
@@ -833,6 +859,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         extraParts: [
           ...(input.extraParts ?? []),
           ...(gift ? [birthdayGiftPart(gift)] : []),
+          ...(thanks ? [giftThankYouPart(thanks)] : []),
           ...(handoff && createdHandoff
             ? [householdHandoffNoticePart(handoff, createdHandoff.id)]
             : []),
@@ -846,6 +873,14 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           cursor: messageId,
           updatedAt: publicationNow,
         });
+      }
+      if (thanks) {
+        for (const name of giftThankYouReceiptKeys(this.agentId, thanks))
+          tx.create(this.store.doc('maintenanceCursors', name), {
+            name,
+            cursor: messageId,
+            updatedAt: publicationNow,
+          });
       }
       for (const attention of attentionToAccept)
         tx.update(attention.ref, { deliveryStatus: 'accepted', updatedAt: publicationNow });
@@ -1081,6 +1116,7 @@ export function firestoreOwnerNotices(
       return posted;
     },
     readBriefingPublication: (agentId, taskId) => notices.readBriefingPublication(agentId, taskId),
+    readGiftThankYou: (agentId, now) => notices.readGiftThankYou(agentId, now),
     readBirthdayGift: (agentId, target, now) => notices.readBirthdayGift(agentId, target, now),
     async postWithDecisionFence(input) {
       if (input.agentId !== notices.agentId)
