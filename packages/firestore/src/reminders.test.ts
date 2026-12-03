@@ -63,7 +63,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore reminder delive
     });
   it('a cancelled reminder cannot publish after cancellation, even with a running worker', async () => {
     expect((await reminders.cancel('agent', 'reminder')).cancelled).toBe(true);
-    expect(await deliver()).toBe(false);
+    expect(await deliver()).toBeNull();
     expect((await store.collection('messages').get()).size).toBe(0);
   });
   it('delivery and cancellation races produce one truthful outcome', async () => {
@@ -71,8 +71,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore reminder delive
       deliver(),
       reminders.cancel('agent', 'reminder'),
     ]);
-    expect(Number(delivered) + Number(cancelled.cancelled)).toBe(1);
-    expect((await store.collection('messages').get()).size).toBe(Number(delivered));
+    expect(Number(delivered !== null) + Number(cancelled.cancelled)).toBe(1);
+    expect((await store.collection('messages').get()).size).toBe(Number(delivered !== null));
   }, 20_000);
   it('duplicate occurrences never append a second notification', async () => {
     const results = await Promise.all([deliver(), deliver()]);
@@ -92,7 +92,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore reminder delive
         lease,
         message,
       }),
-    ).toBe(false);
+    ).toBeNull();
     expect((await store.collection('messages').get()).size).toBe(0);
   });
   it('delivers a recurring reminder before cancellation and fences later delivery', async () => {
@@ -100,7 +100,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore reminder delive
       enabled: true,
       taskTemplate: { reminderKind: 'recurring' },
     });
-    expect(await deliver()).toBe(true);
+    expect(await deliver()).toEqual(expect.any(String));
     const secondTaskId = 'task-two';
     const secondOccurrence = 'schedule:reminder:two';
     await store.doc('tasks', secondTaskId).set({
@@ -129,7 +129,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore reminder delive
         lease: secondLease as TaskLease,
         message: { ...message, taskId: secondTaskId },
       }),
-    ).toBe(false);
+    ).toBeNull();
     expect((await store.collection('messages').get()).size).toBe(1);
   });
   it('closes an event-completion schedule atomically with its delivery receipt', async () => {
@@ -141,7 +141,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore reminder delive
         reminderEventDependency: { eventId: 'fixture-event' },
       },
     });
-    expect(await deliver()).toBe(true);
+    expect(await deliver()).toEqual(expect.any(String));
     const row = (await store.doc('schedules', 'reminder').get()).data();
     expect(row).toMatchObject({
       enabled: false,
@@ -156,9 +156,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore reminder delive
   });
   it('expired and replaced leases cannot deliver', async () => {
     now = new Date(now.getTime() + 11 * 60_000);
-    expect(await deliver()).toBe(false);
+    expect(await deliver()).toBeNull();
     const replacement = await new FirestoreTaskLeaseRepository(store).claim('task');
     expect(replacement).not.toBeNull();
-    expect(await deliver()).toBe(false);
+    expect(await deliver()).toBeNull();
   });
 });

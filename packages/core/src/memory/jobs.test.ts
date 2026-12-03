@@ -13,7 +13,9 @@ import type {
   ExecutionPersistence,
   KnowledgeGraphSyncRepository,
   ReminderEventDependency,
+  SavedMessageNotificationTarget,
 } from '@assistant/persistence';
+import { notificationLeg } from '@assistant/persistence';
 import { eq, inArray } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { loadConfig, resetConfigForTest } from '../config.js';
@@ -90,7 +92,11 @@ describe('event-completion reminder verification', () => {
   });
 
   it('withholds delivery while the exact game is live and delivers only after final status', async () => {
-    const deliver = vi.fn(async () => ({ delivered: true as const, conversationId: 'chat-1' }));
+    const deliver = vi.fn(async () => ({
+      delivered: true as const,
+      conversationId: 'chat-1',
+      messageId: 'message-1',
+    }));
     const task = {
       id: 'task-reminder',
       agentId: 'agent-reminder',
@@ -362,6 +368,103 @@ describe('code job execution (integration)', () => {
     const delivered = await db.select().from(messages).where(eq(messages.taskId, task.id));
     expect(delivered.map((message) => message.text)).toEqual([reminderText]);
     expect(delivered[0]?.text).not.toContain('photos');
+  });
+
+  it('requests exact Open after the PostgreSQL reminder message and schedule stamp commit', async (ctx) => {
+    if (!dbUp) return ctx.skip();
+    const reminderText = 'Return the library books';
+    const name = `reminder:${randomUUID()}`;
+    const [schedule] = await db
+      .insert(schedules)
+      .values({
+        agentId,
+        name,
+        cron: '0 9 * * *',
+        enabled: false,
+        taskTemplate: { reminderKind: 'once', reminderText },
+      })
+      .returning();
+    if (!schedule) throw new Error('Missing reminder schedule fixture');
+    createdScheduleIds.push(schedule.id);
+    const { task } = await enqueueTask(db, {
+      type: 'scheduled',
+      event: {
+        source: 'schedule',
+        agentId,
+        trust: 'assistant',
+        payload: { scheduleId: schedule.id, schedule: name, job: 'reminder.notify', reminderText },
+      },
+    });
+    createdTaskIds.push(task.id);
+    const notifyOwner = vi.fn(
+      async ({
+        savedMessageTarget: target,
+      }: {
+        savedMessageTarget?: SavedMessageNotificationTarget;
+      }) => {
+        if (!target) throw new Error('Missing exact reminder target');
+        // A separate connection cannot observe a nested savepoint before outer commit.
+        const reader = createDb(DATABASE_URL);
+        try {
+          const [row] = await reader
+            .select()
+            .from(messages)
+            .where(eq(messages.id, target.messageId));
+          const [chat] = await reader
+            .select()
+            .from(conversations)
+            .where(eq(conversations.id, target.conversationId));
+          const [storedSchedule] = await reader
+            .select()
+            .from(schedules)
+            .where(eq(schedules.id, schedule.id));
+          expect(target).toMatchObject({ kind: 'reminder', agentId });
+          expect(row).toMatchObject({
+            conversationId: target.conversationId,
+            taskId: task.id,
+            text: reminderText,
+          });
+          expect(chat?.agentId).toBe(agentId);
+          expect(storedSchedule?.taskTemplate).toMatchObject({
+            reminderDeliveredAt: expect.any(String),
+          });
+          return notificationLeg('push', 'delivered');
+        } finally {
+          await reader.$client.end();
+        }
+      },
+    );
+    const transaction = db.transaction.bind(db);
+    const rejectCommit = vi.spyOn(db, 'transaction').mockImplementationOnce((run, config) =>
+      transaction(async (tx) => {
+        await run(tx);
+        throw new Error('Fictional rollback before commit');
+      }, config),
+    );
+    try {
+      await expect(
+        runCodeJob({ db, router: fakeRouter, notifyOwner }, 'reminder.notify', task),
+      ).rejects.toThrow('Fictional rollback before commit');
+    } finally {
+      rejectCommit.mockRestore();
+    }
+    expect(notifyOwner).not.toHaveBeenCalled();
+    expect(await db.select().from(messages).where(eq(messages.taskId, task.id))).toEqual([]);
+
+    expect(
+      await executeTask(
+        { db, router: fakeRouter, dispatcher: explodingDispatcher, notifyOwner },
+        task.id,
+      ),
+    ).toMatchObject({ outcome: 'done', detail: 'reminder: delivered and pinged' });
+    expect(notifyOwner).toHaveBeenCalledOnce();
+    const outcome = await runCodeJob(
+      { db, router: fakeRouter, notifyOwner },
+      'reminder.notify',
+      task,
+    );
+    expect(outcome.summary).toMatch(/not delivered/);
+    expect(notifyOwner).toHaveBeenCalledOnce();
   });
 
   it('suppresses a queued reminder after its schedule is cancelled', async (ctx) => {
