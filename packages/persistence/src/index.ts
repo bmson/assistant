@@ -215,6 +215,7 @@ export * from './voice-purge.js';
 export * from './watches.js';
 export * from './weekly-care-plan.js';
 export * from './weekly-review.js';
+export * from './weekly-signal-audit.js';
 export * from './workspace-anomalies.js';
 export * from './workspace-capabilities.js';
 export * from './workspace-files.js';

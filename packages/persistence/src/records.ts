@@ -1194,13 +1194,21 @@ export interface Records {
     updatedAt: Date;
   };
   notificationPrefs: {
-    disabledPulseKinds?: string[] | null;
     createdAt: Date;
     updatedAt: Date;
     agentId: string;
     quietStartMin: number | null;
     quietEndMin: number | null;
     ambientDailyCap: number | null;
+    disabledPulseKinds?: string[] | null;
+  };
+  weeklySignalEvidence: {
+    id: string;
+    agentId: string;
+    grantRevision: string;
+    observedAt: Date;
+    expiresAt: Date;
+    evidence: unknown;
   };
   proactivePings: {
     id: string;

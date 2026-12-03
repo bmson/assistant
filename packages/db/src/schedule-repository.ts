@@ -12,6 +12,7 @@ import {
   GOAL_SUPERSEDED_PROGRESS,
   GOAL_TASK_TERMINAL,
   goalOccurrenceIsCurrent,
+  isWeeklySignalSchedule,
   occurrenceIsCurrent,
   reactivatedBriefingTemplate,
   scheduleBatch,
@@ -170,6 +171,7 @@ export function createPostgresScheduleRepository(db: Db): DigestScheduleReposito
           !current ||
           current.agentId !== agentId ||
           current.name.startsWith('reminder:') ||
+          isWeeklySignalSchedule(current.name) ||
           digestLifecycle(current)
         )
           return false;

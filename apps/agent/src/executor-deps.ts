@@ -5,16 +5,21 @@ import {
   householdCalendarAuthority,
   householdCalendarProtectionEnabled,
 } from '@assistant/config/google-calendar';
+import { isModuleEnabled } from '@assistant/config/modules';
 import { type ExecutorDeps, firestoreCodeJobUnavailable } from '@assistant/core';
 import { mapKitCredentials } from '@assistant/core/maps';
 import {
   assertPostgresInstallationOwner,
   createPostgresHouseholdCalendarConsentRepository,
   createPostgresSavedPlacesRepository,
+  createPostgresScheduleRepository,
+  createPostgresWeeklySignalCollection,
 } from '@assistant/db';
 import {
   createFirestoreHouseholdCalendarConsentRepository,
   createFirestoreSavedPlacesRepository,
+  createFirestoreWeeklySignalCollection,
+  FirestoreScheduleRepository,
 } from '@assistant/firestore';
 import { calendarModule, googleModule } from '@assistant/modules';
 import {
@@ -22,12 +27,14 @@ import {
   finalChannelDelivery,
   finalChannelDeliveryReport,
   readPhoneCalendars,
+  weeklyPulseAccountKey,
 } from '@assistant/persistence';
 import {
   gmailThreadHeadReader,
   isVerifiedOwnedGoogleCalendar,
   listEventsInWindow,
   readCalendarEvent,
+  readWeeklyAuditCalendar,
 } from '@assistant/tools/modules/google';
 import { calendarDigestObserver } from './calendar-change-digest.js';
 import { readOwnerWeeklyCareCoverage } from './care-coverage.js';
@@ -71,6 +78,13 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
     const google = deps.modules.requireExports(googleModule);
     return google.configured() ? google : deps.modules.requireExports(calendarModule);
   };
+  const { ASSISTANT_EMAIL, OWNER_EMAIL, GOOGLE_OAUTH_CLIENT_ID, BOT_GOOGLE_REFRESH_TOKEN } =
+    deps.config;
+  const accountKey = weeklyPulseAccountKey(
+    ASSISTANT_EMAIL,
+    GOOGLE_OAUTH_CLIENT_ID,
+    BOT_GOOGLE_REFRESH_TOKEN,
+  );
   const epoch = deps.config.GOOGLE_HOUSEHOLD_CONSENT_EPOCH;
   const oauth =
     verifiedOwnedOnly &&
@@ -113,6 +127,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
       // why the briefing could only ever notice an overlap.
       events: res.events.map((event) => ({
         summary: event.summary,
+        visibility: event.visibility,
         start: event.start,
         end: event.end,
         calendar: event.calendar,
@@ -138,6 +153,34 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
   };
   return {
     db: deps.db,
+    ...(accountKey &&
+    !deps.config.RESTORE_REHEARSAL &&
+    !deps.config.ASSISTANT_RELEASE_WRITES_PAUSED &&
+    (isModuleEnabled(deps.config, 'google') || isModuleEnabled(deps.config, 'calendar'))
+      ? {
+          weeklySignalRuntime: {
+            accountKey,
+            now: clock,
+            pulseSchedule: (agentId: string) =>
+              (deps.firestoreStore
+                ? new FirestoreScheduleRepository(deps.firestoreStore)
+                : createPostgresScheduleRepository(deps.db)
+              ).getByName(agentId, 'pulse'),
+            collection: deps.firestoreStore
+              ? createFirestoreWeeklySignalCollection(deps.firestoreStore)
+              : createPostgresWeeklySignalCollection(deps.db),
+            readSource: ({ authority, active, from, until }) =>
+              readWeeklyAuditCalendar(calendarReadClient(), {
+                calendarId: authority.grant.calendarId,
+                accountEmail: ASSISTANT_EMAIL,
+                ownerEmail: OWNER_EMAIL,
+                from,
+                until,
+                active,
+              }),
+          },
+        }
+      : {}),
     weeklyCareReader: careSources
       ? (request, onAssessment) =>
           readOwnerWeeklyCareCoverage(

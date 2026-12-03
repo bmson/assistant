@@ -11,6 +11,7 @@ import {
   GOAL_TASK_TERMINAL,
   goalOccurrenceIsCurrent,
   isHistoricalMorningBriefDefault,
+  isWeeklySignalSchedule,
   newTaskRecord,
   occurrenceIsCurrent,
   type Records,
@@ -358,6 +359,7 @@ export class FirestoreScheduleRepository implements DigestScheduleRepository {
         row.id !== scheduleId ||
         row.agentId !== agentId ||
         row.name.startsWith('reminder:') ||
+        isWeeklySignalSchedule(row.name) ||
         digestLifecycle(row)
       )
         return false;

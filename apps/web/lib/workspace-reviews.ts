@@ -1,10 +1,16 @@
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
 import {
+  createFirestoreWeeklySignalAudit,
   FirestoreWorkspaceAnomalyRepository,
   FirestoreWorkspaceImprovementRepository,
 } from '@assistant/firestore';
 import type { ImprovementActionResult } from '@assistant/persistence';
-import { getApplication, getFirestoreInstallationStore } from './server';
+import {
+  getApplication,
+  getFirestoreInstallationStore,
+  listPostgresWeeklyMissedSignalReports,
+  weeklyAuditConfiguredAccountKey,
+} from './server';
 
 /**
  * Anomaly and improvement review for the configured persistence driver. The
@@ -64,4 +70,16 @@ export function decideOwnerImprovement(
   return action === 'apply'
     ? getApplication().applyImprovementProposal(id)
     : getApplication().dismissImprovementProposal(id);
+}
+
+/** Audit reports have a separate, consent-checked read path and no proposal actions. */
+export async function listWeeklyMissedSignalReports() {
+  const firestore = firestoreReviews();
+  if (firestore) {
+    return createFirestoreWeeklySignalAudit(getFirestoreInstallationStore()).listReports(
+      firestore.agentId,
+      weeklyAuditConfiguredAccountKey(),
+    );
+  }
+  return listPostgresWeeklyMissedSignalReports();
 }

@@ -3964,3 +3964,22 @@ export const pulseMailFeedback = pgTable(
     index('pulse_mail_feedback_agent_idx').on(t.agentId),
   ],
 );
+
+/** Short-lived audit evidence. Calendar contents never enter this table. */
+export const weeklySignalEvidence = pgTable(
+  'weekly_signal_evidence',
+  {
+    id: text('id').primaryKey(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    grantRevision: uuid('grant_revision').notNull(),
+    observedAt: timestamp('observed_at', { withTimezone: true }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    evidence: jsonb('evidence').notNull(),
+  },
+  (t) => [
+    index('weekly_signal_evidence_owner_week_idx').on(t.agentId, t.grantRevision, t.observedAt),
+    index('weekly_signal_evidence_expiry_idx').on(t.expiresAt),
+  ],
+);

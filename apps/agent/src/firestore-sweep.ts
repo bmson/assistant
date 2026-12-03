@@ -20,6 +20,7 @@ import {
   runDueSchedules,
 } from '@assistant/core';
 import {
+  createFirestoreWeeklySignalCollection,
   FirestoreBudgetCapsRepository,
   FirestoreOutbox,
   FirestoreScheduleRepository,
@@ -119,6 +120,9 @@ export async function runFirestoreSweep(
   let releasedReservations = 0;
   let reservationsMarkedUnknown = 0;
   const report: Record<string, number> = {
+    expiredWeeklySignalEvidence: await step('expireWeeklySignalEvidence', () =>
+      createFirestoreWeeklySignalCollection(store).prune(new Date()),
+    ),
     expiredApprovalsWoke: await step(
       'expireStaleApprovals',
       async () => (await expireStaleApprovals(persistence.approvals)).length,

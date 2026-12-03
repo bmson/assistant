@@ -73,6 +73,7 @@ import { FirestoreTaskRepository } from './task-lifecycle.js';
 import { FirestoreToolExecutionRepository } from './tool-execution.js';
 import { FirestoreVoiceContextRepository } from './voice-context.js';
 import { FirestoreWatchRepository } from './watches.js';
+import { createFirestoreWeeklySignalAudit } from './weekly-signal-audit.js';
 
 /** Composes migrated operations only; this is not a complete application driver switch. */
 export function createFirestoreExecutionPersistence(
@@ -168,6 +169,7 @@ export function createFirestoreExecutionPersistence(
     selfRepairAudit: new FirestoreAuditInvestigationRepository(store),
     dream: new FirestoreDreamRepository(store, agentId),
     selfImprovement: new FirestoreSelfImprovementRepository(store, agentId),
+    weeklySignalAudit: createFirestoreWeeklySignalAudit(store),
     graphDateBackfill: new FirestoreGraphDateBackfillRepository(store, agentId),
     graphCuriosity: new FirestoreGraphCuriosityRepository(store, agentId),
   };

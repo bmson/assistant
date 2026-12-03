@@ -10,11 +10,13 @@ const title = 'qualifies the schema 161 migration image, runtime readiness, and 
 const selectedFile = 'packages/db/src/memory-witness-135-role-qualification.test.ts';
 const qualification = await readFile(new URL(`../../${selectedFile}`, import.meta.url), 'utf8');
 
-test('current schema 161 qualification binds coherent artifacts, exact test selection and role ranges', () => {
-  assert.ok(workflow.includes('name: Memory witness schema 161 qualification'));
-  assert.ok(workflow.includes("assert manifest['schemaVersion']==161"));
-  assert.ok(workflow.includes("assert manifest['components'][role]['schema']['min']==161"));
-  assert.ok(workflow.includes("assert manifest['components'][role]['schema']['max']==161"));
+test('package qualification selects historical 161 or prospective 162 on the exact checkout', () => {
+  assert.ok(workflow.includes('name: Memory witness package qualification'));
+  assert.ok(workflow.includes('select(. == 161 or . == 162)'));
+  assert.match(workflow, /id: schema161_populated_test\s+if: needs.build.outputs.schema == '161'/);
+  assert.match(workflow, /name: Qualify 0162[^\n]+\s+if: needs.build.outputs.schema == '162'/);
+  assert.ok(workflow.includes("assert component['schema']=={'min':schema,'max':schema}"));
+  assert.ok(workflow.includes('for driver in postgres firestore'));
   assert.ok(workflow.includes(`title='${title}'`));
   assert.ok(qualification.includes(`'${title}'`));
   assert.ok(workflow.includes(`pnpm test ${selectedFile}`));
@@ -24,7 +26,7 @@ test('current schema 161 qualification binds coherent artifacts, exact test sele
   assert.ok(workflow.includes('if not ok: raise SystemExit'));
   assert.ok(workflow.includes('steps.schema161_populated_test.outcome'));
   assert.ok(!workflow.includes('schema-135-local-image-manifest.json'));
-  assert.ok(workflow.includes('schema-161-local-image-manifest.json'));
+  assert.ok(workflow.includes('schema-${CANDIDATE_SCHEMA}-${driver}-local-image-manifest.json'));
 });
 
 test('forward qualification retains populated data through the 0135 to 0161 tail', () => {
