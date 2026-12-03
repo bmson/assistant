@@ -6,9 +6,11 @@ import {
   calendarRecoveryCursor,
   commitmentDueMomentKey,
   commitmentIsActive,
+  emailBookingOccurrenceId,
   emailIngestReadable,
   mergeCalendarRecovery,
   PULSE_BILL_DISCOVERY_LIMIT,
+  PULSE_TRIP_BOOKING_SCAN_LIMIT,
   type PulseBillMailQuery,
   type PulseCalendarSnapshot,
   type PulseCommitment,
@@ -65,7 +67,7 @@ function snapshotIdFor(agentId: string, calendarId: string, eventId: string): st
 }
 
 /** UUID-shaped notice identity remains fixed across transaction and task retries. */
-function messageIdFor(agentId: string, momentKey: string): string {
+export function pulseNoticeMessageId(agentId: string, momentKey: string): string {
   const hex = createHash('sha256')
     .update(JSON.stringify(['pulse-notice', agentId, momentKey]))
     .digest('hex');
@@ -109,6 +111,20 @@ export class FirestorePulseRepository implements PulseRepository {
 
   constructor(readonly store: InstallationStore) {
     this.packs = new FirestoreSituationPackReadRepository(store);
+  }
+
+  async tripBookings(agentId: string) {
+    const snapshot = await this.store
+      .collection('emailBookingOccurrences')
+      .where('agentId', '==', agentId)
+      .where('sourceAuthenticated', '==', true)
+      .limit(PULSE_TRIP_BOOKING_SCAN_LIMIT + 1)
+      .get();
+    if (snapshot.size > PULSE_TRIP_BOOKING_SCAN_LIMIT) return null;
+    return snapshot.docs.map((doc) => {
+      assertOwnedIdentity(doc, agentId);
+      return decodeRecord<Records['emailBookingOccurrences']>(doc.data());
+    });
   }
 
   async deliveredSince(agentId: string, since: Date): Promise<number> {
@@ -486,7 +502,7 @@ export class FirestorePulseRepository implements PulseRepository {
     validatePulseNotice(input);
     const id = proactiveMomentDocumentId(input.agentId, input.moment.key);
     const ref = this.store.doc('proactiveMoments', id);
-    const messageId = messageIdFor(input.agentId, input.moment.key);
+    const messageId = pulseNoticeMessageId(input.agentId, input.moment.key);
     const messageRef = this.store.doc('messages', messageId);
     const coordinationRef = this.store.doc('coordination', `pulse-admission:${input.agentId}`);
     const imported = this.store
@@ -516,6 +532,23 @@ export class FirestorePulseRepository implements PulseRepository {
       }
       // Imported ledger-only claims are inert: their notice history is unknown.
       if (byId.exists || !byKey.empty) return { status: 'already-said' };
+      if (input.bookingSource) {
+        const source = input.bookingSource;
+        const snapshot = await tx.get(
+          this.store.doc(
+            'emailBookingOccurrences',
+            emailBookingOccurrenceId(input.agentId, source.bookingKey),
+          ),
+        );
+        if (
+          snapshot.get('agentId') !== input.agentId ||
+          snapshot.get('bookingKey') !== source.bookingKey ||
+          snapshot.get('sourceAuthenticated') !== true ||
+          snapshot.get('version') !== source.version ||
+          !['confirmed', 'rescheduled'].includes(snapshot.get('lifecycle'))
+        )
+          return { status: 'stale-source' };
+      }
       if (input.emailSource) {
         const source = input.emailSource;
         const thread = await tx.get(
@@ -664,8 +697,8 @@ export class FirestorePulseRepository implements PulseRepository {
             proposedAction: proposal.proposedAction,
             sourceRef: proposal.sourceRef,
             origin: proposal.origin,
-            bookingKey: null,
-            bookingVersion: null,
+            bookingKey: input.bookingSource?.bookingKey ?? null,
+            bookingVersion: input.bookingSource?.version ?? null,
             bookingCancellation: null,
             status: 'pending',
             expiresAt: proposal.expiresAt,

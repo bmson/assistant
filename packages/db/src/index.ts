@@ -21,6 +21,7 @@ export { createPostgresCardFormAdmissionRepository } from './card-form-admission
 export { createPostgresCardRefreshRepository } from './card-refresh-repository.js';
 export { notChatAdmissionCancellationSql } from './chat-admission-projection.js';
 export * from './client.js';
+export { createPostgresContactAliasChatRepository } from './contact-alias-chat.js';
 export { createPostgresConversationSearchRepository } from './conversation-search-repository.js';
 export {
   createPostgresCostRepository,
@@ -108,6 +109,7 @@ export { createPostgresProfileMemoryManagementRepository } from './profile-memor
 export { createPostgresProfileVoiceOverviewRepository } from './profile-overview-repository.js';
 export { createPostgresProfilePeopleReadRepository } from './profile-people-read-repository.js';
 export { createPostgresPulseAdmissionRepository } from './pulse-admission-repository.js';
+export * from './pulse-plan-review-dismissals.js';
 export { createPostgresRecallFeedbackRepository } from './recall-feedback-repository.js';
 export { createPostgresRecallMetricsRepository } from './recall-metrics-repository.js';
 export { createPostgresRecallSurfacingRepository } from './recall-surfacing-repository.js';
@@ -120,7 +122,7 @@ export * from './schema.js';
 export { createPostgresSecurityIncidentRepository } from './security-incident-repository.js';
 export { createPostgresSelfRepairRepository } from './self-repair-repository.js';
 export { createPostgresSettingsRepository } from './settings-repository.js';
-export { createPostgresSignalRepository } from './signals.js';
+export { createPostgresSignalRepository, readPostgresRenewalSource } from './signals.js';
 export { createPostgresSkillContextRepository } from './skill-context-repository.js';
 export { createPostgresSkillLibraryRepository } from './skill-library-repository.js';
 export { bumpSkillLibraryRevision, readSkillLibraryRevision } from './skill-library-revision.js';

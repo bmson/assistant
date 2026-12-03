@@ -68,9 +68,13 @@ The A13 web Gmail review preserves literal calendar dates, displays explicit sen
 
 The local H1 replay at `2dda415724793cb713f7489baabbcd8fea8fd400` covered six of 28 synthetic scenarios on both PostgreSQL and Firestore. Five passed, and S08 recorded a missing revised-date stack item. Each driver measured 7/8 recall, 7/7 precision, and zero quiet violations. The remaining 22 scenarios are unimplemented. Production recall remains unmeasured. [H1 replay](https://github.com/bmson/assistant/pull/972), [D7 bill timing](https://github.com/bmson/assistant/pull/974), [scorecard and coverage](golden-signals.md#running-the-replay).
 
+The C2 renewal projection uses authenticated direct mail and retains the admitted owner-scoped source and sender-authored dates. A source that is no longer readable or trusted is ineligible for a renewal notice.
+
 ## Status board
 
 Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 2–4 days, L 1–2 weeks.
+
+A13 saved iPhone briefing fallback is in review. Both agenda layouts use the authenticated owner zone when a saved card has no valid zone.
 
 | ID  | Item                                                                   | Phase | Size | Depends on | Status                                                        |
 | --- | ---------------------------------------------------------------------- | ----- | ---- | ---------- | ------------------------------------------------------------- |
@@ -85,7 +89,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | A9  | Firestore parity for every route the phone calls                       | 1     | M    | —          | done (iPhone route and method contract)                       |
 | A10 | Retire `morning-brief` in Firestore                                    | 0     | S    | —          | in review                                                     |
 | A11 | Email pipeline: verify #910, census, stall alert                       | 0     | M    | —          | in review (forwarded extraction, census and stall alerts)     |
-| A12 | Isolate QA from production; purge QA data                              | 1     | M    | —          | in review (owned disposable smoke target and QA inventory)    |
+| A12 | Isolate QA from production; purge QA data                              | 1     | M    | —          | in review (disposable smoke and synthetic cleanup preview)    |
 | A13 | Owner time zone in every card                                          | 0     | S    | —          | in review (calendar, briefing, Pulse, iPhone Directions)      |
 | A14 | Brief calendar answers                                                 | 1     | M    | —          | in review (compact agenda and calendar recovery)              |
 | A15 | Each turn answers its own message                                      | 0     | M    | —          | in review (originating turns and independent read requests)   |
@@ -103,7 +107,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | C1  | Typed `signals` store                                                  | 2     | L    | —          | invoice/payment contract in review                            |
 | C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (invitation admission and response evidence)        |
 | C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | open                                                          |
-| C4  | People cleanup                                                         | 1     | M    | —          | merged (#1000: chat and extraction identity safeguards)       |
+| C4  | People cleanup                                                         | 1     | M    | —          | in review (birthday bounds; identity safeguards #1000)        |
 | C5  | Rebuild occasions                                                      | 1     | M    | C4         | in progress (family date review merged, owner check open)     |
 | C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | in review (separate household attribution)                    |
 | C7  | Time-off and coverage model                                            | 2     | M    | C6         | open                                                          |
@@ -120,10 +124,10 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | D10 | Weekly reconnect suggestions                                           | 4     | S    | C8         | open                                                          |
 | D11 | Personal news digest                                                   | 4     | M    | B7         | open                                                          |
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8         | open                                                          |
-| D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (Thanksgiving proposal only)                        |
+| D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (Thanksgiving merged, trip in review)               |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | invoice slice in local review                                 |
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | open                                                          |
-| E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | open                                                          |
+| E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | in review (commitment-only slice)                             |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | open                                                          |
 | E4  | Card actions                                                           | 3     | M    | —          | open                                                          |
 | E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | in progress (iPhone quiet hours, caps and kinds pending)      |
@@ -131,7 +135,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | E7  | Per-person and per-day views                                           | 4     | M    | C6         | open                                                          |
 | E8  | Actionable push notifications                                          | 4     | M    | E4         | open                                                          |
 | E9  | More shows only meaningful automations                                 | 3     | S    | A10        | in review (native Automations list)                           |
-| F1  | Tools: `memory.forget`, `contacts.update`, `occasions.update`/`delete` | 2     | M    | —          | open (recoverable named occasion edits and deletes in chat)   |
+| F1  | Tools: `memory.forget`, `contacts.update`, `occasions.update`/`delete` | 2     | M    | —          | open (occasion edits and confirmed People aliases in chat)    |
 | F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in progress (digests and inbox topic watches)                 |
 | F3  | Reply integrity                                                        | 2     | M    | A4         | open                                                          |
 | F4  | Dictated email bodies stay verbatim                                    | 2     | S    | —          | open                                                          |
@@ -144,7 +148,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | open                                                          |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | in progress (6 of 28 measured on both drivers)                |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | open                                                          |
-| H3  | Proactive telemetry                                                    | 5     | M    | —          | open                                                          |
+| H3  | Proactive telemetry                                                    | 5     | M    | —          | open · Plan needs review suggestion dismissals in Activity    |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)        |
 
 ### F7 search scope
