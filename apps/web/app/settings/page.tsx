@@ -55,7 +55,9 @@ export default async function SettingsPage() {
         .catch(() => undefined),
       householdCalendarProtectionEnabled(config) ? HouseholdCalendarSharing() : null,
       config.GOOGLE_HOUSEHOLD_MAIL_PREVIEW_ENABLED ? HouseholdMailSharing() : null,
-      newsSettingsService().then((service) => service.view()).catch(() => undefined),
+      newsSettingsService()
+        .then((service) => service.view())
+        .catch(() => undefined),
     ]);
   const leaveTrip = leaveTripsEnabled(config)
     ? await leaveTripSettingsPorts()
