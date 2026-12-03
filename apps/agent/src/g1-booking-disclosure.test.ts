@@ -795,7 +795,10 @@ describe.each([
           }),
         ).toBe(true);
 
-        for (const title of titles) expect(JSON.stringify(agenda)).not.toContain(title);
+        for (const title of titles) {
+          expect(JSON.stringify(agenda)).not.toContain(title);
+          expect(JSON.stringify(captures)).not.toContain(title);
+        }
 
         for (const [index, title] of titles.entries()) {
           const entry = privateEvents[index];
@@ -822,6 +825,7 @@ describe.each([
         expect(JSON.stringify(ambiguous)).not.toContain(titles[0]);
 
         for (const fallback of [false, true]) {
+          const captureOffset = captures.length;
           lead = fallback ? '' : `Team rehearsal is on the schedule. ${PRIVATE[0]}`;
           const { task } = await persistence.tasks.createTask({
             agentId,
@@ -848,7 +852,11 @@ describe.each([
           expect(rows[0]?.text).toMatch(/overlap/i);
           expect(JSON.stringify(rows[0]?.parts)).toContain('"kind":"briefing"');
           withholds(rows);
-          for (const title of titles) expect(JSON.stringify(rows)).not.toContain(title);
+          const briefingInputs = captures.slice(captureOffset);
+          for (const title of titles) {
+            expect(JSON.stringify(rows)).not.toContain(title);
+            expect(JSON.stringify(briefingInputs)).not.toContain(title);
+          }
         }
         expect(
           captures.filter(
