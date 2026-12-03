@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { DAILY_BRIEFING, scheduledBriefingIdentity } from './briefing.js';
-import type { NewsProfile } from './news-profile.js';
+import type { NewsProfileWithFeedback } from './news-profile.js';
 import type { Records } from './records.js';
 
 export const NEWS_BRIEFING_PATH = '/api/internal/briefing-news';
@@ -41,11 +41,17 @@ export type NewsBriefingStory = z.infer<typeof newsBriefingStory>;
 export type NewsBriefingResult = z.infer<typeof newsBriefingResult>;
 export type NewsBriefingReader = (task: Records['tasks']) => Promise<NewsBriefingResult | null>;
 
-export function newsSourceAuthorityHash(profile: NewsProfile): string | null {
+export function newsSourceAuthorityHash(profile: NewsProfileWithFeedback): string | null {
   if (!profile.feedUrl || !/^[a-f0-9]{64}$/.test(profile.sourceAuthority ?? '')) return null;
   return createHash('sha256')
     .update(
-      JSON.stringify([profile.feedUrl, profile.sourceAuthority, profile.topics, profile.places]),
+      JSON.stringify([
+        profile.feedUrl,
+        profile.sourceAuthority,
+        profile.topics,
+        profile.places,
+        ...(profile.feedback?.length ? [profile.feedback] : []),
+      ]),
     )
     .digest('hex');
 }

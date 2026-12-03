@@ -43,6 +43,7 @@ import {
   memoryTombstones,
   messages,
   missionReports,
+  newsProfiles,
   notificationOutbox,
   occasions,
   ownerCard,
@@ -951,6 +952,7 @@ export function createPostgresPrivacyErasureRepository(db: Db): PrivacyErasureRe
         await tx.delete(memories).where(eq(memories.agentId, agentId));
         await tx.delete(occasions).where(eq(occasions.agentId, agentId));
         await erasePostgresPhoneCalendarSharing(tx, agentId, new Date());
+        await tx.delete(newsProfiles).where(eq(newsProfiles.agentId, agentId));
         const samples = await tx.delete(writingSamples).returning({ id: writingSamples.id });
         const now = new Date();
         await tx

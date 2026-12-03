@@ -4,6 +4,7 @@ import {
   type NewsBriefingFence,
   type NewsBriefingRequest,
   newsClaimDate,
+  newsFeedbackRules,
   newsOccurrenceDate,
   newsSourceAuthorityHash,
   previousNewsOccurrences,
@@ -12,7 +13,15 @@ import {
 } from '@assistant/persistence';
 import { and, eq, gte, inArray, lt, or, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
-import { agents, conversations, messages, newsProfiles, schedules, tasks } from './schema.js';
+import {
+  agents,
+  conversations,
+  messages,
+  newsFeedback,
+  newsProfiles,
+  schedules,
+  tasks,
+} from './schema.js';
 
 export async function postgresNewsClock(db: Pick<Db, 'execute'>): Promise<Date> {
   const [clock] = await db.execute<{ ms: string }>(
@@ -49,7 +58,14 @@ export async function readPostgresNewsClaim(
   });
   if (!date || !schedule || !task?.lockedUntil || !profile || profile.revision !== request.revision)
     return null;
-  const authorityHash = newsSourceAuthorityHash(profile);
+  const [feedback] = await db
+    .select({ rules: newsFeedback.rules })
+    .from(newsFeedback)
+    .where(eq(newsFeedback.agentId, owner.id));
+  const authorityHash = newsSourceAuthorityHash({
+    ...profile,
+    feedback: newsFeedbackRules.parse(feedback?.rules ?? []),
+  });
   if (!authorityHash) return null;
   const fence: NewsBriefingFence = { ...request, authorityHash, passkey: null };
   return { fence, date, owner, scheduleId: schedule.id, lockedUntil: task.lockedUntil };

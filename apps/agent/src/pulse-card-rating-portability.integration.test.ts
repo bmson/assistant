@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   assertPostgresInstallationOwner,
   createPostgresApplicationChatPersistence,
+  createPostgresNewsProfileRepository,
   createPostgresPrivacyErasureRepository,
   createPostgresPulseAdmissionRepository,
   createPostgresPulseCardRatingRepository,
@@ -10,13 +11,14 @@ import {
 } from '@assistant/db';
 import { exportWorkspaceSnapshot } from '@assistant/db/workspace-migration';
 import {
+  createFirestoreNewsProfileRepository,
   FirestoreApplicationChatPersistence,
   FirestorePrivacyErasureRepository,
   FirestorePulseCardRatingRepository,
   firestorePulseCardRatings,
 } from '@assistant/firestore';
 import { importWorkspaceBundle } from '@assistant/firestore/workspace-migration';
-import { validateMigrationReferences } from '@assistant/persistence';
+import { newsRuleKey, validateMigrationReferences } from '@assistant/persistence';
 import { expect, it } from 'vitest';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
@@ -69,12 +71,29 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         messageId: delivery.messageId,
       };
       const sourceRatings = createPostgresPulseCardRatingRepository(source.db);
+      const pgNews = createPostgresNewsProfileRepository(source.db);
+      const profile = {
+        agentId,
+        revision: randomUUID(),
+        topics: ['Robotics'],
+        places: [],
+        feedUrl: 'https://harbor-vale.invalid/feed.xml',
+        sourceAuthority: null,
+      };
+      const newsRules = [
+        { kind: 'topic' as const, key: newsRuleKey('topic', 'robotics'), label: 'Robotics' },
+      ];
+      expect(await pgNews.save(profile, null, { rules: newsRules })).toBe(true);
+      const beforePgRating = await pgNews.read(agentId);
+
       const choice = { expectedRevision: 0, operationId: randomUUID(), verdict: 'useful' as const };
       expect(
         await sourceRatings.rating({ ...target, cardId: 'event-lead:wrong-card' }, choice),
       ).toBeNull();
       const saved = await sourceRatings.rating(target, choice);
       expect(saved).toEqual({ receipt: { revision: 1, verdict: 'useful' }, conflict: false });
+
+      expect(await pgNews.read(agentId)).toEqual(beforePgRating);
 
       const legacyMomentId = randomUUID();
       await source.db.insert(proactiveMoments).values({
@@ -122,6 +141,30 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       const restored = new FirestorePulseCardRatingRepository(destination);
       expect(await restored.rating(target)).toEqual(saved);
       expect(await restored.rating(target, choice)).toEqual(saved);
+
+      const fsNews = createFirestoreNewsProfileRepository(destination);
+      expect(await fsNews.save(profile, null, { rules: newsRules })).toBe(true);
+      const beforeFsRating = await fsNews.read(agentId);
+      expect(
+        await restored.rating(target, {
+          expectedRevision: 1,
+          operationId: randomUUID(),
+          verdict: 'not_useful',
+        }),
+      ).toMatchObject({ receipt: { verdict: 'not_useful', revision: 2 } });
+      expect(
+        await restored.rating(target, {
+          expectedRevision: 2,
+          operationId: randomUUID(),
+          verdict: 'useful',
+        }),
+      ).toMatchObject({ receipt: { verdict: 'useful', revision: 3 } });
+      expect(await fsNews.read(agentId)).toEqual(beforeFsRating);
+
+      expect(await restored.rating(target)).toMatchObject({
+        receipt: { verdict: 'useful', revision: 3 },
+      });
+      expect(await restored.rating(target, choice)).toMatchObject({ conflict: true });
       expect(await firestorePulseCardRatings(destination)(range)).toEqual([
         { kind: 'event-lead', verdict: 'useful' },
       ]);
@@ -140,7 +183,7 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         await chat.setMessageHidden(agentId, target.conversationId, target.messageId, true);
       const changed = {
         ...choice,
-        expectedRevision: 1,
+        expectedRevision: 3,
         verdict: 'not_useful' as const,
         operationId: randomUUID(),
       };

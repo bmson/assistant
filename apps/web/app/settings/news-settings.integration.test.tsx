@@ -1,7 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { renderToReadableStream } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
-import { qualifyScheduledNews } from './news-scheduled.fixture';
+import {
+  article,
+  endpoint,
+  feedResponse,
+  origin,
+  otherFeed,
+  qualifyScheduledNews,
+  rss,
+} from './news-scheduled.fixture';
 
 const fixture = vi.hoisted(() => ({
   session: null as { user: { email: string } } | null,
@@ -26,28 +34,11 @@ vi.mock('@assistant/core/public-web', async (importOriginal) => ({
 
 const email = 'news-fixture@example.test';
 const secret = 'synthetic-news-authority-key-for-test';
-const origin = 'http://localhost:3000';
-const endpoint = 'https://harbor-vale.invalid/feed.xml';
-const otherFeed = 'https://harbor-vale.invalid/other.xml';
-const story =
-  '<rss><channel><item><title>Harbor Robotics Fair</title><link>https://harbor-vale.invalid/story</link></item></channel></rss>';
-
-function feedResponse(body = story, status = 200) {
-  return {
-    status,
-    headers: { contentType: 'application/rss+xml', contentEncoding: '', location: otherFeed },
-    body: (async function* () {
-      yield Buffer.from(body);
-    })(),
-    cancel: vi.fn(),
-  };
-}
-
 const emulator = /^(127\.0\.0\.1|localhost):\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? '');
 
 for (const driver of ['postgres', 'firestore'] as const) {
   it.skipIf(driver === 'firestore' && !emulator)(
-    `runs signed-in B7 Settings and the scheduled D11 digest in ${driver}`,
+    `runs signed-in News Settings and scheduled briefing in ${driver}`,
     async () => {
       vi.resetModules();
       // Refresh both the declaration and its module identities for each driver.
@@ -104,6 +95,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
       const { signToken } = await import('@/lib/owner-auth/tokens');
       const { changeNewsSettings } = await import('./news-actions');
       const { default: SettingsPage } = await import('./page');
+      const { NewsPreview } = await import('./news-panel');
       const { newsSettingsService, readSavedNewsFeed } = await import('@/lib/server');
       const store = driver === 'firestore' ? getFirestoreInstallationStore() : null;
       const db = driver === 'postgres' ? getDb() : null;
@@ -177,7 +169,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         authenticate();
         const blank = await page();
         expect(blank).toContain('Save news settings');
-        expect(blank).not.toContain('Read feed');
+        expect(blank).not.toContain('Preview matching stories');
         expect(await (await newsSettingsService()).view()).toMatchObject({
           topics: [],
           places: [],
@@ -202,8 +194,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(fixture.get).not.toHaveBeenCalled();
 
         await act('enable', saved);
-        const active = await savedRevision();
-        expect(await page()).toContain('Reads are enabled for this feed.');
+        let active = await savedRevision();
+        const activePage = await page();
+        for (const label of ['Preview matching stories', 'Mute whole feed', 'More like this']) {
+          expect(activePage).toContain(label);
+        }
+        expect(activePage).toContain(active);
+        expect(activePage).toContain('Reads are enabled for this feed.');
         fixture.omitFeeds = true;
         fixture.get.mockResolvedValueOnce(feedResponse());
         const omittedRead = await act('read', active);
@@ -240,7 +237,16 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(fixture.get).not.toHaveBeenCalled();
         fixture.get.mockResolvedValueOnce(feedResponse());
         expect(await act('read', active, { feedUrl: otherFeed })).toMatchObject({
-          feed: { kind: 'read', source: endpoint, items: [{ title: 'Harbor Robotics Fair' }] },
+          feed: {
+            source: endpoint,
+            revision: active,
+            items: [
+              {
+                title: 'Harbor Robotics Fair',
+                reason: { kind: 'topic', value: 'Robotics' },
+              },
+            ],
+          },
         });
         expect(fixture.get.mock.calls.map(([url]) => url)).toEqual([endpoint]);
 
@@ -250,14 +256,133 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(await readSavedNewsFeed(active)).toMatchObject({ kind: 'read', source: endpoint });
         authenticate();
         fixture.get.mockRejectedValueOnce(new DOMException('Timeout', 'TimeoutError'));
-        expect(await act('read', active)).toMatchObject({
-          message: expect.stringContaining('unavailable'),
-        });
+        const outage = await act('read', active);
+        expect(outage.message).toContain('unavailable');
+        expect(outage).not.toHaveProperty('feed');
         fixture.get.mockResolvedValueOnce(feedResponse('<rss><channel/></rss>'));
-        expect(await act('read', active)).toMatchObject({ message: 'This feed has no items.' });
+        expect(await act('read', active)).toEqual({
+          message: 'This feed has no items.',
+          feed: { source: endpoint, revision: active, items: [] },
+        });
         fixture.get.mockResolvedValueOnce(feedResponse('', 302));
         expect(await act('read', active)).not.toHaveProperty('feed');
         expect(fixture.get.mock.calls.map(([url]) => url)).toEqual(Array(5).fill(endpoint));
+
+        const date = (hoursAgo: number) => new Date(+now - hoursAgo * 3_600_000).toUTCString();
+        const mixedFeed = rss(
+          article('Robotics forged timestamp', 'malformed', '31 Feb 2026 10:00:00 GMT'),
+          article('Harbor Vale Library', 'library', date(1)),
+          article('harbor  vale library', 'library-copy', date(2)),
+          article('Harbor Vale Library update', 'library#reprint', date(3)),
+          article('Harbor Robotics Fair', 'fair', date(4)),
+          article('Robotics Workshop', 'workshop', date(4)),
+          article('Gardens Forum', 'gardens', date(4)),
+          article('Harbor Vale Railway', 'railway', date(4)),
+          article('Robotics Expo', 'expo', date(4)),
+          article('Harbor Vale Museum', 'museum', date(4)),
+        );
+        fixture.get.mockResolvedValueOnce(feedResponse(mixedFeed));
+        const preview = await act('read', active);
+        expect(preview.feed).toEqual({
+          source: endpoint,
+          revision: active,
+          items: [
+            {
+              title: 'Harbor Vale Library',
+              url: 'https://harbor-vale.invalid/library',
+              reason: { kind: 'place', value: 'Harbor Vale' },
+            },
+            {
+              title: 'Harbor Robotics Fair',
+              url: 'https://harbor-vale.invalid/fair',
+              reason: { kind: 'topic', value: 'Robotics' },
+            },
+            {
+              title: 'Robotics Workshop',
+              url: 'https://harbor-vale.invalid/workshop',
+              reason: { kind: 'topic', value: 'Robotics' },
+            },
+            {
+              title: 'Gardens Forum',
+              url: 'https://harbor-vale.invalid/gardens',
+              reason: { kind: 'topic', value: 'Gardens' },
+            },
+            {
+              title: 'Harbor Vale Railway',
+              url: 'https://harbor-vale.invalid/railway',
+              reason: { kind: 'place', value: 'Harbor Vale' },
+            },
+          ],
+        });
+        if (!preview.feed) throw new Error('Expected matching feed');
+        const html = await new Response(
+          await renderToReadableStream(<NewsPreview feed={preview.feed} />),
+        ).text();
+        expect(html.match(/Matches your saved/g)).toHaveLength(5);
+        expect(html).toContain('Harbor Vale Library');
+        expect(html).not.toContain('Robotics forged timestamp');
+
+        const feedbackFeed = rss(
+          article('Transit plans', 'transit', date(1)),
+          article('Robotics and Transit', 'travel-robots', date(2)),
+          article('Robotics Report', 'report', date(1)),
+          article('Robotics archived', 'archived', date(49)),
+          article('Robotics tomorrow', 'future', date(-3)),
+          article('Robotics undated', 'undated', ''),
+        );
+        fixture.get.mockResolvedValueOnce(feedResponse(feedbackFeed));
+        expect((await act('read', active)).feed?.items.map((item) => item.title)).toEqual([
+          'Robotics Report',
+          'Robotics and Transit',
+        ]);
+        expect(
+          await act('add-interest', active, { interest: 'topic', feedUrl: otherFeed }),
+        ).toMatchObject({
+          message: expect.stringContaining('Enter a topic or place'),
+        });
+        const previousRevision = active;
+        expect(
+          await act('add-interest', active, {
+            interest: 'topic',
+            term: 'Transit',
+            feedUrl: otherFeed,
+          }),
+        ).toEqual({ message: 'Preference saved. Preview again to see matching stories.' });
+        active = await savedRevision();
+        expect(active).not.toBe(previousRevision);
+        expect(
+          await act('add-interest', previousRevision, { interest: 'topic', term: 'Stale' }),
+        ).toMatchObject({
+          message: expect.stringContaining('could not be applied'),
+        });
+        expect(await act('read', previousRevision)).not.toHaveProperty('feed');
+        authenticate();
+        expect(await (await newsSettingsService()).view()).toMatchObject({
+          feedUrl: endpoint,
+          revision: active,
+          topics: ['Robotics', 'Gardens', 'Transit'],
+          places: ['Harbor Vale'],
+          enabled: true,
+        });
+        const afterSave = await page();
+        for (const value of [endpoint, active, 'Harbor Vale', 'Gardens', 'Robotics', 'Transit']) {
+          expect(afterSave).toContain(value);
+        }
+        fixture.get.mockResolvedValueOnce(feedResponse(feedbackFeed));
+        expect(
+          (await act('read', active)).feed?.items.map(({ title, reason }) => [title, reason.value]),
+        ).toEqual([
+          ['Robotics and Transit', 'Robotics'],
+          ['Transit plans', 'Transit'],
+          ['Robotics Report', 'Robotics'],
+        ]);
+        fixture.get.mockResolvedValueOnce(
+          feedResponse(rss(article('Robotics unknown date', 'undated', 'invalid'))),
+        );
+        expect(await act('read', active)).toEqual({
+          message: 'No recent stories matched your saved topics or places.',
+          feed: { source: endpoint, revision: active, items: [] },
+        });
 
         await act('save', active, {
           ...fields,
@@ -321,14 +446,39 @@ for (const driver of ['postgres', 'firestore'] as const) {
             throw new Error('Read never reached fake source');
           }),
         ]);
-        expect(await act('disable', pendingRevision)).toEqual({ message: 'News settings saved.' });
+        expect(await act('disable', pendingRevision)).toEqual({
+          message: 'This whole feed is muted.',
+        });
         release.resolve(feedResponse());
         expect(await pending).toEqual({ message: expect.stringContaining('no longer enabled') });
         const withdrawn = await (await newsSettingsService()).view();
         expect(withdrawn).toMatchObject({ feedUrl: otherFeed, enabled: false });
+        authenticate(store ? 4 : 3);
+        const mutedPage = await page();
+        expect(mutedPage).toContain('Reads are off for this whole feed.');
+        expect(mutedPage).not.toContain('Preview matching stories');
+        const beforeMutedRead = fixture.get.mock.calls.length;
         expect(await act('read', withdrawn.revision)).not.toHaveProperty('feed');
-        expect(await act('remove', withdrawn.revision)).toEqual({
-          message: 'News settings saved.',
+        expect(fixture.get).toHaveBeenCalledTimes(beforeMutedRead);
+        await act('enable', withdrawn.revision);
+        const reenabled = await savedRevision();
+        const removing = Promise.withResolvers<void>();
+        const respondAfterRemoval = Promise.withResolvers<ReturnType<typeof feedResponse>>();
+        fixture.get.mockImplementationOnce(() => {
+          removing.resolve();
+          return respondAfterRemoval.promise;
+        });
+        const removedWhileReading = act('read', reenabled);
+        await Promise.race([
+          removing.promise,
+          removedWhileReading.then(() => {
+            throw new Error('Read never reached fake source');
+          }),
+        ]);
+        expect(await act('remove', reenabled)).toEqual({ message: 'News settings saved.' });
+        respondAfterRemoval.resolve(feedResponse());
+        expect(await removedWhileReading).toEqual({
+          message: expect.stringContaining('no longer enabled'),
         });
         const removed = await page();
         expect(removed).not.toContain(otherFeed);
@@ -337,7 +487,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
           message: expect.stringContaining('could not be applied'),
         });
         expect(fixture.get.mock.calls.map(([url]) => url)).toEqual([
-          ...Array(5).fill(endpoint),
+          ...Array(9).fill(endpoint),
+          otherFeed,
           otherFeed,
         ]);
         await qualifyScheduledNews({
@@ -349,6 +500,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           agentId,
           act,
           savedRevision,
+          settingsPage: page,
           authenticate: () => authenticate(store ? 4 : 3),
           resetConfig: resetConfigForTest,
         });

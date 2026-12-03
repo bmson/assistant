@@ -27,6 +27,19 @@ it('appends only 0163 to populated 0162, preserves legacy rows and repeats ident
       entries.map(({ tag }) => symlink(join(folder, `${tag}.sql`), join(prefix, `${tag}.sql`))),
     );
 
+    const candidate = join(prefix, 'schema-0163');
+    const candidateEntries = journal.entries.slice(0, 164);
+    await mkdir(join(candidate, 'meta'), { recursive: true });
+    await writeFile(
+      join(candidate, 'meta/_journal.json'),
+      JSON.stringify({ ...journal, entries: candidateEntries }),
+    );
+    await Promise.all(
+      candidateEntries.map(({ tag }) =>
+        symlink(join(folder, `${tag}.sql`), join(candidate, `${tag}.sql`)),
+      ),
+    );
+
     await withDisposableTestDatabase(
       async (sql) => {
         const owner = randomUUID();
@@ -61,11 +74,11 @@ it('appends only 0163 to populated 0162, preserves legacy rows and repeats ident
         expect(
           (await sql`select to_regclass('public.pulse_card_ratings') as relation`)[0]?.relation,
         ).toBeNull();
-        await migrate(drizzle(sql), { migrationsFolder: folder });
+        await migrate(drizzle(sql), { migrationsFolder: candidate });
         const firstLedger = [...(await ledger())];
         expect(firstLedger.slice(0, 163)).toEqual(priorLedger);
         expect(firstLedger.map(({ hash, createdAt }) => ({ hash, createdAt }))).toEqual(
-          readMigrationFiles({ migrationsFolder: folder }).map(({ hash, folderMillis }) => ({
+          readMigrationFiles({ migrationsFolder: candidate }).map(({ hash, folderMillis }) => ({
             hash,
             createdAt: String(folderMillis),
           })),
@@ -76,7 +89,7 @@ it('appends only 0163 to populated 0162, preserves legacy rows and repeats ident
         );
         expect(await read()).toEqual(priorRecords);
         expect(await sql`SELECT * FROM pulse_card_ratings`).toEqual([]);
-        await migrate(drizzle(sql), { migrationsFolder: folder });
+        await migrate(drizzle(sql), { migrationsFolder: candidate });
         expect([...(await ledger())]).toEqual(firstLedger);
         expect(await read()).toEqual(priorRecords);
       },

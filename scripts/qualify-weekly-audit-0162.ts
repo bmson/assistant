@@ -30,11 +30,13 @@ const proof = resolve(process.argv[2] ?? '');
 const predecessorSource = process.env.H2_PREDECESSOR_SOURCE ?? '';
 const historicalPredecessor = '178c89c9c1475ca4189d7e8a31229c06f6866238';
 const candidateSchema = Number(process.env.CANDIDATE_SCHEMA ?? '162');
-assert.ok(candidateSchema === 162 || candidateSchema === 163);
-const publicPredecessor =
-  candidateSchema === 162
-    ? 'dcb8727bf161591db53ceaf3e768ccdc8f48b862'
-    : 'b21488f8e3100910a2296d33e87a693b4f619b12';
+const pinnedPredecessors = new Map([
+  [162, 'dcb8727bf161591db53ceaf3e768ccdc8f48b862'],
+  [163, 'b21488f8e3100910a2296d33e87a693b4f619b12'],
+  [165, '7d83a66a4d59f7cb66b8be48ecb301d7bd8f9ed6'],
+]);
+const publicPredecessor = pinnedPredecessors.get(candidateSchema);
+assert.ok(publicPredecessor);
 const predecessorImage = process.env.H2_PREDECESSOR_IMAGE ?? '';
 const predecessorMode = process.env.H2_PREDECESSOR_MODE ?? '';
 assert.ok(candidateSchema === 162 || predecessorMode === 'rebuild-from-pinned-source');
@@ -596,15 +598,24 @@ try {
   assert.equal(expected.length, candidateSchema + 1);
   assert.equal(
     expected.at(-1)?.hash,
-    candidateSchema === 162
-      ? '3688f0148f33803e69c6d45a063c76e58dea346da644df64923ee3f6846983d0'
-      : '9fb98398bef56dde80ca41395f2d843ec559d41cadd333df37cd326ddba5adc8',
+    new Map([
+      [162, '3688f0148f33803e69c6d45a063c76e58dea346da644df64923ee3f6846983d0'],
+      [163, '9fb98398bef56dde80ca41395f2d843ec559d41cadd333df37cd326ddba5adc8'],
+      [165, '8abcb4ab072c94f51af8647dab95b6b1561608159dc4e2f7066f9f818634d7e9'],
+    ]).get(candidateSchema),
   );
   await superDb.$client.unsafe(`create database "${dbName}"`);
   databaseCreated = true;
   await superDb.$client.unsafe(`comment on database "${dbName}" is '${marker}'`);
   await migrate('predecessor', predecessorImage, predecessorSource);
   assert.deepEqual([...(await ledger())], expected.slice(0, candidateSchema));
+  if (candidateSchema === 165) {
+    assert.equal(Number((await pgSql('select count(*) from derived_health'))[0]?.count), 0);
+    assert.equal(
+      (await pgSql("select to_regclass('public.news_feedback') as relation"))[0]?.relation,
+      null,
+    );
+  }
   await pgSql(`
     insert into agents(id,name,email,workspace_prefix,timezone,locale,signature)
       values('${ownerId}','Synthetic H2 Owner','${ownerEmail}','${marker}','UTC','en-US','Synthetic');
@@ -629,6 +640,10 @@ try {
   assert.deepEqual([...(await ledger())], expected);
   assert.deepEqual([...(await prior())], baseline);
   assert.equal(Number((await pgSql('select count(*) from weekly_signal_evidence'))[0]?.count), 0);
+  if (candidateSchema === 165) {
+    assert.equal(Number((await pgSql('select count(*) from derived_health'))[0]?.count), 0);
+    assert.equal(Number((await pgSql('select count(*) from news_feedback'))[0]?.count), 0);
+  }
   await output(`postgres-0${candidateSchema}-upgrade.json`, {
     ledger: expected,
     baselineVerified: true,

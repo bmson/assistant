@@ -1,64 +1,90 @@
-import type { NewsBriefingStory, NewsFeedItem } from '@assistant/persistence';
+import {
+  type NewsFeedbackRule,
+  type NewsFeedItem,
+  type NewsBriefingStory as NewsPreviewStory,
+  newsRuleKey,
+  newsStoryIdentity,
+  newsStoryLink,
+  normalizeNewsTerm,
+} from '@assistant/persistence';
+
+export type { NewsPreviewStory };
 
 const MAX_STORIES = 5;
 const RECENT_WINDOW_MS = 48 * 60 * 60 * 1000;
 
-function normalized(value: string): string {
-  return value.normalize('NFKC').toLowerCase().trim().replace(/\s+/gu, ' ');
-}
-
-function articleLink(item: { url: string | null }) {
-  return item.url?.split('#', 1)[0];
-}
-
 function storyIdentity(item: { title: string; url: string | null }) {
-  return articleLink(item) ?? normalized(item.title);
+  return newsRuleKey('story', ...newsStoryIdentity(item));
+}
+
+function termPattern(term: string) {
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${escaped}(?![\\p{L}\\p{M}\\p{N}])`, 'u');
 }
 
 export function selectNewsStories(
   items: NewsFeedItem[],
-  profile: { topics: string[]; places: string[] },
+  profile: { topics: string[]; places: string[]; feedback?: NewsFeedbackRule[] },
   now: Date,
-  previouslyPublished: ReadonlyArray<Pick<NewsBriefingStory, 'title' | 'url'>> = [],
-): NewsBriefingStory[] {
-  const choices = new Map<string, NewsBriefingStory['reason']>();
+  previouslyPublished: ReadonlyArray<Pick<NewsPreviewStory, 'title' | 'url'>> = [],
+): NewsPreviewStory[] {
+  const choices = new Map<string, NewsPreviewStory['reason']>();
   for (const [kind, values] of [
     ['topic', profile.topics],
     ['place', profile.places],
   ] as const) {
     for (const value of values) {
-      const term = normalized(value);
+      const term = normalizeNewsTerm(value);
       if (term && !choices.has(term)) choices.set(term, { kind, value });
     }
   }
-  const rules = [...choices].map(([term, reason]) => {
-    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return {
-      pattern: new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${escaped}(?![\\p{L}\\p{M}\\p{N}])`, 'u'),
-      reason,
-    };
-  });
+  const feedback = profile.feedback ?? [];
+  const preferences = new Set(
+    feedback.filter((rule) => rule.kind === 'prefer').map(({ key }) => key),
+  );
+  const mutedTopics = feedback
+    .filter((rule) => rule.kind === 'topic')
+    .map(({ label }) => termPattern(normalizeNewsTerm(label)));
+  const rules = [...choices].map(([term, reason]) => ({
+    pattern: termPattern(term),
+    reason,
+    preferred: preferences.has(newsRuleKey('prefer', reason.kind, term)),
+  }));
   const previous = new Set(previouslyPublished.map(storyIdentity));
+  for (const rule of feedback) if (rule.kind === 'story') previous.add(rule.key);
   const candidates = items.flatMap((item) => {
     if (previous.has(storyIdentity(item))) return [];
     const published = Date.parse(item.publishedAt ?? '');
     if (!Number.isFinite(published) || published > +now || published < +now - RECENT_WINDOW_MS) {
       return [];
     }
-    const headline = normalized(item.title);
+    const headline = normalizeNewsTerm(item.title);
+    if (mutedTopics.some((pattern) => pattern.test(headline))) return [];
     const matches = rules.filter(({ pattern }) => pattern.test(headline));
-    const first = matches[0];
+    const preferred = matches.find((rule) => rule.preferred);
+    const first = preferred ?? matches[0];
     return first
-      ? [{ item, headline, published, score: matches.length, reason: first.reason }]
+      ? [
+          {
+            item,
+            headline,
+            published,
+            score: matches.length,
+            preferred: Number(!!preferred),
+            reason: first.reason,
+          },
+        ]
       : [];
   });
-  candidates.sort((a, b) => b.score - a.score || b.published - a.published);
+  candidates.sort(
+    (a, b) => b.score - a.score || b.preferred - a.preferred || b.published - a.published,
+  );
 
   const headlines = new Set<string>();
   const urls = new Set<string>();
-  const stories: NewsBriefingStory[] = [];
+  const stories: NewsPreviewStory[] = [];
   for (const { item, headline, reason } of candidates) {
-    const articleUrl = articleLink(item);
+    const articleUrl = newsStoryLink(item);
     if (headlines.has(headline) || (articleUrl && urls.has(articleUrl))) continue;
     headlines.add(headline);
     if (articleUrl) urls.add(articleUrl);
