@@ -78,6 +78,7 @@ export {
 export { FirestoreKnowledgeGraphRelationMutationRepository } from './knowledge-graph-relation-mutations.js';
 export { FirestoreKnowledgeGraphSyncRepository } from './knowledge-graph-sync.js';
 export { FirestoreKnowledgeWorkspaceReadRepository } from './knowledge-workspace-read.js';
+export { createFirestoreLeaveTripRepository } from './leave-trips.js';
 export { FirestoreLocationPingRepository } from './location-pings.js';
 export { FirestoreMaintenanceRepository } from './maintenance.js';
 export type { McpDiscoveryResult } from './mcp-connections.js';

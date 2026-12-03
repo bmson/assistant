@@ -7,15 +7,15 @@ const workflow = await readFile(
   'utf8',
 );
 const title =
-  'qualifies the schema 155 migration image, runtime readiness, and generic write compatibility';
+  'qualifies the schema 156 migration image, runtime readiness, and generic write compatibility';
 const selectedFile = 'packages/db/src/memory-witness-135-role-qualification.test.ts';
 const qualification = await readFile(new URL(`../../${selectedFile}`, import.meta.url), 'utf8');
 
-test('current schema 155 qualification binds coherent artifacts, exact test selection and role ranges', () => {
-  assert.ok(workflow.includes('name: Memory witness schema 155 qualification'));
-  assert.ok(workflow.includes("assert manifest['schemaVersion']==155"));
-  assert.ok(workflow.includes("assert manifest['components'][role]['schema']['min']==155"));
-  assert.ok(workflow.includes("assert manifest['components'][role]['schema']['max']==155"));
+test('current schema 156 qualification binds coherent artifacts, exact test selection and role ranges', () => {
+  assert.ok(workflow.includes('name: Memory witness schema 156 qualification'));
+  assert.ok(workflow.includes("assert manifest['schemaVersion']==156"));
+  assert.ok(workflow.includes("assert manifest['components'][role]['schema']['min']==156"));
+  assert.ok(workflow.includes("assert manifest['components'][role]['schema']['max']==156"));
   assert.ok(workflow.includes(`title='${title}'`));
   assert.ok(qualification.includes(`'${title}'`));
   assert.ok(workflow.includes(`pnpm test ${selectedFile}`));
@@ -23,12 +23,12 @@ test('current schema 155 qualification binds coherent artifacts, exact test sele
   assert.ok(workflow.includes("report.get('numTotalTests')==1"));
   assert.ok(workflow.includes("report.get('numPendingTests')==0"));
   assert.ok(workflow.includes('if not ok: raise SystemExit'));
-  assert.ok(workflow.includes('steps.schema155_populated_test.outcome'));
+  assert.ok(workflow.includes('steps.schema156_populated_test.outcome'));
   assert.ok(!workflow.includes('schema-135-local-image-manifest.json'));
-  assert.ok(workflow.includes('schema-155-local-image-manifest.json'));
+  assert.ok(workflow.includes('schema-156-local-image-manifest.json'));
 });
 
-test('forward qualification retains populated data through the 0135 to 0155 tail', () => {
+test('forward qualification retains populated data through the 0135 to 0156 tail', () => {
   assert.ok(qualification.includes('journal.entries.slice(0, 135)'));
   assert.ok(qualification.includes("toBe('0134_owner_memory_creation')"));
   assert.ok(qualification.includes('journal.entries.slice(135)'));
@@ -54,6 +54,7 @@ test('forward qualification retains populated data through the 0135 to 0155 tail
     '0153_household_mail_consents',
     '0154_calendar_change_digests',
     '0155_occasion_reminders',
+    '0156_leave_trips',
   ])
     assert.ok(qualification.includes(migration));
   assert.equal(qualification.split('await migrateCandidate(target.databaseUrl)').length - 1, 2);
@@ -74,7 +75,12 @@ test('forward qualification retains populated data through the 0135 to 0155 tail
   );
   assert.ok(qualification.includes('expect(handoffAfter).toEqual(handoff)'));
   assert.ok(qualification.includes('expect(homeAfter?.settings).toEqual(home)'));
-  assert.ok(qualification.includes('expect([...placesAfter]).toEqual([place])'));
+  assert.ok(qualification.includes('expect([...placesAfter]).toHaveLength(2)'));
+  assert.ok(
+    qualification.includes(
+      'expect([...placesAfter]).toEqual(expect.arrayContaining([place, origin]))',
+    ),
+  );
   assert.ok(
     qualification.includes('createPostgresSignalRepository(reopened).get(owner, signal.id)'),
   );
@@ -112,5 +118,16 @@ test('forward qualification retains populated data through the 0135 to 0155 tail
   assert.ok(qualification.includes('clearedSchoolSettingsReadback: clearedSchoolAfter'));
   assert.ok(qualification.includes('householdMailConsentReadback: mailAfter'));
   assert.ok(qualification.includes('await qualifyMemoryWitnessRoleImages('));
-  assert.ok(qualification.includes('schema-155-forward-upgrade.json'));
+  assert.ok(qualification.includes("previousSchema: '0155_occasion_reminders'"));
+  assert.ok(
+    qualification.includes('expect(first156Ledger.slice(0, -1)).toEqual(rawPredecessorLedger)'),
+  );
+  assert.ok(qualification.includes('expect(repeatLedger).toEqual(first156Ledger)'));
+  assert.ok(
+    qualification.includes('expect(legacyTrip).toEqual({ generation: null, record: null })'),
+  );
+  assert.ok(qualification.includes('routePermissionAndTripReadback: reopenedTrip'));
+  assert.ok(qualification.includes('expect(reopenedBirthday).toEqual(birthdayWithLead)'));
+  assert.ok(qualification.includes('birthdayReceiptsAfterRepeat: {'));
+  assert.ok(qualification.includes('schema-156-forward-upgrade.json'));
 });

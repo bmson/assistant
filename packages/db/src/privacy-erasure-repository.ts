@@ -37,6 +37,7 @@ import {
   knowledgeGraphEntities,
   knowledgeGraphEntityAliases,
   knowledgeGraphRelations,
+  leaveTrips,
   maintenanceCursors,
   memories,
   memoryTombstones,
@@ -311,6 +312,7 @@ async function ensureActiveErasure(db: Db, agentId: string): Promise<void> {
       .where(eq(googleHouseholdAttribution.agentId, agentId));
     await tx.delete(householdHandoffs).where(eq(householdHandoffs.agentId, agentId));
     await tx.delete(savedPlaces).where(eq(savedPlaces.agentId, agentId));
+    await tx.delete(leaveTrips).where(eq(leaveTrips.agentId, agentId));
     await tx.delete(weeklyCarePlans).where(eq(weeklyCarePlans.agentId, agentId));
     await tx.delete(schoolRhythms).where(eq(schoolRhythms.agentId, agentId));
     await tx

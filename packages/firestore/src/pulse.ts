@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   admittedBillEmailEvidence,
   type CalendarRecoveryObservation,
@@ -6,6 +6,9 @@ import {
   commitmentDueMomentKey,
   commitmentIsActive,
   emailIngestReadable,
+  isLeaveTripOccurrence,
+  leaveTripAdmissionCurrent,
+  leaveTripMomentPrefix,
   mergeCalendarRecovery,
   PULSE_BILL_DISCOVERY_LIMIT,
   type PulseBillMailQuery,
@@ -16,6 +19,7 @@ import {
   type PulseNoticeOutcome,
   type PulseRepository,
   practiceChangeFromMail,
+  publishedLeaveTrip,
   pulseBillDueThrough,
   pulseBillMailCandidate,
   pulseDailyCap,
@@ -31,6 +35,7 @@ import type {
   QueryDocumentSnapshot,
 } from '@google-cloud/firestore';
 import { readFirestoreEmailBillStatus } from './bill-email-evidence.js';
+import { firestoreLeaveTripAuthority, readFirestoreLeaveTrip } from './leave-trips.js';
 import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
 import { FirestoreSituationPackReadRepository } from './situation-packs.js';
@@ -514,6 +519,52 @@ export class FirestorePulseRepository implements PulseRepository {
       }
       // Imported ledger-only claims are inert: their notice history is unknown.
       if (byId.exists || !byKey.empty) return { status: 'already-said' };
+      const leaveTrip =
+        input.leaveTripSource || input.fixedLeaveLead
+          ? await readFirestoreLeaveTrip(this.store, tx, input.agentId)
+          : null;
+      if (input.fixedLeaveLead) {
+        if (leaveTrip && isLeaveTripOccurrence(leaveTrip.plan, input.fixedLeaveLead))
+          return { status: 'already-said' };
+        const prefix = leaveTripMomentPrefix(input.agentId, input.fixedLeaveLead);
+        if (prefix) {
+          // The prefix includes the owner identity. Verify the returned owner
+          // as well before treating a ledger entry as authoritative.
+          const coverage = await tx.get(
+            this.store
+              .collection('proactiveMoments')
+              .where('momentKey', '>=', prefix)
+              .where('momentKey', '<', prefix + '\uf8ff')
+              .limit(1),
+          );
+          if (coverage.docs.some((doc) => doc.get('agentId') === input.agentId))
+            return { status: 'already-said' };
+        }
+      }
+      let publishedTrip: ReturnType<typeof publishedLeaveTrip> | undefined;
+      if (input.leaveTripSource) {
+        if (
+          !leaveTripAdmissionCurrent(
+            leaveTrip,
+            input.leaveTripSource,
+            input.moment.key,
+            input.now,
+          ) ||
+          !(await firestoreLeaveTripAuthority(this.store, tx, input.agentId, leaveTrip.plan))
+        )
+          return { status: 'stale-source' };
+        for (const fixedKey of input.leaveTripSource.fixedLeadKeys) {
+          const fixed = await tx.get(
+            this.store
+              .collection('proactiveMoments')
+              .where('agentId', '==', input.agentId)
+              .where('momentKey', '==', fixedKey)
+              .limit(1),
+          );
+          if (!fixed.empty) return { status: 'already-said' };
+        }
+        publishedTrip = publishedLeaveTrip(leaveTrip, input.leaveTripSource, randomUUID());
+      }
       if (input.emailSource) {
         const source = input.emailSource;
         const thread = await tx.get(
@@ -704,6 +755,7 @@ export class FirestorePulseRepository implements PulseRepository {
         );
       }
       tx.create(ref, encodeRecord(row));
+      if (publishedTrip) tx.set(this.store.doc('leaveTrips', input.agentId), publishedTrip);
       if (suggestion)
         tx.create(this.store.doc('suggestions', suggestion.id), encodeRecord(suggestion));
       notices.appendNoticeInTransaction(tx, destination, {

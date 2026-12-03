@@ -6,6 +6,7 @@ export * from '../google/docs.js';
 export * from '../google/drive.js';
 export * from '../google/family-occasion-calendar.js';
 export * from '../google/gmail.js';
+export * from '../google/leave-trip-calendar.js';
 export * from '../google/personal-calendar-account.js';
 export * from '../google/sheets.js';
 export * from '../google/slides.js';

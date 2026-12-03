@@ -324,11 +324,13 @@ export async function appleGeocodeVenue(input: {
   credentials: MapKitCredentials;
   signal: AbortSignal;
   authorize?: () => Promise<boolean>;
+  fetchImpl?: MapsFetch;
 }): Promise<Point | null> {
-  const token = await accessToken(input.credentials, fetch, input.signal);
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const token = await accessToken(input.credentials, fetchImpl, input.signal);
   if (input.authorize && !(await input.authorize())) return null;
   const params = new URLSearchParams({ q: input.address });
-  const response = await fetch(`${API}/geocode?${params}`, {
+  const response = await fetchImpl(`${API}/geocode?${params}`, {
     headers: { authorization: `Bearer ${token}` },
     signal: withTimeout(input.signal),
   });
@@ -372,6 +374,7 @@ export async function appleDirections(input: {
   now?: Date;
   fetchImpl?: MapsFetch;
   signal?: AbortSignal;
+  beforeDirectionsRequest?: () => Promise<void>;
 }): Promise<DirectionsResult | { error: string }> {
   const fetchImpl = input.fetchImpl ?? fetch;
   const token = await accessToken(input.credentials, fetchImpl, input.signal);
@@ -390,6 +393,7 @@ export async function appleDirections(input: {
     params.set('arrivalDate', input.arriveBy.toISOString().replace(/\.\d+Z$/, 'Z'));
   else if (input.departAt)
     params.set('departureDate', input.departAt.toISOString().replace(/\.\d+Z$/, 'Z'));
+  await input.beforeDirectionsRequest?.();
   const response = await fetchImpl(`${API}/directions?${params}`, {
     headers: { authorization: `Bearer ${token}` },
     signal: withTimeout(input.signal),

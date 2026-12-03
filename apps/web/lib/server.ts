@@ -1,4 +1,8 @@
+import { leaveTripsEnabled } from '@assistant/config';
+import { createPostgresLeaveTripRepository } from '@assistant/db';
+import { createFirestoreLeaveTripRepository } from '@assistant/firestore';
 import { calendarDigestChangeInHorizon } from '@assistant/persistence';
+import { leaveTripCalendar } from '@assistant/tools/modules/google';
 // Server-only singletons. Cached on globalThis so Next dev hot-reload doesn't
 // leak postgres connection pools on every recompile.
 
@@ -2775,4 +2779,18 @@ export function getMcpOAuthManagementService(): McpOAuthManagementService | null
 export async function getPostgresResearchAssignments() {
   const db = getDb();
   return createPostgresResearchAssignmentRepository(db, (await getAgent(db)).id);
+}
+
+/** The caller authenticates the owner before reading or changing trip permission. */
+export async function leaveTripSettingsPorts() {
+  const config = loadConfig();
+  if (!leaveTripsEnabled(config)) throw new Error('Leave trip preview is disabled');
+  const { agentId, repository: places } = await savedPlacesSettingsPorts();
+  const trips =
+    config.PERSISTENCE_DRIVER === 'firestore'
+      ? createFirestoreLeaveTripRepository(getFirestoreInstallationStore())
+      : createPostgresLeaveTripRepository(getDb());
+  const { repository } = googleCalendarConnectionRuntime();
+  const calendar = leaveTripCalendar(config, { googleCalendarConnection: repository });
+  return { agentId, places, trips, calendar };
 }

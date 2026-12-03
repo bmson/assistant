@@ -4,6 +4,7 @@ import {
   type EmailBillStatus,
 } from './bill-email-evidence.js';
 import type { CalendarRecoveryObservation } from './calendar-recovery.js';
+import type { FixedLeaveLead, LeaveTripAdmission } from './leave-trip.js';
 import { ownerLocalDay } from './nudge-policy.js';
 import { type PracticeChangeMailFact, practiceChangeFromMail } from './practice-change-mail.js';
 import type { Records } from './records.js';
@@ -149,6 +150,8 @@ export interface PulseNoticeInput {
   securityIncident?: { id: string; revision: number };
   /** Recheck the current ingested source and owner decision inside admission. */
   emailSource?: PulseEmailSourceFence;
+  leaveTripSource?: LeaveTripAdmission;
+  fixedLeaveLead?: FixedLeaveLead;
 }
 
 export type PulseNoticeOutcome =
@@ -173,6 +176,11 @@ export function pulseDailyCap(maximum: number, owner: number | null): number {
 }
 
 export function validatePulseNotice(input: PulseNoticeInput): void {
+  if (
+    (input.moment.kind === 'leave-by') !== !!input.leaveTripSource ||
+    (input.fixedLeaveLead && input.moment.kind !== 'event-lead')
+  )
+    throw new Error('Invalid leave-trip admission source');
   if (input.emailSource) {
     const source = input.emailSource;
     if (

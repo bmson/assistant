@@ -1,0 +1,107 @@
+import {
+  type LeaveTripPlan,
+  type LeaveTripRepository,
+  leaveTripCalendarCurrent,
+  leaveTripPlaces,
+  leaveTripRecord,
+  parseGoogleCalendarConnection,
+  readHouseholdCalendarSettings,
+  savedPlaceRecord,
+} from '@assistant/persistence';
+import type { Transaction } from '@google-cloud/firestore';
+import { privacyErasureGeneration } from './privacy-erasure.js';
+import { decodeRecord, documentKey, type InstallationStore } from './store.js';
+
+export async function readFirestoreLeaveTrip(
+  store: InstallationStore,
+  tx: Transaction,
+  agentId: string,
+) {
+  const row = await tx.get(store.doc('leaveTrips', agentId));
+  if (!row.exists) return null;
+  const record = leaveTripRecord.parse(row.data());
+  if (record.agentId !== agentId) throw new Error('Leave trip identity mismatch');
+  return record;
+}
+
+export async function firestoreLeaveTripAuthority(
+  store: InstallationStore,
+  tx: Transaction,
+  agentId: string,
+  plan: LeaveTripPlan,
+) {
+  const [connection, choices] = await tx.getAll(
+    store.doc('googleCalendarConnections', agentId),
+    store.doc('googleHouseholdCalendarChoices', agentId),
+  );
+  if (connection?.get('agentId') !== agentId || choices?.get('agentId') !== agentId) return false;
+  const state = parseGoogleCalendarConnection(decodeRecord(connection.get('state')), agentId);
+  const household = readHouseholdCalendarSettings(
+    decodeRecord(choices.get('settings')),
+    state.connection?.id,
+  );
+  if (!leaveTripCalendarCurrent(plan, { ...state, household }, agentId)) return false;
+
+  const rows = await tx.get(store.collection('savedPlaces').where('agentId', '==', agentId));
+  return !!leaveTripPlaces(
+    plan,
+    rows.docs.flatMap((doc) => {
+      const { agentId: owner, id, revision, details } = savedPlaceRecord.parse(doc.data());
+      if (owner !== agentId || doc.id !== documentKey(id))
+        throw new Error('Saved place identity mismatch');
+      return details ? [{ id, revision, details }] : [];
+    }),
+  );
+}
+
+export function createFirestoreLeaveTripRepository(store: InstallationStore): LeaveTripRepository {
+  return {
+    read: (agentId) =>
+      store.db.runTransaction(
+        async (tx) => {
+          const [owner, erasure] = await tx.getAll(
+            store.doc('agents', agentId),
+            store.doc('privacyErasureJobs', agentId),
+          );
+          if (owner?.get('id') !== agentId || !erasure)
+            throw new Error('Leave trip owner unavailable');
+          return {
+            generation: privacyErasureGeneration(erasure, agentId),
+            record: await readFirestoreLeaveTrip(store, tx, agentId),
+          };
+        },
+        { readOnly: true },
+      ),
+    change(input) {
+      const { generation, requireAuthority } = input;
+      const record = leaveTripRecord.parse(input.record);
+      const { agentId } = record;
+      return store.db.runTransaction(async (tx) => {
+        const [owner, erasure] = await tx.getAll(
+          store.doc('agents', agentId),
+          store.doc('privacyErasureJobs', agentId),
+        );
+        if (
+          owner?.get('id') !== agentId ||
+          !erasure ||
+          privacyErasureGeneration(erasure, agentId) !== generation
+        )
+          return false;
+        const current = await readFirestoreLeaveTrip(store, tx, agentId);
+        if (
+          'expectedRevision' in input
+            ? (current?.revision ?? null) !== input.expectedRevision
+            : (current?.plan.grantId ?? null) !== input.expectedGrantId
+        )
+          return false;
+        if (
+          requireAuthority &&
+          !(await firestoreLeaveTripAuthority(store, tx, agentId, record.plan))
+        )
+          return false;
+        tx.set(store.doc('leaveTrips', agentId), record);
+        return true;
+      });
+    },
+  };
+}

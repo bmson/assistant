@@ -24,6 +24,7 @@ import type { WeeklyCarePlanRecord } from './weekly-care-plan.js';
 export interface Records {
   weeklyCarePlans: { id: string; agentId: string; revision: string; record: WeeklyCarePlanRecord };
   savedPlaces: SavedPlaceRecord;
+  leaveTrips: import('./leave-trip.js').LeaveTripRecord;
   schoolRhythms: { id: string; agentId: string; revision: string; record: SchoolRhythmRecord };
   householdHandoffs: HouseholdHandoffRecord;
   householdCalendarConsents: { agentId: string; state: unknown };

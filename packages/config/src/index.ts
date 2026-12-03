@@ -417,6 +417,7 @@ const ConfigSchema = z.object({
   PROACTIVE_CARDS_ENABLED: enabledBooleanString,
   // Inactive until legacy-key migration and mixed-version writer barriers are reviewed.
   PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED: booleanString,
+  PROACTIVE_LEAVE_TRIPS_ENABLED: booleanString,
   /** Explicit opt-in: graph-backed personal-memory recall, layered over chat recall. */
   GRAPH_RAG_ENABLED: booleanString,
   /**
@@ -751,4 +752,9 @@ export function configuredOwnerPhoneRecipientFingerprint(recipientE164: string):
   return createHash('sha256')
     .update(JSON.stringify(['configured-owner-phone-v1', configured]))
     .digest('hex');
+}
+
+/** D4 is a default-off local preview until timing and delivery are qualified. */
+export function leaveTripsEnabled(config: Pick<Config, 'PROACTIVE_LEAVE_TRIPS_ENABLED'>) {
+  return config.PROACTIVE_LEAVE_TRIPS_ENABLED && process.env.NODE_ENV !== 'production';
 }

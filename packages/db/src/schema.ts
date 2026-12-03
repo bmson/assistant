@@ -3914,3 +3914,12 @@ export const calendarChangeDigests = pgTable('calendar_change_digests', {
   state: jsonb('state').$type<Records['calendarChangeDigests']['state']>().notNull(),
   observedAt: timestamp('observed_at', { withTimezone: true }).notNull(),
 });
+
+/** A revocable one-trip route grant and the next durable deadline check. */
+export const leaveTrips = pgTable('leave_trips', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => agents.id, { onDelete: 'cascade' }),
+  revision: uuid('revision').notNull(),
+  record: jsonb('record').$type<import('@assistant/persistence').LeaveTripRecord>().notNull(),
+});
