@@ -3056,6 +3056,21 @@ struct PersonOpenItems: Decodable, Sendable {
     let relationship: String
     let hasMore: Bool
     let commitments: [Commitment]
+    let reconnect: Reconnect?
+
+    struct Reconnect: Decodable, Sendable {
+        enum State: String, Decodable, Sendable {
+            case available
+            case unavailable
+        }
+
+        struct Suggestion: Decodable, Sendable {
+            let reconnectEveryDays: Int
+        }
+
+        let state: State
+        let suggestion: Suggestion?
+    }
 }
 
 struct CommitmentMutation: Encodable, Sendable {

@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { resetConfigForTest } from '@assistant/config';
+import { buildReconnectBatch } from '@assistant/persistence';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GET, POST } from '@/app/api/mobile/v1/memory/commitments/route';
-import { getDb, getFirestoreInstallationStore } from './server';
+import { cadenceFixtureMailbox } from '../../../packages/tools/test-fixtures/c8-relationship-cadence.js';
+import { createWeeklyReconnectFixture } from '../../../packages/tools/test-fixtures/d10-weekly-reconnect.js';
+import { getDb, getFirestoreInstallationStore, getRelationshipCadence } from './server';
 
 vi.mock('@/auth', () => ({ isAuthed: async () => false }));
 
@@ -11,9 +14,15 @@ describe.each(['postgres', 'firestore'] as const)('saved person open items on %s
     driver === 'postgres'
       ? !!process.env.ASSISTANT_TEST_TARGET_TOKEN
       : /^(?:127\.0\.0\.1|localhost):\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? '');
-  afterEach(() => {
+  afterEach(async () => {
+    const cache = globalThis as typeof globalThis & {
+      __assistantFirestoreStore?: ReturnType<typeof getFirestoreInstallationStore>;
+    };
+    const store = cache.__assistantFirestoreStore;
+    delete cache.__assistantFirestoreStore;
     vi.unstubAllEnvs();
     resetConfigForTest();
+    if (store) await store.db.terminate();
   });
 
   it.skipIf(!enabled)(
@@ -79,7 +88,20 @@ describe.each(['postgres', 'firestore'] as const)('saved person open items on %s
         ...base,
         id: randomUUID(),
         title: 'Send the museum itinerary',
+        kind: 'waiting_on',
         sourceMessageId: source.id,
+      };
+      const decision = {
+        ...base,
+        id: randomUUID(),
+        title: 'Keep the Saturday booking',
+        kind: 'decision',
+      };
+      const question = {
+        ...base,
+        id: randomUUID(),
+        title: 'Confirm the station with Alex',
+        kind: 'question',
       };
       const closed = {
         ...base,
@@ -96,7 +118,10 @@ describe.each(['postgres', 'firestore'] as const)('saved person open items on %s
         agentId: otherOwner,
         personContactId: sibling.id,
       };
-      const rows = [first, second, closed].map((row) => ({ ...row, contentHash: row.id }));
+      const rows = [first, second, decision, question, closed].map((row) => ({
+        ...row,
+        contentHash: row.id,
+      }));
       const url = 'https://example.test/api/mobile/v1/memory/commitments';
       const read = (personId: string, credential = token) =>
         GET(
@@ -119,7 +144,7 @@ describe.each(['postgres', 'firestore'] as const)('saved person open items on %s
         );
       const expectItems = async (
         person: (typeof people)[number],
-        items: { id: string; title: string }[],
+        items: { id: string; title: string; kind: string }[],
       ) => {
         const response = await read(person.id);
         expect(response.status).toBe(200);
@@ -131,9 +156,12 @@ describe.each(['postgres', 'firestore'] as const)('saved person open items on %s
           relationship: person.relationship,
           hasMore: false,
         });
-        expect(
-          result.commitments.map(({ id, title }: { id: string; title: string }) => ({ id, title })),
-        ).toEqual(items.map(({ id, title }) => ({ id, title })));
+        expect(result.commitments).toHaveLength(items.length);
+        expect(result.commitments).toEqual(
+          expect.arrayContaining(
+            items.map(({ id, title, kind }) => expect.objectContaining({ id, title, kind })),
+          ),
+        );
       };
       try {
         if (db) {
@@ -169,8 +197,50 @@ describe.each(['postgres', 'firestore'] as const)('saved person open items on %s
         expect((await change(first.id, sibling.id)).status).toBe(200);
         expect((await change(second.id, cousin.id)).status).toBe(200);
         expect((await change(first.id, cousin.id)).status).toBe(409);
-        await expectItems(sibling, [first]);
-        await expectItems(cousin, [second]);
+        expect((await change(decision.id, sibling.id)).status).toBe(200);
+        expect((await change(question.id, cousin.id)).status).toBe(200);
+        await expectItems(sibling, [first, decision]);
+        await expectItems(cousin, [second, question]);
+        const older = Array.from({ length: 29 }, (_, index) => {
+          const id = randomUUID();
+          return {
+            ...base,
+            id,
+            title: `Synthetic earlier commitment ${index}`,
+            contentHash: id,
+            personContactId: sibling.id,
+            updatedAt: new Date(+now - (index + 1) * 60_000),
+          };
+        });
+        if (db) await db.insert(commitments).values(older);
+        if (store) {
+          const batch = store.db.batch();
+          for (const row of older) batch.set(store.doc('commitments', row.id), row);
+          await batch.commit();
+        }
+        const limited = await read(sibling.id);
+        expect(limited.status).toBe(200);
+        const page = await limited.json();
+        expect(page.hasMore).toBe(true);
+        expect(page.commitments).toHaveLength(30);
+        expect(page.commitments).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ id: first.id }),
+            expect.objectContaining({ id: decision.id }),
+          ]),
+        );
+        if (db)
+          await db.delete(commitments).where(
+            inArray(
+              commitments.id,
+              older.map(({ id }) => id),
+            ),
+          );
+        if (store) {
+          const batch = store.db.batch();
+          for (const row of older) batch.delete(store.doc('commitments', row.id));
+          await batch.commit();
+        }
         const normal = await GET(
           new Request(url, { headers: { authorization: `Bearer ${token}` } }),
         );
@@ -181,6 +251,8 @@ describe.each(['postgres', 'firestore'] as const)('saved person open items on %s
           ]),
         );
 
+        expect((await change(decision.id, null, sibling.id)).status).toBe(200);
+        expect((await change(question.id, null, cousin.id)).status).toBe(200);
         expect((await change(first.id, cousin.id, sibling.id)).status).toBe(200);
         await expectItems(sibling, []);
         const reassigned = await read(cousin.id);
@@ -226,12 +298,165 @@ describe.each(['postgres', 'firestore'] as const)('saved person open items on %s
             ),
           );
         }
-        if (store) {
-          await store.db.recursiveDelete(store.root);
-          await store.db.terminate();
-        }
+        if (store) await store.db.recursiveDelete(store.root);
       }
     },
     30_000,
+  );
+
+  it.skipIf(!enabled)(
+    'reopens actionable reconnects for exact People IDs and drops withdrawn or expired evidence',
+    async () => {
+      const fixture = await createWeeklyReconnectFixture(driver);
+      const token = 'synthetic-person-reconnect-bearer';
+      const [sibling, cousin, empty] = fixture.people;
+      if (!sibling || !cousin || !empty) throw new Error('Missing synthetic people');
+      const day = 86_400_000;
+      const sunday = Date.parse('2026-03-08T17:00:00Z');
+      const url = 'https://example.test/api/mobile/v1/memory/commitments';
+      const read = (personId: string, credential = token) =>
+        GET(
+          new Request(`${url}?personId=${personId}`, {
+            headers: { authorization: `Bearer ${credential}` },
+          }),
+        );
+      const expectReconnect = async (personId: string, everyDays: number | null) => {
+        const response = await read(personId);
+        expect(response.status).toBe(200);
+        expect(response.headers.get('cache-control')).toContain('no-store');
+        const result = await response.json();
+        expect(result).toMatchObject({ personId, commitments: [], hasMore: false });
+        expect(result.reconnect).toEqual({
+          state: 'available',
+          suggestion: everyDays === null ? null : { reconnectEveryDays: everyDays },
+        });
+        return result;
+      };
+      try {
+        for (const [key, value] of Object.entries({
+          MOBILE_API_TOKEN: token,
+          PERSISTENCE_DRIVER: driver,
+          AUTH_URL: 'http://localhost:3000',
+          ASSISTANT_MODULES: 'google',
+          EMAIL_INGEST_MODE: 'direct',
+          ASSISTANT_WORKSPACE_ID: fixture.installationId,
+          QUEUE_DRIVER: 'local',
+          CANARY_ENABLED: 'false',
+          RESTORE_REHEARSAL: 'false',
+          ...(driver === 'firestore'
+            ? {
+                GCP_PROJECT: 'demo-assistant-test',
+                FIRESTORE_DATABASE_ID: '(default)',
+                FIRESTORE_AGENT_ID: fixture.agentId,
+                FIRESTORE_EMBEDDING_SPACE:
+                  '{"provider":"openai","model":"text-embedding-3-small","dimensions":1536,"revision":"1"}',
+              }
+            : {}),
+        }))
+          vi.stubEnv(key, value);
+        resetConfigForTest();
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(sunday - day);
+        await fixture.write({ timezone: 'America/Los_Angeles', weeklyReconnect: null });
+        await fixture.renamePerson(sibling.id, 'Alex Rivera');
+        await fixture.renamePerson(cousin.id, 'Alex Rivera');
+
+        await expectReconnect(sibling.id, null);
+        const repository = await getRelationshipCadence(fixture.agentId);
+        expect(
+          (
+            await repository.updateWeekly(
+              { kind: 'consent', enabled: true, version: 0 },
+              new Date(),
+            )
+          ).ok,
+        ).toBe(true);
+        for (const [person, interval] of [
+          [sibling, 20],
+          [cousin, 30],
+        ] as const) {
+          expect(
+            await repository.savePreference(
+              person.id,
+              {
+                mailbox: cadenceFixtureMailbox,
+                sender: person.emails[0] as string,
+                closenessTier: 'close',
+                reconnectEveryDays: interval,
+              },
+              null,
+            ),
+          ).toBe(true);
+          await fixture.admitMail(person, new Date(sunday - 60 * day));
+        }
+        vi.setSystemTime(sunday);
+        const state = await fixture.persisted();
+        const batch = buildReconnectBatch(
+          state,
+          await repository.read(new Date()),
+          'synthetic-reconnect-batch',
+        );
+        expect(batch.suggestions.map(({ personId }) => personId)).toEqual(
+          expect.arrayContaining([sibling.id, cousin.id]),
+        );
+        await fixture.write({ weeklyReconnect: { ...state, batch } });
+
+        expect((await read(sibling.id, 'wrong-token')).status).toBe(401);
+        expect((await expectReconnect(sibling.id, 20)).name).toBe('Alex Rivera');
+        expect((await expectReconnect(cousin.id, 30)).name).toBe('Alex Rivera');
+        await expectReconnect(empty.id, null);
+        vi.stubEnv('EMAIL_INGEST_MODE', 'forwarded');
+        resetConfigForTest();
+        const unavailable = await read(cousin.id);
+        expect(unavailable.status).toBe(200);
+        expect(await unavailable.json()).toMatchObject({
+          personId: cousin.id,
+          commitments: [],
+          reconnect: { state: 'unavailable' },
+        });
+        vi.stubEnv('EMAIL_INGEST_MODE', 'direct');
+        resetConfigForTest();
+
+        const cousinSuggestion = batch.suggestions.find(({ personId }) => personId === cousin.id);
+        if (!cousinSuggestion) throw new Error('Missing saved cousin suggestion');
+        expect(
+          (
+            await repository.updateWeekly(
+              {
+                kind: 'decision',
+                week: batch.week,
+                personId: cousin.id,
+                version: cousinSuggestion.version,
+                decision: 'snoozed',
+              },
+              new Date(),
+            )
+          ).ok,
+        ).toBe(true);
+        await expectReconnect(cousin.id, null);
+
+        await fixture.updateEmails(sibling.id, []);
+        await expectReconnect(sibling.id, null);
+        vi.setSystemTime(sunday + day);
+        await expectReconnect(cousin.id, 30);
+        vi.setSystemTime(sunday + 7 * day);
+        await expectReconnect(cousin.id, null);
+
+        vi.setSystemTime(sunday + day);
+        expect(
+          (
+            await repository.updateWeekly(
+              { kind: 'consent', enabled: false, version: 1 },
+              new Date(),
+            )
+          ).ok,
+        ).toBe(true);
+        await expectReconnect(cousin.id, null);
+      } finally {
+        vi.useRealTimers();
+        await fixture.dispose();
+      }
+    },
+    60_000,
   );
 });

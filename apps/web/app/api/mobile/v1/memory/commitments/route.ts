@@ -18,6 +18,7 @@ import {
   getCommitmentReminderService,
   getDb,
   getFirestoreInstallationStore,
+  getRelationshipCadence,
   postgresPrivacyObservationFence,
   setPostgresCommitmentPerson,
 } from '@/lib/server';
@@ -38,6 +39,24 @@ const ACTIONS = 'resolve, resolve-reminder, snooze, snooze-reminder, dismiss, co
 const SNOOZE_MS = 24 * 3600 * 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const PERSON_ITEMS_LIMIT = 30;
+
+async function readPersonReconnect(ownerId: string, personId: string, now: Date) {
+  try {
+    const repository = await getRelationshipCadence(ownerId);
+    const view = await repository.readWeekly(now);
+    if (view.enabled && !view.available) return { state: 'unavailable' } as const;
+    const suggestion =
+      view.available && view.enabled
+        ? view.suggestions.find((row) => row.personId === personId && row.actionable)
+        : undefined;
+    return {
+      state: 'available',
+      suggestion: suggestion ? { reconnectEveryDays: suggestion.reconnectEveryDays } : null,
+    } as const;
+  } catch {
+    return { state: 'unavailable' } as const;
+  }
+}
 
 async function readPersonItems(request: Request, personId: string): Promise<Response> {
   const principal = await authenticateMobileBearer(request);
@@ -68,12 +87,16 @@ async function readPersonItems(request: Request, personId: string): Promise<Resp
       ('agentId' in person && person.agentId !== undefined && person.agentId !== ownerId)
     )
       return mobileJson({ error: 'person not found' }, { status: 404 });
-    const rows = await commitments.listOpenCommitments({
-      agentId: ownerId,
-      personId,
-      now: new Date(),
-      limit: PERSON_ITEMS_LIMIT + 1,
-    });
+    const now = new Date();
+    const [rows, reconnect] = await Promise.all([
+      commitments.listOpenCommitments({
+        agentId: ownerId,
+        personId,
+        now,
+        limit: PERSON_ITEMS_LIMIT + 1,
+      }),
+      readPersonReconnect(ownerId, personId, now),
+    ]);
     const current = await people.getContact(personId);
     if (!current || current.identityRevision !== person.identityRevision)
       throw new Error('Person changed during the read');
@@ -88,6 +111,7 @@ async function readPersonItems(request: Request, personId: string): Promise<Resp
       name: person.name,
       relationship: person.relationship ?? '',
       hasMore: rows.length > PERSON_ITEMS_LIMIT,
+      reconnect,
       commitments: rows
         .slice(0, PERSON_ITEMS_LIMIT)
         .map(({ id, kind, title, details, nextAction, dueAt, status }) => ({
