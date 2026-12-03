@@ -901,7 +901,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore memory extracti
           notes: '',
           originTrust: 'owner',
           quarantined: false,
-          ownerConfirmed: true,
+          ownerConfirmed: false,
           source: 'manual',
           createdAt: now,
           updatedAt: now,
