@@ -369,7 +369,13 @@ function renewalSignalId(signal: RenewalSignal): string {
 function validRenewalSignal(signal: RenewalSignal): boolean {
   const { evidence, previousAmountMinor, newAmountMinor, amountChangeMinor } = signal;
   return (
-    signal.at === `${signal.renewalDate}T00:00:00.000Z` &&
+    (signal.renewalDate === null
+      ? signal.at === signal.validFrom &&
+        previousAmountMinor !== null &&
+        newAmountMinor !== null &&
+        previousAmountMinor !== newAmountMinor
+      : signal.at === `${signal.renewalDate}T00:00:00.000Z`) &&
+    (signal.renewalDate === null) === (evidence.renewalDate === null) &&
     (signal.statementDate === null) === (evidence.statementDate === null) &&
     (signal.effectiveDate === null) === (evidence.effectiveDate === null) &&
     (signal.cadence === null) === (evidence.cadence === null) &&
@@ -415,7 +421,11 @@ export function prepareRenewalSignal(
     issuer: fromEmail.toLowerCase(),
     subjectPersonIds: [agentId],
     sourceRefs: [{ kind: 'email', id: sourceId }],
-    at: `${evidence.renewalDate}T00:00:00.000Z`,
+    // A price-only announcement is indexed by receipt, never by an inferred effective date.
+    at:
+      evidence.renewalDate === null
+        ? providerReceivedAt.toISOString()
+        : `${evidence.renewalDate}T00:00:00.000Z`,
     validFrom: providerReceivedAt.toISOString(),
     validTo: null,
     supersededBy: null,

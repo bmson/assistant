@@ -19,6 +19,7 @@ import type { DocumentProcessorConfig } from '../../memory/document-processor.js
 import type { WorkspaceReader } from '../../memory/import.js';
 import type { CodeJobOutcome, ReminderSportsScoreboardReader } from '../../memory/jobs.js';
 import type { ModelRouter } from '../../model-router/router.js';
+import type { EveningCalendarReader } from '../../proactive/evening-calendar.js';
 import type { ThanksgivingPackSources } from '../../proactive/thanksgiving-pack.js';
 import type {
   BriefingCalendarReader,
@@ -181,6 +182,7 @@ export interface ExecutorDeps {
   householdAgendaReader?: BriefingHouseholdAgendaReader;
   householdHandoffReader?: HouseholdHandoffReader;
   calendarEventReader?: CalendarEventReader;
+  eveningCalendarReader?: EveningCalendarReader;
   emailThreadReader?: EmailThreadHeadReader;
   repairRepositoryReader?: RepairRepositoryReader;
   renewalDigestJob?: (task: TaskRow) => Promise<CodeJobOutcome>;

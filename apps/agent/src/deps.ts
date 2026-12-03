@@ -26,6 +26,7 @@ import {
   conversations,
   createDb,
   createPostgresAuditInvestigationRepository,
+  createPostgresContactAliasChatRepository,
   createPostgresConversationSearchRepository,
   createPostgresCostRepository,
   createPostgresExecutionPersistence,
@@ -58,6 +59,7 @@ import {
   FirestoreOccasionToolRepository,
   FirestoreOwnerNoticeRepository,
   FirestoreProfileOccasionCommandRepository,
+  FirestoreProfilePeopleCommandRepository,
   FirestoreReminderRepository,
   FirestoreScheduleRepository,
   FirestoreSituationToolRepository,
@@ -107,6 +109,7 @@ import type { BrowserJobLauncher } from '@assistant/tools/browser';
 import {
   registerAuditTools,
   registerBuiltinTools,
+  registerContactAliasChatTools,
   registerPortableBirthdayOccasionTool,
   registerPortableContactLookupTool,
   registerPortableConversationSearchTool,
@@ -998,6 +1001,10 @@ export function composeFirestoreAgent(config: Config): AgentDeps {
     new FirestoreProfileOccasionCommandRepository(store, config.FIRESTORE_AGENT_ID),
   );
   registerPortableBirthdayOccasionTool(registry, occasions);
+  registerContactAliasChatTools(
+    registry,
+    new FirestoreProfilePeopleCommandRepository(store, config.FIRESTORE_AGENT_ID),
+  );
   registerPortableContactLookupTool(
     registry,
     new FirestoreContactLookupRepository(store, config.FIRESTORE_AGENT_ID),
@@ -1100,10 +1107,14 @@ export function buildDeps(): AgentDeps {
   if (cached) return cached;
 
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    cached = buildFirestoreDeps(config);
-    return cached;
-  }
+  cached =
+    config.PERSISTENCE_DRIVER === 'firestore'
+      ? buildFirestoreDeps(config)
+      : composePostgresAgent(config);
+  return cached;
+}
+
+export function composePostgresAgent(config: Config): AgentDeps {
   const db = createDb(config.DATABASE_URL, {
     max: config.DB_POOL_MAX,
     idleTimeoutSeconds: config.DB_IDLE_TIMEOUT_SECONDS,
@@ -1192,6 +1203,7 @@ export function buildDeps(): AgentDeps {
       return owner.timezone;
     },
   });
+  registerContactAliasChatTools(registry, createPostgresContactAliasChatRepository(db));
   registerPortableOccasionCorrectionTool(registry, createPostgresOccasionCorrectionRepository(db));
   registerConfiguredGitHubAppTools(registry, config, () => assertPostgresInstallationOwner(db));
   registerAuditTools(registry, createPostgresAuditInvestigationRepository(db));
@@ -1220,8 +1232,7 @@ export function buildDeps(): AgentDeps {
         name: 'drainDashboardNotificationOutbox',
         portable: true,
         run: async () => {
-          if (!cached) throw new Error('Dashboard notification sweep is not ready');
-          return drainDashboardNotificationOutbox(cached);
+          return drainDashboardNotificationOutbox(composed);
         },
       },
       ...installedModules.sweepSteps,
@@ -1231,7 +1242,7 @@ export function buildDeps(): AgentDeps {
 
   const browserLauncher = modules.exportsOf(browserModule);
   const documentProcessor = modules.exportsOf(documentsModule);
-  cached = {
+  const composed: AgentDeps = {
     config,
     db,
     router,
@@ -1251,5 +1262,5 @@ export function buildDeps(): AgentDeps {
     ...(browserLauncher ? { browserLauncher } : {}),
     ...(documentProcessor ? { documentProcessor } : {}),
   };
-  return cached;
+  return composed;
 }

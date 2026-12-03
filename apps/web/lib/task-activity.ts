@@ -12,6 +12,7 @@ import {
   discoverActivityWithRepository,
   getActivityStatusWithRepository,
   getActivityStatus as getPostgresActivityStatus,
+  getPostgresPlanReviewDismissals,
   getTaskDetail,
   getTaskDetailWithRepository,
   listActivity,
@@ -34,6 +35,7 @@ import { loadConfig } from '@assistant/config';
 import {
   FirestoreTaskActivityCommandRepository,
   FirestoreTaskActivityRepository,
+  firestorePlanReviewDismissals,
 } from '@assistant/firestore';
 import type {
   ActivityArchiveScope,
@@ -195,4 +197,17 @@ export async function reviseTaskActivityChecklistItem(
 export async function discoverTaskActivity(input: TaskDiscoveryInput) {
   const { repository, agentId } = await getTaskDiscoveryPorts();
   return discoverActivityWithRepository(repository, agentId, input);
+}
+
+/** Counts only delivered Plan needs review notices with a verifiable attached suggestion. */
+export async function getActivityPlanReviewDismissals(asOf: Date) {
+  try {
+    if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
+      const { id } = await getAgentIdentity();
+      return await firestorePlanReviewDismissals(getFirestoreInstallationStore())(id, asOf);
+    }
+    return await getPostgresPlanReviewDismissals(getDb(), asOf);
+  } catch {
+    return null;
+  }
 }

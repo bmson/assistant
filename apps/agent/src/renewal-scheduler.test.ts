@@ -160,9 +160,12 @@ describe('monthly renewal digest through the scheduler', () => {
             return report.schedulesFired;
           }
 
-          async function admit(reference: string, renewalDate: string) {
+          async function admit(reference: string, statement: string) {
             const id = randomUUID();
-            const body = `Subscription ID: ${reference}.\nRenewal date: ${renewalDate}.`;
+            const terms = /^\d{4}-\d{2}-\d{2}$/u.test(statement)
+              ? `Renewal date: ${statement}.`
+              : statement;
+            const body = `Subscription ID: ${reference}.\n${terms}`;
             const fixtureClient = {
               configured: () => true,
               api: async (path: string) => {
@@ -343,7 +346,11 @@ describe('monthly renewal digest through the scheduler', () => {
                 .set({ authenticated: false })
                 .where(eq(emailIngest.id, ingest.id));
           }
-          async function item(mail: string, renewalDate: string) {
+          async function item(
+            mail: string,
+            renewalDate: string | null,
+            effectiveDate: string | null = null,
+          ) {
             const ingest = await persistence.emailSync?.ingestRecord(`gmail:${mail}`);
             const current = await signalReader.list({ agentId, kind: 'renewal', asOf: now });
             const fact = current.find(
@@ -354,10 +361,18 @@ describe('monthly renewal digest through the scheduler', () => {
               signalId: fact.id,
               sourceId: fact.sourceRefs[0].id,
               renewalDate,
+              ...(renewalDate === null ? { effectiveDate } : {}),
               revision: expect.stringMatching(/^[a-f0-9]{64}$/u),
             };
           }
 
+          const priceTerms = 'Your annual renewal price will increase from USD 12.00 to USD 15.00.';
+          const priceMail = await admit('SYN-PRICE-01', priceTerms);
+          const controls = [
+            await admit('SYN-QUOTE-01', `> ${priceTerms}`),
+            await admit('SYN-RATE-01', 'Annual renewal price: USD 18.00.'),
+            await admit('SYN-EQUAL-01', 'Price changes from USD 18.00 to USD 18.00.'),
+          ];
           const firstMail = await admit('SYN-JAN-01', '2026-01-21');
           const secondMail = await admit('SYN-JAN-02', '2026-01-24');
           const first = await runSlot('2026-01-01T17:00:00Z');
@@ -385,6 +400,7 @@ describe('monthly renewal digest through the scheduler', () => {
                 type: RENEWAL_DIGEST_MESSAGE_PART,
                 data: {
                   items: [
+                    await item(priceMail, null),
                     await item(firstMail, '2026-01-21'),
                     await item(secondMail, '2026-01-24'),
                   ],
@@ -398,6 +414,11 @@ describe('monthly renewal digest through the scheduler', () => {
           expect(january?.text).toContain(
             `January 24, 2026.\n\n[Open renewal email](https://mail.google.com/mail/u/0/#all/${secondMail})`,
           );
+          expect(january?.text).toContain(
+            `Stated price change: $12.00 USD to $15.00 USD per year\n\nEffective date not stated.\n\n[Open price change email](https://mail.google.com/mail/u/0/#all/${priceMail})`,
+          );
+          for (const control of controls) expect(january?.text).not.toContain(control);
+          expect(await sweep()).toBe(0);
           // The former producer resumed here and wrote a second message.
           expect(await sweepAt('2026-01-01T18:00:01.000Z')).toBe(0);
           expect((await persistence.tasks.findDueTasks(50)).some(({ id }) => id === first)).toBe(
@@ -412,10 +433,45 @@ describe('monthly renewal digest through the scheduler', () => {
 
           const nextMail = await admit('SYN-FEB-01', '2026-03-02');
           const withdrawnMail = await admit('SYN-FEB-WITHDRAWN', '2026-02-19');
+          const duplicate = await admit('SYN-PRICE-01', priceTerms);
+          const effectiveLine = 'Effective date: 2026-03-12.';
+          const oldPriceLine = 'Price changes from USD 20.00 to USD 23.00.';
+          const correctedLine = 'Price changes from USD 20.00 to USD 24.00.';
+          const oldPrice = await admit('SYN-PRICE-02', `${oldPriceLine}\n${effectiveLine}`);
+          const correctedPrice = await admit('SYN-PRICE-02', `${correctedLine}\n${effectiveLine}`);
+          const ambiguous = [
+            await admit(
+              'SYN-AMBIGUOUS-01',
+              `Price changes from USD 30.00 to USD 31.00.\n${effectiveLine}`,
+            ),
+            await admit(
+              'SYN-AMBIGUOUS-01',
+              `Price changes from USD 30.00 to USD 32.00.\n${effectiveLine}`,
+            ),
+          ];
           const next = await runSlot('2026-02-01T17:00:00Z');
           const queuedFebruary = await persistence.tasks.getTask(next);
           if (!queuedFebruary) throw new Error('Missing queued February digest');
           expect(queuedFebruary).toMatchObject({ agentId, status: 'pending' });
+          const facts = await signalReader.list({ agentId, kind: 'renewal', asOf: now });
+          for (const [mail, amount, priceChange] of [
+            [oldPrice, 2300, oldPriceLine],
+            [correctedPrice, 2400, correctedLine],
+          ] as const) {
+            const { signalId, sourceId } = await item(mail, null, '2026-03-12');
+            expect(facts.find(({ id }) => id === signalId)).toMatchObject({
+              agentId,
+              kind: 'renewal',
+              renewalDate: null,
+              effectiveDate: '2026-03-12',
+              previousAmountMinor: 2000,
+              newAmountMinor: amount,
+              currency: 'USD',
+              evidence: { priceChange, effectiveDate: effectiveLine, renewalDate: null },
+              sourceRefs: [{ kind: 'email', id: sourceId }],
+            });
+          }
+          await withdraw(oldPrice);
           await withdraw(withdrawnMail);
           expect(
             await executeTask(executorDeps(deps, clock), next, queuedFebruary.queueGeneration),
@@ -435,14 +491,23 @@ describe('monthly renewal digest through the scheduler', () => {
             expect.arrayContaining([
               {
                 type: RENEWAL_DIGEST_MESSAGE_PART,
-                data: { items: [await item(nextMail, '2026-03-02')] },
+                data: {
+                  items: [
+                    await item(correctedPrice, null, '2026-03-12'),
+                    await item(nextMail, '2026-03-02'),
+                  ],
+                },
               },
             ]),
           );
           expect(nextDigest?.text).toContain(
             `March 2, 2026.\n\n[Open renewal email](https://mail.google.com/mail/u/0/#all/${nextMail})`,
           );
-          expect(nextDigest?.text).not.toContain(withdrawnMail);
+          expect(nextDigest?.text).toContain(
+            `Stated price change: $20.00 USD to $24.00 USD\n\nEffective on March 12, 2026.\n\n[Open price change email](https://mail.google.com/mail/u/0/#all/${correctedPrice})`,
+          );
+          for (const withheld of [withdrawnMail, duplicate, oldPrice, ...ambiguous])
+            expect(nextDigest?.text).not.toContain(withheld);
           expect(await ledger()).toEqual(['renewal:digest:2026-01', 'renewal:digest:2026-02']);
 
           const revokedMail = await admit('SYN-MAR-01', '2026-03-21');
