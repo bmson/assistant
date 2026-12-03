@@ -12,12 +12,15 @@ import type {
 import {
   birthdayGiftPart,
   birthdayGiftReceipt,
+  alreadyPublishedEveningFindings,
   briefingDeliveryFromSource,
   briefingMessageKey,
   commitmentDueMomentKey,
   eveningDelivery,
   eveningPublicationIsCurrent,
   eveningPublicationKey,
+  eveningWeatherMomentKey,
+  eveningWeatherScheduleIsCurrent,
   eveningScheduleIsCurrent,
   eveningSourceIds,
   giftLocalDay,
@@ -37,6 +40,7 @@ import {
   ownerLocalDay,
   parseSignal,
   sameBirthdayGift,
+  priorEveningPublicationKeys,
   sameBriefingDelivery,
   schoolDeadlineMomentKey,
   securityIncidentId,
@@ -547,6 +551,18 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           inactiveSecurityIncidents: [],
           inactiveDeliveryKeys: [],
         } satisfies OwnerNoticeDecisionFenceResult;
+        const priorKeys = priorEveningPublicationKeys(this.agentId, input.evening);
+        const keys = Object.values(priorKeys).filter((key) => key !== undefined);
+        if (keys.length) {
+          const published = await tx.getAll(...keys.map((key) => this.store.doc('messages', key)));
+          const seen = new Set(
+            keys.filter(
+              (key, index) => published[index]?.exists && published[index]?.get('id') === key,
+            ),
+          );
+          if (seen.size)
+            return { ...stale, ...alreadyPublishedEveningFindings(priorKeys, seen, input.evening) };
+        }
         if (!expected) {
           const schedule = await tx.get(this.store.doc('schedules', input.evening.scheduleId));
           if (
@@ -582,8 +598,41 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
                 .map((message) => decodeRecord<Records['messages']>(message.data())),
             })
           )
-            return stale;
+            return { ...stale, inactiveEveningCommitment: true };
         }
+      }
+      const weather = input.eveningWeather;
+      const weatherKeys =
+        weather?.occurrences.map((id) => eveningWeatherMomentKey(weather.tomorrow, id)) ?? [];
+      const weatherClaims = weatherKeys.map((key) => ({
+        key,
+        ref: this.store.doc('proactiveMoments', proactiveMomentDocumentId(this.agentId, key)),
+      }));
+      if (weather && weatherClaims.length) {
+        const [weatherSchedule, lookAhead, existing] = await Promise.all([
+          tx.get(this.store.doc('schedules', weather.weatherScheduleId)),
+          weather.scheduleId === weather.weatherScheduleId
+            ? null
+            : tx.get(this.store.doc('schedules', weather.scheduleId)),
+          tx.getAll(...weatherClaims.map(({ ref }) => ref)),
+        ]);
+        const inactiveWeatherOccurrences = eveningWeatherScheduleIsCurrent(
+          weather,
+          this.agentId,
+          owner.timezone,
+          this.store.now(),
+          decodeRecord<Records['schedules'] | undefined>(weatherSchedule?.data()),
+          decodeRecord<Records['schedules'] | undefined>(lookAhead?.data()),
+        )
+          ? weather.occurrences.filter((_, index) => existing[index]?.exists)
+          : [...weather.occurrences];
+        if (inactiveWeatherOccurrences.length)
+          return {
+            status: 'stale',
+            inactiveSuggestionSourceRefs: [],
+            inactiveSecurityIncidents: [],
+            inactiveWeatherOccurrences,
+          };
       }
       const inactiveSuggestionSourceRefs: string[] = [];
       const pendingSuggestionWindows: Array<{
@@ -1048,6 +1097,20 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             pinged: false,
             deliveredAt: publicationNow,
           } satisfies Records['proactiveMoments']),
+        );
+      }
+      for (const { key: momentKey, ref } of weatherClaims) {
+        tx.create(
+          ref,
+          encodeRecord({
+            id: ref.id,
+            agentId: this.agentId,
+            kind: 'weather-impact',
+            momentKey,
+            summary: 'Evening weather impact',
+            pinged: false,
+            deliveredAt: publicationNow,
+          }),
         );
       }
       return {

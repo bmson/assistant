@@ -4,6 +4,7 @@ import {
   createPostgresExecutionEvidenceRepository,
   createPostgresExecutionJobRepository,
   createPostgresOwnerContextRepository,
+  createPostgresScheduleRepository,
   createPostgresTaskRepository,
   postgresPrivacyObservationFence,
 } from '@assistant/db';
@@ -19,7 +20,11 @@ import { isJobPending } from '../../code-exec.js';
 import { loadConfig } from '../../config.js';
 import { getRate, reconcileReservation } from '../../cost.js';
 import { type Plan, PlanSchema, type TaskState, type Trust } from '../../events.js';
-import { codeJobName, runCodeJob } from '../../memory/jobs.js';
+import {
+  codeJobName,
+  prepareLookAheadWeather,
+  runCodeJob,
+} from '../../memory/jobs.js';
 import { retrieveOwnerContext } from '../../memory/recall-context.js';
 import { recordRecallMetric } from '../../memory/recall-metrics.js';
 import {
@@ -37,6 +42,7 @@ import {
   documentReadDispatchFailure,
 } from '../artifact-intent.js';
 import { bookingDisclosureForRead, bookingModelWindow } from '../booking-disclosure.js';
+import { readPostgresEveningDeliveries } from '../briefing.js';
 import type {
   ChecklistCancellationResumeProjection,
   ChecklistCorrectionResumeProjection,
@@ -427,15 +433,33 @@ export async function runCodeJobPhase(
   const lease = task;
   const job = codeJobName(task);
   if (!job && hasEveningCommitmentCheck(task)) {
-    const notices =
-      deps.persistence?.driver === 'firestore' ? deps.persistence.ownerNotices : undefined;
-    if (deps.persistence?.driver !== 'firestore' || notices?.observationFence) {
-      // The evening commitment pass is independent of the existing calendar
-      // and mail prompt. Preserve that path even when this source is unavailable.
-      await runEveningLookAhead(
+    const firestore = deps.persistence?.driver === 'firestore';
+    const notices = firestore ? deps.persistence?.ownerNotices : undefined;
+    const scheduleReader = firestore
+      ? deps.persistence?.schedules
+      : createPostgresScheduleRepository(db);
+    const useBuiltInJob = deps.builtInEveningLookAhead === true;
+    const briefing = deps.persistence?.briefing;
+    const deliveryReader =
+      deps.eveningDeliveryReader ??
+      (useBuiltInJob
+        ? firestore
+          ? briefing?.eveningDeliveries?.bind(briefing)
+          : readPostgresEveningDeliveries.bind(null, db)
+        : undefined);
+    let summary = 'evening: unavailable (owner notice storage)';
+    if ((!firestore || notices?.observationFence) && (!useBuiltInJob || scheduleReader)) {
+      summary = await runEveningLookAhead(
         {
           calendarReader: deps.eveningCalendarReader,
-          deliveryReader: deps.eveningDeliveryReader,
+          deliveryReader,
+          composed:
+            useBuiltInJob && scheduleReader
+              ? {
+                  readSchedule: scheduleReader.getByName.bind(scheduleReader),
+                  prepareWeather: () => prepareLookAheadWeather(deps, task),
+                }
+              : undefined,
           executionContext:
             deps.persistence?.executionContext ?? createPostgresExecutionContextRepository(db),
           ownerContext: deps.persistence?.ownerContext ?? createPostgresOwnerContextRepository(db),
@@ -445,9 +469,16 @@ export async function runCodeJobPhase(
           publish: (input) => postOwnerNoticeWithDecisionFence(notices ?? db, input),
         },
         task,
-      ).catch(() => undefined);
+      ).catch(() => 'evening: unavailable (publication unverified)');
     }
     if (!(await renewTaskLease(deps.persistence?.tasks ?? db, lease))) return LOST_LEASE;
+    if (useBuiltInJob) {
+      const completed = await completeTask(deps.persistence?.tasks ?? db, lease, {
+        status: 'done',
+        progress: summary,
+      });
+      return completed ? { outcome: 'done', detail: summary } : LOST_LEASE;
+    }
   }
   if (job) {
     const outcome = await runCodeJob(

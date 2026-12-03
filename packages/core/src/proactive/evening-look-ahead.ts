@@ -1,9 +1,11 @@
 import {
   type BriefingDelivery,
   EVENING_LOOK_AHEAD_LABEL,
+  type EveningScheduleFence,
   type ExecutionPersistence,
   eligibleEveningCommitment,
   eveningDelivery,
+  eveningScheduleIsCurrent,
   nextCivilDay,
   type OwnerNoticeDecisionFenceInput,
   type OwnerNoticeDecisionFenceResult,
@@ -22,20 +24,105 @@ export type EveningDeliveryReader = (
   date: string,
 ) => Promise<BriefingDelivery[]>;
 
+type WeatherObservation = (
+  excluded: ReadonlySet<string>,
+) => Promise<Pick<OwnerNoticeDecisionFenceInput, 'eveningWeather' | 'extraParts'> | null>;
+
+type EveningLookAheadDependencies = Pick<
+  ExecutionPersistence,
+  'executionContext' | 'ownerContext'
+> & {
+  calendarReader?: EveningCalendarReader;
+  deliveryReader?: EveningDeliveryReader;
+  composed?: {
+    readSchedule: (agentId: string, name: string) => Promise<Records['schedules'] | null>;
+    prepareWeather: () => Promise<WeatherObservation | null>;
+  };
+  observationFence(agentId: string): Promise<string | null>;
+  publish(input: OwnerNoticeDecisionFenceInput): Promise<OwnerNoticeDecisionFenceResult>;
+};
+
+async function publishComposedEvening(
+  deps: EveningLookAheadDependencies,
+  task: Records['tasks'],
+  schedule: EveningScheduleFence,
+  startedAt: Date,
+  observationFence: string | null,
+  observed: OwnerNoticeDecisionFenceInput[],
+): Promise<string> {
+  const { agentId } = task;
+  const weather = await deps.composed?.prepareWeather().catch(() => null);
+  const excludedWeather = new Set<string>();
+  let commitment = observed.find(({ evening }) => evening?.commitment);
+  let mail = observed.find(({ evening }) => evening?.delivery);
+  let skipCalendar = false;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const rain = await weather?.(excludedWeather).catch(() => null);
+    const calendar = await (!skipCalendar && deps.calendarReader
+      ? eveningCalendarCard(deps.calendarReader, schedule, startedAt, agentId).catch(() => null)
+      : null);
+    const parts = [commitment, calendar, mail, rain].flatMap(
+      (finding) => finding?.extraParts ?? [],
+    );
+    if (!parts.length) return 'evening: no verified findings';
+    const result = await deps.publish({
+      agentId,
+      taskId: task.id,
+      now: new Date(),
+      observationFence,
+      evening: {
+        ...schedule,
+        combined: true,
+        commitment: commitment?.evening?.commitment,
+        calendar: calendar ? true : undefined,
+        delivery: mail?.evening?.delivery,
+      },
+      eveningWeather: rain?.eveningWeather,
+      suggestionSourceRefs: [],
+      requiredSuggestionSourceRefs: [],
+      securityIncidents: [],
+      text: EVENING_LOOK_AHEAD_LABEL,
+      extraParts: parts,
+    });
+    if (result.status === 'posted')
+      return result.replayed ? 'evening: already saved' : 'evening: saved';
+    let changed = false;
+    if (result.inactiveEveningCommitment && commitment) {
+      commitment = undefined;
+      changed = true;
+    }
+    if (result.inactiveEveningCalendar && calendar) {
+      skipCalendar = true;
+      changed = true;
+    }
+    const deliveryKey = mail?.evening?.delivery?.momentKey;
+    if (deliveryKey && result.inactiveDeliveryKeys?.includes(deliveryKey)) {
+      mail = undefined;
+      changed = true;
+    }
+    if (result.inactiveWeatherOccurrences?.length) {
+      for (const id of result.inactiveWeatherOccurrences) excludedWeather.add(id);
+      changed = true;
+    }
+    if (!changed) return 'evening: unavailable (publication authority changed)';
+  }
+  return 'evening: unavailable (source changed repeatedly)';
+}
+
 export async function runEveningLookAhead(
-  deps: Pick<ExecutionPersistence, 'executionContext' | 'ownerContext'> & {
-    calendarReader?: EveningCalendarReader;
-    deliveryReader?: EveningDeliveryReader;
-    observationFence(agentId: string): Promise<string | null>;
-    publish(input: OwnerNoticeDecisionFenceInput): Promise<OwnerNoticeDecisionFenceResult>;
-  },
+  deps: EveningLookAheadDependencies,
   task: Records['tasks'],
 ): Promise<string> {
   const { agentId } = task;
   const now = new Date();
   const trigger = task.trigger as {
     source?: string;
-    payload?: { schedule?: string; scheduleId?: string; occurrenceId?: string };
+    payload?: {
+      schedule?: string;
+      scheduleId?: string;
+      occurrenceId?: string;
+      eveningCron?: string;
+    };
   } | null;
   const payload = trigger?.payload;
   if (
@@ -59,13 +146,40 @@ export async function runEveningLookAhead(
   if (ownerLocalDay(owner.timezone, occurrence) !== day)
     return 'evening: unavailable (expired occurrence)';
   const tomorrow = nextCivilDay(day);
-  const schedule = { scheduleId: payload.scheduleId, timeZone: owner.timezone, tomorrow };
-  if (deps.calendarReader) {
+  const schedule = {
+    scheduleId: payload.scheduleId,
+    cron: payload.eveningCron,
+    timeZone: owner.timezone,
+    tomorrow,
+  };
+  if (
+    deps.composed &&
+    !eveningScheduleIsCurrent(
+      schedule,
+      agentId,
+      owner.timezone,
+      now,
+      (await deps.composed.readSchedule(agentId, TOMORROW_CHECK_SCHEDULE.name)) ?? undefined,
+    )
+  )
+    return 'evening: unavailable (schedule changed)';
+  const observations: OwnerNoticeDecisionFenceInput[] = [];
+  const composedFence = deps.composed ? await deps.observationFence(agentId) : null;
+  const finish = (summary: string) =>
+    deps.composed
+      ? publishComposedEvening(deps, task, schedule, now, composedFence, observations)
+      : summary;
+  const emit = async (input: OwnerNoticeDecisionFenceInput) => {
+    if (!deps.composed) return deps.publish(input);
+    observations.push(input);
+    return null;
+  };
+  if (deps.calendarReader && !deps.composed) {
     try {
       const fence = await deps.observationFence(agentId);
       const card = await eveningCalendarCard(deps.calendarReader, schedule, now, agentId);
       if (card)
-        await deps.publish({
+        await emit({
           agentId,
           taskId: task.id,
           now,
@@ -89,7 +203,7 @@ export async function runEveningLookAhead(
         .filter((row) => eveningDelivery(row, tomorrow))
         .sort((a, b) => a.signalId.localeCompare(b.signalId))[0];
       if (delivery)
-        await deps.publish({
+        await emit({
           agentId,
           taskId: task.id,
           now,
@@ -132,9 +246,10 @@ export async function runEveningLookAhead(
       limit: COMMITMENT_READ_LIMIT,
     });
   } catch {
-    return 'evening: unavailable (commitment source)';
+    return finish('evening: unavailable (commitment source)');
   }
-  if (rows.length >= COMMITMENT_READ_LIMIT) return 'evening: unavailable (commitment coverage)';
+  if (rows.length >= COMMITMENT_READ_LIMIT)
+    return finish('evening: unavailable (commitment coverage)');
   const candidates = rows
     .flatMap((row) =>
       row.agentId === agentId &&
@@ -145,41 +260,39 @@ export async function runEveningLookAhead(
     )
     .sort((a, b) => a.dueAt.getTime() - b.dueAt.getTime() || a.id.localeCompare(b.id));
   const candidate = candidates[0];
-  if (!candidate) return 'evening: quiet';
+  if (!candidate) return finish('evening: quiet');
 
   const dueAt = candidate.dueAt.toISOString();
-  const result = await deps
-    .publish({
-      agentId,
-      taskId: task.id,
-      now,
-      observationFence,
-      evening: {
-        ...schedule,
-        commitment: candidate,
-      },
-      suggestionSourceRefs: [],
-      requiredSuggestionSourceRefs: [],
-      securityIncidents: [],
-      text: EVENING_LOOK_AHEAD_LABEL,
-      extraParts: [
-        {
-          type: 'data-card',
-          data: {
-            kind: 'proactive-alert',
-            id: `evening-commitment:${candidate.id}:${tomorrow}`,
-            category: 'commitment',
-            urgencyLabel: 'Due tomorrow',
-            title: truncateAtBoundary(candidate.title, 180),
-            summary: truncateAtBoundary(candidate.nextAction, 240),
-            dueAt,
-            details: [{ label: 'Due', value: ownerDateTime(dueAt, owner.timezone, now) }],
-          },
+  const result = await emit({
+    agentId,
+    taskId: task.id,
+    now,
+    observationFence,
+    evening: {
+      ...schedule,
+      commitment: candidate,
+    },
+    suggestionSourceRefs: [],
+    requiredSuggestionSourceRefs: [],
+    securityIncidents: [],
+    text: EVENING_LOOK_AHEAD_LABEL,
+    extraParts: [
+      {
+        type: 'data-card',
+        data: {
+          kind: 'proactive-alert',
+          id: `evening-commitment:${candidate.id}:${tomorrow}`,
+          category: 'commitment',
+          urgencyLabel: 'Due tomorrow',
+          title: truncateAtBoundary(candidate.title, 180),
+          summary: truncateAtBoundary(candidate.nextAction, 240),
+          dueAt,
+          details: [{ label: 'Due', value: ownerDateTime(dueAt, owner.timezone, now) }],
         },
-      ],
-    })
-    .catch(() => null);
-  if (!result) return 'evening: unavailable (publication unverified)';
+      },
+    ],
+  }).catch(() => null);
+  if (!result) return finish('evening: unavailable (publication unverified)');
   if (result.status === 'stale') return 'evening: unavailable (source changed)';
   return result.replayed ? 'evening: already saved' : 'evening: saved';
 }

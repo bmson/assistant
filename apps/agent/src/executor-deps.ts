@@ -267,6 +267,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
       const client = deps.modules.requireExports(googleModule);
       return gmailThreadHeadReader(client)(input);
     },
+    builtInEveningLookAhead: true,
     outdoorCalendarReader: outdoorCalendarReader(deps),
     outdoorVenue: {
       credentials: mapKitCredentials(deps.config),
