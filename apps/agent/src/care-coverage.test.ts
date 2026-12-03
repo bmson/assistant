@@ -86,7 +86,7 @@ const event = (calendarId: string, summary: string, start: string, end: string, 
 for (const driver of ['PostgreSQL', 'Firestore'] as const) {
   it
     .skipIf(driver === 'Firestore' && !process.env.FIRESTORE_EMULATOR_HOST)
-    .each(['timely', 'missed'] as const)(
+    .each(['timely', 'missed', 'unknown', 'lead-unknown', 'withdrawn'] as const)(
     `replays S05 and S11 through saved school care on ${driver} (%s lead)`,
     async (leadCase) => {
       if (!process.env.ASSISTANT_TEST_TARGET_TOKEN || process.env.NODE_ENV === 'production')
@@ -603,7 +603,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
           const earlyCursor = `school-care-lead-v1:${ownerId}`;
           const readLead = () => readPublication('School break coverage', earlyCursor);
           const sunday = new Date('2026-11-23T02:00:00Z');
-          if (leadCase === 'timely') {
+          if (leadCase === 'timely' || leadCase === 'lead-unknown') {
             clockAt(leadAt);
             const runs = await runDueSchedules(scheduleRepository, timeZone, { now: leadAt });
             expect(runs).toHaveLength(1);
@@ -613,7 +613,66 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             if (!leadTask) throw new Error('Expected the morning task to reopen');
             expect(leadTask.externalEventId).toMatch(/:2026-11-09T16:00:00.000Z$/);
             const earlyExecutor = executorDeps(weeklyRuntime, () => leadAt);
-            expect(await earlyExecutor.weeklyReviewJob?.(leadTask)).toMatchObject({ done: false });
+            if (leadCase === 'lead-unknown') {
+              expect(await executeTask(earlyExecutor, leadTask.id)).toMatchObject({
+                outcome: 'done',
+                detail: 'Weekly review saved',
+              });
+              const lead = await readLead();
+              const [earlyMessage] = lead.summaries;
+              expect(lead.summaries).toHaveLength(1);
+              expect(earlyMessage?.text).toContain(
+                'School closed. Fri, Nov 27. Care coverage is unverified.',
+              );
+              expect(earlyMessage?.text).not.toContain('Care coverage needed');
+              expect(lead.cursor.messageId).toBe(earlyMessage?.id);
+              await savePlan(complete);
+              clockAt(sunday);
+              const runs = await runDueSchedules(scheduleRepository, timeZone, { now: sunday });
+              const sundayTask = runs.find(
+                ({ schedule }) => schedule === WEEKLY_REVIEW_SCHEDULE.name,
+              );
+              if (!sundayTask) throw new Error('Missing scheduled Sunday fallback');
+              expect(
+                await executeTask(
+                  executorDeps(weeklyRuntime, () => sunday),
+                  sundayTask.taskId,
+                ),
+              ).toMatchObject({
+                outcome: 'done',
+                detail: 'Weekly review saved',
+              });
+              const fallback = await readPublication();
+              const [message] = fallback.summaries;
+              expect(fallback.summaries).toHaveLength(1);
+              expect(message?.text).toMatch(/Care coverage needed.*Fri, Nov 27.*9:00 AM.*5:00 PM/u);
+              expect(message?.text).not.toContain('School closed.');
+              expect(fallback.cursor.messageId).toBe(message?.id);
+              expect(await readLead()).toEqual(lead);
+              if (proofDirectory)
+                await writeFile(
+                  join(
+                    proofDirectory,
+                    `closure-lead-unknown-${driver.toLowerCase()}-readback.json`,
+                  ),
+                  JSON.stringify(
+                    { lead, fallback, leadOccurrence: leadTask.externalEventId },
+                    null,
+                    2,
+                  ),
+                  { mode: 0o600 },
+                );
+              return;
+            }
+            expect(
+              await weeklyReviewJob(
+                weeklyRuntime,
+                leadTask,
+                () => leadAt,
+                undefined,
+                async () => null,
+              ),
+            ).toMatchObject({ done: false });
             expect(await readLead()).toEqual({ summaries: [], cursor: null });
             const confirmed = await savePlan(complete);
             expect(await executeTask(earlyExecutor, leadTask.id)).toMatchObject({
@@ -624,10 +683,19 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             expect(lead.summaries).toHaveLength(1);
             const message = lead.summaries[0];
             expect(message?.text).toMatch(/Fri, Nov 27.*9:00 AM.*5:00 PM/);
+            expect(message?.text).toContain('School closed. Mon, Nov 23.');
+            expect(message?.parts).toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({
+                  type: 'data-card',
+                  data: expect.objectContaining({ id: expect.stringMatching(/^school-closure:/u) }),
+                }),
+              ]),
+            );
             expect(message?.createdAt.toISOString()).toBe(leadAt.toISOString());
             expect(lead.cursor).toMatchObject({
               messageId: message?.id,
-              delivered: [expect.any(String)],
+              delivered: dates.map(() => expect.any(String)).concat(expect.any(String)),
             });
             expect(await earlyExecutor.weeklyReviewJob?.(leadTask)).toMatchObject({ done: true });
             expect(await readLead()).toEqual(lead);
@@ -682,45 +750,120 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
 
           const sundayClock = () => sunday;
           const weeklyExecutor = executorDeps(weeklyRuntime, sundayClock);
-          expect(await weeklyExecutor.weeklyReviewJob?.(task)).toMatchObject({
+          if (leadCase === 'unknown') {
+            expect(await executeTask(weeklyExecutor, task.id)).toMatchObject({
+              outcome: 'done',
+              detail: 'Weekly review saved',
+            });
+            const review = await readPublication();
+            const [message] = review.summaries;
+            expect(review.summaries).toHaveLength(1);
+            expect(message?.text).toContain(
+              'School closed. Fri, Nov 27. Care coverage is unverified.',
+            );
+            expect(message?.text).not.toContain('Care coverage needed');
+            expect(review.cursor.messageId).toBe(message?.id);
+            expect(await weeklyExecutor.weeklyReviewJob?.(task)).toMatchObject({ done: true });
+            expect(await readPublication()).toEqual(review);
+            for (const key of review.cursor.delivered)
+              expect(await readCursor(`school-care-delivery:${ownerId}:${key}`)).toBe(message?.id);
+            if (proofDirectory)
+              await writeFile(
+                join(proofDirectory, `closure-unknown-${driver.toLowerCase()}-readback.json`),
+                JSON.stringify({ review, occurrence: task.externalEventId }, null, 2),
+                { mode: 0o600 },
+              );
+            return;
+          }
+
+          if (leadCase === 'withdrawn') {
+            await savePlan(complete);
+            const sources = savedSchoolCareSources(weeklyRuntime);
+            if (!sources) throw new Error('Missing ordinary C7 source');
+            const independentEvents = ['Dentist appointment', 'Repair appointment'].map(
+              (summary, index) => ({
+                summary,
+                start: '2026-11-23T19:00:00Z',
+                end: '2026-11-23T20:00:00Z',
+                calendar: 'Commitments',
+                allDay: false,
+                calendarId: 'appointments',
+                eventId: `appointment-${index}`,
+                blocksTime: true,
+                status: 'confirmed' as const,
+                calendarPurpose: 'commitments' as const,
+              }),
+            );
+            const run = (scheduled: typeof task) =>
+              weeklyReviewJob(
+                weeklyRuntime,
+                scheduled,
+                sundayClock,
+                async () => ({ complete: true, events: independentEvents }),
+                async (request) => {
+                  let witness:
+                    | import('@assistant/core/proactive/care-coverage').CareCoverageWitness
+                    | undefined;
+                  const result = await readOwnerWeeklyCareCoverage(
+                    request,
+                    sources,
+                    cache,
+                    (value) => {
+                      witness = value;
+                    },
+                  );
+                  if (!witness || result.status !== 'assessed') return null;
+                  const original = witness.isCurrent;
+                  return {
+                    ...witness,
+                    days: result.days,
+                    async isCurrent(at) {
+                      const current = await original(at);
+                      expect(current).toBe(true);
+                      expect(
+                        await connection.saveHousehold(ownerId, connectionId, selectionRevision, {
+                          revision: randomUUID(),
+                          choices: [{ id: selected, purpose: 'ignore' }],
+                        }),
+                      ).toBe(true);
+                      return current;
+                    },
+                  };
+                },
+              );
+            expect(
+              await executeTask({ ...weeklyExecutor, weeklyReviewJob: run }, task.id),
+            ).toMatchObject({
+              outcome: 'done',
+              detail: 'Weekly review saved',
+            });
+            const review = await readPublication();
+            const [message] = review.summaries;
+            expect(review.summaries).toHaveLength(1);
+            expect(message?.text).toMatch(
+              /Dentist appointment.*Repair appointment|Repair appointment.*Dentist appointment/u,
+            );
+            expect(message?.text).not.toMatch(/School closed|Care coverage needed/u);
+            expect(review.cursor.messageId).toBe(message?.id);
+            expect(await run(task)).toMatchObject({ done: true });
+            expect(await readPublication()).toEqual(review);
+            if (proofDirectory)
+              await writeFile(
+                join(proofDirectory, `closure-withdrawn-${driver.toLowerCase()}-readback.json`),
+                JSON.stringify({ review, occurrence: task.externalEventId }, null, 2),
+                { mode: 0o600 },
+              );
+            return;
+          }
+
+          expect(
+            await weeklyReviewJob(weeklyRuntime, task, sundayClock, undefined, async () => null),
+          ).toMatchObject({
             done: false,
             summary: 'Weekly review waiting for source coverage',
           });
           const afterBlank = await readPublication();
           expect(afterBlank).toEqual({ summaries: [], cursor: null });
-          await savePlan(complete);
-
-          const realSources = savedSchoolCareSources(weeklyRuntime);
-          if (!realSources) throw new Error('Missing ordinary C7 source');
-          expect(
-            await weeklyReviewJob(weeklyRuntime, task, sundayClock, undefined, async (request) => {
-              let witness:
-                | import('@assistant/core/proactive/care-coverage').CareCoverageWitness
-                | undefined;
-              const result = await readOwnerWeeklyCareCoverage(
-                request,
-                realSources,
-                cache,
-                (value) => {
-                  witness = value;
-                },
-              );
-              if (!witness || result.status !== 'assessed') return null;
-              const original = witness.isCurrent;
-              return {
-                ...witness,
-                days: result.days,
-                async isCurrent(at) {
-                  const current = await original(at);
-                  expect(current).toBe(true);
-                  await savePlan(null);
-                  return current;
-                },
-              };
-            }),
-          ).toMatchObject({ done: false, summary: 'Weekly review waiting for source coverage' });
-          const afterStale = await readPublication();
-          expect(afterStale).toEqual(afterBlank);
           await savePlan(complete);
           const savedPlan = await carePlans.read(ownerId, childId, weekStart);
           expect(savedPlan).toMatchObject({ revision, days: complete });
@@ -816,7 +959,6 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                   withFriday,
                   chatRace,
                   afterBlank,
-                  afterStale,
                   afterRollback,
                   savedPlan,
                   receipt,
