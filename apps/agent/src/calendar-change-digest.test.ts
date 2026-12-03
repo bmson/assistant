@@ -159,13 +159,18 @@ describe('D2 through the normal schedule and code job', () => {
           }
           const db = isolated?.db ?? (undefined as unknown as Db);
           const persistence = store
-            ? createFirestoreExecutionPersistence(store, id, {
-                provider: 'synthetic',
-                model: 'digest',
-                dimensions: 1536,
-                revision: '1',
-              })
-            : createPostgresExecutionPersistence(db);
+            ? createFirestoreExecutionPersistence(
+                store,
+                id,
+                {
+                  provider: 'synthetic',
+                  model: 'digest',
+                  dimensions: 1536,
+                  revision: '1',
+                },
+                true,
+              )
+            : createPostgresExecutionPersistence(db, true);
           const calendar = persistence.googleCalendarConnection;
           if (!calendar?.readCalendarDigest || !calendar.commitCalendarDigest)
             throw new Error('Missing D2 repository');

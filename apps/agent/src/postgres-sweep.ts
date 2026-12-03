@@ -27,7 +27,6 @@ export async function runPostgresSweep(
     emitBudgetNotices,
     getAgent,
     getQueueNotifier,
-    nextRun,
     purgeAgedHistory,
     purgeExpired,
     renotifyStalledApprovals,
@@ -93,12 +92,14 @@ export async function runPostgresSweep(
   if (agent && calendarChangeDigestEnabled(deps.config)) {
     await step(
       'updateDefaultPulseCadence',
-      () =>
-        updatePostgresDefaultPulseCadence(
+      async () => {
+        const { nextRun } = await import('@assistant/core/workflow/schedules');
+        return updatePostgresDefaultPulseCadence(
           deps.db,
           agent.id,
           nextRun(CALENDAR_DIGEST_PULSE_SCHEDULE.cron, agent.timezone, clock()),
-        ),
+        );
+      },
       undefined,
     );
   }

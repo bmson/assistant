@@ -3,7 +3,7 @@ import {
   type DeliverySignal,
   deliveryDayKey,
   deliverySignalId,
-  INSTALLATION_RUNTIME_EXCLUSIONS_V2,
+  INSTALLATION_RUNTIME_EXCLUSIONS_V3,
   idempotencyIdentityDigest,
   MIGRATION_TABLES,
   modelToolCallIdentityDigest,
@@ -273,12 +273,27 @@ describe.skipIf(!enabled)('PostgreSQL workspace migration export', () => {
         'Unsupported portability: estimated-cost authority table estimated_cost_baselines is not empty',
       );
       await client`delete from estimated_cost_baselines where installation_id = 'test'`;
+      await client`insert into google_calendar_connections (agent_id, state) values (${owner.id}, '{}'::jsonb)`;
+      await client`insert into calendar_change_digests (agent_id, authority, state, observed_at) values (${owner.id}, '{}'::jsonb, '{}'::jsonb, now())`;
+      await expect(
+        exportWorkspaceSnapshot({
+          databaseUrl: isolatedUrl,
+          agentId: owner.id,
+          target: {
+            projectId: 'demo-assistant-test',
+            databaseId: '(default)',
+            installationId: 'migration-test',
+          },
+        }),
+      ).rejects.toThrow('Unsupported portability: Calendar digest storage is not empty');
+      await client`delete from google_calendar_connections where agent_id = ${owner.id}`;
+
       const physicalTables = await client<{ table_name: string }[]>`
         select table_name from information_schema.tables
         where table_schema = 'public' and table_type = 'BASE TABLE'
         order by table_name
       `;
-      const runtimeExclusions = new Set<string>(INSTALLATION_RUNTIME_EXCLUSIONS_V2.tables);
+      const runtimeExclusions = new Set<string>(INSTALLATION_RUNTIME_EXCLUSIONS_V3.tables);
       expect(
         physicalTables.map((row) => row.table_name).filter((name) => !runtimeExclusions.has(name)),
       ).toEqual(MIGRATION_TABLES.map(({ table }) => table).sort());
@@ -307,7 +322,7 @@ describe.skipIf(!enabled)('PostgreSQL workspace migration export', () => {
           'owner_call_grant_usage',
         ]),
         omittedTables: [],
-        runtimeExclusions: INSTALLATION_RUNTIME_EXCLUSIONS_V2,
+        runtimeExclusions: INSTALLATION_RUNTIME_EXCLUSIONS_V3,
       });
       const tupleDocumentId = (parts: string[]) =>
         createHash('sha256').update(JSON.stringify(parts), 'utf8').digest('hex');

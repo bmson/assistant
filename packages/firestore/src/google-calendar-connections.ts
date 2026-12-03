@@ -1,5 +1,3 @@
-import { loadConfig } from '@assistant/config';
-import { calendarChangeDigestEnabled } from '@assistant/config/google-calendar';
 import {
   applyCalendarDigestObservation,
   calendarDigestAuthority,
@@ -21,7 +19,7 @@ import { decodeRecord, encodeRecord, type InstallationStore } from './store.js';
 
 export function createFirestoreGoogleCalendarConnectionRepository(
   store: InstallationStore,
-  digestEnabled = calendarChangeDigestEnabled(loadConfig()),
+  digestEnabled = false,
 ): GoogleCalendarConnectionRepository {
   const digestRef = (ownerId: string) => store.doc('calendarChangeDigests', ownerId);
   const connectionRepository = createGoogleCalendarConnectionRepository({

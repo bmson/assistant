@@ -412,13 +412,28 @@ export type MigrationRuntimeExclusionsV2 = {
   maintenanceCursorPrefixes: ['owner-editor-epoch:'];
 };
 
+export const CALENDAR_DIGEST_RUNTIME_TABLE = 'calendar_change_digests';
+
+export type MigrationRuntimeExclusionsV3 = {
+  version: 3;
+  tables: [...MigrationRuntimeExclusionsV2['tables'], typeof CALENDAR_DIGEST_RUNTIME_TABLE];
+  maintenanceCursorPrefixes: ['owner-editor-epoch:'];
+};
+
 export type MigrationRuntimeExclusions =
   | MigrationRuntimeExclusionsV1
-  | MigrationRuntimeExclusionsV2;
+  | MigrationRuntimeExclusionsV2
+  | MigrationRuntimeExclusionsV3;
 
 export const INSTALLATION_RUNTIME_EXCLUSIONS_V2: MigrationRuntimeExclusionsV2 = {
   version: 2,
   tables: ['owner_editor_operations', ...ESTIMATED_COST_AUTHORITY_TABLES],
+  maintenanceCursorPrefixes: ['owner-editor-epoch:'],
+};
+
+export const INSTALLATION_RUNTIME_EXCLUSIONS_V3: MigrationRuntimeExclusionsV3 = {
+  version: 3,
+  tables: [...INSTALLATION_RUNTIME_EXCLUSIONS_V2.tables, CALENDAR_DIGEST_RUNTIME_TABLE],
   maintenanceCursorPrefixes: ['owner-editor-epoch:'],
 };
 
@@ -518,7 +533,10 @@ function validateRuntimeExclusions(value: unknown): value is MigrationRuntimeExc
         JSON.stringify(OWNER_EDITOR_RUNTIME_EXCLUSIONS_V1.tables)) ||
       (exclusion.version === 2 &&
         JSON.stringify(exclusion.tables) ===
-          JSON.stringify(INSTALLATION_RUNTIME_EXCLUSIONS_V2.tables))) &&
+          JSON.stringify(INSTALLATION_RUNTIME_EXCLUSIONS_V2.tables)) ||
+      (exclusion.version === 3 &&
+        JSON.stringify(exclusion.tables) ===
+          JSON.stringify(INSTALLATION_RUNTIME_EXCLUSIONS_V3.tables))) &&
     Array.isArray(exclusion.maintenanceCursorPrefixes) &&
     exclusion.maintenanceCursorPrefixes.length === 1 &&
     exclusion.maintenanceCursorPrefixes[0] === 'owner-editor-epoch:'

@@ -46,11 +46,17 @@ import { createPostgresToolExecutionRepository } from './tool-execution-reposito
 import { createPostgresVoiceContextRepository } from './voice-context-repository.js';
 import { createPostgresWatchRepository } from './watch-repository.js';
 
-export function createPostgresExecutionPersistence(db: Db): ExecutionPersistence {
+export function createPostgresExecutionPersistence(
+  db: Db,
+  calendarDigestEnabled = false,
+): ExecutionPersistence {
   return {
     driver: 'postgres',
     proactiveCanaries: createPostgresProactiveCanaryRepository(db),
-    googleCalendarConnection: createPostgresGoogleCalendarConnectionRepository(db),
+    googleCalendarConnection: createPostgresGoogleCalendarConnectionRepository(
+      db,
+      calendarDigestEnabled,
+    ),
     listHouseholdCalendarContacts: async (agentId) => {
       if ((await assertPostgresInstallationOwner(db)) !== agentId) return [];
       return createPostgresProfilePeopleReadRepository(db, agentId).listContacts();
