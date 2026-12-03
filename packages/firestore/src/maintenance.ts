@@ -5,6 +5,7 @@ import {
   type EmbeddingSpace,
   type ExpiredDataCounts,
   type MaintenanceRepository,
+  RENEWAL_DIGEST_MESSAGE_PART,
   type Records,
   snapshotEmbeddingSpace,
   toolCallReceiptKeysForReceipt,
@@ -284,6 +285,10 @@ export class FirestoreMaintenanceRepository implements MaintenanceRepository {
       if (
         (row.role === 'user' || row.role === 'assistant') &&
         typeof row.text === 'string' &&
+        !(
+          Array.isArray(row.parts) &&
+          row.parts.some((part) => part?.type === RENEWAL_DIGEST_MESSAGE_PART)
+        ) &&
         !(
           typeof row.channelMessageId === 'string' &&
           (row.channelMessageId.startsWith('visual-qa:') ||
