@@ -1,5 +1,3 @@
-import { loadConfig } from '@assistant/config';
-import { calendarChangeDigestEnabled } from '@assistant/config/google-calendar';
 import {
   applyCalendarDigestObservation,
   calendarDigestAuthority,
@@ -61,7 +59,7 @@ export async function readLockedPostgresHouseholdCalendar(tx: Db, ownerId: strin
 
 export function createPostgresGoogleCalendarConnectionRepository(
   db: Db,
-  digestEnabled = calendarChangeDigestEnabled(loadConfig()),
+  digestEnabled = false,
 ): GoogleCalendarConnectionRepository {
   const readDigest = async (tx: Pick<Db, 'select'>, ownerId: string) => {
     const [row] = await tx

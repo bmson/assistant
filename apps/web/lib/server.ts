@@ -2420,8 +2420,14 @@ function googleCalendarConnectionRuntime() {
     throw new Error('Calendar connection unavailable');
   const repository =
     config.PERSISTENCE_DRIVER === 'firestore'
-      ? createFirestoreGoogleCalendarConnectionRepository(getFirestoreInstallationStore())
-      : createPostgresGoogleCalendarConnectionRepository(getDb());
+      ? createFirestoreGoogleCalendarConnectionRepository(
+          getFirestoreInstallationStore(),
+          calendarChangeDigestEnabled(config),
+        )
+      : createPostgresGoogleCalendarConnectionRepository(
+          getDb(),
+          calendarChangeDigestEnabled(config),
+        );
   return { repository, oauth: googleCalendarOAuthConfig(config) };
 }
 
