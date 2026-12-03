@@ -150,5 +150,7 @@ export { createPostgresToolExecutionRepository } from './tool-execution-reposito
 export { createPostgresVoiceContextRepository } from './voice-context-repository.js';
 export { createPostgresWatchRepository } from './watch-repository.js';
 export * from './weekly-care-plans.js';
+export { createPostgresWeeklySignalAudit } from './weekly-signal-audit.js';
+export { createPostgresWeeklySignalCollection } from './weekly-signal-collection.js';
 export { createPostgresWorkspaceFileLookup } from './workspace-file-lookup.js';
 export * from './write-fence.js';

@@ -8,7 +8,7 @@ function isLoopbackHostname(hostname: string): boolean {
   return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
 }
 
-function hasLocalChatPreview(request: NextRequest, authUrl: string, enabled: boolean): boolean {
+function hasLoopbackWebPreview(request: NextRequest, authUrl: string, enabled: boolean): boolean {
   if (
     process.env.NODE_ENV !== 'development' ||
     !enabled ||
@@ -55,9 +55,14 @@ export function proxy(request: NextRequest) {
     path === '/chat/all' ||
     /^\/chat\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(path);
   const localChatPage =
-    hasLocalChatPreview(request, runtimeConfig.AUTH_URL, runtimeConfig.WEB_APP_PREVIEW_ENABLED) &&
+    hasLoopbackWebPreview(request, runtimeConfig.AUTH_URL, runtimeConfig.WEB_APP_PREVIEW_ENABLED) &&
     chatPage &&
     ['GET', 'HEAD', 'POST'].includes(request.method);
+  // H2 rehearsals use the real owner page behind the local, read-only preview.
+  const localImprovementsRead =
+    path === '/improvements' &&
+    request.method === 'GET' &&
+    hasLoopbackWebPreview(request, runtimeConfig.AUTH_URL, runtimeConfig.WEB_APP_PREVIEW_ENABLED);
   // Browser chat is an owner surface. The page and every action/API still
   // enforce the owner session; this narrow route exception only lets those
   // existing checks run in production.
@@ -155,6 +160,12 @@ export function proxy(request: NextRequest) {
   // Public branding assets must reach Next's static-file handler in either
   // persistence mode, including the isolated shipping-image smoke check.
   if (asset && ['GET', 'HEAD'].includes(request.method)) return NextResponse.next();
+  // This exact page has its own owner check and no mutation actions.
+  if (path === '/improvements/weekly') {
+    return request.method === 'GET'
+      ? NextResponse.next()
+      : Response.json({ error: 'Weekly Improvements is read-only.' }, { status: 405 });
+  }
   if (!path.startsWith('/api/') && !path.startsWith('/_next/') && !asset) {
     if (
       path === '/' ||
@@ -163,6 +174,7 @@ export function proxy(request: NextRequest) {
         !spendingRequestPage &&
         !auditPage &&
         !localChatPage &&
+        !localImprovementsRead &&
         !ownerActivityRead &&
         !ownerActivityAction &&
         !ownerChatPage &&

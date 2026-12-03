@@ -1135,6 +1135,13 @@
       "when": 1795778303562,
       "tag": "0161_pulse_kind_preferences",
       "breakpoints": true
+    },
+    {
+      "idx": 162,
+      "version": "7",
+      "when": 1795778760983,
+      "tag": "0162_weekly_signal_evidence",
+      "breakpoints": true
     }
   ]
 }

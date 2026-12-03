@@ -286,6 +286,8 @@ export interface PulseRepository {
   deliveredSince(agentId: string, since: Date): Promise<number>;
   /** The owner's own ambient daily cap, or null when they set none. */
   ambientDailyCap(agentId: string): Promise<number | null>;
+  /** Current Upcoming events choice, read only for an active weekly audit. */
+  eventLeadDisabled?(agentId: string): Promise<boolean>;
   /** Keys of every moment of this kind already delivered. */
   momentKeys(agentId: string, kind: string): Promise<string[]>;
   recordCalendarRecovery?(

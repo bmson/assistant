@@ -1,6 +1,7 @@
 import {
   type ImprovementActionResult,
   improvementModelChange,
+  isWeeklyAuditProposal,
   type Records,
   validateImprovementModels,
   type WorkspaceImprovementRecord,
@@ -36,7 +37,11 @@ function fromDocument(
     !['open', 'applied', 'dismissed'].includes(String(row.status))
   )
     throw new Error('Invalid owner improvement document');
-  if (row.status !== 'open') return null;
+  if (
+    row.status !== 'open' ||
+    isWeeklyAuditProposal({ kind: String(row.kind), title: String(row.title) })
+  )
+    return null;
   if (
     !['model_role', 'policy', 'prompt', 'note'].includes(String(row.kind)) ||
     typeof row.title !== 'string' ||
@@ -89,7 +94,7 @@ export class FirestoreWorkspaceImprovementRepository implements WorkspaceImprove
     return {
       items: page,
       hasMore: snapshot.size > limit,
-      nextCursor: snapshot.size > limit ? (page.at(-1)?.id ?? null) : null,
+      nextCursor: snapshot.size > limit ? (snapshot.docs[limit - 1]?.get('id') ?? null) : null,
     };
   }
 
@@ -134,6 +139,8 @@ export class FirestoreWorkspaceImprovementRepository implements WorkspaceImprove
       if (!['open', 'applied', 'dismissed'].includes(String(row.status)))
         throw new Error('Invalid improvement proposal status');
 
+      if (isWeeklyAuditProposal({ kind: String(row.kind), title: String(row.title) }))
+        throw new Error('Weekly audit reports are read-only');
       if (row.status !== 'open')
         return {
           outcome: 'already_decided',

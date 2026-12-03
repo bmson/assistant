@@ -129,6 +129,12 @@ export class FirestorePulseRepository implements PulseRepository {
     return result.data().count;
   }
 
+  async eventLeadDisabled(agentId: string): Promise<boolean> {
+    return (
+      await new FirestoreSettingsRepository(this.store, agentId).getDisabledPulseKinds(agentId)
+    ).includes('event-lead');
+  }
+
   async ambientDailyCap(agentId: string): Promise<number | null> {
     const snapshot = await this.store.doc('notificationPrefs', agentId).get();
     if (!snapshot.exists || snapshot.get('agentId') !== agentId) return null;

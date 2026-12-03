@@ -17,6 +17,7 @@ import {
   newsSettingsService,
   newsSettingsWritesAllowed,
   savedPlacesSettingsPorts,
+  weeklyAuditSettings,
 } from '@/lib/server';
 import { projectStandingApprovalPolicy } from '@/lib/standing-approval-view';
 import { btn, Card, PageHeader, PageShell, SectionHeading } from '@/lib/ui';
@@ -29,6 +30,7 @@ import { MobileTokenPanel } from './mobile-token';
 import { NewsPanel } from './news-panel';
 import { SavedPlacesPanel } from './saved-places-panel';
 import { StandingApprovals } from './standing-approvals';
+import { WeeklyAuditControls } from './weekly-audit-controls';
 
 export const metadata = { title: 'Settings' };
 export const dynamic = 'force-dynamic';
@@ -41,24 +43,32 @@ export default async function SettingsPage() {
   const proto = requestHeaders.get('x-forwarded-proto') ?? 'http';
   const serverUrl = host ? `${proto}://${host}` : config.AUTH_URL;
   const token = authMode === 'passkey' ? '' : await getMobileAccessToken();
-  const [settings, homeWeather, savedPlaces, householdCalendarSharing, householdMailSharing, news] =
-    await Promise.all([
-      getWorkspaceSettings(),
-      homeWeatherSettingsPorts()
-        .then(async ({ repository, agentId }) => {
-          const choice = await repository.getHomeWeather(agentId);
-          return choice ? { city: choice.city, enabled: choice.enabled } : null;
-        })
-        .catch(() => undefined),
-      savedPlacesSettingsPorts()
-        .then(({ repository, agentId }) => repository.list(agentId))
-        .catch(() => undefined),
-      householdCalendarProtectionEnabled(config) ? HouseholdCalendarSharing() : null,
-      config.GOOGLE_HOUSEHOLD_MAIL_PREVIEW_ENABLED ? HouseholdMailSharing() : null,
-      newsSettingsService()
-        .then((service) => service.view())
-        .catch(() => undefined),
-    ]);
+  const [
+    settings,
+    homeWeather,
+    savedPlaces,
+    householdCalendarSharing,
+    householdMailSharing,
+    news,
+    audit,
+  ] = await Promise.all([
+    getWorkspaceSettings(),
+    homeWeatherSettingsPorts()
+      .then(async ({ repository, agentId }) => {
+        const choice = await repository.getHomeWeather(agentId);
+        return choice ? { city: choice.city, enabled: choice.enabled } : null;
+      })
+      .catch(() => undefined),
+    savedPlacesSettingsPorts()
+      .then(({ repository, agentId }) => repository.list(agentId))
+      .catch(() => undefined),
+    householdCalendarProtectionEnabled(config) ? HouseholdCalendarSharing() : null,
+    config.GOOGLE_HOUSEHOLD_MAIL_PREVIEW_ENABLED ? HouseholdMailSharing() : null,
+    newsSettingsService()
+      .then((service) => service.view())
+      .catch(() => undefined),
+    weeklyAuditSettings().catch(() => null),
+  ]);
   const leaveTrip = leaveTripsEnabled(config)
     ? await leaveTripSettingsPorts()
         .then(async ({ trips, agentId }) =>
@@ -107,6 +117,20 @@ export default async function SettingsPage() {
           </Card>
         </section>
       )}
+      <section className="grid gap-4 border-t border-edge/70 pt-8 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+        <div className="grid gap-2">
+          <SectionHeading title="Improvements" />
+          <p className="text-sm text-muted">
+            Review weekly missed-signal reports for your authorized calendar.
+          </p>
+        </div>
+        <div>
+          <Link href="/improvements/weekly" className={btn.outline} prefetch={false}>
+            Open weekly Improvements
+          </Link>
+        </div>
+        {audit && <WeeklyAuditControls {...audit} />}
+      </section>
       <section id="connected-tools" className="grid gap-4">
         <SectionHeading title="Connected tools" />
         {mcpConnections ? (

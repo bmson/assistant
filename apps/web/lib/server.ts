@@ -1,12 +1,18 @@
+import { randomUUID } from 'node:crypto';
 import {
   createNewsProfileService,
   type NewsProfileEdit,
 } from '@assistant/application/news-profile';
 import { leaveTripsEnabled } from '@assistant/config';
+import { isModuleEnabled } from '@assistant/config/modules';
 import { createPostgresLeaveTripRepository } from '@assistant/db';
 import { createFirestoreLeaveTripRepository } from '@assistant/firestore';
 import { feedsModule, installOwnerWebModules } from '@assistant/modules/owner-web';
-import { calendarDigestChangeInHorizon } from '@assistant/persistence';
+import {
+  calendarDigestChangeInHorizon,
+  supportedWeeklyAuditPulse,
+  weeklyPulseAccountKey,
+} from '@assistant/persistence';
 import { leaveTripCalendar } from '@assistant/tools/modules/google';
 import composition from '../../../assistant.config.js';
 // Server-only singletons. Cached on globalThis so Next dev hot-reload doesn't
@@ -198,11 +204,14 @@ import {
   createPostgresRecallSurfacingRepository,
   createPostgresResearchAssignmentRepository,
   createPostgresSavedPlacesRepository,
+  createPostgresScheduleRepository,
   createPostgresSchoolRhythmRepository,
   createPostgresSelfRepairRepository,
   createPostgresTaskDiscoveryRepository,
   createPostgresToolExecutionRepository,
   createPostgresWeeklyCarePlanRepository,
+  createPostgresWeeklySignalAudit,
+  createPostgresWeeklySignalCollection,
   type Db,
   documents,
   files,
@@ -232,6 +241,7 @@ import {
   createFirestoreSchoolRhythmRepository,
   createFirestoreSettingsPersistence,
   createFirestoreWeeklyCarePlanRepository,
+  createFirestoreWeeklySignalCollection,
   createInstallationStore,
   FirestoreActiveJobLookup,
   FirestoreApplicationChatPersistence,
@@ -258,6 +268,7 @@ import {
   FirestorePulseMailFeedbackRepository,
   FirestoreRecallFeedbackRepository,
   FirestoreRecallSurfacingRepository,
+  FirestoreScheduleRepository,
   FirestoreSelfRepairRepository,
   FirestoreShellStatusRepository,
   FirestoreSkillMutationRepository,
@@ -301,6 +312,7 @@ import {
   GoogleClient,
   isVerifiedOwnedGoogleCalendar,
   readFamilyOccasionCalendar,
+  weeklyAuditCalendarOptions,
 } from '@assistant/tools/modules/google';
 import {
   GcsWorkspaceStore,
@@ -586,6 +598,14 @@ export async function readPostgresOwnerEditorViewInputs(
     return { ownerId, context, snapshot: { ownerId, identity: null, people: [], corrections: [] } };
   const snapshot = await postgresOwnerEditorViewSnapshot(db, ownerId, input);
   return { ownerId, context, snapshot: { ...snapshot, ownerId } };
+}
+
+export async function listPostgresWeeklyMissedSignalReports() {
+  const db = getDb();
+  const ownerId = await assertPostgresInstallationOwner(db).catch(() => null);
+  return ownerId
+    ? createPostgresWeeklySignalAudit(db).listReports(ownerId, weeklyAuditConfiguredAccountKey())
+    : [];
 }
 
 export function getDb(): Db {
@@ -2977,4 +2997,102 @@ export async function leaveTripSettingsPorts() {
   const { repository } = googleCalendarConnectionRuntime();
   const calendar = leaveTripCalendar(config, { googleCalendarConnection: repository });
   return { agentId, places, trips, calendar };
+}
+
+async function weeklyAuditSettingsPorts() {
+  const config = loadConfig();
+  const firestore = config.PERSISTENCE_DRIVER === 'firestore';
+  if (firestore && validateAgentPersistenceConfig(config).length)
+    throw new Error('Weekly audit owner is unavailable');
+  const db = firestore ? null : getDb();
+  const agentId = db ? await assertPostgresInstallationOwner(db) : config.FIRESTORE_AGENT_ID;
+  const repository = db
+    ? createPostgresWeeklySignalCollection(db)
+    : createFirestoreWeeklySignalCollection(getFirestoreInstallationStore());
+  const accountKey =
+    (isModuleEnabled(config, 'google') || isModuleEnabled(config, 'calendar')) &&
+    config.GOOGLE_OAUTH_CLIENT_SECRET &&
+    weeklyPulseAccountKey(
+      config.ASSISTANT_EMAIL,
+      config.GOOGLE_OAUTH_CLIENT_ID,
+      config.BOT_GOOGLE_REFRESH_TOKEN,
+    );
+  const scheduleRepository = db
+    ? createPostgresScheduleRepository(db)
+    : new FirestoreScheduleRepository(getFirestoreInstallationStore());
+  return {
+    agentId,
+    repository,
+    config,
+    accountKey,
+    pulse: () => scheduleRepository.getByName(agentId, 'pulse').then(supportedWeeklyAuditPulse),
+  };
+}
+
+export async function weeklyAuditSettings() {
+  const { agentId, repository, config, accountKey, pulse } = await weeklyAuditSettingsPorts();
+  const [revision, authority] = await Promise.all([
+    repository.revision(agentId),
+    repository.current(agentId),
+  ]);
+  return {
+    revision,
+    enabled: Boolean(authority),
+    calendarId: accountKey && (await pulse()) ? config.ASSISTANT_EMAIL : null,
+  };
+}
+
+export async function changeWeeklyAuditSettings(input: {
+  revision: string | null;
+  calendarId: string | null;
+}): Promise<boolean> {
+  const { agentId, repository, config, accountKey, pulse } = await weeklyAuditSettingsPorts();
+  if (input.calendarId === null)
+    return repository.change(agentId, input.revision, null, new Date());
+  if (
+    !accountKey ||
+    input.calendarId !== config.ASSISTANT_EMAIL ||
+    input.revision !== (await repository.revision(agentId)) ||
+    (await repository.current(agentId))
+  )
+    return false;
+  const pulseBinding = await pulse();
+  if (!pulseBinding) return false;
+  const client = new GoogleClient({
+    clientId: config.GOOGLE_OAUTH_CLIENT_ID,
+    clientSecret: config.GOOGLE_OAUTH_CLIENT_SECRET,
+    refreshToken: config.BOT_GOOGLE_REFRESH_TOKEN,
+  });
+  const allowed = await weeklyAuditCalendarOptions(
+    client,
+    config.ASSISTANT_EMAIL,
+    async () => input.revision === (await repository.revision(agentId)),
+  );
+  if (!allowed.some((option) => option.id === input.calendarId)) return false;
+  const settings = await getWorkspaceSettings();
+  const now = new Date();
+  return repository.change(
+    agentId,
+    input.revision,
+    {
+      ...pulseBinding,
+      revision: randomUUID(),
+      accountId: accountKey,
+      calendarId: input.calendarId,
+      enrolledAt: now.toISOString(),
+      timeZone: settings.agent.timezone,
+    },
+    now,
+  );
+}
+
+export function weeklyAuditConfiguredAccountKey() {
+  const config = loadConfig();
+  return isModuleEnabled(config, 'google') || isModuleEnabled(config, 'calendar')
+    ? weeklyPulseAccountKey(
+        config.ASSISTANT_EMAIL,
+        config.GOOGLE_OAUTH_CLIENT_ID,
+        config.BOT_GOOGLE_REFRESH_TOKEN,
+      )
+    : null;
 }

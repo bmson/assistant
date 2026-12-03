@@ -1097,6 +1097,11 @@ export function postgresPulseRepository(db: Db): PulseRepository {
         );
       return Number(row?.value ?? 0);
     },
+    async eventLeadDisabled(agentId) {
+      return (await createPostgresSettingsRepository(db).getDisabledPulseKinds(agentId)).includes(
+        'event-lead',
+      );
+    },
     async ambientDailyCap(agentId) {
       const [prefs] = await db
         .select({ cap: notificationPrefs.ambientDailyCap })
@@ -1330,7 +1335,19 @@ export function postgresPulseRepository(db: Db): PulseRepository {
   };
 }
 
+export interface PulseAuditReadback {
+  at: Date;
+  held: boolean;
+  coverage: 'complete' | 'failed' | 'unknown';
+  events: readonly BriefingCalendarEvent[];
+  selected: readonly string[];
+  eventLeadPreference: 'on' | 'off' | 'unknown';
+  disabledKeys: readonly string[];
+  delivery?: { momentKey: string; momentId: string; messageId: string };
+}
+
 export interface PulseDeps {
+  weeklyAuditObserver?: (attempt: PulseAuditReadback) => Promise<void>;
   db: Db;
   calendarReader?: BriefingCalendarReader;
   thanksgivingPackSources?: ThanksgivingPackSources;
@@ -1438,15 +1455,44 @@ export async function runPulse(
       }
     }
 
+    const readEventLeadPreference = async () => {
+      if (!deps.weeklyAuditObserver || !store.eventLeadDisabled) return 'unknown';
+      try {
+        return (await store.eventLeadDisabled(agent.id)) ? 'off' : 'on';
+      } catch {
+        return 'unknown';
+      }
+    };
+    const preferenceBeforeDecision = await readEventLeadPreference();
+    const observe = async (attempt: Omit<PulseAuditReadback, 'at' | 'eventLeadPreference'>) => {
+      if (!deps.weeklyAuditObserver) return;
+      const preferenceAfterDecision = await readEventLeadPreference();
+      await deps
+        .weeklyAuditObserver({
+          ...attempt,
+          at: now,
+          eventLeadPreference:
+            preferenceBeforeDecision === preferenceAfterDecision
+              ? preferenceAfterDecision
+              : 'unknown',
+        })
+        .catch(() => {
+          console.error('Pulse weekly audit evidence could not be recorded');
+        });
+    };
+    const observePacingHold = () =>
+      observe({ held: true, coverage: 'unknown', events: [], selected: [], disabledKeys: [] });
     // Pacing applies to interruptions. The quiet digest is already recorded.
     const gapStart = new Date(now.getTime() - MIN_GAP_MINUTES * 60_000);
     if ((await store.deliveredSince(agent.id, gapStart)) > 0) {
       result.heldBy = 'min-gap';
+      await observePacingHold();
       return result;
     }
     const dayStart = new Date(now.getTime() - 24 * 3600_000);
     if ((await store.deliveredSince(agent.id, dayStart)) >= dailyCap) {
       result.heldBy = 'daily-cap';
+      await observePacingHold();
       return result;
     }
 
@@ -1605,10 +1651,11 @@ export async function runPulse(
           return null;
         })
       : null);
+    const selectedLeads = eventLeadMoments(salient, now, rankingDedupeV2, fenceFixedLeaveLead);
     const candidates: PulseMoment[] = [
       ...packMoments,
       ...(thanksgivingPack ? [thanksgivingPack] : []),
-      ...eventLeadMoments(salient, now, rankingDedupeV2, fenceFixedLeaveLead),
+      ...selectedLeads,
       ...changedCalendarMoments,
       ...mail.map((row) => ({
         ...mailMoment(row, agent.timezone, now),
@@ -1646,12 +1693,37 @@ export async function runPulse(
     // Reconcile only the bounded candidates encountered in this run; do not
     // load an ever-growing history of all calendar moment keys on every diff.
     for (const key of alreadySaidKeys) acknowledgedCalendarKeys.add(key);
+    const auditAttempt: Omit<PulseAuditReadback, 'at' | 'eventLeadPreference'> = {
+      held: heldBy === 'daily-cap' || heldBy === 'min-gap',
+      coverage:
+        calendar?.complete && heldBy !== 'stale-source'
+          ? ('complete' as const)
+          : calendar === null && deps.calendarReader
+            ? ('failed' as const)
+            : ('unknown' as const),
+      events: calendar?.events ?? [],
+      selected: selectedLeads.map((candidate) => candidate.key),
+      disabledKeys,
+    };
     if (!moment || !notice) {
+      await observe(auditAttempt);
       result.heldBy = heldBy;
       await saveCalendarSnapshot(disabledKeys);
       return result;
     }
 
+    await observe({
+      ...auditAttempt,
+      ...(moment.kind === 'event-lead'
+        ? {
+            delivery: {
+              momentKey: moment.key,
+              momentId: notice.momentId,
+              messageId: notice.messageId,
+            },
+          }
+        : {}),
+    });
     const { conversationId } = notice;
     result.suggested = notice.suggestionCreated;
     result.delivered = moment.kind;

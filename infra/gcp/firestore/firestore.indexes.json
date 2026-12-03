@@ -1,6 +1,24 @@
 {
   "indexes": [
     {
+      "collectionGroup": "weeklySignalEvidence",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "agentId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "grantRevision",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "observedAt",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "memoryImportLineage",
       "queryScope": "COLLECTION",
       "fields": [

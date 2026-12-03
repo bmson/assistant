@@ -261,10 +261,14 @@ export class GoogleClient {
     }
   }
 
-  async api<T>(url: string, init: RequestInit = {}): Promise<T> {
+  async api<T>(
+    url: string,
+    init: RequestInit = {},
+    beforeRequest?: () => Promise<void>,
+  ): Promise<T> {
     try {
       return await providerTransaction(init.signal, this.timeoutMs, 'Google', (signal) =>
-        this.apiWithinDeadline<T>(url, { ...init, signal }),
+        this.apiWithinDeadline<T>(url, { ...init, signal }, beforeRequest),
       );
     } catch (error) {
       if (
@@ -279,7 +283,11 @@ export class GoogleClient {
     }
   }
 
-  private async apiWithinDeadline<T>(url: string, init: RequestInit): Promise<T> {
+  private async apiWithinDeadline<T>(
+    url: string,
+    init: RequestInit,
+    beforeRequest?: () => Promise<void>,
+  ): Promise<T> {
     assertGoogleApiUrl(url);
     const method = (init.method ?? 'GET').toUpperCase();
     const retryableRead = method === 'GET' || method === 'HEAD';
@@ -301,6 +309,7 @@ export class GoogleClient {
       headers.set('authorization', `Bearer ${token}`);
 
       await this.opts.tokenProvider?.authorizeRequest?.(url, method);
+      await beforeRequest?.();
       let res: Response;
       try {
         res = await this.fetchWithTimeout(url, { ...init, method, headers });
