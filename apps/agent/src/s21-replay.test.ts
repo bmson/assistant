@@ -13,6 +13,7 @@ import {
   createDb,
   createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
+  emailIngest,
 } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
@@ -39,9 +40,7 @@ const sender = 'clinic@example.test';
 import { type ReplayTick, scoreReplayCase } from './proactive-replay-score.js';
 import { dentistReschedulingReplay, s21Targets, s21Unrelated } from './s21-replay-case.js';
 
-const intakeAt = new Date('2026-11-19T16:00:00Z');
-const sentAt = new Date('2026-11-19T18:00:00Z');
-const pollAt = new Date('2026-11-19T18:20:00Z');
+const localDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' });
 const now = () => new Date();
 const space = {
   provider: 'synthetic',
@@ -100,7 +99,9 @@ async function installation(driver: 'postgres' | 'firestore') {
       id,
       threadId: thread,
       labelIds: labels,
-      internalDate: String(now().getTime() + ++historyId * 1000),
+      internalDate: String(
+        Date.now() - (labels.includes('SENT') ? 1_000 : 60_000) + ++historyId * 10,
+      ),
       payload: {
         mimeType: 'text/plain',
         body: { data: Buffer.from(body).toString('base64url') },
@@ -248,6 +249,10 @@ async function installation(driver: 'postgres' | 'firestore') {
           details: 'Synthetic pre-existing open commitment for the appointment.',
           nextAction: 'Email the clinic about the appointment.',
           status: 'open' as const,
+          dueAt: null,
+          snoozedUntil: null,
+          resolvedAt: null,
+          resolution: null,
           confidence: '1.00',
           contentHash: `s21-existing:${key}`,
           createdAt: now(),
@@ -257,13 +262,25 @@ async function installation(driver: 'postgres' | 'firestore') {
         else await requireStore().doc('commitments', row.id).set(encodeRecord(row));
         return row.id;
       },
-      ingest: (key: string) => persistence.emailSync?.ingestRecord(key),
+      ingest: async (key: string) =>
+        db
+          ? (await db.select().from(emailIngest).where(eq(emailIngest.channelMessageId, key)))[0]
+          : decodeRecord<Records['emailIngest']>(
+              (
+                await requireStore()
+                  .collection('emailIngest')
+                  .where('channelMessageId', '==', key)
+                  .limit(1)
+                  .get()
+              ).docs[0]?.data(),
+            ),
     };
   }
   return {
     stage,
     worker,
     email: owner.email,
+    providerSentAt: (key: string) => new Date(Number(mail.get(key.slice(6))?.internalDate)),
     threadReads: () => [...threadReads],
     notifyCalls: () => notifyCalls,
     writes: () => [...writes],
@@ -282,8 +299,6 @@ for (const driver of ['postgres', 'firestore'] as const) {
   it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
     `scores same-day closure of both S21 commitments on ${driver}`,
     async () => {
-      vi.useFakeTimers({ toFake: ['Date'] });
-      vi.setSystemTime(intakeAt);
       const home = await installation(driver);
       try {
         let worker = await home.worker();
@@ -331,7 +346,6 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const originalMessageIds = requests.map(({ key }) => `<${key.slice(6)}@example.test>`);
         const sentBody =
           'Please reschedule appointment SYN-DENTIST-21 from Tuesday to Thursday. Thursday works for me.';
-        vi.setSystemTime(sentAt);
         const sentKey = home.stage(
           sentBody,
           thread,
@@ -345,8 +359,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
           home.email,
         );
         const sentMessageId = `<${sentKey.slice(6)}@example.test>`;
+        const observedSentAt = home.providerSentAt(sentKey);
         const sentEvidence = `Reply sent. Evidence: ${sentKey} ${sentMessageId}`;
-        vi.setSystemTime(pollAt);
+        const pollAt = now();
         const beforeNotify = home.notifyCalls();
         const sweep = await worker.sweep();
         expect(sweep).toMatchObject({ status: 200 });
@@ -358,7 +373,6 @@ for (const driver of ['postgres', 'firestore'] as const) {
           exactIds.map((id) => (id ? worker.commitment(id) : null)),
         );
 
-        vi.setSystemTime(new Date(+pollAt + 20 * 60_000));
         const repeatNotify = home.notifyCalls();
         const repeat = await worker.sweep();
         expect(repeat).toMatchObject({ status: 200 });
@@ -390,7 +404,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           const visible = !!row && closedIds.has(row.id);
           // The saved Recently closed row is the in-app surface for this moment.
           const elapsedMinutes = row?.resolvedAt
-            ? Math.floor((+new Date(row.resolvedAt) - +sentAt) / 60_000)
+            ? Math.floor((+new Date(row.resolvedAt) - +observedSentAt) / 60_000)
             : -1;
           return {
             name,
@@ -411,7 +425,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
                     elapsedMinutes,
                     durableCard: visible && row.id === commitmentsBefore[index]?.row?.id,
                     durablePushAcknowledged: false,
-                    groundedCard: row.title === commitmentsBefore[index]?.row?.title,
+                    groundedCard:
+                      row.title === commitmentsBefore[index]?.row?.title &&
+                      !!row.resolvedAt &&
+                      localDate.format(new Date(row.resolvedAt)) ===
+                        localDate.format(observedSentAt),
                   },
                 ]
               : [],
@@ -445,7 +463,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             sentKey,
             sentMessageId,
             sentBody,
-            sentAt,
+            sentAt: observedSentAt,
             parent: originalMessageIds[1],
             references: originalMessageIds.slice(0, 2),
             thread,
@@ -464,11 +482,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             { flag: 'wx' },
           );
       } finally {
-        try {
-          await home.close();
-        } finally {
-          vi.useRealTimers();
-        }
+        await home.close();
       }
     },
     90_000,

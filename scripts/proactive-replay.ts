@@ -8,6 +8,7 @@ import {
   scoreReplayKinds,
 } from '../apps/agent/src/proactive-replay-score.js';
 import { dentistReschedulingReplay } from '../apps/agent/src/s21-replay-case.js';
+import { meetingReminderReplay } from '../apps/agent/src/s26-replay-case.js';
 import { personalNewsReplay } from './proactive-replay/s28-replay.fixture.js';
 
 const host = process.env.FIRESTORE_EMULATOR_HOST;
@@ -34,6 +35,7 @@ const expectedReplayIds = [
   ...Object.values(replayCases),
   personalNewsReplay,
   dentistReschedulingReplay,
+  meetingReminderReplay,
 ].map(({ id }) => id);
 const documentedIds = new Set(documentedScenarios.map(({ id }) => id));
 const implementedIds = new Set<string>(
@@ -60,6 +62,7 @@ try {
           'test',
           'apps/agent/src/proactive-replay.test.ts',
           'apps/agent/src/proactive-replay-score.test.ts',
+          'apps/agent/src/s26-replay.test.ts',
           'scripts/proactive-replay/s28-replay.test.ts',
           'apps/agent/src/s21-replay.test.ts',
         ],
@@ -67,7 +70,12 @@ try {
   );
   if (result.error) throw result.error;
   const adapters = ['postgres', 'firestore'].map((adapter) => {
-    const cases = [adapter, `${adapter}-news`, `${adapter}-dentist`].flatMap((file) => {
+    const cases = [
+      adapter,
+      `${adapter}-news`,
+      `${adapter}-meeting-reminder`,
+      `${adapter}-dentist`,
+    ].flatMap((file) => {
       try {
         return JSON.parse(
           readFileSync(join(evidenceDir, `${file}.json`), 'utf8'),
