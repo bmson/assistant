@@ -17,11 +17,14 @@ import {
   type PulseMail,
   type PulseNoticeInput,
   type PulseNoticeOutcome,
+  type PulseRenewalRecheck,
   type PulseRepository,
   practiceChangeFromMail,
+  prepareRenewalDigestNotice,
   pulseBillDueThrough,
   pulseBillMailCandidate,
   pulseDailyCap,
+  RENEWAL_LEDGER_LIMIT,
   type Records,
   type SuggestionRecord,
   securityIncidentId,
@@ -32,6 +35,7 @@ import type {
   DocumentReference,
   DocumentSnapshot,
   QueryDocumentSnapshot,
+  Transaction,
 } from '@google-cloud/firestore';
 import { readFirestoreEmailBillStatus } from './bill-email-evidence.js';
 import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
@@ -67,7 +71,7 @@ function snapshotIdFor(agentId: string, calendarId: string, eventId: string): st
 }
 
 /** UUID-shaped notice identity remains fixed across transaction and task retries. */
-function messageIdFor(agentId: string, momentKey: string): string {
+export function pulseNoticeMessageId(agentId: string, momentKey: string): string {
   const hex = createHash('sha256')
     .update(JSON.stringify(['pulse-notice', agentId, momentKey]))
     .digest('hex');
@@ -109,7 +113,10 @@ export class FirestorePulseRepository implements PulseRepository {
   readonly kind = 'pulse-repository' as const;
   private readonly packs: FirestoreSituationPackReadRepository;
 
-  constructor(readonly store: InstallationStore) {
+  constructor(
+    readonly store: InstallationStore,
+    private readonly recheckRenewal?: PulseRenewalRecheck<Transaction>,
+  ) {
     this.packs = new FirestoreSituationPackReadRepository(store);
   }
 
@@ -502,7 +509,7 @@ export class FirestorePulseRepository implements PulseRepository {
     validatePulseNotice(input);
     const id = proactiveMomentDocumentId(input.agentId, input.moment.key);
     const ref = this.store.doc('proactiveMoments', id);
-    const messageId = messageIdFor(input.agentId, input.moment.key);
+    const messageId = pulseNoticeMessageId(input.agentId, input.moment.key);
     const messageRef = this.store.doc('messages', messageId);
     const coordinationRef = this.store.doc('coordination', `pulse-admission:${input.agentId}`);
     const imported = this.store
@@ -522,7 +529,11 @@ export class FirestorePulseRepository implements PulseRepository {
         throw new Error('Privacy erasure changed during pulse observation');
       // Scope checks also apply to retries and suppressed candidates. Routing
       // resolves a destination without staging a marker or conversation write.
-      const destination = await notices.prepareNoticeInTransaction(tx, input.taskId);
+      const destination = await notices.prepareNoticeInTransaction(
+        tx,
+        input.taskId,
+        input.moment.kind === 'renewal',
+      );
       const [byId, byKey] = await Promise.all([tx.get(ref), tx.get(imported)]);
       for (const existing of [byId, ...byKey.docs]) {
         if (!existing.exists) continue;
@@ -532,6 +543,40 @@ export class FirestorePulseRepository implements PulseRepository {
       }
       // Imported ledger-only claims are inert: their notice history is unknown.
       if (byId.exists || !byKey.empty) return { status: 'already-said' };
+      let notice = input.notice;
+      let summary = input.moment.summary;
+      const recheckRenewal = this.recheckRenewal;
+      if (input.renewalDigest) {
+        if (!recheckRenewal) return { status: 'stale-source' };
+        const owner = await tx.get(this.store.doc('agents', input.agentId));
+        const timeZone = owner.get('timezone');
+        if (owner.get('id') !== input.agentId || typeof timeZone !== 'string')
+          return { status: 'stale-source' };
+        const history = await tx.get(
+          this.store
+            .collection('proactiveMoments')
+            .where('agentId', '==', input.agentId)
+            .where('kind', '==', 'renewal')
+            .select('momentKey', 'summary')
+            .limit(RENEWAL_LEDGER_LIMIT + 1),
+        );
+        if (history.size > RENEWAL_LEDGER_LIMIT) throw new Error('Renewal ledger exceeded bound');
+        const batch = await prepareRenewalDigestNotice(
+          { ...input, renewalDigest: input.renewalDigest },
+          timeZone,
+          history.docs.map((doc) => {
+            const momentKey = doc.get('momentKey');
+            const summary = doc.get('summary');
+            if (typeof momentKey !== 'string' || typeof summary !== 'string')
+              throw new Error('Invalid renewal ledger identity');
+            return { momentKey, summary };
+          }),
+          (fences) => recheckRenewal(tx, { agentId: input.agentId, timeZone }, fences, input.now),
+        );
+        if (batch.status !== 'ready') return batch;
+        notice = batch.notice;
+        summary = batch.summary;
+      }
       if (input.bookingSource) {
         const source = input.bookingSource;
         const snapshot = await tx.get(
@@ -712,7 +757,7 @@ export class FirestorePulseRepository implements PulseRepository {
         id,
         agentId: input.agentId,
         kind: input.moment.kind,
-        summary: input.moment.summary,
+        summary,
         momentKey: input.moment.key,
         pinged: false,
         deliveredAt: input.now,
@@ -743,11 +788,11 @@ export class FirestorePulseRepository implements PulseRepository {
         tx.create(this.store.doc('suggestions', suggestion.id), encodeRecord(suggestion));
       notices.appendNoticeInTransaction(tx, destination, {
         id: messageId,
-        text: input.notice.text,
+        text: notice.text,
         ...(input.taskId ? { taskId: input.taskId } : {}),
         now: input.now,
         extraParts: [
-          ...input.notice.extraParts,
+          ...notice.extraParts,
           ...(suggestion
             ? [
                 {
