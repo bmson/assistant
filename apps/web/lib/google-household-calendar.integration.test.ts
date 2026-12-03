@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { resetConfigForTest } from '@assistant/config';
+import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { createFirestoreGoogleCalendarConnectionRepository } from '@assistant/firestore';
 import {
   GOOGLE_CALENDAR_READ_SCOPE,
@@ -7,6 +7,13 @@ import {
 } from '@assistant/persistence';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GET, PUT } from '@/app/api/mobile/v1/connections/google-calendar/household/route';
+import { detectPersonalReadRequest } from '../../../packages/core/src/workflow/read-intent.js';
+import { responseCardsForFinal } from '../../../packages/core/src/workflow/response-cards.js';
+import { registerAccountAwareCalendarTools } from '../../../packages/tools/src/google/calendar-connection.js';
+import { GoogleClient } from '../../../packages/tools/src/google/client.js';
+import { personalCalendarAccountResolver } from '../../../packages/tools/src/google/personal-calendar-account.js';
+import { ToolRegistry } from '../../../packages/tools/src/registry.js';
+import type { ToolContext } from '../../../packages/tools/src/types.js';
 import { getDb, getFirestoreInstallationStore } from './server';
 
 vi.mock('@/auth', () => ({ isAuthed: vi.fn() }));
@@ -16,19 +23,22 @@ const token = 'synthetic-household-phone-bearer';
 const calendarAccessToken = 'synthetic-personal-calendar-access';
 const types = ['postgres', 'firestore'] as const;
 
-function request(path = '', body?: object, authenticated = true, extended = false) {
+function request(path = '', body?: object, authenticated = true, extended: boolean | '4' = false) {
   return new Request(base + path, {
     method: body ? 'PUT' : 'GET',
     headers: {
       ...(authenticated ? { authorization: `Bearer ${token}` } : {}),
       ...(body ? { 'content-type': 'application/json' } : {}),
-      ...(extended ? { 'x-assistant-household-calendar-version': '2' } : {}),
+      ...(extended
+        ? { 'x-assistant-household-calendar-version': extended === '4' ? '4' : '2' }
+        : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
   });
 }
 
 const v2 = (path = '', body?: object) => request(path, body, true, true);
+const v4 = (path = '', body?: object) => request(path, body, true, '4');
 
 describe.each(types)('household Calendar through mobile routes on %s', (driver) => {
   const loopbackEmulator = /^(?:127\.0\.0\.1|localhost):\d+$/.test(
@@ -157,6 +167,7 @@ describe.each(types)('household Calendar through mobile routes on %s', (driver) 
       let omittedSource: string | undefined;
       const providerCalls: string[] = [];
       let rosterMode: 'ready' | 'truncated' | 'unavailable' = 'ready';
+      let attributionEvent: { title: string; attendees: { email: string }[] } | undefined;
       let duringFamilyRead: (() => Promise<unknown>) | undefined;
       vi.stubGlobal('fetch', async (raw: string, init: RequestInit) => {
         const url = new URL(raw);
@@ -240,7 +251,11 @@ describe.each(types)('household Calendar through mobile routes on %s', (driver) 
           items: [
             {
               id: 'fixture-event',
+              ...(id === family && attributionEvent
+                ? { attendees: attributionEvent.attendees }
+                : {}),
               summary:
+                (id === family ? attributionEvent?.title : undefined) ??
                 purposeSources.find((source) => source.id === id)?.title ??
                 (id === family ? 'Family appointment' : 'Excluded title'),
               start: { dateTime: '2026-11-19T18:00:00Z' },
@@ -537,10 +552,165 @@ describe.each(types)('household Calendar through mobile routes on %s', (driver) 
       }
 
       expect(await (await GET(request())).json()).toMatchObject({ remaining: 0 });
+      const child = {
+        id: randomUUID(),
+        name: 'Fixture Child',
+        emails: ['child@example.test'],
+        relationship: 'child',
+        trust: 'known' as const,
+        identityAuthority: 'owner' as const,
+      };
+      const driverContact = {
+        id: randomUUID(),
+        name: 'Fixture Adult',
+        emails: [],
+        relationship: 'relative',
+        trust: 'known' as const,
+        identityAuthority: 'owner' as const,
+      };
+      const duplicate = { ...child, id: randomUUID(), relationship: '' };
+      const store = driver === 'firestore' ? getFirestoreInstallationStore() : null;
+      const pg = await import('@assistant/db');
+      const { eq } = await import('drizzle-orm');
+      const saveContact = async (person: typeof child) => {
+        if (store) await store.doc('contacts', person.id).set({ ...person, agentId: owner });
+        else await getDb().insert(pg.contacts).values(person);
+      };
+      const removeContact = async (id: string) => {
+        if (store) await store.doc('contacts', id).delete();
+        else await getDb().delete(pg.contacts).where(eq(pg.contacts.id, id));
+      };
+      await saveContact(child);
+      await saveContact(driverContact);
+      try {
+        expect(await (await GET(v4())).json()).not.toHaveProperty('people');
+        vi.stubEnv('GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED', 'true');
+        resetConfigForTest();
+        const baseBefore = await repository.get(owner);
+        const update = async (body: object) => {
+          const result = await PUT(v4('', { connectionId, revision: currentRevision, ...body }));
+          expect(result.status, await result.clone().text()).toBe(200);
+          const view = await result.json();
+          currentRevision = view.revision;
+          return view;
+        };
+        await update({ contactId: child.id, role: 'child' });
+        await update({ contactId: driverContact.id, role: 'caregiver' });
+        const saved = await update({
+          choices: stored.map((choice) =>
+            choice.id === family
+              ? {
+                  ...choice,
+                  subjectContactIds: [child.id],
+                  attendeeSubjectIdentities: [{ contactId: child.id, emails: child.emails }],
+                  usualDriver: { subjectId: child.id, driverId: driverContact.id },
+                }
+              : choice,
+          ),
+        });
+        expect(await repository.get(owner)).toEqual(baseBefore);
+        expect(await (await GET(v4())).json()).toEqual(saved);
+        expect(saved.calendars).toContainEqual(
+          expect.objectContaining({
+            id: family,
+            subjectContactIds: [child.id],
+            usualDriverEligible: true,
+          }),
+        );
+
+        const persistence = store
+          ? (await import('@assistant/firestore')).createFirestoreExecutionPersistence(
+              store,
+              owner,
+              {
+                provider: 'openai',
+                model: 'text-embedding-3-small',
+                dimensions: 1536,
+                revision: '1',
+              },
+            )
+          : pg.createPostgresExecutionPersistence(getDb());
+        const personalAccount = personalCalendarAccountResolver(loadConfig(), persistence);
+        if (!personalAccount) throw new Error('Expected the personal Calendar resolver');
+        const registry = registerAccountAwareCalendarTools(
+          new ToolRegistry(),
+          {
+            client: new GoogleClient({ clientId: '', clientSecret: '', refreshToken: '' }),
+            ownerEmail: 'personal@example.test',
+            botEmail: '',
+            personalAccount,
+          },
+          { readOnly: true },
+        );
+        const tool = registry.get('calendar.list_events')?.tool;
+        const requestText = 'What does my calendar look like today?';
+        const readRequest = detectPersonalReadRequest([{ role: 'user', content: requestText }], {
+          now: new Date('2026-11-19T17:00:00Z'),
+          timeZone: 'America/Los_Angeles',
+        });
+        const args = readRequest?.timeWindow;
+        if (!tool || !args || !readRequest) throw new Error('Expected the ordinary Calendar read');
+        async function agenda() {
+          if (!tool || !args || !readRequest)
+            throw new Error('Expected the ordinary Calendar read');
+          providerCalls.length = 0;
+          const result = await tool.execute(args, {
+            agentId: owner,
+            trust: 'owner',
+          } as ToolContext);
+          expect(providerCalls.sort()).toEqual(
+            ['roster', `events:${family}`, `busy:${work}`].sort(),
+          );
+          expect(JSON.stringify(result)).not.toContain('Private work title');
+          return JSON.stringify(
+            responseCardsForFinal({
+              readRequest,
+              requestText,
+              evidence: [{ toolName: 'calendar.list_events', args, status: 'succeeded', result }],
+            }),
+          );
+        }
+        attributionEvent = {
+          title: 'Fixture Child – Practice',
+          attendees: [{ email: child.emails[0] as string }],
+        };
+        const preview = await (await GET(v4(window(currentRevision)))).json();
+        expect(preview.rows[0]).toMatchObject({
+          subjectLabel: child.name,
+          usualDriverLabel: driverContact.name,
+        });
+        expect(JSON.stringify(preview)).not.toContain(child.emails[0]);
+        const attributed = await agenda();
+        expect(attributed).toContain('"state":"attributed"');
+        expect(attributed).toContain('"title_prefix"');
+        expect(attributed).toContain('"attendee"');
+        expect(attributed).toContain('"calendar"');
+
+        await saveContact(duplicate);
+        expect((await (await GET(v4(window(currentRevision)))).json()).rows[0]).toMatchObject({
+          subjectLabel: 'Conflicting evidence',
+        });
+        expect(await agenda()).toContain('"state":"conflict"');
+        await removeContact(duplicate.id);
+        await update({ clearBindingsFor: [family] });
+        attributionEvent = {
+          title: 'Unlabelled appointment',
+          attendees: [{ email: child.emails[0] as string }],
+        };
+        expect((await (await GET(v4(window(currentRevision)))).json()).rows[0]).toMatchObject({
+          subjectLabel: 'Unknown',
+        });
+        expect(await agenda()).toContain('"state":"unknown"');
+        expect(await repository.get(owner)).toEqual(baseBefore);
+      } finally {
+        await removeContact(duplicate.id);
+        await removeContact(child.id);
+        await removeContact(driverContact.id);
+      }
       await repository.disconnect(owner);
       expect((await repository.get(owner))?.household).toBeUndefined();
       expect((await GET(request())).status).toBe(503);
     },
-    30_000,
+    120_000,
   );
 });
