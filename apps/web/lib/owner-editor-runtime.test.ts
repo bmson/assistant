@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   pgRepository: vi.fn(),
   getStore: vi.fn(),
   getRouter: vi.fn(),
+  getFirestoreOwnerEditorEmbedding: vi.fn(),
   validateFirestore: vi.fn(),
   parseEmbeddingSpace: vi.fn(),
   createFirestoreStorage: vi.fn(),
@@ -41,6 +42,7 @@ vi.mock('@/lib/server', () => ({
   getDb: mocks.getDb,
   getFirestoreInstallationStore: mocks.getStore,
   getRouter: mocks.getRouter,
+  getFirestoreOwnerEditorEmbedding: mocks.getFirestoreOwnerEditorEmbedding,
 }));
 vi.mock('@assistant/firestore', () => ({
   createFirestoreOwnerEditorDomainStorage: mocks.createFirestoreStorage,
@@ -287,6 +289,74 @@ describe('owner editor runtime composition boundary', () => {
     expect(mocks.createPostgresDomain).not.toHaveBeenCalled();
     expect(mocks.prepare).not.toHaveBeenCalled();
     expect(mocks.commit).not.toHaveBeenCalled();
+  });
+
+  it('applies a Firestore note removal without opening a model service or PostgreSQL', async () => {
+    mocks.config = postgresConfig({ PERSISTENCE_DRIVER: 'firestore', FIRESTORE_AGENT_ID: ownerId });
+    const command = 'remove_owner_memory';
+    const issued = issueOwnerEditorFormGrant({
+      context: { ownerId, epoch, privacyGeneration: 'runtime-fixture-generation' },
+      session,
+      command,
+      targetId,
+      secret,
+      now,
+    });
+    mocks.reserve.mockImplementationOnce(async (scope: OwnerEditorScope) => ({
+      kind: 'claimed',
+      claim: {
+        scope,
+        requestHash: 'a'.repeat(64),
+        claimToken: '55555555-5555-4555-8555-555555555555',
+        claimExpiresAt: new Date(now + 60_000),
+        statusVersion: 1,
+      },
+    }));
+    mocks.commit.mockResolvedValueOnce({
+      version: 1,
+      authority: 'operation_receipt',
+      command,
+      outcome: 'saved',
+      operationId: issued.operationId,
+      requestHash: 'a'.repeat(64),
+      statusVersion: 2,
+      ids: { memoryId: targetId },
+      revision: 'b'.repeat(64),
+    } satisfies OwnerEditorReply);
+    const path = '/api/profile/knowledge/memory';
+    const response = await handleOwnerEditorRequest(
+      new Request(origin + path, {
+        method: 'POST',
+        headers: {
+          origin,
+          'content-type': 'application/json',
+          'x-editor-session-scope': session.formSessionScope,
+          'x-editor-form-scope': issued.issuedOperationHandle,
+        },
+        body: JSON.stringify({
+          version: 1,
+          intent: 'apply',
+          command,
+          operationId: issued.operationId,
+          memoryId: targetId,
+          expectedContentHash: 'a'.repeat(64),
+          expectedMemoryRevision: 'b'.repeat(64),
+          expectedImpactRevision: 'c'.repeat(64),
+        }),
+      }),
+      path,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      authority: 'operation_receipt',
+      operationId: issued.operationId,
+      outcome: 'saved',
+    });
+    expect(mocks.createFirestoreDomain).toHaveBeenCalledOnce();
+    expect(mocks.getDb).not.toHaveBeenCalled();
+    expect(mocks.getRouter).not.toHaveBeenCalled();
+    expect(mocks.getFirestoreOwnerEditorEmbedding).not.toHaveBeenCalled();
   });
 
   it('reserves before router/domain preparation and commits only after preparation', async () => {

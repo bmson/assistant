@@ -23,6 +23,7 @@ import {
   createPostgresOwnerEditorOperationRepository,
   getDb,
   getFirestoreInstallationStore,
+  getFirestoreOwnerEditorEmbedding,
   getRouter,
 } from './server';
 
@@ -88,7 +89,10 @@ export async function handleOwnerEditorRequest(
               scope.ownerId,
               parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
             ),
-            router: getRouter(),
+            router: {
+              embeddingSpace: () => getFirestoreOwnerEditorEmbedding().embeddingSpace(),
+              embed: (texts) => getFirestoreOwnerEditorEmbedding().embed(texts),
+            },
           }),
         );
         return run({
