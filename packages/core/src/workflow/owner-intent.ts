@@ -3,11 +3,19 @@ import { emailProvenanceText, isForwardedIngest } from '../email-provenance.js';
 import type { ClarificationContinuation, Trust } from '../events.js';
 import type { ResolvedReadIntent } from './active-read-intent.js';
 import type { OwnerCalendarScope } from './calendar-scope.js';
+import { contactAliasChatTool } from './contact-alias-chat.js';
 import {
   explicitlyDisallowsTools,
   isConversationLocalContext,
 } from './conversation-local-context.js';
-import { detectFutureWatchIntent } from './future-watch-intent.js';
+import { detectFutureWatchIntent, namedWatchCancellation } from './future-watch-intent.js';
+
+export {
+  detectFutureWatchIntent,
+  namedWatchCancellation,
+  normalizeWatchTopic,
+} from './future-watch-intent.js';
+
 import { detectLiveLookup } from './live-lookup.js';
 import { occasionMutationTool } from './occasion-correction.js';
 import { detectPersonalReadRequest } from './read-intent.js';
@@ -659,6 +667,7 @@ function scopesFor(text: string): OwnerIntentScope[] {
   // present-state questions, so quoted mail or a historical watch cannot grant
   // this scope.
   if (detectFutureWatchIntent(text)) scopes.add('watch_create');
+  if (namedWatchCancellation(text)) scopes.add('personal_write');
   const sendVerbs = '(?:send|email|reply|text|message|invite|respond|rsvp|forward|contact)';
   if (ownerRequestedPhoneCall(text)) scopes.add('phone_call');
   if (affirmativeAction(text, sendVerbs) || orderedReadThenSend(text, sendVerbs))
@@ -934,7 +943,13 @@ export function extractOwnerIntent(input: {
   }
   const authored = split.authored;
   const scopes = scopesFor(authored);
-  if (occasionMutationTool(authored) && !scopes.includes('memory_write'))
+  const aliases = contactAliasChatTool(authored);
+  if (aliases === 'contacts.aliases' && !scopes.includes('private_read'))
+    scopes.push('private_read');
+  if (
+    (occasionMutationTool(authored) || aliases === 'contacts.update') &&
+    !scopes.includes('memory_write')
+  )
     scopes.push('memory_write');
   const sourceActor = split.external ? 'mixed' : 'owner';
   const requestKind =
