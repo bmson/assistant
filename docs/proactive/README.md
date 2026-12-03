@@ -144,7 +144,7 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | F7  | Relative dates in every calendar and mail path                         | 2     | S    | —          | done (holiday dates and school searches on both stores)       |
 | G1  | Sensitive-topic filter                                                 | 4     | M    | —          | booking lookup and routine briefing privacy implemented       |
 | G2  | Health data minimization                                               | 4     | M    | —          | open                                                          |
-| G3  | Permissions live in policy, not memory                                 | 5     | S    | —          | open · Firestore route repair staged                                                          |
+| G3  | Permissions live in policy, not memory                                 | 5     | S    | —          | open · Firestore route repair staged                          |
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | open                                                          |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | in progress (6 of 28 measured on both drivers)                |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | open                                                          |
