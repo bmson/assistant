@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   decodeMobileWorkspaceCursor,
   encodeMobileWorkspaceCursor,
@@ -127,24 +127,31 @@ describe('mobile workspace page cursors', () => {
     );
   });
 
-  it('pages real PostgreSQL skill rows through the server composition with exact continuation', async () => {
-    if (!process.env.ASSISTANT_TEST_TARGET_TOKEN)
-      throw new Error('Requires the isolated test database allocator');
-    const db = getDb();
+  describe('PostgreSQL skill paging through the server composition', () => {
     const ids = Array.from({ length: 5 }, () => randomUUID()).sort();
-    const ownerRows = await db.$client.unsafe('SELECT id FROM agents ORDER BY id LIMIT 1');
-    const ownerId = String(ownerRows[0]?.id ?? '');
-    if (!ownerId) throw new Error('The isolated database seed is missing its owner');
+    let db: ReturnType<typeof getDb> | undefined;
 
-    try {
-      for (const id of ids) {
-        await db.$client.unsafe(
-          `INSERT INTO skills (id, agent_id, name, steps, origin_trust, owner_authored)
-           VALUES ($1, $2, $3, $4, 'owner', true)`,
-          [id, ownerId, `API-09 page ${id}`, 'safe test row'],
-        );
-      }
+    beforeAll(async () => {
+      if (!process.env.ASSISTANT_TEST_TARGET_TOKEN)
+        throw new Error('Requires the isolated test database allocator');
+      db = getDb();
+      const ownerRows = await db.$client.unsafe('SELECT id FROM agents ORDER BY id LIMIT 1');
+      const ownerId = String(ownerRows[0]?.id ?? '');
+      if (!ownerId) throw new Error('The isolated database seed is missing its owner');
 
+      await db.$client.unsafe(
+        `INSERT INTO skills (id, agent_id, name, steps, origin_trust, owner_authored)
+         SELECT id, $2, 'API-09 page ' || id::text, 'safe test row', 'owner', true
+         FROM unnest($1::uuid[]) AS fixture(id)`,
+        [ids, ownerId],
+      );
+    }, 30_000);
+
+    afterAll(async () => {
+      await db?.$client.unsafe('DELETE FROM skills WHERE id = ANY($1::uuid[])', [ids]);
+    });
+
+    it('pages real PostgreSQL skill rows through the server composition with exact continuation', async () => {
       const fixtureIds = new Set<string>(ids);
       const collected: string[] = [];
       let cursor: string | null = null;
@@ -169,9 +176,7 @@ describe('mobile workspace page cursors', () => {
       }
       expect(collected).toEqual(ids);
       expect(new Set(collected).size).toBe(ids.length);
-    } finally {
-      for (const id of ids) await db.$client.unsafe('DELETE FROM skills WHERE id = $1', [id]);
-    }
+    });
   });
 
   it('pages more than one source batch through the PostgreSQL import server composition', async () => {
