@@ -1,3 +1,8 @@
+import {
+  detectFutureWatchIntent,
+  namedWatchCancellation,
+  normalizeWatchTopic,
+} from '@assistant/core/workflow/owner-intent';
 import { createPostgresWatchRepository } from '@assistant/db';
 import type { WatchRepository } from '@assistant/persistence';
 import { z } from 'zod';
@@ -40,6 +45,11 @@ export const emailWatchMatchSchema = z.object({
 
 export type EmailWatchMatch = z.infer<typeof emailWatchMatchSchema>;
 
+const topicWatchMatchSchema = z.object({
+  mode: z.literal('topic'),
+  topic: z.string().trim().min(3).max(100),
+});
+
 export interface EmailWatchCandidate {
   from: string;
   subject: string;
@@ -47,12 +57,17 @@ export interface EmailWatchCandidate {
 }
 
 /**
- * Pure, deterministic match test — no DB, no model. A watch fires only when the
- * (already authenticated) sender is one the owner named, and — if the owner set
- * keywords — at least one keyword appears in the subject/body. Untrusted content
- * is compared, never interpreted.
+ * Compare already authenticated mail against the saved phrase or sender rule.
+ * Topic and sender matching use the subject/body as plain text.
  */
 export function emailWatchMatches(match: unknown, input: EmailWatchCandidate): boolean {
+  if ((match as { mode?: unknown } | null)?.mode === 'topic') {
+    const parsed = topicWatchMatchSchema.safeParse(match);
+    if (!parsed.success) return false;
+    const phrase = normalizeWatchTopic(parsed.data.topic).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${phrase}(?![\\p{L}\\p{N}])`, 'u');
+    return [input.subject, input.body].some((value) => pattern.test(normalizeWatchTopic(value)));
+  }
   const parsed = emailWatchMatchSchema.safeParse(match);
   if (!parsed.success) return false;
   const from = input.from.trim().toLowerCase();
@@ -65,29 +80,53 @@ export function emailWatchMatches(match: unknown, input: EmailWatchCandidate): b
   return true;
 }
 
-const createSchema = z.object({
-  name: z.string().trim().min(1).max(120),
-  expectedSenderEmails: z
-    .array(z.string().trim().toLowerCase().email())
-    .min(1)
-    .max(10)
-    .transform((values) => [...new Set(values)]),
-  keywords: z
-    .array(z.string().trim().min(1).max(100))
-    .max(10)
-    .optional()
-    .transform((values) =>
-      values?.length ? [...new Set(values.map((value) => value.toLowerCase()))] : undefined,
-    ),
-  /**
-   * notify (default): ping the owner when matching mail arrives. suggest: also
-   * draft a one-tap next step from the message. Neither tier takes an outward
-   * action on its own — accepting a suggestion runs the normal approval path.
-   */
-  tier: z.enum(['notify', 'suggest']).default('notify'),
-  expiresInDays: z.number().int().min(1).max(MAX_WATCH_DAYS).default(DEFAULT_WATCH_DAYS),
-  maxFires: z.number().int().min(1).max(MAX_FIRES_CAP).optional(),
-});
+const createSchema = z
+  .object({
+    mode: z.enum(['sender', 'topic']).optional(),
+    topic: topicWatchMatchSchema.shape.topic.optional(),
+    name: z.string().trim().min(1).max(120),
+    expectedSenderEmails: z
+      .array(z.string().trim().toLowerCase().email())
+      .min(1)
+      .max(10)
+      .optional()
+      .transform((values) => (values ? [...new Set(values)] : undefined)),
+    keywords: z
+      .array(z.string().trim().min(1).max(100))
+      .max(10)
+      .optional()
+      .transform((values) =>
+        values?.length ? [...new Set(values.map((value) => value.toLowerCase()))] : undefined,
+      ),
+    /**
+     * notify (default): ping the owner when matching mail arrives. suggest: also
+     * draft a one-tap next step from the message. Neither tier takes an outward
+     * action on its own — accepting a suggestion runs the normal approval path.
+     */
+    tier: z.enum(['notify', 'suggest']).default('notify'),
+    expiresInDays: z.number().int().min(1).max(MAX_WATCH_DAYS).default(DEFAULT_WATCH_DAYS),
+    maxFires: z.number().int().min(1).max(MAX_FIRES_CAP).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.mode === 'topic') {
+      if (
+        !value.topic ||
+        value.expectedSenderEmails ||
+        value.keywords ||
+        value.tier === 'suggest'
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Topic mode needs one topic, no sender or keyword filters, and the notify tier.',
+        });
+      }
+    } else if (!value.expectedSenderEmails || value.topic) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Sender mode needs named senders. Use topic mode for a topic.',
+      });
+    }
+  });
 
 const createWebSchema = z
   .object({
@@ -118,7 +157,15 @@ const listSchema = z.object({
   status: z.enum(['active', 'fired', 'expired', 'cancelled']).optional(),
 });
 
-const cancelSchema = z.object({ watchId: z.string().uuid() });
+const cancelSchema = z
+  .object({
+    watchId: z.string().uuid().optional(),
+    query: z.string().trim().min(1).max(120).optional(),
+  })
+  .refine(
+    (value) => Boolean(value.watchId) !== Boolean(value.query),
+    'Provide one watch ID or name query',
+  );
 
 function matchSummary(match: EmailWatchMatch): string {
   const senders = match.expectedSenderEmails.join(', ');
@@ -152,23 +199,41 @@ export function registerWatchTools(
     {
       name: 'watch.create',
       description:
-        'Watch the bot inbox for future email from specific senders and notify the owner when it arrives ("tell me if X emails me"). Only authenticated mail from the named senders fires it; optional keywords further narrow it to messages mentioning any of them. tier "notify" (default) pings the owner; tier "suggest" also drafts a one-tap next step from the message for the owner to accept or dismiss. Neither tier sends, replies, or takes any outward action by itself. Autonomous; no approval needed.',
+        'For an explicit owner-selected inbox topic, use mode topic with the exact topic phrase, no sender or keyword arguments, and tier notify. Authenticated email matches the phrase in the subject or body. Otherwise watch the bot inbox for future email from specific senders and notify the owner when it arrives ("tell me if X emails me"). Only authenticated mail from the named senders fires it; optional keywords further narrow it to messages mentioning any of them. tier "notify" (default) pings the owner; tier "suggest" also drafts a one-tap next step from the message for the owner to accept or dismiss. Neither tier sends, replies, or takes any outward action by itself. Autonomous; no approval needed.',
       inputSchema: createSchema,
       risk: 'autonomous',
       acceptsUntrustedInput: false,
       execute: async (args, ctx) => {
         const expiresAt = new Date(ctx.now().getTime() + args.expiresInDays * 24 * 60 * 60_000);
-        const match: EmailWatchMatch = {
-          expectedSenderEmails: args.expectedSenderEmails,
+        const ownerTopic =
+          ctx.ownerIntent && detectFutureWatchIntent(ctx.ownerIntent.ownerAuthoredText)?.topic;
+        const topicMode = args.mode === 'topic';
+        if (ownerTopic && !topicMode)
+          throw new Error('Use topic mode for this owner-selected inbox topic');
+        if (
+          topicMode &&
+          (ctx.trust !== 'owner' ||
+            ctx.tainted ||
+            !ctx.conversationId ||
+            !ctx.ownerIntent?.authorizedScopes.includes('watch_create') ||
+            !ownerTopic ||
+            !args.topic ||
+            normalizeWatchTopic(ownerTopic) !== normalizeWatchTopic(args.topic))
+        )
+          throw new Error('Topic mode requires an exact owner-selected inbox topic');
+        const senderMatch: EmailWatchMatch = {
+          expectedSenderEmails: args.expectedSenderEmails ?? [],
           keywords: args.keywords,
         };
+        const topic = topicMode ? ownerTopic : undefined;
+        const match = topic ? { mode: 'topic' as const, topic } : senderMatch;
 
         const record = await watchesFor(ctx).create({
           agentId: ctx.agentId,
           conversationId: ctx.conversationId,
           kind: 'email',
           tier: args.tier,
-          name: args.name,
+          name: topic ?? args.name,
           match,
           maxFires: args.maxFires ?? null,
           expiresAt,
@@ -177,9 +242,11 @@ export function registerWatchTools(
           watchId: record.id,
           name: record.name,
           tier: record.tier,
-          matching: matchSummary(match),
-          expectedSenderEmails: match.expectedSenderEmails,
-          keywords: match.keywords ?? [],
+          matching: topic ? `Email containing “${topic}”` : matchSummary(senderMatch),
+          ...(topic ? { mode: 'topic', topic } : {}),
+          expectedSenderEmails: senderMatch.expectedSenderEmails,
+          keywords: senderMatch.keywords ?? [],
+
           maxFires: record.maxFires,
           expiresAt: record.expiresAt.toISOString(),
           status: record.status,
@@ -200,6 +267,8 @@ export function registerWatchTools(
       risk: 'autonomous',
       acceptsUntrustedInput: false,
       execute: async (args, ctx) => {
+        if (ctx.ownerIntent && detectFutureWatchIntent(ctx.ownerIntent.ownerAuthoredText)?.topic)
+          throw new Error('The current owner requested an inbox topic watch');
         // Fail fast on a credentialed / non-http(s) / odd-port URL; the full
         // private-address guard re-runs on every poll inside fetchPublicWebPage.
         validateWebUrl(new URL(args.url));
@@ -244,7 +313,7 @@ export function registerWatchTools(
     {
       name: 'watch.list',
       description:
-        "List the owner's watches — inbox watches (senders/keywords) and web watches (url/mode/pattern), with their fire count, last fire, expiry, and status. Use this before cancelling or explaining a watch.",
+        "List the owner's watches — inbox watches (owner topic or senders/keywords) and web watches (url/mode/pattern), with their fire count, last fire, expiry, and status. Use this before cancelling or explaining a watch.",
       inputSchema: listSchema,
       risk: 'autonomous',
       acceptsUntrustedInput: false,
@@ -253,12 +322,15 @@ export function registerWatchTools(
         return {
           watches: rows.map((row) => {
             const email = row.kind === 'email' ? emailWatchMatchSchema.safeParse(row.match) : null;
+            const topic = row.kind === 'email' ? topicWatchMatchSchema.safeParse(row.match) : null;
             const web = row.kind === 'web' ? parseWebWatchMatch(row.match) : null;
-            const matching = email?.success
-              ? matchSummary(email.data)
-              : web
-                ? describeWebWatch(web)
-                : '(unreadable match)';
+            const matching = topic?.success
+              ? `Email containing “${topic.data.topic}”`
+              : email?.success
+                ? matchSummary(email.data)
+                : web
+                  ? describeWebWatch(web)
+                  : '(unreadable match)';
             return {
               watchId: row.id,
               name: row.name,
@@ -269,7 +341,9 @@ export function registerWatchTools(
               expectedSenderEmails: email?.success ? email.data.expectedSenderEmails : [],
               keywords: email?.success ? (email.data.keywords ?? []) : [],
               url: web?.url ?? null,
-              mode: web?.mode ?? null,
+              mode: topic?.success ? 'topic' : (web?.mode ?? null),
+              ...(topic?.success ? { topic: topic.data.topic } : {}),
+              conversationId: row.conversationId,
               pattern: web?.pattern ?? null,
               fireCount: row.fireCount,
               maxFires: row.maxFires,
@@ -288,14 +362,58 @@ export function registerWatchTools(
     {
       name: 'watch.cancel',
       description:
-        'Cancel one active watch (inbox or web) by id so it stops notifying. Only an active watch can be cancelled; an already-expired, exhausted, or cancelled watch is reported as-is.',
+        'Cancel one active watch (inbox or web) so it stops notifying. For a named owner request use query with the owner’s phrase. It is resolved against the saved active watches; ambiguous names make no change. Otherwise use its watch ID. Only an active watch can be cancelled; an already-expired, exhausted, or cancelled watch is reported as-is.',
       inputSchema: cancelSchema,
       risk: 'autonomous',
       acceptsUntrustedInput: false,
       execute: async (args, ctx) => {
-        const result = await watchesFor(ctx).cancel(ctx.agentId, args.watchId, ctx.now());
+        const repository = watchesFor(ctx);
+        const explicitName =
+          ctx.ownerIntent && namedWatchCancellation(ctx.ownerIntent.ownerAuthoredText);
+        let watchId = args.watchId;
+        let matchedName: string | undefined;
+        if (args.query || explicitName) {
+          if (
+            ctx.trust !== 'owner' ||
+            ctx.tainted ||
+            !explicitName ||
+            (args.query && normalizeWatchTopic(args.query) !== normalizeWatchTopic(explicitName))
+          ) {
+            throw new Error('Use the watch name in the current owner cancellation request');
+          }
+          const now = ctx.now();
+          const rows = await repository.list(ctx.agentId, 'active', 100);
+          if (rows.length >= 100) return { cancelled: false, reason: 'lookup_limit' };
+          const active = rows.filter((row) => row.expiresAt > now);
+          const query = normalizeWatchTopic(explicitName);
+          const exact = active.filter(
+            (row) => row.id === query || normalizeWatchTopic(row.name) === query,
+          );
+          const matches = exact.length
+            ? exact
+            : active.filter((row) => ` ${normalizeWatchTopic(row.name)} `.includes(` ${query} `));
+          if (matches.length > 1)
+            return {
+              cancelled: false,
+              reason: 'ambiguous',
+              query: explicitName,
+              matches: matches.map((row) => ({ name: row.name, watchId: row.id })),
+            };
+          const target = matches[0];
+          if (!target || (watchId && watchId !== target.id)) {
+            return { cancelled: false, reason: 'not_found', query: explicitName };
+          }
+          watchId = target.id;
+          matchedName = target.name;
+        }
+        if (!watchId) throw new Error('watch not found');
+        const result = await repository.cancel(ctx.agentId, watchId, ctx.now());
         if (!result) throw new Error('watch not found');
-        return { watchId: args.watchId, ...result };
+        return {
+          watchId,
+          ...result,
+          ...(matchedName ? { name: matchedName, query: explicitName } : {}),
+        };
       },
     },
     { privateWrite: true },

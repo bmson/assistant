@@ -79,10 +79,10 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | A3  | Outage watchdog and "while I was away" digest                          | 0     | M    | H4         | in review (outage alert and recovery by source receipt time)  |
 | A4  | Stop mirroring secondary-chat replies into the primary chat            | 0     | M    | —          | in review (private push and Firestore Notifications)          |
 | A5  | Checklist dedupe ignores trailing punctuation                          | 0     | S    | —          | in review                                                     |
-| A6  | Guard against promises without a tool call                             | 2     | M    | —          | in review (permanent deletion claims checked)                 |
+| A6  | Guard against promises without a tool call                             | 2     | M    | —          | done (action replies checked against saved results)           |
 | A7  | Self-repair cadence respects its daily limit                           | 0     | S    | —          | in review (keep follow-ups due at the daily dispatch limit)   |
-| A8  | Truthful "Needs you" count; archive needs_attention in Firestore       | 1     | M    | —          | in review (consistent counts and attention archival)          |
-| A9  | Firestore parity for every route the phone calls                       | 1     | M    | —          | in review (native route and method checks)                    |
+| A8  | Truthful "Needs you" count; archive needs_attention in Firestore       | 1     | M    | —          | done (matching inbox counts and Firestore attention archival) |
+| A9  | Firestore parity for every route the phone calls                       | 1     | M    | —          | done (iPhone route and method contract)                       |
 | A10 | Retire `morning-brief` in Firestore                                    | 0     | S    | —          | in review                                                     |
 | A11 | Email pipeline: verify #910, census, stall alert                       | 0     | M    | —          | in review (forwarded extraction, census and stall alerts)     |
 | A12 | Isolate QA from production; purge QA data                              | 1     | M    | —          | in review (owned disposable smoke target and QA inventory)    |
@@ -91,7 +91,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | A15 | Each turn answers its own message                                      | 0     | M    | —          | in review (originating turns and independent read requests)   |
 | A16 | Weather plausibility                                                   | 0     | S    | —          | in review (daily, current and hourly snow evidence)           |
 | A17 | Texts only for urgent items                                            | 0     | S    | —          | in review (urgent SMS quota and retry checks)                 |
-| B1  | Calendar connection health and warning                                 | 1     | S    | —          | in progress (scheduled grant check)                           |
+| B1  | Calendar connection health and warning                                 | 1     | S    | —          | in progress (read-only reconnect merged, owner warning open)  |
 | B2  | Household calendar setup and classification                            | 1     | M    | B1         | Household, Work, School, Activity, Holidays and Ignore        |
 | B3  | Reliable iPhone calendar snapshots                                     | 1     | M    | —          | open                                                          |
 | B4  | iPhone Contacts import (opt-in)                                        | 4     | M    | C4         | open                                                          |
@@ -101,27 +101,27 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | B8  | HealthKit sleep and activity (opt-in)                                  | 4     | L    | G2         | open                                                          |
 | B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | open                                                          |
 | C1  | Typed `signals` store                                                  | 2     | L    | —          | invoice/payment contract in review                            |
-| C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (#910, plus authenticated practice-change evidence) |
+| C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (invitation admission and response evidence)        |
 | C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | open                                                          |
 | C4  | People cleanup                                                         | 1     | M    | —          | merged (#1000: chat and extraction identity safeguards)       |
-| C5  | Rebuild occasions                                                      | 1     | M    | C4         | in review (synthetic; owner confirmation pending)             |
+| C5  | Rebuild occasions                                                      | 1     | M    | C4         | in progress (family date review merged, owner check open)     |
 | C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | in review (separate household attribution)                    |
 | C7  | Time-off and coverage model                                            | 2     | M    | C6         | open                                                          |
 | C8  | Relationship cadence                                                   | 4     | M    | C4         | open                                                          |
 | D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1         | open                                                          |
 | D2  | 14-day change detection and change digest                              | 3     | M    | D1         | open                                                          |
-| D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | dormant schema-146 foundation in local review                 |
+| D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | in review (ordinary briefing and approved handoff)            |
 | D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | open                                                          |
 | D5  | Weather impact on outdoor events                                       | 3     | M    | B6, D1     | open                                                          |
 | D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | open                                                          |
-| D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | in progress (owner-local bill timing and payment evidence)    |
+| D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | in progress (bill timing, paid bills, payroll contract)       |
 | D8  | School: early dismissal, closures, breaks, forms                       | 3     | M    | C6, C7     | open                                                          |
 | D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | in progress (rescheduled store deliveries verified)           |
 | D10 | Weekly reconnect suggestions                                           | 4     | S    | C8         | open                                                          |
 | D11 | Personal news digest                                                   | 4     | M    | B7         | open                                                          |
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8         | open                                                          |
-| D13 | Proposed situation packs                                               | 5     | M    | C7         | open                                                          |
-| D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | open                                                          |
+| D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (Thanksgiving proposal only)                        |
+| D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | invoice slice in local review                                 |
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | open                                                          |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | open                                                          |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | open                                                          |
@@ -132,12 +132,12 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | E8  | Actionable push notifications                                          | 4     | M    | E4         | open                                                          |
 | E9  | More shows only meaningful automations                                 | 3     | S    | A10        | in review (native Automations list)                           |
 | F1  | Tools: `memory.forget`, `contacts.update`, `occasions.update`/`delete` | 2     | M    | —          | open (recoverable named occasion edits and deletes in chat)   |
-| F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in progress (digest lifecycle)                                |
+| F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in progress (digests and inbox topic watches)                 |
 | F3  | Reply integrity                                                        | 2     | M    | A4         | open                                                          |
 | F4  | Dictated email bodies stay verbatim                                    | 2     | S    | —          | open                                                          |
 | F5  | Follow-up context and spoken register                                  | 5     | M    | A15        | open                                                          |
 | F6  | Model evaluation for proactive jobs                                    | 4     | M    | H1         | open                                                          |
-| F7  | Relative dates in every calendar and mail path                         | 2     | S    | —          | in review (regional holidays and school search)               |
+| F7  | Relative dates in every calendar and mail path                         | 2     | S    | —          | done (holiday dates and school searches on both stores)       |
 | G1  | Sensitive-topic filter                                                 | 4     | M    | —          | booking lookup and routine briefing privacy implemented       |
 | G2  | Health data minimization                                               | 4     | M    | —          | open                                                          |
 | G3  | Permissions live in policy, not memory                                 | 5     | S    | —          | open                                                          |

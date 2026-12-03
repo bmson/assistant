@@ -2062,6 +2062,16 @@ final class AppModel {
             guard connectionIsCurrent(client, version: version), pairingAttempt == pairingAttemptVersion else { return }
             apply(response, preservingLocalMessages: isSending)
             version = connectionVersion
+            // A revalidating shell can still return its previous count. Keep the list count
+            // visible while checking for a newer one if the two reads disagree.
+            if let count = activityAttentionCount,
+               count.value != response.shell.dashboard.needsAttention,
+               Date().timeIntervalSince(count.readAt) >= 30 {
+                _ = await activityDiscoveryPage(
+                    archived: false, query: "", filter: "needs-you", cursor: nil, reportFailure: false
+                )
+                guard connectionIsCurrent(client, version: version), pairingAttempt == pairingAttemptVersion else { return }
+            }
             clearRecoveredError(from: .bootstrap)
             await resolvePendingNotificationDestination()
             guard connectionIsCurrent(client, version: version) else { return }
@@ -5259,11 +5269,6 @@ final class AppModel {
         }
         if let client {
             edits.configureRecovery(scope: client.configuration.baseURL.absoluteString + "|" + response.identity.id)
-        }
-        // The shell is briefly cached. Let a recently read Activity count lead
-        // until a later bootstrap can carry a newer shell projection.
-        if let count = activityAttentionCount, Date().timeIntervalSince(count.readAt) >= 30 {
-            activityAttentionCount = nil
         }
         bootstrap = response
         applyMemoryHealth(response.shell.memoryHealth)

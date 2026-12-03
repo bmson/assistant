@@ -492,16 +492,21 @@ export async function fetchHouseholdCalendarBusy(
   client: GoogleClient,
   calendars: Array<Pick<CalendarEntry, 'id' | 'name'>>,
   window: { timeMin: string; timeMax: string },
+  beforeRequest?: () => Promise<void>,
 ) {
   const response = await client.api<{
     calendars?: Record<
       string,
       { busy?: Array<{ start: string; end: string }>; errors?: unknown[] }
     >;
-  }>(`${CAL}/freeBusy`, {
-    method: 'POST',
-    body: JSON.stringify({ ...window, items: calendars.map(({ id }) => ({ id })) }),
-  });
+  }>(
+    `${CAL}/freeBusy`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ ...window, items: calendars.map(({ id }) => ({ id })) }),
+    },
+    beforeRequest,
+  );
   let complete = true;
   const rows = calendars.flatMap(({ id, name }) => {
     const result = response.calendars?.[id];
@@ -825,7 +830,7 @@ async function collectEvents(
     calendars: [...googleRoster.calendars, ...phoneRoster(phone)],
   };
   const available = roster.calendars;
-  const explicit = Boolean(opts.calendarIds?.length);
+  const explicit = opts.calendarIdsOnly === true || Boolean(opts.calendarIds?.length);
   const requestedNames = opts.calendarIds ?? [];
   const resolved: CalendarEntry[] = [];
   const unresolved: Array<{ requested: string; reason: string; candidates?: string[] }> = [];
@@ -1270,6 +1275,7 @@ async function collectEvents(
     ...(paginationUnavailable ? { paginationUnavailable: true } : {}),
     complete:
       householdCoverageComplete &&
+      (!opts.calendarIdsOnly || requestedNames.length > 0) &&
       phoneCoverage?.complete !== false &&
       unresolved.length === 0 &&
       unavailable.length === 0 &&
@@ -1478,7 +1484,13 @@ export async function readCalendarEvent(
 
 export async function listEventsInWindow(
   client: GoogleClient,
-  opts: { timeMin: Date; timeMax: Date; maxResults?: number },
+  opts: {
+    timeMin: Date;
+    timeMax: Date;
+    maxResults?: number;
+    calendarIds?: readonly string[];
+    query?: string;
+  },
   context: {
     ownerEmail?: string;
     agentId?: string;
@@ -1487,6 +1499,8 @@ export async function listEventsInWindow(
     phoneCalendars?: (agentId: string) => Promise<PhoneCalendarSnapshot | null>;
   } = {},
 ) {
+  const timeMin = opts.timeMin.toISOString();
+  const timeMax = opts.timeMax.toISOString();
   const maxResults = Math.min(Math.max(opts.maxResults ?? 20, 1), 50);
   return collectEvents(
     {
@@ -1498,17 +1512,21 @@ export async function listEventsInWindow(
     },
     {
       agentId: context.agentId ?? '',
+      ...(context.household ? { timeMin, timeMax, includeHouseholdBusy: true } : {}),
+      ...(opts.calendarIds === undefined
+        ? { calendarIds: context.calendarIds }
+        : { calendarIds: [...opts.calendarIds], calendarIdsOnly: true }),
       maxResults,
-      calendarIds: context.calendarIds,
-      queryKey: `events:${opts.timeMin.toISOString()}:${opts.timeMax.toISOString()}:singleEvents=true:orderBy=startTime`,
+      queryKey: `events:${timeMin}:${timeMax}:singleEvents=true:orderBy=startTime${opts.query ? `:q=${opts.query}` : ''}`,
       query: (calendarId, pageSize, pageToken) => {
         const params = new URLSearchParams({
-          timeMin: opts.timeMin.toISOString(),
-          timeMax: opts.timeMax.toISOString(),
+          timeMin,
+          timeMax,
           maxResults: String(pageSize),
           singleEvents: 'true',
           orderBy: 'startTime',
         });
+        if (opts.query) params.set('q', opts.query);
         if (pageToken) params.set('pageToken', pageToken);
         return `${CAL}/calendars/${encodeURIComponent(calendarId)}/events?${params.toString()}`;
       },
