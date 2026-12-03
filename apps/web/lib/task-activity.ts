@@ -1,6 +1,8 @@
 import {
+  postgresPulseCardRatingsView,
   postgresPulseDeliveriesView,
   postgresPulsePhoneHoldsView,
+  pulseCardRatingsView,
   pulseDeliveriesView,
   pulsePhoneHoldsView,
 } from '@assistant/application/proactive-health';
@@ -40,6 +42,7 @@ import { loadConfig } from '@assistant/config';
 import {
   FirestoreTaskActivityCommandRepository,
   FirestoreTaskActivityRepository,
+  firestorePulseCardRatings,
   firestorePulseDeliveryClaims,
   firestorePulsePhoneHoldClaims,
 } from '@assistant/firestore';
@@ -228,6 +231,18 @@ export async function getActivityPulsePhoneHolds(asOf: Date) {
           asOf,
         )
       : postgresPulsePhoneHoldsView(getDb(), id, asOf);
+  } catch {
+    return null;
+  }
+}
+
+export async function getActivityPulseCardRatings(asOf: Date) {
+  try {
+    const { id } = await getAgentIdentity();
+    if (!id) return null;
+    return loadConfig().PERSISTENCE_DRIVER === 'firestore'
+      ? pulseCardRatingsView(firestorePulseCardRatings(getFirestoreInstallationStore()), id, asOf)
+      : postgresPulseCardRatingsView(getDb(), id, asOf);
   } catch {
     return null;
   }

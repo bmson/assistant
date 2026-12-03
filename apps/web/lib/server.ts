@@ -111,7 +111,7 @@ import {
 } from '@assistant/application';
 import { readAuditInvestigation } from '@assistant/application/audit-investigation';
 import type { CallsPorts } from '@assistant/application/calls';
-import { pulseMailCard, pulseMailFeedback } from '@assistant/application/chat';
+import { pulseCardRating, pulseMailCard, pulseMailFeedback } from '@assistant/application/chat';
 import type { GoalInput } from '@assistant/application/goals';
 import { createGoogleCalendarConnectionService } from '@assistant/application/google-calendar-connection';
 import { createGoogleHouseholdCalendarService } from '@assistant/application/google-household-calendar';
@@ -200,6 +200,7 @@ import {
   createPostgresNewsProfileRepository,
   createPostgresProactiveCanaryRepository,
   createPostgresProfilePeopleReadRepository,
+  createPostgresPulseCardRatingRepository,
   createPostgresPulseMailFeedbackRepository,
   createPostgresRecallSurfacingRepository,
   createPostgresResearchAssignmentRepository,
@@ -265,6 +266,7 @@ import {
   FirestoreOwnerKnowledgeGraphFactRepository,
   FirestoreProactiveHealthRepository,
   FirestoreProfilePeopleReadRepository,
+  FirestorePulseCardRatingRepository,
   FirestorePulseMailFeedbackRepository,
   FirestoreRecallFeedbackRepository,
   FirestoreRecallSurfacingRepository,
@@ -1228,6 +1230,10 @@ function createApplication(options: { profileMemory?: ProfileMemoryCommandPersis
       messageId: string,
       choice?: Parameters<typeof pulseMailCard>[4],
     ) => pulseMailCard(db, getEmailObligationRepository(), conversationId, messageId, choice),
+    pulseCardRating: (
+      target: Parameters<typeof pulseCardRating>[2],
+      choice?: Parameters<typeof pulseCardRating>[3],
+    ) => pulseCardRating(db, createPostgresPulseCardRatingRepository(db), target, choice),
     pulseMailFeedback: (
       conversationId: string,
       messageId: string,
@@ -2116,6 +2122,10 @@ function createFirestoreChatApplication() {
       messageId: string,
       choice?: Parameters<typeof pulseMailCard>[4],
     ) => pulseMailCard(chat, getEmailObligationRepository(), conversationId, messageId, choice),
+    pulseCardRating: (
+      target: Parameters<typeof pulseCardRating>[2],
+      choice?: Parameters<typeof pulseCardRating>[3],
+    ) => pulseCardRating(chat, new FirestorePulseCardRatingRepository(store), target, choice),
     pulseMailFeedback: (
       conversationId: string,
       messageId: string,

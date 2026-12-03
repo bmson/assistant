@@ -39,6 +39,14 @@ describe('combined suggestion context', () => {
     ).toEqual([]);
   });
 
+  it('keeps a rateable alert separate from the suggestion actions in web Chat', () => {
+    const event = { ...context, id: 'event-lead:fixture', pulseRatingAvailable: true };
+    expect(suggestionContext(event)).toBeUndefined();
+    expect(
+      standaloneResponseCards([event], [{ suggestionId: 'fixture', contextCard: event }]),
+    ).toEqual([event]);
+  });
+
   it('keeps the key fact visible while putting sender metadata in disclosure', () => {
     const html = renderToStaticMarkup(
       <SuggestionContextContent context={context} timeZone="America/Los_Angeles" />,

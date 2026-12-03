@@ -17,10 +17,13 @@ import type {
   EmailObligationDecision,
   EmailSyncRepository,
   GeneratedCardRepository,
+  PulseCardRatingChoice,
+  PulseCardRatingRepository,
+  PulseCardRatingTarget,
   PulseMailFeedbackChoice,
   PulseMailFeedbackRepository,
 } from '@assistant/persistence';
-import { pulseMailSource } from '@assistant/persistence';
+import { isPulseCardVerdict, pulseMailSource } from '@assistant/persistence';
 import type { UIMessage } from 'ai';
 import { listSavedCards } from './cards.js';
 import { decideOwnerEmailObligation } from './email-obligations.js';
@@ -242,6 +245,47 @@ export async function pulseMailCard(
       state.lastDecision === choice.decision,
   );
   return { state, confirmed };
+}
+
+export async function pulseCardRating(
+  store: ChatStore,
+  repository: PulseCardRatingRepository,
+  target: Omit<PulseCardRatingTarget, 'agentId'>,
+  choice?: PulseCardRatingChoice,
+) {
+  if (
+    !target ||
+    typeof target.conversationId !== 'string' ||
+    !UUID_RE.test(target.conversationId) ||
+    typeof target.messageId !== 'string' ||
+    !UUID_RE.test(target.messageId) ||
+    typeof target.cardId !== 'string' ||
+    !target.cardId ||
+    target.cardId.length > 4096 ||
+    (choice !== undefined &&
+      (!choice ||
+        !isPulseCardVerdict(choice.verdict) ||
+        !Number.isInteger(choice.expectedRevision) ||
+        choice.expectedRevision < 0 ||
+        choice.expectedRevision >= 2_147_483_647 ||
+        typeof choice.operationId !== 'string' ||
+        !UUID_RE.test(choice.operationId)))
+  )
+    return null;
+  const { id: agentId } = await chatPersistence(store).resolveAgent();
+  return repository.rating(
+    {
+      agentId,
+      conversationId: target.conversationId,
+      messageId: target.messageId,
+      cardId: target.cardId,
+    },
+    choice && {
+      verdict: choice.verdict,
+      expectedRevision: choice.expectedRevision,
+      operationId: choice.operationId.toLowerCase(),
+    },
+  );
 }
 
 export async function pulseMailFeedback(

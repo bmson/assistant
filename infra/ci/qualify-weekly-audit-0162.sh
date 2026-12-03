@@ -2,9 +2,15 @@
 set -Eeuo pipefail
 proof="$(realpath "$1")"
 historical_source=178c89c9c1475ca4189d7e8a31229c06f6866238
-predecessor_source=dcb8727bf161591db53ceaf3e768ccdc8f48b862
+schema="${CANDIDATE_SCHEMA:-162}"
+case "$schema" in
+  162) predecessor_source=dcb8727bf161591db53ceaf3e768ccdc8f48b862 ;;
+  163) predecessor_source=b21488f8e3100910a2296d33e87a693b4f619b12 ;;
+  *) printf 'Unsupported audit qualification schema: %s\n' "$schema" >&2; exit 1 ;;
+esac
+predecessor_schema=$((schema - 1))
 saved=sha256:6ad75e8d75284c9e627e47a7756d977d5f88e7c4f620d5d96fa9fbf7ee96015a
-if docker image inspect "$saved" >/dev/null 2>&1; then
+if [[ "$schema" == 162 ]] && docker image inspect "$saved" >/dev/null 2>&1; then
   image="$saved"
   mode=exact-saved-local-image
   image_source="$historical_source"
@@ -12,11 +18,11 @@ else
   predecessor="$(realpath "$2")"
   [[ "$(git -C "$predecessor" rev-parse HEAD)" == "$predecessor_source" ]]
   [[ -z "$(git -C "$predecessor" status --porcelain)" ]]
-  tag="local/weekly-audit-0161-migration:$predecessor_source"
+  tag="local/weekly-audit-0${predecessor_schema}-migration:$predecessor_source"
   docker buildx build --platform linux/amd64 --load \
     --label "org.opencontainers.image.revision=$predecessor_source" \
     --file "$predecessor/infra/docker/migrate.Dockerfile" --tag "$tag" "$predecessor" \
-    >"$proof/0161-rebuild.log" 2>&1
+    >"$proof/0${predecessor_schema}-rebuild.log" 2>&1
   image="$(docker image inspect "$tag" --format '{{.Id}}')"
   mode=rebuild-from-pinned-source
   image_source="$predecessor_source"

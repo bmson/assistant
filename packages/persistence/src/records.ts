@@ -1450,6 +1450,17 @@ export interface Records {
     historyUsed: number;
     sourceCount: number;
   };
+  pulseCardRatings: {
+    messageId: string;
+    agentId: string;
+    momentId: string;
+    cardId: string;
+    deliveredAt: Date;
+    verdict: 'useful' | 'not_useful' | null;
+    revision: number;
+    operationId: string | null;
+    ratedAt: Date | null;
+  };
   pulseMailFeedback: {
     messageId: string;
     agentId: string;

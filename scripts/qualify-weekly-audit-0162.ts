@@ -29,9 +29,15 @@ import { createBasic5AuthCookie } from './basic5-browser-acceptance-support.js';
 const proof = resolve(process.argv[2] ?? '');
 const predecessorSource = process.env.H2_PREDECESSOR_SOURCE ?? '';
 const historicalPredecessor = '178c89c9c1475ca4189d7e8a31229c06f6866238';
-const publicPredecessor = 'dcb8727bf161591db53ceaf3e768ccdc8f48b862';
+const candidateSchema = Number(process.env.CANDIDATE_SCHEMA ?? '162');
+assert.ok(candidateSchema === 162 || candidateSchema === 163);
+const publicPredecessor =
+  candidateSchema === 162
+    ? 'dcb8727bf161591db53ceaf3e768ccdc8f48b862'
+    : 'b21488f8e3100910a2296d33e87a693b4f619b12';
 const predecessorImage = process.env.H2_PREDECESSOR_IMAGE ?? '';
 const predecessorMode = process.env.H2_PREDECESSOR_MODE ?? '';
+assert.ok(candidateSchema === 162 || predecessorMode === 'rebuild-from-pinned-source');
 const roles = ['agent', 'web', 'browser', 'code', 'processor', 'migration'] as const;
 type Role = (typeof roles)[number];
 type Driver = 'postgres' | 'firestore';
@@ -244,7 +250,7 @@ async function ready(origin: string, path: string) {
   throw error;
 }
 async function startPair(driver: Driver, generation: number) {
-  const schema = driver === 'postgres' ? '162' : '1';
+  const schema = driver === 'postgres' ? String(candidateSchema) : '1';
   const env = {
     ...baseEnv,
     NODE_OPTIONS: '--import=/qualification-egress.mjs --import=/qualification-provider.mjs',
@@ -338,10 +344,13 @@ function siteCookie(id: string) {
     formSessionScope: randomUUID(),
   }).then(({ name, value }) => `${name}=${value}`);
 }
-const manifestDriver = (driver: Driver) => (driver === 'postgres' ? '162' : '1');
+const manifestDriver = (driver: Driver) => (driver === 'postgres' ? String(candidateSchema) : '1');
 async function verifyManifests() {
   for (const driver of ['postgres', 'firestore'] as const) {
-    const manifestPath = join(proof, `schema-162-${driver}-local-image-manifest.json`);
+    const manifestPath = join(
+      proof,
+      `schema-${candidateSchema}-${driver}-local-image-manifest.json`,
+    );
     shell('node', ['infra/gcp/release-manifest.mjs', 'validate', manifestPath]);
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
     assert.equal(manifest.storageDriver, driver);
@@ -584,16 +593,18 @@ async function runWeek(driver: Driver, repeat?: () => Promise<void>) {
 const failures: string[] = [];
 try {
   await verifyManifests();
-  assert.equal(expected.length, 163);
+  assert.equal(expected.length, candidateSchema + 1);
   assert.equal(
     expected.at(-1)?.hash,
-    '3688f0148f33803e69c6d45a063c76e58dea346da644df64923ee3f6846983d0',
+    candidateSchema === 162
+      ? '3688f0148f33803e69c6d45a063c76e58dea346da644df64923ee3f6846983d0'
+      : '9fb98398bef56dde80ca41395f2d843ec559d41cadd333df37cd326ddba5adc8',
   );
   await superDb.$client.unsafe(`create database "${dbName}"`);
   databaseCreated = true;
   await superDb.$client.unsafe(`comment on database "${dbName}" is '${marker}'`);
   await migrate('predecessor', predecessorImage, predecessorSource);
-  assert.deepEqual([...(await ledger())], expected.slice(0, 162));
+  assert.deepEqual([...(await ledger())], expected.slice(0, candidateSchema));
   await pgSql(`
     insert into agents(id,name,email,workspace_prefix,timezone,locale,signature)
       values('${ownerId}','Synthetic H2 Owner','${ownerEmail}','${marker}','UTC','en-US','Synthetic');
@@ -609,8 +620,8 @@ try {
       ('${unlinked}','${ownerId}','ambient','out-of-band',false,'daily-cap','${priorAt}',null);
   `);
   const baseline = [...(await prior())];
-  await output('postgres-0161-populated.json', {
-    ledger: expected.slice(0, 162),
+  await output(`postgres-0${candidateSchema - 1}-populated.json`, {
+    ledger: expected.slice(0, candidateSchema),
     baseline,
     predecessorMode,
   });
@@ -618,13 +629,16 @@ try {
   assert.deepEqual([...(await ledger())], expected);
   assert.deepEqual([...(await prior())], baseline);
   assert.equal(Number((await pgSql('select count(*) from weekly_signal_evidence'))[0]?.count), 0);
-  await output('postgres-0162-upgrade.json', { ledger: expected, baselineVerified: true });
+  await output(`postgres-0${candidateSchema}-upgrade.json`, {
+    ledger: expected,
+    baselineVerified: true,
+  });
   await runWeek('postgres', async () => {
     await migrate('repeat', images.images.migration, images.sourceSha);
     assert.deepEqual([...(await ledger())], expected);
     assert.deepEqual([...(await prior())], baseline);
     await output('postgres-ledger-repeat.json', {
-      counts: [162, 163, 163],
+      counts: [candidateSchema, candidateSchema + 1, candidateSchema + 1],
       ledger: expected,
       priorRecordsPreserved: true,
       prior: baseline,

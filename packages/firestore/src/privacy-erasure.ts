@@ -280,6 +280,7 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
     collection: string,
     countKey?: CountKey,
     ownerField: 'agentId' | 'ownerId' = 'agentId',
+    identityField: 'id' | 'messageId' = 'id',
   ): Promise<void> {
     for (;;) {
       const removed = await this.store.db.runTransaction(async (tx) => {
@@ -288,10 +289,11 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
           this.store.collection(collection).where(ownerField, '==', agentId).limit(PAGE_SIZE),
         );
         for (const doc of page.docs) {
+          const id = doc.get(identityField);
           if (
             doc.get(ownerField) !== agentId ||
-            typeof doc.get('id') !== 'string' ||
-            documentKey(doc.get('id')) !== doc.id
+            typeof id !== 'string' ||
+            documentKey(id) !== doc.id
           )
             throw new Error(`${collection} document ownership or identity mismatch`);
           tx.delete(doc.ref);
@@ -1033,8 +1035,10 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
         for (const { doc } of messages) {
           tx.delete(doc.ref);
           const messageId = doc.get('id');
-          if (typeof messageId === 'string')
+          if (typeof messageId === 'string') {
             tx.delete(this.store.doc('pulseMailFeedback', messageId));
+            tx.delete(this.store.doc('pulseCardRatings', messageId));
+          }
         }
         return { last: outboxPage.docs.at(-1), size: outboxPage.size };
       });
@@ -1506,6 +1510,14 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
     await this.eraseMissionReportText(agentId, job.generation);
     await this.eraseNotificationOutbox(agentId, job.generation);
     await this.deleteOwned(agentId, job.generation, 'recallSurfaces');
+    await this.deleteOwned(
+      agentId,
+      job.generation,
+      'pulseCardRatings',
+      undefined,
+      'agentId',
+      'messageId',
+    );
     await this.deleteOwned(agentId, job.generation, 'memoryEmbeddingRefreshes');
     await this.deleteOwned(agentId, job.generation, 'memoryEmbeddingRefreshCursors');
     await this.deleteOwned(agentId, job.generation, 'preparedMemoryExtractions');

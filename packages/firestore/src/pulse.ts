@@ -8,6 +8,7 @@ import {
   emailIngestReadable,
   isLeaveTripOccurrence,
   isPulseKindDisabled,
+  isPulseRatingCard,
   leaveTripAdmissionCurrent,
   leaveTripMomentPrefix,
   mergeCalendarRecovery,
@@ -778,6 +779,21 @@ export class FirestorePulseRepository implements PulseRepository {
         );
       }
       tx.create(ref, encodeRecord(row));
+      if (isPulseRatingCard(input.notice.extraParts, input.moment.key, input.moment.kind))
+        tx.create(
+          this.store.doc('pulseCardRatings', messageId),
+          encodeRecord({
+            agentId: input.agentId,
+            momentId: id,
+            messageId,
+            cardId: input.moment.key,
+            deliveredAt: input.now,
+            verdict: null,
+            revision: 0,
+            operationId: null,
+            ratedAt: null,
+          } satisfies Records['pulseCardRatings']),
+        );
       if (publishedTrip) tx.set(this.store.doc('leaveTrips', input.agentId), publishedTrip);
       if (suggestion)
         tx.create(this.store.doc('suggestions', suggestion.id), encodeRecord(suggestion));

@@ -14,6 +14,7 @@ import { requireOwner } from '@/auth';
 import { formatUsd, relativeTime, stripMarkdown, truncate } from '@/lib/format';
 import { getEmailObligationRepository } from '@/lib/server';
 import {
+  getActivityPulseCardRatings,
   getActivityPulseDeliveries,
   getActivityPulsePhoneHolds,
   listTaskActivity,
@@ -96,11 +97,13 @@ export default async function TasksPage({
     : 'all';
   const now = new Date();
   const showPulseDeliveries = !archived && filter === 'all';
-  const [{ items: rows, archivedCount }, pulseDeliveries, pulsePhoneHolds] = await Promise.all([
-    listTaskActivity({ archived, filter }),
-    showPulseDeliveries ? getActivityPulseDeliveries(now) : null,
-    showPulseDeliveries ? getActivityPulsePhoneHolds(now) : null,
-  ]);
+  const [{ items: rows, archivedCount }, pulseDeliveries, pulsePhoneHolds, pulseCardRatings] =
+    await Promise.all([
+      listTaskActivity({ archived, filter }),
+      showPulseDeliveries ? getActivityPulseDeliveries(now) : null,
+      showPulseDeliveries ? getActivityPulsePhoneHolds(now) : null,
+      showPulseDeliveries ? getActivityPulseCardRatings(now) : null,
+    ]);
   const reviewOwnerId =
     !archived && (filter === 'all' || filter === 'needs-you')
       ? (await getEmailObligationRepository().mailbox()).agentId
@@ -219,6 +222,52 @@ export default async function TasksPage({
               <p className="mt-1 text-sm text-muted">Phone alert hold counts are unavailable.</p>
             )}
           </section>
+        </section>
+      ) : null}
+      {showPulseDeliveries ? (
+        <section
+          aria-labelledby="pulse-card-usefulness"
+          className={`${cardShellClass} mt-6 p-4 sm:p-5`}
+        >
+          <h2 id="pulse-card-usefulness" className="text-lg font-semibold text-strong">
+            Pulse card usefulness
+          </h2>
+          {pulseCardRatings ? (
+            <>
+              <p className="mt-1 text-sm text-muted">
+                Cards delivered in the last 24 hours. Unrated cards are included in eligible
+                deliveries. Older deliveries without a card rating link have unknown eligibility.
+              </p>
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full text-left text-sm tabular-nums">
+                  <thead>
+                    <tr>
+                      <th scope="col">Card kind</th>
+                      <th scope="col">Eligible</th>
+                      <th scope="col">Rated</th>
+                      <th scope="col">Useful</th>
+                      <th scope="col">Useful rate</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pulseCardRatings.map(({ label, eligible, rated, useful }) => (
+                      <tr key={label}>
+                        <th scope="row" className="py-1 font-medium">
+                          {label}
+                        </th>
+                        <td>{eligible}</td>
+                        <td>{rated}</td>
+                        <td>{useful}</td>
+                        <td>{eligible > 0 ? `${Math.round((useful / eligible) * 100)}%` : '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          ) : (
+            <p className="mt-1 text-sm text-muted">Pulse card ratings are unavailable.</p>
+          )}
         </section>
       ) : null}
 

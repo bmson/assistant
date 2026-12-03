@@ -1142,6 +1142,13 @@
       "when": 1795778760983,
       "tag": "0162_weekly_signal_evidence",
       "breakpoints": true
+    },
+    {
+      "idx": 163,
+      "version": "7",
+      "when": 1795784399726,
+      "tag": "0163_pulse_card_ratings",
+      "breakpoints": true
     }
   ]
 }

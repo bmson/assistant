@@ -12,6 +12,7 @@ import {
   assertPostgresInstallationOwner,
   createPostgresCostRepository,
   type Db,
+  postgresPulseCardRatings,
   postgresPulseDeliveryClaims,
   postgresPulsePhoneHoldClaims,
 } from '@assistant/db';
@@ -19,9 +20,11 @@ import type {
   CostRepository,
   ProactiveCanaryRepository,
   ProactiveHealthRepository,
+  ReadPulseCardRatings,
   ReadPulseDeliveryClaims,
   ReadPulsePhoneHoldClaims,
 } from '@assistant/persistence';
+import { isPulseCardVerdict, isPulseRatingKind, pulseRatingKinds } from '@assistant/persistence';
 
 /**
  * "Is the assistant actually able to notice anything?" as a view model.
@@ -240,4 +243,42 @@ export async function pulsePhoneHoldsView(
 
 export function postgresPulsePhoneHoldsView(db: Db, agentId: string, asOf: Date) {
   return pulsePhoneHoldsView(postgresPulsePhoneHoldClaims(db), agentId, asOf);
+}
+
+export async function pulseCardRatingsView(
+  read: ReadPulseCardRatings,
+  agentId: string,
+  asOf: Date,
+) {
+  try {
+    const rows = await read({
+      agentId,
+      since: new Date(asOf.getTime() - 24 * 60 * 60 * 1000),
+      until: asOf,
+      limit: PULSE_DELIVERY_READ_LIMIT + 1,
+    });
+    if (rows.length > PULSE_DELIVERY_READ_LIMIT) return null;
+    const counts = {
+      'event-lead': { eligible: 0, rated: 0, useful: 0 },
+      'bill-due': { eligible: 0, rated: 0, useful: 0 },
+    };
+    for (const row of rows) {
+      if (
+        !isPulseRatingKind(row.kind) ||
+        (row.verdict !== null && !isPulseCardVerdict(row.verdict))
+      )
+        return null;
+      const bucket = counts[row.kind];
+      bucket.eligible++;
+      if (row.verdict !== null) bucket.rated++;
+      if (row.verdict === 'useful') bucket.useful++;
+    }
+    return pulseRatingKinds.map((kind) => ({ label: pulseDeliveryLabels[kind], ...counts[kind] }));
+  } catch {
+    return null;
+  }
+}
+
+export function postgresPulseCardRatingsView(db: Db, agentId: string, asOf: Date) {
+  return pulseCardRatingsView(postgresPulseCardRatings(db), agentId, asOf);
 }

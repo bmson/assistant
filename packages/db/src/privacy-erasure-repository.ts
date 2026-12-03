@@ -46,6 +46,7 @@ import {
   notificationOutbox,
   occasions,
   ownerCard,
+  pulseCardRatings,
   recallSurfaces,
   savedPlaces,
   schoolRhythms,
@@ -778,6 +779,7 @@ export function createPostgresPrivacyErasureRepository(db: Db): PrivacyErasureRe
           });
         await tx.delete(selfRepairIssues).where(eq(selfRepairIssues.agentId, agentId));
         await tx.delete(recallSurfaces).where(eq(recallSurfaces.agentId, agentId));
+        await tx.delete(pulseCardRatings).where(eq(pulseCardRatings.agentId, agentId));
         await tx.delete(toolCallReceipts).where(eq(toolCallReceipts.agentId, agentId));
         await tx.delete(toolCallReceiptKeys).where(eq(toolCallReceiptKeys.agentId, agentId));
         // Drop resumable source-deletion progress with the owner source rows.
