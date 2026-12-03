@@ -1,19 +1,21 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { giftLocalDay } from './birthday-gift-idea.js';
+import type { GiftArrivalSignal } from './gift-arrival-email.js';
 import type { Records } from './records.js';
 
 const dayMs = 86_400_000;
 export const giftThankYouPartType = 'data-gift-thank-you';
 export const giftArrivalNoteLimit = 80;
-const referenceSchema = z
-  .object({
-    memoryId: z.string().uuid(),
-    contactId: z.string().uuid(),
-    arrival: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u),
-    contentHash: z.string().regex(/^[a-f0-9]{64}$/u),
-  })
-  .strict();
+const baseReference = z.object({
+  contactId: z.string().uuid(),
+  arrival: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u),
+  contentHash: z.string().regex(/^[a-f0-9]{64}$/u),
+});
+const referenceSchema = z.union([
+  baseReference.extend({ memoryId: z.string().uuid() }).strict(),
+  baseReference.extend({ emailSignalId: z.string().regex(/^[a-f0-9]{64}$/u) }).strict(),
+]);
 export type GiftThankYouReference = z.infer<typeof referenceSchema>;
 
 export function parseGiftThankYouReference(value: unknown) {
@@ -30,7 +32,8 @@ export function giftThankYouIsDue(reference: GiftThankYouReference, now: Date, t
 }
 
 export function giftThankYouReceiptKeys(agentId: string, reference: GiftThankYouReference) {
-  return [[reference.contactId, reference.arrival], [reference.memoryId]].map(
+  const sourceKey = 'memoryId' in reference ? reference.memoryId : reference.emailSignalId;
+  return [[reference.contactId, reference.arrival], [sourceKey]].map(
     (identity) =>
       `gift-thanks:${agentId}:${createHash('sha256').update(JSON.stringify(identity)).digest('hex')}`,
   );
@@ -97,8 +100,19 @@ export function readGiftArrivalNote(
   return reference && giftThankYouIsDue(reference, now, timeZone) ? reference : null;
 }
 
+export function giftMailThankYouReference(signal: GiftArrivalSignal) {
+  return {
+    emailSignalId: signal.id,
+    contactId: signal.contactId,
+    arrival: signal.arrivalDate,
+    contentHash: createHash('sha256').update(signal.evidence).digest('hex'),
+  };
+}
+
 export const sameGiftThankYou = (a: GiftThankYouReference, b: GiftThankYouReference) =>
-  a.memoryId === b.memoryId &&
+  ('memoryId' in a
+    ? 'memoryId' in b && a.memoryId === b.memoryId
+    : 'emailSignalId' in b && a.emailSignalId === b.emailSignalId) &&
   a.contactId === b.contactId &&
   a.arrival === b.arrival &&
   a.contentHash === b.contentHash;

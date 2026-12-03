@@ -450,7 +450,10 @@ async function projectPrivateGiftCards(
                 items: [
                   {
                     title: `Thank ${personName(arrival.name)} for the gift`,
-                    detail: 'Based on the arrival you saved in People.',
+                    detail:
+                      arrivalRef && 'emailSignalId' in arrivalRef
+                        ? 'Based on the arrival you confirmed by email.'
+                        : 'Based on the arrival you saved in People.',
                   },
                 ],
               },

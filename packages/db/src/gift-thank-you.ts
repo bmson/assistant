@@ -1,16 +1,28 @@
+import { configuredGiftArrivalOwnerEmail } from '@assistant/config';
 import {
   type GiftThankYouReference,
   giftArrivalNoteLimit,
   giftArrivalSearchStart,
+  giftMailThankYouReference,
+  giftThankYouIsDue,
   giftThankYouReceiptKeys,
+  parseSignal,
   readGiftArrivalNote,
   sameGiftThankYou,
 } from '@assistant/persistence';
-import { and, asc, desc, eq, gte, inArray, isNotNull } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, lte } from 'drizzle-orm';
 import { lockPostgresBirthdayGiftPreferences } from './birthday-gift-idea.js';
 import type { Db } from './client.js';
+import { readPostgresGiftArrivalSource } from './gift-arrival-source.js';
 import { lockPostgresPrivacyObservationFence } from './privacy-erasure-repository.js';
-import { agents, contacts, maintenanceCursors, memories, memoryTombstones } from './schema.js';
+import {
+  agents,
+  contacts,
+  maintenanceCursors,
+  memories,
+  memoryTombstones,
+  signals,
+} from './schema.js';
 
 type Read = Pick<Db, 'select'>;
 
@@ -26,6 +38,8 @@ export async function readPostgresGiftThankYou(
     .from(agents)
     .where(eq(agents.id, agentId));
   if (!owner) return null;
+  if (expected && 'emailSignalId' in expected)
+    return readGiftMail(db, agentId, now, owner.timeZone, expected, messageId);
   const rows = await db
     .select({ note: memories, name: contacts.name })
     .from(memories)
@@ -68,6 +82,63 @@ export async function readPostgresGiftThankYou(
     )
       continue;
     return { reference, name, timeZone: owner.timeZone };
+  }
+  return expected ? null : readGiftMail(db, agentId, now, owner.timeZone);
+}
+
+async function readGiftMail(
+  db: Read,
+  agentId: string,
+  now: Date,
+  timeZone: string,
+  expected?: Extract<GiftThankYouReference, { emailSignalId: string }>,
+  messageId?: string,
+) {
+  const ownerEmail = configuredGiftArrivalOwnerEmail();
+  if (!ownerEmail) return null;
+  const rows = await db
+    .select({ record: signals.record })
+    .from(signals)
+    .where(
+      and(
+        eq(signals.agentId, agentId),
+        eq(signals.kind, 'gift-arrival'),
+        expected
+          ? eq(signals.id, expected.emailSignalId)
+          : and(
+              gte(signals.at, giftArrivalSearchStart(now).toISOString()),
+              lte(signals.at, now.toISOString()),
+            ),
+      ),
+    )
+    .orderBy(asc(signals.at), asc(signals.id))
+    .limit(expected ? 1 : giftArrivalNoteLimit);
+  for (const row of rows) {
+    const signal = parseSignal(row.record);
+    if (signal.kind !== 'gift-arrival' || signal.validFrom > now.toISOString()) continue;
+    const reference = giftMailThankYouReference(signal);
+    if (
+      !giftThankYouIsDue(reference, now, timeZone) ||
+      (expected && !sameGiftThankYou(reference, expected))
+    )
+      continue;
+    const keys = giftThankYouReceiptKeys(agentId, reference);
+    const receipts = await db
+      .select({ cursor: maintenanceCursors.cursor })
+      .from(maintenanceCursors)
+      .where(inArray(maintenanceCursors.name, keys));
+    if (
+      messageId
+        ? receipts.length !== keys.length || receipts.some((row) => row.cursor !== messageId)
+        : receipts.length
+    )
+      continue;
+    const contact = await readPostgresGiftArrivalSource(
+      db,
+      signal,
+      configuredGiftArrivalOwnerEmail(),
+    );
+    if (contact) return { reference, name: contact.name, timeZone };
   }
   return null;
 }

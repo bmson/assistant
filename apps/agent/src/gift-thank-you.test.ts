@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { getChatConversationView } from '@assistant/application/chat';
 import { profileMemoryCommands } from '@assistant/application/profile';
+import { reloadConfig } from '@assistant/config';
 import { runBriefing } from '@assistant/core';
 import { runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
@@ -8,11 +9,13 @@ import {
   assertPostgresInstallationOwner,
   contacts,
   createPostgresApplicationChatPersistence,
+  createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
   createPostgresScheduleRepository,
   type Db,
   maintenanceCursors,
   memories,
+  messages,
   readPostgresSavedBriefing,
   schedules,
 } from '@assistant/db';
@@ -35,6 +38,10 @@ import { and, eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
 import { decodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import {
+  type EmailSyncDeps,
+  processMessage,
+} from '../../../packages/modules/src/google/email-sync.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
 const zone = 'America/Los_Angeles';
@@ -255,6 +262,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const reopen = () => getChatConversationView(chat, saved.conversationId, { now });
         const view = await reopen();
         expect(JSON.stringify(view?.messages)).toContain('Thank Avery Fixture for the gift');
+        expect(JSON.stringify(view?.messages)).toContain(
+          'Based on the arrival you saved in People.',
+        );
         expect(JSON.stringify(view?.messages)).not.toContain(reference.contentHash);
         expect((await run(winner)).outcome).toEqual({
           kind: 'delivered',
@@ -279,6 +289,157 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const forget = vi.fn(() => editor.forgetMemory(withdrawn.row.id));
         await quiet(await fire('2032-01-03'), forget);
         expect(forget).toHaveBeenCalledTimes(1);
+        const mailOwner = 'owner@home.example.test';
+        const giverAddress = 'briefing-giver@example.test';
+        const mailGiver = {
+          id: randomUUID(),
+          name: 'Mail Giver Fixture',
+          emails: [giverAddress],
+          identityAuthority: 'owner' as const,
+          trust: 'known',
+        };
+        if (store) await store.doc('contacts', mailGiver.id).set(mailGiver);
+        else await db.insert(contacts).values(mailGiver);
+        const mailbox = store
+          ? String((await store.doc('agents', ownerId).get()).get('email'))
+          : (await db.select({ email: agents.email }).from(agents).where(eq(agents.id, ownerId)))[0]
+              ?.email;
+        if (!mailbox) throw new Error('Missing fixture mailbox');
+        const enableMail = () =>
+          reloadConfig({
+            ...process.env,
+            OWNER_EMAIL: mailOwner,
+            GMAIL_SYNC_ENABLED: 'true',
+            EMAIL_INGEST_MODE: 'direct',
+            ASSISTANT_MODULES: 'google',
+          });
+        const config = enableMail();
+        const id = randomUUID();
+        const evidence = 'I received a gift from <briefing-giver@example.test> on 2032-01-03.';
+        const provider = vi.fn(async (path: string) => {
+          if (!path.includes(`/messages/${id}`)) throw new Error('Unexpected Gmail operation');
+          return {
+            id,
+            threadId: id,
+            internalDate: String(+now),
+            labelIds: ['INBOX'],
+            payload: {
+              mimeType: 'text/plain',
+              body: { data: Buffer.from(evidence).toString('base64url') },
+              headers: [
+                { name: 'From', value: mailOwner },
+                { name: 'To', value: mailbox },
+                { name: 'Subject', value: 'Fictional gift receipt' },
+                { name: 'Message-ID', value: `<${id}@fixture.example.test>` },
+                {
+                  name: 'Authentication-Results',
+                  value: 'mx.google.com; dkim=pass header.d=home.example.test',
+                },
+              ],
+            },
+          };
+        });
+        const mailRuntime = runtime();
+        const emailSync = store
+          ? mailRuntime.emailSync
+          : createPostgresEmailSyncRepository(db, ownerId);
+        const mailDeps = {
+          config,
+          persistence: { ...mailRuntime, emailSync },
+          googleClient: { configured: () => true, api: provider },
+          durableEmailObservers: [
+            {
+              identity: {
+                key: 'google.direct-email-routing',
+                version: 1,
+                workClass: 'idempotent_db',
+              },
+            },
+          ],
+          router: {
+            object: async () => ({
+              ok: true,
+              object: {
+                category: 'other',
+                importance: 3,
+                actionable: false,
+                dates: [],
+                reason: 'Fictional mail',
+              },
+            }),
+          },
+          workspace: {},
+          notifyOwner,
+          operationalReady: async () => true,
+        } as unknown as EmailSyncDeps;
+        expect(
+          await processMessage(mailDeps, ownerId, mailbox, new Map([[mailOwner, 'owner']]), id),
+        ).toBe('triaged');
+        const source = (await emailSync?.ingestRecord(`gmail:${id}`))?.admittedSourceId;
+        if (!source) throw new Error('Missing gift mail source');
+        const revoke = vi.fn(async () => {
+          reloadConfig({ ...process.env, GMAIL_SYNC_ENABLED: 'false' });
+        });
+        await quiet(await fire('2032-01-04'), revoke);
+        expect(revoke).toHaveBeenCalledTimes(1);
+        enableMail();
+        const mailTask = await fire('2032-01-05');
+        expect((await run(mailTask)).delivered).toBe(true);
+        const mailSaved = await publication(mailTask.id);
+        if (!mailSaved) throw new Error('Missing saved gift mail briefing');
+        const mailMessage = (
+          await chat.listMessagesByIds(ownerId, mailSaved.conversationId, [mailSaved.messageId])
+        )?.[0];
+        if (!mailMessage) throw new Error('Missing stored gift mail briefing');
+        const mailPart = (mailMessage.parts as Array<{ type: string; data?: unknown }>).find(
+          (part) => part.type === giftThankYouPartType,
+        );
+        const mailReference = parseGiftThankYouReference(mailPart?.data);
+        expect(mailReference).toMatchObject({ contactId: mailGiver.id, arrival: '2032-01-03' });
+        if (!mailReference || !('emailSignalId' in mailReference))
+          throw new Error('Missing mail reference');
+        const mailKeys = giftThankYouReceiptKeys(ownerId, mailReference);
+        expect(await Promise.all(mailKeys.map(cursor))).toEqual([
+          mailSaved.messageId,
+          mailSaved.messageId,
+        ]);
+        const reopenMail = () =>
+          getChatConversationView(
+            store
+              ? new FirestoreApplicationChatPersistence(store, ownerId)
+              : createPostgresApplicationChatPersistence(db),
+            mailSaved.conversationId,
+            { now },
+          );
+        const mailView = (await reopenMail())?.messages.find(
+          (row) => row.id === mailSaved.messageId,
+        );
+        expect(JSON.stringify(mailView)).toContain('Thank Mail Giver Fixture for the gift');
+        expect(JSON.stringify(mailView)).toContain('Based on the arrival you confirmed by email.');
+        expect(JSON.stringify(mailView)).not.toContain(evidence);
+        await note(
+          'Mail Giver Fixture',
+          'Gift from Mail Giver Fixture arrived on 2032-01-03.',
+          'owner',
+          mailGiver.id,
+        );
+        await quiet(await fire('2032-01-06'));
+        reloadConfig({ ...process.env, GMAIL_SYNC_ENABLED: 'false' });
+        expect(JSON.stringify((await reopenMail())?.messages)).not.toContain(
+          'Thank Mail Giver Fixture',
+        );
+        enableMail();
+        if (store) await store.doc('messages', source).update({ hiddenAt: now });
+        else await db.update(messages).set({ hiddenAt: now }).where(eq(messages.id, source));
+        expect(JSON.stringify((await reopenMail())?.messages)).not.toContain(
+          'Thank Mail Giver Fixture',
+        );
+        expect(await Promise.all(mailKeys.map(cursor))).toEqual([
+          mailSaved.messageId,
+          mailSaved.messageId,
+        ]);
+        expect(provider).toHaveBeenCalledTimes(1);
+
         expect(notifyOwner).not.toHaveBeenCalled();
         expect(draft).not.toHaveBeenCalled();
         console.log(
@@ -293,9 +454,21 @@ for (const driver of ['postgres', 'firestore'] as const) {
             forgottenBeforePublish: true,
             forgottenOnReopen: true,
             phoneCalls: notifyOwner.mock.calls,
+            mail: {
+              saved: mailSaved,
+              source,
+              reference: mailReference,
+              keys: mailKeys,
+              view: mailView,
+              withheldOnRevocation: true,
+              withheldOnWithdrawal: true,
+              manualDuplicateWithheld: true,
+              providerReads: provider.mock.calls.length,
+            },
           }),
         );
       } finally {
+        reloadConfig();
         vi.useRealTimers();
         if (store) await disposeStore(store);
         await pg?.close();
