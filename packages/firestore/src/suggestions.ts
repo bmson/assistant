@@ -38,6 +38,31 @@ function valid(snapshot: QueryDocumentSnapshot, agentId: string): SuggestionReco
   return row;
 }
 
+export function newSuggestionRecord(
+  input: CreateSuggestionRecord,
+  id: string,
+  now: Date,
+): SuggestionRecord {
+  return {
+    id,
+    createdAt: now,
+    updatedAt: now,
+    agentId: input.agentId,
+    status: input.status ?? 'pending',
+    expiresAt: input.expiresAt,
+    conversationId: input.conversationId ?? null,
+    origin: input.origin,
+    bookingKey: input.bookingKey ?? null,
+    bookingVersion: input.bookingVersion ?? null,
+    bookingCancellation: input.bookingCancellation ?? null,
+    snoozedUntil: null,
+    summary: input.summary,
+    proposedAction: input.proposedAction,
+    sourceRef: input.sourceRef,
+    acceptedTaskId: null,
+  };
+}
+
 export class FirestoreSuggestionRepository implements SuggestionRepository {
   readonly kind = 'suggestion-repository' as const;
 
@@ -68,24 +93,7 @@ export class FirestoreSuggestionRepository implements SuggestionRepository {
         const [byId, bySource] = await Promise.all([tx.get(ref), tx.get(existing)]);
         if (byId.exists || !bySource.empty) return null;
         const now = this.store.now();
-        const row: SuggestionRecord = {
-          id,
-          createdAt: now,
-          updatedAt: now,
-          agentId: input.agentId,
-          status: input.status ?? 'pending',
-          expiresAt: input.expiresAt,
-          conversationId: input.conversationId ?? null,
-          origin: input.origin,
-          bookingKey: input.bookingKey ?? null,
-          bookingVersion: input.bookingVersion ?? null,
-          bookingCancellation: input.bookingCancellation ?? null,
-          snoozedUntil: null,
-          summary: input.summary,
-          proposedAction: input.proposedAction,
-          sourceRef: input.sourceRef,
-          acceptedTaskId: null,
-        };
+        const row = newSuggestionRecord(input, id, now);
         tx.create(ref, encodeRecord(row));
         return row;
       }),

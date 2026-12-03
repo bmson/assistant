@@ -15,6 +15,8 @@ export interface PersonalCalendarReadAccount {
   email: string;
   connectionId?: string;
   calendarWrite?: boolean;
+  household?: CalendarToolDeps['household'];
+  assertCalendarSettingsCurrent?: () => Promise<void>;
 }
 
 export interface AccountAwareCalendarDeps extends CalendarToolDeps {
@@ -135,10 +137,14 @@ export function registerAccountAwareCalendarTools(
               },
             };
           }
+          if (personal.household && ctx.trust !== 'owner') {
+            throw new Error('Household Calendar is available in owner requests only.');
+          }
           const selected = new ToolRegistry();
           registerCalendarReadTools(selected, {
             ...deps,
             client: personal.client,
+            household: personal.household,
             googleAvailable: true,
             botEmail: '',
             ownerEmail: personal.email,
@@ -147,6 +153,8 @@ export function registerAccountAwareCalendarTools(
           const selectedTool = selected.get(tool.name);
           if (!selectedTool) throw new Error('Calendar read tool unavailable');
           const result = await selectedTool.tool.execute(args, ctx);
+          if (tool.name === 'calendar.list_events' || tool.name === 'calendar.search_events')
+            await personal.assertCalendarSettingsCurrent?.();
           return {
             ...bindRosterTokens(result, tool.name, selectedClient),
             calendarAccount: { kind: 'personal', subject: personal.subject, email: personal.email },

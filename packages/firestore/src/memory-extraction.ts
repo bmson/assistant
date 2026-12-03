@@ -16,6 +16,7 @@ import {
   type Records,
   snapshotEmbeddingSpace,
   validateEmbedding,
+  validBirthdayDate,
 } from '@assistant/persistence';
 import { canMergeOccasionObservation } from '@assistant/persistence/occasion-trust';
 import type {
@@ -34,7 +35,11 @@ import {
 import { matchSubjectContact } from './contact-lookup.js';
 import { embeddingSpaceKey as exactEmbeddingSpaceKey, memoryDocument } from './memory.js';
 import { FirestoreMemoryPeople } from './memory-person.js';
-import { occasionDateKey, resolveOccasionIdentity } from './occasion-identity.js';
+import {
+  hasConfirmedBirthday,
+  occasionDateKey,
+  resolveOccasionIdentity,
+} from './occasion-identity.js';
 import { FirestoreOwnerContextRepository } from './owner-context.js';
 import {
   assertPrivacyErasureFenceUnchanged,
@@ -534,8 +539,15 @@ export class FirestoreMemoryExtractionRepository implements MemoryExtractionRepo
           }),
         );
       }
+      const now = this.store.now();
+      const invalidBirthdays = new Set<number>();
       const occasionContacts: Array<string | null> = [];
-      for (const occasion of input.occasions) {
+      for (const [index, occasion] of input.occasions.entries()) {
+        if (occasion.kind === 'birthday' && !validBirthdayDate(occasion, now)) {
+          invalidBirthdays.add(index);
+          occasionContacts.push(null);
+          continue;
+        }
         if (
           !Number.isInteger(occasion.month) ||
           occasion.month < 1 ||
@@ -613,7 +625,16 @@ export class FirestoreMemoryExtractionRepository implements MemoryExtractionRepo
         string,
         Awaited<ReturnType<typeof resolveOccasionIdentity>>
       >();
+      const confirmedBirthdays = new Map<string, boolean>();
       for (const [key, proposed] of proposedOccasions) {
+        if (proposed.kind === 'birthday') {
+          const { contactId } = proposed;
+          if (!confirmedBirthdays.has(contactId))
+            confirmedBirthdays.set(
+              contactId,
+              await hasConfirmedBirthday(tx, this.store, input.agentId, contactId),
+            );
+        }
         occasionsByIdentity.set(
           key,
           await resolveOccasionIdentity(tx, this.store, input.agentId, proposed),
@@ -622,7 +643,6 @@ export class FirestoreMemoryExtractionRepository implements MemoryExtractionRepo
 
       // Every read is done; stage the writes.
       people.stageWrites();
-      const now = this.store.now();
       const result: MemoryExtractionApplied = {
         saved: 0,
         quarantined: 0,
@@ -694,6 +714,7 @@ export class FirestoreMemoryExtractionRepository implements MemoryExtractionRepo
         }
       >();
       input.occasions.forEach((occasion, index) => {
+        if (invalidBirthdays.has(index)) return;
         if (
           !Number.isInteger(occasion.month) ||
           occasion.month < 1 ||
@@ -724,6 +745,7 @@ export class FirestoreMemoryExtractionRepository implements MemoryExtractionRepo
             console.error(`memory extraction: blocked occasion identity ${identity}`);
           return;
         }
+        if (occasion.kind === 'birthday' && confirmedBirthdays.get(contactId)) return;
         let entry = staged.get(identity);
         if (!entry) {
           const existing = matches.snapshot;
