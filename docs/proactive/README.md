@@ -103,7 +103,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | C1  | Typed `signals` store                                                  | 2     | L    | —          | invoice/payment contract in review                            |
 | C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (invitation admission and response evidence)        |
 | C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | open                                                          |
-| C4  | People cleanup                                                         | 1     | M    | —          | merged (#1000: chat and extraction identity safeguards)       |
+| C4  | People cleanup                                                         | 1     | M    | —          | in review (birthday bounds; identity safeguards #1000)        |
 | C5  | Rebuild occasions                                                      | 1     | M    | C4         | in progress (family date review merged, owner check open)     |
 | C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | in review (separate household attribution)                    |
 | C7  | Time-off and coverage model                                            | 2     | M    | C6         | open                                                          |

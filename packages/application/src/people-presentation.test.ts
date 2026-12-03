@@ -79,11 +79,11 @@ describe('countdownPhrase', () => {
 describe('turningAge', () => {
   it('uses the year the next birthday falls in, not the current year', () => {
     // Birthday already passed this year, so the next one is in 2027.
-    expect(turningAge(1987, 200, NOW)).toBe(40);
+    expect(turningAge({ year: 1987, month: 7, day: 20 }, 200, NOW)).toBe(40);
   });
 
   it('returns null without a birth year instead of guessing', () => {
-    expect(turningAge(null, 200, NOW)).toBeNull();
+    expect(turningAge({ year: null, month: 7, day: 20 }, 200, NOW)).toBeNull();
   });
 });
 
