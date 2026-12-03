@@ -1,3 +1,4 @@
+import type { BirthdayGiftReference, BirthdayGiftTarget } from './birthday-gift-idea.js';
 import type { BriefingDelivery } from './briefing-delivery.js';
 import type { GroundedBill, GroundedBillWindow } from './grounded-bill.js';
 import type { HouseholdHandoffPublication } from './household-handoff.js';
@@ -27,6 +28,11 @@ export interface OwnerNoticeRepository {
     agentId: string,
     taskId: string,
   ): Promise<{ conversationId: string; messageId: string } | null>;
+  readBirthdayGift?(
+    agentId: string,
+    target: BirthdayGiftTarget,
+    now: Date,
+  ): Promise<BirthdayGiftReference | null>;
   post(input: {
     agentId: string;
     text: string;
@@ -57,6 +63,7 @@ export interface OwnerNoticeDecisionFenceInput {
   /** Missing rows are stale only for sources known to have an existing card. */
   requiredSuggestionSourceRefs: readonly string[];
   deliveries?: readonly BriefingDelivery[];
+  birthdayGift?: BirthdayGiftReference;
   groundedBill?: { bill: GroundedBill; window: GroundedBillWindow };
   securityIncidents: readonly { incidentId: string; revision: number }[];
   householdHandoff?: HouseholdHandoffPublication;
@@ -72,6 +79,7 @@ export type OwnerNoticeDecisionFenceResult =
     }
   | {
       status: 'stale';
+      inactiveBirthdayGift?: true;
       inactiveSuggestionSourceRefs: string[];
       inactiveDeliveryKeys?: string[];
       inactiveGroundedBill?: true;
