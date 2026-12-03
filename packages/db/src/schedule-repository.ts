@@ -12,6 +12,7 @@ import {
   GOAL_TASK_TERMINAL,
   goalOccurrenceIsCurrent,
   occurrenceIsCurrent,
+  RENEWAL_DIGEST_TEMPLATE_KEY,
   reactivatedBriefingTemplate,
   scheduleBatch,
   scheduleCanRun,
@@ -176,6 +177,10 @@ export function createPostgresScheduleRepository(db: Db): DigestScheduleReposito
           .set({
             enabled,
             ...(enabled ? { nextRunAt: null } : {}),
+            ...(current.seedTemplateKey === RENEWAL_DIGEST_TEMPLATE_KEY &&
+            current.enabled !== enabled
+              ? { lastRunAt: null }
+              : {}),
             ...(taskTemplate ? { taskTemplate } : {}),
             updatedAt: sql`now()`,
           })

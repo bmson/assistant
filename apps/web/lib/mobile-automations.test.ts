@@ -1,4 +1,8 @@
-import type { ScheduleRecord } from '@assistant/persistence';
+import {
+  RENEWAL_DIGEST_SCHEDULE,
+  RENEWAL_DIGEST_TEMPLATE_KEY,
+  type ScheduleRecord,
+} from '@assistant/persistence';
 import { expect, it } from 'vitest';
 import { mobileAutomations } from './mobile-automations';
 
@@ -39,4 +43,17 @@ it('lists configured briefings and custom instructions while preserving pauses a
   ]);
   expect(visible.every((row) => row.visibleInAutomations && !row.enabled)).toBe(true);
   expect(mobileAutomations([schedule('weekly-review', {}, true)])[0]?.label).toBe('Weekly review');
+});
+
+it('exposes the paused renewal opt-in for the managed digest only', () => {
+  const { name, cron, taskTemplate } = RENEWAL_DIGEST_SCHEDULE;
+  const row = {
+    ...schedule(name, taskTemplate),
+    cron,
+    seedTemplateKey: RENEWAL_DIGEST_TEMPLATE_KEY,
+  };
+  expect(mobileAutomations([row])).toMatchObject([
+    { label: name, enabled: false, visibleInAutomations: true },
+  ]);
+  expect(mobileAutomations([{ ...row, seedTemplateKey: null }])).toEqual([]);
 });
