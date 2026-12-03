@@ -8,6 +8,7 @@ import {
   validInvitationSignal,
 } from './invitation-signal.js';
 import {
+  type OwnerOccasionPreviewInput,
   type OwnerOccasionSignal,
   type OwnerOccasionSignalInput,
   ownerOccasionSignal,
@@ -169,6 +170,7 @@ export interface SignalRepository {
 }
 
 export interface OwnerOccasionSignalRepository extends SignalRepository {
+  previewOwnerOccasion(input: OwnerOccasionPreviewInput): Promise<OwnerOccasionSignal>;
   recordOwnerOccasion(input: OwnerOccasionSignalInput): Promise<OwnerOccasionSignal>;
 }
 
