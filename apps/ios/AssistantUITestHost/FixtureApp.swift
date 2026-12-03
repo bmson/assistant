@@ -76,8 +76,8 @@ private struct FixtureRoot: View {
                 } else if arguments.isCalendar, let model, let defaults {
                     NavigationStack {
                         MoreView(phoneCalendarStore: PhoneCalendarStore(source: calendarSource, defaults: defaults))
-                            .environment(model)
                     }
+                    .environment(model)
                 } else {
                     ScrollView {
                         ProactiveAlertContent(category: "calendar", urgency: "for_your_attention",
