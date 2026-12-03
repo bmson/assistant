@@ -16,6 +16,9 @@ import {
   briefingMessageKey,
   giftLocalDay,
   groundedBillMorning,
+  householdHandoffAction,
+  householdHandoffNoticePart,
+  householdHandoffPublicationCurrent,
   matchesApplicationConfirmationNoticeLineage,
   matchesPreparedEmailObserverClaim,
   parseSignal,
@@ -42,6 +45,8 @@ import {
   type InstallationStore,
   proactiveMomentDocumentId,
 } from './store.js';
+
+import { newSuggestionRecord, suggestionIdFor } from './suggestions.js';
 
 type Conversation = Records['conversations'];
 
@@ -671,6 +676,24 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             )
           : null;
       const destination = await this.prepareNoticeInTransaction(tx, input.taskId);
+      const handoff = input.householdHandoff;
+      const handoffRef = handoff
+        ? this.store.doc('suggestions', suggestionIdFor(this.agentId, handoff.sourceRef))
+        : null;
+      const [handoffPlan, handoffById, handoffBySource] =
+        handoff && handoffRef
+          ? await Promise.all([
+              tx.get(this.store.doc('householdHandoffs', this.agentId)),
+              tx.get(handoffRef),
+              tx.get(
+                this.store
+                  .collection('suggestions')
+                  .where('agentId', '==', this.agentId)
+                  .where('sourceRef', '==', handoff.sourceRef)
+                  .limit(1),
+              ),
+            ])
+          : [];
       // Sample the clock only after all source and destination reads have
       // completed. A delayed transaction read must not let an item expire
       // against a timestamp captured before that wait.
@@ -684,6 +707,16 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         (!verifiedGift ||
           !sameBirthdayGift(verifiedGift.reference, gift) ||
           giftLocalDay(publicationNow, verifiedGift.timeZone) !== gift.due);
+      if (
+        handoff &&
+        !householdHandoffPublicationCurrent(
+          handoffPlan?.data(),
+          this.agentId,
+          handoff,
+          publicationNow,
+        )
+      )
+        inactiveSuggestionSourceRefs.push(handoff.sourceRef);
       for (const row of pendingSuggestionWindows) {
         if (
           row.expiresAt <= publicationNow ||
@@ -705,13 +738,36 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           inactiveSecurityIncidents,
         };
       const conversationId = destination.row.id;
+      const createdHandoff =
+        handoff && handoffRef && handoffById && !handoffById.exists && handoffBySource?.empty
+          ? newSuggestionRecord(
+              {
+                agentId: this.agentId,
+                conversationId,
+                sourceRef: handoff.sourceRef,
+                summary: 'Household driving',
+                proposedAction: householdHandoffAction,
+                origin: 'household_handoff',
+                expiresAt: handoff.deadline,
+              },
+              suggestionIdFor(this.agentId, handoff.sourceRef),
+              publicationNow,
+            )
+          : null;
+      if (createdHandoff && handoffRef) tx.create(handoffRef, encodeRecord(createdHandoff));
       const messageId =
         input.deduplicateBriefing && input.taskId ? briefingMessageKey(input.taskId) : randomUUID();
       this.appendNoticeInTransaction(tx, destination, {
         id: messageId,
         text: input.text,
         ...(input.taskId ? { taskId: input.taskId } : {}),
-        extraParts: [...(input.extraParts ?? []), ...(gift ? [birthdayGiftPart(gift)] : [])],
+        extraParts: [
+          ...(input.extraParts ?? []),
+          ...(gift ? [birthdayGiftPart(gift)] : []),
+          ...(handoff && createdHandoff
+            ? [householdHandoffNoticePart(handoff, createdHandoff.id)]
+            : []),
+        ],
         now: publicationNow,
       });
       if (gift) {
@@ -740,7 +796,12 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           } satisfies Records['proactiveMoments']),
         );
       }
-      return { status: 'posted', conversationId, messageId };
+      return {
+        status: 'posted',
+        conversationId,
+        messageId,
+        ...(createdHandoff ? { householdHandoffPublished: true } : {}),
+      };
     });
   }
 
