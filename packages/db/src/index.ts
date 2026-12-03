@@ -61,6 +61,7 @@ export {
 } from './household-mail-consent.js';
 export { assertPostgresInstallationOwner } from './installation-owner.js';
 export { createPostgresKnowledgeGraphSyncRepository } from './knowledge-graph-sync-repository.js';
+export { createPostgresLeaveTripRepository } from './leave-trips.js';
 export { createPostgresLocationPingRepository } from './location-ping-repository.js';
 export * from './mcp-oauth-repository.js';
 export { createPostgresMemoryEmbeddingRefreshRepository } from './memory-embedding-refresh-repository.js';

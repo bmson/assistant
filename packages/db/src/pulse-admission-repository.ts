@@ -2,20 +2,26 @@ import { randomUUID } from 'node:crypto';
 import {
   admittedBillEmailEvidence,
   emailIngestReadable,
+  isLeaveTripOccurrence,
+  leaveTripAdmissionCurrent,
+  leaveTripMomentPrefix,
   type PulseRepository,
   practiceChangeFromMail,
+  publishedLeaveTrip,
   pulseBillDueThrough,
   pulseDailyCap,
   validatePulseNotice,
 } from '@assistant/persistence';
-import { and, count, eq, gte, isNull, sql } from 'drizzle-orm';
+import { and, count, eq, gte, isNull, like, sql } from 'drizzle-orm';
 import { readPostgresEmailBillStatus } from './bill-email-evidence.js';
 import type { Db } from './client.js';
+import { postgresLeaveTripAuthority, readPostgresLeaveTrip } from './leave-trips.js';
 import { postgresPrivacyObservationFence } from './privacy-erasure-repository.js';
 import {
   agents,
   conversations,
   emailIngest,
+  leaveTrips,
   messages,
   notificationPrefs,
   proactiveMoments,
@@ -68,6 +74,55 @@ export function createPostgresPulseAdmissionRepository(
             ),
           );
         if (previous) return { status: 'already-said' as const };
+        const leaveTrip =
+          input.leaveTripSource || input.fixedLeaveLead
+            ? await readPostgresLeaveTrip(tx, input.agentId)
+            : null;
+        if (input.fixedLeaveLead) {
+          if (leaveTrip && isLeaveTripOccurrence(leaveTrip.plan, input.fixedLeaveLead))
+            return { status: 'already-said' as const };
+          const prefix = leaveTripMomentPrefix(input.agentId, input.fixedLeaveLead);
+          if (prefix) {
+            const [covered] = await tx
+              .select({ id: proactiveMoments.id })
+              .from(proactiveMoments)
+              .where(
+                and(
+                  eq(proactiveMoments.agentId, input.agentId),
+                  like(proactiveMoments.momentKey, `${prefix}%`),
+                ),
+              )
+              .limit(1);
+            if (covered) return { status: 'already-said' as const };
+          }
+        }
+        let publishedTrip: ReturnType<typeof publishedLeaveTrip> | undefined;
+        if (input.leaveTripSource) {
+          if (
+            !leaveTripAdmissionCurrent(
+              leaveTrip,
+              input.leaveTripSource,
+              input.moment.key,
+              input.now,
+            ) ||
+            !(await postgresLeaveTripAuthority(tx as unknown as Db, input.agentId, leaveTrip.plan))
+          )
+            return { status: 'stale-source' as const };
+          const fixedKeys = input.leaveTripSource.fixedLeadKeys;
+          for (const fixedKey of fixedKeys) {
+            const [fixed] = await tx
+              .select({ id: proactiveMoments.id })
+              .from(proactiveMoments)
+              .where(
+                and(
+                  eq(proactiveMoments.agentId, input.agentId),
+                  eq(proactiveMoments.momentKey, fixedKey),
+                ),
+              );
+            if (fixed) return { status: 'already-said' as const };
+          }
+          publishedTrip = publishedLeaveTrip(leaveTrip, input.leaveTripSource, randomUUID());
+        }
         if (input.emailSource) {
           const source = input.emailSource;
           const [current] = await tx
@@ -299,6 +354,11 @@ export function createPostgresPulseAdmissionRepository(
           summary: input.moment.summary,
           deliveredAt: input.now,
         });
+        if (publishedTrip)
+          await tx
+            .update(leaveTrips)
+            .set({ revision: publishedTrip.revision, record: publishedTrip })
+            .where(eq(leaveTrips.agentId, input.agentId));
         return {
           status: 'persisted' as const,
           momentId,

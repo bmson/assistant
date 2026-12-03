@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
-import { envFile, loadConfig } from '@assistant/config';
+import { leaveTripSettingsView } from '@assistant/application/leave-trip';
+import { envFile, leaveTripsEnabled, loadConfig } from '@assistant/config';
 import { householdCalendarProtectionEnabled } from '@assistant/config/google-calendar';
 import { headers } from 'next/headers';
 import Link from 'next/link';
@@ -11,6 +12,7 @@ import {
   getWorkspaceSettings,
   homeWeatherSettingsPorts,
   isMcpOAuthConfigured,
+  leaveTripSettingsPorts,
   listOwnerMcpConnections,
   savedPlacesSettingsPorts,
 } from '@/lib/server';
@@ -19,6 +21,7 @@ import { btn, Card, PageHeader, PageShell, SectionHeading } from '@/lib/ui';
 import { HomeWeatherForm } from './home-weather-form';
 import { HouseholdCalendarSharing } from './household-calendar-sharing';
 import { HouseholdMailSharing } from './household-mail-sharing';
+import { LeaveTripPanel } from './leave-trip-panel';
 import { McpConnectionsPanel } from './mcp-connections';
 import { MobileTokenPanel } from './mobile-token';
 import { SavedPlacesPanel } from './saved-places-panel';
@@ -50,6 +53,13 @@ export default async function SettingsPage() {
       householdCalendarProtectionEnabled(config) ? HouseholdCalendarSharing() : null,
       config.GOOGLE_HOUSEHOLD_MAIL_PREVIEW_ENABLED ? HouseholdMailSharing() : null,
     ]);
+  const leaveTrip = leaveTripsEnabled(config)
+    ? await leaveTripSettingsPorts()
+        .then(async ({ trips, agentId }) =>
+          leaveTripSettingsView((await trips.read(agentId)).record),
+        )
+        .catch(() => undefined)
+    : undefined;
   let mcpConnections: ComponentProps<typeof McpConnectionsPanel>['connections'] | null = null;
   try {
     mcpConnections = await listOwnerMcpConnections();
@@ -106,6 +116,15 @@ export default async function SettingsPage() {
         )}
       </section>
       <SavedPlacesPanel initial={savedPlaces} />
+      {leaveTrip !== undefined ? (
+        <LeaveTripPanel
+          initial={leaveTrip}
+          places={savedPlaces?.places ?? []}
+          defaultZone={config.ASSISTANT_TIMEZONE}
+        />
+      ) : leaveTripsEnabled(config) ? (
+        <p role="alert">Leave time settings could not be loaded.</p>
+      ) : null}
       <HomeWeatherForm choice={homeWeather} />
       {householdCalendarSharing}
       {householdMailSharing}
