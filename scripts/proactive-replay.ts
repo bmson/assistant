@@ -8,6 +8,8 @@ import {
   scoreReplayKinds,
 } from '../apps/agent/src/proactive-replay-score.js';
 import { dentistReschedulingReplay } from '../apps/agent/src/s21-replay-case.js';
+
+import { giftThankYouReplay } from '../apps/agent/src/s20-replay-case.js';
 import { meetingReminderReplay } from '../apps/agent/src/s26-replay-case.js';
 import { personalNewsReplay } from './proactive-replay/s28-replay.fixture.js';
 
@@ -36,6 +38,7 @@ const expectedReplayIds = [
   personalNewsReplay,
   dentistReschedulingReplay,
   meetingReminderReplay,
+  giftThankYouReplay,
 ].map(({ id }) => id);
 const documentedIds = new Set(documentedScenarios.map(({ id }) => id));
 const implementedIds = new Set<string>(
@@ -63,6 +66,7 @@ try {
           'apps/agent/src/proactive-replay.test.ts',
           'apps/agent/src/proactive-replay-score.test.ts',
           'apps/agent/src/s26-replay.test.ts',
+          'apps/agent/src/s20-replay.test.ts',
           'scripts/proactive-replay/s28-replay.test.ts',
           'apps/agent/src/s21-replay.test.ts',
         ],
@@ -75,6 +79,7 @@ try {
       `${adapter}-news`,
       `${adapter}-meeting-reminder`,
       `${adapter}-dentist`,
+      `${adapter}-gift`,
     ].flatMap((file) => {
       try {
         return JSON.parse(
