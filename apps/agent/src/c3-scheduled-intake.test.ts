@@ -63,6 +63,7 @@ async function installation(driver: 'postgres' | 'firestore') {
   }
 
   let historyId = 1;
+  let threadReads = 0;
   const mail = new Map<
     string,
     {
@@ -122,6 +123,7 @@ async function installation(driver: 'postgres' | 'firestore') {
           .map(([id, item]) => ({ id: String(id), messagesAdded: [{ message: { id: item } }] })),
       };
     if (path.pathname.includes('/threads/')) {
+      threadReads++;
       const thread = path.pathname.split('/').at(-1);
       return { id: thread, messages: [...mail.values()].filter((row) => row.threadId === thread) };
     }
@@ -201,6 +203,15 @@ async function installation(driver: 'postgres' | 'firestore') {
     if (!route) throw new Error('Missing scheduled Gmail handler');
     return {
       sweep: () => route.handler(service),
+      scanPage: () =>
+        persistence.emailSync?.listLinkedEmailReplies?.(
+          {
+            agentId: owner.id,
+            mailbox: owner.email.toLowerCase(),
+            expectedPrivacyGeneration: null,
+          },
+          12,
+        ),
       open: () =>
         db ? listCommitmentOverview(db) : getFirestoreCommitmentOverview(store!, owner.id, now()),
       closed: () =>
@@ -231,6 +242,7 @@ async function installation(driver: 'postgres' | 'firestore') {
     stage,
     worker,
     email: owner.email,
+    threadReads: () => threadReads,
     stop: async () => {
       await Promise.all(connections.splice(0).map((close) => close()));
     },
@@ -348,6 +360,109 @@ describe('C3 through the scheduled Gmail intake handler', () => {
             booking,
             cancelledBooking,
           });
+        } finally {
+          await home.close();
+        }
+      },
+      90_000,
+    );
+    it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+      `resumes the scheduled sent-reply scan and preserves the same obligation on ${driver}`,
+      async () => {
+        const home = await installation(driver);
+        try {
+          let worker = await home.worker();
+          expect(await worker.sweep()).toMatchObject({ status: 200 });
+          for (let batch = 0; batch < 3; batch++) {
+            for (let slot = 0; slot < 9; slot++) {
+              const index = batch * 9 + slot;
+              home.stage(
+                'Please reply with your preferred time.',
+                `request-${index}`,
+                `Synthetic request ${index}`,
+              );
+            }
+            expect(await worker.sweep()).toMatchObject({ status: 200, json: { processed: 9 } });
+          }
+          const before = await worker.open();
+          expect(before).toHaveLength(27);
+          const rows = await Promise.all(before.map(({ id }) => worker.commitment(id)));
+          const sorted = rows
+            .flatMap((row) => (row?.sourceOccurrenceKey ? [row] : []))
+            .sort((a, b) =>
+              (a.sourceOccurrenceKey ?? '').localeCompare(b.sourceOccurrenceKey ?? ''),
+            );
+          expect(sorted).toHaveLength(27);
+          const target = sorted.at(-1);
+          if (!target) throw new Error('Missing last tracked request');
+
+          // Finish any partial pass made while incoming requests were being admitted.
+          for (let attempt = 0; attempt < 3 && (await worker.scanPage())?.after; attempt++)
+            expect(await worker.sweep()).toMatchObject({ status: 200 });
+          const first = await worker.scanPage();
+          expect(first?.after).toBeNull();
+          expect(first?.bindings).toHaveLength(12);
+          const thread = `request-${target.title.split(' ').at(-1)}`;
+          const boundInbox = (await worker.scanPage())?.bindings;
+          expect(boundInbox?.map(({ commitmentId }) => commitmentId)).not.toContain(target.id);
+          const inbound = [...before].find(({ id }) => id === target.id);
+          expect(inbound).toBeDefined();
+
+          const polls = [];
+          for (let pageIndex = 0; pageIndex < 3; pageIndex++) {
+            await home.stop();
+            worker = await home.worker();
+            const page = await worker.scanPage();
+            const late = page?.bindings.find(({ commitmentId }) => commitmentId === target.id);
+            if (pageIndex < 2) {
+              expect(late).toBeUndefined();
+            } else {
+              if (!late) throw new Error('Scheduled scan never reached the last request');
+              expect(late.threadId).toBe(thread);
+              const sentKey = home.stage(
+                'Tuesday afternoon works for me.',
+                thread,
+                'Re: Synthetic request',
+                [
+                  { name: 'To', value: sender },
+                  { name: 'In-Reply-To', value: late.originalMessageId },
+                ],
+                ['SENT'],
+                home.email,
+              );
+              polls.push({ sentKey });
+            }
+            const count = home.threadReads();
+            expect(await worker.sweep()).toMatchObject({ status: 200 });
+            polls.push({ threads: home.threadReads() - count });
+            if (pageIndex < 2) expect(await worker.closed()).toEqual([]);
+          }
+          expect(polls.filter((entry) => 'threads' in entry).map(({ threads }) => threads)).toEqual(
+            [12, 12, 3],
+          );
+          const sentKey = polls.find((entry) => 'sentKey' in entry)?.sentKey;
+          if (!sentKey) throw new Error('Missing sent evidence');
+          await home.stop();
+          worker = await home.worker();
+          const closed = await worker.closed();
+          const active = await worker.open();
+          expect(closed).toMatchObject([{ id: target.id, status: 'resolved' }]);
+          expect(active.map(({ id }) => id).sort()).toEqual(
+            before
+              .filter(({ id }) => id !== target.id)
+              .map(({ id }) => id)
+              .sort(),
+          );
+          const settled = await worker.commitment(target.id);
+          expect(settled).toMatchObject({
+            id: target.id,
+            sourceMessageId: target.sourceMessageId,
+            status: 'resolved',
+            resolution: `Reply sent. Evidence: ${sentKey} <${sentKey.slice(6)}@example.test>`,
+          });
+          expect(await worker.sweep()).toMatchObject({ status: 200 });
+          expect(await worker.commitment(target.id)).toEqual(settled);
+          retain(`${driver}-scheduled-sent-reply.json`, { target, settled, active, closed, polls });
         } finally {
           await home.close();
         }

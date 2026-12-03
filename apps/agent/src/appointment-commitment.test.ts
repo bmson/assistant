@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   correctOwnerCommitment,
   listClosedCommitmentOverview,
   listCommitmentOverview,
+  resolveOwnerCommitment,
 } from '@assistant/application/commitments';
 import { loadConfig } from '@assistant/config';
 import { getAgent } from '@assistant/core/chat';
@@ -25,6 +28,7 @@ import { disposeStore, emulatorStore } from '../../../packages/firestore/src/tes
 import {
   type EmailSyncDeps,
   processMessage,
+  syncMailboxWithDistributedLock,
 } from '../../../packages/modules/src/google/email-sync.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
@@ -59,8 +63,117 @@ async function fixture(driver: 'postgres' | 'firestore') {
   if (!persistence) throw new Error('Missing test persistence');
   const msgs = new Map<
     string,
-    { body: string; sender: string; thread: string; receivedAt: Date }
+    {
+      body: string;
+      sender: string;
+      thread: string;
+      receivedAt: Date;
+      subject?: string;
+      headers?: Array<{ name: string; value: string }>;
+      labels?: string[];
+    }
   >();
+  const observed = new Map<string, NonNullable<ReturnType<typeof toProvider>>[]>();
+  const threadReads: string[] = [];
+  let profileReads = 0;
+  let connected = true;
+  let connectedAccount = owner.email;
+  function toProvider(id: string) {
+    const item = msgs.get(id);
+    if (!item) return null;
+    return {
+      id,
+      threadId: item.thread,
+      internalDate: String(item.receivedAt.getTime()),
+      labelIds: item.labels ?? ['INBOX'],
+      payload: {
+        headers: [
+          { name: 'From', value: item.sender },
+          { name: 'Subject', value: item.subject ?? 'Appointment update' },
+          { name: 'Message-ID', value: `<${id}@example.test>` },
+          {
+            name: 'Authentication-Results',
+            value: 'mx.google.com; dmarc=pass header.from=example.test',
+          },
+          ...(item.headers ?? []),
+        ],
+        mimeType: 'text/plain',
+        body: { data: Buffer.from(item.body).toString('base64url') },
+      },
+    };
+  }
+  const freshPersistence = () => {
+    if (local)
+      return {
+        ...createPostgresExecutionPersistence(local.db),
+        emailSync: createPostgresEmailSyncRepository(local.db, agentId),
+      };
+    if (store) return createFirestoreExecutionPersistence(store, agentId, SPACE);
+    throw new Error('Missing test persistence');
+  };
+  const poll = () => syncMailboxWithDistributedLock(deps);
+  const restartAndPoll = async () => {
+    const start = threadReads.length;
+    const profilesBefore = profileReads;
+    await syncMailboxWithDistributedLock({ ...deps, persistence: freshPersistence() });
+    return { threads: threadReads.slice(start), profiles: profileReads - profilesBefore };
+  };
+  const replyPage = async () => {
+    const repository = freshPersistence().emailSync;
+    const page = await repository?.listLinkedEmailReplies?.(
+      {
+        agentId,
+        mailbox: owner.email.toLowerCase(),
+        expectedPrivacyGeneration: null,
+      },
+      12,
+    );
+    if (!page) throw new Error('Missing reply scan repository');
+    return page;
+  };
+  const setAccount = (email: string | null) => {
+    connected = email !== null;
+    connectedAccount = email ?? '';
+  };
+  const setThread = (
+    thread: string,
+    inboundIds: string[],
+    sent: {
+      id?: string;
+      thread?: string;
+      body?: string;
+      sender?: string;
+      to?: string;
+      parent?: string;
+      labels?: string[];
+      otherHeaders?: Array<{ name: string; value: string }>;
+    }[] = [],
+  ) => {
+    const rows = inboundIds.map((id) => {
+      const item = toProvider(id);
+      if (!item) throw new Error('Fixture thread lost inbound source');
+      return item;
+    });
+    for (const item of sent) {
+      const id = item.id ?? randomUUID();
+      msgs.set(id, {
+        body: item.body ?? 'Tuesday afternoon works for me.',
+        sender: item.sender ?? owner.email,
+        thread: item.thread ?? thread,
+        subject: 'Re: Schedule',
+        receivedAt: new Date(RECEIVED.getTime() + 20_000),
+        labels: item.labels ?? ['SENT'],
+        headers: [
+          { name: 'To', value: item.to ?? CLINIC },
+          ...(item.parent ? [{ name: 'In-Reply-To', value: item.parent }] : []),
+          ...(item.otherHeaders ?? []),
+        ],
+      });
+      const message = toProvider(id);
+      if (message) rows.push(message);
+    }
+    observed.set(thread, rows);
+  };
   const deps = {
     persistence,
     config: {
@@ -75,29 +188,25 @@ async function fixture(driver: 'postgres' | 'firestore') {
       },
     ],
     googleClient: {
-      configured: () => true,
-      api: async (path: string) => {
-        const id = /\/messages\/([^?]+)\?/.exec(path)?.[1];
-        const item = id && msgs.get(id);
-        if (!item) throw new Error('Unexpected fixture message');
-        return {
-          id,
-          threadId: item.thread,
-          internalDate: String(item.receivedAt.getTime()),
-          labelIds: ['INBOX'],
-          payload: {
-            headers: [
-              { name: 'From', value: item.sender },
-              { name: 'Subject', value: 'Appointment update' },
-              {
-                name: 'Authentication-Results',
-                value: 'mx.google.com; dmarc=pass header.from=example.test',
-              },
-            ],
-            mimeType: 'text/plain',
-            body: { data: Buffer.from(item.body).toString('base64url') },
-          },
-        };
+      configured: () => connected,
+      api: async (path: string, init?: RequestInit) => {
+        if (init?.method && init.method !== 'GET')
+          throw new Error('Fixture mail must remain read only');
+        const url = new URL(path);
+        if (url.pathname.endsWith('/profile')) {
+          profileReads++;
+          return { historyId: '1', emailAddress: connectedAccount };
+        }
+        if (url.pathname.endsWith('/history')) return { history: [] };
+        const thread = /\/threads\/([^/]+)$/u.exec(url.pathname)?.[1];
+        if (thread) {
+          threadReads.push(thread);
+          return { id: thread, messages: observed.get(thread) ?? [] };
+        }
+        const id = /\/messages\/([^/]+)$/u.exec(url.pathname)?.[1];
+        const message = id && toProvider(id);
+        if (!message) throw new Error('Unexpected fixture message');
+        return message;
       },
     },
     router: {
@@ -127,12 +236,14 @@ async function fixture(driver: 'postgres' | 'firestore') {
     seconds: number,
     sender = CLINIC,
     thread = 'clinic-thread',
+    subject?: string,
   ) => {
     const id = randomUUID();
     msgs.set(id, {
       body,
       sender,
       thread,
+      ...(subject ? { subject } : {}),
       receivedAt: new Date(RECEIVED.getTime() + 1_000 * seconds),
     });
     await replay(id);
@@ -155,6 +266,13 @@ async function fixture(driver: 'postgres' | 'firestore') {
       ingest,
       ingestWithoutOwner,
       replay,
+      poll,
+      restartAndPoll,
+      replyPage,
+      resolve: (id: string) => resolveOwnerCommitment(local.db, id, 'Owner handled separately'),
+      setThread,
+      setAccount,
+      ownerEmail: owner.email,
       open: () => listCommitmentOverview(local.db),
       closed: () => listClosedCommitmentOverview(local.db),
       get: async (id: string) =>
@@ -175,6 +293,17 @@ async function fixture(driver: 'postgres' | 'firestore') {
     ingest,
     ingestWithoutOwner,
     replay,
+    poll,
+    restartAndPoll,
+    replyPage,
+    resolve: (id: string) =>
+      new FirestoreCommitmentMutationRepository(store, agentId).resolve(
+        id,
+        'Owner handled separately',
+      ),
+    setThread,
+    setAccount,
+    ownerEmail: owner.email,
     open: () => getFirestoreCommitmentOverview(store, agentId, RECEIVED),
     closed: () => getFirestoreClosedCommitmentOverview(store, agentId),
     get: async (id: string) => (await store.doc('commitments', id).get()).data(),
@@ -381,6 +510,263 @@ ${notice.replace('11:00 a.m.', '10:00 a.m.')}`,
             });
           } finally {
             await otherOwner.close();
+          }
+        } finally {
+          await home.close();
+        }
+      },
+      90_000,
+    );
+
+    it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+      `closes only the linked draft commitment after observing sent mail on ${driver}`,
+      async () => {
+        const home = await fixture(driver);
+        try {
+          const thread = 'synthetic-schedule-thread';
+          const targetMail = await home.ingest(
+            'Please reply with your availability for our meeting.',
+            0,
+            CLINIC,
+            thread,
+            'Scheduling the visit',
+          );
+          const otherMail = await home.ingest(
+            'Please respond with your preferred pickup time.',
+            1,
+            CLINIC,
+            thread,
+            'Pickup arrangements',
+          );
+          await home.ingest('Appointment RX-315 is confirmed for 2026-12-03T16:45:00Z.', 0);
+          const parent = `<${targetMail.id}@example.test>`;
+          const otherParent = `<${otherMail.id}@example.test>`;
+          const inbound = [targetMail.id, otherMail.id];
+          const sentId = randomUUID();
+          const before = await home.open();
+          expect(before).toHaveLength(3);
+          const target = before.find((row) => row.title === 'Draft a reply: Scheduling the visit');
+          const independent = before.filter((row) => row.id !== target?.id).map((row) => row.id);
+          if (!target) throw new Error('Missing original draft commitment');
+          expect(await home.get(target.id)).toMatchObject({
+            sourceMessageId: targetMail.row?.admittedSourceId,
+            status: 'open',
+          });
+
+          const stillOpen = async () => {
+            expect((await home.open()).map(({ id }) => id).sort()).toEqual(
+              [target.id, ...independent].sort(),
+            );
+            expect(await home.closed()).toEqual([]);
+          };
+
+          home.setThread(thread, inbound, [{ parent, id: sentId }]);
+          home.setAccount(null);
+          await home.poll();
+          await stillOpen();
+          home.setAccount('disconnected@example.test');
+          await home.poll();
+          await stillOpen();
+          home.setAccount(home.ownerEmail);
+
+          for (const message of [
+            { parent, labels: ['DRAFT'] },
+            { parent, thread: 'other-thread' },
+            { parent, to: OTHER_SENDER },
+            { parent, sender: OTHER_SENDER },
+            { body: 'Here is a new message with no parent.' },
+            { parent, body: '> Tuesday afternoon works for me.' },
+            { parent, body: 'Thanks.\n\n> Tuesday afternoon works for me.' },
+            { parent, body: 'Best,\nSynthetic Owner\n\n> Tuesday afternoon works for me.' },
+            { parent, otherHeaders: [{ name: 'In-Reply-To', value: otherParent }] },
+            { parent, otherHeaders: [{ name: 'References', value: otherParent }] },
+          ]) {
+            home.setThread(thread, inbound, [message]);
+            await home.poll();
+            await stillOpen();
+          }
+          home.setThread(thread, inbound, [{ parent }, { parent }]);
+          await home.poll();
+          await stillOpen();
+
+          home.setThread(thread, inbound, [
+            {
+              parent,
+              id: sentId,
+              body: 'Thanks, Tuesday afternoon works for me.\n\n> Please reply with your availability for our meeting.',
+              otherHeaders: [{ name: 'References', value: `<earlier@example.test> ${parent}` }],
+            },
+          ]);
+          await home.poll();
+          const closed = await home.closed();
+          expect(closed).toMatchObject([{ id: target.id, status: 'resolved' }]);
+          expect((await home.open()).map(({ id }) => id).sort()).toEqual(independent.sort());
+          const settled = await home.get(target.id);
+          expect(settled).toMatchObject({
+            sourceMessageId: targetMail.row?.admittedSourceId,
+            resolution: `Reply sent. Evidence: gmail:${sentId} <${sentId}@example.test>`,
+          });
+          await home.poll();
+          expect(await home.get(target.id)).toEqual(settled);
+          expect(await home.closed()).toEqual(closed);
+          await home.replay(targetMail.id);
+          expect(await home.get(target.id)).toEqual(settled);
+          const evidenceDirectory = process.env.C3_SENT_REPLY_EVIDENCE_DIR;
+          if (evidenceDirectory) {
+            writeFileSync(
+              join(evidenceDirectory, `${driver}-readback.json`),
+              JSON.stringify(
+                {
+                  driver,
+                  originalCommitment: target.id,
+                  originalSource: targetMail.row?.admittedSourceId,
+                  closed: closed[0],
+                  resolution: settled?.resolution,
+                  activeAfterReplay: await home.open(),
+                },
+                null,
+                2,
+              ) + '\n',
+              { flag: 'wx' },
+            );
+          }
+        } finally {
+          await home.close();
+        }
+      },
+      90_000,
+    );
+
+    it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+      `resumes the bounded sent reply scan across polling processes on ${driver}`,
+      async () => {
+        const home = await fixture(driver);
+        try {
+          const queue = [];
+          for (let index = 0; index < 27; index++) {
+            const subject = `Synthetic request ${index}`;
+            const request = await home.ingest(
+              'Please reply with your preferred time.',
+              0,
+              CLINIC,
+              `rotation-thread-${index}`,
+              subject,
+            );
+            if (!request.row?.admittedSourceId) throw new Error('Missing request source');
+            const row = await home.get(request.row.admittedSourceId);
+            if (typeof row?.sourceOccurrenceKey !== 'string')
+              throw new Error('Missing reply binding');
+            queue.push({
+              id: request.row.admittedSourceId,
+              original: request.id,
+              key: row.sourceOccurrenceKey,
+              thread: `rotation-thread-${index}`,
+            });
+          }
+          queue.sort((left, right) => left.key.localeCompare(right.key));
+          const [target, boundary] = [queue.at(-1), queue[11]];
+          if (!target || !boundary) throw new Error('Missing queue controls');
+          const sentId = randomUUID();
+          home.setThread(
+            target.thread,
+            [target.original],
+            [{ id: sentId, parent: `<${target.original}@example.test>` }],
+          );
+          expect(await home.open()).toHaveLength(27);
+
+          const firstPage = await home.replyPage();
+          expect(firstPage.after).toBeNull();
+          expect(firstPage.nextAfter).toBe(boundary.key);
+          const firstPoll = await home.restartAndPoll();
+          expect(firstPoll).toEqual({
+            threads: queue.slice(0, 12).map(({ thread }) => thread),
+            profiles: 1,
+          });
+
+          const added = await home.ingest(
+            'Please reply with your preferred pickup location.',
+            0,
+            CLINIC,
+            'inserted-during-scan',
+            'Added during scan',
+          );
+          expect(await home.resolve(boundary.id)).toBe(true);
+          const resumed = await home.replyPage();
+          expect(resumed.after).toBe(boundary.key);
+          expect(resumed.bindings).toHaveLength(12);
+          expect(resumed.bindings.map(({ threadId }) => threadId)).not.toContain(target.thread);
+
+          home.setAccount(null);
+          expect(await home.restartAndPoll()).toEqual({ threads: [], profiles: 0 });
+          home.setAccount('stale-account@example.test');
+          expect(await home.restartAndPoll()).toEqual({ threads: [], profiles: 1 });
+          expect(await home.replyPage()).toEqual(resumed);
+          expect(await home.get(target.id)).toMatchObject({ status: 'open' });
+          home.setAccount(home.ownerEmail);
+
+          const second = await home.restartAndPoll();
+          expect(second).toEqual({
+            threads: resumed.bindings.map(({ threadId }) => threadId),
+            profiles: 1,
+          });
+          expect(second.threads.some((thread) => firstPoll.threads.includes(thread))).toBe(false);
+          expect(await home.get(target.id)).toMatchObject({ status: 'open' });
+
+          const tail = await home.replyPage();
+          expect(tail.after).toBe(resumed.nextAfter);
+          expect(tail.nextAfter).toBeNull();
+          expect(tail.bindings.map(({ threadId }) => threadId)).toContain(target.thread);
+          const third = await home.restartAndPoll();
+          expect(third).toEqual({
+            threads: tail.bindings.map(({ threadId }) => threadId),
+            profiles: 2,
+          });
+          expect(third.threads.length).toBeLessThanOrEqual(12);
+          const closed = await home.closed();
+          expect(closed.map(({ id }) => id).sort()).toEqual([boundary.id, target.id].sort());
+          const active = await home.open();
+          const expected = [...queue.map(({ id }) => id), added.row?.admittedSourceId]
+            .filter((id) => id !== boundary.id && id !== target.id)
+            .sort();
+          expect(active.map(({ id }) => id).sort()).toEqual(expected);
+          const settlement = await home.get(target.id);
+          expect(settlement).toMatchObject({
+            id: target.id,
+            sourceMessageId: target.id,
+            status: 'resolved',
+            resolution: `Reply sent. Evidence: gmail:${sentId} <${sentId}@example.test>`,
+          });
+
+          expect((await home.replyPage()).after).toBeNull();
+          const wrap = await home.restartAndPoll();
+          expect(wrap.threads).toHaveLength(12);
+          expect(wrap.profiles).toBe(1);
+          expect([...second.threads, ...third.threads, ...wrap.threads]).toContain(
+            'inserted-during-scan',
+          );
+          expect(await home.get(target.id)).toEqual(settlement);
+          expect(await home.closed()).toEqual(closed);
+
+          const directory = process.env.C3_REPLY_ROTATION_EVIDENCE_DIR;
+          if (directory) {
+            writeFileSync(
+              join(directory, `${driver}-rotation.json`),
+              JSON.stringify(
+                {
+                  driver,
+                  targetCommitment: target.id,
+                  resolvedBetweenPages: boundary.id,
+                  addedBetweenPages: added.row?.admittedSourceId,
+                  polls: [firstPoll, second, third, wrap],
+                  resolution: settlement?.resolution,
+                  closed,
+                  unrelatedOpenAfterReplay: active.length,
+                },
+                null,
+                2,
+              ) + '\n',
+              { flag: 'wx' },
+            );
           }
         } finally {
           await home.close();
