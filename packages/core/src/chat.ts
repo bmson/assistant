@@ -5,6 +5,7 @@ import {
   agents,
   budgets,
   type ConversationRow,
+  commitments,
   conversations,
   createPostgresGoalRuntimeRepository,
   createPostgresMessageRepository,
@@ -12,11 +13,14 @@ import {
   type Db,
   emailIngest,
   emailObserverSources,
+  householdHandoffs,
   lockPostgresPrivacyObservationFence,
   messages,
   postgresPrivacyObservationFence,
   proactiveMoments,
+  readPostgresGroundedBillNomination,
   readPostgresSavedBriefing,
+  schedules,
   securityIncidentAttention,
   securityIncidents,
   signals,
@@ -35,6 +39,13 @@ import type {
 import {
   briefingDeliveryFromSource,
   briefingMessageKey,
+  eveningPublicationIsCurrent,
+  eveningPublicationKey,
+  eveningSourceIds,
+  groundedBillMorning,
+  householdHandoffAction,
+  householdHandoffNoticePart,
+  householdHandoffPublicationCurrent,
   parseSignal,
   sameBriefingDelivery,
 } from '@assistant/persistence';
@@ -739,6 +750,73 @@ export async function postOwnerNoticeWithDecisionFence(
       const saved = await readPostgresSavedBriefing(tx, input.agentId, input.taskId);
       if (saved) return { status: 'posted', ...saved, replayed: true };
     }
+    const eveningKey =
+      input.evening && eveningPublicationKey(input.agentId, input.evening.tomorrow);
+    if (input.evening && eveningKey) {
+      const [saved] = await tx
+        .select({ messageId: messages.id, conversationId: conversations.id })
+        .from(messages)
+        .innerJoin(conversations, eq(messages.conversationId, conversations.id))
+        .where(
+          and(eq(messages.channelMessageId, eveningKey), eq(conversations.agentId, input.agentId)),
+        );
+      if (saved) return { status: 'posted', ...saved, replayed: true };
+      const expected = input.evening.commitment;
+      const [owner] = await tx
+        .select({ timezone: agents.timezone })
+        .from(agents)
+        .where(eq(agents.id, input.agentId));
+      const [schedule] = await tx
+        .select()
+        .from(schedules)
+        .where(
+          and(eq(schedules.id, input.evening.scheduleId), eq(schedules.agentId, input.agentId)),
+        )
+        .for('share');
+      const [commitment] = await tx
+        .select()
+        .from(commitments)
+        .where(and(eq(commitments.id, expected.id), eq(commitments.agentId, input.agentId)))
+        .for('share');
+      const [conversation] = await tx
+        .select()
+        .from(conversations)
+        .where(
+          and(
+            eq(conversations.id, expected.conversationId),
+            eq(conversations.agentId, input.agentId),
+          ),
+        )
+        .for('share');
+      const sourceMessages = await tx
+        .select()
+        .from(messages)
+        .where(
+          and(
+            eq(messages.conversationId, expected.conversationId),
+            inArray(messages.id, eveningSourceIds(expected)),
+          ),
+        )
+        .for('share');
+      if (
+        !eveningPublicationIsCurrent({
+          fence: input.evening,
+          agentId: input.agentId,
+          timeZone: owner?.timezone,
+          now: new Date(),
+          schedule,
+          commitment,
+          conversation,
+          messages: sourceMessages,
+        })
+      )
+        return {
+          status: 'stale',
+          inactiveSuggestionSourceRefs: [],
+          inactiveSecurityIncidents: [],
+          inactiveDeliveryKeys: [],
+        };
+    }
     const inactiveSuggestionSourceRefs: string[] = [];
     const pendingSuggestionWindows: Array<{
       sourceRef: string;
@@ -810,6 +888,14 @@ export async function postOwnerNoticeWithDecisionFence(
           inactiveSecurityIncidents.push(expected);
       }
     }
+    const handoff = input.householdHandoff;
+    const [handoffPlan] = handoff
+      ? await tx
+          .select()
+          .from(householdHandoffs)
+          .where(eq(householdHandoffs.agentId, input.agentId))
+          .for('update')
+      : [];
     // The owner lock above serializes these checks with mail admission and other briefings.
     const inactiveDeliveryKeys: string[] = [];
     for (const delivery of input.deliveries ?? []) {
@@ -882,7 +968,35 @@ export async function postOwnerNoticeWithDecisionFence(
       )
         inactiveDeliveryKeys.push(delivery.momentKey);
     }
+    const grounded = input.groundedBill;
+    let inactiveGroundedBill = false;
+    if (grounded) {
+      const [previous] = await tx
+        .select({ id: proactiveMoments.id })
+        .from(proactiveMoments)
+        .where(
+          and(
+            eq(proactiveMoments.agentId, input.agentId),
+            eq(proactiveMoments.momentKey, grounded.bill.momentKey),
+          ),
+        );
+      const current = previous
+        ? null
+        : await readPostgresGroundedBillNomination(tx, input.agentId, {
+            ...grounded.window,
+            now: new Date(),
+          });
+      inactiveGroundedBill =
+        current?.revision !== grounded.bill.revision ||
+        current?.momentKey !== grounded.bill.momentKey ||
+        !groundedBillMorning({ ...grounded.window, now: new Date() });
+    }
     const publicationNow = new Date();
+    if (
+      handoff &&
+      !householdHandoffPublicationCurrent(handoffPlan, input.agentId, handoff, publicationNow)
+    )
+      inactiveSuggestionSourceRefs.push(handoff.sourceRef);
     for (const row of pendingSuggestionWindows) {
       if (
         row.expiresAt <= publicationNow ||
@@ -893,28 +1007,53 @@ export async function postOwnerNoticeWithDecisionFence(
     if (
       inactiveSuggestionSourceRefs.length ||
       inactiveSecurityIncidents.length ||
-      inactiveDeliveryKeys.length
+      inactiveDeliveryKeys.length ||
+      inactiveGroundedBill
     )
       return {
         status: 'stale',
         inactiveSuggestionSourceRefs,
         inactiveSecurityIncidents,
         ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
+        ...(inactiveGroundedBill ? { inactiveGroundedBill: true } : {}),
       } as const;
 
     const txDb = tx as unknown as Db;
     const conversationId =
       (await findPrimaryConversation(txDb, input.agentId))?.id ??
       (await getOrCreateNotificationsConversation(txDb, input.agentId));
+    const [createdHandoff] = handoff
+      ? await tx
+          .insert(suggestions)
+          .values({
+            agentId: input.agentId,
+            conversationId,
+            sourceRef: handoff.sourceRef,
+            summary: 'Household driving',
+            proposedAction: householdHandoffAction,
+            origin: 'household_handoff',
+            expiresAt: handoff.deadline,
+          })
+          .onConflictDoNothing({ target: [suggestions.agentId, suggestions.sourceRef] })
+          .returning({ id: suggestions.id })
+      : [];
     const message = await persistMessage(txDb, {
       conversationId,
       ...(input.taskId ? { taskId: input.taskId } : {}),
-      ...(input.deduplicateBriefing && input.taskId
-        ? { channelMessageId: briefingMessageKey(input.taskId) }
-        : {}),
+      ...(eveningKey
+        ? { channelMessageId: eveningKey }
+        : input.deduplicateBriefing && input.taskId
+          ? { channelMessageId: briefingMessageKey(input.taskId) }
+          : {}),
       role: 'assistant',
       origin: 'assistant',
-      parts: [{ type: 'text', text: input.text }, ...(input.extraParts ?? [])],
+      parts: [
+        { type: 'text', text: input.text },
+        ...(input.extraParts ?? []),
+        ...(handoff && createdHandoff
+          ? [householdHandoffNoticePart(handoff, createdHandoff.id)]
+          : []),
+      ],
       text: input.text,
     });
     for (const candidate of securityIncidentsToCheck) {
@@ -945,8 +1084,23 @@ export async function postOwnerNoticeWithDecisionFence(
         })),
       );
     }
+    if (grounded) {
+      await tx.insert(proactiveMoments).values({
+        agentId: input.agentId,
+        kind: 'bill-due',
+        momentKey: grounded.bill.momentKey,
+        summary: 'Invoice due this morning',
+        pinged: false,
+        deliveredAt: publicationNow,
+      });
+    }
     if (!message) throw new Error('Briefing publication could not be verified');
-    return { status: 'posted', conversationId, messageId: message.id } as const;
+    return {
+      status: 'posted',
+      conversationId,
+      messageId: message.id,
+      ...(createdHandoff ? { householdHandoffPublished: true } : {}),
+    } as const;
   });
 }
 

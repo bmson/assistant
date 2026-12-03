@@ -1450,6 +1450,7 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
     await this.deleteOwned(agentId, job.generation, 'watchFireEffects');
     await this.deleteOwned(agentId, job.generation, 'watchFires');
     await this.deleteOwned(agentId, job.generation, 'signals');
+    await this.deleteOwned(agentId, job.generation, 'googleHouseholdAttribution');
     await this.store.db.runTransaction(async (tx) => {
       await this.activeJob(tx, agentId, job.generation);
       const handoff = await tx.get(this.store.doc('householdHandoffs', agentId));

@@ -1,4 +1,5 @@
 import {
+  emailIngestReadable,
   parseSignal,
   planSignalWrite,
   prepareBillSignal,
@@ -8,7 +9,7 @@ import {
   signalQueryTimes,
   signalsValidAt,
 } from '@assistant/persistence';
-import type { DocumentSnapshot } from '@google-cloud/firestore';
+import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import {
   assertPrivacyErasureFenceUnchanged,
   assertPrivacyErasureInactiveInTransaction,
@@ -71,4 +72,50 @@ export function createFirestoreSignalRepository(store: InstallationStore): Signa
       );
     },
   };
+}
+
+export async function readFirestoreRenewalSource(
+  store: InstallationStore,
+  agentId: string,
+  id: string,
+  tx?: Transaction,
+) {
+  const ref = store.doc('messages', id);
+  const message = await (tx ? tx.get(ref) : ref.get());
+  const conversationId = message.get('conversationId');
+  const channelMessageId = message.get('channelMessageId');
+  if (
+    message.get('id') !== id ||
+    message.get('hiddenAt') != null ||
+    typeof conversationId !== 'string' ||
+    typeof channelMessageId !== 'string'
+  )
+    return null;
+  const conversationRef = store.doc('conversations', conversationId);
+  const ingestQuery = store
+    .collection('emailIngest')
+    .where('agentId', '==', agentId)
+    .where('channelMessageId', '==', channelMessageId)
+    .limit(2);
+  const [conversation, ingests] = await Promise.all([
+    tx ? tx.get(conversationRef) : conversationRef.get(),
+    tx ? tx.get(ingestQuery) : ingestQuery.get(),
+  ]);
+  if (conversation.get('agentId') !== agentId || ingests.size !== 1) return null;
+  const source = decodeRecord<Records['emailIngest']>(ingests.docs[0]?.data());
+  return source.admittedSourceId === id &&
+    source.admittedSourceKind === 'message' &&
+    source.ingestMode === 'direct' &&
+    source.authenticated &&
+    (source.contentTrust === 'owner' || source.contentTrust === 'known') &&
+    emailIngestReadable(source) &&
+    source.providerMessageId &&
+    channelMessageId === `gmail:${source.providerMessageId}`
+    ? {
+        agentId,
+        id,
+        issuer: source.fromEmail.toLowerCase(),
+        providerMessageId: source.providerMessageId,
+      }
+    : null;
 }
