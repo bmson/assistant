@@ -46,7 +46,10 @@ async function signalWithAuthority(tx: Pick<Db, 'select'>, signal: Signal | null
   return admitsOwnerOccasionSignal(signal, source) ? signal : null;
 }
 
-export function createPostgresSignalRepository(db: Db): OwnerOccasionSignalRepository {
+export function createPostgresSignalRepository(
+  db: Db,
+  { allowSignalV2Writes = false }: { allowSignalV2Writes?: boolean } = {},
+): OwnerOccasionSignalRepository {
   return {
     record: (input) =>
       db.transaction(async (tx) => {
@@ -72,8 +75,9 @@ export function createPostgresSignalRepository(db: Db): OwnerOccasionSignalRepos
         }
         return write.signal;
       }),
-    recordOwnerOccasion: (input) =>
-      db.transaction(async (tx) => {
+    recordOwnerOccasion: async (input) => {
+      if (!allowSignalV2Writes) throw new Error('Signal v2 writes are disabled');
+      return db.transaction(async (tx) => {
         await lockPostgresPrivacyObservationFence(tx, input.agentId);
         const source = await occurrenceSource(tx, input.agentId, input.sourceId);
         const candidate = prepareOwnerOccasionSignal(input, source);
@@ -110,7 +114,8 @@ export function createPostgresSignalRepository(db: Db): OwnerOccasionSignalRepos
             .set({ record: write.close })
             .where(and(eq(signals.id, write.close.id), eq(signals.agentId, input.agentId)));
         return write.signal;
-      }),
+      });
+    },
     get: (agentId, id) =>
       withPostgresPrivacyObservationFence(db, agentId, async (tx) =>
         signalWithAuthority(tx, await getSignal(tx, agentId, id)),

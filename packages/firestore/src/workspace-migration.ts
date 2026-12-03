@@ -988,6 +988,8 @@ export async function importWorkspaceBundle(
     target: MigrationTarget;
     mode?: WorkspaceImportMode;
     failAfterBatches?: number;
+    /** Set only for a destination with qualified v2 serving and rollback readers. */
+    allowSignalV2Writes?: boolean;
   },
 ): Promise<WorkspaceImportResult> {
   bundle = captureBundleEmbeddingSpace(bundle);
@@ -1074,6 +1076,12 @@ export async function importWorkspaceBundle(
       destinationOwnerChecked: false,
       ...previewStats,
     };
+  if (
+    mode === 'write' &&
+    options.allowSignalV2Writes !== true &&
+    records.some((record) => record.table === 'signals' && record.data.kind === 'occasion')
+  )
+    throw new Error('Signal v2 writes are disabled');
   if (store.installationId !== options.target.installationId)
     throw new Error('Firestore installation identity does not match migration target');
   if (store.projectId && store.projectId !== options.target.projectId)

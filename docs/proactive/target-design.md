@@ -89,6 +89,12 @@ The first C1 producer contract covers invoices and paid-in-full receipts. It rea
 
 The owner-origin anniversary slice introduces a version 2 signal from an explicitly confirmed family anniversary. Admission checks the exact saved source revision and derives its subject and civil date. The query index uses UTC midnight only to sort civil days. Reads recheck current authority, even for an earlier as-of instant. A corrected, withdrawn, or removed source hides its old signal data. Portable export omits inaccessible versions and drops predecessor links to those versions. The bill, payment and other existing email row formats and IDs retain their version 1 shape.
 
+**C1 anniversary reader rollout.** The email-only reader on main at `a2a562bc34d8be5d12ccf7a3fd9438146c713c13` rejects `kind: 'occasion'` during decoding. A person-only or time-only query on either store can select that row and fail the whole read. The same constraint applies to older recovery or portability tooling that decodes all signals.
+
+This change installs v2-capable readers with writes disabled by default. The repository's `allowSignalV2Writes` option is used only by the disposable compatibility fixture. Portable preview and verification can read v2, while the importer also requires explicit write permission for a bundle containing v2. Runtime and migration CLI entry points keep the default. There is no environment switch or change to extractor deployment.
+
+Before opening either write path, pin and qualify the exact images of every serving reader and rollback or recovery target on the installed driver with a mixed v1/v2 fixture. Include broad person and time queries and portable export and recovery in the checks. No installed or rollback image has been qualified here. After the first v2 write, roll back only to a v2-capable reader with compatible storage and recovery tooling. Closing the write gate leaves existing v2 rows readable, so it does not make an email-only rollback safe.
+
 ### 3.2 Household and places
 
 ```ts
