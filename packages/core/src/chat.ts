@@ -39,6 +39,8 @@ import type {
 } from '@assistant/persistence';
 import {
   birthdayGiftPart,
+  birthdayGiftPlanProposal,
+  birthdayGiftPlanSuggestionPart,
   birthdayGiftReceipt,
   briefingDeliveryFromSource,
   briefingMessageKey,
@@ -983,6 +985,16 @@ export async function postOwnerNoticeWithDecisionFence(
           .onConflictDoNothing({ target: [suggestions.agentId, suggestions.sourceRef] })
           .returning({ id: suggestions.id })
       : [];
+    const giftProposal = gift
+      ? birthdayGiftPlanProposal(input.agentId, gift, publicationNow)
+      : null;
+    const [createdGiftProposal] = giftProposal
+      ? await tx
+          .insert(suggestions)
+          .values({ agentId: input.agentId, conversationId, ...giftProposal })
+          .onConflictDoNothing({ target: [suggestions.agentId, suggestions.sourceRef] })
+          .returning({ id: suggestions.id })
+      : [];
     const writeAt = new Date();
     if (gift && verifiedGift && giftLocalDay(writeAt, verifiedGift.timeZone) !== gift.due)
       throw new BriefingBirthdayGiftExpired();
@@ -998,6 +1010,9 @@ export async function postOwnerNoticeWithDecisionFence(
         { type: 'text', text: input.text },
         ...(input.extraParts ?? []),
         ...(gift ? [birthdayGiftPart(gift)] : []),
+        ...(giftProposal && createdGiftProposal
+          ? [birthdayGiftPlanSuggestionPart(createdGiftProposal.id, giftProposal)]
+          : []),
         ...(handoff && createdHandoff
           ? [householdHandoffNoticePart(handoff, createdHandoff.id)]
           : []),

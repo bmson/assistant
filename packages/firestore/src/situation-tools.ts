@@ -52,6 +52,11 @@ export class FirestoreSituationToolRepository
     );
   }
 
+  commandBirthdayGiftPlan(agentId: string, input: unknown, taskId: string) {
+    this.owner(agentId);
+    return this.mutations.command(input, { birthdayGiftTaskId: taskId });
+  }
+
   command(agentId: string, input: unknown) {
     this.owner(agentId);
     // The model can never confirm a lasting preference; only the owner UI can.

@@ -1,5 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { Records } from '@assistant/persistence';
+import {
+  birthdayGiftPlanContents,
+  birthdayGiftPlanTitle,
+  type Records,
+} from '@assistant/persistence';
 import {
   affectedItems,
   initialSituationPackData,
@@ -12,6 +16,7 @@ import {
   validatePack,
 } from '@assistant/persistence/situations';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
+import { readFirestoreBirthdayGiftForPlan } from './birthday-gift-idea.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
 
@@ -84,7 +89,10 @@ export class FirestoreSituationPackMutationRepository {
     readonly configuredAgentId: string,
   ) {}
 
-  async command(input: unknown, options: { ownerConfirmed?: boolean } = {}) {
+  async command(
+    input: unknown,
+    options: { ownerConfirmed?: boolean; birthdayGiftTaskId?: string } = {},
+  ) {
     const parsed = PackCommandSchema.safeParse(input);
     if (!parsed.success)
       return {
@@ -121,12 +129,28 @@ export class FirestoreSituationPackMutationRepository {
           throw new Error('Privacy erasure is in progress');
 
         if (command.action === 'create') {
-          return this.create(
-            tx,
-            command.title,
-            command.creationKey,
-            initialSituationPackData(command.initialNotes),
-          );
+          let title = command.title;
+          let notes = command.initialNotes;
+          if (command.creationKey.startsWith('birthday-gift-plan:')) {
+            const gift =
+              options.birthdayGiftTaskId && title === birthdayGiftPlanTitle && !notes?.length
+                ? await readFirestoreBirthdayGiftForPlan(
+                    this.store,
+                    tx,
+                    this.configuredAgentId,
+                    command.creationKey,
+                    options.birthdayGiftTaskId,
+                  )
+                : null;
+            if (!gift)
+              return {
+                ok: false as const,
+                error:
+                  'The confirmed birthday or gift preference is no longer available for this proposal.',
+              };
+            ({ title, notes } = birthdayGiftPlanContents(gift));
+          }
+          return this.create(tx, title, command.creationKey, initialSituationPackData(notes));
         }
         if (!packDoc?.exists) throw new Error('This pack is unavailable.');
         const row = decodePack(packDoc, command.packId, this.configuredAgentId);

@@ -224,3 +224,61 @@ export function parseBirthdayGiftReference(value: unknown): BirthdayGiftReferenc
     return null;
   return row as unknown as BirthdayGiftReference;
 }
+
+export const birthdayGiftPlanOrigin = 'birthday_gift_plan';
+export const birthdayGiftPlanTitle = 'Birthday gift plan';
+
+export function birthdayGiftPlanSource(agentId: string, creationKey: string): string | null {
+  const digest = /^birthday-gift-plan:([a-f0-9]{64})$/u.exec(creationKey)?.[1];
+  return digest ? `birthday-gift:${agentId}:${digest}` : null;
+}
+
+export function birthdayGiftPlanProposal(agentId: string, gift: BirthdayGiftReference, now: Date) {
+  const sourceRef = birthdayGiftReceipt(agentId, gift);
+  const creationKey = `birthday-gift-plan:${sourceRef.slice(-64)}`;
+  const command = { action: 'create', title: birthdayGiftPlanTitle, creationKey };
+  return {
+    sourceRef,
+    origin: birthdayGiftPlanOrigin,
+    summary: 'Plan this birthday gift',
+    proposedAction: `Request owner approval using situations.change with exactly these arguments: ${JSON.stringify(command)}. Create only the private planning pack from the confirmed birthday and gift idea in the saved proposal. Keep purchases, bookings, messages and reminders outside this task.`,
+    expiresAt: new Date(now.getTime() + 7 * dayMs),
+  };
+}
+
+export function birthdayGiftPlanSuggestionPart(
+  id: string,
+  proposal: ReturnType<typeof birthdayGiftPlanProposal>,
+) {
+  return {
+    type: 'suggestion',
+    suggestionId: id,
+    summary: proposal.summary,
+    proposedAction: proposal.proposedAction,
+    birthdayGiftPlan: true,
+  };
+}
+
+export function storedBirthdayGiftReference(parts: unknown): BirthdayGiftReference | null {
+  if (!Array.isArray(parts)) return null;
+  const giftParts = parts.filter((part) => part?.type === birthdayGiftPartType);
+  return giftParts.length === 1 ? parseBirthdayGiftReference(giftParts[0]?.data) : null;
+}
+
+export function birthdayGiftPlanContents(gift: {
+  name: string;
+  idea: string;
+  reference: BirthdayGiftReference;
+}) {
+  return {
+    title: `Birthday gift plan · ${gift.name.trim().replace(/\s+/gu, ' ').slice(0, 100)}`,
+    notes: [
+      { title: 'Confirmed birthday', details: gift.reference.birthday },
+      { title: 'Gift idea', details: gift.idea },
+      {
+        title: 'Check budget and delivery',
+        details: 'Check the budget and any delivery cutoff before deciding whether to buy.',
+      },
+    ],
+  };
+}

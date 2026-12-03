@@ -35,7 +35,10 @@ import type { StepCallOutcome } from '../../model-router/router.js';
 import { withSpan } from '../../otel.js';
 import { approvalHeadline, approvalPrompt } from '../../owner-text.js';
 import { isSituationRequest } from '../../situations-schema.js';
-import { acceptedKnownSenderReplyIntent } from '../accepted-suggestion-intent.js';
+import {
+  acceptedBirthdayGiftPlanKey,
+  acceptedKnownSenderReplyIntent,
+} from '../accepted-suggestion-intent.js';
 import { buildPublicActivityQuery } from '../active-read-intent.js';
 import { deliveredChannels, markApprovalsNotified } from '../approvals.js';
 import {
@@ -667,6 +670,8 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
               .limit(1)
           )[0] ?? null);
       acceptedReplyIntent = acceptedKnownSenderReplyIntent({ task, proposal });
+      const giftPlan = acceptedBirthdayGiftPlanKey({ task, proposal });
+      if (giftPlan) ctx.acceptedBirthdayGiftPlan = giftPlan;
     } catch (error) {
       // A failed lookup fails closed: the dispatcher receives no acceptance
       // scope and keeps the tainted external action blocked.
