@@ -12,9 +12,27 @@ final class HouseholdCalendarUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.staticTexts["fixture.ready"].waitForExistence(timeout: 8))
         let household = app.buttons["Household calendar"]
-        if !household.isHittable { app.swipeUp() }
-        XCTAssertTrue(household.waitForExistence(timeout: 5))
-        household.tap()
+        func openHouseholdCalendar() {
+            // XCTest can report a clipped row as hittable even when its center is
+            // in the Home gesture area. Scroll it fully into the content area.
+            let navigationBar = app.navigationBars["Google Calendar"]
+            XCTAssertTrue(navigationBar.waitForExistence(timeout: 5))
+            let window = app.windows.firstMatch.frame
+            let contentTop = navigationBar.frame.maxY
+            let visibleContent = CGRect(x: window.minX, y: contentTop, width: window.width,
+                                        height: window.maxY - contentTop - 44)
+            func isReadyToTap() -> Bool {
+                household.isHittable && visibleContent.contains(household.frame)
+            }
+            for _ in 0..<5 {
+                if isReadyToTap() { break }
+                app.swipeUp()
+            }
+            XCTAssertTrue(isReadyToTap(), "Expected the Household calendar row to be fully visible")
+            household.tap()
+            XCTAssertTrue(app.navigationBars["Household calendar"].waitForExistence(timeout: 5))
+        }
+        openHouseholdCalendar()
         let remaining = app.staticTexts["household-calendar-remaining"]
         func expectCount(_ label: String) {
             let predicate = NSPredicate(format: "exists == true AND label == %@", label)
@@ -76,8 +94,7 @@ final class HouseholdCalendarUITests: XCTestCase {
         reveal(remaining, scrollingUp: false)
         expectCount("All calendars classified")
         app.navigationBars["Household calendar"].buttons.firstMatch.tap()
-        reveal(household)
-        household.tap()
+        openHouseholdCalendar()
         expectCount("All calendars classified")
         previewEvents(showExtended: true)
 
