@@ -117,6 +117,7 @@ export { createPostgresProfileMemoryManagementRepository } from './profile-memor
 export { createPostgresProfileVoiceOverviewRepository } from './profile-overview-repository.js';
 export { createPostgresProfilePeopleReadRepository } from './profile-people-read-repository.js';
 export { createPostgresPulseAdmissionRepository } from './pulse-admission-repository.js';
+export * from './pulse-deliveries.js';
 export * from './pulse-plan-review-dismissals.js';
 export { createPostgresRecallFeedbackRepository } from './recall-feedback-repository.js';
 export { createPostgresRecallMetricsRepository } from './recall-metrics-repository.js';
