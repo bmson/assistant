@@ -10,17 +10,21 @@ const title = 'qualifies the schema 161 migration image, runtime readiness, and 
 const selectedFile = 'packages/db/src/memory-witness-135-role-qualification.test.ts';
 const qualification = await readFile(new URL(`../../${selectedFile}`, import.meta.url), 'utf8');
 
-test('package qualification selects historical 161 or adjacent 162 and 163 on the exact checkout', () => {
+test('package qualification selects historical 161 or adjacent 162, 163, and 165 on the exact checkout', () => {
   assert.ok(workflow.includes('name: Memory witness package qualification'));
-  assert.ok(workflow.includes('select(. == 161 or . == 162 or . == 163)'));
+  assert.ok(workflow.includes('select(. == 161 or . == 162 or . == 163 or . == 165)'));
   assert.match(workflow, /id: schema161_populated_test\s+if: needs.build.outputs.schema == '161'/);
   assert.match(
     workflow,
-    /name: Qualify the populated upgrade[^\n]+\s+if: needs.build.outputs.schema == '162' \|\| needs.build.outputs.schema == '163'/,
+    /name: Qualify the populated upgrade[^\n]+\s+if: needs.build.outputs.schema == '162' \|\| needs.build.outputs.schema == '163' \|\| needs.build.outputs.schema == '165'/,
   );
   assert.match(
     workflow,
     /ref: b21488f8e3100910a2296d33e87a693b4f619b12\s+path: \.qualification-0162/,
+  );
+  assert.match(
+    workflow,
+    /ref: 7d83a66a4d59f7cb66b8be48ecb301d7bd8f9ed6\s+path: \.qualification-0164/,
   );
   assert.ok(workflow.includes("assert component['schema']=={'min':schema,'max':schema}"));
   assert.ok(workflow.includes('for driver in postgres firestore'));

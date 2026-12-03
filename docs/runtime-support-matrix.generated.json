@@ -8,7 +8,7 @@
     "apps/web/lib/server.ts": "992aaf66783f9bc20f430004b684bc35f771f0468220121f1187a67d166fc046",
     "apps/web/proxy.ts": "5f21900d90786fc91b92ab8c2138008b3039be9fb5ae60de76894ee4a3751f59",
     "packages/db/drizzle/meta/_journal.json": "7460076cf125f6d3d47eecfb032898a4eac34c81474a591b67a60577cae04ba0",
-    "infra/gcp/release-contracts.json": "3735b0fbcd1fe028112f79818fcf34c5723bc34286df7f3a55ac43581fa820b9"
+    "infra/gcp/release-contracts.json": "2abc821e0a64166d49b9fd7d2885d36bab060c1510e75b9d630d78e3eed42608"
   },
   "latestPostgresMigration": "0165_news_feedback",
   "postgresSchemaVersion": 165,
@@ -20,10 +20,10 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 163,
-        "max": 163
+        "min": 165,
+        "max": 165
       },
-      "currentPostgresSchemaCompatible": false
+      "currentPostgresSchemaCompatible": true
     },
     "web": {
       "apiContract": 3,
@@ -32,10 +32,10 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 163,
-        "max": 163
+        "min": 165,
+        "max": 165
       },
-      "currentPostgresSchemaCompatible": false
+      "currentPostgresSchemaCompatible": true
     },
     "browser": {
       "apiContract": 1,
@@ -44,10 +44,10 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 163,
-        "max": 163
+        "min": 165,
+        "max": 165
       },
-      "currentPostgresSchemaCompatible": false
+      "currentPostgresSchemaCompatible": true
     },
     "code": {
       "apiContract": 1,
@@ -56,10 +56,10 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 163,
-        "max": 163
+        "min": 165,
+        "max": 165
       },
-      "currentPostgresSchemaCompatible": false
+      "currentPostgresSchemaCompatible": true
     },
     "processor": {
       "apiContract": 1,
@@ -68,13 +68,13 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 163,
-        "max": 163
+        "min": 165,
+        "max": 165
       },
-      "currentPostgresSchemaCompatible": false
+      "currentPostgresSchemaCompatible": true
     }
   },
-  "agentWebSchemaCompatible": false,
+  "agentWebSchemaCompatible": true,
   "webApiRouteCount": 129,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {

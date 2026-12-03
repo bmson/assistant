@@ -4024,3 +4024,11 @@ export const weeklySignalEvidence = pgTable(
     index('weekly_signal_evidence_expiry_idx').on(t.expiresAt),
   ],
 );
+
+// Frozen structural predecessor. No runtime reads or writes are enabled here.
+export const derivedHealth = pgTable('derived_health', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => agents.id, { onDelete: 'cascade' }),
+  state: jsonb('state').notNull(),
+});
