@@ -13,10 +13,12 @@ import {
   getActivityStatusWithRepository,
   getActivityStatus as getPostgresActivityStatus,
   getPostgresPlanReviewDismissals,
+  getPostgresPulseDeliveries,
   getTaskDetail,
   getTaskDetailWithRepository,
   listActivity,
   listActivityWithRepository,
+  pulseDeliveriesView,
   raiseTaskBudget,
   raiseTaskBudgetWithRepository,
   restoreActivity,
@@ -36,6 +38,7 @@ import {
   FirestoreTaskActivityCommandRepository,
   FirestoreTaskActivityRepository,
   firestorePlanReviewDismissals,
+  firestorePulseDeliveryClaims,
 } from '@assistant/firestore';
 import type {
   ActivityArchiveScope,
@@ -207,6 +210,22 @@ export async function getActivityPlanReviewDismissals(asOf: Date) {
       return await firestorePlanReviewDismissals(getFirestoreInstallationStore())(id, asOf);
     }
     return await getPostgresPlanReviewDismissals(getDb(), asOf);
+  } catch {
+    return null;
+  }
+}
+
+export async function getActivityPulseDeliveries(asOf: Date) {
+  try {
+    if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
+      const { id } = await getAgentIdentity();
+      return await pulseDeliveriesView(
+        firestorePulseDeliveryClaims(getFirestoreInstallationStore()),
+        id,
+        asOf,
+      );
+    }
+    return await getPostgresPulseDeliveries(getDb(), asOf);
   } catch {
     return null;
   }

@@ -72,6 +72,10 @@ The C2 renewal projection uses authenticated direct mail and retains the admitte
 
 ## Status board
 
+The D7 monthly renewal schedule starts disabled. After owner opt-in it runs at 09:00 local time on the first of each month and saves one digest of eligible source-linked items in Notifications.
+
+The monthly digest includes standalone price changes supported by a readable, authenticated renewal email that states both prices. It displays the stated effective date when available and links to the exact admitted source.
+
 Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 2–4 days, L 1–2 weeks.
 
 A13 saved iPhone briefing fallback is in review. Both agenda layouts use the authenticated owner zone when a saved card has no valid zone.
@@ -117,7 +121,7 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | in review (ordinary briefing and approved handoff)            |
 | D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | open                                                          |
 | D5  | Weather impact on outdoor events                                       | 3     | M    | B6, D1     | open                                                          |
-| D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | open                                                          |
+| D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | private T−21 gift card in review                              |
 | D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | in progress (bill timing, paid bills, payroll contract)       |
 | D8  | School: early dismissal, closures, breaks, forms                       | 3     | M    | C6, C7     | open                                                          |
 | D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | in progress (rescheduled store deliveries verified)           |
@@ -127,12 +131,12 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (holiday/trip merged; birthday in review)           |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | invoice slice in local review                                 |
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | open                                                          |
-| E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | in review (commitment-only slice)                             |
+| E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | in review (commitment slice, Calendar follow-up)              |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | open                                                          |
 | E4  | Card actions                                                           | 3     | M    | —          | open                                                          |
 | E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | in progress (iPhone quiet hours, caps and kinds pending)      |
 | E6  | Internal notices out of the owner's chats                              | 3     | S    | A4         | in progress (Activity diagnostics and Calendar owner notices) |
-| E7  | Per-person and per-day views                                           | 4     | M    | C6         | open                                                          |
+| E7  | Per-person and per-day views                                           | 4     | M    | C6         | in review (person agenda only)                                |
 | E8  | Actionable push notifications                                          | 4     | M    | E4         | open                                                          |
 | E9  | More shows only meaningful automations                                 | 3     | S    | A10        | in review (native Automations list)                           |
 | F1  | Tools: `memory.forget`, `contacts.update`, `occasions.update`/`delete` | 2     | M    | —          | open (occasion edits and confirmed People aliases in chat)    |
@@ -148,7 +152,7 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | open                                                          |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | in progress (6 of 28 measured on both drivers)                |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | open                                                          |
-| H3  | Proactive telemetry                                                    | 5     | M    | —          | open · Plan needs review suggestion dismissals in Activity    |
+| H3  | Proactive telemetry                                                    | 5     | M    | —          | open · Pulse deliveries and Plan needs review dismissals      |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)        |
 
 ### F7 search scope
