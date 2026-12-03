@@ -106,6 +106,7 @@ export * from './knowledge-assertions.js';
 export * from './knowledge-graph-curation.js';
 export * from './knowledge-graph-sync.js';
 export * from './knowledge-workspace.js';
+export * from './leave-trip.js';
 export * from './location-pings.js';
 export * from './maintenance.js';
 export * from './mcp-oauth.js';

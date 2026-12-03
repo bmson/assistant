@@ -5,7 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { emptyHouseholdMailConsent, shippingLeadRevision } from '@assistant/persistence';
+import {
+  emptyHouseholdMailConsent,
+  type LeaveTripRecord,
+  leaveTripAddressHash,
+  shippingLeadRevision,
+} from '@assistant/persistence';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
@@ -16,6 +21,7 @@ import { createPostgresFamilyOccasionWriter } from './family-occasion-review.js'
 import { createPostgresGoogleCalendarConnectionRepository } from './google-calendar-connection-repository.js';
 import { createPostgresHouseholdHandoffRepository } from './household-handoffs.js';
 import { createPostgresHouseholdMailConsentRepository } from './household-mail-consent.js';
+import { createPostgresLeaveTripRepository } from './leave-trips.js';
 import {
   qualifyMemoryWitnessRoleImages,
   runMemoryWitnessMigrationImage,
@@ -29,7 +35,7 @@ import { createPostgresWeeklyCarePlanRepository } from './weekly-care-plans.js';
 const folder = fileURLToPath(new URL('../drizzle/', import.meta.url));
 const journal = JSON.parse(await readFile(join(folder, 'meta/_journal.json'), 'utf8'));
 const imagesReceipt = process.env.ASSISTANT_MEMORY_WITNESS_IMAGE_RECEIPT;
-const localSourceProof = process.env.ASSISTANT_SCHEMA155_SOURCE_PROOF === '1';
+const localSourceProof = process.env.ASSISTANT_SCHEMA156_SOURCE_PROOF === '1';
 
 async function migrateCandidate(databaseUrl: string) {
   if (imagesReceipt) return runMemoryWitnessMigrationImage(imagesReceipt, databaseUrl);
@@ -97,8 +103,8 @@ async function dropOwnedDatabase(
 
 it.skipIf(!imagesReceipt && !localSourceProof)(
   imagesReceipt
-    ? 'qualifies the schema 155 migration image, runtime readiness, and generic write compatibility'
-    : 'preserves a populated schema 154 installation through two source migrator runs at 155',
+    ? 'qualifies the schema 156 migration image, runtime readiness, and generic write compatibility'
+    : 'preserves a populated schema 155 installation through two source migrator runs at 156',
   async () => {
     assertAllocatedTestTarget({
       databaseUrl: process.env.DATABASE_URL,
@@ -126,7 +132,7 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
       | undefined;
     try {
       await admin`SET statement_timeout = '15s'`;
-      prefixDir = await mkdtemp(join(tmpdir(), 'assistant-memory-witness-role-155-'));
+      prefixDir = await mkdtemp(join(tmpdir(), 'assistant-memory-witness-role-156-'));
       await admin.unsafe(`CREATE DATABASE "${target.databaseName}"`);
       created = true;
       await admin.unsafe(
@@ -163,6 +169,7 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
         '0153_household_mail_consents',
         '0154_calendar_change_digests',
         '0155_occasion_reminders',
+        '0156_leave_trips',
       ]);
       const expectedForwardLedger = await Promise.all(
         forwardEntries.map(async (entry: { tag: string; when: number }) => ({
@@ -246,7 +253,7 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
       );
       const predecessor = drizzle(client, { schema });
       const firstForward = expectedForwardLedger[0];
-      if (!firstForward) throw new Error('Schema 155 forward migration tail is missing.');
+      if (!firstForward) throw new Error('Schema 156 forward migration tail is missing.');
       const [legacyHome] = await client`
         SELECT home_weather AS choice, home_weather IS NULL AS "isSqlNull"
         FROM agents WHERE id=${owner}`;
@@ -355,32 +362,38 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
         SELECT hash,created_at::text AS "createdAt" FROM drizzle.__drizzle_migrations ORDER BY created_at,id`;
       const previousLedger = [...(await ledger(client))];
       expect(previousLedger.slice(prefixEntries.length)).toEqual(
-        expectedForwardLedger.slice(0, -4),
+        expectedForwardLedger.slice(0, -5),
       );
-      const careMigration = expectedForwardLedger.at(-4);
+      const careMigration = expectedForwardLedger.at(-5);
       expect(careMigration).toEqual({
         hash: 'd39f313f6fd29ab38138a23d0cfe71a545dff6d86343fd08f22cc6e57a4094ad',
         createdAt: '1795749565065',
       });
-      const mailMigration = expectedForwardLedger.at(-3);
+      const mailMigration = expectedForwardLedger.at(-4);
       expect(mailMigration).toEqual({
         hash: '4df4b8ac44b5075af58a53c5b6af193ff475f45e18773c432c2fa5a00a083127',
         createdAt: '1795753810167',
       });
       const careLedger = [...previousLedger, careMigration];
       const mailLedger = [...careLedger, mailMigration];
-      const calendarDigestMigration = expectedForwardLedger.at(-2);
+      const calendarDigestMigration = expectedForwardLedger.at(-3);
       expect(calendarDigestMigration).toEqual({
         hash: 'efa0ad11fb096da78472d962e1447b45f6e9559971c6786566382dec8401eed7',
         createdAt: '1795755321865',
       });
       const calendarDigestLedger = [...mailLedger, calendarDigestMigration];
-      const occasionReminderMigration = expectedForwardLedger.at(-1);
+      const occasionReminderMigration = expectedForwardLedger.at(-2);
       expect(occasionReminderMigration).toEqual({
         hash: '6046672659e20fdd67a622a6405fbfdfc6c9611cf16abed2bb6d0aa00a4fdca9',
         createdAt: '1795760031103',
       });
-      const expectedLedger = [...calendarDigestLedger, occasionReminderMigration];
+      const occasionReminderLedger = [...calendarDigestLedger, occasionReminderMigration];
+      const leaveTripMigration = expectedForwardLedger.at(-1);
+      expect(leaveTripMigration).toEqual({
+        hash: 'f57fc7d44df2707ca08b5ce99f3e0ec574722bde3ec685df50f90cd877a88b4f',
+        createdAt: '1795763903698',
+      });
+      const expectedLedger = [...occasionReminderLedger, leaveTripMigration];
       const [previousCarePlanTable] =
         await client`SELECT to_regclass('public.weekly_care_plans') AS entry`;
       expect(previousCarePlanTable?.entry).toBeNull();
@@ -548,12 +561,11 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
         SELECT to_jsonb(o) AS record FROM occasions o WHERE id=${birthdayId}`;
       expect(birthdayBefore?.record).toMatchObject({ id: birthdayId, lead_days: 7 });
       expect(birthdayBefore?.record).not.toHaveProperty('shipping_lead_days');
-      await client.end({ timeout: 5 });
-      client = undefined;
-      await migrateCandidate(target.databaseUrl);
-      client = postgres(target.databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} });
-      await client`SET statement_timeout = '15s'`;
-      expect([...(await ledger(client))]).toEqual(expectedLedger);
+      await extendPopulatedPrefix(client, prefixDir, 155, '0155_occasion_reminders');
+      expect([...(await ledger(client))]).toEqual(occasionReminderLedger);
+      const [predecessorTripTable] =
+        await client`SELECT to_regclass('public.leave_trips') AS entry`;
+      expect(predecessorTripTable?.entry).toBeNull();
       const [birthdayAfter] = await client`
         SELECT to_jsonb(o) AS record FROM occasions o WHERE id=${birthdayId}`;
       expect(birthdayAfter?.record).toEqual({
@@ -585,9 +597,123 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
         shippingLeadDays: 14,
         leadDays: 7,
       });
+      // Seed previously delivered shipping and birthday notices on schema 0155.
+      const birthdayReceipts = {
+        shipReminderOccurrence: '2025-12-15',
+        wishReminderOccurrence: '2025-12-15',
+      };
+      await birthdayRepo
+        .update(schema.occasions)
+        .set(birthdayReceipts)
+        .where(eq(schema.occasions.id, birthdayId));
       const birthdayWithLead = await readBirthday();
-      expect(birthdayWithLead).toMatchObject({ id: birthdayId, shippingLeadDays: 14 });
+      expect(birthdayWithLead).toMatchObject({
+        id: birthdayId,
+        shippingLeadDays: 14,
+        ...birthdayReceipts,
+      });
+      // Give the 0155 owner both confirmed endpoints and a selected Calendar.
+      // Their existence must create no route consent when 0156 is applied.
+      const origin = {
+        id: randomUUID(),
+        revision: randomUUID(),
+        details: { category: 'work', label: 'Fixture Studio', address: '12 Example Road' },
+      };
+      await client`
+        INSERT INTO saved_places (id, agent_id, revision, details)
+        VALUES (${origin.id}, ${owner}, ${origin.revision}, ${JSON.stringify(origin.details)}::text::jsonb)`;
+      const selectedAt155 = await client`
+        SELECT settings FROM google_household_calendar_choices WHERE agent_id = ${owner}`;
+      expect(selectedAt155).toEqual([{ settings: householdSettings }]);
+      const rawLedger = (connection: ReturnType<typeof postgres>) => connection`
+        SELECT id, hash, created_at::text AS "createdAt"
+        FROM drizzle.__drizzle_migrations ORDER BY id`;
+      const rawPredecessorLedger = [...(await rawLedger(client))];
+      expect(rawPredecessorLedger).toHaveLength(156);
+      await client.end({ timeout: 5 });
+      client = undefined;
+
       await migrateCandidate(target.databaseUrl);
+      client = postgres(target.databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} });
+      await client`SET statement_timeout = '15s'`;
+      expect([...(await ledger(client))]).toEqual(expectedLedger);
+      const first156Ledger = [...(await rawLedger(client))];
+      expect(first156Ledger).toHaveLength(157);
+      expect(first156Ledger.slice(0, -1)).toEqual(rawPredecessorLedger);
+      expect(first156Ledger.at(-1)).toMatchObject(leaveTripMigration ?? {});
+      const candidateDb = drizzle(client, { schema });
+      const tripRepo = createPostgresLeaveTripRepository(candidateDb);
+      const legacyTrip = await tripRepo.read(owner);
+      expect(legacyTrip).toEqual({ generation: null, record: null });
+      expect(await candidateDb.select().from(schema.leaveTrips)).toEqual([]);
+      const [leadAfterUpgrade] = await candidateDb
+        .select()
+        .from(schema.occasions)
+        .where(eq(schema.occasions.id, birthdayId));
+      expect(leadAfterUpgrade).toEqual(birthdayWithLead);
+
+      const approvedAt = '2026-12-02T20:00:00.000Z';
+      const approvedTrip: LeaveTripRecord = {
+        agentId: owner,
+        revision: randomUUID(),
+        status: 'checking',
+        nextWakeAt: approvedAt,
+        leaveBy: null,
+        trafficCheckedAt: null,
+        durationSeconds: null,
+        outcome: null,
+        plan: {
+          grantId: randomUUID(),
+          connectionId,
+          subject: calendarState.connection.account.subject,
+          selectionRevision: householdSettings.revision,
+          approvedAt,
+          origin: { id: origin.id, revision: origin.revision },
+          destination: { id: place.id, revision: place.revision },
+          destinationAddressHash: leaveTripAddressHash(place.details.address),
+          departureZone: 'America/Denver',
+          destinationZone: 'America/Chicago',
+          occurrence: {
+            calendarId: householdSettings.choices[0]?.id ?? '',
+            eventId: 'fixture-in-person-occurrence',
+            title: 'Fictional workshop',
+            start: '2026-12-02T21:10:00.000Z',
+            end: '2026-12-02T22:10:00.000Z',
+            originalStart: null,
+            uid: 'fixture-in-person-occurrence@example.test',
+            location: place.details.label,
+            venueZone: 'America/Chicago',
+          },
+        },
+      };
+      const grant = {
+        expectedGrantId: null,
+        generation: legacyTrip.generation,
+        requireAuthority: true,
+      };
+      expect(
+        await tripRepo.change({
+          ...grant,
+          record: {
+            ...approvedTrip,
+            plan: {
+              ...approvedTrip.plan,
+              destination: { ...approvedTrip.plan.destination, revision: randomUUID() },
+            },
+          },
+        }),
+      ).toBe(false);
+      expect(await tripRepo.read(owner)).toEqual(legacyTrip);
+      expect(await tripRepo.change({ ...grant, record: approvedTrip })).toBe(true);
+      expect(await tripRepo.read(owner)).toEqual({ generation: null, record: approvedTrip });
+      await client.end({ timeout: 5 });
+      client = undefined;
+
+      await migrateCandidate(target.databaseUrl);
+      client = postgres(target.databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} });
+      await client`SET statement_timeout = '15s'`;
+      const repeatLedger = [...(await rawLedger(client))];
+      expect(repeatLedger).toEqual(first156Ledger);
       const forwardLedger = await client`
         SELECT hash,created_at::text AS "createdAt" FROM drizzle.__drizzle_migrations
         WHERE created_at >= ${firstForward.createdAt}
@@ -595,6 +721,8 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
       expect([...forwardLedger]).toEqual(expectedForwardLedger);
       expect([...(await ledger(client))]).toEqual(expectedLedger);
       const reopened = drizzle(client, { schema });
+      const reopenedTrip = await createPostgresLeaveTripRepository(reopened).read(owner);
+      expect(reopenedTrip).toEqual({ generation: null, record: approvedTrip });
       const [reopenedBirthday] = await reopened
         .select()
         .from(schema.occasions)
@@ -608,11 +736,23 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
           shippingLeadDays: null,
         }),
       ).toMatchObject({ id: birthdayId, shippingLeadDays: null });
-      expect(await readBirthday()).toMatchObject({
+      const [clearedBirthday] = await reopened
+        .select()
+        .from(schema.occasions)
+        .where(eq(schema.occasions.id, birthdayId));
+      if (!clearedBirthday) throw new Error('The cleared birthday did not reopen.');
+      expect(clearedBirthday).toMatchObject({
         id: birthdayId,
         shippingLeadDays: null,
         leadDays: 7,
+        ...birthdayReceipts,
       });
+      expect(
+        await createPostgresFamilyOccasionWriter(reopened, owner).confirmFamilyOccasion({
+          ...shippingLead,
+          expected: shippingLeadRevision(clearedBirthday),
+        }),
+      ).toMatchObject({ id: birthdayId, shippingLeadDays: 14 });
       const careAfter = await createPostgresWeeklyCarePlanRepository(reopened).read(
         owner,
         childId,
@@ -645,7 +785,8 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
       expect(homeAfter?.settings).toEqual(home);
       const placesAfter =
         await client`SELECT id, revision, details FROM saved_places WHERE agent_id = ${owner}`;
-      expect([...placesAfter]).toEqual([place]);
+      expect([...placesAfter]).toHaveLength(2);
+      expect([...placesAfter]).toEqual(expect.arrayContaining([place, origin]));
       const [attributionAfter] = await client`
         SELECT settings FROM google_household_attribution WHERE agent_id = ${owner}`;
       expect(attributionAfter?.settings).toEqual(attributionSettings);
@@ -732,7 +873,7 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
       const proofDirectory = process.env.ASSISTANT_MEMORY_WITNESS_PROOF_DIR;
       if (proofDirectory) {
         await writeFile(
-          join(proofDirectory, 'schema-155-forward-upgrade.json'),
+          join(proofDirectory, 'schema-156-forward-upgrade.json'),
           `${JSON.stringify(
             {
               prefixLastMigration: prefixEntries.at(-1)?.tag,
@@ -746,11 +887,20 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
               householdHandoffReadback: handoffAfter,
               sourceSignalReadback: signalAfter,
               migrationMode: imagesReceipt ? 'image' : 'source',
-              previousSchema: '0154_calendar_change_digests',
-              previousLedger: calendarDigestLedger,
+              previousSchema: '0155_occasion_reminders',
+              previousLedger: rawPredecessorLedger,
+              first156Ledger,
+              repeatLedger,
+              selectedCalendarAt155: selectedAt155,
+              legacyTripReadback: legacyTrip,
+              routePermissionAndTripReadback: reopenedTrip,
               householdMailLedger: mailLedger,
               existingBirthdayReadback: birthdayAfter?.record,
               shippingLeadAfterRepeat: reopenedBirthday.shippingLeadDays,
+              birthdayReceiptsAfterRepeat: {
+                shipReminderOccurrence: reopenedBirthday.shipReminderOccurrence,
+                wishReminderOccurrence: reopenedBirthday.wishReminderOccurrence,
+              },
               shippingLeadCleared: true,
               weeklyCareLedger: careLedger,
               calendarDigestReadback: calendarDigestAfter,
@@ -764,7 +914,7 @@ it.skipIf(!imagesReceipt && !localSourceProof)(
               schoolSettingsReadback: schoolAfter,
               clearedSchoolSettingsReadback: clearedSchoolAfter,
               enabledHomeReadback: homeAfter?.settings,
-              savedPlaceReadback: placesAfter[0],
+              savedPlaceReadback: [...placesAfter],
               estimatedCostTables: budgetTables.map((row) => row.tableName),
               historicalUnknownReservationReadback: legacyReservation,
               legacyCostEventReadback: legacyCostEvent,

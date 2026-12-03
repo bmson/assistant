@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { leaveTripsEnabled } from '@assistant/config';
 import {
   calendarEventSnapshots,
   commitments,
@@ -14,6 +15,7 @@ import {
   securityIncidentAttention,
   securityIncidents,
 } from '@assistant/db';
+import type { LeaveTripOccurrence } from '@assistant/persistence';
 import {
   admittedBillEmailEvidence,
   calendarRecoveryFact,
@@ -229,6 +231,7 @@ export interface PulseMoment {
   relevance?: number;
   /** Read-only compatibility aliases for pre-v2 event-lead keys. Never persisted. */
   legacyMomentKeys?: string[];
+  eventLeadSource?: BriefingCalendarEvent;
   /** Grounded presentation for chat; text remains the push and compatibility fallback. */
   card: ResponseCard;
   /** An optional proposal to attach, promoted only if the owner accepts it. */
@@ -301,6 +304,7 @@ export async function persistNextPulseMoment(
     dailyCap: number;
     candidates: readonly PulseMoment[];
     rankingDedupeV2?: boolean;
+    fenceFixedLeaveLead?: boolean;
   },
 ): Promise<{
   moment: PulseMoment | null;
@@ -351,6 +355,9 @@ export async function persistNextPulseMoment(
       },
       ...(moment.securityIncident ? { securityIncident: moment.securityIncident } : {}),
       ...(moment.emailSource ? { emailSource: moment.emailSource } : {}),
+      ...(input.fenceFixedLeaveLead && moment.kind === 'event-lead' && moment.eventLeadSource
+        ? { fixedLeaveLead: moment.eventLeadSource }
+        : {}),
       notice: {
         text: moment.text,
         extraParts: [{ type: 'data-card', data: { ...moment.card, timeZone: input.timeZone } }],
@@ -427,7 +434,11 @@ function eventLeadReasonSentence(
  * meeting the owner has every day is not something to buzz a phone for, and
  * treating it as one is how a proactive assistant becomes a muted one.
  */
-function legacyEventLeadMoments(salient: readonly EventSalience[], now: Date): PulseMoment[] {
+function legacyEventLeadMoments(
+  salient: readonly EventSalience[],
+  now: Date,
+  collectSource: boolean,
+): PulseMoment[] {
   const moments: PulseMoment[] = [];
   for (const scored of salient) {
     // This path has no booking-source reconciliation. Keep the calendar row in
@@ -455,6 +466,7 @@ function legacyEventLeadMoments(salient: readonly EventSalience[], now: Date): P
     const why = scored.reasons.filter((reason) => !reason.startsWith('it is at'));
     moments.push({
       kind: 'event-lead',
+      ...(collectSource ? { eventLeadSource: scored.event } : {}),
       // Keyed on the event and its start so a moved event earns a fresh nudge.
       key: `event-lead:${scored.event.eventId ?? scored.event.summary}:${scored.event.start}`,
       text:
@@ -489,8 +501,9 @@ export function eventLeadMoments(
   salient: readonly EventSalience[],
   now: Date,
   rankingDedupeV2 = false,
+  collectSource = false,
 ): PulseMoment[] {
-  if (!rankingDedupeV2) return legacyEventLeadMoments(salient, now);
+  if (!rankingDedupeV2) return legacyEventLeadMoments(salient, now, collectSource);
   const candidates: Array<{ event: BriefingCalendarEvent; moment: PulseMoment }> = [];
   for (const scored of salient) {
     // This path has no booking-source reconciliation. Keep the calendar row in
@@ -533,6 +546,7 @@ export function eventLeadMoments(
       event: scored.event,
       moment: {
         kind: 'event-lead',
+        ...(collectSource ? { eventLeadSource: scored.event } : {}),
         // This provider-and-facts key is stable across calendar-copy membership.
         key,
         text:
@@ -631,6 +645,34 @@ function canonicalEventLeadIdentity(event: BriefingCalendarEvent): string | unde
     return `calendar:${event.calendarId}\0event:${event.eventId}`;
   }
   return undefined;
+}
+
+/** Bind earlier fixed leads when opting into live timing for the same revision. */
+export function existingFixedLeaveLeadKeys(event: LeaveTripOccurrence) {
+  const source: BriefingCalendarEvent = {
+    calendar: '',
+    calendarId: event.calendarId,
+    eventId: event.eventId,
+    summary: event.title,
+    start: event.start,
+    end: event.end,
+    allDay: false,
+    location: event.location,
+    iCalUID: event.uid ?? undefined,
+    originalStartTime: event.originalStart ?? undefined,
+    ownerParticipation: { identityVerified: true, basis: 'attendee-email', status: 'accepted' },
+  };
+  const identity = canonicalEventLeadIdentity(source);
+  const aliases = [`event-lead:${event.eventId}:${event.start}`];
+  if (event.providerStart && event.providerStart !== event.start)
+    aliases.push(`event-lead:${event.eventId}:${event.providerStart}`);
+  if (identity)
+    aliases.push(
+      `event-lead:v2:${createHash('sha256')
+        .update(JSON.stringify([identity, eventLeadFacts(source)]))
+        .digest('hex')}`,
+    );
+  return aliases;
 }
 
 /** Material current display facts only; ranking and generated prose never change identity. */
@@ -1324,7 +1366,9 @@ export async function runPulse(
 ): Promise<PulseResult> {
   const { db } = deps;
   const now = opts.now ?? new Date();
-  const rankingDedupeV2 = loadConfig().PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED;
+  const config = loadConfig();
+  const rankingDedupeV2 = config.PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED;
+  const fenceFixedLeaveLead = leaveTripsEnabled(config);
   const context = deps.persistence?.executionContext;
   const store = deps.persistence?.pulse ?? postgresPulseRepository(db);
 
@@ -1533,7 +1577,7 @@ export async function runPulse(
     const candidates: PulseMoment[] = [
       ...packMoments,
       ...(thanksgivingPack ? [thanksgivingPack] : []),
-      ...eventLeadMoments(salient, now, rankingDedupeV2),
+      ...eventLeadMoments(salient, now, rankingDedupeV2, fenceFixedLeaveLead),
       ...changedCalendarMoments,
       ...mail.map((row) => ({
         ...mailMoment(row, agent.timezone, now),
@@ -1560,6 +1604,7 @@ export async function runPulse(
         ? candidates
         : candidates.map(({ urgency: _urgency, relevance: _relevance, ...moment }) => moment),
       rankingDedupeV2,
+      ...(fenceFixedLeaveLead ? { fenceFixedLeaveLead } : {}),
       observationFence,
       dailyCap,
       ...(opts.taskId ? { taskId: opts.taskId } : {}),

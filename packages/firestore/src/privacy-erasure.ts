@@ -1482,6 +1482,7 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
       tx.delete(handoff.ref);
     });
     await this.deleteOwned(agentId, job.generation, 'savedPlaces');
+    await this.deleteOwned(agentId, job.generation, 'leaveTrips');
     await this.eraseSecurityEvidence(agentId, job.generation);
     await this.eraseEmailAttachmentCustodies(agentId, job.generation);
     await this.eraseEmailObservers(agentId, job.generation);

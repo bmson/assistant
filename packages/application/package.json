@@ -20,6 +20,7 @@
     "./security-incidents": "./src/security-incidents.ts",
     "./calendar-duplicates": "./src/calendar-duplicates.ts",
     "./goals": "./src/goals.ts",
+    "./leave-trip": "./src/leave-trip.ts",
     "./saved-places": "./src/saved-places.ts",
     "./home-weather": "./src/home-weather.ts",
     "./health": "./src/health.ts",
