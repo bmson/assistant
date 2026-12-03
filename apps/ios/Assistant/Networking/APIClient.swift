@@ -1816,6 +1816,18 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         try await get("api/mobile/v1/memory/people/\(id)")
     }
 
+    func confirmedPersonOccasions(id: String) async throws -> ConfirmedPersonOccasions {
+        var components = URLComponents(
+            url: configuration.baseURL.appending(path: "api/mobile/v1/memory/people/\(id)"),
+            resolvingAgainstBaseURL: false
+        )
+        components?.queryItems = [URLQueryItem(name: "view", value: "occasions")]
+        guard let url = components?.url else { throw APIError.invalidResponse }
+        let result = try await perform(makeRequest(url: url), as: ConfirmedPersonOccasions.self)
+        guard result.personId == id else { throw APIError.invalidResponse }
+        return result
+    }
+
     /// The People directory. Separate from `memory/people`, which is the
     /// editing contract — this is the read the People screens render from.
     func people() async throws -> PersonDirectoryResponse {

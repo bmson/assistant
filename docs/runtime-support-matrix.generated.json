@@ -379,7 +379,7 @@
     },
     "apps/web/app/api/mobile/v1/memory/people/[id]/route.ts": {
       "methods": ["DELETE", "GET", "PATCH", "POST"],
-      "sha256": "1f7ba8ffe258d7136ef8ab91db843fb339c204aa7eb6a6d07e2655f58cb38a1d"
+      "sha256": "278d465ef192116dcb0c8ca31c3c48589a2eedd730e13ddfa8b191ba6f45c061"
     },
     "apps/web/app/api/mobile/v1/memory/people/route.ts": {
       "methods": ["POST"],
