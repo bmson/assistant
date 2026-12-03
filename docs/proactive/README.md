@@ -95,7 +95,7 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | A11 | Email pipeline: verify #910, census, stall alert                       | 0     | M    | —          | in review (both mail modes, census and stall alerts)          |
 | A12 | Isolate QA from production; purge QA data                              | 1     | M    | —          | in review (disposable smoke and synthetic cleanup preview)    |
 | A13 | Owner time zone in every card                                          | 0     | S    | —          | in review (calendar, briefing, Pulse, iPhone Directions)      |
-| A14 | Brief calendar answers                                                 | 1     | M    | —          | in review (compact agenda and calendar recovery)              |
+| A14 | Brief calendar answers                                                 | 1     | M    | —          | in review (inline iPhone calendar sync)                       |
 | A15 | Each turn answers its own message                                      | 0     | M    | —          | in review (originating turns and independent read requests)   |
 | A16 | Weather plausibility                                                   | 0     | S    | —          | in review (daily, current and hourly snow evidence)           |
 | A17 | Texts only for urgent items                                            | 0     | S    | —          | in review (urgent SMS quota and retry checks)                 |
