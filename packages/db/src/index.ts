@@ -77,7 +77,10 @@ export { createPostgresModelRoutingRepository } from './model-routing-repository
 export { createPostgresNewsProfileRepository } from './news-profile-repository.js';
 export { createPostgresNotificationOutboxRepository } from './notification-outbox-repository.js';
 export { createPostgresNotificationsConversationRepository } from './notifications-conversation-repository.js';
-export { createPostgresNudgePolicyRepository } from './nudge-policy-repository.js';
+export {
+  createPostgresNudgePolicyRepository,
+  postgresPulsePhoneHoldClaims,
+} from './nudge-policy-repository.js';
 export { createPostgresOccasionCorrectionRepository } from './occasion-correction-repository.js';
 export { createPostgresOccasionToolReadRepository } from './occasion-tool-read-repository.js';
 export * from './owner-call-operation-repository.js';
@@ -113,7 +116,10 @@ export { createPostgresProfileMemoryMaintenance } from './profile-memory-mainten
 export { createPostgresProfileMemoryManagementRepository } from './profile-memory-management-repository.js';
 export { createPostgresProfileVoiceOverviewRepository } from './profile-overview-repository.js';
 export { createPostgresProfilePeopleReadRepository } from './profile-people-read-repository.js';
-export { createPostgresPulseAdmissionRepository } from './pulse-admission-repository.js';
+export {
+  createPostgresPulseAdmissionRepository,
+  postgresPulseDeliveryClaims,
+} from './pulse-admission-repository.js';
 export { createPostgresPulseMailFeedbackRepository } from './pulse-mail-feedback-repository.js';
 export { createPostgresRecallFeedbackRepository } from './recall-feedback-repository.js';
 export { createPostgresRecallMetricsRepository } from './recall-metrics-repository.js';

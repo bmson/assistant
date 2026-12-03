@@ -1203,6 +1203,7 @@ export interface Records {
   };
   proactivePings: {
     id: string;
+    pulseMomentId?: string | null;
     createdAt: Date;
     agentId: string;
     channel: string;

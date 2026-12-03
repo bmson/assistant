@@ -3,6 +3,8 @@ import type {
   MailHealthWindow,
   ProactiveHealthCounts,
   ProactiveHealthRepository,
+  ReadPulseDeliveryClaims,
+  ReadPulsePhoneHoldClaims,
 } from '@assistant/persistence';
 import {
   eligibleEmailExtraction,
@@ -224,4 +226,80 @@ export class FirestoreProactiveHealthRepository implements ProactiveHealthReposi
     } while (scanned < MAIL_SCAN_LIMIT);
     return null;
   }
+}
+
+export function firestorePulseDeliveryClaims(store: InstallationStore): ReadPulseDeliveryClaims {
+  return async ({ agentId, since, until, limit }) => {
+    const claims = await store
+      .collection('proactiveMoments')
+      .where('agentId', '==', agentId)
+      .where('deliveredAt', '>=', since)
+      .where('deliveredAt', '<', until)
+      .select('momentKey', 'kind')
+      .limit(limit)
+      .get();
+    return claims.docs.map((claim) => ({
+      momentKey: claim.get('momentKey'),
+      kind: claim.get('kind'),
+    }));
+  };
+}
+
+export function firestorePulsePhoneHoldClaims(store: InstallationStore): ReadPulsePhoneHoldClaims {
+  return async ({ agentId, since, until, limit }) =>
+    store.db.runTransaction(
+      async (tx) => {
+        const receipts = await tx.get(
+          store
+            .collection('proactivePings')
+            .where('agentId', '==', agentId)
+            .where('delivered', '==', false)
+            .where('createdAt', '>=', since)
+            .where('createdAt', '<', until)
+            .select('createdAt', 'reason', 'pulseMomentId')
+            .limit(limit),
+        );
+        const rows = receipts.docs.map((doc) => ({
+          ...decodeRecord<
+            Pick<Records['proactivePings'], 'createdAt' | 'reason' | 'pulseMomentId'>
+          >(doc.data()),
+          id: doc.id,
+        }));
+        const overflow = rows.length >= limit;
+        const ids = overflow
+          ? []
+          : [
+              ...new Set(
+                rows
+                  .filter((row) => row.reason === 'quiet-hours' || row.reason === 'daily-cap')
+                  .map((row) => row.pulseMomentId)
+                  .filter((id): id is string => typeof id === 'string' && id.length > 0),
+              ),
+            ];
+        const moments = new Map<string, { momentKey: string; kind: string }>();
+        if (ids.length) {
+          const claims = await tx.getAll(...ids.map((id) => store.doc('proactiveMoments', id)), {
+            fieldMask: ['id', 'agentId', 'momentKey', 'kind'],
+          });
+          for (const claim of claims) {
+            const moment = claim.data();
+            if (
+              typeof moment?.id === 'string' &&
+              claim.id === documentKey(moment.id) &&
+              moment.agentId === agentId
+            ) {
+              moments.set(moment.id, { momentKey: moment.momentKey, kind: moment.kind });
+            }
+          }
+        }
+
+        return rows.map(({ id, createdAt, reason, pulseMomentId }) => ({
+          id,
+          createdAt,
+          reason,
+          moment: (pulseMomentId && moments.get(pulseMomentId)) || null,
+        }));
+      },
+      { readOnly: true },
+    );
 }

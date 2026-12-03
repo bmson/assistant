@@ -10,9 +10,10 @@ import {
   publishedLeaveTrip,
   pulseBillDueThrough,
   pulseDailyCap,
+  type ReadPulseDeliveryClaims,
   validatePulseNotice,
 } from '@assistant/persistence';
-import { and, count, eq, gte, isNull, like, sql } from 'drizzle-orm';
+import { and, count, eq, gte, isNull, like, lt, sql } from 'drizzle-orm';
 import { readPostgresEmailBillStatus } from './bill-email-evidence.js';
 import type { Db } from './client.js';
 import { postgresLeaveTripAuthority, readPostgresLeaveTrip } from './leave-trips.js';
@@ -369,4 +370,19 @@ export function createPostgresPulseAdmissionRepository(
       });
     },
   };
+}
+
+export function postgresPulseDeliveryClaims(db: Db): ReadPulseDeliveryClaims {
+  return ({ agentId, since, until, limit }) =>
+    db
+      .select({ momentKey: proactiveMoments.momentKey, kind: proactiveMoments.kind })
+      .from(proactiveMoments)
+      .where(
+        and(
+          eq(proactiveMoments.agentId, agentId),
+          gte(proactiveMoments.deliveredAt, since),
+          lt(proactiveMoments.deliveredAt, until),
+        ),
+      )
+      .limit(limit);
 }

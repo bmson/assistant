@@ -205,7 +205,8 @@ it('keeps portable record types compatible with all PostgreSQL tables', () => {
   expectTypeOf<Records['notificationPrefs']>().toEqualTypeOf<
     typeof schema.notificationPrefs.$inferSelect
   >();
-  expectTypeOf<Records['proactivePings']>().toEqualTypeOf<
+  // Legacy Firestore receipts omit the association, while PostgreSQL materializes NULL.
+  expectTypeOf<Required<Records['proactivePings']>>().toEqualTypeOf<
     typeof schema.proactivePings.$inferSelect
   >();
   expectTypeOf<Records['proactiveMoments']>().toEqualTypeOf<

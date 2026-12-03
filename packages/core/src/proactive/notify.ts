@@ -19,6 +19,7 @@ import {
  */
 export type ProactiveNotifier = (input: {
   deliveryKey?: string;
+  pulseMomentId?: string;
   purpose?: OwnerNoticePurpose;
   taskId?: string;
   conversationId: string | null;
@@ -33,7 +34,7 @@ export function hasAcknowledgedPhoneDelivery(receipt: NotificationDeliveryResult
 
 export async function proactiveNotificationOutcome(
   notify: ProactiveNotifier | undefined,
-  input: { deliveryKey?: string; taskId?: string; conversationId: string | null; text: string },
+  input: Omit<Parameters<ProactiveNotifier>[0], 'urgency'>,
 ): Promise<NotificationDeliveryResult> {
   if (!notify) return notificationLeg('phone', 'skipped', 'no-notifier');
   try {
@@ -48,7 +49,7 @@ export async function proactiveNotificationOutcome(
 /** A held/absent/ambiguous phone leg cannot turn a persisted notice into a failed question. */
 export async function pingOwner(
   notify: ProactiveNotifier | undefined,
-  input: { deliveryKey?: string; taskId?: string; conversationId: string | null; text: string },
+  input: Omit<Parameters<ProactiveNotifier>[0], 'urgency'>,
 ): Promise<boolean> {
   return hasAcknowledgedPhoneDelivery(await proactiveNotificationOutcome(notify, input));
 }

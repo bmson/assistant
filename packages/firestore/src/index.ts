@@ -161,7 +161,11 @@ export {
 } from './privacy-erasure.js';
 export { FirestorePrivacyExportRepository } from './privacy-export.js';
 export { createFirestoreProactiveCanaryRepository } from './proactive-canaries.js';
-export { FirestoreProactiveHealthRepository } from './proactive-health.js';
+export {
+  FirestoreProactiveHealthRepository,
+  firestorePulseDeliveryClaims,
+  firestorePulsePhoneHoldClaims,
+} from './proactive-health.js';
 export { FirestoreProfileOverviewRepository } from './profile-full-overview.js';
 export { FirestoreProfileLibraryRepository } from './profile-library.js';
 export { createFirestoreProfileMemoryCommandPersistence } from './profile-memory-commands.js';

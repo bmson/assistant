@@ -65,6 +65,7 @@ export interface OwnerNotifier {
     text: string;
     /** Stable logical notice identity, reused when the source event is replayed. */
     deliveryKey?: string;
+    pulseMomentId?: string;
     purpose?: OwnerNoticePurpose;
     taskId?: string;
     /**

@@ -1641,6 +1641,7 @@ export async function runPulse(
     if (moment.kind === 'thanksgiving-pack') return result;
     result.pinged = await pingOwner(deps.notifyOwner, {
       deliveryKey: notificationDeliveryKey('pulse-notice', moment.key),
+      pulseMomentId: notice.momentId,
       conversationId,
       text: truncateAtBoundary(moment.text, 200),
       ...(opts.taskId ? { taskId: opts.taskId } : {}),
