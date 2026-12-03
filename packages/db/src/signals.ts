@@ -1,30 +1,52 @@
 import {
+  admitsOwnerOccasionSignal,
   emailIngestReadable,
+  type OwnerOccasionSignalRepository,
   parseSignal,
+  planOwnerOccasionSignal,
   planSignalWrite,
   prepareBillSignal,
+  prepareOwnerOccasionSignal,
+  type Signal,
   type SignalQuery,
-  type SignalRepository,
   signalQueryTimes,
   signalsValidAt,
 } from '@assistant/persistence';
-import { and, arrayContains, eq, gte, isNull, lt } from 'drizzle-orm';
+import { and, arrayContains, eq, gte, isNull, lt, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import {
   lockPostgresPrivacyObservationFence,
   withPostgresPrivacyObservationFence,
 } from './privacy-erasure-repository.js';
-import { conversations, emailIngest, messages, signals } from './schema.js';
+import { contacts, conversations, emailIngest, messages, occasions, signals } from './schema.js';
 
 async function getSignal(db: Pick<Db, 'select'>, agentId: string, id: string) {
   const [row] = await db
     .select({ record: signals.record })
     .from(signals)
     .where(and(eq(signals.agentId, agentId), eq(signals.id, id)));
-  return row ? parseSignal(row.record) : null;
+  if (!row) return null;
+  const signal = parseSignal(row.record);
+  if (signal.agentId !== agentId || signal.id !== id) throw new Error('Signal identity mismatch');
+  return signal;
 }
 
-export function createPostgresSignalRepository(db: Db): SignalRepository {
+async function occurrenceSource(db: Pick<Db, 'select'>, agentId: string, id: string) {
+  const [row] = await db
+    .select({ source: occasions })
+    .from(occasions)
+    .innerJoin(contacts, eq(contacts.id, occasions.contactId))
+    .where(and(eq(occasions.agentId, agentId), eq(occasions.id, id), eq(contacts.trust, 'owner')));
+  return row?.source;
+}
+
+async function signalWithAuthority(tx: Pick<Db, 'select'>, signal: Signal | null) {
+  if (signal?.kind !== 'occasion') return signal;
+  const source = await occurrenceSource(tx, signal.agentId, signal.sourceRefs[0].id);
+  return admitsOwnerOccasionSignal(signal, source) ? signal : null;
+}
+
+export function createPostgresSignalRepository(db: Db): OwnerOccasionSignalRepository {
   return {
     record: (input) =>
       db.transaction(async (tx) => {
@@ -50,8 +72,49 @@ export function createPostgresSignalRepository(db: Db): SignalRepository {
         }
         return write.signal;
       }),
+    recordOwnerOccasion: (input) =>
+      db.transaction(async (tx) => {
+        await lockPostgresPrivacyObservationFence(tx, input.agentId);
+        const source = await occurrenceSource(tx, input.agentId, input.sourceId);
+        const candidate = prepareOwnerOccasionSignal(input, source);
+        const history = await tx
+          .select({ record: signals.record })
+          .from(signals)
+          .where(
+            and(
+              eq(signals.agentId, input.agentId),
+              eq(signals.kind, 'occasion'),
+              sql`${signals.record}->>'dedupeKey' = ${candidate.dedupeKey}`,
+            ),
+          );
+        const versions = history.map(({ record }) => parseSignal(record));
+        const matching = versions.find((version) => version.id === candidate.id);
+        const active = versions.filter((version) => version.validTo === null);
+        if (
+          active.length > 1 ||
+          (matching && matching.kind !== 'occasion') ||
+          (active[0] && active[0].kind !== 'occasion')
+        )
+          throw new Error('Invalid anniversary signal lineage');
+        const write = planOwnerOccasionSignal(
+          input,
+          candidate,
+          matching ?? null,
+          active[0] ?? null,
+        );
+        if (write.insert)
+          await tx.insert(signals).values({ ...write.signal, record: write.signal });
+        if (write.close)
+          await tx
+            .update(signals)
+            .set({ record: write.close })
+            .where(and(eq(signals.id, write.close.id), eq(signals.agentId, input.agentId)));
+        return write.signal;
+      }),
     get: (agentId, id) =>
-      withPostgresPrivacyObservationFence(db, agentId, (tx) => getSignal(tx, agentId, id)),
+      withPostgresPrivacyObservationFence(db, agentId, async (tx) =>
+        signalWithAuthority(tx, await getSignal(tx, agentId, id)),
+      ),
     list: (query) =>
       withPostgresPrivacyObservationFence(db, query.agentId, async (tx) => {
         return listPostgresSignals(tx, query);
@@ -76,10 +139,16 @@ export async function listPostgresSignals(tx: Pick<Db, 'select'>, query: SignalQ
         to === undefined ? undefined : lt(signals.at, to),
       ),
     );
-  return signalsValidAt(
-    rows.map(({ record }) => parseSignal(record)),
+  const valid = signalsValidAt(
+    rows.map(({ record }) => {
+      const signal = parseSignal(record);
+      if (signal.agentId !== query.agentId) throw new Error('Signal owner mismatch');
+      return signal;
+    }),
     asOf,
   );
+  const visible = await Promise.all(valid.map((signal) => signalWithAuthority(tx, signal)));
+  return visible.filter((signal) => signal !== null);
 }
 
 export async function readPostgresRenewalSource(

@@ -87,6 +87,8 @@ Indexes: `(agentId, status, dueAt)`, `(agentId, kind, at)`, `(agentId, dedupeKey
 
 The first C1 producer contract covers invoices and paid-in-full receipts. It reads admitted email evidence by ingest row ID and retains the canonical email source ID without copying the message body. Its deterministic signal ID uses agent, kind, and bill identity. Equivalent evidence retains the first committed source reference and validity start. An explicit matching payment atomically records the new fact and closes the selected bill. Producers can filter by kind, person, or a half-open event-time interval, individually or in combination. Each query is scoped to one agent and returns facts valid at the caller's as-of instant. Historical results include canonical replacement metadata. C3 owns automatic matching and integration with producers.
 
+The owner-origin anniversary slice introduces a version 2 signal from an explicitly confirmed family anniversary. Admission checks the exact saved source revision and derives its subject and civil date. The query index uses UTC midnight only to sort civil days. Reads recheck current authority, even for an earlier as-of instant. A corrected, withdrawn, or removed source hides its old signal data. Portable export omits inaccessible versions and drops predecessor links to those versions. The bill, payment and other existing email row formats and IDs retain their version 1 shape.
+
 ### 3.2 Household and places
 
 ```ts
