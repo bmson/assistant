@@ -7,6 +7,7 @@ import {
 } from '@assistant/persistence';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GET, PUT } from '@/app/api/mobile/v1/connections/google-calendar/household/route';
+import { GET as readPerson } from '@/app/api/mobile/v1/people/[id]/route';
 import { detectPersonalReadRequest } from '../../../packages/core/src/workflow/read-intent.js';
 import { responseCardsForFinal } from '../../../packages/core/src/workflow/response-cards.js';
 import { registerAccountAwareCalendarTools } from '../../../packages/tools/src/google/calendar-connection.js';
@@ -596,18 +597,17 @@ describe.each(types)('household Calendar through mobile routes on %s', (driver) 
         };
         await update({ contactId: child.id, role: 'child' });
         await update({ contactId: driverContact.id, role: 'caregiver' });
-        const saved = await update({
-          choices: stored.map((choice) =>
-            choice.id === family
-              ? {
-                  ...choice,
-                  subjectContactIds: [child.id],
-                  attendeeSubjectIdentities: [{ contactId: child.id, emails: child.emails }],
-                  usualDriver: { subjectId: child.id, driverId: driverContact.id },
-                }
-              : choice,
-          ),
-        });
+        const attributionChoices = stored.map((choice) =>
+          choice.id === family
+            ? {
+                ...choice,
+                subjectContactIds: [child.id],
+                attendeeSubjectIdentities: [{ contactId: child.id, emails: child.emails }],
+                usualDriver: { subjectId: child.id, driverId: driverContact.id },
+              }
+            : choice,
+        );
+        const saved = await update({ choices: attributionChoices });
         expect(await repository.get(owner)).toEqual(baseBefore);
         expect(await (await GET(v4())).json()).toEqual(saved);
         expect(saved.calendars).toContainEqual(
@@ -702,6 +702,79 @@ describe.each(types)('household Calendar through mobile routes on %s', (driver) 
         });
         expect(await agenda()).toContain('"state":"unknown"');
         expect(await repository.get(owner)).toEqual(baseBefore);
+
+        // Exercise E7 after the C6 assertions, since withdrawing a source advances the selection revision.
+        await update({ choices: attributionChoices });
+        attributionEvent = {
+          title: 'Fixture Child – Practice',
+          attendees: [{ email: child.emails[0] as string }],
+        };
+        const birthday = {
+          id: randomUUID(),
+          agentId: owner,
+          contactId: child.id,
+          kind: 'birthday',
+          label: 'Fixture saved birthday',
+          month: 11,
+          day: 22,
+          recurrence: 'annual',
+          originTrust: 'owner',
+          ownerConfirmed: true,
+          quarantined: false,
+        };
+        if (store) {
+          await store
+            .doc('agents', owner)
+            .set({ id: owner, timezone: 'America/Los_Angeles' }, { merge: true });
+          await store.doc('occasions', birthday.id).set(birthday);
+        } else await getDb().insert(pg.occasions).values(birthday);
+        async function personAgenda() {
+          const url = new URL(`https://assistant.example.test/api/mobile/v1/people/${child.id}`);
+          url.searchParams.set('view', 'agenda');
+          url.searchParams.set('anchor', '2026-11-19T17:00:00Z');
+          const response = await readPerson(
+            new Request(url, { headers: { authorization: `Bearer ${token}` } }),
+            { params: Promise.resolve({ id: child.id }) },
+          );
+          expect(response.status, await response.clone().text()).toBe(200);
+          return response.json();
+        }
+        try {
+          providerCalls.length = 0;
+          const before = await personAgenda();
+          expect(before).toMatchObject({
+            personId: child.id,
+            range: { startDay: '2026-11-19', endDay: '2026-12-02' },
+            calendar: {
+              state: 'complete',
+              unresolved: false,
+              events: [{ title: 'Fixture Child – Practice' }],
+            },
+            occasions: {
+              state: 'complete',
+              items: [{ id: birthday.id, label: birthday.label, day: '2026-11-22' }],
+            },
+            openItems: 'unlinked',
+          });
+          expect(providerCalls).toEqual(['roster', `events:${family}`]);
+          expect(await personAgenda()).toEqual(before);
+          await update({
+            choices: stored.map((choice) =>
+              choice.id === family ? { id: family, purpose: 'ignore' } : choice,
+            ),
+          });
+          providerCalls.length = 0;
+          expect(await personAgenda()).toMatchObject({
+            personId: child.id,
+            range: before.range,
+            calendar: { state: 'unavailable', unresolved: false, events: [] },
+            occasions: before.occasions,
+          });
+          expect(providerCalls).toEqual(['roster']);
+        } finally {
+          if (store) await store.doc('occasions', birthday.id).delete();
+          else await getDb().delete(pg.occasions).where(eq(pg.occasions.id, birthday.id));
+        }
       } finally {
         await removeContact(duplicate.id);
         await removeContact(child.id);

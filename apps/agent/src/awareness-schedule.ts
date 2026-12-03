@@ -6,6 +6,8 @@ import {
 } from '@assistant/firestore';
 import {
   PROACTIVE_AWARENESS_SCHEDULE,
+  RENEWAL_DIGEST_SCHEDULE,
+  RENEWAL_DIGEST_TEMPLATE_KEY,
   type Records,
   WEATHER_IMPACT_EVENING_SCHEDULE,
 } from '@assistant/persistence';
@@ -31,6 +33,14 @@ export function ensureWeatherImpactSchedule(store: InstallationStore, agentId: s
   });
 }
 
+export function ensureRenewalDigestSchedule(store: InstallationStore, agentId: string) {
+  return ensureSeededSchedule(store, agentId, RENEWAL_DIGEST_SCHEDULE, {
+    enabled: false,
+    key: RENEWAL_DIGEST_TEMPLATE_KEY,
+    now: store.now(),
+  });
+}
+
 async function ensureSeededSchedule(
   store: InstallationStore,
   agentId: string,
@@ -43,7 +53,7 @@ async function ensureSeededSchedule(
     await assertPrivacyErasureInactiveInTransaction(tx, store, agentId);
     const owner = await tx.get(store.doc('agents', agentId));
     if (!owner.exists || owner.get('id') !== agentId)
-      throw new Error('Awareness schedule owner is missing');
+      throw new Error('Seeded schedule owner is missing');
     const previous = await tx.get(
       store
         .collection('schedules')
