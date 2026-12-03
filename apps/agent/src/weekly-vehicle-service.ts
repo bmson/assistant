@@ -35,12 +35,15 @@ function cycleCards(rows: VehicleServiceSignal[]) {
         a.id.localeCompare(b.id),
     );
     const latest = events[0];
-    if (!latest || latest.status !== 'due') return [];
+    if (!latest || (latest.status !== 'due' && latest.status !== 'missed')) return [];
     const current = events.filter(({ revision }) => revision === latest.revision);
     if (
       current.some(
-        ({ status, vehicle, ambiguousLink }) =>
-          status !== 'due' || vehicle !== latest.vehicle || ambiguousLink,
+        ({ status, vehicle, appointment, ambiguousLink }) =>
+          status !== latest.status ||
+          vehicle !== latest.vehicle ||
+          !isDeepStrictEqual(appointment, latest.appointment) ||
+          ambiguousLink,
       )
     )
       return [];
@@ -48,12 +51,39 @@ function cycleCards(rows: VehicleServiceSignal[]) {
     if (links.size !== 1) return [];
     const linkSource = current.find(({ bookingUrl }) => bookingUrl !== null);
     if (!linkSource?.bookingUrl) return [];
+    let booking: VehicleServiceSignal | undefined;
+    if (latest.status === 'missed') {
+      const lastBookingRevision = events.find(
+        ({ revision, status }) =>
+          revision < latest.revision &&
+          (status === 'booked' || status === 'rebooked' || status === 'completed'),
+      )?.revision;
+      const confirmations = events.filter(({ revision }) => revision === lastBookingRevision);
+      const [previousBooking] = confirmations;
+      if (
+        !latest.appointment ||
+        !previousBooking ||
+        (previousBooking.status !== 'booked' && previousBooking.status !== 'rebooked') ||
+        previousBooking.vehicle !== latest.vehicle ||
+        previousBooking.validFrom >= latest.validFrom ||
+        !isDeepStrictEqual(previousBooking.appointment, latest.appointment) ||
+        confirmations.some(
+          (event) =>
+            event.status !== previousBooking.status ||
+            event.vehicle !== previousBooking.vehicle ||
+            !isDeepStrictEqual(event.appointment, latest.appointment),
+        )
+      )
+        return [];
+      booking = previousBooking;
+    }
     return [
       {
         key: `vehicle-service:${latest.cycleIdentity}`,
         vehicle: latest.vehicle,
         url: linkSource.bookingUrl,
-        sources: [...new Set([latest, linkSource])],
+        missed: latest.status === 'missed',
+        sources: [...new Set([latest, linkSource, ...(booking ? [booking] : [])])],
       },
     ];
   });
@@ -239,7 +269,9 @@ export function serviceCard(candidate: Candidate) {
       kind: 'status',
       id: candidate.key,
       title: `${candidate.vehicle} maintenance due`,
-      detail: 'A dealer reminder says this service is due.',
+      detail: candidate.missed
+        ? 'The dealer reported that the service appointment was missed.'
+        : 'A dealer reminder says this service is due.',
       link: { label: 'Book dealer service', url: candidate.url },
     },
   };

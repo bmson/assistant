@@ -1,12 +1,17 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { emailBookingKey } from './email-booking.js';
 import { completeSenderLines } from './email-provenance-text.js';
 import type { Records } from './records.js';
 
 const ref = '[A-Za-z0-9-]{1,64}';
 const SERVICE = new RegExp(
-  `^Vehicle service: ([A-Za-z0-9][A-Za-z0-9 -]{0,39}); Vehicle: (${ref}); Cycle: (${ref}); Revision: ([1-9]\\d{0,8}); Status: (due|completed)\\.$`,
+  `^Vehicle service: ([A-Za-z0-9][A-Za-z0-9 -]{0,39}); Vehicle: (${ref}); Cycle: (${ref}); Revision: ([1-9]\\d{0,8}); Status: (due|booked|missed|rebooked|completed)\\.$`,
 );
+const APPOINTMENT = new RegExp(
+  `^Service appointment: (${ref}) at (\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z)\\.$`,
+);
+const appointmentTime = z.iso.datetime({ precision: 0 });
 const LINK_PREFIX = 'Dealer booking link: ';
 
 export const vehicleServiceFields = {
@@ -14,7 +19,14 @@ export const vehicleServiceFields = {
   cycleIdentity: z.string().regex(/^[a-f0-9]{64}$/),
   vehicle: z.string().min(1).max(40),
   revision: z.number().int().min(1).max(999_999_999),
-  status: z.enum(['due', 'completed']),
+  status: z.enum(['due', 'booked', 'missed', 'rebooked', 'completed']),
+  appointment: z
+    .object({
+      bookingKey: z.string().regex(/^[a-f0-9]{64}$/),
+      at: appointmentTime,
+    })
+    .strict()
+    .optional(),
   bookingUrl: z.string().max(320).nullable(),
   ambiguousLink: z.boolean(),
 };
@@ -58,6 +70,19 @@ export function vehicleServiceFromMail(
   const [match] = updates;
   if (updates.length !== 1 || !match) return null;
   const [, vehicle, vehicleRef, cycle, revision, status] = match;
+  let appointment: { bookingKey: string; at: string } | undefined;
+  if (status === 'booked' || status === 'missed' || status === 'rebooked') {
+    const appointments = lines
+      .map((line) => APPOINTMENT.exec(line))
+      .filter((value) => value !== null);
+    const [match] = appointments;
+    const booking = match?.[1];
+    const at = appointmentTime.safeParse(match?.[2]);
+    if (appointments.length !== 1 || !booking || booking.length < 2 || !at.success) return null;
+    const hasPassed = Date.parse(at.data) < +row.providerReceivedAt;
+    if (hasPassed !== (status === 'missed')) return null;
+    appointment = { bookingKey: emailBookingKey(row.agentId, booking), at: at.data };
+  }
   const links = [...new Set(lines.filter((line) => line.startsWith(LINK_PREFIX)))];
   const [link] = links;
   const bookingUrl =
@@ -70,6 +95,7 @@ export function vehicleServiceFromMail(
     vehicle,
     revision: Number(revision),
     status,
+    ...(appointment && { appointment }),
     bookingUrl,
     ambiguousLink: links.length > 0 && bookingUrl === null,
   });

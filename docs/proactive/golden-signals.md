@@ -146,7 +146,7 @@ Timing lists each expected window and observed ledger delivery time in minutes f
 
 The scorecard distinguishes replay validation from product results. S08's delivery and silence findings and S13's lead-time findings are scored as product outcomes. Replay validation still requires the fixture evidence, both S08 sweeps, and the S13 same-day control. The scorecard lists each scenario and driver. A covered case has replay evidence with a pass or fail result. An implemented case without evidence is awaiting evidence. The remaining scenarios are unimplemented. Production recall remains unmeasured.
 
-The maintenance-only S12 control admits six synthetic dealer reminders and checks that the ordinary Sunday review saves one card with the latest verified link. Concurrent, repeat, and following-week runs add no duplicate. The missed-appointment portion of frozen S12 is a separate review and remains outside this control.
+The maintenance-only S12 control admits six synthetic dealer reminders and checks that the ordinary Sunday review saves one card with the latest verified link. Concurrent, repeat, and following-week runs add no duplicate. A separate missed-recovery control requires an explicit dealer no-show tied to the previously booked occurrence and the current link. A past time alone, a newer rebooking, a mismatched or withdrawn source, and a cycle already announced stay quiet.
 
 ## Adding scenarios (H2)
 
