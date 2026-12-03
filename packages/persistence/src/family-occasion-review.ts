@@ -25,8 +25,35 @@ export interface FamilyOccasionChoice extends ProfileOccasionCommandInput {
   expected: string;
 }
 
+export interface FamilyOccasionShippingLead {
+  kind: 'birthday';
+  contactId: string;
+  occasionId: string;
+  expected: string;
+  shippingLeadDays: number | null;
+}
+
 export interface FamilyOccasionWriter {
-  confirmFamilyOccasion(input: FamilyOccasionChoice): Promise<Records['occasions'] | null>;
+  confirmFamilyOccasion(
+    input: FamilyOccasionChoice | FamilyOccasionShippingLead,
+  ): Promise<Records['occasions'] | null>;
+}
+
+export function confirmedBirthday<
+  T extends Pick<
+    Records['occasions'],
+    'kind' | 'ownerConfirmed' | 'quarantined' | 'recurrence' | 'deceased'
+  >,
+>(rows: readonly T[]): T | undefined {
+  const active = rows.filter((row) => row.kind === 'birthday' && !row.quarantined);
+  const [row] = active;
+  return active.length === 1 && row?.ownerConfirmed && row.recurrence === 'annual' && !row.deceased
+    ? row
+    : undefined;
+}
+
+export function shippingLeadRevision(row: Records['occasions']): string {
+  return familyOccasionRevision([row], 'shipping-lead');
 }
 
 /** The owner confirms against the exact set of rows shown in review. */
@@ -51,6 +78,7 @@ export function familyOccasionRevision(
             row.label,
             row.recurrence,
             row.leadDays,
+            row.shippingLeadDays ?? null,
             row.ownerConfirmed,
             row.quarantined,
             row.originTrust,

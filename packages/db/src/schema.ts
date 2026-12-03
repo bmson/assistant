@@ -1834,6 +1834,10 @@ export const occasions = pgTable(
     recurrence: text('recurrence').notNull().default('annual'),
     /** Days before the date to start surfacing it in the brief. */
     leadDays: smallint('lead_days').notNull().default(7),
+    /** Optional owner-entered planning estimate in calendar days. */
+    shippingLeadDays: smallint('shipping_lead_days'),
+    shipReminderOccurrence: text('ship_reminder_occurrence'),
+    wishReminderOccurrence: text('wish_reminder_occurrence'),
     /** Gift ideas / context for this occasion. */
     notes: text('notes').notNull().default(''),
     originTrust: text('origin_trust').notNull().default('owner'),
@@ -1846,6 +1850,7 @@ export const occasions = pgTable(
   (t) => [
     check('occasions_kind_check', sql`${t.kind} IN ('birthday','anniversary','custom')`),
     check('occasions_recurrence_check', sql`${t.recurrence} IN ('annual','once')`),
+    check('occasions_shipping_lead_check', sql`${t.shippingLeadDays} BETWEEN 1 AND 60`),
     check('occasions_month_check', sql`${t.month} >= 1 AND ${t.month} <= 12`),
     check('occasions_day_check', sql`${t.day} >= 1 AND ${t.day} <= 31`),
     check(

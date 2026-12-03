@@ -9,6 +9,8 @@ import type {
   Records,
 } from '@assistant/persistence';
 import {
+  birthdayReminderIsCurrent,
+  birthdayReminderReceiptField,
   briefingDeliveryFromSource,
   briefingMessageKey,
   matchesApplicationConfirmationNoticeLineage,
@@ -59,7 +61,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
     readonly agentId: string,
   ) {}
 
-  private async owner(tx: Transaction): Promise<void> {
+  private async owner(tx: Transaction) {
     const owners = await tx.get(this.store.collection('agents').limit(2));
     const owner = owners.docs[0];
     if (
@@ -70,6 +72,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       owner.id !== documentKey(this.agentId)
     )
       throw new Error('Owner notices require exactly one configured owner');
+    return owner;
   }
 
   private async primary(tx: Transaction): Promise<Conversation | null> {
@@ -444,7 +447,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       throw new Error('Invalid owner notice decision fence');
     const fence = await readPrivacyErasureFence(this.store, this.agentId);
     return this.store.db.runTransaction(async (tx) => {
-      await this.owner(tx);
+      const owner = await this.owner(tx);
       const erasure = await tx.get(this.store.doc('privacyErasureJobs', this.agentId));
       let currentGeneration: string | null = null;
       if (erasure.exists) {
@@ -472,6 +475,33 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         if (saved) return { status: 'posted', ...saved, replayed: true };
       }
 
+      const reminders = input.birthdayReminders ?? [];
+      const inactiveBirthdayReminderKeys: string[] = [];
+      for (const source of reminders) {
+        const [contact, page] = await Promise.all([
+          tx.get(this.store.doc('contacts', source.contactId)),
+          tx.get(
+            this.store
+              .collection('occasions')
+              .where('agentId', '==', this.agentId)
+              .where('contactId', '==', source.contactId)
+              .where('kind', '==', 'birthday')
+              .where('quarantined', '==', false)
+              .limit(2),
+          ),
+        ]);
+        const name = contact.get('name');
+        const timeZone = owner.get('timezone');
+        const rows = page.docs.map((doc) => decodeRecord<Records['occasions']>(doc.data()));
+        if (
+          contact.get('id') !== source.contactId ||
+          (contact.get('agentId') !== undefined && contact.get('agentId') !== this.agentId) ||
+          typeof name !== 'string' ||
+          typeof timeZone !== 'string' ||
+          !birthdayReminderIsCurrent(source, rows, name, input.now, timeZone)
+        )
+          inactiveBirthdayReminderKeys.push(source.key);
+      }
       const inactiveSuggestionSourceRefs: string[] = [];
       const pendingSuggestionWindows: Array<{
         sourceRef: string;
@@ -611,10 +641,12 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       if (
         inactiveSuggestionSourceRefs.length ||
         inactiveSecurityIncidents.length ||
-        inactiveDeliveryKeys.length
+        inactiveDeliveryKeys.length ||
+        inactiveBirthdayReminderKeys.length
       )
         return {
           status: 'stale',
+          ...(inactiveBirthdayReminderKeys.length ? { inactiveBirthdayReminderKeys } : {}),
           inactiveSuggestionSourceRefs,
           inactiveSecurityIncidents,
           ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
@@ -648,6 +680,10 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         extraParts: input.extraParts ?? [],
         now: publicationNow,
       });
+      for (const source of reminders)
+        tx.update(this.store.doc('occasions', source.occasionId), {
+          [birthdayReminderReceiptField(source.stage)]: source.occurrence,
+        });
       for (const attention of attentionToAccept)
         tx.update(attention.ref, { deliveryStatus: 'accepted', updatedAt: publicationNow });
       for (const moment of deliveryMoments)

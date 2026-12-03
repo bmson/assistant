@@ -26,6 +26,7 @@ import {
   admittedBillEmailEvidence,
   type BriefingInputs,
   type BriefingRunOutcome,
+  birthdayReminders,
   briefingDeliveryFromSource,
   type CalendarOccurrenceIdentity,
   type CalendarOwnerParticipation,
@@ -1321,8 +1322,44 @@ export async function runBriefing(
       agent.id,
       MAX_SECURITY_INCIDENTS,
     );
-    const life = briefingLifeContext(inputs, now, agent.timezone);
-    result.personalOccasions = life.occasions.length;
+    const birthdayRows = new Map<string, NonNullable<BriefingInputs['occasions']>>();
+    if (opts.taskId && intendedDate) {
+      for (const row of inputs.occasions ?? []) {
+        if (row.kind !== 'birthday') continue;
+        const group = birthdayRows.get(row.contactId);
+        if (group) group.push(row);
+        else birthdayRows.set(row.contactId, [row]);
+      }
+    }
+    let reminders = [...birthdayRows.values()]
+      .flatMap((rows) => birthdayReminders(rows, rows[0]?.contactName ?? '', now, agent.timezone))
+      .slice(0, 6);
+    const reminderOccasionIds = new Set(reminders.map((source) => source.occasionId));
+    const occasionItems = () =>
+      [
+        ...reminders.map((source) => {
+          const name = truncateAtBoundary(collapseWhitespace(source.contactName), 120);
+          const date = new Intl.DateTimeFormat('en-US', {
+            timeZone: 'UTC',
+            month: 'long',
+            day: 'numeric',
+          }).format(new Date(`${source.due}T12:00:00Z`));
+          return source.stage === 'ship'
+            ? {
+                title: `Ship by ${date} · ${name}’s birthday`,
+                detail:
+                  'If you’re sending a gift, aim to ship today based on your saved shipping lead.',
+              }
+            : { title: `${name}’s birthday`, detail: 'Wish them a happy birthday today.' };
+        }),
+        ...life.occasions,
+      ].slice(0, 6);
+    const life = briefingLifeContext(
+      { ...inputs, occasions: inputs.occasions?.filter((row) => !reminderOccasionIds.has(row.id)) },
+      now,
+      agent.timezone,
+    );
+    result.personalOccasions = occasionItems().length;
     result.openCommitments = life.commitments.length;
     // Only work the owner would recognise. A stalled scheduled job or an
     // internal maintenance task is listed on Activity, not in their morning.
@@ -1610,7 +1647,7 @@ export async function runBriefing(
 
     const lines: string[] = [];
     for (const [title, items] of [
-      ['People and important dates', life.occasions],
+      ['People and important dates', occasionItems()],
       ['Commitments to follow through', life.commitments],
     ] as const) {
       if (items.length)
@@ -1885,7 +1922,7 @@ export async function runBriefing(
             )
           : undefined,
         weatherSection(weatherResponseCards(ambient)[0]),
-        listSection('upcoming', 'People and important dates', life.occasions),
+        listSection('upcoming', 'People and important dates', occasionItems()),
         listSection('attention', 'Commitments to follow through', life.commitments),
         listSection('attention', 'Needs you', [
           ...pending.map((row) => ({ title: row.summary, meta: row.shortCode })),
@@ -2061,6 +2098,7 @@ export async function runBriefing(
               ...proposalSourceById.values(),
             ]),
           ],
+          ...(reminders.length ? { birthdayReminders: reminders } : {}),
           securityIncidents: claimedSecurity.map((candidate) => ({
             incidentId: candidate.incidentId,
             revision: candidate.revision,
@@ -2078,6 +2116,9 @@ export async function runBriefing(
 
       const inactiveDeliveries = new Set(publication.inactiveDeliveryKeys);
       deliveries = deliveries.filter((delivery) => !inactiveDeliveries.has(delivery.momentKey));
+      const inactiveBirthdays = new Set(publication.inactiveBirthdayReminderKeys ?? []);
+      reminders = reminders.filter((source) => !inactiveBirthdays.has(source.key));
+      result.personalOccasions = occasionItems().length;
       const inactiveRefs = new Set(publication.inactiveSuggestionSourceRefs);
       const inactiveSecurity = new Set(
         publication.inactiveSecurityIncidents.map(
