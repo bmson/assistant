@@ -3,10 +3,12 @@ import { type ExecutorDeps, firestoreCodeJobUnavailable } from '@assistant/core'
 import { mapKitCredentials } from '@assistant/core/maps';
 import {
   assertPostgresInstallationOwner,
+  createPostgresHouseholdHandoffRepository,
   createPostgresSavedPlacesRepository,
 } from '@assistant/db';
 import {
   assertFirestoreInstallationOwner,
+  createFirestoreHouseholdHandoffRepository,
   createFirestoreSavedPlacesRepository,
 } from '@assistant/firestore';
 import { calendarModule, googleModule } from '@assistant/modules';
@@ -19,8 +21,10 @@ import {
 import {
   eveningCalendarChangesReader,
   gmailThreadHeadReader,
+  householdHandoffReader,
   listEventsInWindow,
   readCalendarEvent,
+  selectedHouseholdAgendaReader,
 } from '@assistant/tools/modules/google';
 import { type AgentDeps, agentServices } from './deps.js';
 import { outdoorCalendarReader } from './outdoor-calendar-reader.js';
@@ -58,6 +62,11 @@ export function executorDeps(deps: AgentDeps): ExecutorDeps {
     const google = deps.modules.requireExports(googleModule);
     return google.configured() ? google : deps.modules.requireExports(calendarModule);
   };
+  const householdCalendarPersistence =
+    deps.config.GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED &&
+    deps.config.ASSISTANT_MODULES?.some((module) => module === 'calendar' || module === 'google')
+      ? deps.persistence
+      : undefined;
   const assertEveningCalendarOwner = async (agentId: string) => {
     if (deps.config.PERSISTENCE_DRIVER === 'firestore') {
       if (!deps.firestoreStore || agentId !== deps.config.FIRESTORE_AGENT_ID)
@@ -87,6 +96,19 @@ export function executorDeps(deps: AgentDeps): ExecutorDeps {
     documentProcessor: deps.documentProcessor,
     // Prefer the bot client, falling back to the portable calendar-only module.
     // Both absent exports report configured() false.
+    householdAgendaReader: householdCalendarPersistence?.googleCalendarConnection
+      ? selectedHouseholdAgendaReader(deps.config, householdCalendarPersistence)
+      : undefined,
+    householdHandoffReader:
+      householdCalendarPersistence?.googleCalendarConnection && deps.registry?.get('sms.send')
+        ? householdHandoffReader({
+            config: deps.config,
+            persistence: householdCalendarPersistence,
+            repository: deps.firestoreStore
+              ? createFirestoreHouseholdHandoffRepository(deps.firestoreStore)
+              : createPostgresHouseholdHandoffRepository(deps.db),
+          })
+        : undefined,
     thanksgivingPackSources: {
       holidayCalendarId: deps.config.ASSISTANT_HOLIDAY_CALENDAR_ID || undefined,
       schoolCalendarIds: deps.config.ASSISTANT_SCHOOL_CALENDAR_IDS,

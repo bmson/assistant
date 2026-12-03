@@ -20,6 +20,23 @@ assert SPEC and SPEC.loader
 LIFECYCLE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(LIFECYCLE)
 
+TERMINAL_INVENTORIES = {
+    "terminal-container-inventory",
+    "terminal-state-volume-absence",
+    "terminal-builder-metadata-absence",
+}
+
+
+class ManualClock:
+    def __init__(self):
+        self.elapsed = 0.0
+
+    def monotonic(self):
+        return self.elapsed
+
+    def sleep(self, seconds):
+        self.elapsed += seconds
+
 
 def lease_fixture(proof: Path) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     lease = LIFECYCLE._new_lease("memory-witness-135-test-1-1", "a" * 40, "1", "1")
@@ -86,10 +103,8 @@ class FakeDocker:
         self.volume_rm_calls = 0
         self.volume_ls_after_rm: list[str] = []
         self.volume_ls_after_rm_calls = 0
-        self.fail_volume_listing_after_rm = False
         self.volume_ls_failures_remaining = 0
         self.replace_volume_after_rm: dict[str, Any] | None = None
-        self.volume_rm_delay = 0.0
         self.fail_container_listing = False
         self.foreign_volume_user = False
 
@@ -125,8 +140,6 @@ class FakeDocker:
             return LIFECYCLE.Result(args, 1, stderr=f"Error: No such object: {cid}")
 
         if args[:2] == ["volume", "ls"]:
-            if self.volume_rm_calls and self.fail_volume_listing_after_rm:
-                return LIFECYCLE.Result(args, 1, stderr="daemon unavailable after remove")
             if self.volume_rm_calls and self.volume_ls_failures_remaining:
                 self.volume_ls_failures_remaining -= 1
                 return LIFECYCLE.Result(args, 124, stderr="volume listing timed out", timed_out=True)
@@ -175,8 +188,6 @@ class FakeDocker:
             if self.foreign_volume_user or self.container:
                 return LIFECYCLE.Result(args, 1, stderr="volume is in use")
             self.volume_rm_calls += 1
-            if self.volume_rm_delay:
-                time.sleep(self.volume_rm_delay)
             if self.volume_rm_behavior == "timeout-nochange" and self.volume_rm_calls == 1:
                 return LIFECYCLE.Result(args, 124, stderr="volume rm timed out", timed_out=True)
             if self.volume_rm_behavior in ("timeout-removed", "error-removed") and self.volume_rm_calls == 1:
@@ -280,27 +291,53 @@ class BuilderLifecycleTests(unittest.TestCase):
         self.assertIsNotNone(self.runner.volume)
         self.assertFalse(any(command[:2] == ["buildx", "rm"] for command in self.runner.commands))
 
-    def test_slow_volume_delete_over_15_seconds_can_complete_within_50_second_bound(self):
-        self.runner.volume_rm_delay = 15.1
-        self.assertEqual(LIFECYCLE.cleanup_builder(self.proof, self.runner), 0)
-        event = next(
-            item for item in self.receipt()["observationsAndActions"]
-            if item.get("stage") == "remove-exact-owned-state-volume"
-        )
-        self.assertGreaterEqual(event["timeoutSeconds"], 50)
-        self.assertGreater(event["elapsedSeconds"], 15)
+    def test_owned_volume_can_finish_after_old_50_second_cap(self):
+        clock = ManualClock()
+        run = self.runner.run
+
+        def slow_remove(args, timeout):
+            if args[:2] == ["volume", "rm"]:
+                self.assertEqual(timeout, 60)
+                clock.sleep(55)
+            return run(args, timeout)
+
+        with patch.object(LIFECYCLE, "time", clock), patch.object(self.runner, "run", slow_remove):
+            self.assertEqual(LIFECYCLE.cleanup_builder(self.proof, self.runner), 0)
+        receipt = self.receipt()
+        events = {event["stage"]: event for event in receipt["observationsAndActions"]}
+        self.assertEqual(events["remove-exact-owned-state-volume"]["elapsedSeconds"], 55)
+        self.assertTrue(TERMINAL_INVENTORIES <= events.keys())
+        self.assertTrue(receipt["qualificationPassed"])
         self.assertEqual(self.runner.volume_rm_calls, 1)
 
     def test_timed_out_delete_busy_then_absent_closes_but_fails_qualification(self):
+        clock = ManualClock()
         self.runner.volume_rm_behavior = "timeout-nochange"
+        self.runner.volume_ls_failures_remaining = 1
         self.runner.volume_ls_after_rm = ["present", "absent"]
-        self.assertEqual(LIFECYCLE.cleanup_builder(self.proof, self.runner), 1)
+        run = self.runner.run
+
+        def timed_out_mutation(args, timeout):
+            if args[:2] == ["volume", "rm"]:
+                clock.sleep(timeout + 7)
+            if self.runner.volume_rm_calls and self.runner.volume_ls_failures_remaining and args[:2] == ["volume", "ls"]:
+                clock.sleep(timeout)
+            return run(args, timeout)
+
+        with patch.object(LIFECYCLE, "time", clock), patch.object(self.runner, "run", timed_out_mutation):
+            self.assertEqual(LIFECYCLE.cleanup_builder(self.proof, self.runner), 1)
         receipt = self.receipt()
-        stages = [event.get("stage") for event in receipt["observationsAndActions"]]
+        stages = {event["stage"] for event in receipt["observationsAndActions"]}
+        self.assertIn("state-volume-list-observation-unavailable", stages)
         self.assertIn("state-volume-still-present-observed", stages)
         self.assertIn("state-volume-absence-observed", stages)
+        self.assertTrue(TERMINAL_INVENTORIES <= stages)
         self.assertEqual(self.runner.volume_rm_calls, 1)
         self.assertEqual(receipt["status"], "closed_with_error")
+        self.assertFalse(receipt["qualificationPassed"])
+        self.assertEqual(receipt["firstCleanupError"], receipt["firstMutationError"])
+        self.assertEqual(receipt["firstCleanupError"]["exitCode"], 124)
+        self.assertLessEqual(clock.elapsed, 100)
 
     def test_successful_delete_with_transient_busy_read_then_absence_passes(self):
         self.runner.volume_rm_behavior = "success-busy"
@@ -328,17 +365,61 @@ class BuilderLifecycleTests(unittest.TestCase):
         self.assertIn("state-volume-absence-observed", stages)
         self.assertEqual(self.runner.volume_rm_calls, 1)
 
-    def test_unknown_volume_observation_after_mutation_fails_without_metadata_close(self):
+    def test_unknown_volume_observation_is_bounded_and_retains_terminal_evidence(self):
+        clock = ManualClock()
         self.runner.volume_rm_behavior = "timeout-nochange"
-        self.runner.fail_volume_listing_after_rm = True
-        with patch.object(LIFECYCLE, "POST_REMOVE_OBSERVATION_SECONDS", 0.03), patch.object(
-            LIFECYCLE, "POST_REMOVE_POLL_SECONDS", 0.002
-        ), patch.object(LIFECYCLE, "POST_REMOVE_READ_DRAIN_RESERVE_SECONDS", 0.001):
+        run = self.runner.run
+
+        def busy_daemon(args, timeout):
+            if args[:2] == ["volume", "rm"]:
+                clock.sleep(timeout + 7)
+            elif not self.runner.volume_rm_calls:
+                clock.sleep(min(timeout, 1.75))
+            elif args[:2] == ["volume", "ls"]:
+                clock.sleep(timeout)
+                self.runner.commands.append(args)
+                return LIFECYCLE.Result(args, 124, timed_out=True)
+            else:
+                clock.sleep(min(timeout, 1))
+            return run(args, timeout)
+
+        with patch.object(LIFECYCLE, "time", clock), patch.object(self.runner, "run", busy_daemon):
             self.assertEqual(LIFECYCLE.cleanup_builder(self.proof, self.runner), 1)
-        self.assertEqual(self.receipt()["status"], "unknown")
-        self.assertEqual(self.receipt()["firstMutationError"]["exitCode"], 124)
+        receipt = self.receipt()
+        events = {event["stage"]: event for event in receipt["observationsAndActions"]}
+        self.assertLess(events["remove-exact-owned-state-volume"]["timeoutSeconds"], 60)
+        self.assertTrue(TERMINAL_INVENTORIES <= events.keys())
+        self.assertEqual(events["terminal-container-inventory"]["exitCode"], 0)
+        self.assertEqual(events["terminal-state-volume-absence"]["exitCode"], 124)
+        self.assertEqual(events["terminal-builder-metadata-absence"]["exitCode"], 0)
+        self.assertEqual(receipt["status"], "unknown")
+        self.assertFalse(receipt["qualificationPassed"])
+        self.assertEqual(receipt["firstCleanupError"], receipt["firstMutationError"])
+        self.assertEqual(receipt["firstMutationError"]["exitCode"], 124)
+        self.assertGreaterEqual(clock.elapsed, 85)
+        self.assertLessEqual(clock.elapsed, 100)
+        self.assertEqual(self.runner.volume_rm_calls, 1)
         self.assertTrue(self.runner.registered)
         self.assertFalse(any(command[:2] == ["buildx", "rm"] for command in self.runner.commands))
+
+    def test_terminal_proof_stops_after_undrained_inventory(self):
+        run = self.runner.run
+
+        def undrained_terminal_read(args, timeout):
+            if not self.runner.registered:
+                self.runner.commands.append(args)
+                return LIFECYCLE.Result(args, 124, timed_out=True, drained=False)
+            return run(args, timeout)
+
+        with patch.object(self.runner, "run", undrained_terminal_read):
+            self.assertEqual(LIFECYCLE.cleanup_builder(self.proof, self.runner), 1)
+        receipt = self.receipt()
+        stages = {event["stage"] for event in receipt["observationsAndActions"]}
+        self.assertIn("terminal-container-inventory", stages)
+        self.assertNotIn("terminal-state-volume-absence", stages)
+        self.assertNotIn("terminal-builder-metadata-absence", stages)
+        self.assertEqual(receipt["status"], "unknown")
+        self.assertFalse(receipt["firstCleanupError"]["processGroupDrained"])
 
     def test_persistently_present_owned_volume_fails_deadline_without_second_delete(self):
         self.runner.volume_rm_behavior = "timeout-nochange"
