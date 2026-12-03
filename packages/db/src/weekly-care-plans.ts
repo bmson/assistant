@@ -1,4 +1,5 @@
 import {
+  type SchoolCareAuthority,
   schoolRhythmKey,
   type WeeklyCarePlanFence,
   type WeeklyCarePlanRepository,
@@ -15,7 +16,7 @@ import { schoolRhythms, weeklyCarePlans } from './schema.js';
 const key = ({ ownerId, childId, weekStart }: WeeklyCarePlanFence) =>
   weeklyCarePlanKey(ownerId, childId, weekStart);
 
-async function schoolCurrent(db: Db, input: WeeklyCarePlanFence) {
+export async function postgresSchoolCareCurrent(db: Db, input: SchoolCareAuthority) {
   const { base, household } = await readLockedPostgresHouseholdCalendar(db, input.ownerId);
   const [school] = await db
     .select({ revision: schoolRhythms.revision, record: schoolRhythms.record })
@@ -35,7 +36,8 @@ async function schoolCurrent(db: Db, input: WeeklyCarePlanFence) {
 
 /** Called in the transaction that publishes the answer. */
 export async function postgresWeeklyCareCurrent(db: Db, input: WeeklyCarePlanFence, now: Date) {
-  if (+now >= Date.parse(input.expiresAt) || !(await schoolCurrent(db, input))) return false;
+  if (+now >= Date.parse(input.expiresAt) || !(await postgresSchoolCareCurrent(db, input)))
+    return false;
   const [row] = await db
     .select()
     .from(weeklyCarePlans)
@@ -83,7 +85,7 @@ export function createPostgresWeeklyCarePlanRepository(db: Db): WeeklyCarePlanRe
       const id = key(record);
       return db.transaction(async (tx) => {
         await lockPostgresPrivacyObservationFence(tx, record.ownerId);
-        if (record.days !== null && !(await schoolCurrent(tx as unknown as Db, record)))
+        if (record.days !== null && !(await postgresSchoolCareCurrent(tx as unknown as Db, record)))
           return false;
         const rows =
           expected === null
