@@ -97,6 +97,8 @@ There is no news source. `web.search` is registered as `autonomous` (`packages/t
 
 ### 4.3 Occasions and others
 
+- **Scheduled reminders** open the saved message for the firing occurrence. The worker requests the phone notification after the message commits. The signed-in app checks the exact message and keeps the current view if it is unavailable.
+
 - **Occasions**: People → Review family occasions previews saved People dates, linked Memory facts, an optional Contacts vCard, and, when requested, verified owner-owned personal Google calendars selected as Household in B2. Phone calendar sharing has no family-occasion consent and is outside this review. Use a person’s relationship to resolve calendar names. Confirm a date for each person or enter a corrected date. People shows the saved dates that a confirmation will replace. Independently named anniversaries remain saved. A date already used by a named anniversary requires resolving that record before confirming the family anniversary. Quarantined claims stay out of discovery, and deceased birthdays stay out of briefing prompts. Source coverage can be incomplete. Older non-quarantined owner-sourced records remain eligible under the existing briefing rule until reviewed.
 - **Watches, suggestions**: [anticipation-layer.md](../anticipation-layer.md). Watches need specific senders; there is no topic or importance watch (F2).
 - **Situation packs**: [situation-packs.md](../situation-packs.md). Nothing proposes one automatically (D13).

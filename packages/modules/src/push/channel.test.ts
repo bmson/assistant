@@ -198,6 +198,27 @@ describe('push navigation identity', () => {
     expect(rows.size).toBe(0);
   });
 
+  it('routes a committed reminder through the ordinary update category', async () => {
+    const { deps, send } = channel();
+    await notifyOwnerByPush(deps, {
+      conversationId,
+      text: 'Return the library books',
+      savedMessageTarget: { kind: 'reminder', agentId: 'owner', conversationId, messageId },
+    });
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        category: 'ASSISTANT_UPDATE',
+        data: {
+          route: 'chat',
+          agentId: 'owner',
+          conversationId,
+          messageId,
+          messageKind: 'reminder',
+        },
+      }),
+    );
+  });
+
   it('drops paths, URLs and malformed destinations while keeping the legacy main-chat route', async () => {
     for (const invalid of ['../other-owner', 'https://other.example', 'not-an-id', null]) {
       const { deps, send } = channel();

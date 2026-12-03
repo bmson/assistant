@@ -6,6 +6,7 @@ import UIKit
 /// The model verifies the owner and loads its destination through the server.
 enum SavedNotificationMessageKind: String, Sendable {
     case briefing
+    case reminder
 }
 
 struct AssistantNotificationDestination: Equatable, Sendable {

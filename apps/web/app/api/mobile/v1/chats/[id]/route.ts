@@ -1,5 +1,8 @@
 import type { ChatConversationViewInput } from '@assistant/application';
-import { isBriefingNotificationMessageId } from '@assistant/persistence';
+import {
+  isSavedNotificationMessageId,
+  isSavedNotificationMessageKind,
+} from '@assistant/persistence';
 import { projectMobileCardCapabilities } from '@/lib/mobile-card-capabilities';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
 import { getChatApplication } from '@/lib/server';
@@ -23,11 +26,11 @@ export async function GET(
   const input: ChatConversationViewInput = {};
   if (kind !== null || agentId !== null) {
     if (
-      kind !== 'briefing' ||
+      !isSavedNotificationMessageKind(kind) ||
       !agentId ||
       agentId.length > 128 ||
       !messageId ||
-      !isBriefingNotificationMessageId(messageId)
+      !isSavedNotificationMessageId(kind, messageId)
     )
       return mobileJson({ error: 'invalid saved message target' }, { status: 400 });
     input.savedMessageTarget = {

@@ -223,7 +223,7 @@
     },
     "apps/web/app/api/mobile/v1/chats/[id]/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "164d4084ce5bac792fd2865a6df58e75c6b49cad62823dab82a4756279f06f33"
+      "sha256": "4f446464d650d943b42f5ddb27d0615731e99ffb188797f832b75b7ce6163330"
     },
     "apps/web/app/api/mobile/v1/chats/route.ts": {
       "methods": ["POST"],

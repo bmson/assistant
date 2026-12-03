@@ -1,7 +1,5 @@
-import { generateKeyPairSync, randomUUID } from 'node:crypto';
-import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
-import type { ClientHttp2Session } from 'node:http2';
 import { join } from 'node:path';
 import { getChatConversationView } from '@assistant/application/chat';
 import { loadConfig } from '@assistant/config';
@@ -40,7 +38,6 @@ import {
   type Records,
   type SavedMessageNotificationTarget,
 } from '@assistant/persistence';
-import { ApnsClient } from '@assistant/tools/modules/push';
 import { and, eq, ne } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { postgresPulseRepository, runPulse } from '../../../packages/core/src/proactive/pulse.js';
@@ -55,6 +52,7 @@ import {
   processMessage,
 } from '../../../packages/modules/src/google/email-sync.js';
 import { notifyOwnerByPush } from '../../../packages/modules/src/push/channel.js';
+import { capturePush } from './capture-push.fixture.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 import {
   deliveryMail,
@@ -86,31 +84,6 @@ function forbidden<T>(name: string): T {
       },
     },
   ) as T;
-}
-
-function capturePush(payloads: string[]): ApnsClient {
-  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-  const key = Buffer.from(privateKey.export({ type: 'pkcs8', format: 'pem' })).toString('base64');
-  const session = Object.assign(new EventEmitter(), {
-    closed: false,
-    destroyed: false,
-    unref() {},
-    request() {
-      const stream = new EventEmitter();
-      return Object.assign(stream, {
-        end(payload: string) {
-          payloads.push(payload);
-          queueMicrotask(() => {
-            stream.emit('response', { ':status': 200, 'apns-id': 'fictional-briefing' });
-            stream.emit('end');
-          });
-        },
-      });
-    },
-  }) as unknown as ClientHttp2Session;
-  return new ApnsClient('fixture', 'fixture', key, 'com.baldvinsmarason.assistant', {
-    connect: () => session,
-  });
 }
 
 describe('frozen proactive replay', () => {

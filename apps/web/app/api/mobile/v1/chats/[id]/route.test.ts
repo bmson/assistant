@@ -44,6 +44,26 @@ describe('opening a saved morning briefing', () => {
     },
   );
 
+  it('accepts UUID reminder targets and reserves the briefing prefix for briefings', async () => {
+    mocks.conversation.mockResolvedValue({ notificationMessageId: message });
+    expect(
+      (await open({ agentId: owner, messageId: message, messageKind: 'reminder' })).status,
+    ).toBe(200);
+    expect(mocks.conversation).toHaveBeenCalledWith(chat, {
+      savedMessageTarget: {
+        kind: 'reminder',
+        agentId: owner,
+        conversationId: chat,
+        messageId: message,
+      },
+    });
+    expect(
+      (await open({ agentId: owner, messageId: `briefing:${message}`, messageKind: 'reminder' }))
+        .status,
+    ).toBe(400);
+    expect(mocks.conversation).toHaveBeenCalledOnce();
+  });
+
   it('rejects unauthenticated and incomplete exact requests', async () => {
     mocks.authed.mockResolvedValueOnce(false);
     expect(

@@ -17,7 +17,8 @@ import {
   drainNotificationOutbox,
   HEALTH_CANARY_PUSH_TEXT,
   healthCanaryDeliveryDay,
-  isBriefingNotificationMessageId,
+  isSavedNotificationMessageId,
+  isSavedNotificationMessageKind,
   isWatchdogOutageDeliveryKey,
   type NotificationDeliveryResult,
   type NotificationLegResult,
@@ -332,8 +333,8 @@ export async function notifyOwnerByPush(
       savedMessage.agentId !== agent.id ||
       savedMessage.conversationId !== input.conversationId ||
       !uuid(savedMessage.conversationId) ||
-      savedMessage.kind !== 'briefing' ||
-      !isBriefingNotificationMessageId(savedMessage.messageId))
+      !isSavedNotificationMessageKind(savedMessage.kind) ||
+      !isSavedNotificationMessageId(savedMessage.kind, savedMessage.messageId))
   ) {
     return notificationLeg('push', 'skipped', 'saved-message-destination-invalid');
   }

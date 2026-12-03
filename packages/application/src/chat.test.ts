@@ -72,6 +72,56 @@ function hydrationStore(state: Partial<ApplicationChatHydrationState> = {}) {
 }
 
 describe('notification chat read', () => {
+  it('opens only the committed reminder occurrence and keeps the polling cursor', async () => {
+    const messageId = '00000000-0000-4000-8000-000000000041';
+    const siblingId = '00000000-0000-4000-8000-000000000042';
+    const agentId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const saved = row(messageId, 'Return the library books', [], '2026-12-01T09:00:00Z');
+    saved.parts = [
+      {
+        type: 'data-card',
+        data: {
+          kind: 'proactive-alert',
+          category: 'commitment',
+          id: `reminder-fired:${saved.taskId}`,
+        },
+      },
+    ];
+    const sibling = row(siblingId, 'Unrelated newer row', [], '2026-12-02T09:00:00Z');
+    const { store } = hydrationStore();
+    const listMessagesByIds = vi.fn().mockResolvedValue([saved]);
+    Object.assign(store, {
+      getConversation: vi.fn().mockResolvedValue({ id: saved.conversationId, isPrimary: false }),
+      markConversationRead: vi.fn(),
+      listMessages: vi.fn().mockResolvedValue({ messages: [sibling], hasMore: true }),
+      listMessagesByIds,
+      countActiveTasks: vi.fn().mockResolvedValue(0),
+      listEnabledModels: vi.fn().mockResolvedValue([]),
+    });
+    const target = {
+      kind: 'reminder' as const,
+      messageId,
+      agentId,
+      conversationId: saved.conversationId,
+    };
+    const baseline = await getChatConversationView(store, saved.conversationId, {});
+    const open = () =>
+      getChatConversationView(store, saved.conversationId, { savedMessageTarget: target });
+    const opened = await open();
+    expect(opened?.notificationMessageId).toBe(messageId);
+    expect(opened?.messages.map((message) => message.id)).toEqual([messageId, siblingId]);
+    expect(opened?.cursor).toBe(baseline?.cursor);
+    expect(await open()).toEqual(opened);
+    listMessagesByIds.mockResolvedValueOnce([sibling]).mockResolvedValueOnce([]);
+    expect(await open()).toBeNull();
+    expect(await open()).toBeNull();
+    expect(
+      await getChatConversationView(store, saved.conversationId, {
+        savedMessageTarget: { ...target, agentId: 'other-owner' },
+      }),
+    ).toBeNull();
+  });
+
   it('includes the exact owner-scoped saved Pulse card beyond the latest page without advancing the cursor', async () => {
     const targetId = '00000000-0000-4000-8000-000000000041';
     const siblingId = '00000000-0000-4000-8000-000000000042';

@@ -17,7 +17,10 @@ import type {
   GeneratedCardRepository,
   SavedMessageNotificationTarget,
 } from '@assistant/persistence';
-import { isBriefingNotificationMessageId } from '@assistant/persistence';
+import {
+  isSavedNotificationMessageId,
+  isSavedNotificationMessageKind,
+} from '@assistant/persistence';
 import type { UIMessage } from 'ai';
 import { listSavedCards } from './cards.js';
 import { taskActivityComposerChecklistCancellationPolicy } from './tasks/commands.js';
@@ -857,8 +860,8 @@ async function readSavedNotificationMessage(
   if (
     target.agentId !== agentId ||
     target.conversationId !== conversationId ||
-    target.kind !== 'briefing' ||
-    !isBriefingNotificationMessageId(target.messageId)
+    !isSavedNotificationMessageKind(target.kind) ||
+    !isSavedNotificationMessageId(target.kind, target.messageId)
   )
     return;
   const [row] =
@@ -872,8 +875,18 @@ async function readSavedNotificationMessage(
     return;
   return persistedParts(row).some((part) => {
     if (!part || typeof part !== 'object') return false;
-    const { type, data } = part as { type?: unknown; data?: { kind?: unknown; id?: unknown } };
-    return type === 'data-card' && data?.kind === 'briefing' && typeof data.id === 'string';
+    const { type, data } = part as {
+      type?: unknown;
+      data?: { kind?: unknown; id?: unknown; category?: unknown };
+    };
+    if (type !== 'data-card' || typeof data?.id !== 'string') return false;
+    if (target.kind === 'briefing') return data.kind === 'briefing';
+    return (
+      data.kind === 'proactive-alert' &&
+      data.category === 'commitment' &&
+      typeof row.taskId === 'string' &&
+      data.id === `reminder-fired:${row.taskId}`
+    );
   })
     ? row
     : undefined;

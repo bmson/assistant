@@ -1045,6 +1045,15 @@ final class AppModel {
                     if case .briefing? = MessageResponseCard(part: part) { return true }
                     return false
                 }
+        case .reminder:
+            return view.notificationMessageId == message.id && message.role == .assistant &&
+                message.parts.contains { part in
+                    guard part.type == "data-card", case let .object(data) = part.data,
+                          data["kind"]?.string == "proactive-alert",
+                          data["category"]?.string == "commitment",
+                          let id = data["id"]?.string else { return false }
+                    return id.hasPrefix("reminder-fired:") && data["title"]?.string?.isEmpty == false
+                }
         case nil:
             return message.isDeliveredPulseMailCard
         }
