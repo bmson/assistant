@@ -9,8 +9,9 @@ struct AssistantNotificationDestination: Equatable, Sendable {
     let agentID: String?
     let conversationID: String?
     let messageID: String?
+    let mailResolutionVersion: Int?
 
-    init?(userInfo: [AnyHashable: Any]) {
+    init?(userInfo: [AnyHashable: Any], resolveMail: Bool = false) {
         guard let rawRoute = userInfo["route"] as? String,
               let route = AssistantRoute(rawValue: rawRoute) else { return nil }
         self.route = route == .settings && userInfo["section"] as? String == "noticing" ? .noticing : route
@@ -27,6 +28,14 @@ struct AssistantNotificationDestination: Equatable, Sendable {
             messageID = id
         } else {
             messageID = nil
+        }
+        if resolveMail {
+            guard messageID != nil, let agentID, Self.uuid(agentID) == agentID,
+                  let value = userInfo["mailResolutionVersion"] as? String,
+                  let version = Int(value), (1...2_147_483_646).contains(version) else { return nil }
+            mailResolutionVersion = version
+        } else {
+            mailResolutionVersion = nil
         }
     }
 
@@ -68,6 +77,8 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     // without crossing the main actor (a Swift 6 error otherwise).
     nonisolated static let attentionCategory = "ASSISTANT_ATTENTION"
     nonisolated static let updateCategory = "ASSISTANT_UPDATE"
+    nonisolated static let mailObligationCategory = "ASSISTANT_MAIL_OBLIGATION"
+    nonisolated static let resolveMailAction = "ASSISTANT_RESOLVE_MAIL_OBLIGATION"
     nonisolated static let approveAction = "ASSISTANT_APPROVE"
     nonisolated static let denyAction = "ASSISTANT_DENY"
 
@@ -259,7 +270,9 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     ) {
         let actionIdentifier = response.actionIdentifier
         let userInfo = response.notification.request.content.userInfo
-        let destination = AssistantNotificationDestination(userInfo: userInfo)
+        let resolveMail = actionIdentifier == Self.resolveMailAction
+            && response.notification.request.content.categoryIdentifier == Self.mailObligationCategory
+        let destination = AssistantNotificationDestination(userInfo: userInfo, resolveMail: resolveMail)
         let approvalID = userInfo["approvalId"] as? String
         // UIKit may save its scene snapshot as part of completing a cold Open.
         // Complete on the main actor, including when the payload is rejected.
@@ -283,6 +296,11 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         approvalID: String?
     ) async {
         guard let destination else { return }
+        if actionIdentifier == Self.resolveMailAction {
+            guard destination.mailResolutionVersion != nil else { return }
+            pendingDestination = destination
+            return
+        }
         if destination.messageID != nil, actionIdentifier != UNNotificationDefaultActionIdentifier {
             return
         }
@@ -315,7 +333,19 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
             title: "Deny",
             options: [.authenticationRequired, .destructive]
         )
+        let resolveMail = UNNotificationAction(
+            identifier: Self.resolveMailAction,
+            title: "Mark obligation resolved",
+            options: [.authenticationRequired, .foreground]
+        )
         center.setNotificationCategories([
+            UNNotificationCategory(
+                identifier: Self.mailObligationCategory,
+                actions: [resolveMail],
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: "Mail obligation",
+                options: []
+            ),
             UNNotificationCategory(
                 identifier: Self.attentionCategory,
                 actions: [approve, deny],

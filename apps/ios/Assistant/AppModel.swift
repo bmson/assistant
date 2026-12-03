@@ -280,6 +280,7 @@ final class AppModel {
             notificationNavigationVersion += 1
             pendingNotificationDestination = nil
             notificationMessageFocus = nil
+            showMailResolutionReceipt = false
         }
     }
     var presentedRoute: AssistantRoute? {
@@ -485,6 +486,7 @@ final class AppModel {
     @ObservationIgnored private var suggestionAnswers: [String: SuggestionAnswer] = [:]
     @ObservationIgnored private var suggestionsBeingAnswered: Set<String> = []
     @ObservationIgnored private var pendingNotificationDestination: AssistantNotificationDestination?
+    var showMailResolutionReceipt = false
     private(set) var notificationMessageFocus: NotificationMessageFocus?
     private(set) var notificationMessageOutsideWindowID: String?
     @ObservationIgnored private var notificationNavigationVersion = 0
@@ -965,7 +967,21 @@ final class AppModel {
             // Route-only notifications from older servers belong to the main
             // conversation, not whichever side chat happened to be selected.
             let target = destination.conversationID ?? bootstrap.conversation.conversation.id
+            var recordedMailResolution = false
             do {
+                if let expectedVersion = destination.mailResolutionVersion,
+                   let agentID = destination.agentID, let messageID = destination.messageID {
+                    try await client.resolvePulseMailObligation(
+                        agentID: agentID,
+                        conversationID: target,
+                        messageID: messageID,
+                        expectedVersion: expectedVersion
+                    )
+                    guard version == notificationNavigationVersion,
+                          self.client?.configuration == client.configuration,
+                          self.bootstrap?.identity.id == bootstrap.identity.id else { continue }
+                    recordedMailResolution = true
+                }
                 let conversation = try await client.conversation(
                     id: target,
                     notificationMessageID: destination.messageID
@@ -995,6 +1011,7 @@ final class AppModel {
                 dismissHiddenMessageUndo()
                 setActiveConversation(conversation)
                 returnToChat()
+                if recordedMailResolution { showMailResolutionReceipt = true }
                 if let notificationMessage {
                     clearRecoveredError(from: .notification)
                     if conversation.notificationMessageOutsideWindow == true {
@@ -1013,7 +1030,10 @@ final class AppModel {
                 // A failed card-targeted read keeps the current view. It must
                 // not present an unrelated card as the result of the tap.
                 if destination.messageID != nil {
-                    errorMessage = "Couldn’t open that notification’s card."
+                    if recordedMailResolution { showMailResolutionReceipt = true }
+                    errorMessage = destination.mailResolutionVersion == nil || recordedMailResolution
+                        ? "Couldn’t open that notification’s card."
+                        : "Couldn’t confirm that the mail obligation was resolved."
                     errorSource = .notification
                     continue
                 }

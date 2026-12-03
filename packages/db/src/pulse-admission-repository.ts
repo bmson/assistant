@@ -8,6 +8,7 @@ import {
   prepareRenewalDigestNotice,
   pulseBillDueThrough,
   pulseDailyCap,
+  pulseMailResolutionPart,
   RENEWAL_LEDGER_LIMIT,
   validatePulseNotice,
 } from '@assistant/persistence';
@@ -127,6 +128,7 @@ export function createPostgresPulseAdmissionRepository(
           )
             return { status: 'stale-source' as const };
         }
+        let resolutionPart: ReturnType<typeof pulseMailResolutionPart> = null;
         if (input.emailSource) {
           const source = input.emailSource;
           const [current] = await tx
@@ -184,6 +186,7 @@ export function createPostgresPulseAdmissionRepository(
             .limit(1);
           if (latest?.channelMessageId !== source.channelMessageId)
             return { status: 'stale-source' as const };
+          resolutionPart = pulseMailResolutionPart(input.moment, source, current);
         }
         if (input.securityIncident) {
           const [incident] = await tx
@@ -308,7 +311,11 @@ export function createPostgresPulseAdmissionRepository(
           }
         }
         if (!destination) throw new Error('Failed to create pulse destination');
-        const parts: unknown[] = [{ type: 'text', text: notice.text }, ...notice.extraParts];
+        const parts: unknown[] = [
+          { type: 'text', text: notice.text },
+          ...notice.extraParts,
+          ...(resolutionPart ? [resolutionPart] : []),
+        ];
         let suggestionCreated = false;
         if (input.suggestion) {
           const [created] = await tx
@@ -370,6 +377,7 @@ export function createPostgresPulseAdmissionRepository(
           messageId,
           conversationId: destination.id,
           suggestionCreated,
+          ...(resolutionPart ? { mailResolutionVersion: resolutionPart.data.expectedVersion } : {}),
         };
       });
     },

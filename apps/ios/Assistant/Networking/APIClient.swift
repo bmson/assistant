@@ -909,6 +909,30 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         return try await perform(makeRequest(url: url), as: ConversationView.self)
     }
 
+    func resolvePulseMailObligation(agentID: String, conversationID: String, messageID: String, expectedVersion: Int) async throws {
+        struct ResolutionBody: Encodable {
+            let decision = "resolve-notification"
+            let agentId: String
+            let conversationId: String
+            let messageId: String
+            let expectedVersion: Int
+        }
+        struct ResolutionReceipt: Decodable {
+            let status: String
+            let version: Int
+        }
+        var request = makeRequest(url: configuration.baseURL.appending(path: "api/mobile/v1/email-obligations"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = try JSONEncoder().encode(ResolutionBody(
+            agentId: agentID, conversationId: conversationID, messageId: messageID, expectedVersion: expectedVersion
+        ))
+        let receipt = try await perform(request, as: ResolutionReceipt.self)
+        guard receipt.status == "resolved", receipt.version == expectedVersion + 1 else {
+            throw APIError.invalidResponse
+        }
+    }
+
     func updateChat(id: String, action: String, modelId: String? = nil) async throws {
         var request = makeRequest(
             url: configuration.baseURL.appending(path: "api/mobile/v1/chats/\(id)")
