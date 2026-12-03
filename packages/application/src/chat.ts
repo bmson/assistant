@@ -17,8 +17,10 @@ import type {
   GeneratedCardRepository,
 } from '@assistant/persistence';
 import {
+  birthdayGiftPartType,
   hasEmailBodyBinding,
   isEmailApprovalTool,
+  parseBirthdayGiftReference,
   projectEmailApproval,
 } from '@assistant/persistence';
 import type { UIMessage } from 'ai';
@@ -391,6 +393,69 @@ function toUiMessages(rows: PersistedMessage[]): UIMessage[] {
         },
       };
     });
+}
+
+/** Stored gift parts contain no preference or copy for a model or an archived transcript to replay. */
+async function projectBirthdayGifts(
+  persistence: ApplicationChatPersistence,
+  agentId: string,
+  rows: PersistedMessage[],
+  now: Date,
+  refreshing = false,
+): Promise<PersistedMessage[]> {
+  const projected = await Promise.all(
+    rows.map(async (row) => {
+      const existing = persistedParts(row) as Array<{
+        type?: unknown;
+        data?: Record<string, unknown>;
+      } | null>;
+      const stored = existing.filter((part) => part?.type === birthdayGiftPartType);
+      if (!stored.length) return row;
+      let parts = existing.filter((part) => part?.type !== birthdayGiftPartType);
+      const reference =
+        stored.length === 1 &&
+        row.role === 'assistant' &&
+        row.origin === 'assistant' &&
+        parseBirthdayGiftReference(stored[0]?.data);
+      const idea = reference
+        ? await persistence.resolveBirthdayGift?.(agentId, row.id, reference, now).catch(() => null)
+        : null;
+      if (idea) {
+        const name = truncateAtBoundary(idea.name.replace(/\s+/gu, ' '), 100);
+        const section = {
+          type: 'upcoming',
+          title: 'Birthday gift idea',
+          items: [
+            {
+              title: `${idea.idea} for ${name}`,
+              detail: 'Based on a preference you saved in People.',
+            },
+          ],
+        };
+        parts = parts.map((part) =>
+          part?.type === 'data-card' &&
+          part.data?.kind === 'briefing' &&
+          Array.isArray(part.data.sections)
+            ? { ...part, data: { ...part.data, sections: [...part.data.sections, section] } }
+            : part,
+        );
+      } else if (!row.text.trim()) {
+        parts = parts.filter(
+          (part) =>
+            part?.type !== 'text' &&
+            !(
+              part?.type === 'data-card' &&
+              part.data?.kind === 'briefing' &&
+              Array.isArray(part.data.sections) &&
+              !part.data.sections.length
+            ),
+        );
+        if (!parts.length && !refreshing) return null;
+      }
+      return { ...row, parts };
+    }),
+  );
+  return projected.filter((row) => row !== null);
 }
 
 /** Attach live approval and budget state to persisted custom message parts. */
@@ -893,7 +958,14 @@ export async function getChatConversationView(
   const messageRows = messagePage?.messages ?? [];
   const messages = await hydrateChatApprovals(
     store,
-    toUiMessages(collapseRuntimeMessageDuplicates(messageRows)),
+    toUiMessages(
+      await projectBirthdayGifts(
+        persistence,
+        agent.id,
+        collapseRuntimeMessageDuplicates(messageRows),
+        input.now ?? new Date(),
+      ),
+    ),
   );
   return {
     conversation,
@@ -986,7 +1058,12 @@ export async function getChatUpdates(
     input.conversationId,
     page,
   );
-  const messages = await hydrateChatApprovals(store, toUiMessages(visible));
+  const messages = await hydrateChatApprovals(
+    store,
+    toUiMessages(
+      await projectBirthdayGifts(persistence, agent.id, visible, input.now ?? new Date()),
+    ),
+  );
   const refreshIds = (input.refreshIds ?? [])
     .filter((id) => UUID_RE.test(id))
     .slice(0, MAX_REFRESH_IDS);
@@ -994,7 +1071,13 @@ export async function getChatUpdates(
     ? await hydrateChatApprovals(
         store,
         toUiMessages(
-          (await persistence.listMessagesByIds(agent.id, input.conversationId, refreshIds)) ?? [],
+          await projectBirthdayGifts(
+            persistence,
+            agent.id,
+            (await persistence.listMessagesByIds(agent.id, input.conversationId, refreshIds)) ?? [],
+            input.now ?? new Date(),
+            true,
+          ),
         ),
       )
     : [];

@@ -244,6 +244,12 @@ export interface ApplicationChatPersistence {
     onError: (error: unknown) => void;
   }): Promise<{ close(): void } | null>;
   resolveAgent(): Promise<ApplicationChatAgent>;
+  resolveBirthdayGift?(
+    agentId: string,
+    messageId: string,
+    reference: import('./birthday-gift-idea.js').BirthdayGiftReference,
+    now: Date,
+  ): Promise<{ name: string; idea: string; timeZone: string } | null>;
   /** Read before chat context retrieval; completion rejects if erasure changed afterward. */
   privacyObservationGeneration(agentId: string): Promise<string | null>;
   getOrCreatePrimaryConversation(agentId: string): Promise<ApplicationChatConversation>;
