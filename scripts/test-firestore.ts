@@ -185,6 +185,7 @@ const files = [
   'apps/web/lib/owner-editor-removal.emulator.test.ts',
   'apps/web/lib/owner-editor-create.emulator.test.ts',
   'scripts/firestore-watch-smoke.test.ts',
+  'scripts/h3-plan-review-dismissals.integration.test.ts',
   'scripts/consumer-owner-claim.test.ts',
   'scripts/profile-library-parity.test.ts',
   'scripts/profile-people-read.test.ts',
