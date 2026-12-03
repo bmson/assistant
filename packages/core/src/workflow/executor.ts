@@ -32,6 +32,7 @@ import {
 import { isKnownSenderReplyTask } from './executor/context-helpers.js';
 import { refreshResumedConversationSearch } from './executor/conversation-search-refresh.js';
 import { finalizePendingResponse, stageFinalResponse } from './executor/finalize.js';
+import { executeHouseholdHandoff } from './executor/household-handoff.js';
 import { unreadSharedDocumentIntent } from './executor/intent.js';
 import {
   isBackgroundTask,
@@ -505,6 +506,12 @@ async function runSteps(deps: ExecutorDeps, task: TaskLease): Promise<ExecuteRes
     externalEventId?: unknown;
     payload?: Record<string, unknown>;
   } | null;
+  if (
+    trigger?.source === 'internal' &&
+    trigger.payload &&
+    Object.hasOwn(trigger.payload, 'householdHandoffRef')
+  )
+    return executeHouseholdHandoff(deps, persistence, task, trigger.payload);
   if (trigger?.payload?.kind === 'arrival') {
     const observationId = trigger.payload.arrivalObservationId;
     const validTask =
