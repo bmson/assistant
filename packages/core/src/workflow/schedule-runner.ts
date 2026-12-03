@@ -133,6 +133,8 @@ export async function runScheduleBatch(
       (!weekly || reviewWindow?.dueAt.getTime() === row.nextRunAt.getTime());
     const enabled =
       preparation.action !== 'disable' && !(create && template.reminderKind === 'once');
+    const savedQuery =
+      row.name === SAVED_NEWS_SEARCH ? newsSearchFromTemplate(row.taskTemplate) : null;
     const event = create
       ? InboundEventSchema.parse({
           source: 'schedule',
@@ -150,8 +152,9 @@ export async function runScheduleBatch(
             ...(template.reminderEventDependency
               ? { reminderEventDependency: template.reminderEventDependency }
               : {}),
-            ...(row.name === SAVED_NEWS_SEARCH
-              ? { newsSearchRevision: newsSearchFromTemplate(row.taskTemplate)?.revision }
+            ...(savedQuery ? { newsSearchRevision: savedQuery.revision } : {}),
+            ...(savedQuery?.briefingConsent?.enabled
+              ? { newsBriefingConsentRevision: savedQuery.briefingConsent.revision }
               : {}),
             scheduleId: row.id,
             occurrenceId: `schedule:${row.id}:${row.nextRunAt.toISOString()}`,
