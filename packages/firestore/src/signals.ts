@@ -61,6 +61,7 @@ async function signalWithAuthority(
 
 export function createFirestoreSignalRepository(
   store: InstallationStore,
+  { allowSignalV2Writes = false }: { allowSignalV2Writes?: boolean } = {},
 ): OwnerOccasionSignalRepository {
   return {
     record: (input) =>
@@ -86,8 +87,9 @@ export function createFirestoreSignalRepository(
           );
         return write.signal;
       }),
-    recordOwnerOccasion: (input) =>
-      store.db.runTransaction(async (tx) => {
+    recordOwnerOccasion: async (input) => {
+      if (!allowSignalV2Writes) throw new Error('Signal v2 writes are disabled');
+      return store.db.runTransaction(async (tx) => {
         await assertPrivacyErasureInactiveInTransaction(tx, store, input.agentId);
         const source = await occurrenceSource(store, input.agentId, input.sourceId, tx);
         const candidate = prepareOwnerOccasionSignal(input, source);
@@ -120,7 +122,8 @@ export function createFirestoreSignalRepository(
             }),
           );
         return write.signal;
-      }),
+      });
+    },
     async get(agentId, id) {
       const fence = await readPrivacyErasureFence(store, agentId);
       const row = await signalWithAuthority(

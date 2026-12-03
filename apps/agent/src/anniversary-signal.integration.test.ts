@@ -48,12 +48,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
           : store
             ? new FirestoreProfileOccasionCommandRepository(store, agentId)
             : null;
-        const reader = pg
-          ? createPostgresSignalRepository(pg.db)
-          : store
-            ? createFirestoreSignalRepository(store)
-            : null;
-        if (!writer || !reader) throw new Error('Missing disposable store');
+        const createReader = (allowSignalV2Writes = false) =>
+          pg
+            ? createPostgresSignalRepository(pg.db, { allowSignalV2Writes })
+            : store
+              ? createFirestoreSignalRepository(store, { allowSignalV2Writes })
+              : null;
+        const reader = createReader(true);
+        const defaultReader = createReader();
+        if (!writer || !reader || !defaultReader) throw new Error('Missing disposable store');
         async function confirm(day: number) {
           let identity: string;
           if (pg) {
@@ -101,6 +104,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
 
         const observed = await confirm(12);
         const input = { ...observed, agentId, occurrenceYear: 2027 };
+        await expect(defaultReader.recordOwnerOccasion(input)).rejects.toThrow(
+          'Signal v2 writes are disabled',
+        );
+        expect(await defaultReader.list({ agentId, personId: contactId, asOf: input.now })).toEqual(
+          [],
+        );
         await expect(
           reader.recordOwnerOccasion({ ...input, expectedRevision: '0'.repeat(64) }),
         ).rejects.toThrow('stale');
@@ -119,6 +128,17 @@ for (const driver of ['postgres', 'firestore'] as const) {
           sourceRefs: [{ kind: 'owner', id: observed.sourceId }],
         });
         expect(JSON.stringify(first)).not.toContain('Synthetic source notes');
+        expect(await defaultReader.list({ agentId, personId: contactId, asOf: input.now })).toEqual(
+          [first],
+        );
+        expect(
+          await defaultReader.list({
+            agentId,
+            from: new Date(first.at),
+            to: new Date('2027-06-13T00:00Z'),
+            asOf: input.now,
+          }),
+        ).toEqual([first]);
         const query = {
           agentId,
           kind: 'occasion' as const,
@@ -207,10 +227,22 @@ for (const driver of ['postgres', 'firestore'] as const) {
             expect(() => validateMigrationReferences(withdrawn, agentId)).toThrow(
               'Invalid anniversary source authority',
             );
+            await expect(
+              importWorkspaceBundle(destination, bundle, { sourceAgentId: agentId, target }),
+            ).resolves.toMatchObject({ mode: 'preview' });
+            await expect(
+              importWorkspaceBundle(destination, bundle, {
+                sourceAgentId: agentId,
+                target,
+                mode: 'write',
+              }),
+            ).rejects.toThrow('Signal v2 writes are disabled');
+            expect((await destination.doc('coordination', 'migration').get()).exists).toBe(false);
             await importWorkspaceBundle(destination, bundle, {
               sourceAgentId: agentId,
               target,
               mode: 'write',
+              allowSignalV2Writes: true,
             });
             const imported = createFirestoreSignalRepository(destination);
             expect(await imported.get(agentId, revised.id)).toEqual({
