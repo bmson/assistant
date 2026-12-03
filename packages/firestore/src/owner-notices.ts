@@ -11,6 +11,10 @@ import type {
 import {
   briefingDeliveryFromSource,
   briefingMessageKey,
+  eveningPublicationIsCurrent,
+  eveningPublicationKey,
+  eveningScheduleIsCurrent,
+  eveningSourceIds,
   groundedBillMorning,
   householdHandoffAction,
   householdHandoffNoticePart,
@@ -72,7 +76,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
     readonly agentId: string,
   ) {}
 
-  private async owner(tx: Transaction): Promise<void> {
+  private async owner(tx: Transaction): Promise<Records['agents']> {
     const owners = await tx.get(this.store.collection('agents').limit(2));
     const owner = owners.docs[0];
     if (
@@ -83,6 +87,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       owner.id !== documentKey(this.agentId)
     )
       throw new Error('Owner notices require exactly one configured owner');
+    return decodeRecord<Records['agents']>(owner.data());
   }
 
   private async primary(tx: Transaction): Promise<Conversation | null> {
@@ -204,6 +209,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
   async prepareNoticeInTransaction(
     tx: Transaction,
     taskId?: string,
+    notificationsOnly = false,
   ): Promise<OwnerNoticeDestination> {
     await this.owner(tx);
     if (taskId) {
@@ -211,7 +217,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       if (!task.exists || task.get('id') !== taskId || task.get('agentId') !== this.agentId)
         throw new Error('Owner notice task is outside the configured installation');
     }
-    const primary = await this.primary(tx);
+    const primary = notificationsOnly ? null : await this.primary(tx);
     return primary
       ? { row: primary, created: false, createNotificationsMarker: false }
       : this.resolveNotifications(tx);
@@ -457,7 +463,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       throw new Error('Invalid owner notice decision fence');
     const fence = await readPrivacyErasureFence(this.store, this.agentId);
     return this.store.db.runTransaction(async (tx) => {
-      await this.owner(tx);
+      const owner = await this.owner(tx);
       const erasure = await tx.get(this.store.doc('privacyErasureJobs', this.agentId));
       let currentGeneration: string | null = null;
       if (erasure.exists) {
@@ -485,6 +491,66 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         if (saved) return { status: 'posted', ...saved, replayed: true };
       }
 
+      const eveningKey =
+        input.evening &&
+        eveningPublicationKey(this.agentId, input.evening.tomorrow, input.evening.calendar);
+      if (input.evening && eveningKey) {
+        const saved = await tx.get(this.store.doc('messages', eveningKey));
+        if (saved.exists) {
+          const conversationId = saved.get('conversationId');
+          ownedConversation(
+            await tx.get(this.store.doc('conversations', conversationId)),
+            this.agentId,
+          );
+          if (saved.get('id') !== eveningKey)
+            throw new Error('Evening publication identity mismatch');
+          return { status: 'posted', conversationId, messageId: eveningKey, replayed: true };
+        }
+        const expected = input.evening.commitment;
+        const stale = {
+          status: 'stale',
+          inactiveSuggestionSourceRefs: [],
+          inactiveSecurityIncidents: [],
+          inactiveDeliveryKeys: [],
+        } satisfies OwnerNoticeDecisionFenceResult;
+        if (!expected) {
+          const schedule = await tx.get(this.store.doc('schedules', input.evening.scheduleId));
+          if (
+            !eveningScheduleIsCurrent(
+              input.evening,
+              this.agentId,
+              owner.timezone,
+              this.store.now(),
+              decodeRecord<Records['schedules'] | undefined>(schedule.data()),
+            )
+          )
+            return stale;
+        } else {
+          const [schedule, commitment, conversation, ...sourceMessages] = await tx.getAll(
+            this.store.doc('schedules', input.evening.scheduleId),
+            this.store.doc('commitments', expected.id),
+            this.store.doc('conversations', expected.conversationId),
+            ...eveningSourceIds(expected).map((id) => this.store.doc('messages', id)),
+          );
+          if (
+            !eveningPublicationIsCurrent({
+              fence: input.evening,
+              agentId: this.agentId,
+              timeZone: owner.timezone,
+              now: this.store.now(),
+              schedule: decodeRecord<Records['schedules'] | undefined>(schedule?.data()),
+              commitment: decodeRecord<Records['commitments'] | undefined>(commitment?.data()),
+              conversation: decodeRecord<Records['conversations'] | undefined>(
+                conversation?.data(),
+              ),
+              messages: sourceMessages
+                .filter((message) => message.exists)
+                .map((message) => decodeRecord<Records['messages']>(message.data())),
+            })
+          )
+            return stale;
+        }
+      }
       const inactiveSuggestionSourceRefs: string[] = [];
       const pendingSuggestionWindows: Array<{
         sourceRef: string;
@@ -732,7 +798,10 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           : null;
       if (createdHandoff && handoffRef) tx.create(handoffRef, encodeRecord(createdHandoff));
       const messageId =
-        input.deduplicateBriefing && input.taskId ? briefingMessageKey(input.taskId) : randomUUID();
+        eveningKey ??
+        (input.deduplicateBriefing && input.taskId
+          ? briefingMessageKey(input.taskId)
+          : randomUUID());
       this.appendNoticeInTransaction(tx, destination, {
         id: messageId,
         text: input.text,

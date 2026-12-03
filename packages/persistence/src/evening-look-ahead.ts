@@ -1,0 +1,191 @@
+import { commitmentIsActive } from './commitment-maintenance.js';
+import { ownerLocalDay } from './nudge-policy.js';
+import {
+  isOwnerContextFixtureConversationMetadata,
+  isOwnerContextFixtureMessageSource,
+} from './owner-context.js';
+import type { Records } from './records.js';
+
+import { TOMORROW_CHECK_SCHEDULE } from './schedules.js';
+
+export const EVENING_LOOK_AHEAD_LABEL = 'Evening look-ahead';
+
+export function isBuiltInTomorrowCheck(name: unknown, template: unknown): boolean {
+  if (name !== TOMORROW_CHECK_SCHEDULE.name || !template || typeof template !== 'object')
+    return false;
+  const row = template as Record<string, unknown>;
+  const builtIn = TOMORROW_CHECK_SCHEDULE.taskTemplate;
+  return (
+    Object.keys(row).length === Object.keys(builtIn).length &&
+    row.type === builtIn.type &&
+    row.budgetUsdLimit === builtIn.budgetUsdLimit &&
+    row.instruction === builtIn.instruction
+  );
+}
+
+export function hasEveningCommitmentCheck(
+  task: Pick<Records['tasks'], 'type' | 'trigger' | 'trust' | 'externalEventId' | 'parentTaskId'>,
+): boolean {
+  const trigger = task.trigger as {
+    source?: unknown;
+    externalEventId?: unknown;
+    payload?: {
+      schedule?: unknown;
+      scheduleId?: unknown;
+      occurrenceId?: unknown;
+      job?: unknown;
+      instruction?: unknown;
+      eveningCommitmentCheck?: unknown;
+    };
+  } | null;
+  const payload = trigger?.payload;
+  return (
+    task.type === 'scheduled' &&
+    task.trust === 'assistant' &&
+    !task.parentTaskId &&
+    trigger?.source === 'schedule' &&
+    typeof task.externalEventId === 'string' &&
+    typeof payload?.scheduleId === 'string' &&
+    task.externalEventId.startsWith(`schedule:${payload.scheduleId}:`) &&
+    task.externalEventId === trigger.externalEventId &&
+    task.externalEventId === payload.occurrenceId &&
+    payload.schedule === TOMORROW_CHECK_SCHEDULE.name &&
+    payload.job === undefined &&
+    (payload.eveningCommitmentCheck === true ||
+      (payload.eveningCommitmentCheck === undefined &&
+        payload.instruction === TOMORROW_CHECK_SCHEDULE.taskTemplate.instruction))
+  );
+}
+
+export function nextCivilDay(day: string): string {
+  const date = new Date(`${day}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + 1);
+  return date.toISOString().slice(0, 10);
+}
+
+export type EveningCommitment = Pick<
+  Records['commitments'],
+  | 'id'
+  | 'agentId'
+  | 'conversationId'
+  | 'sourceMessageId'
+  | 'sourceOccurrenceKey'
+  | 'kind'
+  | 'dueAt'
+  | 'title'
+  | 'nextAction'
+  | 'status'
+  | 'resolvedAt'
+  | 'snoozedUntil'
+>;
+
+export function eveningSourceIds(row: EveningCommitment): string[] {
+  const prefix = `v1:${row.agentId}:${row.conversationId}:${row.kind}:`;
+  if (!row.sourceMessageId || !row.sourceOccurrenceKey?.startsWith(prefix)) return [];
+  const ids = row.sourceOccurrenceKey.slice(prefix.length).split(',');
+  return ids.length <= 12 &&
+    new Set(ids).size === ids.length &&
+    ids.includes(row.sourceMessageId) &&
+    ids.every((id) => /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id))
+    ? ids
+    : [];
+}
+
+export function eligibleEveningCommitment(
+  row: EveningCommitment,
+  now: Date,
+  timeZone: string,
+  tomorrow: string,
+): boolean {
+  return (
+    row.kind === 'promise' &&
+    row.status !== 'stale' &&
+    commitmentIsActive(row, now) &&
+    (!row.snoozedUntil || row.snoozedUntil <= now) &&
+    row.dueAt instanceof Date &&
+    Number.isFinite(row.dueAt.getTime()) &&
+    ownerLocalDay(timeZone, row.dueAt) === tomorrow &&
+    typeof row.title === 'string' &&
+    Boolean(row.title.trim()) &&
+    typeof row.nextAction === 'string' &&
+    Boolean(row.nextAction.trim()) &&
+    eveningSourceIds(row).length > 0
+  );
+}
+
+export interface EveningScheduleFence {
+  scheduleId: string;
+  timeZone: string;
+  tomorrow: string;
+}
+
+export type EveningPublicationFence = EveningScheduleFence &
+  ({ commitment: EveningCommitment; calendar?: never } | { calendar: true; commitment?: never });
+
+export function eveningPublicationKey(agentId: string, tomorrow: string, calendar = false): string {
+  return `evening-look-ahead:${calendar ? 'calendar:' : ''}${agentId}:${tomorrow}`;
+}
+
+export function eveningScheduleIsCurrent(
+  fence: EveningScheduleFence,
+  agentId: string,
+  timeZone: unknown,
+  now: Date,
+  schedule: Records['schedules'] | undefined,
+): boolean {
+  return (
+    timeZone === fence.timeZone &&
+    nextCivilDay(ownerLocalDay(timeZone, now)) === fence.tomorrow &&
+    schedule?.enabled === true &&
+    schedule.id === fence.scheduleId &&
+    schedule.agentId === agentId &&
+    isBuiltInTomorrowCheck(schedule.name, schedule.taskTemplate)
+  );
+}
+
+/** Current source, privacy scope and schedule must all agree at the write boundary. */
+export function eveningPublicationIsCurrent(input: {
+  fence: EveningPublicationFence;
+  agentId: string;
+  timeZone: unknown;
+  now: Date;
+  schedule: Records['schedules'] | undefined;
+  commitment: EveningCommitment | undefined;
+  conversation: Records['conversations'] | undefined;
+  messages: readonly Records['messages'][];
+}): boolean {
+  const { fence, agentId, timeZone, now, schedule, commitment, conversation, messages } = input;
+  const expected = fence.commitment;
+  if (
+    !eveningScheduleIsCurrent(fence, agentId, timeZone, now, schedule) ||
+    !expected ||
+    !commitment ||
+    commitment.id !== expected.id ||
+    commitment.agentId !== agentId ||
+    commitment.conversationId !== expected.conversationId ||
+    commitment.sourceMessageId !== expected.sourceMessageId ||
+    commitment.sourceOccurrenceKey !== expected.sourceOccurrenceKey ||
+    !(commitment.dueAt instanceof Date) ||
+    commitment.dueAt.getTime() !== expected.dueAt?.getTime() ||
+    commitment.title !== expected.title ||
+    commitment.nextAction !== expected.nextAction ||
+    !eligibleEveningCommitment(commitment, now, fence.timeZone, fence.tomorrow) ||
+    conversation?.id !== commitment.conversationId ||
+    conversation.agentId !== agentId ||
+    conversation.channel !== 'chat' ||
+    conversation.trust !== 'owner' ||
+    isOwnerContextFixtureConversationMetadata(conversation.metadata)
+  )
+    return false;
+  return eveningSourceIds(commitment).every((id) =>
+    messages.some(
+      (message) =>
+        message.id === id &&
+        message.conversationId === conversation.id &&
+        message.role === 'user' &&
+        message.origin === 'owner' &&
+        message.hiddenAt == null &&
+        !isOwnerContextFixtureMessageSource(message.channelMessageId),
+    ),
+  );
+}
