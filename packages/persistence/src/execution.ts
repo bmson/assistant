@@ -56,6 +56,7 @@ import type { NudgePolicyRepository } from './nudge-policy.js';
 import type { OwnerCardCompilationRepository } from './owner-card-compilation.js';
 import type { AmbientSnapshotRepository, OwnerContextRepository } from './owner-context.js';
 import type { ProactiveCanaryRepository } from './proactive-canaries.js';
+import type { ProfileContact } from './profile-people-read.js';
 import type { PulseRepository } from './pulse.js';
 import type { RecallMetricsRepository } from './recall-metrics.js';
 import type { RecallSurfacingRepository } from './recall-surfacing.js';
@@ -76,6 +77,7 @@ import type { WatchRepository } from './watches.js';
 export interface ExecutionPersistence {
   readonly driver: 'postgres' | 'firestore';
   readonly googleCalendarConnection?: GoogleCalendarConnectionRepository;
+  readonly listHouseholdCalendarContacts?: (agentId: string) => Promise<ProfileContact[]>;
   readonly tasks: TaskRepository;
   readonly costs: CostRepository;
   readonly messages: MessageRepository;
@@ -166,6 +168,7 @@ export interface ExecutionPersistence {
   readonly ownerNotices?: OwnerNoticeRepository;
   /** Present where producers record one-tap suggestions portably. */
   readonly suggestions?: SuggestionRepository;
+  readonly readAcceptedHouseholdSuggestion?: SuggestionRepository['acceptedForTask'];
   /** Present where the `briefing.compose` job has a portable adapter. */
   readonly briefing?: BriefingRepository;
   /** Present where the `pulse.check` job has a portable adapter. */
