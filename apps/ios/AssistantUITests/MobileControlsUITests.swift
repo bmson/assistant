@@ -348,7 +348,15 @@ final class PhoneCalendarPublisherRecoveryUITests: XCTestCase {
         let app = try launchCalendar("calendar-recovery")
         defer { app.terminate() }
         try openReplacement(app)
-        app.buttons["Cancel"].tap()
+        let cancel = app.buttons["Cancel"]
+        if cancel.exists, cancel.isHittable {
+            cancel.tap()
+        } else {
+            // iOS can anchor the confirmation to the replacement row as a popover.
+            // Tap above the anchored popover, as in the native acceptance run.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.46)).tap()
+        }
+        XCTAssertTrue(app.buttons["Replace and upload from this iPhone"].waitForNonExistence(timeout: 5))
         try reveal(app.staticTexts["phone-calendar.coverage"], in: app, directionUp: false)
         assertStale(app)
         XCTAssertFalse(app.buttons["Sync now"].exists)

@@ -2,9 +2,6 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createDb, createPostgresToolExecutionRepository } from '@assistant/db';
-import { agents } from '@assistant/db/schema';
-import { assertAllocatedTestTarget } from '@assistant/db/test-target';
 import { FirestoreToolExecutionRepository } from '@assistant/firestore';
 import { phoneCalendarSharingWindow, readPhoneCalendars } from '@assistant/persistence';
 import { expect, it, vi } from 'vitest';
@@ -33,6 +30,7 @@ const driver = process.env.B3_PUBLISHER_FIXTURE_STORE ?? 'firestore';
 
 async function createCache(owner: string) {
   if (driver === 'postgres') {
+    const { assertAllocatedTestTarget } = await import('@assistant/db/test-target');
     const databaseUrl = process.env.DATABASE_URL;
     const token = process.env.ASSISTANT_TEST_TARGET_TOKEN;
     if (!databaseUrl || !token)
@@ -42,6 +40,8 @@ async function createCache(owner: string) {
       testDatabaseUrl: process.env.TEST_DATABASE_URL,
       token,
     });
+    const { createDb, createPostgresToolExecutionRepository } = await import('@assistant/db');
+    const { agents } = await import('@assistant/db/schema');
     const db = createDb(databaseUrl);
     await db.insert(agents).values({
       id: owner,
