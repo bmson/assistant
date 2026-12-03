@@ -872,6 +872,37 @@ final class APIClientRetryTests: XCTestCase {
         StubURLProtocol.beginTestCase(testCaseID)
     }
 
+    func testConfirmedPersonOccasionsReadsSelectedPersonOnReopen() async throws {
+        let siblingID = "7a20b04c-c40f-4f4e-98fc-0130dedc4301"
+        let cousinID = "7a20b04c-c40f-4f4e-98fc-0130dedc4302"
+        func body(_ id: String, occasions: String) -> Data {
+            Data("""
+            {"personId":"\(id)","name":"Alex Rivera","relationship":"Sibling","occasions":\(occasions)}
+            """.utf8)
+        }
+        let birthday = #"[{"id":"birthday","kind":"birthday","label":"Birthday","month":2,"day":29,"year":null}]"#
+        StubURLProtocol.prime([
+            .success(status: 200, body: body(siblingID, occasions: birthday)),
+            .success(status: 200, body: body(siblingID, occasions: "[]")),
+            .success(status: 200, body: body(cousinID, occasions: birthday)),
+        ])
+        let client = makeClient()
+        let first = try await client.confirmedPersonOccasions(id: siblingID)
+        XCTAssertEqual(first.occasions.first?.day, 29)
+        XCTAssertNil(first.occasions.first?.year)
+        let reopened = try await client.confirmedPersonOccasions(id: siblingID)
+        XCTAssertTrue(reopened.occasions.isEmpty)
+        do {
+            _ = try await client.confirmedPersonOccasions(id: siblingID)
+            XCTFail("The client accepted occasions for a different person")
+        } catch APIError.invalidResponse {}
+        XCTAssertEqual(StubURLProtocol.attempts, ["GET", "GET", "GET"])
+        for url in StubURLProtocol.urls {
+            XCTAssertEqual(url.path, "/api/mobile/v1/memory/people/\(siblingID)")
+            XCTAssertEqual(url.query, "view=occasions")
+        }
+    }
+
     func testHealthPushOpensNoticingForItsOwner() throws {
         let destination = try XCTUnwrap(AssistantNotificationDestination(userInfo: [
             "route": "settings", "section": "noticing", "agentId": "owner"
