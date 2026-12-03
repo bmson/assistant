@@ -3,12 +3,18 @@ import {
   createPostgresExecutionContextRepository,
   createPostgresExecutionEvidenceRepository,
   createPostgresExecutionJobRepository,
+  createPostgresOwnerContextRepository,
   createPostgresTaskRepository,
+  postgresPrivacyObservationFence,
 } from '@assistant/db';
-import type { CostRepository, ToolCallEffectOutcome } from '@assistant/persistence';
+import {
+  type CostRepository,
+  hasEveningCommitmentCheck,
+  type ToolCallEffectOutcome,
+} from '@assistant/persistence';
 import type { ModelMessage } from 'ai';
 import { hashCallbackToken } from '../../browse.js';
-import { PROMPT_VERSION } from '../../chat.js';
+import { PROMPT_VERSION, postOwnerNoticeWithDecisionFence } from '../../chat.js';
 import { isJobPending } from '../../code-exec.js';
 import { loadConfig } from '../../config.js';
 import { getRate, reconcileReservation } from '../../cost.js';
@@ -22,6 +28,7 @@ import {
 } from '../../memory/situation-context.js';
 import type { ModelRouter } from '../../model-router/router.js';
 import { approvalHeadline, approvalPrompt, clarifyingQuestion } from '../../owner-text.js';
+import { runEveningLookAhead } from '../../proactive/evening-look-ahead.js';
 import { buildPublicActivityQuery } from '../active-read-intent.js';
 import { deliveredChannels, markApprovalsNotified } from '../approvals.js';
 import {
@@ -419,6 +426,27 @@ export async function runCodeJobPhase(
   const { db, router } = deps;
   const lease = task;
   const job = codeJobName(task);
+  if (!job && hasEveningCommitmentCheck(task)) {
+    const notices =
+      deps.persistence?.driver === 'firestore' ? deps.persistence.ownerNotices : undefined;
+    if (deps.persistence?.driver !== 'firestore' || notices?.observationFence) {
+      // The evening commitment pass is independent of the existing calendar
+      // and mail prompt. Preserve that path even when this source is unavailable.
+      await runEveningLookAhead(
+        {
+          executionContext:
+            deps.persistence?.executionContext ?? createPostgresExecutionContextRepository(db),
+          ownerContext: deps.persistence?.ownerContext ?? createPostgresOwnerContextRepository(db),
+          observationFence:
+            notices?.observationFence?.bind(notices) ??
+            ((agentId) => postgresPrivacyObservationFence(db, agentId)),
+          publish: (input) => postOwnerNoticeWithDecisionFence(notices ?? db, input),
+        },
+        task,
+      ).catch(() => undefined);
+    }
+    if (!(await renewTaskLease(deps.persistence?.tasks ?? db, lease))) return LOST_LEASE;
+  }
   if (job) {
     const outcome = await runCodeJob(
       {
@@ -429,8 +457,11 @@ export async function runCodeJobPhase(
         documentExtractionRepository: deps.documentExtractionRepository,
         importJobRepository: deps.importJobRepository,
         calendarReader: deps.calendarReader,
+        thanksgivingPackSources: deps.thanksgivingPackSources,
         outdoorCalendarReader: deps.outdoorCalendarReader,
         outdoorVenue: deps.outdoorVenue,
+        householdAgendaReader: deps.householdAgendaReader,
+        householdHandoffReader: deps.householdHandoffReader,
         calendarEventReader: deps.calendarEventReader,
         emailThreadReader: deps.emailThreadReader,
         repairRepositoryReader: deps.repairRepositoryReader,

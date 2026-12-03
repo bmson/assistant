@@ -1,7 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { Records } from '@assistant/persistence';
+import {
+  emailBookingOccurrenceId,
+  type PulseBookingSourceFence,
+  type Records,
+} from '@assistant/persistence';
 import {
   affectedItems,
+  initialSituationPackData,
   PackCommandSchema,
   type PackData,
   PackDataSchema,
@@ -83,7 +88,10 @@ export class FirestoreSituationPackMutationRepository {
     readonly configuredAgentId: string,
   ) {}
 
-  async command(input: unknown, options: { ownerConfirmed?: boolean } = {}) {
+  async command(
+    input: unknown,
+    options: { ownerConfirmed?: boolean; bookingSource?: PulseBookingSourceFence } = {},
+  ) {
     const parsed = PackCommandSchema.safeParse(input);
     if (!parsed.success)
       return {
@@ -120,7 +128,34 @@ export class FirestoreSituationPackMutationRepository {
           throw new Error('Privacy erasure is in progress');
 
         if (command.action === 'create') {
-          return this.create(tx, command.title, command.creationKey);
+          if (command.creationKey.startsWith('trip-pack:') || options.bookingSource) {
+            const source = options.bookingSource;
+            if (!source || command.creationKey !== `trip-pack:${source.bookingKey}`)
+              return { ok: false as const, error: 'The approved trip booking is required.' };
+            const booking = await tx.get(
+              this.store.doc(
+                'emailBookingOccurrences',
+                emailBookingOccurrenceId(this.configuredAgentId, source.bookingKey),
+              ),
+            );
+            if (
+              booking.get('agentId') !== this.configuredAgentId ||
+              booking.get('bookingKey') !== source.bookingKey ||
+              booking.get('version') !== source.version ||
+              booking.get('sourceAuthenticated') !== true ||
+              !['confirmed', 'rescheduled'].includes(booking.get('lifecycle'))
+            )
+              return {
+                ok: false as const,
+                error: 'This trip changed. Review the current booking before making a plan.',
+              };
+          }
+          return this.create(
+            tx,
+            command.title,
+            command.creationKey,
+            initialSituationPackData(command.initialNotes),
+          );
         }
         if (!packDoc?.exists) throw new Error('This pack is unavailable.');
         const row = decodePack(packDoc, command.packId, this.configuredAgentId);
@@ -313,7 +348,7 @@ export class FirestoreSituationPackMutationRepository {
     }
   }
 
-  private async create(tx: Transaction, title: string, creationKey: string) {
+  private async create(tx: Transaction, title: string, creationKey: string, data: PackData) {
     const agentId = this.configuredAgentId;
     const key = createHash('sha256')
       .update(JSON.stringify([agentId, creationKey]))
@@ -355,7 +390,7 @@ export class FirestoreSituationPackMutationRepository {
         creationKey,
         version: 1,
         archived: false,
-        data: { items: [], decisions: [] },
+        data,
         createdAt: now,
         updatedAt: now,
       };
