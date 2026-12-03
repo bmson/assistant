@@ -7,11 +7,13 @@ import {
   createDb,
   createPostgresApplicationChatPersistence,
   createPostgresExecutionPersistence,
+  createPostgresSignalRepository,
   type Db,
 } from '@assistant/db';
 import { assertAllocatedTestTarget } from '@assistant/db/test-target';
 import {
   createFirestoreExecutionPersistence,
+  createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
 } from '@assistant/firestore';
 import { noopOwnerNotifier, watchesModule } from '@assistant/modules';
@@ -26,6 +28,7 @@ import {
   seedBudget,
 } from '../../../packages/firestore/src/test-store.js';
 import { drainEmailObservers } from '../../../packages/modules/src/email-observers.js';
+import { emailContentProvenance } from '../../../packages/modules/src/google/email-sync.js';
 
 const fixedClock = () => new Date('2026-11-19T17:00:00.000Z');
 const timezone = 'America/Los_Angeles';
@@ -475,14 +478,21 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
       (await chat.listMessages(agentId, conversationId, { limit: 50 }))?.messages.filter(
         (message) => message.channelMessageId?.startsWith(`watch-fire:${importantRow.id}:`),
       ) ?? [];
+    const school = 'office@school.example.test';
+    const cutoffDate = '2027-01-15';
+    const schoolSignals = firestore
+      ? createFirestoreSignalRepository(firestore)
+      : createPostgresSignalRepository(db);
+    const schoolReadback = () =>
+      schoolSignals.list({ agentId, kind: 'school-form-deadline', asOf: new Date() });
     const admitScored = async (
       subject: string,
       body: string,
       score: number,
       actionable: boolean,
-      unknown = false,
-      providerReceivedAt?: Date,
+      options: { unknown?: boolean; providerReceivedAt?: Date; schoolForm?: boolean } = {},
     ) => {
+      const { unknown, providerReceivedAt, schoolForm } = options;
       const providerMessageId = randomUUID();
       const channelMessageId = `gmail:${providerMessageId}`;
       const base = {
@@ -490,9 +500,9 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
         mailbox: 'owner@example.test',
         providerMessageId,
         channelMessageId,
-        providerReceivedAt,
+        providerReceivedAt: schoolForm ? new Date() : providerReceivedAt,
         conversationId: inbox.id,
-        fromEmail: 'volunteers@example.test',
+        fromEmail: school,
         fromName: null,
         subject,
         contentTrust: 'unknown',
@@ -504,6 +514,23 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
         actionable: false,
         reason: '',
         dates: [],
+        ...(schoolForm
+          ? {
+              providerThreadId: providerMessageId,
+              sourceMessageId: `<${providerMessageId}@school.example.test>`,
+              emailContentProvenance: emailContentProvenance(
+                { mimeType: 'text/plain' },
+                {
+                  subject,
+                  fullBody: body,
+                  storedBody: body,
+                  messagePrefix: '',
+                  authenticated: true,
+                  mode: 'direct',
+                },
+              ),
+            }
+          : {}),
       };
       const ingest = await emailSync.beginDirectEmailIngest(base, { expectedPrivacyGeneration });
       const classificationToken = randomUUID();
@@ -575,6 +602,9 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
             },
           },
           finalizedIngest: base,
+          ...(schoolForm
+            ? { schoolDeadline: { authority: 'school-dkim' as const, inReplyTo: null } }
+            : {}),
           observers: services.durableEmailObservers.map((handler) => handler.identity),
         });
       const admitted = await commit();
@@ -603,13 +633,37 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
       'A volunteer shift may have changed.',
       5,
       true,
-      true,
+      { unknown: true },
     );
-    const inconsistent = await admitScored(
-      'Shift FYI',
-      'For your information. No confirmation needed.',
-      5,
-      false,
+    const admitSchoolForm = (form: string, score: number, actionable: boolean) =>
+      admitScored(
+        form,
+        `Here is the school form update.\nSubmit the ${form} by ${cutoffDate}.`,
+        score,
+        actionable,
+        { schoolForm: true },
+      );
+    const inconsistent = await admitSchoolForm('field trip form', 5, false);
+    const assertSchoolSignal = async (sourceId: string, formName: string) => {
+      const matching = (await schoolReadback()).filter((signal) =>
+        signal.sourceRefs.some((source) => source.id === sourceId),
+      );
+      expect(matching).toEqual([
+        expect.objectContaining({
+          kind: 'school-form-deadline',
+          status: 'active',
+          authority: 'school-dkim',
+          formName,
+          cutoffDate,
+          issuer: school,
+          sourceRefs: [{ kind: 'email', id: sourceId }],
+        }),
+      ]);
+      return matching[0];
+    };
+    const ineligibleSchoolSignal = await assertSchoolSignal(
+      inconsistent.admitted.sourceId,
+      'field trip form',
     );
     expect(await originNotices()).toEqual([]);
     const predatesWatch = await admitScored(
@@ -617,15 +671,13 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
       'Previous shift still needs a confirmation.',
       5,
       true,
-      false,
-      new Date(importantRow.createdAt.getTime() - 60_000),
+      { providerReceivedAt: new Date(importantRow.createdAt.getTime() - 60_000) },
     );
     expect(await originNotices()).toEqual([]);
-    const positive = await admitScored(
-      'Please confirm Friday’s volunteer shift',
-      'Reply by 5 p.m. to confirm the shift.',
-      4,
-      true,
+    const positive = await admitSchoolForm('art order form', 4, true);
+    const eligibleSchoolSignal = await assertSchoolSignal(
+      positive.admitted.sourceId,
+      'art order form',
     );
     const posted = await originNotices();
     expect(posted).toHaveLength(1);
@@ -637,6 +689,9 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
     expect(sourceReplay).toMatchObject({ duplicate: true, sourceId: positive.admitted.sourceId });
     expect(await drainEmailObservers(services, agentId)).toMatchObject({ completed: 0 });
     expect(await originNotices()).toEqual(posted);
+    expect(await assertSchoolSignal(positive.admitted.sourceId, 'art order form')).toEqual(
+      eligibleSchoolSignal,
+    );
 
     const stopImportance = await turn(
       'Cancel my important inbox watch.',
@@ -665,13 +720,13 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
         }),
       ]),
     });
-    const lateImportant = await admitScored(
-      'Confirm next week’s shift',
-      'Please tell us today if you can attend.',
-      5,
-      true,
+    const lateImportant = await admitSchoolForm('music trip form', 5, true);
+    const postCancellationSchoolSignal = await assertSchoolSignal(
+      lateImportant.admitted.sourceId,
+      'music trip form',
     );
     expect(await originNotices()).toEqual(posted);
+    expect(await schoolReadback()).toHaveLength(3);
     console.log(
       'F2_IMPORTANCE_WATCH_EVIDENCE',
       JSON.stringify({
@@ -693,6 +748,11 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
         importantCancelledRow,
         afterImportantCancellation,
         lateImportant,
+        schoolSignals: {
+          eligible: eligibleSchoolSignal,
+          ineligible: ineligibleSchoolSignal,
+          afterWatchCancellation: postCancellationSchoolSignal,
+        },
       }),
     );
 
