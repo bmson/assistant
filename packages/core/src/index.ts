@@ -18,9 +18,9 @@ export { recheckRenewals, runRenewalDigest } from './proactive/renewal-digest.js
 export * from './queue.js';
 export * from './sports/index.js';
 export * from './voice.js';
+export { parseContactAliasEdit, parseContactAliasRead } from './workflow/contact-alias-chat.js';
 export { dispatchOutbox } from './workflow/dispatch.js';
 export * from './workflow/index.js';
-
 export {
   matchesOccasionCorrection,
   matchesOccasionTarget,

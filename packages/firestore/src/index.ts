@@ -164,6 +164,7 @@ export { FirestoreProfilePeopleCommandRepository } from './profile-people-comman
 export { FirestoreProfilePeopleReadRepository } from './profile-people-read.js';
 export { FirestoreProfilePeopleRemovalRepository } from './profile-people-removal.js';
 export { FirestorePulseRepository } from './pulse.js';
+export * from './pulse-plan-review-dismissals.js';
 export { FirestoreRecallFeedbackRepository } from './recall-feedback.js';
 export { FirestoreRecallMetricsRepository } from './recall-metrics.js';
 export { FirestoreRecallSurfacingRepository } from './recall-surfacing.js';

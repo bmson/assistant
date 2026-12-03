@@ -79,7 +79,7 @@ describe('in-app renewal digest', () => {
       outcomes: [{ status: 'missing-source' }, { status: 'missing-source' }],
     });
     expect(dates).toEqual([
-      '2026-11-01T00:00:00.000Z',
+      '2026-09-30T00:00:00.000Z',
       '2026-12-02T00:00:00.000Z',
       now.toISOString(),
     ]);

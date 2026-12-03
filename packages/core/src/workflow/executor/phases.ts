@@ -434,6 +434,7 @@ export async function runCodeJobPhase(
       // and mail prompt. Preserve that path even when this source is unavailable.
       await runEveningLookAhead(
         {
+          calendarReader: deps.eveningCalendarReader,
           executionContext:
             deps.persistence?.executionContext ?? createPostgresExecutionContextRepository(db),
           ownerContext: deps.persistence?.ownerContext ?? createPostgresOwnerContextRepository(db),
@@ -857,7 +858,8 @@ export async function resumePendingApprovals(rc: RunContext): Promise<ExecuteRes
         return approval ? [{ pending, approval }] : [];
       });
       const missingOwner = notices.filter(
-        ({ approval }) => !approval.notifiedChannels.includes('owner'),
+        ({ pending, approval }) =>
+          pending.toolName !== 'contacts.update' && !approval.notifiedChannels.includes('owner'),
       );
       if (deps.notifyApproval && missingOwner.length > 0) {
         try {
