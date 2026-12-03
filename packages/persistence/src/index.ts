@@ -180,11 +180,13 @@ export * from './profile-overview.js';
 export * from './profile-people-command.js';
 export * from './profile-people-read.js';
 export * from './pulse.js';
+export * from './pulse-plan-review-dismissals.js';
 export * from './recall-feedback.js';
 export * from './recall-metrics.js';
 export * from './recall-surfacing.js';
 export * from './records.js';
 export * from './reminders.js';
+export * from './renewal-schedule.js';
 export { repairPathBlocked } from './repair-guard.js';
 export * from './repair-outcome.js';
 export * from './rescheduled-delivery.js';
@@ -193,6 +195,12 @@ export * from './research-assignment-repository.js';
 export * from './saved-places.js';
 export * from './schedule-retirement.js';
 export * from './schedules.js';
+export {
+  admittedSchoolDeadlineDate,
+  planSchoolDeadlineAdmission,
+  prepareSchoolDeadline,
+  type SchoolDeadlineSignal,
+} from './school-form-deadline.js';
 export * from './security-incidents.js';
 export * from './self-improvement.js';
 export * from './self-maintenance.js';

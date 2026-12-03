@@ -377,7 +377,7 @@ export async function persistNextPulseMoment(
         : {}),
     });
     if (notice.status === 'persisted') return { moment, notice, alreadySaidKeys, heldBy: null };
-    if (notice.status === 'stale-source') {
+    if (notice.status === 'stale-source' || notice.status === 'permission-revoked') {
       staleSource = true;
       continue;
     }
