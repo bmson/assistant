@@ -188,8 +188,10 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         try await get("api/mobile/v1/bootstrap")
     }
 
-    func phoneCalendarSharing() async throws -> PhoneCalendarSharingRead {
-        try await get("api/mobile/v1/calendars")
+    func phoneCalendarSharing(verifySnapshot: Bool = false) async throws -> PhoneCalendarSharingRead {
+        let url = configuration.baseURL.appending(path: "api/mobile/v1/calendars")
+        let readURL = verifySnapshot ? url.appending(queryItems: [.init(name: "verifySnapshot", value: "1")]) : url
+        return try await perform(makeRequest(url: readURL), as: PhoneCalendarSharingRead.self)
     }
 
     func configurePhoneCalendarSharing(_ body: PhoneCalendarSharingCommandBody) async throws -> PhoneCalendarSharingMutationResult {

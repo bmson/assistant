@@ -171,7 +171,7 @@
     },
     "apps/web/app/api/mobile/v1/calendars/route.ts": {
       "methods": ["DELETE", "GET", "POST", "PUT"],
-      "sha256": "25f1c93c91adbce3edb75c03f1634485998d6f5e518578f4c986af9d71a0ad3a"
+      "sha256": "d6cb093e09b030f9dd09819eb1d89630d39563d61b4e2d7f57d8957ddf66c47c"
     },
     "apps/web/app/api/mobile/v1/calls/[id]/route.ts": {
       "methods": ["GET", "POST"],

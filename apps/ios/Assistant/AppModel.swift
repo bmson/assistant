@@ -540,6 +540,10 @@ final class AppModel {
     private let systemSurfaces: any AppSystemSurfaces
     private let serverKey = "assistant.server-url"
     private let configuredKey = "assistant.connection-configured"
+    private static let calendarBackgroundBindingKey = "assistant.phoneCalendarSharing.backgroundBinding"
+    private let calendarBackgroundRefresh: PhoneCalendarBackgroundRefresh?
+    private let readCalendarBackgroundToken: () -> String
+    private var calendarBackgroundBinding: PhoneCalendarBackgroundBinding?
     /// More → Assistant context owns this toggle; the model only reads it.
     static let shareLocationKey = "assistant.share-location"
     static let arrivalNudgesKey = "assistant.arrival-nudges"
@@ -569,6 +573,8 @@ final class AppModel {
         },
         systemSurfaces: (any AppSystemSurfaces)? = nil,
         phoneCalendarSharing: PhoneCalendarSharingCoordinator? = nil,
+        calendarBackgroundRefresh: PhoneCalendarBackgroundRefresh? = nil,
+        readCalendarBackgroundToken: @escaping () -> String = { KeychainStore.readToken() },
         memoryCorrections: NativeMemoryCorrectionConsumer? = nil,
         captureCurrentPlace: @escaping @MainActor () async -> (location: CLLocation, label: String)? = {
             await LocationManager.shared.captureCurrentPlace()
@@ -584,6 +590,11 @@ final class AppModel {
         self.memoryCorrections = memoryCorrections ?? NativeMemoryCorrectionConsumer(storage: nil)
         self.systemSurfaces = systemSurfaces ?? ProductionAppSystemSurfaces()
         self.phoneCalendarSharing = phoneCalendarSharing ?? PhoneCalendarSharingCoordinator()
+        self.calendarBackgroundRefresh = calendarBackgroundRefresh
+        self.readCalendarBackgroundToken = readCalendarBackgroundToken
+        if let data = defaults.data(forKey: Self.calendarBackgroundBindingKey) {
+            self.calendarBackgroundBinding = try? JSONDecoder().decode(PhoneCalendarBackgroundBinding.self, from: data)
+        }
         self.cardFormMobileSessionFactory = cardFormMobileSessionFactory
         self.storeConnectionToken = storeConnectionToken
         self.enqueueAutomaticSpeech = enqueueAutomaticSpeech
@@ -1912,6 +1923,7 @@ final class AppModel {
     }
 
     private func resetConnectedState(preserveCardFormRecoveryFence: Bool = false) {
+        setPhoneCalendarBackgroundRefresh(false)
         memoryCorrections.retire()
         activityAttentionCount = nil
         phoneCalendarSyncRevision += 1
@@ -2139,7 +2151,10 @@ final class AppModel {
         // Only a real backgrounding tears down work. `.inactive` is also the
         // app switcher and a pulled-down Control Center, and cancelling a live
         // turn for those would be worse than the problem being solved.
-        if phase == .background { didEnterBackground() }
+        if phase == .background {
+            didEnterBackground()
+            schedulePhoneCalendarBackgroundRefresh()
+        }
 
         let isNowActive = phase == .active
         guard isSceneActive != isNowActive else { return }
@@ -2220,6 +2235,7 @@ final class AppModel {
             phoneCalendarSharing.cancelInFlightBinding()
             return
         }
+        setPhoneCalendarBackgroundRefresh(false)
         if !phoneCalendarSharing.isOwnerVerified {
             await phoneCalendarSharing.refresh(client: client, expectedOwnerID: ownerID, publishIfEnabled: false)
         }
@@ -2231,6 +2247,7 @@ final class AppModel {
     }
 
     func stopPhoneCalendarSharing() async {
+        setPhoneCalendarBackgroundRefresh(false)
         guard let client, let ownerID = bootstrap?.identity.id else {
             phoneCalendarSharing.cancelInFlightBinding()
             return
@@ -2239,6 +2256,57 @@ final class AppModel {
             await phoneCalendarSharing.refresh(client: client, expectedOwnerID: ownerID, publishIfEnabled: false)
         }
         await phoneCalendarSharing.disable(client: client, expectedOwnerID: ownerID)
+    }
+
+    var phoneCalendarBackgroundRefreshEnabled: Bool { calendarBackgroundBinding != nil }
+
+    var canEnablePhoneCalendarBackgroundRefresh: Bool {
+        guard calendarBackgroundRefresh != nil, let client, let ownerID = bootstrap?.identity.id,
+              let binding = phoneCalendarSharing.backgroundBinding(client: client, ownerID: ownerID) else { return false }
+        return backgroundCalendarClient(for: binding) != nil
+    }
+
+    func setPhoneCalendarBackgroundRefresh(_ enabled: Bool) {
+        guard enabled else {
+            calendarBackgroundBinding = nil
+            defaults.removeObject(forKey: Self.calendarBackgroundBindingKey)
+            calendarBackgroundRefresh?.cancel()
+            return
+        }
+        guard calendarBackgroundRefresh != nil, let client, let ownerID = bootstrap?.identity.id,
+              let binding = phoneCalendarSharing.backgroundBinding(client: client, ownerID: ownerID),
+              backgroundCalendarClient(for: binding) != nil,
+              let data = try? JSONEncoder().encode(binding) else { return }
+        defaults.set(data, forKey: Self.calendarBackgroundBindingKey)
+        calendarBackgroundBinding = binding
+        schedulePhoneCalendarBackgroundRefresh()
+    }
+
+    private func backgroundCalendarClient(for binding: PhoneCalendarBackgroundBinding) -> APIClient? {
+        guard defaults.bool(forKey: configuredKey), let client,
+              let savedURL = defaults.string(forKey: serverKey),
+              let saved = try? Self.configuration(urlString: savedURL, token: readCalendarBackgroundToken()),
+              !saved.token.isEmpty, saved == client.configuration,
+              bootstrap == nil || bootstrap?.identity.id == binding.ownerID else { return nil }
+        return client
+    }
+
+    private func schedulePhoneCalendarBackgroundRefresh() {
+        calendarBackgroundRefresh?.scheduleIfNeeded { [weak self] in
+            guard let self, let binding = self.calendarBackgroundBinding,
+                  let client = self.backgroundCalendarClient(for: binding) else { return false }
+            return self.phoneCalendarSharing.backgroundRecordIsEligible(binding, client: client)
+        }
+    }
+
+    func runPhoneCalendarBackgroundRefresh() async -> Bool {
+        guard let binding = calendarBackgroundBinding, let client = backgroundCalendarClient(for: binding),
+              phoneCalendarSharing.backgroundRecordIsEligible(binding, client: client) else { return false }
+        calendarBackgroundRefresh?.scheduleSuccessor()
+        guard phoneCalendarSyncTask == nil else { return false }
+        return await phoneCalendarSharing.refreshInBackground(client: client, binding: binding) {
+            self.calendarBackgroundBinding == binding && self.backgroundCalendarClient(for: binding) != nil
+        }
     }
 
     private func schedulePhoneCalendarSync(using client: APIClient?, ownerID: String) {
@@ -5261,6 +5329,9 @@ final class AppModel {
 #endif
 
     private func apply(_ response: BootstrapResponse, preservingLocalMessages: Bool = false) {
+        if let binding = calendarBackgroundBinding, binding.ownerID != response.identity.id {
+            setPhoneCalendarBackgroundRefresh(false)
+        }
         let changedOwner = bootstrap.map { $0.identity.id != response.identity.id } ?? false
         if changedOwner {
             // An installation can be replaced behind the same URL and key.
