@@ -42,6 +42,7 @@ export * from './code-jobs.js';
 export * from './commitment-maintenance.js';
 export * from './consolidation-temporal.js';
 export * from './contact-alias-chat.js';
+export * from './contact-birthday-import.js';
 export * from './contact-names.js';
 export * from './contracts.js';
 export * from './conversation-memory-retention.js';

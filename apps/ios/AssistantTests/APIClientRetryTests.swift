@@ -872,6 +872,30 @@ final class APIClientRetryTests: XCTestCase {
         StubURLProtocol.beginTestCase(testCaseID)
     }
 
+    func testContactBirthdayLostResponseChecksOnlyTheSameOperation() async throws {
+        let person = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        let date = try XCTUnwrap(ContactBirthdayDate(components: DateComponents(month: 2, day: 29)))
+        let submission = ContactBirthdaySubmission(date: date, includeYear: false)
+        let body = Data("""
+        {"outcome":"saved","birthday":{"id":"\(submission.operationId)","contactId":"\(person)","month":2,"day":29,"year":null}}
+        """.utf8)
+        StubURLProtocol.prime([.failure(URLError(.networkConnectionLost)), .success(status: 200, body: body)])
+        let client = makeClient()
+        do {
+            _ = try await client.importContactBirthday(personId: person, submission: submission, checking: false)
+            XCTFail("Expected an uncertain write")
+        } catch APIError.transport {}
+        XCTAssertEqual(StubURLProtocol.attempts, ["POST"])
+        let result = try await client.importContactBirthday(personId: person, submission: submission, checking: true)
+        XCTAssertEqual(StubURLProtocol.attempts, ["POST", "GET"])
+        let url = try XCTUnwrap(StubURLProtocol.urls.last)
+        XCTAssertEqual(url.path, "/api/mobile/v1/memory/people/\(person)/contact-birthday")
+        XCTAssertEqual(url.query, "operationId=\(submission.operationId)")
+        XCTAssertTrue(StubURLProtocol.bodies.last?.isEmpty == true)
+        XCTAssertTrue(result.verifies(submission, personId: person))
+        XCTAssertFalse(result.verifies(submission, personId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"))
+    }
+
     func testHealthPushOpensNoticingForItsOwner() throws {
         let destination = try XCTUnwrap(AssistantNotificationDestination(userInfo: [
             "route": "settings", "section": "noticing", "agentId": "owner"
