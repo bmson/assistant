@@ -1054,6 +1054,9 @@ final class AppModel {
                           let id = data["id"]?.string else { return false }
                     return id.hasPrefix("reminder-fired:") && data["title"]?.string?.isEmpty == false
                 }
+        case .topicWatch:
+            return view.notificationMessageId == message.id && message.role == .assistant &&
+                !message.textBubbles.isEmpty
         case nil:
             return message.isDeliveredPulseMailCard
         }

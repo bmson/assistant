@@ -7,6 +7,7 @@ import UIKit
 enum SavedNotificationMessageKind: String, Sendable {
     case briefing
     case reminder
+    case topicWatch = "topic-watch"
 }
 
 struct AssistantNotificationDestination: Equatable, Sendable {

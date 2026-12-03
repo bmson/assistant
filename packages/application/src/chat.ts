@@ -22,6 +22,7 @@ import {
   isSavedNotificationMessageId,
   isSavedNotificationMessageKind,
   parseBirthdayGiftReference,
+  watchDashboardMessageText,
 } from '@assistant/persistence';
 import type { UIMessage } from 'ai';
 import { listSavedCards } from './cards.js';
@@ -938,6 +939,10 @@ async function readSavedNotificationMessage(
     row.origin !== 'assistant'
   )
     return;
+  if (target.kind === 'topic-watch') {
+    const text = watchDashboardMessageText(row.channelMessageId, row.parts);
+    return text !== null && text === row.text ? row : undefined;
+  }
   return persistedParts(row).some((part) => {
     if (!part || typeof part !== 'object') return false;
     const { type, data } = part as {
