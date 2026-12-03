@@ -24,7 +24,7 @@ import type {
 } from '@assistant/persistence';
 import { deriveSharedParentViews, knowledgeAssertionEndpointView } from '@assistant/persistence';
 import type { OwnerEditorTiming } from '@assistant/persistence/owner-editor';
-import { predicateSpec } from '@assistant/persistence/predicate-vocabulary';
+import { canonicalPredicate, predicateSpec } from '@assistant/persistence/predicate-vocabulary';
 
 export { GRAPH_EXTRACTION_VERSION } from '@assistant/core/memory/knowledge-graph';
 
@@ -970,7 +970,7 @@ export async function getKnowledgeGraphNeighborhood(
       validFrom: row.validFrom,
       validUntil: row.validUntil,
       assertionTiming:
-        predicateSpec(row.predicate)?.group === 'family' &&
+        predicateSpec(canonicalPredicate(row.predicate).id)?.group === 'family' &&
         row.subjectKind === 'person' &&
         row.objectKind === 'person' &&
         row.assertion != null &&
