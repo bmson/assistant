@@ -9,6 +9,7 @@ import {
 } from './invitation-signal.js';
 import type { Records } from './records.js';
 import { extractDeliveryEmailEvidence } from './rescheduled-delivery.js';
+import { vehicleServiceFields, vehicleServiceSignalId } from './vehicle-service.js';
 
 export type SignalFields = {
   version: 1;
@@ -38,7 +39,9 @@ export type DeliverySignal = SignalFields & {
   replaces: string | null;
 };
 
-export type Signal = BillSignal | DeliverySignal | InvitationSignal;
+export type VehicleServiceSignal = SignalFields & z.infer<z.ZodObject<typeof vehicleServiceFields>>;
+
+export type Signal = BillSignal | DeliverySignal | InvitationSignal | VehicleServiceSignal;
 
 const signalId = z.string().regex(/^[a-f0-9]{64}$/);
 const signalInstant = z.string().datetime({ precision: 3 });
@@ -73,6 +76,7 @@ const storedSignal = z.discriminatedUnion('kind', [
     replaces: signalId.nullable(),
   }),
   signalFields.extend(invitationSignalFields),
+  signalFields.extend(vehicleServiceFields),
 ]);
 
 export function parseSignal(value: unknown): Signal {
@@ -82,7 +86,9 @@ export function parseSignal(value: unknown): Signal {
       ? invitationSignalId(signal)
       : signal.kind === 'delivery'
         ? deliverySignalId(signal)
-        : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
+        : signal.kind === 'vehicle-service'
+          ? vehicleServiceSignalId(signal.agentId, signal.sourceRefs[0].id)
+          : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
   if (
     signal.id !== expectedId ||
     JSON.stringify(signal.subjectPersonIds) !==
@@ -91,6 +97,8 @@ export function parseSignal(value: unknown): Signal {
     (signal.validTo !== null && signal.validTo <= signal.validFrom) ||
     (signal.kind === 'payment' && signal.supersededBy !== null) ||
     (signal.kind === 'invitation' && !validInvitationSignal(signal)) ||
+    (signal.kind === 'vehicle-service' &&
+      (signal.validTo !== null || signal.at !== signal.validFrom)) ||
     (signal.kind === 'delivery' &&
       (signal.at !== deliveryDayKey(signal.deliveryDate) ||
         signal.previousDeliveryDate === signal.deliveryDate ||

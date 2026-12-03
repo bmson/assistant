@@ -15,6 +15,7 @@ import {
   maintenanceCursors,
   messages,
   postgresWeeklyCareCurrent,
+  proactiveMoments,
   schedules,
   type TaskRow,
 } from '@assistant/db';
@@ -33,6 +34,13 @@ import {
 } from '@assistant/persistence';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { AgentDeps } from './deps.js';
+import {
+  firestoreVehicleCards,
+  serviceCard,
+  sqlVehicleCards,
+  vehicleMoment,
+  vehicleMomentId,
+} from './weekly-vehicle-service.js';
 
 /** C7 supplies assessed intervals and a current, owner-scoped evidence witness. */
 export interface WeeklyCareCoverage {
@@ -317,6 +325,7 @@ export async function weeklyReviewJob(
         : [card]
     ).map((data) => ({ type: 'data-card', data }));
     return {
+      itemCount: items.length,
       gapKeys: items.filter(({ careGap }) => careGap).map(({ key }) => key),
       complete: complete && !expiredCare,
       decision: {
@@ -383,6 +392,10 @@ export async function weeklyReviewJob(
         }
         const draft = prepare(previous, at, boundCurrent, received);
         const { decision: next, text, parts } = draft;
+        const vehicle = lead
+          ? []
+          : await firestoreVehicleCards(store, tx, agentId, at, 7 - draft.itemCount);
+        if (vehicle.length && !next.messageId) next.messageId = randomUUID();
         if (!next.messageId && !draft.complete) return null;
         if (next.messageId) {
           const notices = new FirestoreOwnerNoticeRepository(store, agentId);
@@ -391,7 +404,7 @@ export async function weeklyReviewJob(
             id: next.messageId,
             text,
             taskId: task.id,
-            extraParts: parts,
+            extraParts: [...parts, ...vehicle.map(serviceCard)],
             now: at,
           });
         }
@@ -404,6 +417,13 @@ export async function weeklyReviewJob(
               updatedAt: at,
             });
           }
+        }
+        for (const candidate of vehicle) {
+          const id = vehicleMomentId(agentId, candidate.key);
+          tx.create(store.doc('proactiveMoments', id), {
+            id,
+            ...vehicleMoment(agentId, candidate, at),
+          });
         }
         tx.set(cursorRef, { name: cursor, cursor: JSON.stringify(next), updatedAt: at });
         return next;
@@ -458,6 +478,8 @@ export async function weeklyReviewJob(
         }
         const draft = prepare(previous, at, boundCurrent, received);
         const { decision: next, text, parts } = draft;
+        const vehicle = lead ? [] : await sqlVehicleCards(tx, agentId, at, 7 - draft.itemCount);
+        if (vehicle.length && !next.messageId) next.messageId = randomUUID();
         if (!next.messageId && !draft.complete) return null;
         if (next.messageId) {
           const [primary] = await tx
@@ -493,7 +515,7 @@ export async function weeklyReviewJob(
             role: 'assistant',
             origin: 'assistant',
             text,
-            parts: [{ type: 'text', text }, ...parts],
+            parts: [{ type: 'text', text }, ...parts, ...vehicle.map(serviceCard)],
             createdAt: at,
           });
           await tx
@@ -509,6 +531,11 @@ export async function weeklyReviewJob(
               updatedAt: at,
             })),
           );
+        }
+        if (vehicle.length) {
+          await tx
+            .insert(proactiveMoments)
+            .values(vehicle.map((candidate) => vehicleMoment(agentId, candidate, at)));
         }
         const values = { cursor: JSON.stringify(next), updatedAt: at };
         await tx

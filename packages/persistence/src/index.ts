@@ -215,6 +215,7 @@ export * from './task-discovery.js';
 export * from './task-lifecycle.js';
 export * from './task-timeline.js';
 export * from './tool-call-receipts.js';
+export * from './vehicle-service.js';
 export * from './voice-context.js';
 export * from './voice-profile.js';
 export * from './voice-purge.js';
