@@ -17,6 +17,7 @@ import {
 import { parseOwnerCorrection } from './owner-memory-correction.js';
 import { parseContactIdentityAuthority } from './profile-contact-identity.js';
 import { savedPlaceRecord } from './saved-places.js';
+import { isSchoolDeadlineReplacement } from './school-form-deadline.js';
 import { schoolRhythmKey, schoolRhythmRecord } from './school-rhythm.js';
 import { isDeliveryReplacement, parseSignal } from './signals.js';
 import { toolCallReceiptKeyId } from './tool-call-receipts.js';
@@ -1152,22 +1153,28 @@ export function validateMigrationReferences(
           next?.validFrom === signal.validTo &&
           (signal.kind === 'delivery'
             ? next?.kind === 'delivery' && isDeliveryReplacement(signal, next)
-            : signal.kind === 'invitation'
-              ? next?.kind === 'invitation' && isInvitationReplacement(signal, next)
-              : signal.kind === 'bill' &&
-                next?.kind === 'payment' &&
-                next.agentId === signal.agentId &&
-                next.billIdentity === signal.billIdentity &&
-                next.amountMinor === signal.amountMinor &&
-                next.validFrom > signal.validFrom &&
-                JSON.stringify(next.subjectPersonIds) === JSON.stringify(signal.subjectPersonIds));
+            : signal.kind === 'school-form-deadline'
+              ? next?.kind === 'school-form-deadline' && isSchoolDeadlineReplacement(signal, next)
+              : signal.kind === 'invitation'
+                ? next?.kind === 'invitation' && isInvitationReplacement(signal, next)
+                : signal.kind === 'bill' &&
+                  next?.kind === 'payment' &&
+                  next.agentId === signal.agentId &&
+                  next.billIdentity === signal.billIdentity &&
+                  next.amountMinor === signal.amountMinor &&
+                  next.validFrom > signal.validFrom &&
+                  JSON.stringify(next.subjectPersonIds) ===
+                    JSON.stringify(signal.subjectPersonIds));
         if (!valid) throw new Error('Invalid signal migration supersession');
       }
-      if (signal.kind === 'delivery' && signal.replaces !== null) {
+      if (
+        (signal.kind === 'delivery' || signal.kind === 'school-form-deadline') &&
+        signal.replaces !== null
+      ) {
         const predecessor = linked('signals', signal.replaces);
         const prior = predecessor && portableSignal(predecessor);
-        if (prior?.kind !== 'delivery' || prior.supersededBy !== signal.id)
-          throw new Error('Invalid delivery migration predecessor');
+        if (prior?.kind !== signal.kind || prior.supersededBy !== signal.id)
+          throw new Error('Invalid mail signal migration predecessor');
       }
       if (signal.kind === 'invitation' && signal.replaces !== null) {
         const predecessor = linked('signals', signal.replaces);

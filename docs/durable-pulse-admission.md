@@ -129,3 +129,22 @@ Sources: [shared contract](../packages/persistence/src/pulse.ts),
 [Firestore notice seam](../packages/firestore/src/owner-notices.ts),
 [PostgreSQL cases](../packages/db/src/pulse-admission-repository.test.ts),
 [Firestore cases](../packages/firestore/src/pulse.test.ts).
+
+## Plan needs review dismissals in Activity
+
+Unfiltered Activity counts dismissed suggestions among Plan needs review notices
+delivered in the last 24 hours. A verified link requires the same owner,
+occurrence key, conversation, card and attached suggestion. A repeated
+delivery or decision contributes at most once. Older moments without a
+verifiable Chat attachment are outside the denominator. Activity distinguishes
+an empty cohort from a read that failed. Dismissal closes the suggested next
+step. Card usefulness and phone delivery are separate signals.
+
+## In-app delivery counts in Activity
+
+Ordinary Activity groups the owner's Pulse deliveries by kind over the last 24
+hours. A saved assistant message in an owned conversation must carry the exact
+Pulse occurrence ID and match the admission timestamp. Each occurrence counts
+once. A retained claim without that message is reported separately. A complete
+empty read and an unavailable read have distinct states. Phone policy outcomes
+and delivery costs are separate measures.

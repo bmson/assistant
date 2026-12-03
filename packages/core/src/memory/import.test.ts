@@ -484,6 +484,100 @@ describe('backstory import (integration)', () => {
     );
   });
 
+  it('skips invalid birthdays and keeps owner-corrected birthdays during reimport', async (ctx) => {
+    if (!dbUp) return ctx.skip();
+    const source = `${SOURCE}-birthdays`;
+    const workspacePath = `import/${source}.txt`;
+    const subject = 'Synthetic Birthday Contact';
+    const [person] = await db
+      .insert(contacts)
+      .values({ name: subject, trust: 'known' })
+      .returning();
+    if (!person) throw new Error('Missing synthetic birthday contact');
+    const personId = person.id;
+    workspaceFiles.set(workspacePath, 'A synthetic family archive entry with imported dates.');
+    const kind = 'birthday' as const;
+    const dates = {
+      valid: { subject, kind, month: 5, day: 14, year: null, label: '', notes: '' },
+      invalid: { subject, kind, month: 5, day: 16, year: 2190, label: '', notes: '' },
+      unrelated: {
+        subject,
+        kind: 'anniversary',
+        month: 6,
+        day: 10,
+        year: 2120,
+        label: 'Synthetic milestone',
+        notes: '',
+      },
+    };
+    async function ingest(year: number | null) {
+      const started = await startImport(db, {
+        agentId,
+        source,
+        workspacePath,
+        kind: 'text',
+        windowsPerRun: 10,
+      });
+      createdTaskIds.push(started.taskId);
+      const router = {
+        ...fakeRouter,
+        async object() {
+          return {
+            ok: true,
+            modelId: 'fake',
+            degraded: false,
+            object: {
+              facts: [],
+              occasions: [{ ...dates.valid, year }, dates.invalid, dates.unrelated],
+            },
+          };
+        },
+      } as unknown as ModelRouter;
+      expect(
+        await executeTask(
+          { db, router, dispatcher: noopDispatcher, workspace: fakeWorkspace },
+          started.taskId,
+        ),
+      ).toMatchObject({ outcome: 'done' });
+      return db.select().from(occasions).where(eq(occasions.contactId, personId));
+    }
+    try {
+      const initial = await ingest(null);
+      expect(initial.map(({ kind }) => kind).sort()).toEqual(['anniversary', 'birthday']);
+      const birthday = initial.find((row) => row.kind === 'birthday');
+      if (!birthday) throw new Error('Missing imported birthday');
+      expect(birthday).toMatchObject({ day: 14, year: null });
+      // Seed the durable result of an explicit owner correction. The chat and
+      // People integration tests exercise the actual correction writers.
+      await db
+        .update(occasions)
+        .set({
+          day: 15,
+          ownerConfirmed: true,
+          quarantined: false,
+          source: 'profile',
+        })
+        .where(eq(occasions.id, birthday.id));
+      const replayed = await ingest(1980);
+      expect(replayed.filter((row) => row.kind === 'birthday')).toEqual([
+        expect.objectContaining({
+          id: birthday.id,
+          month: 5,
+          day: 15,
+          year: null,
+          ownerConfirmed: true,
+        }),
+      ]);
+      expect(replayed.filter((row) => row.kind === 'anniversary')).toEqual([
+        expect.objectContaining({ month: 6, day: 10, year: 2120 }),
+      ]);
+    } finally {
+      await db.delete(occasions).where(eq(occasions.contactId, personId));
+      await db.delete(contacts).where(eq(contacts.id, personId));
+      await db.delete(importSources).where(eq(importSources.source, source));
+    }
+  });
+
   it('keeps failed source and snapshot blob deletions retryable without exposing paths', async () => {
     const source = `${SOURCE}-retry`;
     const [sourceRow] = await db

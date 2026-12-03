@@ -2,6 +2,9 @@ import { loadConfig } from '@assistant/config';
 import {
   ASSISTANT_HEALTH_MONITOR_SCHEDULE,
   PROACTIVE_AWARENESS_SCHEDULE,
+  RENEWAL_DIGEST_SCHEDULE,
+  RENEWAL_DIGEST_TEMPLATE_KEY,
+  TOMORROW_CHECK_SCHEDULE,
 } from '@assistant/persistence';
 import { and, eq, sql } from 'drizzle-orm';
 import { createDb } from './client.js';
@@ -222,6 +225,7 @@ const scheduleSeed = [
   // tasks — the executor dispatches on taskTemplate.job. Extraction reviews
   // the day's conversations; consolidation dedupes/resolves per entity and
   // recompiles the owner card. Consolidation runs after extraction.
+  RENEWAL_DIGEST_SCHEDULE,
   {
     name: 'memory-extraction',
     cron: '0 22 * * *',
@@ -267,20 +271,7 @@ const scheduleSeed = [
     cron: '*/20 * * * *',
     taskTemplate: { type: 'scheduled', budgetUsdLimit: '0.02', job: 'pulse.check' },
   },
-  // The evening counterpart to the morning brief: looks at TOMORROW while
-  // there is still time to react — a closed school, a cancelled standing
-  // event, a dated obligation sitting in email but not on the calendar.
-  // Self-silencing like the briefing: routine evenings produce no message.
-  {
-    name: 'tomorrow-check',
-    cron: '30 19 * * *',
-    taskTemplate: {
-      type: 'scheduled',
-      budgetUsdLimit: '0.10',
-      instruction:
-        "Do a short look-ahead at TOMORROW for the owner while there is still time to react tonight. Check: (1) tomorrow's events across every calendar you can read (calendar.list_events) — flag anything unexpected for the day of week: a school day with no school, a holiday or closure, a cancelled recurring event, an unusual gap or a conflict; (2) recent email (gmail.search newer_than:2d) for anything that names tomorrow or the next few days — a deadline, a form due, a pickup, a booking — that is NOT already on the calendar; (3) the ambient weather block when tomorrow involves outdoor plans. If something is genuinely worth knowing tonight, send ONE concise heads-up via owner.notify with ping=true: what it is, which day it concerns, and the sensible next step. Most evenings tomorrow is routine — then send nothing and finish with an empty reply; no message is the right answer when there is nothing to say.",
-    },
-  },
+  TOMORROW_CHECK_SCHEDULE,
   {
     name: 'memory-consolidation',
     cron: '30 22 * * *',
@@ -395,7 +386,10 @@ for (const s of scheduleSeed) {
   const isHealthMonitor = s.name === ASSISTANT_HEALTH_MONITOR_SCHEDULE.name;
   if (isHealthMonitor && existing?.enabled === false) continue;
   const definition = { cron: s.cron, taskTemplate: { ...s.taskTemplate } };
-  const seedTemplateKey = `assistant.schedule.${s.name}`;
+  const seedTemplateKey =
+    s.name === RENEWAL_DIGEST_SCHEDULE.name
+      ? RENEWAL_DIGEST_TEMPLATE_KEY
+      : `assistant.schedule.${s.name}`;
   const decision = decideScheduleSeed(existing ?? null, {
     key: seedTemplateKey,
     revision: 'revision' in s ? s.revision : 1,
@@ -407,7 +401,7 @@ for (const s of scheduleSeed) {
       name: s.name,
       cron: s.cron,
       taskTemplate: { ...s.taskTemplate },
-      enabled: true,
+      enabled: 'enabled' in s ? s.enabled : true,
       seedTemplateKey: decision.seedTemplateKey,
       seedTemplateRevision: decision.seedTemplateRevision,
       seedDefinition: decision.seedDefinition,

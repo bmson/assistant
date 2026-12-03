@@ -73,6 +73,7 @@ Handlers that were SQL, Gated, or Degraded in the 2026-09-23 snapshot, and what 
 | `location` POST                           | `recordOwnerLocation` → `recordOwnerLocationPingWithRepository` (ping plus arrival hook on `persistence.tasks`)                                                      |
 | `memory` POST, `memory/[id]` PATCH/POST   | `getOwnerMemoryCommands()`: create, correct, confirm, approve, reject, forget, prominence                                                                            |
 | `memory/people/[id]` POST, DELETE         | `mergeFirestorePeople`, `deleteFirestorePerson` (`lib/firestore-profile-commands.ts`)                                                                                |
+| `people/[id]` GET with `view=agenda`      | Resolves the bearer owner and saved person ID. Uses the scoped People occasion reader and existing C6 personal Calendar consent and attribution.                     |
 | `memory/profile` POST                     | Every action, including `purge-voice` through `FirestoreVoiceSamplePurgeRepository`                                                                                  |
 | `improvements/[id]` POST                  | `FirestoreWorkspaceImprovementRepository.applyAction`; applying a `model_role` proposal swaps the role to enabled models in the same transaction, as PostgreSQL does |
 | `documents` POST, `documents/[id]` DELETE | `FirestoreDocumentCatalogRepository` and `FirestoreDocumentDeletionRepository`                                                                                       |

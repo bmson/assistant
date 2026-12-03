@@ -549,6 +549,93 @@ export function createGoogleHouseholdCalendarService(
         supportsDriver,
       );
     },
+    async personAgenda(ownerId: string, personId: string, window: PreviewWindow) {
+      const current = await open(ownerId, undefined, false, true);
+      const { details } = selectHouseholdCalendarSources(
+        current.roster.calendars,
+        current.household,
+        current.accountEmail,
+        extendedPurposesEnabled,
+      );
+      if (!current.roster.complete || !details.length) {
+        return { state: 'unavailable', events: [] } as const;
+      }
+      const contacts = await listContacts(ownerId);
+      if (
+        !householdCalendarContacts(contacts, current.household?.roles).some(
+          ({ id }) => id === personId,
+        )
+      ) {
+        return { state: 'unavailable', events: [] } as const;
+      }
+      const choices = new Map(current.household?.choices.map((choice) => [choice.id, choice]));
+      const readable = new Set(details.map(({ id }) => id));
+      let complete = [...choices.values()].every(
+        ({ id, purpose }) =>
+          purpose === 'ignore' || purpose === 'work_free_busy' || readable.has(id),
+      );
+      let unresolved = false;
+      let readSources = 0;
+      const events = new Map<string, Omit<PreviewResult['rows'][number], 'attendeeEmails'>>();
+      for (const entry of details) {
+        const choice = choices.get(entry.id);
+        if (!choice) continue;
+        try {
+          const result = await current.provider.details(
+            entry,
+            window,
+            Boolean(
+              choice.attendeeSubjectIdentities?.length || choice.attendeeSubjectContactIds?.length,
+            ),
+          );
+          readSources += 1;
+          complete &&= result.complete;
+          for (const { attendeeEmails, ...row } of result.rows) {
+            if (
+              Date.parse(row.start) >= Date.parse(window.timeMax) ||
+              Date.parse(row.end) <= Date.parse(window.timeMin)
+            )
+              continue;
+            const subject = calendarSourceSubject({
+              title: row.title,
+              attendees: attendeeEmails ?? [],
+              contacts,
+              choice,
+              roles: current.household?.roles,
+            });
+            if (subject.state !== 'attributed') unresolved = true;
+            else if (subject.people.some(({ id }) => id === personId)) events.set(row.id, row);
+          }
+        } catch {
+          complete = false;
+        }
+      }
+      await current.assertCurrent();
+      // An identity edit can make a previously unique name or attendee ambiguous.
+      const currentContacts = await listContacts(ownerId);
+      const rosterKey = (rows: CalendarRosterContact[]) =>
+        JSON.stringify(
+          [...rows]
+            .sort((a, b) => a.id.localeCompare(b.id))
+            .map(({ id, name, aliases, emails, relationship, identityAuthority, trust }) => [
+              id,
+              name,
+              aliases,
+              emails,
+              relationship,
+              identityAuthority,
+              trust,
+            ]),
+        );
+      if (rosterKey(contacts) !== rosterKey(currentContacts)) throw new HouseholdCalendarConflict();
+      await current.assertCurrent();
+      if (!readSources) return { state: 'unavailable', events: [] } as const;
+      return {
+        state: complete ? 'complete' : 'partial',
+        unresolved,
+        events: [...events.values()].sort((a, b) => a.start.localeCompare(b.start)),
+      } as const;
+    },
     async preview(
       ownerId: string,
       input: z.infer<typeof householdCalendarPreview>,
