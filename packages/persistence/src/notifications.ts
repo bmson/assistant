@@ -1,5 +1,6 @@
 import type { BirthdayGiftReference, BirthdayGiftTarget } from './birthday-gift-idea.js';
 import type { BriefingDelivery } from './briefing-delivery.js';
+import type { GiftThankYouReference } from './gift-thank-you.js';
 import type { GroundedBill, GroundedBillWindow } from './grounded-bill.js';
 import type { HouseholdHandoffPublication } from './household-handoff.js';
 /**
@@ -33,6 +34,7 @@ export interface OwnerNoticeRepository {
     target: BirthdayGiftTarget,
     now: Date,
   ): Promise<BirthdayGiftReference | null>;
+  readGiftThankYou?(agentId: string, now: Date): Promise<GiftThankYouReference | null>;
   post(input: {
     agentId: string;
     text: string;
@@ -64,6 +66,7 @@ export interface OwnerNoticeDecisionFenceInput {
   requiredSuggestionSourceRefs: readonly string[];
   deliveries?: readonly BriefingDelivery[];
   birthdayGift?: BirthdayGiftReference;
+  giftThankYou?: GiftThankYouReference;
   groundedBill?: { bill: GroundedBill; window: GroundedBillWindow };
   securityIncidents: readonly { incidentId: string; revision: number }[];
   householdHandoff?: HouseholdHandoffPublication;
@@ -80,6 +83,7 @@ export type OwnerNoticeDecisionFenceResult =
   | {
       status: 'stale';
       inactiveBirthdayGift?: true;
+      inactiveGiftThankYou?: true;
       inactiveSuggestionSourceRefs: string[];
       inactiveDeliveryKeys?: string[];
       inactiveGroundedBill?: true;
