@@ -26,6 +26,7 @@ import type { WeeklyCarePlanRecord } from './weekly-care-plan.js';
 export interface Records {
   newsProfiles: NewsProfile;
   newsFeedback: { agentId: string; rules: NewsFeedbackRule[] };
+  derivedHealth: { agentId: string; state: unknown };
   weeklyCarePlans: { id: string; agentId: string; revision: string; record: WeeklyCarePlanRecord };
   savedPlaces: SavedPlaceRecord;
   leaveTrips: import('./leave-trip.js').LeaveTripRecord;

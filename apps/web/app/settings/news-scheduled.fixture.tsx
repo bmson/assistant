@@ -350,7 +350,7 @@ export async function qualifyScheduledNews(input: {
 
     const withdraw = [
       async (_taskId: string, revision: string) => {
-        expect(await act('disable', revision)).toEqual({ message: 'News settings saved.' });
+        expect(await act('disable', revision)).toEqual({ message: 'This whole feed is muted.' });
       },
       async (_taskId: string, revision: string) => {
         expect(await act('remove', revision)).toEqual({ message: 'News settings saved.' });
