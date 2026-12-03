@@ -1,0 +1,13 @@
+# B8 phone health summaries
+
+In **Settings → Services → Health summaries**, Sleep & wake, Steps, and Workouts each start off. Confirming a category asks Apple Health for read access to that type only. The app shows the available summaries when the screen opens, returns to the foreground, or is refreshed. Turn a category off to stop its reads and clear its result. The app preference controls the feature on this phone. Apple Health permissions can be managed in Health.
+
+The phone keeps samples in memory only while calculating a summary. The app persists only the category choices. B8's local screen has no health upload, server consent, or restore dependency. Missing data stays unavailable, including when HealthKit withholds samples. A zero step total requires a returned measurement.
+
+The configured owner time zone is used when available, with the phone's time zone as the offline fallback. Steps use a daily HealthKit aggregate. Workouts show the count and total duration of workouts started and completed that day. Sleep uses the overnight search window from the prior evening at 18:00 through noon. The window shown comes from the longest observed episode by asleep duration. An estimated wake requires an explicit awake interval from the same source beginning at the last asleep boundary and lasting at least ten minutes. The end of a sleep window alone leaves wake unavailable.
+
+## Acceptance
+
+Synthetic inputs cover a 06:42 estimated wake available at 06:55, at the inclusive 07:00 cutoff, and after the cutoff at 07:01. The latter can display a wake time when it arrives but misses the deadline. A sleep-window end of 07:00 without wake evidence stays unknown. The tests also cover both daylight-saving transitions and category withdrawal during a read.
+
+The foreground phone slice leaves the B8 board item open. Native permission behavior and background delivery require device evidence. The owner criterion of wake time known by 07:00 on 90% of opted-in days requires a separately authorized pilot, including agreed eligibility and time-zone rules. Synthetic results do not measure that rate. Server delivery remains dependent on G2.

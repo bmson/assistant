@@ -25,6 +25,18 @@ struct MoreView: View {
     /// owner leaves for Settings and downloads one.
     @State private var voiceChoices: [SpeechVoices.Candidate] = []
 
+    #if ASSISTANT_UI_TEST_FIXTURES
+    var fixturePhoneHealthSettings: PhoneHealthSettings? = nil
+    #endif
+
+    private var phoneHealthSettings: PhoneHealthSettings? {
+        #if ASSISTANT_UI_TEST_FIXTURES
+        fixturePhoneHealthSettings
+        #else
+        .live
+        #endif
+    }
+
     var body: some View {
         AssistantSettingsList {
             Section {
@@ -113,6 +125,19 @@ struct MoreView: View {
                     GoogleCalendarConnectionView()
                 } label: {
                     Label("Google Calendar", systemImage: "calendar.badge.plus")
+                }
+                if let phoneHealthSettings {
+                    NavigationLink {
+                        PhoneHealthView(
+                            timeZone: model.bootstrap.flatMap { TimeZone(identifier: $0.conversation.agentTimezone) }
+                                ?? .autoupdatingCurrent,
+                            settings: phoneHealthSettings
+                        )
+                    } label: {
+                        Label("Health summaries", systemImage: "heart.text.square")
+                    }
+                    .accessibilityIdentifier("phone-health.open")
+                    .id("phone-health.open")
                 }
                 NavigationLink {
                     PhoneCalendarsView()
