@@ -7,6 +7,7 @@ import {
   type PulseRepository,
   renewalDigestMomentKey,
   type SignalRepository,
+  type SubscriptionPriceChange,
 } from '@assistant/persistence';
 import { z } from 'zod';
 
@@ -17,7 +18,7 @@ const renewalFact = z.object({
   agentId: z.string(),
   issuer: z.string().trim().min(1).max(320),
   subscriptionReference: z.string().trim().min(1).max(256),
-  renewalDate: z.iso.date(),
+  renewalDate: z.iso.date().nullable(),
   sourceRefs: z.tuple([z.object({ kind: z.literal('email'), id: z.string().min(1).max(256) })]),
   at: z.iso.datetime({ precision: 3 }),
   validFrom: z.iso.datetime({ precision: 3 }),
@@ -49,45 +50,96 @@ export interface RenewalDigestReads {
   ): Promise<{ agentId: string; id: string; issuer: string; providerMessageId: string } | null>;
 }
 
-function queryFor(owner: Owner, now: Date): RenewalQuery {
-  const from = new Date(`${ownerLocalDay(owner.timeZone, now)}T00:00:00.000Z`);
+function cycle(
+  issuer: string,
+  subscription: string,
+  renewalDate: string | null,
+  effectiveDate: string | null = null,
+): string {
+  return JSON.stringify([issuer.toLowerCase(), subscription, renewalDate, effectiveDate]);
+}
+
+function priceChangeOf(fact: RenewalFact): SubscriptionPriceChange | null {
+  const { effectiveDate, previousAmountMinor, newAmountMinor, currency, cadence } = fact;
+  if (
+    previousAmountMinor == null ||
+    newAmountMinor == null ||
+    previousAmountMinor === newAmountMinor ||
+    !currency
+  )
+    return null;
   return {
-    agentId: owner.agentId,
-    kind: 'renewal',
-    from,
-    // Include today and the following 30 civil dates. These are date keys, not event instants.
-    to: new Date(from.getTime() + 31 * DAY_MS),
-    asOf: now,
+    effectiveDate: effectiveDate ?? null,
+    previousAmountMinor,
+    newAmountMinor,
+    currency,
+    cadence: cadence ?? null,
   };
 }
 
-function cycle(fact: RenewalFact): string {
-  return JSON.stringify([fact.issuer.toLowerCase(), fact.subscriptionReference, fact.renewalDate]);
-}
-
-async function currentFacts(reads: RenewalDigestReads, query: RenewalQuery) {
+async function currentFacts(
+  reads: RenewalDigestReads,
+  owner: Owner,
+  now: Date,
+  onlyCycles?: ReadonlySet<string>,
+) {
   const groups = new Map<string, Map<string, RenewalFact>>();
-  const now = query.asOf.toISOString();
-  const from = query.from.toISOString();
-  const to = query.to.toISOString();
-  for (const row of await reads.signals.list(query)) {
+  const today = ownerLocalDay(owner.timeZone, now);
+  const dateKey = (day: string) => `${day}T00:00:00.000Z`;
+  const midnight = new Date(dateKey(today)).getTime();
+  const oldestReceiptDay = new Date(midnight - 31 * DAY_MS).toISOString().slice(0, 10);
+  // One indexed read spans receipt instants and the existing forward window for civil renewal dates.
+  // The extra UTC day covers local receipt dates in timezones east of UTC.
+  const to = new Date(midnight + 31 * DAY_MS);
+  const rows = await reads.signals.list({
+    agentId: owner.agentId,
+    kind: 'renewal',
+    from: new Date(midnight - 32 * DAY_MS),
+    to,
+    asOf: now,
+  });
+  for (const row of rows) {
     if (row.kind !== 'renewal') continue;
     const parsed = renewalFact.safeParse(row);
     if (!parsed.success) continue;
     const fact = parsed.data;
     if (
-      fact.agentId !== query.agentId ||
-      fact.at !== `${fact.renewalDate}T00:00:00.000Z` ||
-      fact.at < from ||
-      fact.at >= to ||
-      fact.validFrom > now ||
+      fact.agentId !== owner.agentId ||
+      fact.validFrom > now.toISOString() ||
       fact.validTo !== null ||
       fact.supersededBy !== null
     )
       continue;
-    const key = cycle(fact);
+    const priceChange = fact.renewalDate === null ? priceChangeOf(fact) : null;
+    if (fact.renewalDate === null) {
+      if (
+        !priceChange ||
+        fact.at !== fact.validFrom ||
+        ownerLocalDay(owner.timeZone, new Date(fact.at)) < oldestReceiptDay
+      )
+        continue;
+    } else if (
+      fact.at !== dateKey(fact.renewalDate) ||
+      fact.renewalDate < today ||
+      fact.at >= to.toISOString()
+    )
+      continue;
+
+    const key = cycle(
+      fact.issuer,
+      fact.subscriptionReference,
+      fact.renewalDate,
+      priceChange?.effectiveDate,
+    );
+    if (onlyCycles && !onlyCycles.has(key)) continue;
+    // A projected price is historical evidence. A withdrawn source cannot
+    // create an ambiguity or displace a surviving canonical duplicate.
+    if (priceChange && !(await resolveFence(reads, fact))) continue;
     const group = groups.get(key) ?? new Map();
-    group.set(revisionOf(fact), fact);
+    // Keep the earliest readable source when the issuer repeats identical price terms.
+    // Conflicting readable terms for one effective date remain ambiguous.
+    const terms = priceChange ? JSON.stringify(priceChange) : revisionOf(fact);
+    if (!group.has(terms)) group.set(terms, fact);
     groups.set(key, group);
   }
   return groups;
@@ -109,15 +161,17 @@ async function resolveFence(reads: RenewalDigestReads, fact: RenewalFact) {
     !/^[A-Za-z0-9_-]{1,256}$/.test(source.providerMessageId)
   )
     return null;
-  return {
+  const sourceFence = {
     issuer: fact.issuer,
     subscriptionReference: fact.subscriptionReference,
-    renewalDate: fact.renewalDate,
     signalId: fact.id,
     sourceId: id,
     providerMessageId: source.providerMessageId,
     revision: revisionOf(fact),
-  } satisfies PulseRenewalFence;
+  };
+  if (fact.renewalDate !== null) return { ...sourceFence, renewalDate: fact.renewalDate };
+  const priceChange = priceChangeOf(fact);
+  return priceChange ? { ...sourceFence, renewalDate: null, priceChange } : null;
 }
 
 /** The database adapter must supply reads from inside the notice admission transaction. */
@@ -128,14 +182,23 @@ export async function recheckRenewals(
   now: Date,
 ): Promise<PulseRenewalCheck> {
   if (!(await reads.mayReadMail(owner.agentId))) return { status: 'permission-revoked' };
-  const groups = await currentFacts(reads, queryFor(owner, now));
+  const keys = fences.map((fence) =>
+    cycle(
+      fence.issuer,
+      fence.subscriptionReference,
+      fence.renewalDate,
+      fence.renewalDate === null ? fence.priceChange.effectiveDate : null,
+    ),
+  );
+  const groups = await currentFacts(reads, owner, now, new Set(keys));
   const current: boolean[] = [];
-  for (const fence of fences) {
-    const group = groups.get(
-      JSON.stringify([fence.issuer.toLowerCase(), fence.subscriptionReference, fence.renewalDate]),
-    );
-    const fact = group?.get(fence.revision);
-    const resolved = group?.size === 1 && fact ? await resolveFence(reads, fact) : null;
+  for (const [index, fence] of fences.entries()) {
+    const group = groups.get(keys[index] ?? '');
+    const [fact] = group?.values() ?? [];
+    const resolved =
+      group?.size === 1 && fact && revisionOf(fact) === fence.revision
+        ? await resolveFence(reads, fact)
+        : null;
     current.push(
       resolved?.signalId === fence.signalId &&
         resolved.sourceId === fence.sourceId &&
@@ -150,14 +213,16 @@ function inline(text: string): string {
 }
 
 function renderRenewal(fact: RenewalFact, fence: PulseRenewalFence): string {
-  const date = new Intl.DateTimeFormat('en-US', {
-    dateStyle: 'long',
-    timeZone: 'UTC',
-  }).format(new Date(fact.at));
-  const lines = [
-    '**Upcoming renewal**',
-    `${inline(fact.issuer)} says ${inline(fact.subscriptionReference)} renews on ${date}.`,
-  ];
+  const date = (day: string) =>
+    new Intl.DateTimeFormat('en-US', {
+      dateStyle: 'long',
+      timeZone: 'UTC',
+    }).format(new Date(`${day}T00:00:00.000Z`));
+  const subscription = `${inline(fact.issuer)} says ${inline(fact.subscriptionReference)}`;
+  const lines =
+    fact.renewalDate === null
+      ? ['**Price change**', `${subscription} has a price change.`]
+      : ['**Upcoming renewal**', `${subscription} renews on ${date(fact.renewalDate)}.`];
   if (fact.currency && fact.newAmountMinor != null) {
     const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: fact.currency });
     const digits = currency.resolvedOptions().maximumFractionDigits ?? 2;
@@ -169,9 +234,15 @@ function renderRenewal(fact: RenewalFact, fence: PulseRenewalFence): string {
         : `Stated price change: ${money(fact.previousAmountMinor)} to ${money(fact.newAmountMinor)}${unit}`,
     );
   }
-  lines.push(
-    `[Open renewal email](https://mail.google.com/mail/u/0/#all/${fence.providerMessageId})`,
-  );
+  if (fact.renewalDate === null) {
+    lines.push(
+      fact.effectiveDate
+        ? `Effective on ${date(fact.effectiveDate)}.`
+        : 'Effective date not stated.',
+    );
+  }
+  const emailLabel = fact.renewalDate === null ? 'Open price change email' : 'Open renewal email';
+  lines.push(`[${emailLabel}](https://mail.google.com/mail/u/0/#all/${fence.providerMessageId})`);
   return lines.join('\n\n');
 }
 
@@ -189,7 +260,7 @@ export async function runRenewalDigest(
 ): Promise<RenewalDigestResult> {
   const observationFence = await admission.observationFence(owner.agentId);
   if (!(await reads.mayReadMail(owner.agentId))) return { status: 'permission-revoked' };
-  const groups = await currentFacts(reads, queryFor(owner, now));
+  const groups = await currentFacts(reads, owner, now);
   const outcomes: RenewalOutcome[] = [];
   const renewalDigest: { fence: PulseRenewalFence; text: string }[] = [];
   for (const group of groups.values()) {

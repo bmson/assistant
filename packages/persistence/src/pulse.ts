@@ -140,15 +140,22 @@ export interface PulseCommitment {
 }
 
 /** A renewal revision and the exact consented message resolved from its email source ref. */
-export interface PulseRenewalFence {
+export type SubscriptionPriceChange = {
+  effectiveDate: string | null;
+  previousAmountMinor: number;
+  newAmountMinor: number;
+  currency: string;
+  cadence: 'month' | 'year' | null;
+};
+
+export type PulseRenewalFence = {
   issuer: string;
   subscriptionReference: string;
-  renewalDate: string;
   signalId: string;
   sourceId: string;
   providerMessageId: string;
   revision: string;
-}
+} & ({ renewalDate: string } | { renewalDate: null; priceChange: SubscriptionPriceChange });
 
 export function renewalMomentKey(agentId: string, source: PulseRenewalFence): string {
   const identity = [
@@ -157,6 +164,22 @@ export function renewalMomentKey(agentId: string, source: PulseRenewalFence): st
     source.subscriptionReference,
     source.renewalDate,
   ];
+  if (source.renewalDate === null) {
+    const { effectiveDate, previousAmountMinor, newAmountMinor, currency, cadence } =
+      source.priceChange;
+    return `renewal:price-change:${createHash('sha256')
+      .update(
+        JSON.stringify([
+          ...identity,
+          effectiveDate,
+          previousAmountMinor,
+          newAmountMinor,
+          currency,
+          cadence,
+        ]),
+      )
+      .digest('hex')}`;
+  }
   return `renewal:${createHash('sha256').update(JSON.stringify(identity)).digest('hex')}`;
 }
 
@@ -216,6 +239,7 @@ export async function prepareRenewalDigestNotice(
         sourceId: fence.sourceId,
         revision: fence.revision,
         renewalDate: fence.renewalDate,
+        ...(fence.renewalDate === null ? { effectiveDate: fence.priceChange.effectiveDate } : {}),
       })),
     },
   };
@@ -231,7 +255,7 @@ export async function prepareRenewalDigestNotice(
 }
 
 function isRenewalItemKey(key: unknown): key is string {
-  return typeof key === 'string' && /^renewal:[a-f0-9]{64}$/u.test(key);
+  return typeof key === 'string' && /^renewal:(?:price-change:)?[a-f0-9]{64}$/u.test(key);
 }
 
 /** Source observation and its inert proposal; no external effect is authorized here. */
