@@ -35,6 +35,7 @@ Seeded in `packages/db/src/seed.ts` (`scheduleSeed`, line 209); cron times are o
 - `life-awareness` is defined once in `packages/persistence/src/proactive-awareness.ts`. PostgreSQL seeds it; Firestore installations get it from `ensureAwarenessSchedule` (`apps/agent/src/awareness-schedule.ts:10`, called from `firestore-sweep.ts:117`). Owner edits and pauses are preserved.
 - The built-in `tomorrow-check` schedule runs the commitment pass before its existing prompt. The stored schedule identity, cadence and pause are preserved. Owner-authored templates keep their configured instruction.
 - The job reads active, actionable promises from the owner’s retained chat evidence. It leaves quiet, incomplete and stale results without a commitment card. It rechecks the current schedule, commitment and cited owner messages when saving. The saved message is keyed by owner and target local day. It consumes neither morning briefing eligibility nor Pulse admission, and has no phone delivery leg.
+- The Calendar pass checks recurring exceptions updated in the past 30 days on the configured owner calendar. A current provider event read must confirm the original occurrence and, for moves, its replacement date. An unavailable, incomplete or changed result stays quiet. The Calendar card has its own daily publication key and preserves Pulse eligibility. The legacy prompt still covers other Calendar and mail inputs.
 
 ## 3. Sources
 
@@ -88,6 +89,8 @@ There is no news source. `web.search` is registered as `autonomous` (`packages/t
 - Overlaps are not a moment kind; only the briefing mentions them.
 
 ### 4.2 Daily briefing (`packages/core/src/workflow/briefing.ts`)
+
+- **Private T−21 gift idea.** A confirmed birthday and a manually saved People preference can ground one private card 21 owner-local days before the birthday. The local mapping covers watercolor painting and birdwatching. A current “No gifts” note withholds the idea. The briefing saves the card reference and a person/year receipt together. Reopening the briefing resolves the current source and removes the idea if its source has changed.
 
 - A wake or cron occurrence can publish on its intended owner-local date. If the worker resumes on a later day, it records the unpublished occurrence as aborted. A previously committed briefing remains available through its original receipt. When the scheduler itself misses a day, the next sweep advances to the current day’s slot without consuming that day’s early wake.
 

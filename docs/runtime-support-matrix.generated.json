@@ -2,10 +2,10 @@
   "format": 1,
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
-    "packages/config/src/index.ts": "bd4479e41b8193f2015a0d47cdd96807521ce8e642c41ccc4e6b5897c9abe527",
-    "apps/agent/src/deps.ts": "26a68d1c94562a103fa4eb7fbdb2deac2546202b5cb75c81e8df9f44bca4b2d6",
+    "packages/config/src/index.ts": "2fdc77abb8d253869cd48e3ce6901d4e5d8b9121f02355f37929bddfaad76c6d",
+    "apps/agent/src/deps.ts": "39a05b65da05e93dd3fbbd6ef365ce98e41c178d7d1801d77a1daa673bc47b52",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "2381bc0bd32e593c73d7e9eac750d84a5e2de2f497d56be314e88b60bd3fd495",
+    "apps/web/lib/server.ts": "019bf126f49ae0f684c2896bbaff25f0c21e50254e3658a0879d3e2091bc4c0a",
     "apps/web/proxy.ts": "91a2d0fdfc9331e7b38f5baacb3798fb3ebfe4aec43d45dff340d181feab759b",
     "packages/db/drizzle/meta/_journal.json": "e29f8cf5984d6bfcef855743f641c3e5d7c2d6a6f7e5a620c1712badf6e5d01e",
     "infra/gcp/release-contracts.json": "e7f6f2736b7bdafe6416be55e3181b17f97fb78242410d226a0d5863d4d801a8"
@@ -403,7 +403,7 @@
     },
     "apps/web/app/api/mobile/v1/people/[id]/route.ts": {
       "methods": ["GET"],
-      "sha256": "e107697b579dfecfec278670fccb703bea3810f5764f4943c3efa40e8a7809b6"
+      "sha256": "07de978816d85669b1cb7b8961501f6e3ed1b67f057ba2e9b963d89f8f27507d"
     },
     "apps/web/app/api/mobile/v1/people/route.ts": {
       "methods": ["GET"],

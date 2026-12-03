@@ -10,11 +10,13 @@ import {
   TOMORROW_CHECK_SCHEDULE,
 } from '@assistant/persistence';
 import { ownerDateTime, truncateAtBoundary } from '../owner-text.js';
+import { type EveningCalendarReader, eveningCalendarCard } from './evening-calendar.js';
 
 const COMMITMENT_READ_LIMIT = 60;
 
 export async function runEveningLookAhead(
   deps: Pick<ExecutionPersistence, 'executionContext' | 'ownerContext'> & {
+    calendarReader?: EveningCalendarReader;
     observationFence(agentId: string): Promise<string | null>;
     publish(input: OwnerNoticeDecisionFenceInput): Promise<OwnerNoticeDecisionFenceResult>;
   },
@@ -48,6 +50,27 @@ export async function runEveningLookAhead(
   if (ownerLocalDay(owner.timezone, occurrence) !== day)
     return 'evening: unavailable (expired occurrence)';
   const tomorrow = nextCivilDay(day);
+  const schedule = { scheduleId: payload.scheduleId, timeZone: owner.timezone, tomorrow };
+  if (deps.calendarReader) {
+    try {
+      const fence = await deps.observationFence(agentId);
+      const card = await eveningCalendarCard(deps.calendarReader, schedule, now, agentId);
+      if (card)
+        await deps.publish({
+          agentId,
+          taskId: task.id,
+          now,
+          observationFence: fence,
+          evening: { ...schedule, calendar: true },
+          suggestionSourceRefs: [],
+          requiredSuggestionSourceRefs: [],
+          securityIncidents: [],
+          ...card,
+        });
+    } catch {
+      // An unavailable provider read or write must not block the commitment pass.
+    }
+  }
 
   let observationFence: string | null;
   let rows: Records['commitments'][];
@@ -82,9 +105,7 @@ export async function runEveningLookAhead(
       now,
       observationFence,
       evening: {
-        scheduleId: payload.scheduleId,
-        timeZone: owner.timezone,
-        tomorrow,
+        ...schedule,
         commitment: candidate,
       },
       suggestionSourceRefs: [],

@@ -639,6 +639,14 @@ struct PersonCardScreen: View {
     @ViewBuilder
     private func cardContent(_ card: PersonCard) -> some View {
         identity(card)
+        NavigationLink {
+            PersonAgendaScreen(personId: personId, connectionVersion: model.activityConnectionVersion)
+        } label: {
+            Label("Next two weeks", systemImage: "calendar")
+        }
+        .buttonStyle(AssistantActionButtonStyle(kind: .secondary, fillsWidth: true))
+        .accessibilityIdentifier("assistant.person.next-two-weeks")
+
         if card.birthday != nil || !card.howWeMet.isEmpty {
             VStack(alignment: .leading, spacing: AssistantTheme.cardContentSpacing) {
                 if let birthday = card.birthday {
@@ -823,3 +831,136 @@ extension PeopleView {
     @MainActor static func visualReviewConnections() -> AnyView { AnyView(PeopleConnectionsScreen()) }
 }
 #endif
+
+private struct PersonAgendaScreen: View {
+    @Environment(AppModel.self) private var model
+    let personId: String
+    let connectionVersion: Int
+    @State private var anchor = Date()
+    @State private var timeZone: String?
+    @State private var result: PersonAgenda?
+    @State private var message: String?
+    @State private var loading = false
+
+    var body: some View {
+        List {
+            if model.activityConnectionVersion != connectionVersion {
+                Text("Open this person again to load their agenda.")
+            } else if let result {
+                agenda(result)
+            } else if let message {
+                Text(message)
+                Button("Try again") { Task { await load() } }
+                    .disabled(loading)
+            } else {
+                ProgressView("Loading agenda")
+            }
+        }
+        .navigationTitle("Next two weeks")
+        .navigationBarTitleDisplayMode(.inline)
+        .assistantSubmenuChrome()
+        .task { await load() }
+        .refreshable { await load() }
+    }
+
+    @ViewBuilder
+    private func agenda(_ result: PersonAgenda) -> some View {
+        Section {
+            Text(result.name).font(.headline)
+            if !result.relationship.isEmpty {
+                Text(result.relationship).foregroundStyle(.secondary)
+            }
+            Text("\(dayLabel(result.range.startDay)) – \(dayLabel(result.range.endDay))")
+        }
+        Section("Agenda") {
+            if result.calendar.state == .unavailable {
+                Text("Calendar unavailable for this person.")
+            } else {
+                ForEach(result.calendar.events) { event in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(event.title)
+                        Text(eventDate(event, timeZone: result.range.timeZone))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if result.calendar.state == .partial {
+                    Text("Some calendar results could not be checked.")
+                }
+                if result.calendar.unresolved {
+                    Text("Some events could not be linked to a person.")
+                }
+                if result.calendar.state == .complete && !result.calendar.unresolved &&
+                    result.calendar.events.isEmpty {
+                    Text("No events linked to \(result.name) for these dates.")
+                }
+            }
+        }
+        Section("Occasions") {
+            if result.occasions.state == .unavailable {
+                Text("Saved occasions are unavailable.")
+            } else if result.occasions.items.isEmpty {
+                Text("No saved occasions for these dates.")
+            } else {
+                ForEach(result.occasions.items) { item in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.label.isEmpty ? item.kind.sentenceCaseIdentifier : item.label)
+                        Text(dayLabel(item.day))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        Section("Open items") {
+            Text("Open items aren’t linked to this person yet.")
+        }
+    }
+
+    private func load() async {
+        guard !loading, model.activityConnectionVersion == connectionVersion else { return }
+        loading = true
+        result = nil
+        message = nil
+        defer { loading = false }
+        do {
+            let value = try await model.loadPersonAgenda(id: personId, anchor: anchor, timeZone: timeZone)
+            timeZone = value.range.timeZone
+            result = value
+            message = nil
+        } catch {
+            result = nil
+            if case APIError.server(status: 404, message: _) = error {
+                message = "This person is unavailable."
+            } else {
+                message = "Couldn’t load this person’s agenda."
+            }
+        }
+    }
+
+    private func dayLabel(_ day: String) -> String {
+        let utc = TimeZone(secondsFromGMT: 0) ?? .current
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.timeZone = utc
+        parser.dateFormat = "yyyy-MM-dd"
+        guard let date = parser.date(from: day) else { return day }
+        let formatter = DateFormatter()
+        formatter.timeZone = utc
+        formatter.dateStyle = .medium
+        return formatter.string(from: date)
+    }
+
+    private func eventDate(_ event: PersonAgenda.CalendarResult.Event, timeZone: String) -> String {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let start = parser.date(from: event.start) else { return event.start }
+        let formatter = DateFormatter()
+        formatter.timeZone = TimeZone(identifier: timeZone)
+        formatter.dateStyle = .medium
+        if event.allDay { return "\(formatter.string(from: start)) · All day" }
+        formatter.timeStyle = .short
+        guard let end = parser.date(from: event.end) else { return formatter.string(from: start) }
+        return formatter.string(from: start) + " – " + formatter.string(from: end)
+    }
+}
