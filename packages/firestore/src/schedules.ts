@@ -29,6 +29,7 @@ import {
   scheduleMatches,
   scheduleTime,
   type TaskCreateResult,
+  updateSavedNewsBriefingConsent,
   validateScheduleCreate,
   WEEKLY_REVIEW_TEMPLATE_KEY,
 } from '@assistant/persistence';
@@ -359,6 +360,39 @@ export class FirestoreScheduleRepository
     if (scheduleId && row?.id !== scheduleId) return null;
     const grant = newsSearchFromTemplate(row?.taskTemplate);
     return grant && !row?.enabled ? { ...grant, ownerScope: null } : grant;
+  }
+
+  async setSavedNewsBriefingConsent(
+    ...[agentId, searchRevision, priorConsentRevision, consent]: Parameters<
+      SavedNewsSearchRepository['setSavedNewsBriefingConsent']
+    >
+  ) {
+    const name = SAVED_NEWS_SEARCH;
+    const keyRef = this.store.doc('scheduleNames', scheduleNameKey(agentId, name));
+    return this.store.db.runTransaction(async (tx) => {
+      const key = await tx.get(keyRef);
+      const id = key.get('scheduleId');
+      if (typeof id !== 'string' || key.get('agentId') !== agentId || key.get('name') !== name)
+        return false;
+      const ref = this.store.doc('schedules', id);
+      const snapshot = await tx.get(ref);
+      await assertPrivacyErasureInactiveInTransaction(tx, this.store, agentId);
+      if (!snapshot.exists) return false;
+      const row = decodeSchedule(snapshot.data());
+      if (row.id !== id || row.agentId !== agentId || row.name !== name) return false;
+      const grant = updateSavedNewsBriefingConsent(
+        row,
+        searchRevision,
+        priorConsentRevision,
+        consent,
+      );
+      if (!grant) return false;
+      tx.update(ref, {
+        taskTemplate: { ...(row.taskTemplate as object), newsSearch: grant },
+        updatedAt: this.store.now(),
+      });
+      return true;
+    });
   }
 
   async saveNewsSearch(

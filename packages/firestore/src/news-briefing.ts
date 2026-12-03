@@ -1,5 +1,8 @@
 import {
   briefingMessageKey,
+  briefingQueryEvidence,
+  briefingQueryGrant,
+  briefingQueryOccurrenceRange,
   DAILY_BRIEFING,
   type NewsBriefingFence,
   type NewsBriefingRequest,
@@ -9,6 +12,7 @@ import {
   newsSourceAuthorityHash,
   previousNewsOccurrences,
   type Records,
+  SAVED_NEWS_SEARCH,
   savedBriefingMatches,
   savedNewsStories,
 } from '@assistant/persistence';
@@ -30,7 +34,7 @@ export async function readFirestoreNewsClaim(
   const [owners, schedules, profileSnap, taskSnap, state] = await Promise.all([
     tx ? tx.get(ownersQuery) : ownersQuery.get(),
     tx ? tx.get(schedulesQuery) : schedulesQuery.get(),
-    tx ? tx.get(profileRef) : profileRef.get(),
+    request.source === 'query' ? null : tx ? tx.get(profileRef) : profileRef.get(),
     tx ? tx.get(taskRef) : taskRef.get(),
     passkey ? new FirestoreOwnerAuthRepository(store).state(tx) : null,
   ]);
@@ -47,30 +51,57 @@ export async function readFirestoreNewsClaim(
   const owner = decodeRecord<Records['agents']>(ownerSnap.data());
   const schedule = decodeRecord<Records['schedules']>(scheduleSnap.data());
   if (scheduleSnap.id !== documentKey(schedule.id)) return null;
-  const profile = decodeRecord<NewsProfile | undefined>(profileSnap.data());
   const task = decodeRecord<Records['tasks'] | undefined>(taskSnap.data());
-  const date = newsClaimDate({ request, task, schedule, owner, now: store.now() });
-  if (
-    !date ||
-    !profile ||
-    profile.agentId !== owner.id ||
-    profile.revision !== request.revision ||
-    (passkey && !state?.claimedAt)
-  )
+  const now = store.now();
+  const date = newsClaimDate({ request, task, schedule, owner, now });
+  if (!date || !task || (passkey && !state?.claimedAt)) return null;
+  const base = { date, owner, scheduleId: schedule.id, lockedUntil: task.lockedUntil };
+  const ownerEpoch = state?.claimedAt
+    ? { claimedAt: +state.claimedAt, generation: state.sessionGeneration }
+    : null;
+  if (request.source === 'query') {
+    const searchSchedules = store
+      .collection('schedules')
+      .where('name', '==', SAVED_NEWS_SEARCH)
+      .limit(2);
+    const rows = await (tx ? tx.get(searchSchedules) : searchSchedules.get());
+    const row = rows.docs[0];
+    if (rows.size !== 1 || !row) return null;
+    const searchSchedule = decodeRecord<Records['schedules']>(row.data());
+    const grant = briefingQueryGrant(searchSchedule, request, now);
+    if (!grant || row.id !== documentKey(searchSchedule.id)) return null;
+    const { from, until } = briefingQueryOccurrenceRange(searchSchedule.id, now);
+    const searchTasks = store
+      .collection('tasks')
+      .where('externalEventId', '>=', from)
+      .where('externalEventId', '<=', until)
+      .orderBy('externalEventId', 'desc')
+      .limit(1);
+    const result = await (tx ? tx.get(searchTasks) : searchTasks.get());
+    const latest = result.docs[0];
+    if (!latest) return null;
+    const searchTask = decodeRecord<Records['tasks']>(latest.data());
+    if (latest.id !== documentKey(searchTask.id) || searchTask.agentId !== owner.id) return null;
+    const callsQuery = store.collection('toolCalls').where('taskId', '==', searchTask.id).limit(3);
+    const callRows = await (tx ? tx.get(callsQuery) : callsQuery.get());
+    const calls = callRows.docs.map((doc) => decodeRecord<Records['toolCalls']>(doc.data()));
+    if (calls.some((call, index) => callRows.docs[index]?.id !== documentKey(call.id))) return null;
+    const query = briefingQueryEvidence(grant, searchSchedule.id, searchTask, calls);
+    return query
+      ? {
+          ...base,
+          query,
+          fence: { ...request, authorityHash: query.authorityHash, passkey: ownerEpoch },
+        }
+      : null;
+  }
+  const profile = decodeRecord<NewsProfile | undefined>(profileSnap?.data());
+  if (!profile || profile.agentId !== owner.id || profile.revision !== request.revision)
     return null;
   const authorityHash = newsSourceAuthorityHash(profile);
   if (!authorityHash) return null;
-  const fence: NewsBriefingFence = {
-    ...request,
-    authorityHash,
-    passkey: state?.claimedAt
-      ? {
-          claimedAt: +state.claimedAt,
-          generation: state.sessionGeneration,
-        }
-      : null,
-  };
-  return { fence, date, owner, scheduleId: schedule.id, lockedUntil: task?.lockedUntil };
+  const fence: NewsBriefingFence = { ...request, authorityHash, passkey: ownerEpoch };
+  return { ...base, fence, query: null };
 }
 
 export async function previousFirestoreNews(

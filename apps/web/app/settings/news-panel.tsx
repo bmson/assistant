@@ -166,6 +166,7 @@ type SavedNewsSearchView = {
   count: number;
   revision: string;
   enabled: boolean;
+  briefingConsent?: { revision: string; enabled: boolean };
 };
 
 function SavedNewsSearch({
@@ -246,6 +247,31 @@ function SavedNewsSearch({
                 disabled={disabled}
               >
                 {search.enabled ? 'Withdraw search permission' : 'Approve this exact search'}
+              </button>
+            </form>
+          )}
+          {search?.enabled && (
+            <form action={action} className="grid gap-2">
+              <input type="hidden" name="revision" value={search.revision} />
+              <input
+                type="hidden"
+                name="briefingRevision"
+                value={search.briefingConsent?.revision ?? ''}
+              />
+              <p className="text-sm text-muted">
+                When this search finds a matching article, the next morning briefing can show one.
+                Turn this off to stop using articles from this search in future briefings.
+              </p>
+              <button
+                type="submit"
+                name="command"
+                value={search.briefingConsent?.enabled ? 'briefing-off' : 'briefing-on'}
+                className={btn.outline}
+                disabled={disabled}
+              >
+                {search.briefingConsent?.enabled
+                  ? 'Stop using this search in my briefing'
+                  : 'Include a matching article in my next morning briefing'}
               </button>
             </form>
           )}
