@@ -1,10 +1,17 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { admittedBillEmailEvidence } from './bill-email-evidence.js';
+import {
+  type InvitationSignal,
+  invitationSignalFields,
+  invitationSignalId,
+  validInvitationSignal,
+} from './invitation-signal.js';
 import type { Records } from './records.js';
+import { extractRenewalEvidence, renewalEvidenceFields } from './renewal-email.js';
 import { extractDeliveryEmailEvidence } from './rescheduled-delivery.js';
 
-type SignalFields = {
+export type SignalFields = {
   version: 1;
   id: string;
   agentId: string;
@@ -32,7 +39,15 @@ export type DeliverySignal = SignalFields & {
   replaces: string | null;
 };
 
-export type Signal = BillSignal | DeliverySignal;
+const renewalSignalFields = {
+  kind: z.literal('renewal'),
+  issuer: z.string().min(1).max(320),
+  ...renewalEvidenceFields,
+};
+
+export type RenewalSignal = SignalFields & z.infer<z.ZodObject<typeof renewalSignalFields>>;
+
+export type Signal = BillSignal | DeliverySignal | InvitationSignal | RenewalSignal;
 
 const signalId = z.string().regex(/^[a-f0-9]{64}$/);
 const signalInstant = z.string().datetime({ precision: 3 });
@@ -66,21 +81,29 @@ const storedSignal = z.discriminatedUnion('kind', [
     signatureRequired: z.boolean().nullable(),
     replaces: signalId.nullable(),
   }),
+  signalFields.extend(invitationSignalFields),
+  signalFields.extend(renewalSignalFields),
 ]);
 
 export function parseSignal(value: unknown): Signal {
   const signal = storedSignal.parse(value);
   const expectedId =
-    signal.kind === 'delivery'
-      ? deliverySignalId(signal)
-      : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
+    signal.kind === 'invitation'
+      ? invitationSignalId(signal)
+      : signal.kind === 'delivery'
+        ? deliverySignalId(signal)
+        : signal.kind === 'renewal'
+          ? renewalSignalId(signal)
+          : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
   if (
     signal.id !== expectedId ||
     JSON.stringify(signal.subjectPersonIds) !==
       JSON.stringify([...new Set(signal.subjectPersonIds)].sort()) ||
     (signal.validTo === null) !== (signal.supersededBy === null) ||
     (signal.validTo !== null && signal.validTo <= signal.validFrom) ||
-    (signal.kind === 'payment' && signal.supersededBy !== null) ||
+    ((signal.kind === 'payment' || signal.kind === 'renewal') && signal.supersededBy !== null) ||
+    (signal.kind === 'renewal' && !validRenewalSignal(signal)) ||
+    (signal.kind === 'invitation' && !validInvitationSignal(signal)) ||
     (signal.kind === 'delivery' &&
       (signal.at !== deliveryDayKey(signal.deliveryDate) ||
         signal.previousDeliveryDate === signal.deliveryDate ||
@@ -184,7 +207,8 @@ export function planSignalWrite(
       throw new Error('Bill already superseded');
   }
 
-  if (existing?.kind === 'delivery') throw new Error('Conflicting replay for signal');
+  if (existing && existing.kind !== 'bill' && existing.kind !== 'payment')
+    throw new Error('Conflicting replay for signal');
   if (existing) {
     // Equivalent evidence retains the first admitted source and validity. JSONB can reorder keys.
     const matches = [
@@ -336,4 +360,65 @@ export function planDeliveryAdmission(signal: DeliverySignal, history: readonly 
     next: { ...next, id },
     close: { ...prior, validTo: next.validFrom, supersededBy: id },
   };
+}
+
+function renewalSignalId(signal: RenewalSignal): string {
+  return signalHash([signal.agentId, 'renewal', signal.sourceRefs[0].id]);
+}
+
+function validRenewalSignal(signal: RenewalSignal): boolean {
+  const { evidence, previousAmountMinor, newAmountMinor, amountChangeMinor } = signal;
+  return (
+    signal.at === `${signal.renewalDate}T00:00:00.000Z` &&
+    (signal.statementDate === null) === (evidence.statementDate === null) &&
+    (signal.effectiveDate === null) === (evidence.effectiveDate === null) &&
+    (signal.cadence === null) === (evidence.cadence === null) &&
+    (signal.currency === null) === (newAmountMinor === null) &&
+    (previousAmountMinor === null) === (evidence.priceChange === null) &&
+    (newAmountMinor === null) ===
+      (evidence.priceChange === null && evidence.renewalPrice === null) &&
+    (amountChangeMinor === null ||
+      (signal.cadence !== null &&
+        previousAmountMinor !== null &&
+        newAmountMinor !== null &&
+        amountChangeMinor === newAmountMinor - previousAmountMinor))
+  );
+}
+
+export function prepareRenewalSignal(
+  row: Partial<Records['emailIngest']>,
+  canonicalText: string,
+  sourceId: string,
+): RenewalSignal | null {
+  const { agentId, fromEmail, providerReceivedAt, emailContentProvenance: provenance } = row;
+  if (
+    row.ingestMode !== 'direct' ||
+    row.authenticated !== true ||
+    (row.contentTrust !== 'owner' && row.contentTrust !== 'known') ||
+    !agentId ||
+    !fromEmail ||
+    fromEmail.length > 320 ||
+    !sourceId ||
+    !provenance ||
+    !(providerReceivedAt instanceof Date) ||
+    !Number.isFinite(providerReceivedAt.getTime())
+  )
+    return null;
+  const evidence = extractRenewalEvidence(canonicalText, provenance);
+  if (!evidence) return null;
+  const signal: RenewalSignal = {
+    ...evidence,
+    version: 1,
+    id: '',
+    agentId,
+    kind: 'renewal',
+    issuer: fromEmail.toLowerCase(),
+    subjectPersonIds: [agentId],
+    sourceRefs: [{ kind: 'email', id: sourceId }],
+    at: `${evidence.renewalDate}T00:00:00.000Z`,
+    validFrom: providerReceivedAt.toISOString(),
+    validTo: null,
+    supersededBy: null,
+  };
+  return { ...signal, id: renewalSignalId(signal) };
 }

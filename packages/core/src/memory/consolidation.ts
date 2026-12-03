@@ -24,6 +24,7 @@ import {
   type OwnerCardCompilationInput,
   type OwnerCardCompilationRepository,
   type OwnerContextRepository,
+  validBirthdayDate,
 } from '@assistant/persistence';
 import { and, asc, eq, gt, inArray, isNull, notInArray, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -892,6 +893,7 @@ export async function runMemoryConsolidation(
       const occasionContactId = entity.subjectContactId;
       if (!occasionContactId) continue;
       for (const occ of outcome.object.occasions ?? []) {
+        if (occ.kind === 'birthday' && !validBirthdayDate(occ, new Date())) continue;
         try {
           const occasionOwnerId = facts[0]?.agentId;
           if (!occasionOwnerId) throw new Error('Consolidation occasion has no owner');
@@ -917,7 +919,7 @@ export async function runMemoryConsolidation(
                 quarantined: false,
                 source: 'consolidation',
               });
-              if (derivedSources.length)
+              if (derivedSources.length && !result.occasion.ownerConfirmed)
                 await tx
                   .insert(occasionImportLineage)
                   .values(
