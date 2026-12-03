@@ -45,7 +45,7 @@ final class MobileControlsUITests: XCTestCase {
         try launch(app, fixture: "noticing-cap")
 
         let noticing = app.buttons["Noticing"]
-        let field = app.textFields["Maximum routine alerts per day"]
+        let field = app.textFields["assistant.noticing.dailyAlertLimit"]
         let save = app.buttons["Save daily alert limit"]
         let remove = app.buttons["Remove limit"]
         let reads = app.staticTexts["fixture.daily-cap.reads"]
@@ -55,10 +55,14 @@ final class MobileControlsUITests: XCTestCase {
             try require(XCTWaiter.wait(for: [expectation], timeout: waitBudget()) == .completed,
                         "Opening Noticing did not fetch the saved limit", app)
         }
-        func reveal(_ item: XCUIElement) throws {
+        func reveal(_ item: XCUIElement, scrollingBack: Bool = false) throws {
             for _ in 0..<4 {
                 if item.isHittable { return }
-                app.swipeUp()
+                if scrollingBack {
+                    app.swipeDown(velocity: .slow)
+                } else {
+                    app.swipeUp(velocity: .slow)
+                }
             }
             try require(item.isHittable, "Daily alert limit control is unavailable", app)
         }
@@ -72,6 +76,12 @@ final class MobileControlsUITests: XCTestCase {
         func text(_ label: String) -> XCUIElement {
             app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
         }
+        func expectFeedback(_ label: String) throws {
+            let feedback = text(label)
+            try require(feedback.waitForExistence(timeout: waitBudget()),
+                        "Daily alert limit did not report \(label)", app)
+            try reveal(feedback)
+        }
 
         try open()
         try expectRead("1")
@@ -82,21 +92,23 @@ final class MobileControlsUITests: XCTestCase {
         if done.isHittable { done.tap() }
         try reveal(save)
         save.tap()
-        let rejected = text("The server rejected the change")
-        try reveal(rejected)
+        try expectFeedback("The server rejected the change")
         try require(field.value as? String == "4", "Rejection must keep the draft", app)
+        try require(text("Routine alerts paused").exists, "Rejection must preserve the saved legacy limit", app)
         try capture(app, "daily-cap-rejected-draft")
-        try reveal(save)
+        try reveal(save, scrollingBack: true)
         save.tap()
-        try reveal(text("Daily alert limit saved."))
+        try expectFeedback("Daily alert limit saved.")
 
         close()
         try open()
         try expectRead("2")
-        try require(field.value as? String == "4", "Reopening must show the saved cap", app)
+        try require(field.value as? String == "4" && text("Saved limit, 4").exists,
+                    "Reopening must show the saved cap", app)
+        try capture(app, "daily-cap-saved-and-reopened")
         try reveal(remove)
         remove.tap()
-        try reveal(text("Daily alert limit removed."))
+        try expectFeedback("Daily alert limit removed.")
         close()
         try open()
         try expectRead("3")

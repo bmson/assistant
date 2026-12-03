@@ -4,6 +4,10 @@ import type {
   CalendarOccurrenceSource,
   CalendarOwnerParticipation,
 } from '@assistant/persistence';
+import {
+  parseCalendarSubjectAttribution,
+  parseCalendarUsualDriverPreference,
+} from '@assistant/persistence/calendar-household-day';
 import type { ResolvedReadIntent } from './active-read-intent.js';
 import { calendarAgendaCards, calendarAgendaScopedEvidence } from './calendar-agenda.js';
 import { calendarSourceDateLabel, calendarWindowMembership } from './calendar-read-window.js';
@@ -101,8 +105,17 @@ function ownerParticipation(value: unknown): CalendarOwnerParticipation | undefi
   };
 }
 
-function calendarOccurrenceSource(event: RecordValue): CalendarOccurrenceSource {
+function calendarOccurrenceSource(event: RecordValue): CalendarOccurrenceSource & {
+  subjectAttribution?: NonNullable<ReturnType<typeof parseCalendarSubjectAttribution>>;
+  usualDriverPreference?: NonNullable<ReturnType<typeof parseCalendarUsualDriverPreference>>;
+} {
+  const subjectAttribution = parseCalendarSubjectAttribution(event.subjectAttribution);
+  const preference = parseCalendarUsualDriverPreference(event.usualDriverPreference);
   return {
+    ...(subjectAttribution ? { subjectAttribution } : {}),
+    ...(preference && preference.calendarId === string(event.calendarId)
+      ? { usualDriverPreference: preference }
+      : {}),
     ...(string(event.calendarId) ? { calendarId: string(event.calendarId) } : {}),
     ...(string(event.calendar) ? { calendar: string(event.calendar) } : {}),
     ...(string(event.calendarTimeZone) ? { calendarTimeZone: string(event.calendarTimeZone) } : {}),
