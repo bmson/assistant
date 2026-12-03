@@ -13,6 +13,10 @@ export {
   readPostgresGroundedBill,
   readPostgresGroundedBillNomination,
 } from './bill-email-evidence.js';
+export {
+  lockPostgresBirthdayGiftPreferences,
+  readPostgresBirthdayGift,
+} from './birthday-gift-idea.js';
 export { readPostgresBriefingHealth, readPostgresSavedBriefing } from './briefing-watchdog.js';
 export { resumePostgresBudgetWakes, updatePostgresBudgetCaps } from './budget-caps-repository.js';
 export { recordPostgresCalendarRecovery } from './calendar-recovery-repository.js';
