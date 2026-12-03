@@ -402,6 +402,7 @@ async function projectBirthdayGifts(
       const existing = persistedParts(row) as Array<{
         type?: unknown;
         data?: Record<string, unknown>;
+        birthdayGiftPlan?: boolean;
       } | null>;
       const stored = existing.filter((part) => part?.type === birthdayGiftPartType);
       if (!stored.length) return row;
@@ -433,7 +434,10 @@ async function projectBirthdayGifts(
             ? { ...part, data: { ...part.data, sections: [...part.data.sections, section] } }
             : part,
         );
-      } else if (!row.text.trim()) {
+      } else {
+        parts = parts.filter((part) => part?.birthdayGiftPlan !== true);
+      }
+      if (!idea && !row.text.trim()) {
         parts = parts.filter(
           (part) =>
             part?.type !== 'text' &&
