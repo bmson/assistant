@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import {
   type EstimatedCostRuntimeProviderSource,
   validateEstimatedCostRuntimeProviderSource,
@@ -196,4 +197,11 @@ export function createInstallationStore(input: {
     input.databaseId ?? '(default)',
     input.estimatedCostProviderSource,
   );
+}
+
+/** The shared document identity for each owner and moment key. */
+export function proactiveMomentDocumentId(agentId: string, key: string): string {
+  return `pulse-moment:${createHash('sha256')
+    .update(JSON.stringify([agentId, key]))
+    .digest('hex')}`;
 }
