@@ -13,7 +13,7 @@ The feature is disabled by default and limited to development/test. It uses a se
 
 ## Local schema and recovery
 
-PostgreSQL migration 0153 adds `household_mail_consents` after C7’s exact 0152 checkpoint `d00bbc5bb3332c97b691540fd7f3840558a2034b`. Firestore keeps the separate installation-scoped `householdMailConsentRecords` collection. The migration starts with no grant or credential and leaves Calendar, school settings, and prior records intact.
+PostgreSQL migration 0153 adds `household_mail_consents` after C7’s exact 0152 checkpoint `828acf533a9dbfaef2a8d74aa4820e0e0025c73b`. Firestore keeps the separate installation-scoped `householdMailConsentRecords` collection. The migration starts with no grant or credential and leaves Calendar, school settings, and prior records intact.
 
 For initial local setup and after restoring an older backup, pause ingress, drain workers, set the queue to inert, and disable the mail preview. Select a fresh `GOOGLE_HOUSEHOLD_MAIL_EPOCH` outside the backup. Run `pnpm recovery:household-mail --owner <owner UUID>` in development or test against the allocator-owned loopback PostgreSQL database or a demo Firestore emulator installation. The command confirms the singleton owner, rejects epoch reuse, clears the restored mail grant and credential, and reads back the empty record. The Calendar recovery command and its epoch operate separately. Mail stays unavailable until its configured epoch matches the prepared record.
 

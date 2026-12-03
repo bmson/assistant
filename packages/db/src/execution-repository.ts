@@ -20,6 +20,7 @@ import { createPostgresGoalRuntimeRepository } from './goal-runtime-repository.j
 import { createPostgresGoogleCalendarConnectionRepository } from './google-calendar-connection-repository.js';
 import { createPostgresGraphRecallRepository } from './graph-recall-repository.js';
 import { createPostgresHistoryRecallRepository } from './history-recall-repository.js';
+import { readPostgresAcceptedHouseholdSuggestion } from './household-handoffs.js';
 import { assertPostgresInstallationOwner } from './installation-owner.js';
 import { createPostgresKnowledgeGraphSyncRepository } from './knowledge-graph-sync-repository.js';
 import { createPostgresMemorySupersedeRepository } from './memory-supersede-repository.js';
@@ -73,6 +74,7 @@ export function createPostgresExecutionPersistence(
     toolExecution: createPostgresToolExecutionRepository(db),
     executionContext: createPostgresExecutionContextRepository(db),
     executionJobs: createPostgresExecutionJobRepository(db),
+    readAcceptedHouseholdSuggestion: (input) => readPostgresAcceptedHouseholdSuggestion(db, input),
     executionEvidence: createPostgresExecutionEvidenceRepository(db),
     ownerContext: createPostgresOwnerContextRepository(db),
     ownerCardCompilation: createPostgresOwnerCardCompilationRepository(db),

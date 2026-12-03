@@ -1,4 +1,6 @@
 import type { BriefingDelivery } from './briefing-delivery.js';
+import type { GroundedBill, GroundedBillWindow } from './grounded-bill.js';
+import type { HouseholdHandoffPublication } from './household-handoff.js';
 import type { BirthdayReminder } from './occasion-reminders.js';
 /**
  * The owner's Notifications chat: where background work without a chat of its
@@ -56,15 +58,24 @@ export interface OwnerNoticeDecisionFenceInput {
   requiredSuggestionSourceRefs: readonly string[];
   deliveries?: readonly BriefingDelivery[];
   birthdayReminders?: readonly BirthdayReminder[];
+  groundedBill?: { bill: GroundedBill; window: GroundedBillWindow };
   securityIncidents: readonly { incidentId: string; revision: number }[];
+  householdHandoff?: HouseholdHandoffPublication;
 }
 
 export type OwnerNoticeDecisionFenceResult =
-  | { status: 'posted'; conversationId: string; messageId?: string; replayed?: boolean }
+  | {
+      status: 'posted';
+      conversationId: string;
+      messageId?: string;
+      replayed?: boolean;
+      householdHandoffPublished?: boolean;
+    }
   | {
       status: 'stale';
       inactiveBirthdayReminderKeys?: string[];
       inactiveSuggestionSourceRefs: string[];
       inactiveDeliveryKeys?: string[];
+      inactiveGroundedBill?: true;
       inactiveSecurityIncidents: Array<{ incidentId: string; revision: number }>;
     };

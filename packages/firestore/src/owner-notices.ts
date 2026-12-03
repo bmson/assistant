@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type {
   ApplicationConfirmationNoticeFence,
   EmailObserverEffectFence,
@@ -13,6 +13,10 @@ import {
   birthdayReminderReceiptField,
   briefingDeliveryFromSource,
   briefingMessageKey,
+  groundedBillMorning,
+  householdHandoffAction,
+  householdHandoffNoticePart,
+  householdHandoffPublicationCurrent,
   matchesApplicationConfirmationNoticeLineage,
   matchesPreparedEmailObserverClaim,
   parseSignal,
@@ -23,13 +27,22 @@ import { type DocumentSnapshot, Timestamp, type Transaction } from '@google-clou
 import { readFirestoreDeliveryText } from './briefing.js';
 import { readFirestoreSavedBriefing } from './briefing-watchdog.js';
 import { conversationDocument } from './conversation-document.js';
+import { readFirestoreGroundedBillNomination } from './grounded-bill.js';
 import { messageRecord } from './messages.js';
 import {
   assertPrivacyErasureGenerationInTransaction,
   privacyErasureIsActive,
   readPrivacyErasureFence,
 } from './privacy-erasure.js';
-import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
+import {
+  decodeRecord,
+  documentKey,
+  encodeRecord,
+  type InstallationStore,
+  proactiveMomentDocumentId,
+} from './store.js';
+
+import { newSuggestionRecord, suggestionIdFor } from './suggestions.js';
 
 type Conversation = Records['conversations'];
 
@@ -596,9 +609,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       const deliveryMoments: Records['proactiveMoments'][] = [];
       for (const delivery of input.deliveries ?? []) {
         const { momentKey } = delivery;
-        const id = `pulse-moment:${createHash('sha256')
-          .update(JSON.stringify([this.agentId, momentKey]))
-          .digest('hex')}`;
+        const id = proactiveMomentDocumentId(this.agentId, momentKey);
         const [signal, source, existing] = await Promise.all([
           tx.get(this.store.doc('signals', delivery.signalId)),
           tx.get(this.store.doc('emailIngest', delivery.ingestId)),
@@ -652,11 +663,69 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
         };
 
+      const grounded = input.groundedBill;
+      const groundedMoment = grounded
+        ? this.store.doc(
+            'proactiveMoments',
+            proactiveMomentDocumentId(this.agentId, grounded.bill.momentKey),
+          )
+        : null;
+      // Imported moments can have historical document IDs. The new claim still
+      // uses the same document ID as Pulse to serialize concurrent publication.
+      const priorGroundedMoments = grounded
+        ? await tx.get(
+            this.store
+              .collection('proactiveMoments')
+              .where('agentId', '==', this.agentId)
+              .where('momentKey', '==', grounded.bill.momentKey)
+              .limit(1),
+          )
+        : null;
+      const currentBill =
+        grounded && priorGroundedMoments?.empty
+          ? await readFirestoreGroundedBillNomination(
+              this.store,
+              this.agentId,
+              {
+                ...grounded.window,
+                now: this.store.now(),
+              },
+              tx,
+            )
+          : null;
       const destination = await this.prepareNoticeInTransaction(tx, input.taskId);
+      const handoff = input.householdHandoff;
+      const handoffRef = handoff
+        ? this.store.doc('suggestions', suggestionIdFor(this.agentId, handoff.sourceRef))
+        : null;
+      const [handoffPlan, handoffById, handoffBySource] =
+        handoff && handoffRef
+          ? await Promise.all([
+              tx.get(this.store.doc('householdHandoffs', this.agentId)),
+              tx.get(handoffRef),
+              tx.get(
+                this.store
+                  .collection('suggestions')
+                  .where('agentId', '==', this.agentId)
+                  .where('sourceRef', '==', handoff.sourceRef)
+                  .limit(1),
+              ),
+            ])
+          : [];
       // Sample the clock only after all source and destination reads have
       // completed. A delayed transaction read must not let an item expire
       // against a timestamp captured before that wait.
       const publicationNow = this.store.now();
+      if (
+        handoff &&
+        !householdHandoffPublicationCurrent(
+          handoffPlan?.data(),
+          this.agentId,
+          handoff,
+          publicationNow,
+        )
+      )
+        inactiveSuggestionSourceRefs.push(handoff.sourceRef);
       for (const row of pendingSuggestionWindows) {
         if (
           row.expiresAt <= publicationNow ||
@@ -664,20 +733,48 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         )
           inactiveSuggestionSourceRefs.push(row.sourceRef);
       }
-      if (inactiveSuggestionSourceRefs.length)
+      const inactiveGroundedBill =
+        grounded &&
+        (currentBill?.revision !== grounded.bill.revision ||
+          currentBill?.momentKey !== grounded.bill.momentKey ||
+          !groundedBillMorning({ ...grounded.window, now: publicationNow }));
+      if (inactiveSuggestionSourceRefs.length || inactiveGroundedBill)
         return {
+          ...(inactiveGroundedBill ? { inactiveGroundedBill: true } : {}),
           status: 'stale',
           inactiveSuggestionSourceRefs,
           inactiveSecurityIncidents,
         };
       const conversationId = destination.row.id;
+      const createdHandoff =
+        handoff && handoffRef && handoffById && !handoffById.exists && handoffBySource?.empty
+          ? newSuggestionRecord(
+              {
+                agentId: this.agentId,
+                conversationId,
+                sourceRef: handoff.sourceRef,
+                summary: 'Household driving',
+                proposedAction: householdHandoffAction,
+                origin: 'household_handoff',
+                expiresAt: handoff.deadline,
+              },
+              suggestionIdFor(this.agentId, handoff.sourceRef),
+              publicationNow,
+            )
+          : null;
+      if (createdHandoff && handoffRef) tx.create(handoffRef, encodeRecord(createdHandoff));
       const messageId =
         input.deduplicateBriefing && input.taskId ? briefingMessageKey(input.taskId) : randomUUID();
       this.appendNoticeInTransaction(tx, destination, {
         id: messageId,
         text: input.text,
         ...(input.taskId ? { taskId: input.taskId } : {}),
-        extraParts: input.extraParts ?? [],
+        extraParts: [
+          ...(input.extraParts ?? []),
+          ...(handoff && createdHandoff
+            ? [householdHandoffNoticePart(handoff, createdHandoff.id)]
+            : []),
+        ],
         now: publicationNow,
       });
       for (const source of reminders)
@@ -688,7 +785,26 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         tx.update(attention.ref, { deliveryStatus: 'accepted', updatedAt: publicationNow });
       for (const moment of deliveryMoments)
         tx.create(this.store.doc('proactiveMoments', moment.id), encodeRecord(moment));
-      return { status: 'posted', conversationId, messageId };
+      if (grounded && groundedMoment) {
+        tx.create(
+          groundedMoment,
+          encodeRecord({
+            id: groundedMoment.id,
+            agentId: this.agentId,
+            kind: 'bill-due',
+            momentKey: grounded.bill.momentKey,
+            summary: 'Invoice due this morning',
+            pinged: false,
+            deliveredAt: publicationNow,
+          } satisfies Records['proactiveMoments']),
+        );
+      }
+      return {
+        status: 'posted',
+        conversationId,
+        messageId,
+        ...(createdHandoff ? { householdHandoffPublished: true } : {}),
+      };
     });
   }
 

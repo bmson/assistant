@@ -9,6 +9,7 @@ import { homeWeatherSettings } from './home-weather.js';
 import { householdCalendarConsent } from './household-calendar-consent.js';
 import { householdHandoffRecord } from './household-handoff.js';
 import { householdMailConsent } from './household-mail-consent.js';
+import { isInvitationReplacement } from './invitation-signal.js';
 import {
   ownerCallGrantOperationMatchesSlot,
   parseOwnerCallGrantOperation,
@@ -1205,12 +1206,15 @@ export function validateMigrationReferences(
           next?.validFrom === signal.validTo &&
           (signal.kind === 'delivery'
             ? next?.kind === 'delivery' && isDeliveryReplacement(signal, next)
-            : next?.kind === 'payment' &&
-              next.agentId === signal.agentId &&
-              next.billIdentity === signal.billIdentity &&
-              next.amountMinor === signal.amountMinor &&
-              next.validFrom > signal.validFrom &&
-              JSON.stringify(next.subjectPersonIds) === JSON.stringify(signal.subjectPersonIds));
+            : signal.kind === 'invitation'
+              ? next?.kind === 'invitation' && isInvitationReplacement(signal, next)
+              : signal.kind === 'bill' &&
+                next?.kind === 'payment' &&
+                next.agentId === signal.agentId &&
+                next.billIdentity === signal.billIdentity &&
+                next.amountMinor === signal.amountMinor &&
+                next.validFrom > signal.validFrom &&
+                JSON.stringify(next.subjectPersonIds) === JSON.stringify(signal.subjectPersonIds));
         if (!valid) throw new Error('Invalid signal migration supersession');
       }
       if (signal.kind === 'delivery' && signal.replaces !== null) {
@@ -1218,6 +1222,16 @@ export function validateMigrationReferences(
         const prior = predecessor && portableSignal(predecessor);
         if (prior?.kind !== 'delivery' || prior.supersededBy !== signal.id)
           throw new Error('Invalid delivery migration predecessor');
+      }
+      if (signal.kind === 'invitation' && signal.replaces !== null) {
+        const predecessor = linked('signals', signal.replaces);
+        const prior = predecessor && portableSignal(predecessor);
+        if (
+          prior?.kind !== 'invitation' ||
+          prior.supersededBy !== signal.id ||
+          !isInvitationReplacement(prior, signal)
+        )
+          throw new Error('Invalid invitation migration predecessor');
       }
     }
     if (record.table === 'contacts') parseContactIdentityAuthority(record.data.identityAuthority);
