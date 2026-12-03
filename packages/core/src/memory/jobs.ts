@@ -108,6 +108,7 @@ export type CodeJobName =
   | 'email.extract'
   | 'reminder.notify'
   | 'briefing.compose'
+  | 'renewal.digest'
   | 'memory.consolidate'
   | 'memory.sweep_loops'
   | 'memory.graph_sync'
@@ -134,6 +135,7 @@ const CODE_JOBS: ReadonlySet<string> = new Set([
   'email.extract',
   'reminder.notify',
   'briefing.compose',
+  'renewal.digest',
   'memory.consolidate',
   'memory.sweep_loops',
   'memory.graph_sync',
@@ -185,6 +187,7 @@ const FIRESTORE_PORTABLE_CODE_JOBS: ReadonlySet<string> = new Set([
   'memory.consolidate',
   'memory.graph_sync',
   'briefing.compose',
+  'renewal.digest',
   'chat.segment',
   'ambient.refresh',
   'health.monitor',
@@ -286,6 +289,7 @@ export async function runCodeJob(
     importJobRepository?: ImportJobRepository;
     heartbeat?: () => Promise<void>;
     repairRepositoryReader?: RepairRepositoryReader;
+    renewalDigestJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
     /**
      * Supplied by the composition root: returns a completion summary when the
      * module owning this job is not installed. A job queued before its module
@@ -632,6 +636,12 @@ export async function runCodeJob(
         summary: pulseSummary(await runPulse(deps, { taskId: task.id, agentId: task.agentId })),
         pulseCompleted: true,
       };
+    }
+    case 'renewal.digest': {
+      await deps.heartbeat?.();
+      return deps.renewalDigestJob
+        ? deps.renewalDigestJob(task)
+        : { done: true, summary: 'Renewal digest unavailable' };
     }
     case 'briefing.compose': {
       await deps.heartbeat?.();

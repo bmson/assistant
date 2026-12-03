@@ -434,6 +434,7 @@ export async function runCodeJobPhase(
       // and mail prompt. Preserve that path even when this source is unavailable.
       await runEveningLookAhead(
         {
+          calendarReader: deps.eveningCalendarReader,
           executionContext:
             deps.persistence?.executionContext ?? createPostgresExecutionContextRepository(db),
           ownerContext: deps.persistence?.ownerContext ?? createPostgresOwnerContextRepository(db),
@@ -466,6 +467,7 @@ export async function runCodeJobPhase(
         calendarEventReader: deps.calendarEventReader,
         emailThreadReader: deps.emailThreadReader,
         repairRepositoryReader: deps.repairRepositoryReader,
+        renewalDigestJob: deps.renewalDigestJob,
         calendarCancellationEnabled:
           job === 'briefing.compose' &&
           deps.dispatcher

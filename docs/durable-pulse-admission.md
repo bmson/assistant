@@ -129,3 +129,13 @@ Sources: [shared contract](../packages/persistence/src/pulse.ts),
 [Firestore notice seam](../packages/firestore/src/owner-notices.ts),
 [PostgreSQL cases](../packages/db/src/pulse-admission-repository.test.ts),
 [Firestore cases](../packages/firestore/src/pulse.test.ts).
+
+## Plan needs review dismissals in Activity
+
+Unfiltered Activity counts dismissed suggestions among Plan needs review notices
+delivered in the last 24 hours. A verified link requires the same owner,
+occurrence key, conversation, card and attached suggestion. A repeated
+delivery or decision contributes at most once. Older moments without a
+verifiable Chat attachment are outside the denominator. Activity distinguishes
+an empty cohort from a read that failed. Dismissal closes the suggested next
+step. Card usefulness and phone delivery are separate signals.
