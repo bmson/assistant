@@ -14,6 +14,7 @@ import {
   goals as goalsTable,
   messages,
   proactiveMoments,
+  readPostgresBirthdayGift,
   readPostgresEmailBillStatus,
   readPostgresGroundedBillNomination,
   readPostgresSavedBriefing,
@@ -24,8 +25,10 @@ import {
 } from '@assistant/db';
 import {
   admittedBillEmailEvidence,
+  type BirthdayGiftReference,
   type BriefingInputs,
   type BriefingRunOutcome,
+  birthdayGiftTarget,
   briefingDeliveryFromSource,
   type CalendarOccurrenceIdentity,
   type CalendarOwnerParticipation,
@@ -1397,6 +1400,27 @@ export async function runBriefing(
       agent.id,
       MAX_SECURITY_INCIDENTS,
     );
+    let giftIdea: BirthdayGiftReference | null = null;
+    if (opts.taskId && intendedDate) {
+      const birthdays = new Map<string, NonNullable<BriefingInputs['occasions']>>();
+      for (const row of inputs.occasions ?? []) {
+        if (row.kind !== 'birthday') continue;
+        const group = birthdays.get(row.contactId);
+        if (group) group.push(row);
+        else birthdays.set(row.contactId, [row]);
+      }
+      const targets = [...birthdays.values()]
+        .map((rows) => birthdayGiftTarget(rows, intendedDate))
+        .filter((target) => target !== null)
+        .sort((a, b) => a.contactId.localeCompare(b.contactId))
+        .slice(0, 8);
+      for (const target of targets) {
+        giftIdea = portable
+          ? ((await portable.notices.readBirthdayGift?.(agent.id, target, now)) ?? null)
+          : ((await readPostgresBirthdayGift(db, agent.id, target, now))?.reference ?? null);
+        if (giftIdea) break;
+      }
+    }
     const life = briefingLifeContext(inputs, now, agent.timezone);
     result.personalOccasions = life.occasions.length;
     result.openCommitments = life.commitments.length;
@@ -1684,7 +1708,12 @@ export async function runBriefing(
         outdoorEvents: outdoorEventCount,
         outdoorCoverageIncomplete,
       });
-    if (deliveries.length === 0 && !groundedBill && !hasOtherNews(securityCandidates.length)) {
+    if (
+      !giftIdea &&
+      !groundedBill &&
+      deliveries.length === 0 &&
+      !hasOtherNews(securityCandidates.length)
+    ) {
       result.outcome = quietOutcome;
       return result;
     }
@@ -1855,7 +1884,12 @@ export async function runBriefing(
         }),
       );
     }
-    if (deliveries.length === 0 && !groundedBill && !hasOtherNews(claimedSecurity.length)) {
+    if (
+      !giftIdea &&
+      !groundedBill &&
+      deliveries.length === 0 &&
+      !hasOtherNews(claimedSecurity.length)
+    ) {
       result.outcome = quietOutcome;
       return result;
     }
@@ -1934,10 +1968,12 @@ export async function runBriefing(
         noteLines: lines.length,
       });
     }
+    const fallbackLead = () =>
+      giftIdea && !groundedBill && !hasOtherNews(claimedSecurity.length)
+        ? ''
+        : briefingHeadline(result);
     let lead =
-      hasPrivateBooking || result.composedFallback
-        ? briefingHeadline(result)
-        : (draft as string).trim();
+      hasPrivateBooking || result.composedFallback ? fallbackLead() : (draft as string).trim();
 
     const ambient = await getAmbientBlock(portable?.ownerContext ?? db, agent.id, { now }).catch(
       () => undefined,
@@ -2052,7 +2088,7 @@ export async function runBriefing(
         ),
       ].join('\n\n');
     let body = buildBody();
-    if (!body) return result;
+    if (!body && !giftIdea) return result;
     const buildCard = (): BriefingCard => ({
       kind: 'briefing',
       id: `briefing-${opts.taskId ?? now.toISOString()}`,
@@ -2110,7 +2146,7 @@ export async function runBriefing(
       handoff = null;
       result.calendarConflicts = overlaps.conflictCount;
       result.composedFallback = true;
-      lead = briefingHeadline(result);
+      lead = fallbackLead();
     };
     let conversationId: string | null = null;
     let publicationReceipt: { messageId?: string; replayed?: boolean } | null = null;
@@ -2122,7 +2158,12 @@ export async function runBriefing(
       }
       if (handoff && !(await handoff.isPublicationCurrent().catch(() => false))) {
         discardHandoff();
-        if (deliveries.length === 0 && !groundedBill && !hasOtherNews(claimedSecurity.length)) {
+        if (
+          !giftIdea &&
+          !groundedBill &&
+          deliveries.length === 0 &&
+          !hasOtherNews(claimedSecurity.length)
+        ) {
           await settleSecurity('unknown');
           result.outcome = quietOutcome;
           return result;
@@ -2163,6 +2204,7 @@ export async function runBriefing(
           ...(opts.taskId ? { taskId: opts.taskId, deduplicateBriefing: true } : {}),
           extraParts: [...parts, ...deliveryParts()],
           ...(deliveries.length ? { deliveries } : {}),
+          ...(giftIdea ? { birthdayGift: giftIdea } : {}),
           ...(groundedBill && billWindow
             ? { groundedBill: { bill: groundedBill, window: billWindow } }
             : {}),
@@ -2199,6 +2241,7 @@ export async function runBriefing(
         break;
       }
 
+      if (publication.inactiveBirthdayGift) giftIdea = null;
       if (publication.inactiveGroundedBill) groundedBill = null;
       const inactiveDeliveries = new Set(publication.inactiveDeliveryKeys);
       deliveries = deliveries.filter((delivery) => !inactiveDeliveries.has(delivery.momentKey));
@@ -2234,7 +2277,12 @@ export async function runBriefing(
       result.upcoming = upcoming.length;
       result.bookingCancellations = cancelledBookingProposals.length;
       result.securityIncidents = claimedSecurity.length;
-      if (deliveries.length === 0 && !groundedBill && !hasOtherNews(claimedSecurity.length)) {
+      if (
+        !giftIdea &&
+        !groundedBill &&
+        deliveries.length === 0 &&
+        !hasOtherNews(claimedSecurity.length)
+      ) {
         result.outcome = quietOutcome;
         await settleSecurity(
           'unknown',
@@ -2246,11 +2294,11 @@ export async function runBriefing(
       // The old model lead may mention a now-dismissed source. Rebuild the
       // final card and plain-text fallback deterministically from what remains.
       result.composedFallback = true;
-      lead = briefingHeadline(result);
+      lead = fallbackLead();
       if (!outdoorCalendar) {
         sections = await buildSections();
         body = buildBody();
-        if (!body) return result;
+        if (!body && !giftIdea) return result;
         card = buildCard();
         parts[0] = { type: 'data-card', data: card };
       }

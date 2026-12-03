@@ -8,6 +8,7 @@ import type {
 import type { InvitationAdmission } from './invitation-email.js';
 import type { InvitationResponseCheckpoint, InvitationSignal } from './invitation-signal.js';
 import type { Records } from './records.js';
+import type { SchoolDeadlineAdmission } from './school-form-deadline.js';
 import type {
   SecurityIncidentAttentionCandidate,
   SecurityIncidentObservation,
@@ -407,6 +408,7 @@ export interface EmailAdmissionCommitInput {
   scoreClaimToken: string;
   source: EmailAdmissionSource;
   finalizedIngest: NewEmailIngest;
+  schoolDeadline?: SchoolDeadlineAdmission;
   invitation?: InvitationAdmission;
   trackReplyRequest?: true;
   observers: readonly EmailObserverIdentity[];

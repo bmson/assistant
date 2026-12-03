@@ -16,6 +16,7 @@ import type {
 } from '@assistant/persistence';
 import {
   activeAppointmentCommitmentId,
+  admittedSchoolDeadlineDate,
   appointmentCommitmentObservation,
   emailBookingKey,
   emailBookingObservationIsNewer,
@@ -38,9 +39,11 @@ import {
   planDeliveryAdmission,
   planInvitationAdmission,
   planInvitationResponse,
+  planSchoolDeadlineAdmission,
   prepareDeliverySignal,
   prepareInvitationObservation,
   prepareRenewalSignal,
+  prepareSchoolDeadline,
   readEmailReplyBinding,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
@@ -2592,6 +2595,44 @@ export function createPostgresEmailSyncRepository(
             sourceId = created!.id;
           }
         }
+        const school = prepareSchoolDeadline(
+          {
+            ...ingest,
+            emailContentProvenance:
+              input.finalizedIngest.emailContentProvenance ?? ingest.emailContentProvenance,
+          },
+          sourceText,
+          sourceId,
+          input.schoolDeadline,
+        );
+        const schoolChange = school
+          ? planSchoolDeadlineAdmission(
+              school,
+              (
+                await txDb
+                  .select({ record: signals.record })
+                  .from(signals)
+                  .where(
+                    and(
+                      eq(signals.agentId, input.agentId),
+                      eq(signals.kind, 'school-form-deadline'),
+                      sql`${signals.record}->>'formIdentity' = ${school.formIdentity}`,
+                    ),
+                  )
+              ).map(({ record }) => parseSignal(record)),
+            )
+          : null;
+        if (schoolChange) {
+          await txDb.insert(signals).values({ ...schoolChange.next, record: schoolChange.next });
+          if (schoolChange.close) {
+            await txDb
+              .update(signals)
+              .set({ record: schoolChange.close })
+              .where(
+                and(eq(signals.agentId, input.agentId), eq(signals.id, schoolChange.close.id)),
+              );
+          }
+        }
         const delivery = prepareDeliverySignal(ingest, sourceText, sourceId);
         if (delivery) {
           const history = await txDb
@@ -2769,6 +2810,10 @@ export function createPostgresEmailSyncRepository(
           .set({
             conversationId: sourceKind === 'message' ? input.source.message.conversationId : null,
             messagePersisted: sourceKind === 'message',
+            dates: [
+              ...(Array.isArray(ingest.dates) ? ingest.dates : []),
+              ...admittedSchoolDeadlineDate(schoolChange?.next),
+            ],
             pipelineStage: 'message_persisted',
             observerRegistrySnapshot: snapshot,
             observerRegistryHash: registryHash,
