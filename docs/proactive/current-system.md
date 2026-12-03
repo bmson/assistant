@@ -92,6 +92,8 @@ There is no news source. `web.search` is registered as `autonomous` (`packages/t
 
 - **Private T−21 gift idea.** A confirmed birthday and a manually saved People preference can ground one private card 21 owner-local days before the birthday. The local mapping covers watercolor painting and birdwatching. A current “No gifts” note withholds the idea. The briefing saves the card reference and a person/year receipt together. Reopening the briefing resolves the current source and removes the idea if its source has changed.
 
+- **Private gift thank-you.** In People, save a relationship note linked to the confirmed sender, for example “Gift from Avery Fixture arrived on 2031-12-31.” A morning briefing can prompt the owner to thank the sender through three owner-local days after the date. Correct or forget the original note if the arrival was canceled or recorded in error. The suggestion stays in the owner's briefing, and the saved receipt prevents another prompt for the same sender and date or for the same revised note. The Firestore reader depends on the repository's manual-relationship-note index.
+
 - A wake or cron occurrence can publish on its intended owner-local date. If the worker resumes on a later day, it records the unpublished occurrence as aborted. A previously committed briefing remains available through its original receipt. When the scheduler itself misses a day, the next sweep advances to the current day’s slot without consuming that day’s early wake.
 
 - **Composition.** Deterministic, with no tools (`:97`): agenda, coverage, overlaps, weather (from the ambient snapshot), needs-you, mail worth reading, "coming up" (dates extracted from mail), goals that moved.

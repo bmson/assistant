@@ -16,6 +16,7 @@ import {
   proactiveMoments,
   readPostgresBirthdayGift,
   readPostgresEmailBillStatus,
+  readPostgresGiftThankYou,
   readPostgresGroundedBillNomination,
   readPostgresSavedBriefing,
   signals,
@@ -1421,6 +1422,18 @@ export async function runBriefing(
         if (giftIdea) break;
       }
     }
+    let giftThanks =
+      opts.taskId && intendedDate
+        ? await (portable
+            ? (portable.notices.readGiftThankYou?.(agent.id, now) ?? Promise.resolve(null))
+            : readPostgresGiftThankYou(db, agent.id, now).then(
+                (arrival) => arrival?.reference ?? null,
+              )
+          ).catch(() => {
+            console.error('briefing: verified gift arrivals unavailable');
+            return null;
+          })
+        : null;
     const life = briefingLifeContext(inputs, now, agent.timezone);
     result.personalOccasions = life.occasions.length;
     result.openCommitments = life.commitments.length;
@@ -1710,6 +1723,7 @@ export async function runBriefing(
       });
     if (
       !giftIdea &&
+      !giftThanks &&
       !groundedBill &&
       deliveries.length === 0 &&
       !hasOtherNews(securityCandidates.length)
@@ -1886,6 +1900,7 @@ export async function runBriefing(
     }
     if (
       !giftIdea &&
+      !giftThanks &&
       !groundedBill &&
       deliveries.length === 0 &&
       !hasOtherNews(claimedSecurity.length)
@@ -1969,7 +1984,7 @@ export async function runBriefing(
       });
     }
     const fallbackLead = () =>
-      giftIdea && !groundedBill && !hasOtherNews(claimedSecurity.length)
+      (giftIdea || giftThanks) && !groundedBill && !hasOtherNews(claimedSecurity.length)
         ? ''
         : briefingHeadline(result);
     let lead =
@@ -2088,7 +2103,7 @@ export async function runBriefing(
         ),
       ].join('\n\n');
     let body = buildBody();
-    if (!body && !giftIdea) return result;
+    if (!body && !giftIdea && !giftThanks) return result;
     const buildCard = (): BriefingCard => ({
       kind: 'briefing',
       id: `briefing-${opts.taskId ?? now.toISOString()}`,
@@ -2160,6 +2175,7 @@ export async function runBriefing(
         discardHandoff();
         if (
           !giftIdea &&
+          !giftThanks &&
           !groundedBill &&
           deliveries.length === 0 &&
           !hasOtherNews(claimedSecurity.length)
@@ -2205,6 +2221,7 @@ export async function runBriefing(
           extraParts: [...parts, ...deliveryParts()],
           ...(deliveries.length ? { deliveries } : {}),
           ...(giftIdea ? { birthdayGift: giftIdea } : {}),
+          ...(giftThanks ? { giftThankYou: giftThanks } : {}),
           ...(groundedBill && billWindow
             ? { groundedBill: { bill: groundedBill, window: billWindow } }
             : {}),
@@ -2242,6 +2259,7 @@ export async function runBriefing(
       }
 
       if (publication.inactiveBirthdayGift) giftIdea = null;
+      if (publication.inactiveGiftThankYou) giftThanks = null;
       if (publication.inactiveGroundedBill) groundedBill = null;
       const inactiveDeliveries = new Set(publication.inactiveDeliveryKeys);
       deliveries = deliveries.filter((delivery) => !inactiveDeliveries.has(delivery.momentKey));
@@ -2279,6 +2297,7 @@ export async function runBriefing(
       result.securityIncidents = claimedSecurity.length;
       if (
         !giftIdea &&
+        !giftThanks &&
         !groundedBill &&
         deliveries.length === 0 &&
         !hasOtherNews(claimedSecurity.length)
@@ -2298,7 +2317,7 @@ export async function runBriefing(
       if (!outdoorCalendar) {
         sections = await buildSections();
         body = buildBody();
-        if (!body && !giftIdea) return result;
+        if (!body && !giftIdea && !giftThanks) return result;
         card = buildCard();
         parts[0] = { type: 'data-card', data: card };
       }
