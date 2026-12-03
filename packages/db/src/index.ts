@@ -120,6 +120,7 @@ export {
   createPostgresPulseAdmissionRepository,
   postgresPulseDeliveryClaims,
 } from './pulse-admission-repository.js';
+export * from './pulse-card-rating-repository.js';
 export { createPostgresPulseMailFeedbackRepository } from './pulse-mail-feedback-repository.js';
 export { createPostgresRecallFeedbackRepository } from './recall-feedback-repository.js';
 export { createPostgresRecallMetricsRepository } from './recall-metrics-repository.js';

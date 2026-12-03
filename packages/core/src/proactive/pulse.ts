@@ -25,6 +25,7 @@ import {
   type EmailThreadHeadReader,
   type ExecutionPersistence,
   isCalendarObservationDate,
+  isPulseRatingKind,
   notificationDeliveryKey,
   ownerLocalDay,
   PULSE_BILL_DISCOVERY_LIMIT,
@@ -367,6 +368,7 @@ export async function persistNextPulseMoment(
             data: {
               ...moment.card,
               timeZone: input.timeZone,
+              ...(isPulseRatingKind(moment.kind) ? { pulseRatingAvailable: true } : {}),
               ...(moment.kind === 'mail-action' &&
               moment.emailSource &&
               !moment.securityIncident &&

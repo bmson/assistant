@@ -4,6 +4,7 @@ import {
   emailIngestReadable,
   isLeaveTripOccurrence,
   isPulseKindDisabled,
+  isPulseRatingCard,
   leaveTripAdmissionCurrent,
   leaveTripMomentPrefix,
   type PulseRepository,
@@ -27,6 +28,7 @@ import {
   messages,
   notificationPrefs,
   proactiveMoments,
+  pulseCardRatings,
   securityIncidentAttention,
   securityIncidents,
   suggestions,
@@ -363,6 +365,14 @@ export function createPostgresPulseAdmissionRepository(
           summary: input.moment.summary,
           deliveredAt: input.now,
         });
+        if (isPulseRatingCard(parts, input.moment.key, input.moment.kind))
+          await tx.insert(pulseCardRatings).values({
+            agentId: input.agentId,
+            momentId,
+            messageId,
+            cardId: input.moment.key,
+            deliveredAt: input.now,
+          });
         if (publishedTrip)
           await tx
             .update(leaveTrips)

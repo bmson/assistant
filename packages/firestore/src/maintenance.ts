@@ -599,6 +599,7 @@ export class FirestoreMaintenanceRepository implements MaintenanceRepository {
         for (const { row, ref } of doomed) {
           tx.delete(ref);
           tx.delete(this.store.doc('pulseMailFeedback', row.id));
+          tx.delete(this.store.doc('pulseCardRatings', row.id));
         }
         for (const card of cards) tx.update(card.ref, { messageId: null });
         for (const commitment of commitments) tx.update(commitment.ref, { sourceMessageId: null });

@@ -3942,6 +3942,39 @@ export const leaveTrips = pgTable('leave_trips', {
 });
 
 /** Private feedback for one delivered Pulse mail card. Message deletion removes the receipt. */
+export const pulseCardRatings = pgTable(
+  'pulse_card_ratings',
+  {
+    messageId: uuid('message_id')
+      .primaryKey()
+      .references(() => messages.id, { onDelete: 'cascade' }),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    momentId: uuid('moment_id')
+      .notNull()
+      .unique()
+      .references(() => proactiveMoments.id, { onDelete: 'cascade' }),
+    cardId: text('card_id').notNull(),
+    deliveredAt: timestamp('delivered_at', { withTimezone: true }).notNull(),
+    verdict: text('verdict').$type<'useful' | 'not_useful'>(),
+    revision: integer('revision').notNull().default(0),
+    operationId: uuid('operation_id'),
+    ratedAt: timestamp('rated_at', { withTimezone: true }),
+  },
+  (t) => [
+    index('pulse_card_ratings_owner_delivery_idx').on(t.agentId, t.deliveredAt),
+    check(
+      'pulse_card_ratings_verdict_check',
+      sql`(
+        (${t.verdict} IS NULL AND ${t.revision} = 0 AND ${t.operationId} IS NULL AND ${t.ratedAt} IS NULL)
+        OR (${t.verdict} IS NOT NULL AND ${t.verdict} IN ('useful','not_useful') AND
+            ${t.revision} > 0 AND ${t.operationId} IS NOT NULL AND ${t.ratedAt} IS NOT NULL)
+      )`,
+    ),
+  ],
+);
+
 export const pulseMailFeedback = pgTable(
   'pulse_mail_feedback',
   {
