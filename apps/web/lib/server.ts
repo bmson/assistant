@@ -661,11 +661,12 @@ export async function startFirestoreGoalWork(id: string) {
 // these ports without introducing a second persistence composition boundary.
 export {
   assertPostgresInstallationOwner,
+  createPostgresEmailSyncRepository,
   createPostgresFamilyOccasionWriter,
   createPostgresOwnerContextRepository,
   createPostgresOwnerEditorOperationRepository,
   createPostgresProfilePeopleReadRepository,
-  postgresContactPhoneImport,
+  postgresContactFieldImport,
   postgresPrivacyObservationFence,
   setPostgresCommitmentPerson,
 } from '@assistant/db';

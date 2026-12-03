@@ -4839,14 +4839,14 @@ final class AppModel {
         return result
     }
 
-    func importContactPhone(
-        connection: Int, submission: ContactPhoneSubmission, checking: Bool
-    ) async throws -> ContactPhoneImportResult {
+    func importContactField(
+        connection: Int, submission: ContactFieldSubmission, checking: Bool
+    ) async throws -> ContactFieldImportResult {
         guard let client, activityConnectionVersion == connection else { throw APIError.invalidResponse }
         let version = connectionVersion
-        var result = try await client.importContactPhone(submission: submission, checking: checking)
+        var result = try await client.importContactField(submission: submission, checking: checking)
         if !checking, result.verifies(submission), connectionIsCurrent(client, version: version) {
-            result = try await client.importContactPhone(submission: submission, checking: true)
+            result = try await client.importContactField(submission: submission, checking: true)
         }
         guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
         if result.verifies(submission) { await loadPersonProfile(id: submission.destinationId) }
