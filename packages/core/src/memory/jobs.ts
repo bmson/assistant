@@ -17,7 +17,7 @@ import type {
   NewsBriefingReader,
   ReminderEventDependency,
 } from '@assistant/persistence';
-import { repairNoticeNeedsOwner } from '@assistant/persistence';
+import { repairNoticeNeedsOwner, SAVED_NEWS_SEARCH } from '@assistant/persistence';
 import { and, eq, sql } from 'drizzle-orm';
 import { getOrCreateNotificationsConversation, persistMessage } from '../chat.js';
 import { loadConfig } from '../config.js';
@@ -103,6 +103,7 @@ export function isExactCompletedSportsOccurrence(
  * and resume from its checkpoint — that's how imports survive interruption.
  */
 export type CodeJobName =
+  | typeof SAVED_NEWS_SEARCH
   | 'memory.extract'
   | 'email.extract'
   | 'reminder.notify'
@@ -130,6 +131,7 @@ export type CodeJobName =
   | 'graph.curiosity';
 
 const CODE_JOBS: ReadonlySet<string> = new Set([
+  SAVED_NEWS_SEARCH,
   'memory.extract',
   'email.extract',
   'reminder.notify',
@@ -181,6 +183,7 @@ export function isCodeJobEnabled(job: string): boolean {
  */
 const FIRESTORE_PORTABLE_CODE_JOBS: ReadonlySet<string> = new Set([
   'reminder.notify',
+  SAVED_NEWS_SEARCH,
   'memory.extract',
   'memory.sweep_loops',
   'memory.consolidate',
@@ -337,6 +340,8 @@ export async function runCodeJob(
   }
 
   switch (job) {
+    case SAVED_NEWS_SEARCH:
+      return { done: true, summary: 'Saved news search unavailable.' };
     case 'reminder.notify': {
       const payload = (
         task.trigger as {

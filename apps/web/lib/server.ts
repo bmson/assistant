@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   createNewsProfileService,
   type NewsProfileEdit,
@@ -6,12 +7,14 @@ import { selectNewsStories } from '@assistant/application/news-selection';
 import { leaveTripsEnabled } from '@assistant/config';
 import {
   createPostgresLeaveTripRepository,
+  createPostgresScheduleRepository,
   previousPostgresNews,
   readPostgresNewsClaim,
   readPostgresSavedBriefing,
 } from '@assistant/db';
 import {
   createFirestoreLeaveTripRepository,
+  FirestoreScheduleRepository,
   previousFirestoreNews,
   readFirestoreNewsClaim,
   readFirestoreSavedBriefing,
@@ -22,6 +25,8 @@ import {
   type NewsBriefingRequest,
   type NewsBriefingResult,
   sameNewsAuthority,
+  savedNewsSearchChoice,
+  savedNewsSearchScope,
 } from '@assistant/persistence';
 import { leaveTripCalendar } from '@assistant/tools/modules/google';
 import composition from '../../../assistant.config.js';
@@ -853,6 +858,85 @@ async function composeNewsProfile(interactive: boolean) {
       return { secret: config.AUTH_SECRET, scope: [...scope, database.host, database.pathname] };
     },
   });
+}
+
+export async function savedNewsSearchSettings() {
+  const config = loadConfig();
+  const { authMode } = await import('@/auth');
+  const store = config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreInstallationStore() : null;
+  const db = store ? null : getDb();
+  const agentId = store
+    ? await assertFirestoreInstallationOwner(store, config.FIRESTORE_AGENT_ID)
+    : db && (await assertPostgresInstallationOwner(db));
+  if (!agentId) throw new Error('Saved news owner unavailable');
+  const repository = store
+    ? new FirestoreScheduleRepository(store)
+    : db && createPostgresScheduleRepository(db);
+  if (!repository) throw new Error('Saved news storage unavailable');
+  const scope = async () => {
+    if (
+      (authMode !== 'google' && authMode !== 'passkey') ||
+      authMode !== config.OWNER_AUTH_MODE ||
+      config.AUTH_SECRET.length < 32 ||
+      !newsSettingsWritesAllowed()
+    )
+      return null;
+    const ownerEpoch: string[] = [authMode];
+    let storage: string[];
+    if (store) {
+      if (!store.projectId || store.installationId !== config.ASSISTANT_WORKSPACE_ID) return null;
+      storage = ['firestore', store.projectId, store.databaseId ?? '(default)'];
+      if (authMode === 'passkey') {
+        const { currentOwnerSession } = await import('./owner-auth/runtime');
+        const [state, session] = await Promise.all([
+          new FirestoreOwnerAuthRepository(store).state(),
+          currentOwnerSession(),
+        ]);
+        if (!state.claimedAt || !session || session.gen !== state.sessionGeneration) return null;
+        ownerEpoch.push(state.claimedAt.toISOString(), String(state.sessionGeneration));
+      }
+    } else {
+      const database = new URL(config.DATABASE_URL);
+      storage = ['postgres', database.host, database.pathname];
+    }
+    return savedNewsSearchScope({
+      installationId: config.ASSISTANT_WORKSPACE_ID,
+      ownerEmail: config.OWNER_EMAIL,
+      storage,
+      ownerEpoch,
+    });
+  };
+
+  return {
+    async view() {
+      const grant = await repository.readSavedNewsSearch(agentId);
+      if (!grant) return null;
+      const { ownerScope, ...choice } = grant;
+      const current = await scope();
+      return { ...choice, enabled: current !== null && ownerScope === current };
+    },
+    async edit(
+      expectedRevision: string | null,
+      command: 'save' | 'enable' | 'disable',
+      input: unknown,
+    ) {
+      if (!newsSettingsWritesAllowed()) return false;
+      const current = await repository.readSavedNewsSearch(agentId);
+      if ((current?.revision ?? null) !== expectedRevision) return false;
+      const choice = command === 'save' ? savedNewsSearchChoice.parse(input) : current;
+      if (!choice) return false;
+      const ownerScope = command === 'enable' ? await scope() : null;
+      if (command === 'enable' && !ownerScope) return false;
+      const { topic, query, count } = choice;
+      return repository.saveNewsSearch(agentId, expectedRevision, {
+        topic,
+        query,
+        count,
+        ownerScope,
+        revision: randomUUID(),
+      });
+    },
+  };
 }
 
 function installedFeedReader(read: Awaited<ReturnType<typeof composeNewsProfile>>['read']) {
