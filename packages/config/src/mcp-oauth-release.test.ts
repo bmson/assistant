@@ -53,7 +53,7 @@ describe('MCP OAuth release declarations', () => {
       readFileSync(new URL('../../db/drizzle/meta/_journal.json', import.meta.url), 'utf8'),
     );
     const version = String(journal.entries.at(-1).idx);
-    expect(version).toBe('161');
+    expect(version).toBe('162');
     for (const role of ['web', 'agent'] as const) {
       const peer = role === 'web' ? 'agent' : 'web';
       const runtime = contract.components[role];
