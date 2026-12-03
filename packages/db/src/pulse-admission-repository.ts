@@ -2,10 +2,13 @@ import { randomUUID } from 'node:crypto';
 import {
   admittedBillEmailEvidence,
   emailIngestReadable,
+  type PulseRenewalRecheck,
   type PulseRepository,
   practiceChangeFromMail,
+  prepareRenewalDigestNotice,
   pulseBillDueThrough,
   pulseDailyCap,
+  RENEWAL_LEDGER_LIMIT,
   validatePulseNotice,
 } from '@assistant/persistence';
 import { and, count, eq, gte, isNull, sql } from 'drizzle-orm';
@@ -26,6 +29,8 @@ import {
   tasks,
 } from './schema.js';
 
+type Transaction = Parameters<Parameters<Db['transaction']>[0]>[0];
+
 /**
  * Admission is its own transaction boundary: no durable claim may exist
  * without the owner-visible message it represents. The owner row also
@@ -33,6 +38,7 @@ import {
  */
 export function createPostgresPulseAdmissionRepository(
   db: Db,
+  recheckRenewal?: PulseRenewalRecheck<Transaction>,
 ): Pick<PulseRepository, 'observationFence' | 'admitNotice'> {
   return {
     observationFence: (agentId) => postgresPrivacyObservationFence(db, agentId),
@@ -69,6 +75,38 @@ export function createPostgresPulseAdmissionRepository(
             ),
           );
         if (previous) return { status: 'already-said' as const };
+        let notice = input.notice;
+        let summary = input.moment.summary;
+        if (input.renewalDigest) {
+          if (!recheckRenewal) return { status: 'stale-source' as const };
+          const history = await tx
+            .select({ momentKey: proactiveMoments.momentKey, summary: proactiveMoments.summary })
+            .from(proactiveMoments)
+            .where(
+              and(
+                eq(proactiveMoments.agentId, input.agentId),
+                eq(proactiveMoments.kind, 'renewal'),
+              ),
+            )
+            .limit(RENEWAL_LEDGER_LIMIT + 1);
+          if (history.length > RENEWAL_LEDGER_LIMIT)
+            throw new Error('Renewal ledger exceeded bound');
+          const batch = await prepareRenewalDigestNotice(
+            { ...input, renewalDigest: input.renewalDigest },
+            owner.timeZone,
+            history,
+            (fences) =>
+              recheckRenewal(
+                tx,
+                { agentId: owner.id, timeZone: owner.timeZone },
+                fences,
+                input.now,
+              ),
+          );
+          if (batch.status !== 'ready') return batch;
+          notice = batch.notice;
+          summary = batch.summary;
+        }
         if (input.bookingSource) {
           const source = input.bookingSource;
           const [current] = await tx
@@ -220,18 +258,21 @@ export function createPostgresPulseAdmissionRepository(
           });
         }
 
-        const [primary] = await tx
-          .select()
-          .from(conversations)
-          .where(
-            and(
-              eq(conversations.agentId, input.agentId),
-              eq(conversations.isPrimary, true),
-              eq(conversations.channel, 'chat'),
-              isNull(conversations.archivedAt),
-            ),
-          )
-          .for('update');
+        const [primary] =
+          input.moment.kind === 'renewal'
+            ? []
+            : await tx
+                .select()
+                .from(conversations)
+                .where(
+                  and(
+                    eq(conversations.agentId, input.agentId),
+                    eq(conversations.isPrimary, true),
+                    eq(conversations.channel, 'chat'),
+                    isNull(conversations.archivedAt),
+                  ),
+                )
+                .for('update');
         let destination = primary;
         if (!destination) {
           // This is the shared lock used by every Notifications creator.
@@ -267,10 +308,7 @@ export function createPostgresPulseAdmissionRepository(
           }
         }
         if (!destination) throw new Error('Failed to create pulse destination');
-        const parts: unknown[] = [
-          { type: 'text', text: input.notice.text },
-          ...input.notice.extraParts,
-        ];
+        const parts: unknown[] = [{ type: 'text', text: notice.text }, ...notice.extraParts];
         let suggestionCreated = false;
         if (input.suggestion) {
           const [created] = await tx
@@ -308,7 +346,7 @@ export function createPostgresPulseAdmissionRepository(
           taskId: input.taskId,
           role: 'assistant',
           origin: 'assistant',
-          text: input.notice.text,
+          text: notice.text,
           parts,
           createdAt: input.now,
         });
@@ -323,7 +361,7 @@ export function createPostgresPulseAdmissionRepository(
           agentId: input.agentId,
           kind: input.moment.kind,
           momentKey: input.moment.key,
-          summary: input.moment.summary,
+          summary,
           deliveredAt: input.now,
         });
         return {

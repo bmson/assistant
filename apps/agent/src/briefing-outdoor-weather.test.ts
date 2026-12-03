@@ -8,14 +8,12 @@ import { encryptStoredCredential } from '@assistant/core/mcp-secrets';
 import {
   agents,
   createDb,
-  createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
   createPostgresHomeWeatherRepository,
   createPostgresSavedPlacesRepository,
   createPostgresScheduleRepository,
   type Db,
   emailBookingOccurrences,
-  emailIngest,
   messages,
   readPostgresSavedBriefing,
   schedules,
@@ -47,13 +45,10 @@ import type { BriefingCard } from '../../../packages/core/src/workflow/briefing-
 import { createSuggestion } from '../../../packages/core/src/workflow/suggestions.js';
 import { decodeRecord, InstallationStore } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
-import {
-  type EmailSyncDeps,
-  processMessage,
-} from '../../../packages/modules/src/google/email-sync.js';
 import type { AgentDeps } from './deps.js';
 import { executorDeps } from './executor-deps.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+import { admitSchoolCutoff, SCHOOL_LINK, SCHOOL_SOURCE } from './school-form-email.fixture.js';
 
 vi.mock('../../../packages/core/src/chat.js', async (original) => {
   const chat = await original<typeof import('../../../packages/core/src/chat.js')>();
@@ -81,9 +76,6 @@ const EARLY_FORECAST = 'Forecast at 9:00 AM HST · light rain · 22 °C';
 const LATE_FORECAST = 'Forecast at 7:00 PM GMT+1 · overcast · 8 °C';
 const SPACE = { provider: 'synthetic', model: 'b6-fixture', dimensions: 1536, revision: '1' };
 const OWNER_EMAIL = 'synthetic-owner@example.test';
-const SCHOOL_SENDER = 'office@school.example.test';
-const SCHOOL_SOURCE = 'synthetic-art-cutoff';
-const SCHOOL_LINK = `https://mail.google.com/mail/u/0/#all/${SCHOOL_SOURCE}`;
 const OWNER_SOURCE = 'owner-household@example.test';
 const CONNECTION_KEY = 'a'.repeat(64);
 const DENIED = 'Denied outdoor title';
@@ -313,88 +305,6 @@ async function fixture(driver: 'postgres' | 'firestore'): Promise<Fixture> {
     },
     close: () => disposeStore(store),
   };
-}
-
-async function admitSchoolCutoff({ db, store, persistence, agentId }: Fixture) {
-  const emailSync = store ? persistence.emailSync : createPostgresEmailSyncRepository(db, agentId);
-  if (!emailSync) throw new Error('Missing synthetic school admission repository');
-  const deps = {
-    config: {
-      ...loadConfig(),
-      EMAIL_INGEST_MODE: 'direct',
-      GMAIL_SYNC_ENABLED: 'true',
-      ASSISTANT_MODULES: ['google'],
-      SCHOOL_FORM_ISSUERS: [SCHOOL_SENDER],
-    },
-    persistence: { ...persistence, emailSync },
-    googleClient: {
-      configured: () => true,
-      api: async (url: string) => {
-        expect(new URL(url).pathname).toMatch(/\/messages\/synthetic-art-cutoff$/u);
-        return {
-          id: SCHOOL_SOURCE,
-          threadId: 'synthetic-school-art-thread',
-          internalDate: String(+NOW - HOUR),
-          labelIds: ['INBOX', 'UNREAD'],
-          payload: {
-            mimeType: 'text/plain',
-            headers: [
-              { name: 'From', value: SCHOOL_SENDER },
-              { name: 'To', value: OWNER_EMAIL },
-              { name: 'Subject', value: 'School arts newsletter' },
-              { name: 'Message-ID', value: '<art-cutoff@school.example.test>' },
-              {
-                name: 'Authentication-Results',
-                value: 'mx.google.com; dkim=pass header.d=school.example.test',
-              },
-            ],
-            body: {
-              data: Buffer.from(
-                'The school art show is November 26.\nPlease submit the art order form by 2026-11-21.',
-              ).toString('base64url'),
-            },
-          },
-        };
-      },
-    },
-    durableEmailObservers: [
-      {
-        identity: { key: 'google.direct-email-routing', version: 1, workClass: 'idempotent_db' },
-      },
-    ],
-    operationalReady: async () => true,
-    notifyOwner: async () => {},
-    router: {
-      object: async (_role: string, input: { system?: string }) =>
-        input.system?.startsWith('Classify whether this email is automated')
-          ? { ok: true, object: { automated: false } }
-          : {
-              ok: true,
-              object: {
-                category: 'other',
-                importance: 4,
-                actionable: true,
-                dates: [],
-                reason: 'Synthetic newsletter',
-              },
-            },
-    },
-  } as unknown as EmailSyncDeps;
-  expect(
-    await processMessage(
-      deps,
-      agentId,
-      OWNER_EMAIL,
-      new Map([[SCHOOL_SENDER, 'known']]),
-      SCHOOL_SOURCE,
-    ),
-  ).toBe('triaged');
-  const admitted = await emailSync.ingestRecord(`gmail:${SCHOOL_SOURCE}`);
-  expect(admitted?.dates).toMatchObject([{ iso: '2026-11-21', precision: 'date' }]);
-  if (!admitted?.admittedSourceId) throw new Error('Missing canonical school source');
-  if (!store)
-    await db.update(emailIngest).set({ createdAt: NOW }).where(eq(emailIngest.id, admitted.id));
-  return admitted.admittedSourceId;
 }
 
 for (const driver of ['postgres', 'firestore'] as const) {
@@ -792,7 +702,17 @@ for (const driver of ['postgres', 'firestore'] as const) {
           detail: 'ambient: refreshed (saved home + weather)',
         });
         const schoolSourceId =
-          scenario === 'school-and-forecast' ? await admitSchoolCutoff(state) : null;
+          scenario === 'school-and-forecast'
+            ? await admitSchoolCutoff({
+                db: state.store ? null : state.db,
+                persistence: state.persistence,
+                agentId,
+                ownerEmail: OWNER_EMAIL,
+                now: NOW,
+                cutoff: '2026-11-21',
+                body: 'The school art show is November 26.\nPlease submit the art order form by 2026-11-21.',
+              })
+            : null;
         const taskId = await state.scheduleBriefing(Boolean(schoolSourceId));
         const result = await executeTask(syntheticDeps, taskId);
         expect(result.outcome, result.detail).toBe('done');
