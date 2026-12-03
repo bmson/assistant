@@ -4258,6 +4258,53 @@ struct QuietHoursSettings: Decodable, Sendable {
     }
 }
 
+struct PulseKindSettings: Decodable, Sendable {
+    struct Kind: Decodable, Identifiable, Sendable {
+        let id: String
+        let title: String
+        let enabled: Bool
+    }
+
+    let kinds: [Kind]
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        kinds = try container.decode([Kind].self, forKey: .kinds)
+        guard !kinds.isEmpty, Set(kinds.map(\.id)).count == kinds.count else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .kinds,
+                in: container,
+                debugDescription: "Missing Pulse kinds or duplicate identifiers"
+            )
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey { case kinds }
+}
+
+struct DailyAlertLimitSettings: Decodable, Sendable {
+    let timezone: TimeZone
+    let ambientDailyCap: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case timezone, ambientDailyCap
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let identifier = try values.decode(String.self, forKey: .timezone)
+        guard let zone = TimeZone(identifier: identifier) else {
+            throw DecodingError.dataCorruptedError(forKey: .timezone, in: values, debugDescription: "Unknown owner timezone")
+        }
+        let cap = try values.decode(Int?.self, forKey: .ambientDailyCap)
+        if let cap, cap < 0 {
+            throw DecodingError.dataCorruptedError(forKey: .ambientDailyCap, in: values, debugDescription: "Invalid saved daily alert limit")
+        }
+        timezone = zone
+        ambientDailyCap = cap
+    }
+}
+
 struct NoticingHealth: Decodable, Sendable {
     struct Briefing: Decodable, Sendable {
         let state: String
@@ -4329,6 +4376,7 @@ struct NoticingHealth: Decodable, Sendable {
     let momentsDelivered24h: Int
     let pingsHeld24h: Int
     let quietHoursHeld24h: Int?
+    let dailyCapHeld24h: Int?
     let pushDevices: Int
     let warnings: [String]
 

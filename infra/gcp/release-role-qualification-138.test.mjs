@@ -6,16 +6,15 @@ const workflow = await readFile(
   new URL('../../.github/workflows/memory-witness-schema-135-qualification.yml', import.meta.url),
   'utf8',
 );
-const title =
-  'qualifies the schema 160 migration image, runtime readiness, and Pulse hold attribution';
+const title = 'qualifies the schema 161 migration image, runtime readiness, and Pulse preferences';
 const selectedFile = 'packages/db/src/memory-witness-135-role-qualification.test.ts';
 const qualification = await readFile(new URL(`../../${selectedFile}`, import.meta.url), 'utf8');
 
-test('current schema 160 qualification binds coherent artifacts, exact test selection and role ranges', () => {
-  assert.ok(workflow.includes('name: Memory witness schema 160 qualification'));
-  assert.ok(workflow.includes("assert manifest['schemaVersion']==160"));
-  assert.ok(workflow.includes("assert manifest['components'][role]['schema']['min']==160"));
-  assert.ok(workflow.includes("assert manifest['components'][role]['schema']['max']==160"));
+test('current schema 161 qualification binds coherent artifacts, exact test selection and role ranges', () => {
+  assert.ok(workflow.includes('name: Memory witness schema 161 qualification'));
+  assert.ok(workflow.includes("assert manifest['schemaVersion']==161"));
+  assert.ok(workflow.includes("assert manifest['components'][role]['schema']['min']==161"));
+  assert.ok(workflow.includes("assert manifest['components'][role]['schema']['max']==161"));
   assert.ok(workflow.includes(`title='${title}'`));
   assert.ok(qualification.includes(`'${title}'`));
   assert.ok(workflow.includes(`pnpm test ${selectedFile}`));
@@ -23,12 +22,12 @@ test('current schema 160 qualification binds coherent artifacts, exact test sele
   assert.ok(workflow.includes("report.get('numTotalTests')==1"));
   assert.ok(workflow.includes("report.get('numPendingTests')==0"));
   assert.ok(workflow.includes('if not ok: raise SystemExit'));
-  assert.ok(workflow.includes('steps.schema160_populated_test.outcome'));
+  assert.ok(workflow.includes('steps.schema161_populated_test.outcome'));
   assert.ok(!workflow.includes('schema-135-local-image-manifest.json'));
-  assert.ok(workflow.includes('schema-160-local-image-manifest.json'));
+  assert.ok(workflow.includes('schema-161-local-image-manifest.json'));
 });
 
-test('forward qualification retains populated data through the 0135 to 0160 tail', () => {
+test('forward qualification retains populated data through the 0135 to 0161 tail', () => {
   assert.ok(qualification.includes('journal.entries.slice(0, 135)'));
   assert.ok(qualification.includes("toBe('0134_owner_memory_creation')"));
   assert.ok(qualification.includes('journal.entries.slice(135)'));
@@ -59,6 +58,7 @@ test('forward qualification retains populated data through the 0135 to 0160 tail
     '0158_birthday_preparation_receipt',
     '0159_news_profile',
     '0160_proactive_ping_pulse_origin',
+    '0161_pulse_kind_preferences',
   ])
     assert.ok(qualification.includes(migration));
   assert.equal(qualification.split('await migrateCandidate(target.databaseUrl)').length - 1, 2);
@@ -122,19 +122,21 @@ test('forward qualification retains populated data through the 0135 to 0160 tail
   assert.ok(qualification.includes('clearedSchoolSettingsReadback: clearedSchoolAfter'));
   assert.ok(qualification.includes('householdMailConsentReadback: mailAfter'));
   assert.ok(qualification.includes('await qualifyMemoryWitnessRoleImages('));
-  assert.ok(qualification.includes("previousSchema: '0159_news_profile'"));
+  assert.ok(qualification.includes("previousSchema: '0160_proactive_ping_pulse_origin'"));
   assert.ok(qualification.includes('expect(first157Ledger.slice(0, -1)).toEqual(first156Ledger)'));
   assert.ok(qualification.includes('expect(first160Ledger.slice(0, -1)).toEqual(first159Ledger)'));
   assert.ok(qualification.includes('expect(reopenedEnabledNews).toEqual(enabledNews)'));
   assert.ok(qualification.includes('expect(firstBirthdayReadback).toEqual(savedPreparation)'));
-  assert.ok(qualification.includes('expect(repeatLedger).toEqual(first160Ledger)'));
+  assert.ok(qualification.includes('expect(first161Ledger.slice(0, -1)).toEqual(first160Ledger)'));
+  assert.ok(qualification.includes('expect(repeatLedger).toEqual(first161Ledger)'));
+  assert.ok(qualification.includes('expect(await readLegacyPing(client)).toEqual(legacyPing)'));
   assert.ok(
     qualification.includes('expect(legacyTrip).toEqual({ generation: null, record: null })'),
   );
   assert.ok(qualification.includes('routePermissionAndTripReadback: reopenedTrip'));
   assert.ok(qualification.includes('expect(reopenedBirthday).toEqual(savedPreparation)'));
   assert.ok(qualification.includes('birthdayReceiptsAfterRepeat: {'));
-  assert.ok(qualification.includes('schema-160-forward-upgrade.json'));
+  assert.ok(qualification.includes('schema-161-forward-upgrade.json'));
 });
 
 test('adjacent image proof preserves the source fallback and requires separately pinned predecessor input', () => {
@@ -144,7 +146,9 @@ test('adjacent image proof preserves the source fallback and requires separately
     /runMemoryWitnessMigrationImage\(\s*predecessorReceipt,\s*target\.databaseUrl,\s*predecessorImage,?\s*\)/,
   );
   assert.ok(
-    qualification.includes("predecessorMode: predecessorReceipt ? 'exact-image' : 'source-prefix'"),
+    qualification.includes(
+      "historical0158PredecessorMode: predecessorReceipt ? 'exact-image' : 'source-prefix'",
+    ),
   );
   assert.ok(qualification.includes('await saveLeaveTrip(ports, setup, approvedAt)'));
   assert.ok(qualification.includes('expect(reopenedWitnesses).toEqual(beforeFeedbackUpgrade)'));

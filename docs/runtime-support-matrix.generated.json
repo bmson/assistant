@@ -5,13 +5,13 @@
     "packages/config/src/index.ts": "daf9ffd506e197c67de7747caaa3c8decac5d890a5a66b5a5cae0cbae190d77e",
     "apps/agent/src/deps.ts": "d5a679ff787e234f0e706aa46e2990951d6e1835b833ebc2cf3b77305b02e85e",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "2ebe99b895eaa4fece289fa3d4491e99d85a49f4313c60139cd1ab2bcc47acfe",
-    "apps/web/proxy.ts": "77bab4dd4831d2af0fcc624b71002ed040883bb913e314237f806c2a6473b9f5",
-    "packages/db/drizzle/meta/_journal.json": "ea322e883a2cd6dd7d84ecb0272253ebd2c9658481e2bfbb9c56f121674d766a",
-    "infra/gcp/release-contracts.json": "c4866abfa6c522457592379c17ade3a8d304ac697915c923ee901cefc5c20d7d"
+    "apps/web/lib/server.ts": "4fa0fe896b70ca2e6ea38dde43cb81700d5aeb18de6e9cd21d578f7fb4735d91",
+    "apps/web/proxy.ts": "6e0dd4280110a15f66711d05fbbf5845c309a68d661fd03eafdd22c46e242549",
+    "packages/db/drizzle/meta/_journal.json": "8d990eff7161c661ffdfbbea71660af0ff34447311ef743e94a64175ee6303db",
+    "infra/gcp/release-contracts.json": "806785982547f191f72511e66952921830b54768f24131fced1f4dd9e298f6e1"
   },
-  "latestPostgresMigration": "0160_proactive_ping_pulse_origin",
-  "postgresSchemaVersion": 160,
+  "latestPostgresMigration": "0161_pulse_kind_preferences",
+  "postgresSchemaVersion": 161,
   "releaseContracts": {
     "agent": {
       "apiContract": 3,
@@ -20,8 +20,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 160,
-        "max": 160
+        "min": 161,
+        "max": 161
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -32,8 +32,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 160,
-        "max": 160
+        "min": 161,
+        "max": 161
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -44,8 +44,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 160,
-        "max": 160
+        "min": 161,
+        "max": 161
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -56,8 +56,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 160,
-        "max": 160
+        "min": 161,
+        "max": 161
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -68,14 +68,14 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 160,
-        "max": 160
+        "min": 161,
+        "max": 161
       },
       "currentPostgresSchemaCompatible": true
     }
   },
   "agentWebSchemaCompatible": true,
-  "webApiRouteCount": 126,
+  "webApiRouteCount": 128,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {
       "methods": ["GET"],
@@ -457,9 +457,17 @@
       "methods": ["GET"],
       "sha256": "82b3f14e5ca74baf8315c0d06d6b82e10497bbaa11f9b39ed162ef49b3a1fb4b"
     },
+    "apps/web/app/api/mobile/v1/settings/daily-alert-limit/route.ts": {
+      "methods": ["GET", "PATCH"],
+      "sha256": "1f1420f501af255d34dd6f9d2f6f3ea7e17a76137a2da272fc235c16c93c45f3"
+    },
     "apps/web/app/api/mobile/v1/settings/policies/[id]/route.ts": {
       "methods": ["DELETE", "POST"],
       "sha256": "2c8cf2c551f29b3870b9bd222ebc549551e93f493f2fbc22a33fabc6c631b79c"
+    },
+    "apps/web/app/api/mobile/v1/settings/pulse-kinds/route.ts": {
+      "methods": ["GET", "PATCH"],
+      "sha256": "88439e098e52a0cc7596688ca86991ae82e692b6afef6b575107196aae799950"
     },
     "apps/web/app/api/mobile/v1/settings/quiet-hours/route.ts": {
       "methods": ["GET", "PATCH"],

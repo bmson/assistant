@@ -3,6 +3,7 @@ import {
   admittedBillEmailEvidence,
   emailIngestReadable,
   isLeaveTripOccurrence,
+  isPulseKindDisabled,
   leaveTripAdmissionCurrent,
   leaveTripMomentPrefix,
   type PulseRepository,
@@ -214,9 +215,16 @@ export function createPostgresPulseAdmissionRepository(
         }
         if (input.moment.kind !== 'sweep-recovery' && input.moment.kind !== 'watchdog-outage') {
           const [prefs] = await tx
-            .select({ cap: notificationPrefs.ambientDailyCap })
+            .select({
+              cap: notificationPrefs.ambientDailyCap,
+              disabled: notificationPrefs.disabledPulseKinds,
+            })
             .from(notificationPrefs)
             .where(eq(notificationPrefs.agentId, input.agentId));
+          if (
+            isPulseKindDisabled(input.moment.kind, Boolean(input.securityIncident), prefs?.disabled)
+          )
+            return { status: 'kind-disabled' as const };
           const cap = pulseDailyCap(input.pacing.dailyCap, prefs?.cap ?? null);
           const [delivered] = await tx
             .select({ value: count() })

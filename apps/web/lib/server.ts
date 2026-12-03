@@ -276,6 +276,7 @@ import {
   allowsManualMcpCredential,
   embeddingSpaceIdentityKey,
   POSTGRES_EMBEDDING_DIMENSIONS,
+  type PulseKindChanges,
   type QuietHoursWindow,
   type RecallSurfacingRepository,
   type SelfRepairRepository,
@@ -932,9 +933,10 @@ export function getWorkspace(): WorkspaceStore {
   return globalCache.__assistantWorkspace;
 }
 
-export async function mobileQuietHours(ownerId: string, window?: QuietHoursWindow) {
-  const run = (settings: ReturnType<typeof createSettingsFacade>) =>
-    window ? settings.updateQuietHours(ownerId, window) : settings.getQuietHours(ownerId);
+async function withMobileNotificationSettings<T>(
+  ownerId: string,
+  run: (settings: ReturnType<typeof createSettingsFacade>) => Promise<T>,
+): Promise<T> {
   if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
     const store = getFirestoreInstallationStore();
     await assertFirestoreInstallationOwner(store, ownerId);
@@ -954,6 +956,28 @@ export async function mobileQuietHours(ownerId: string, window?: QuietHoursWindo
     await assertPostgresInstallationOwner(db, ownerId);
     return result;
   });
+}
+
+export async function mobileQuietHours(ownerId: string, window?: QuietHoursWindow) {
+  return withMobileNotificationSettings(ownerId, (settings) =>
+    window ? settings.updateQuietHours(ownerId, window) : settings.getQuietHours(ownerId),
+  );
+}
+
+export async function mobileDailyAlertLimit(ownerId: string, cap?: number | null) {
+  return withMobileNotificationSettings(ownerId, (settings) =>
+    cap === undefined
+      ? settings.getDailyAlertLimit(ownerId)
+      : settings.updateDailyAlertLimit(ownerId, cap),
+  );
+}
+
+export async function mobilePulseKindSettings(ownerId: string, changes?: PulseKindChanges) {
+  return withMobileNotificationSettings(ownerId, (settings) =>
+    changes
+      ? settings.updatePulseKindSettings(ownerId, changes)
+      : settings.getPulseKindSettings(ownerId),
+  );
 }
 
 export async function getMobileNoticingHealth(ownerId: string) {
@@ -976,6 +1000,7 @@ export async function getMobileNoticingHealth(ownerId: string) {
     return {
       ...health,
       quietHoursHeld24h: held.quietHours,
+      dailyCapHeld24h: held.dailyCap,
       healthy: health.healthy && briefing.ok && !diagnostics.warnings.length,
       briefing,
       canaries: diagnostics.canaries,
@@ -992,6 +1017,7 @@ export async function getMobileNoticingHealth(ownerId: string) {
     return {
       ...health,
       quietHoursHeld24h: held.quietHours,
+      dailyCapHeld24h: held.dailyCap,
       healthy: health.healthy && briefing.ok && !diagnostics.warnings.length,
       briefing,
       canaries: diagnostics.canaries,

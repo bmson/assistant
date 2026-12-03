@@ -3381,6 +3381,38 @@ final class AppModel {
         return result
     }
 
+    func loadDailyAlertLimit() async throws -> DailyAlertLimitSettings {
+        guard let client else { throw APIError.invalidServerURL }
+        let version = connectionVersion
+        let result = try await client.dailyAlertLimit()
+        guard connectionIsCurrent(client, version: version) else { throw CancellationError() }
+        return result
+    }
+
+    func saveDailyAlertLimit(_ cap: Int?) async throws -> DailyAlertLimitSettings {
+        guard let client else { throw APIError.invalidServerURL }
+        let version = connectionVersion
+        let result = try await client.updateDailyAlertLimit(cap)
+        guard connectionIsCurrent(client, version: version) else { throw CancellationError() }
+        return result
+    }
+
+    func loadPulseKinds() async throws -> PulseKindSettings {
+        guard let client else { throw APIError.invalidServerURL }
+        let version = connectionVersion
+        let result = try await client.pulseKindSettings()
+        guard connectionIsCurrent(client, version: version) else { throw CancellationError() }
+        return result
+    }
+
+    func savePulseKinds(_ changes: [String: Bool]) async throws -> PulseKindSettings {
+        guard let client else { throw APIError.invalidServerURL }
+        let version = connectionVersion
+        let result = try await client.updatePulseKindSettings(changes)
+        guard connectionIsCurrent(client, version: version) else { throw CancellationError() }
+        return result
+    }
+
     func loadNoticingHealth() async throws -> NoticingHealth {
         guard let client else { throw APIError.invalidServerURL }
         let version = connectionVersion

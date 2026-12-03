@@ -78,7 +78,7 @@ General web discovery still uses the dispatcher. After a task reads untrusted in
 
 ### 4.1 Pulse (`packages/core/src/proactive/pulse.ts`)
 
-- Moment kinds (`:150-158`): `event-lead`, `mail-action`, `commitment-due`, `situation-change`, `calendar-unverified`, `calendar-cancelled`, `calendar-moved`, `calendar-declined`.
+- Moment kinds: `event-lead`, `mail-action`, `practice-change`, `bill-due`, `commitment-due`, `situation-change`, `calendar-unverified`, `calendar-cancelled`, `calendar-moved`, `calendar-declined`. On iPhone, More → Services → Noticing → Pulse moment kinds edits which routine Pulse notices can be created. A disabled kind creates no in-app notice or phone alert. Committed notices and linked security incidents retain their existing behavior.
 - The ordinary interruption window is six hours. The [D2 local preview](d2-calendar-change-digest.md) observes a separate 14-day horizon before interruption pacing and shows confirmed changes in Notifications.
 - Pacing: `MIN_GAP_MINUTES = 60` (`:107`), `DEFAULT_DAILY_CAP = 6` (`:118`), `MAIL_MIN_IMPORTANCE = 4` (`:134`). Moments are keyed in the `proactiveMoments` collection (`packages/firestore/src/pulse.ts`), so nothing is said twice. See [durable-pulse-admission.md](../durable-pulse-admission.md).
 - **Event-lead only fires for salient events** (`legacyEventLeadMoments`, `:410-465`). Lead is 45 minutes when salience includes a place ("it is at …"), otherwise 15. Salience (`packages/core/src/proactive/calendar-salience.ts`) sums `unanswered 3, travel 2, unusualHour 2, externalOrganizer 1, crowded 1, long 1, allDay 1` against `SALIENCE_THRESHOLD = 3`; group calendars count as no organizer.
@@ -126,7 +126,7 @@ producer / executor
 ```
 
 - `notifyOwnerOfDeliveredAnswer` (`packages/core/src/workflow/executor/notices.ts:41`) sends **every answer that finishes in the background** as an `ambient` notice. The dashboard leg copies replies from secondary chats into the primary chat (A4). The SMS leg texts the owner the first 480 characters (A17).
-- Nudge policy (`packages/core/src/proactive/nudge-policy.ts:9-28`): quiet hours and the ambient daily cap are "both off until opted in (an absent prefs row allows everything)". They can be set only in web settings, not on iOS or the mobile API (E5).
+- Nudge policy (`packages/core/src/proactive/nudge-policy.ts:9-28`): quiet hours and the ambient daily cap are "both off until opted in (an absent prefs row allows everything)". The owner can edit both under More → Services → Noticing on iPhone. The health card counts recorded phone holds by reason. Kind preferences apply earlier, at Pulse admission.
 - In November, SMS was the largest cost line in production, ahead of all model calls.
 - In Firestore mode a `destination: 'notifications'` post throws (`packages/core/src/chat.ts:612-628`), so everything lands in the primary chat.
 - iOS renders proactive alerts as a card with no actions (`apps/ios/Assistant/Components/MessageBubble.swift:2098`, `proactive-alert`) (E4).
