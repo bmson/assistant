@@ -23,6 +23,8 @@ import {
 import type { OwnerKnowledgeGraphFactRepository } from '@assistant/persistence';
 import {
   type ActiveJobLookup,
+  assertValidOccasionBirthday,
+  BIRTHDAY_DATE_ERROR,
   FAMILY_OCCASION_SOURCE,
   isContactIdentityRevision,
   isFamilyOccasionSlot,
@@ -37,6 +39,7 @@ import {
   type ProfilePeopleRemovalRepository,
   type TaskRepository,
   type VoiceSamplePurgeRepository,
+  validBirthdayDate,
 } from '@assistant/persistence';
 import { and, eq, ne, sql } from 'drizzle-orm';
 import type { OwnerEditorDomainPort } from '../owner-editor.js';
@@ -678,6 +681,7 @@ export async function addPersonOccasion(
 
 export function normalizePersonOccasionInput(
   input: PersonOccasionInput,
+  now = new Date(),
 ): { value: Omit<ProfileOccasionCommandInput, 'contactId'> } | { error: string } {
   if (!isOccasionKind(input.kind)) return { error: 'Choose an occasion type.' };
   const month = Number(input.month);
@@ -693,7 +697,13 @@ export function normalizePersonOccasionInput(
   ) {
     return { error: 'Enter a valid month (1–12) and day (1–31).' };
   }
-  if (year !== null && (!Number.isInteger(year) || year < 1900 || year > 2200)) {
+  if (input.kind === 'birthday' && !validBirthdayDate({ month, day, year }, now))
+    return { error: BIRTHDAY_DATE_ERROR };
+  if (
+    input.kind !== 'birthday' &&
+    year !== null &&
+    (!Number.isInteger(year) || year < 1900 || year > 2200)
+  ) {
     return { error: 'Enter a valid year, or leave it blank.' };
   }
   if (day > new Date(Date.UTC(year ?? 2000, month, 0)).getUTCDate()) {
@@ -774,6 +784,7 @@ export async function reviewPersonOccasion(
         .where(and(eq(occasions.id, occasionId), eq(occasions.agentId, agent.id)))
         .for('update');
       if (!row) return;
+      if (!row.ownerConfirmed) assertValidOccasionBirthday(row, new Date());
       await assertNoOtherReviewedOccasion(
         tx,
         agent.id,
