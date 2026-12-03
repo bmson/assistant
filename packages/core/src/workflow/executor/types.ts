@@ -183,6 +183,8 @@ export interface ExecutorDeps {
   householdHandoffReader?: HouseholdHandoffReader;
   calendarEventReader?: CalendarEventReader;
   eveningCalendarReader?: EveningCalendarReader;
+  /** Compose the staged D5 weather path into the default Evening look-ahead. */
+  eveningWeatherHandoff?: boolean;
   emailThreadReader?: EmailThreadHeadReader;
   repairRepositoryReader?: RepairRepositoryReader;
   renewalDigestJob?: (task: TaskRow) => Promise<CodeJobOutcome>;

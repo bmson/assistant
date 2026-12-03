@@ -1,7 +1,11 @@
 import { createHash } from 'node:crypto';
 import {
+  defaultWeatherSchedule,
   type ExecutionContextRepository,
+  enabledWeatherSchedule,
   type OwnerNoticeRepository,
+  type ScheduleRepository,
+  TOMORROW_CHECK_SCHEDULE,
   WEATHER_IMPACT_EVENING_SCHEDULE,
 } from '@assistant/persistence';
 import { bookingMailTitle } from './booking-disclosure.js';
@@ -138,6 +142,7 @@ export async function currentWeatherImpact(
 export async function runWeatherImpactEvening(
   deps: {
     executionContext: Pick<ExecutionContextRepository, 'getAgent'>;
+    schedules: Pick<ScheduleRepository, 'getByName'>;
     notices: Required<
       Pick<
         OwnerNoticeRepository,
@@ -148,6 +153,7 @@ export async function runWeatherImpactEvening(
     outdoorVenue?: OutdoorVenueDependencies;
   },
   task: { id: string; agentId: string; trigger: unknown },
+  origin: 'd5' | 'look-ahead' = 'd5',
   now = () => new Date(),
 ): Promise<string> {
   const { agentId, id: taskId } = task;
@@ -163,11 +169,12 @@ export async function runWeatherImpactEvening(
     payload?: { schedule?: unknown; job?: unknown; scheduleId?: unknown; occurrenceId?: unknown };
   } | null;
   const payload = trigger?.payload;
+  const dedicated = origin === 'd5';
   const schedule = WEATHER_IMPACT_EVENING_SCHEDULE;
   if (
     trigger?.source !== 'schedule' ||
-    payload?.schedule !== schedule.name ||
-    payload.job !== schedule.taskTemplate.job ||
+    payload?.schedule !== (dedicated ? schedule.name : TOMORROW_CHECK_SCHEDULE.name) ||
+    payload.job !== (dedicated ? schedule.taskTemplate.job : undefined) ||
     typeof payload.scheduleId !== 'string' ||
     typeof payload.occurrenceId !== 'string' ||
     payload.occurrenceId !== trigger.externalEventId
@@ -184,6 +191,12 @@ export async function runWeatherImpactEvening(
     zonedParts(agent.timezone, due).date !== zonedParts(agent.timezone, time).date
   )
     return 'Weather impact: evening occurrence expired';
+  const activeWeather = await deps.schedules.getByName(agentId, schedule.name);
+  if (
+    !enabledWeatherSchedule(activeWeather) ||
+    (dedicated ? activeWeather.id !== payload.scheduleId : !defaultWeatherSchedule(activeWeather))
+  )
+    return 'Weather impact: evening schedule unavailable';
   const observationFence = await deps.notices.observationFence(agentId);
   const window = { agentId, timeMin: time, timeMax: new Date(+time + 72 * 3600_000) };
   const source = await reader(window).catch(() => null);
@@ -196,47 +209,64 @@ export async function runWeatherImpactEvening(
     eligible,
     only: true,
   });
-  const { items } = await currentWeatherImpact(
-    reader,
-    project,
-    window,
-    'evening',
-    now,
-    agent.timezone,
-  );
-  if (
-    !items.length ||
-    zonedParts(agent.timezone, now()).date !== zonedParts(agent.timezone, due).date
-  )
-    return 'Weather impact: no current evening rain estimate';
+  const skipped = new Set<string>();
+  while (true) {
+    const { items } = await currentWeatherImpact(
+      reader,
+      project,
+      window,
+      'evening',
+      now,
+      agent.timezone,
+    );
+    const remaining = items.filter(({ weatherImpact }) => !skipped.has(weatherImpact.occurrence));
+    if (
+      !remaining.length ||
+      zonedParts(agent.timezone, now()).date !== zonedParts(agent.timezone, due).date
+    )
+      return 'Weather impact: no current evening rain estimate to publish';
 
-  const lead = 'Rain may affect tomorrow’s outdoor plans.';
-  const card: BriefingCard = {
-    kind: 'briefing',
-    id: `briefing-${taskId}`,
-    date: new Intl.DateTimeFormat('en-US', {
+    const lead = 'Rain may affect tomorrow’s outdoor plans.';
+    const card: BriefingCard = {
+      kind: 'briefing',
+      id: `briefing-${taskId}`,
+      date: new Intl.DateTimeFormat('en-US', {
+        timeZone: agent.timezone,
+        weekday: 'long',
+        month: 'short',
+        day: 'numeric',
+      }).format(time),
       timeZone: agent.timezone,
-      weekday: 'long',
-      month: 'short',
-      day: 'numeric',
-    }).format(time),
-    timeZone: agent.timezone,
-    lead,
-    sections: [{ type: 'attention', title: 'Weather impact tomorrow', items }],
-  };
-  const result = await deps.notices.postWithDecisionFence({
-    agentId,
-    taskId,
-    deduplicateBriefing: true,
-    text: briefingMarkdown(lead, card.sections),
-    extraParts: [{ type: 'data-card', data: card }],
-    observationFence,
-    now: now(),
-    suggestionSourceRefs: [],
-    requiredSuggestionSourceRefs: [],
-    securityIncidents: [],
-  });
-  if (result.status !== 'posted' || !result.messageId)
-    throw new Error('Weather impact heads-up could not be verified');
-  return 'Weather impact: evening heads-up saved';
+      lead,
+      sections: [{ type: 'attention', title: 'Weather impact tomorrow', items: remaining }],
+    };
+    const occurrences = remaining.map(({ weatherImpact }) => weatherImpact.occurrence);
+    const result = await deps.notices.postWithDecisionFence({
+      agentId,
+      taskId,
+      deduplicateBriefing: true,
+      eveningWeather: {
+        scheduleId: payload.scheduleId,
+        weatherScheduleId: activeWeather.id,
+        weatherCron: activeWeather.cron,
+        tomorrow: targetDay('evening', time, agent.timezone),
+        timeZone: agent.timezone,
+        occurrences,
+      },
+      text: briefingMarkdown(lead, card.sections),
+      extraParts: [{ type: 'data-card', data: card }],
+      observationFence,
+      now: now(),
+      suggestionSourceRefs: [],
+      requiredSuggestionSourceRefs: [],
+      securityIncidents: [],
+    });
+    if (result.status === 'posted' && result.messageId)
+      return 'Weather impact: evening heads-up saved';
+    if (result.status !== 'stale' || !result.inactiveWeatherOccurrences?.length)
+      throw new Error('Weather impact heads-up could not be verified');
+    for (const occurrence of result.inactiveWeatherOccurrences) skipped.add(occurrence);
+    if (occurrences.every((occurrence) => skipped.has(occurrence)))
+      return 'Weather impact: evening publication already saved or no longer eligible';
+  }
 }

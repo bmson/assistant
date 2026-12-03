@@ -15,6 +15,8 @@ import {
   eveningPublicationKey,
   eveningScheduleIsCurrent,
   eveningSourceIds,
+  eveningWeatherMomentKey,
+  eveningWeatherScheduleIsCurrent,
   groundedBillMorning,
   householdHandoffAction,
   householdHandoffNoticePart,
@@ -551,6 +553,39 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             return stale;
         }
       }
+      const weather = input.eveningWeather;
+      const weatherKeys =
+        weather?.occurrences.map((id) => eveningWeatherMomentKey(weather.tomorrow, id)) ?? [];
+      const weatherClaims = weatherKeys.map((key) => ({
+        key,
+        ref: this.store.doc('proactiveMoments', proactiveMomentDocumentId(this.agentId, key)),
+      }));
+      if (weather && weatherClaims.length) {
+        const [weatherSchedule, lookAhead, existing] = await Promise.all([
+          tx.get(this.store.doc('schedules', weather.weatherScheduleId)),
+          weather.scheduleId === weather.weatherScheduleId
+            ? null
+            : tx.get(this.store.doc('schedules', weather.scheduleId)),
+          tx.getAll(...weatherClaims.map(({ ref }) => ref)),
+        ]);
+        const inactiveWeatherOccurrences = eveningWeatherScheduleIsCurrent(
+          weather,
+          this.agentId,
+          owner.timezone,
+          this.store.now(),
+          decodeRecord<Records['schedules'] | undefined>(weatherSchedule?.data()),
+          decodeRecord<Records['schedules'] | undefined>(lookAhead?.data()),
+        )
+          ? weather.occurrences.filter((_, index) => existing[index]?.exists)
+          : [...weather.occurrences];
+        if (inactiveWeatherOccurrences.length)
+          return {
+            status: 'stale',
+            inactiveSuggestionSourceRefs: [],
+            inactiveSecurityIncidents: [],
+            inactiveWeatherOccurrences,
+          };
+      }
       const inactiveSuggestionSourceRefs: string[] = [];
       const pendingSuggestionWindows: Array<{
         sourceRef: string;
@@ -818,6 +853,20 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         tx.update(attention.ref, { deliveryStatus: 'accepted', updatedAt: publicationNow });
       for (const moment of deliveryMoments)
         tx.create(this.store.doc('proactiveMoments', moment.id), encodeRecord(moment));
+      for (const { key: momentKey, ref } of weatherClaims) {
+        tx.create(
+          ref,
+          encodeRecord({
+            id: ref.id,
+            agentId: this.agentId,
+            kind: 'weather-impact',
+            momentKey,
+            summary: 'Evening weather impact',
+            pinged: false,
+            deliveredAt: publicationNow,
+          }),
+        );
+      }
       if (grounded && groundedMoment) {
         tx.create(
           groundedMoment,

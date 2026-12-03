@@ -19,7 +19,12 @@ import { isJobPending } from '../../code-exec.js';
 import { loadConfig } from '../../config.js';
 import { getRate, reconcileReservation } from '../../cost.js';
 import { type Plan, PlanSchema, type TaskState, type Trust } from '../../events.js';
-import { codeJobName, runCodeJob } from '../../memory/jobs.js';
+import {
+  codeJobName,
+  isCodeJobEnabled,
+  runCodeJob,
+  runScheduledEveningWeather,
+} from '../../memory/jobs.js';
 import { retrieveOwnerContext } from '../../memory/recall-context.js';
 import { recordRecallMetric } from '../../memory/recall-metrics.js';
 import {
@@ -446,6 +451,8 @@ export async function runCodeJobPhase(
         task,
       ).catch(() => undefined);
     }
+    if (deps.eveningWeatherHandoff && isCodeJobEnabled('weather-impact.evening'))
+      await runScheduledEveningWeather(deps, task, 'look-ahead').catch(() => undefined);
     if (!(await renewTaskLease(deps.persistence?.tasks ?? db, lease))) return LOST_LEASE;
   }
   if (job) {

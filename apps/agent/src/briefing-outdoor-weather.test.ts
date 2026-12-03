@@ -17,6 +17,7 @@ import {
   emailBookingOccurrences,
   emailIngest,
   messages,
+  proactiveMoments,
   readPostgresSavedBriefing,
   schedules,
   suggestions,
@@ -35,6 +36,7 @@ import {
   GOOGLE_CALENDAR_READ_SCOPE,
   type HomeWeatherSettings,
   type SavedPlacesRepository,
+  TOMORROW_CHECK_SCHEDULE,
   WEATHER_IMPACT_EVENING_SCHEDULE,
 } from '@assistant/persistence';
 import { Firestore } from '@google-cloud/firestore';
@@ -989,11 +991,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
       'rescheduled',
       'cancelled',
       'incomplete',
+      'handoff',
+      'handoff custom time',
     ] as const)(
     `saves separate D5 weather occurrences on ${driver} (%s)`,
     async (scenario) => {
       const state = await fixture(driver, () => new Date());
       const evening = new Date('2026-11-20T03:30:00Z');
+      const handoff = scenario === 'handoff' || scenario === 'handoff custom time';
       const morning = new Date('2026-11-20T15:45:00Z');
       const wake = new Date('2026-11-20T14:10:00Z');
       const target = Date.parse('2026-11-20T18:45:00Z');
@@ -1267,6 +1272,75 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const lookAhead = await repo.getByName(agentId, 'tomorrow-check');
         if (!lookAhead) throw new Error('Missing fictional look-ahead schedule');
         expect(lookAhead.taskTemplate).toMatchObject({ instruction: expect.any(String) });
+        const weather = await repo.getByName(agentId, WEATHER_IMPACT_EVENING_SCHEDULE.name);
+        if (!weather) throw new Error('Missing fictional weather schedule');
+        const updateSchedule = async (
+          id: string,
+          update: Partial<
+            Pick<typeof lookAhead, 'taskTemplate' | 'nextRunAt' | 'cron' | 'enabled'>
+          >,
+        ) => {
+          if (state.store) await state.store.doc('schedules', id).update(encodeRecord(update));
+          else await state.db.update(schedules).set(update).where(eq(schedules.id, id));
+        };
+        const unknownCalendar = vi.fn(async () => ({ complete: false, events: [] }));
+        const executeLookAhead = (taskId: string) =>
+          executeTask(
+            {
+              ...synthetic,
+              eveningWeatherHandoff: true,
+              eveningCalendarReader: { list: unknownCalendar, current: async () => null },
+              router: {
+                ...synthetic.router,
+                object: async () => ({
+                  ok: true,
+                  object: {
+                    action: 'reply',
+                    reasoning: 'Synthetic quiet result',
+                    steps: [],
+                    missingInfo: [],
+                  },
+                }),
+                step: async () => ({
+                  ok: true,
+                  modelId: 'synthetic-legacy',
+                  degraded: false,
+                  text: '',
+                  finishReason: 'stop',
+                  toolCalls: [],
+                }),
+                embed: async () => [[1, ...Array<number>(1535).fill(0)]],
+                embeddingSpace: () => SPACE,
+              } as unknown as typeof synthetic.router,
+            },
+            taskId,
+          );
+        if (handoff)
+          await updateSchedule(lookAhead.id, {
+            taskTemplate: TOMORROW_CHECK_SCHEDULE.taskTemplate,
+          });
+        if (scenario === 'handoff custom time') {
+          const customTime = new Date(+evening + 105 * 60_000);
+          await updateSchedule(weather.id, { cron: '15 21 * * *', nextRunAt: customTime });
+          vi.setSystemTime(evening);
+          const [lookAheadRun] = await runDueSchedules(repo, DISPLAY_ZONE, { now: evening });
+          if (lookAheadRun?.schedule !== lookAhead.name)
+            throw new Error('Custom weather time was bypassed');
+          expect(await executeLookAhead(lookAheadRun.taskId)).toMatchObject({ outcome: 'done' });
+          expect(await state.readFresh(lookAheadRun.taskId)).toBeUndefined();
+          expect(weatherCalls).toHaveLength(0);
+          expect((await repo.getByName(agentId, weather.name))?.cron).toBe('15 21 * * *');
+          vi.setSystemTime(customTime);
+          const [weatherRun] = await runDueSchedules(repo, DISPLAY_ZONE, { now: customTime });
+          if (weatherRun?.schedule !== weather.name)
+            throw new Error('Missing custom weather occurrence');
+          expect(await executeTask(synthetic, weatherRun.taskId)).toMatchObject({
+            outcome: 'done',
+          });
+          expect((await state.readFresh(weatherRun.taskId))?.text).toContain(qualifyingTitle);
+          expect((await repo.getByName(agentId, weather.name))?.cron).toBe('15 21 * * *');
+          return;
+        }
         vi.setSystemTime(evening);
         const sweeps = await Promise.all([
           runDueSchedules(repo, DISPLAY_ZONE, { now: evening }),
@@ -1285,14 +1359,89 @@ for (const driver of ['postgres', 'firestore'] as const) {
         if (!siblingTask) throw new Error('Missing look-ahead occurrence');
         expect(siblingTask.trigger).toMatchObject({
           payload: {
-            instruction: (lookAhead.taskTemplate as { instruction: string }).instruction,
+            instruction: handoff
+              ? TOMORROW_CHECK_SCHEDULE.taskTemplate.instruction
+              : (lookAhead.taskTemplate as { instruction: string }).instruction,
           },
         });
         expect(
           (siblingTask.trigger as { payload?: { job?: unknown } }).payload?.job,
         ).toBeUndefined();
-        const eveningTask = due[0]?.taskId ?? '';
-        const eveningRun = await executeTask(synthetic, eveningTask);
+        let eveningTask = due[0]?.taskId ?? '';
+        if (handoff) {
+          await updateSchedule(weather.id, { enabled: false });
+          expect(await executeTask(synthetic, eveningTask)).toMatchObject({ outcome: 'done' });
+          expect(await executeLookAhead(siblingTask.id)).toMatchObject({ outcome: 'done' });
+          expect(await state.readFresh(eveningTask)).toBeUndefined();
+          expect(await state.readFresh(siblingTask.id)).toBeUndefined();
+          expect((await repo.getByName(agentId, weather.name))?.enabled).toBe(false);
+          expect(weatherCalls).toHaveLength(0);
+
+          const bothDue = async (minutes: number) => {
+            const later = new Date(+evening + minutes * 60_000);
+            vi.setSystemTime(later);
+            await updateSchedule(weather.id, { enabled: true, nextRunAt: later });
+            await updateSchedule(lookAhead.id, { nextRunAt: later });
+            const scheduled = await runDueSchedules(repo, DISPLAY_ZONE, { now: later });
+            expect(scheduled.map(({ schedule }) => schedule).sort()).toEqual(
+              [lookAhead.name, weather.name].sort(),
+            );
+            const sharedTask = scheduled.find(({ schedule }) => schedule === lookAhead.name);
+            const dedicatedTask = scheduled.find(({ schedule }) => schedule === weather.name);
+            if (!sharedTask || !dedicatedTask) throw new Error('Missing evening occurrences');
+            const shared = executeLookAhead(sharedTask.taskId);
+            const publish = vi.mocked(postOwnerNoticeWithDecisionFence);
+            const original = publish.getMockImplementation();
+            if (!original) throw new Error('Missing real publication implementation');
+            publish.mockImplementation(async (store, input) => {
+              if (input.eveningWeather && input.taskId === dedicatedTask.taskId) await shared;
+              return original(store, input);
+            });
+            try {
+              const outcomes = await Promise.all([
+                shared,
+                executeTask(synthetic, dedicatedTask.taskId),
+              ]);
+              for (const outcome of outcomes)
+                expect(outcome, outcome.detail).toMatchObject({ outcome: 'done' });
+            } finally {
+              publish.mockImplementation(original);
+            }
+            return Promise.all(
+              scheduled.map(async ({ taskId, schedule }) => ({
+                taskId,
+                schedule,
+                receipt: await state.readFresh(taskId),
+              })),
+            );
+          };
+          const first = (await bothDue(1)).filter(({ receipt }) => receipt);
+          expect(first).toHaveLength(1);
+          const winner = first[0];
+          if (!winner) throw new Error('Missing durable evening publication');
+          expect(winner.schedule).toBe(lookAhead.name);
+          eveningTask = winner.taskId;
+          expect((await bothDue(2)).every(({ receipt }) => receipt === undefined)).toBe(true);
+          expect(unknownCalendar.mock.calls.length).toBeGreaterThan(0);
+          const claims = state.store
+            ? (
+                await state.store
+                  .collection('proactiveMoments')
+                  .where('kind', '==', 'weather-impact')
+                  .get()
+              ).docs.map((doc) => doc.get('momentKey'))
+            : (
+                await state.db
+                  .select()
+                  .from(proactiveMoments)
+                  .where(eq(proactiveMoments.kind, 'weather-impact'))
+              ).map(({ momentKey }) => momentKey);
+          expect(claims).toHaveLength(2);
+          expect(new Set(claims).size).toBe(2);
+        }
+        const eveningRun = handoff
+          ? { outcome: 'done', detail: undefined }
+          : await executeTask(synthetic, eveningTask);
         expect(eveningRun, eveningRun.detail).toMatchObject({ outcome: 'done' });
         const eveningSaved = await state.readFresh(eveningTask);
         expect(eveningSaved?.text).toContain('Weather impact tomorrow');
@@ -1393,7 +1542,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
             intervalStart: '2026-11-20T18:30:00.000Z',
           },
         });
-        if (scenario === 'ordinary' || scenario === 'wake' || scenario === 'invoice withdrawn') {
+        if (
+          scenario === 'ordinary' ||
+          scenario === 'wake' ||
+          scenario === 'invoice withdrawn' ||
+          handoff
+        ) {
           expect(morningItems).toHaveLength(1);
           expect(morningItems[0]).toMatchObject({
             title: qualifyingTitle,
@@ -1416,6 +1570,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           ] as const) {
             const task = await state.persistence.executionContext.getTask(agentId, taskId);
             if (!task) throw new Error('Missing task for publication replay');
+            if (handoff && job === 'weather-impact.evening') continue;
             const replay = await runCodeJob(synthetic, job, task);
             expect(replay).toMatchObject(
               job === 'briefing.compose'
