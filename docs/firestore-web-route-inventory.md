@@ -10,6 +10,16 @@
 
 `GET` and `POST /api/household-mail-sharing` handle a separate invitation, mail-specific sign-in, participant approval and withdrawal, and the owner’s live Settings count. Only the selected user-created Gmail label’s unread count reaches the authenticated owner. Permission checks use the consent record without calling Gmail. This local preview is off by default.
 
+## Household driving
+
+The authenticated Settings panel saves occurrence assignments and the owner's
+chosen availability source. The existing Google Calendar callback handles a
+separate, scoped adult confirmation and revocation flow. Its public POST
+requires the installation's own origin and a signed invitation. Sharing changes
+require a matching verified Google account, a one-time browser challenge, and
+a current plan revision. Suggestion and approval decisions use their existing
+mobile routes.
+
 ## November mobile additions
 
 `GET` and `PUT /api/mobile/v1/connections/google-calendar/household` use the authenticated owner's personal Google connection repository in either store. Setup exposes roster metadata and saved choices. A dated preview uses those choices to request household event details and work free/busy. An unavailable roster cannot establish completeness or accept edits.

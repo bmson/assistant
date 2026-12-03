@@ -683,16 +683,21 @@ export async function fetchHouseholdCalendarBusy(
   client: GoogleClient,
   calendars: Array<Pick<CalendarEntry, 'id' | 'name'>>,
   window: { timeMin: string; timeMax: string },
+  beforeRequest?: () => Promise<void>,
 ) {
   const response = await client.api<{
     calendars?: Record<
       string,
       { busy?: Array<{ start: string; end: string }>; errors?: unknown[] }
     >;
-  }>(`${CAL}/freeBusy`, {
-    method: 'POST',
-    body: JSON.stringify({ ...window, items: calendars.map(({ id }) => ({ id })) }),
-  });
+  }>(
+    `${CAL}/freeBusy`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ ...window, items: calendars.map(({ id }) => ({ id })) }),
+    },
+    beforeRequest,
+  );
   let complete = true;
   const rows = calendars.flatMap(({ id, name }) => {
     const result = response.calendars?.[id];
