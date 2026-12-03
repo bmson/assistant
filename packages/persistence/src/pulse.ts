@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   admittedBillEmailEvidence,
   type BillEmailEvidence,
@@ -9,6 +10,7 @@ import type { CalendarRecoveryObservation } from './calendar-recovery.js';
 import { ownerLocalDay } from './nudge-policy.js';
 import { type PracticeChangeMailFact, practiceChangeFromMail } from './practice-change-mail.js';
 import type { Records } from './records.js';
+import { RENEWAL_DIGEST_MESSAGE_PART } from './renewal-schedule.js';
 import type { SituationPackView } from './situations-schema.js';
 
 /** A rescheduled deadline is a new observation, unlike a retry of the same deadline. */
@@ -161,6 +163,125 @@ export interface PulseCommitment {
   dueAt: Date;
 }
 
+/** A renewal revision and the exact consented message resolved from its email source ref. */
+export type SubscriptionPriceChange = {
+  effectiveDate: string | null;
+  previousAmountMinor: number;
+  newAmountMinor: number;
+  currency: string;
+  cadence: 'month' | 'year' | null;
+};
+
+export type PulseRenewalFence = {
+  issuer: string;
+  subscriptionReference: string;
+  signalId: string;
+  sourceId: string;
+  providerMessageId: string;
+  revision: string;
+} & ({ renewalDate: string } | { renewalDate: null; priceChange: SubscriptionPriceChange });
+
+export function renewalMomentKey(agentId: string, source: PulseRenewalFence): string {
+  const identity = [
+    agentId,
+    source.issuer.toLowerCase(),
+    source.subscriptionReference,
+    source.renewalDate,
+  ];
+  if (source.renewalDate === null) {
+    const { effectiveDate, previousAmountMinor, newAmountMinor, currency, cadence } =
+      source.priceChange;
+    return `renewal:price-change:${createHash('sha256')
+      .update(
+        JSON.stringify([
+          ...identity,
+          effectiveDate,
+          previousAmountMinor,
+          newAmountMinor,
+          currency,
+          cadence,
+        ]),
+      )
+      .digest('hex')}`;
+  }
+  return `renewal:${createHash('sha256').update(JSON.stringify(identity)).digest('hex')}`;
+}
+
+export type PulseRenewalCheck =
+  | { status: 'permission-revoked' }
+  | { status: 'checked'; current: readonly boolean[] };
+export type PulseRenewalRecheck<T> = (
+  transaction: T,
+  owner: { agentId: string; timeZone: string },
+  fences: readonly PulseRenewalFence[],
+  now: Date,
+) => Promise<PulseRenewalCheck>;
+
+export function renewalDigestMomentKey(timeZone: string, now: Date): string {
+  return `renewal:digest:${ownerLocalDay(timeZone, now).slice(0, 7)}`;
+}
+
+type RenewalDigestItem = { fence: PulseRenewalFence; text: string };
+const RENEWAL_LEDGER_PREFIX = 'renewal-items:v1:';
+export const RENEWAL_LEDGER_LIMIT = 5_000;
+
+/** Keep item deduplication in the same ledger entry that accounts for the one delivery. */
+export async function prepareRenewalDigestNotice(
+  input: PulseNoticeInput & { renewalDigest: readonly RenewalDigestItem[] },
+  timeZone: string,
+  history: readonly { momentKey: string; summary: string }[],
+  recheck: (fences: readonly PulseRenewalFence[]) => Promise<PulseRenewalCheck>,
+) {
+  if (input.moment.key !== renewalDigestMomentKey(timeZone, input.now))
+    return { status: 'stale-source' as const };
+  const delivered = new Set<string>();
+  for (const { momentKey, summary } of history) {
+    delivered.add(momentKey);
+    if (!momentKey.startsWith('renewal:digest:')) continue;
+    if (!summary.startsWith(RENEWAL_LEDGER_PREFIX))
+      throw new Error('Missing renewal digest delivery ledger');
+    const keys: unknown = JSON.parse(summary.slice(RENEWAL_LEDGER_PREFIX.length));
+    if (!Array.isArray(keys) || keys.some((key) => !isRenewalItemKey(key)))
+      throw new Error('Invalid renewal digest delivery ledger');
+    for (const key of keys) delivered.add(key);
+  }
+  const unseen = input.renewalDigest.filter(
+    ({ fence }) => !delivered.has(renewalMomentKey(input.agentId, fence)),
+  );
+  if (!unseen.length) return { status: 'already-said' as const };
+  const result = await recheck(unseen.map(({ fence }) => fence));
+  if (result.status === 'permission-revoked') return result;
+  const items = unseen.filter((_, index) => result.current[index] === true);
+  if (!items.length) return { status: 'stale-source' as const };
+  const text = [input.notice.text, ...items.map((item) => item.text)].join('\n\n---\n\n');
+  if (text.length > 10_000) throw new Error('Renewal digest exceeded pulse notice bounds');
+  const part = {
+    type: RENEWAL_DIGEST_MESSAGE_PART,
+    data: {
+      items: items.map(({ fence }) => ({
+        signalId: fence.signalId,
+        sourceId: fence.sourceId,
+        revision: fence.revision,
+        renewalDate: fence.renewalDate,
+        ...(fence.renewalDate === null ? { effectiveDate: fence.priceChange.effectiveDate } : {}),
+      })),
+    },
+  };
+  if (JSON.stringify(part).length > 65_536)
+    throw new Error('Renewal digest exceeded pulse part bounds');
+  return {
+    status: 'ready' as const,
+    summary:
+      RENEWAL_LEDGER_PREFIX +
+      JSON.stringify(items.map(({ fence }) => renewalMomentKey(input.agentId, fence))),
+    notice: { text, extraParts: [part] },
+  };
+}
+
+function isRenewalItemKey(key: unknown): key is string {
+  return typeof key === 'string' && /^renewal:(?:price-change:)?[a-f0-9]{64}$/u.test(key);
+}
+
 /** Source observation and its inert proposal; no external effect is authorized here. */
 export interface PulseNoticeInput {
   agentId: string;
@@ -182,6 +303,7 @@ export interface PulseNoticeInput {
   securityIncident?: { id: string; revision: number };
   /** Recheck the current ingested source and owner decision inside admission. */
   emailSource?: PulseEmailSourceFence;
+  renewalDigest?: readonly RenewalDigestItem[];
   bookingSource?: PulseBookingSourceFence;
 }
 
@@ -193,7 +315,7 @@ export type PulseNoticeOutcome =
       conversationId: string;
       suggestionCreated: boolean;
     }
-  | { status: 'already-said' | 'min-gap' | 'daily-cap' | 'stale-source' };
+  | { status: 'already-said' | 'min-gap' | 'daily-cap' | 'stale-source' | 'permission-revoked' };
 
 /** Shared bounds and preference semantics for both transactional adapters. */
 export function pulseDailyCap(maximum: number, owner: number | null): number {
@@ -207,6 +329,23 @@ export function pulseDailyCap(maximum: number, owner: number | null): number {
 }
 
 export function validatePulseNotice(input: PulseNoticeInput): void {
+  if (input.moment.kind === 'renewal' || input.renewalDigest) {
+    const items = input.renewalDigest;
+    if (
+      !items?.length ||
+      input.moment.kind !== 'renewal' ||
+      input.emailSource ||
+      input.securityIncident ||
+      input.suggestion ||
+      items.some(
+        ({ fence, text }) =>
+          !/^[a-f0-9]{64}$/u.test(fence.revision) || !text || text.length > 10_000,
+      ) ||
+      new Set(items.map(({ fence }) => renewalMomentKey(input.agentId, fence))).size !==
+        items.length
+    )
+      throw new Error('Invalid pulse renewal digest');
+  }
   if (input.emailSource) {
     const source = input.emailSource;
     if (

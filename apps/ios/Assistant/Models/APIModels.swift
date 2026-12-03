@@ -2684,6 +2684,47 @@ struct PersonCard: Codable, Identifiable, Sendable {
     let factCount: Int
 }
 
+struct PersonAgenda: Decodable, Sendable {
+    struct Range: Decodable, Sendable {
+        let timeZone: String
+        let startDay: String
+        let endDay: String
+    }
+
+    struct CalendarResult: Decodable, Sendable {
+        enum State: String, Decodable, Sendable { case complete, partial, unavailable }
+        struct Event: Decodable, Sendable, Identifiable {
+            let id: String
+            let title: String
+            let start: String
+            let end: String
+            let allDay: Bool
+        }
+        let state: State
+        let unresolved: Bool
+        let events: [Event]
+    }
+
+    struct Occasions: Decodable, Sendable {
+        enum State: String, Decodable, Sendable { case complete, unavailable }
+        struct Item: Decodable, Sendable, Identifiable {
+            let id: String
+            let kind: String
+            let label: String
+            let day: String
+        }
+        let state: State
+        let items: [Item]
+    }
+
+    let personId: String
+    let name: String
+    let relationship: String
+    let range: Range
+    let calendar: CalendarResult
+    let occasions: Occasions
+}
+
 struct WorkspaceMemoryCard: Codable, Sendable {
     let content: String
     let compiledAt: String
