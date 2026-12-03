@@ -1531,6 +1531,10 @@ export const contacts = pgTable(
     relationship: text('relationship').notNull().default(''),
     trust: text('trust').notNull().default('unknown'),
     identityAuthority: text('identity_authority', { enum: ['owner', 'inferred'] }),
+    relationshipCadence:
+      jsonb('relationship_cadence').$type<
+        NonNullable<Records['contacts']['relationshipCadence']>
+      >(),
     notes: text('notes').notNull().default(''),
     ...timestamps,
   },

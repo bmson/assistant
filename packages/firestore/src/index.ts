@@ -185,6 +185,7 @@ export { FirestorePulseMailFeedbackRepository } from './pulse-mail-feedback.js';
 export { FirestoreRecallFeedbackRepository } from './recall-feedback.js';
 export { FirestoreRecallMetricsRepository } from './recall-metrics.js';
 export { FirestoreRecallSurfacingRepository } from './recall-surfacing.js';
+export { createFirestoreRelationshipCadenceRepository } from './relationship-cadence.js';
 export { FirestoreReminderDeliveryRepository, FirestoreReminderRepository } from './reminders.js';
 export { FirestoreResearchAssignmentRepository } from './research-assignments.js';
 export {
