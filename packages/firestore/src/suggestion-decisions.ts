@@ -295,6 +295,7 @@ export class FirestoreSuggestionDecisionRepository {
           instruction: row.proposedAction,
           taintedOrigin: true,
           suggestionId: id,
+          ...(row.origin === 'household_handoff' ? { householdHandoffRef: row.sourceRef } : {}),
           ...(row.origin === 'known_sender_reply'
             ? {
                 acceptedProposal: {

@@ -1941,8 +1941,10 @@ export class ToolDispatcher {
     // fails closed. The taint gate below still overrides ordinary policy allow.
     const personalCalendarCreation =
       input.toolName === 'calendar.create_event' && args.account === 'personal';
+    const householdHandoff = input.toolName === 'sms.send' && !!input.ctx.householdHandoff;
     const emailNeedsReview = input.toolName === 'gmail.send' && hasEmailBodyBinding(args);
     const policyAllows =
+      !householdHandoff &&
       !emailNeedsReview &&
       !personalCalendarCreation &&
       policyMatch?.effect === 'allow' &&
@@ -1981,6 +1983,7 @@ export class ToolDispatcher {
     const recipientUnverified = unverifiedRecipients.length > 0;
     const computedTier: RiskTier =
       emailNeedsReview ||
+      householdHandoff ||
       (reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) ||
       taintNeedsApproval
         ? 'approval'
@@ -1997,6 +2000,7 @@ export class ToolDispatcher {
     // is still reserved on the autonomous path — both stay enforced.
     const grant = computedTier === 'approval' ? activeAutonomyGrant(input.task, Date.now()) : null;
     const grantApplied =
+      !householdHandoff &&
       !emailNeedsReview &&
       !personalCalendarCreation &&
       !(reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) &&

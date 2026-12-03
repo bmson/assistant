@@ -21,6 +21,10 @@ export interface StagedBrowserJob extends ToolExecutionIdentity {
 }
 
 export interface ToolContext {
+  householdHandoff?: {
+    revision: string;
+    current: () => Promise<{ to: string; body: string } | null>;
+  };
   taskId: string;
   /** Lease token from the currently claimed durable task, when running one. */
   taskLeaseToken?: string | null;
