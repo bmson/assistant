@@ -1,4 +1,5 @@
 import {
+  emailIngestReadable,
   parseSignal,
   planSignalWrite,
   prepareBillSignal,
@@ -6,13 +7,13 @@ import {
   signalQueryTimes,
   signalsValidAt,
 } from '@assistant/persistence';
-import { and, arrayContains, eq, gte, lt } from 'drizzle-orm';
+import { and, arrayContains, eq, gte, isNull, lt } from 'drizzle-orm';
 import type { Db } from './client.js';
 import {
   lockPostgresPrivacyObservationFence,
   withPostgresPrivacyObservationFence,
 } from './privacy-erasure-repository.js';
-import { emailIngest, signals } from './schema.js';
+import { conversations, emailIngest, messages, signals } from './schema.js';
 
 async function getSignal(db: Pick<Db, 'select'>, agentId: string, id: string) {
   const [row] = await db
@@ -73,4 +74,41 @@ export function createPostgresSignalRepository(db: Db): SignalRepository {
         );
       }),
   };
+}
+
+export async function readPostgresRenewalSource(
+  tx: Pick<Db, 'select'>,
+  agentId: string,
+  id: string,
+) {
+  const [row] = await tx
+    .select({ ingest: emailIngest })
+    .from(messages)
+    .innerJoin(conversations, eq(messages.conversationId, conversations.id))
+    .innerJoin(emailIngest, eq(emailIngest.channelMessageId, messages.channelMessageId))
+    .where(
+      and(
+        eq(messages.id, id),
+        isNull(messages.hiddenAt),
+        eq(conversations.agentId, agentId),
+        eq(emailIngest.agentId, agentId),
+        eq(emailIngest.admittedSourceId, id),
+      ),
+    )
+    .for('share', { of: [messages, emailIngest] });
+  const source = row?.ingest;
+  return source?.admittedSourceKind === 'message' &&
+    source.ingestMode === 'direct' &&
+    source.authenticated &&
+    (source.contentTrust === 'owner' || source.contentTrust === 'known') &&
+    emailIngestReadable(source) &&
+    source.providerMessageId &&
+    source.channelMessageId === `gmail:${source.providerMessageId}`
+    ? {
+        agentId,
+        id,
+        issuer: source.fromEmail.toLowerCase(),
+        providerMessageId: source.providerMessageId,
+      }
+    : null;
 }

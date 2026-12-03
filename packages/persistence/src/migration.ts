@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { ExactTimestamp, parseExactTimestamp } from './exact-timestamp.js';
 import {
+  householdAttributionAfterRestore,
   parseGoogleCalendarConnection,
   storedHouseholdCalendarSettings,
 } from './google-calendar-connection.js';
@@ -64,6 +65,12 @@ export const MIGRATION_TABLES = [
   },
   { table: 'signals', collection: 'signals', id: 'id', scope: 'agent' },
   { table: 'agents', collection: 'agents', id: 'id', scope: 'agent' },
+  {
+    table: 'google_household_attribution',
+    collection: 'googleHouseholdAttribution',
+    id: 'agent_id',
+    scope: 'agent',
+  },
   { table: 'household_handoffs', collection: 'householdHandoffs', id: 'agent_id', scope: 'agent' },
   { table: 'saved_places', collection: 'savedPlaces', id: 'id', scope: 'agent' },
   { table: 'ambient_snapshots', collection: 'ambientSnapshots', id: 'id', scope: 'agent' },
@@ -1094,6 +1101,12 @@ export function validateMigrationReferences(
       } catch {
         throw new Error('Invalid Google Calendar migration state');
       }
+    }
+    if (record.table === 'google_household_attribution') {
+      if (record.id !== sourceAgentId || record.data.agentId !== sourceAgentId)
+        throw new Error('Invalid household attribution migration owner');
+      requireReference(record, 'agentId', 'google_calendar_connections', true);
+      householdAttributionAfterRestore(decodedData(record).settings, sourceAgentId);
     }
     if (record.table === 'google_household_calendar_choices') {
       if (record.id !== sourceAgentId || record.data.agentId !== sourceAgentId)

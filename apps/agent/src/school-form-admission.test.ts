@@ -215,7 +215,10 @@ describe('C2 school-form admission', () => {
           }
           expect(await read(8)).toEqual([]);
 
-          const original = mail('school-thread', newsletter, 9);
+          const renewalReference = 'Subscription ID: SYN-ART-01.';
+          const renewalDate = 'Your subscription will renew on January 15, 2027.';
+          const originalBody = [newsletter, renewalReference, renewalDate].join('\n');
+          const original = mail('school-thread', originalBody, 9);
           expect(await admit(original)).toBe('triaged');
           const ingest = await persistence.emailSync?.ingestRecord(`gmail:${original.id}`);
           expect(ingest?.dates).toEqual([
@@ -237,8 +240,21 @@ describe('C2 school-form admission', () => {
           expect(canonical).toMatchObject({
             id: source,
             channelMessageId: `gmail:${original.id}`,
-            parts: [{ type: 'text', text: newsletter }],
+            parts: [{ type: 'text', text: originalBody }],
           });
+          expect(await repository().list({ agentId, kind: 'renewal', asOf: at(9) })).toEqual([
+            expect.objectContaining({
+              agentId,
+              issuer: school,
+              subscriptionReference: 'SYN-ART-01',
+              renewalDate: '2027-01-15',
+              sourceRefs: [{ kind: 'email', id: source }],
+              evidence: expect.objectContaining({
+                subscriptionReference: renewalReference,
+                renewalDate,
+              }),
+            }),
+          ]);
           const [initial] = await read(9);
           expect(initial).toMatchObject({
             agentId,
