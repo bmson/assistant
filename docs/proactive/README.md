@@ -72,6 +72,10 @@ The C2 renewal projection uses authenticated direct mail and retains the admitte
 
 ## Status board
 
+The D7 monthly renewal schedule starts disabled. After owner opt-in it runs at 09:00 local time on the first of each month and saves one digest of eligible source-linked items in Notifications.
+
+The monthly digest includes standalone price changes supported by a readable, authenticated renewal email that states both prices. It displays the stated effective date when available and links to the exact admitted source.
+
 Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 2–4 days, L 1–2 weeks.
 
 A13 saved iPhone briefing fallback is in review. Both agenda layouts use the authenticated owner zone when a saved card has no valid zone.
@@ -88,7 +92,7 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | A8  | Truthful "Needs you" count; archive needs_attention in Firestore       | 1     | M    | —          | done (matching inbox counts and Firestore attention archival) |
 | A9  | Firestore parity for every route the phone calls                       | 1     | M    | —          | done (iPhone route and method contract)                       |
 | A10 | Retire `morning-brief` in Firestore                                    | 0     | S    | —          | in review                                                     |
-| A11 | Email pipeline: verify #910, census, stall alert                       | 0     | M    | —          | in review (forwarded extraction, census and stall alerts)     |
+| A11 | Email pipeline: verify #910, census, stall alert                       | 0     | M    | —          | in review (both mail modes, census and stall alerts)          |
 | A12 | Isolate QA from production; purge QA data                              | 1     | M    | —          | in review (disposable smoke and synthetic cleanup preview)    |
 | A13 | Owner time zone in every card                                          | 0     | S    | —          | in review (calendar, briefing, Pulse, iPhone Directions)      |
 | A14 | Brief calendar answers                                                 | 1     | M    | —          | in review (compact agenda and calendar recovery)              |
@@ -127,7 +131,7 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (Thanksgiving merged, trip in review)               |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | invoice slice in local review                                 |
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | open                                                          |
-| E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | in review (commitment-only slice)                             |
+| E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | in review (commitment slice, Calendar follow-up)              |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | open                                                          |
 | E4  | Card actions                                                           | 3     | M    | —          | open                                                          |
 | E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | in progress (iPhone quiet hours, caps and kinds pending)      |
@@ -148,7 +152,7 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [in review](g4-household-consent.md) (Calendar)               |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | in progress (6 of 28 measured on both drivers)                |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | open                                                          |
-| H3  | Proactive telemetry                                                    | 5     | M    | —          | open                                                          |
+| H3  | Proactive telemetry                                                    | 5     | M    | —          | open · Plan needs review suggestion dismissals in Activity    |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)        |
 
 ### F7 search scope
