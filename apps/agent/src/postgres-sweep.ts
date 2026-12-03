@@ -5,7 +5,11 @@ import {
   findDueTasks,
   resumeResolvedApprovalTasks,
 } from '@assistant/core';
-import { resumePostgresBudgetWakes, updatePostgresDefaultPulseCadence } from '@assistant/db';
+import {
+  createPostgresWeeklySignalCollection,
+  resumePostgresBudgetWakes,
+  updatePostgresDefaultPulseCadence,
+} from '@assistant/db';
 import { CALENDAR_DIGEST_PULSE_SCHEDULE } from '@assistant/persistence';
 import { type AgentDeps, agentServices } from './deps.js';
 import { executorDeps } from './executor-deps.js';
@@ -50,6 +54,11 @@ export async function runPostgresSweep(
     }
   };
 
+  await step(
+    'expireWeeklySignalEvidence',
+    () => createPostgresWeeklySignalCollection(deps.db).prune(clock()),
+    0,
+  );
   const woken = await step(
     'expireStaleApprovals',
     () => expireStaleApprovals(deps.db),

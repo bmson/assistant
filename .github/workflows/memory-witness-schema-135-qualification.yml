@@ -1,15 +1,15 @@
-# Workflow filename retained for existing branch checks; this run qualifies the current 161 candidate.
-# Credential-free qualification of the exact schema-161 candidate images.
+# Workflow filename retained for existing branch checks. Select the exact candidate
+# schema after checkout; the historical 0161 test only runs on schema 161.
 # Images are built locally, never pushed; migration and service checks use only
 # an allocator-owned local PostgreSQL fixture.
-name: Memory witness schema 161 qualification
+name: Memory witness package qualification
 # Bound: build step <=150m (six 24m builds, <=1m total kill grace, 5m
 # wrapper); image inspection/probes <=12m (eight probes at <=75s each, six
 # image inspections at <=5s each, plus <=90s wrapper/kill grace); exact lease
 # drain <=4m; manifest <=1m; image archive <=8m; checkout/setup/builder init
 # <=11m; builder teardown/proof staging/artifact uploads <=9m; job margin <=5m. Sum: 200m.
 concurrency:
-  group: memory-witness-161-${{ github.event.pull_request.number }}
+  group: memory-witness-package-${{ github.event.pull_request.number }}
   cancel-in-progress: false
 on:
   pull_request:
@@ -65,23 +65,27 @@ on:
       - "scripts/recover-household-calendar.ts"
       - "scripts/isolated-test-database.fixture.ts"
       - "scripts/deny-test-egress.mjs"
+      - "scripts/qualify-weekly-audit-0162.ts"
+      - "infra/ci/weekly-audit-0162-preload.mjs"
+      - "infra/ci/qualify-weekly-audit-0162.sh"
 jobs:
   build:
     outputs:
       image-artifact: ${{ steps.image-artifact.outputs.name }}
+      schema: ${{ steps.candidate_schema.outputs.schema }}
     runs-on: ubuntu-24.04
     timeout-minutes: 200
     permissions:
       contents: read
     env:
       SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
-      BUILDER: memory-witness-161-${{ github.run_id }}-${{ github.run_attempt }}
+      BUILDER: memory-witness-package-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Initialize runner-derived private paths
         timeout-minutes: 1
         env:
           DOCKER_CONFIG: ${{ runner.temp }}/memory-witness-docker
-          PROOF: ${{ runner.temp }}/memory-witness-161-proof
+          PROOF: ${{ runner.temp }}/memory-witness-package-proof
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -92,6 +96,16 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 1
           persist-credentials: false
+      - name: Select the pinned candidate schema
+        id: candidate_schema
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]]
+          schema="$(jq -er '.entries[-1].idx | select(. == 161 or . == 162)' packages/db/drizzle/meta/_journal.json)"
+          printf 'schema=%s\n' "$schema" >> "$GITHUB_OUTPUT"
+          printf 'CANDIDATE_SCHEMA=%s\n' "$schema" >> "$GITHUB_ENV"
       - name: Prepare credential-free local Docker client
         timeout-minutes: 1
         shell: bash
@@ -358,7 +372,7 @@ jobs:
           with open(receipt,'w') as f: json.dump(value,f,sort_keys=True);f.write('\n')
           if not value['allRegisteredAbsent']: raise SystemExit('registered owned probe cleanup is incomplete or unknown')
           PY
-      - name: Admit exact local image IDs to the schema 161 manifest
+      - name: Admit exact local image IDs to driver manifests
         timeout-minutes: 1
         shell: bash
         run: |
@@ -369,22 +383,26 @@ jobs:
           for role in ['agent','web','browser','code','processor']: print(x[role])
           PY
           )
-          node infra/gcp/release-manifest.mjs create "$PROOF/schema-161-local-image-manifest.json" \
-            "memory-witness-161-${SOURCE_SHA:0:12}" local.invalid/assistant agent,web,browser,code,processor postgres "${ids[@]}"
-          node infra/gcp/release-manifest.mjs validate "$PROOF/schema-161-local-image-manifest.json"
-          python3 - "$PROOF/schema-161-local-image-manifest.json" "$PROOF/role-images.json" <<'PY'
+          for driver in postgres firestore; do
+            manifest="$PROOF/schema-${CANDIDATE_SCHEMA}-${driver}-local-image-manifest.json"
+            node infra/gcp/release-manifest.mjs create "$manifest" \
+              "memory-witness-${CANDIDATE_SCHEMA}-${SOURCE_SHA:0:12}" local.invalid/assistant agent,web,browser,code,processor "$driver" "${ids[@]}"
+            node infra/gcp/release-manifest.mjs validate "$manifest"
+            python3 - "$manifest" "$PROOF/role-images.json" "$driver" "$CANDIDATE_SCHEMA" <<'PY'
           import json,sys
-          manifest,receipt=map(lambda p:json.load(open(p)),sys.argv[1:])
-          assert manifest['schemaVersion']==161
+          manifest,receipt=map(lambda p:json.load(open(p)),sys.argv[1:3])
+          driver,ordinal=sys.argv[3:]
+          schema=int(ordinal) if driver=='postgres' else 1
+          assert manifest['storageDriver']==driver and manifest['schemaVersion']==schema
           assert manifest['selected']==['agent','web','browser','code','processor']
           for role in manifest['selected']:
-              assert manifest['components'][role]['digest']==receipt['images'][role]
-              assert manifest['components'][role]['schema']['min']==161
-              assert manifest['components'][role]['schema']['max']==161
+              component=manifest['components'][role]
+              assert component['digest']==receipt['images'][role]
+              assert component['schema']=={'min':schema,'max':schema}
               api=3 if role in ('agent','web') else 1
-              assert manifest['components'][role]['apiContract']==api
-              assert manifest['components'][role]['peerApi']=={'min':api,'max':api}
+              assert component['apiContract']==api and component['peerApi']=={'min':api,'max':api}
           PY
+          done
       - name: Retain all runtime role images and the separate migration image for forward recovery qualification
         timeout-minutes: 8
         shell: bash
@@ -411,7 +429,7 @@ jobs:
         shell: bash
         run: |
           python3 -B infra/ci/retain-builder-small-proof.py \
-            --proof "$PROOF" --output "$RUNNER_TEMP/memory-witness-161-builder-proof" \
+            --proof "$PROOF" --output "$RUNNER_TEMP/memory-witness-package-builder-proof" \
             --source-sha "$SOURCE_SHA" --run-id "$GITHUB_RUN_ID" \
             --run-attempt "$GITHUB_RUN_ATTEMPT" --job-key "$GITHUB_JOB"
       - name: Retain mandatory small builder proof
@@ -419,31 +437,32 @@ jobs:
         if: always()
         timeout-minutes: 3
         with:
-          name: memory-witness-161-builder-proof-${{ github.event.pull_request.head.sha }}-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/memory-witness-161-builder-proof/
+          name: memory-witness-package-builder-proof-${{ github.event.pull_request.head.sha }}-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/memory-witness-package-builder-proof/
           retention-days: 7
           if-no-files-found: error
       - name: Identify this build's image archive
         id: image-artifact
         if: always()
-        run: echo "name=memory-witness-161-images-${SOURCE_SHA}-run-${GITHUB_RUN_ID}-attempt-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+        run: echo "name=memory-witness-${CANDIDATE_SCHEMA}-images-${SOURCE_SHA}-run-${GITHUB_RUN_ID}-attempt-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
         if: always()
         timeout-minutes: 3
         with:
           name: ${{ steps.image-artifact.outputs.name }}
-          path: ${{ runner.temp }}/memory-witness-161-proof/
+          path: ${{ runner.temp }}/memory-witness-package-proof/
           retention-days: 7
           if-no-files-found: error
 
   populated-upgrade:
     needs: build
     runs-on: ubuntu-24.04
-    # Bounded steps sum to 69m, leaving 6m for runner setup and diagnostics.
-    timeout-minutes: 75
+    # Predecessor rebuild and packaged Firestore are exclusive to the schema 162 lane.
+    timeout-minutes: 90
     permissions:
       contents: read
     env:
+      CANDIDATE_SCHEMA: ${{ needs.build.outputs.schema }}
       DATABASE_URL: postgres://assistant:assistant@localhost:5432/assistant
       TEST_DATABASE_URL: postgres://assistant:assistant@localhost:5432/assistant_test
       SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
@@ -453,7 +472,7 @@ jobs:
         timeout-minutes: 1
         env:
           DOCKER_CONFIG: ${{ runner.temp }}/memory-witness-db-docker
-          PROOF: ${{ runner.temp }}/memory-witness-161-db-proof
+          PROOF: ${{ runner.temp }}/memory-witness-package-db-proof
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -468,7 +487,7 @@ jobs:
         timeout-minutes: 6
         with:
           name: ${{ needs.build.outputs.image-artifact }}
-          path: ${{ runner.temp }}/memory-witness-161-images
+          path: ${{ runner.temp }}/memory-witness-package-images
       - name: Load immutable local role image IDs
         timeout-minutes: 4
         shell: bash
@@ -482,11 +501,12 @@ jobs:
           echo "$RUNNER_TEMP/memory-witness-db-bin" >> "$GITHUB_PATH"
           export PATH="$RUNNER_TEMP/memory-witness-db-bin:$PATH"
           timeout --signal=TERM --kill-after=2s 10s docker version --format '{{json .Server}}' > "$PROOF/docker-server.json"
-          cd "$RUNNER_TEMP/memory-witness-161-images"
+          cd "$RUNNER_TEMP/memory-witness-package-images"
           sha256sum -c role-images.tar.gz.sha256
           timeout --signal=TERM --kill-after=10s 3m docker load -i role-images.tar.gz > "$PROOF/docker-load.log"
           cp role-images.json "$PROOF/role-images.json"
-          cp schema-161-local-image-manifest.json "$PROOF/schema-161-local-image-manifest.json"
+          cp "schema-${CANDIDATE_SCHEMA}-postgres-local-image-manifest.json" "$PROOF/"
+          cp "schema-${CANDIDATE_SCHEMA}-firestore-local-image-manifest.json" "$PROOF/"
           cd "$GITHUB_WORKSPACE"
           python3 - "$PROOF/role-images.json" "$SOURCE_SHA" <<'PY'
           import hashlib,json,subprocess,sys
@@ -549,10 +569,11 @@ jobs:
       # The public runner constructs the reviewed 0160 prefix from shipped SQL. Exact predecessor image evidence is supplied separately.
       - name: Preserve the populated 0134 through 0160 witnesses and qualify the 0161 migration image and runtime roles
         id: schema161_populated_test
+        if: needs.build.outputs.schema == '161'
         timeout-minutes: 28
         env:
-          ASSISTANT_MEMORY_WITNESS_IMAGE_RECEIPT: ${{ runner.temp }}/memory-witness-161-db-proof/role-images.json
-          ASSISTANT_MEMORY_WITNESS_PROOF_DIR: ${{ runner.temp }}/memory-witness-161-db-proof
+          ASSISTANT_MEMORY_WITNESS_IMAGE_RECEIPT: ${{ runner.temp }}/memory-witness-package-db-proof/role-images.json
+          ASSISTANT_MEMORY_WITNESS_PROOF_DIR: ${{ runner.temp }}/memory-witness-package-db-proof
           ASSISTANT_MEMORY_WITNESS_EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
           ASSISTANT_TEST_NO_EXTERNAL_CREDENTIALS: "1"
         run: |
@@ -588,6 +609,50 @@ jobs:
           with open(summary_path,'w') as f: json.dump(summary,f,sort_keys=True); f.write('\n')
           if not ok: raise SystemExit('Vitest did not execute exactly the intended qualification test successfully')
           PY
+      - name: Check out the frozen 0161 predecessor source for a local migration-image rebuild
+        if: needs.build.outputs.schema == '162'
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        timeout-minutes: 3
+        with:
+          ref: dcb8727bf161591db53ceaf3e768ccdc8f48b862
+          path: .qualification-0161
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
+        if: needs.build.outputs.schema == '162'
+        timeout-minutes: 3
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db
+        if: needs.build.outputs.schema == '162'
+        timeout-minutes: 5
+        with:
+          version: "576.0.0"
+          install_components: cloud-firestore-emulator
+      - name: Qualify 0162 from the pinned 0161 migration image
+        if: needs.build.outputs.schema == '162'
+        timeout-minutes: 35
+        env:
+          ASSISTANT_TEST_NO_EXTERNAL_CREDENTIALS: "1"
+          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8789
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          gcloud emulators firestore start --host-port="$FIRESTORE_EMULATOR_HOST" --quiet > "$PROOF/firestore-emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true; wait "$emulator_pid" 2>/dev/null || true' EXIT
+          emulator_ready=false
+          for attempt in {1..60}; do
+            if curl --fail --silent --max-time 2 "http://$FIRESTORE_EMULATOR_HOST" >/dev/null; then
+              emulator_ready=true
+              break
+            fi
+            kill -0 "$emulator_pid"
+            sleep 1
+          done
+          [[ "$emulator_ready" == true ]]
+          bash infra/ci/qualify-weekly-audit-0162.sh "$PROOF" .qualification-0161
       - name: Drain registered qualification containers before PostgreSQL cleanup
         if: always()
         timeout-minutes: 4
@@ -670,7 +735,7 @@ jobs:
         if: always()
         timeout-minutes: 2
         with:
-          name: memory-witness-161-populated-upgrade-${{ github.event.pull_request.head.sha }}-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/memory-witness-161-db-proof/
+          name: memory-witness-${{ needs.build.outputs.schema }}-populated-upgrade-${{ github.event.pull_request.head.sha }}-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/memory-witness-package-db-proof/
           retention-days: 7
           if-no-files-found: warn

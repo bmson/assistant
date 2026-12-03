@@ -121,6 +121,7 @@ interface CalendarEntry {
 }
 
 interface RawEvent {
+  visibility?: string;
   id: string;
   iCalUID?: string;
   providerExternalIdentifier?: string;
@@ -960,6 +961,7 @@ function normalizeEvent(raw: RawEvent, calendar: CalendarEntry, ownerEmail = '')
         };
 
   return {
+    ...(raw.visibility ? { visibility: raw.visibility } : {}),
     eventId: raw.id,
     iCalUID: raw.iCalUID,
     providerExternalIdentifier: raw.providerExternalIdentifier,
@@ -2589,4 +2591,102 @@ export function registerPhoneCalendarFallback(
     verifiedOwnedOnly,
     phoneCalendars: (agentId) => readPhoneCalendars(cache, agentId),
   });
+}
+
+async function weeklyAuditPrimary(
+  client: GoogleClient,
+  accountEmail: string,
+  active: () => Promise<boolean>,
+) {
+  if (!client.configured() || !accountEmail || !(await active())) return null;
+  const check = async () => {
+    if (!(await active())) throw new Error('Weekly audit source authority changed');
+  };
+  const params = new URLSearchParams({ fields: 'id,primary,deleted,dataOwner,accessRole' });
+  const row = await client.api<{
+    id?: string;
+    primary?: boolean;
+    deleted?: boolean;
+    dataOwner?: string;
+    accessRole?: string;
+  }>(
+    `${CAL}/users/me/calendarList/${encodeURIComponent(accountEmail)}?${params}`,
+    { signal: AbortSignal.timeout(12_000) },
+    check,
+  );
+  return row.id === accountEmail &&
+    row.primary === true &&
+    !row.deleted &&
+    hasVerifiedCalendarOwner(row, accountEmail) &&
+    (await active())
+    ? row
+    : null;
+}
+
+/** The first slice offers only the configured account's own primary calendar. */
+export async function weeklyAuditCalendarOptions(
+  client: GoogleClient,
+  accountEmail: string,
+  active: () => Promise<boolean>,
+) {
+  return (await weeklyAuditPrimary(client, accountEmail, active))
+    ? [{ id: accountEmail, name: accountEmail }]
+    : [];
+}
+
+export async function readWeeklyAuditCalendar(
+  client: GoogleClient,
+  input: {
+    calendarId: string;
+    accountEmail: string;
+    ownerEmail: string;
+    from: Date;
+    until: Date;
+    active: () => Promise<boolean>;
+  },
+) {
+  const empty = { complete: false, events: [] };
+  if (
+    !client.configured() ||
+    input.calendarId.toLowerCase() !== input.accountEmail.toLowerCase() ||
+    !(await input.active())
+  )
+    return empty;
+  if (
+    !(await weeklyAuditPrimary(client, input.accountEmail, input.active)) ||
+    !(await input.active())
+  )
+    return empty;
+  const params = new URLSearchParams({
+    timeMin: input.from.toISOString(),
+    timeMax: input.until.toISOString(),
+    singleEvents: 'true',
+    orderBy: 'startTime',
+    showDeleted: 'true',
+    maxResults: '100',
+    fields:
+      'nextPageToken,items(id,summary,start,end,status,visibility,location,description,iCalUID,recurringEventId,originalStartTime,attendees(email,responseStatus))',
+  });
+  const page = await client.api<{ items?: RawEvent[]; nextPageToken?: string }>(
+    `${CAL}/calendars/${encodeURIComponent(input.calendarId)}/events?${params}`,
+    { signal: AbortSignal.timeout(12_000) },
+    async () => {
+      if (!(await input.active())) throw new Error('Weekly audit source authority changed');
+    },
+  );
+  if (!(await input.active()) || !Array.isArray(page.items)) return empty;
+  const calendar = { id: input.calendarId, name: '', primary: true, accessRole: 'owner' };
+  return {
+    complete:
+      !page.nextPageToken &&
+      page.items.length <= 100 &&
+      page.items.every((event) => typeof event.id === 'string'),
+    events: page.items
+      .slice(0, 100)
+      .filter(
+        (event) =>
+          event.id && event.visibility !== 'private' && event.visibility !== 'confidential',
+      )
+      .map((event) => normalizeEvent(event, calendar, input.ownerEmail)),
+  };
 }

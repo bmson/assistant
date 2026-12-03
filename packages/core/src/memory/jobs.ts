@@ -3,6 +3,7 @@ import {
   createPostgresMessageRepository,
   createPostgresSelfRepairRepository,
   createPostgresTaskRepository,
+  createPostgresWeeklySignalAudit,
   type Db,
   type ScheduleRow,
   schedules,
@@ -16,7 +17,11 @@ import type {
   ImportJobRepository,
   ReminderEventDependency,
 } from '@assistant/persistence';
-import { repairNoticeNeedsOwner } from '@assistant/persistence';
+import {
+  repairNoticeNeedsOwner,
+  WEEKLY_SIGNAL_AUDIT,
+  WEEKLY_SIGNAL_COLLECTOR,
+} from '@assistant/persistence';
 import { and, eq, sql } from 'drizzle-orm';
 import { getOrCreateNotificationsConversation, persistMessage } from '../chat.js';
 import { loadConfig } from '../config.js';
@@ -31,6 +36,15 @@ import {
 } from '../proactive/pipeline-health.js';
 import { pulseSummary, runPulse } from '../proactive/pulse.js';
 import type { ThanksgivingPackSources } from '../proactive/thanksgiving-pack.js';
+import {
+  runWeeklySignalAudit,
+  type WeeklyAuditEvidenceReader,
+} from '../proactive/weekly-signal-audit.js';
+import {
+  collectWeeklySignals,
+  type WeeklySignalRuntime,
+  weeklyPulseObserver,
+} from '../proactive/weekly-signal-collection.js';
 import { fetchScoreboard, leagueByKey, type ScoreboardGame } from '../sports/index.js';
 import { runAnomalyScan } from '../workflow/anomaly.js';
 import {
@@ -116,6 +130,8 @@ export type CodeJobName =
   | 'voice.ingest'
   | 'anomaly.scan'
   | 'skill.reflect'
+  | typeof WEEKLY_SIGNAL_COLLECTOR.job
+  | typeof WEEKLY_SIGNAL_AUDIT.job
   | 'self.improve'
   | 'documents.extract'
   | 'documents.process'
@@ -144,6 +160,8 @@ const CODE_JOBS: ReadonlySet<string> = new Set([
   'anomaly.scan',
   'skill.reflect',
   'self.improve',
+  WEEKLY_SIGNAL_AUDIT.job,
+  WEEKLY_SIGNAL_COLLECTOR.job,
   'documents.extract',
   'documents.process',
   'ambient.refresh',
@@ -200,6 +218,8 @@ const FIRESTORE_PORTABLE_CODE_JOBS: ReadonlySet<string> = new Set([
   'self.maintain',
   'self.repair',
   'self.improve',
+  WEEKLY_SIGNAL_AUDIT.job,
+  WEEKLY_SIGNAL_COLLECTOR.job,
   'memory.graph_date_backfill',
   'graph.curiosity',
   'documents.process',
@@ -265,6 +285,8 @@ export async function runCodeJob(
      */
     calendarReader?: BriefingCalendarReader;
     thanksgivingPackSources?: ThanksgivingPackSources;
+    weeklyAuditEvidence?: WeeklyAuditEvidenceReader;
+    weeklySignalRuntime?: WeeklySignalRuntime;
     outdoorCalendarReader?: OutdoorCalendarReader;
     outdoorVenue?: OutdoorVenueDependencies;
     householdCalendarLink?: HouseholdCalendarConsumerLink;
@@ -626,11 +648,32 @@ export async function runCodeJob(
         ),
       };
     }
-    case 'pulse.check': {
+    case WEEKLY_SIGNAL_COLLECTOR.job: {
       await deps.heartbeat?.();
+      const captured =
+        deps.weeklySignalRuntime && (await collectWeeklySignals(deps.weeklySignalRuntime, task));
       return {
         done: true,
-        summary: pulseSummary(await runPulse(deps, { taskId: task.id, agentId: task.agentId })),
+        summary: captured ? 'Weekly audit evidence captured' : 'Weekly audit collection skipped',
+      };
+    }
+    case 'pulse.check': {
+      await deps.heartbeat?.();
+      const weeklyAuditObserver = deps.weeklySignalRuntime
+        ? await weeklyPulseObserver(deps.weeklySignalRuntime, task).catch(() => undefined)
+        : undefined;
+      return {
+        done: true,
+        summary: pulseSummary(
+          await runPulse(
+            { ...deps, weeklyAuditObserver },
+            {
+              taskId: task.id,
+              agentId: task.agentId,
+              now: deps.weeklySignalRuntime?.now(),
+            },
+          ),
+        ),
         pulseCompleted: true,
       };
     }
@@ -749,6 +792,17 @@ export async function runCodeJob(
         done: true,
         summary: `skill reflection: ${r.skillsDrafted} skill(s) drafted from ${r.tasksReviewed} reviewed task(s)`,
       };
+    }
+    case WEEKLY_SIGNAL_AUDIT.job: {
+      const store = deps.persistence?.weeklySignalAudit ?? createPostgresWeeklySignalAudit(deps.db);
+      await deps.heartbeat?.();
+      const filed = await runWeeklySignalAudit(
+        store,
+        task,
+        deps.weeklyAuditEvidence,
+        deps.weeklySignalRuntime,
+      );
+      return { done: true, summary: filed ? 'Weekly audit filed' : 'Weekly audit skipped' };
     }
     case 'self.improve': {
       await deps.heartbeat?.();

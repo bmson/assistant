@@ -167,6 +167,8 @@ export interface ExecutorDeps {
    */
   calendarReader?: BriefingCalendarReader;
   thanksgivingPackSources?: ThanksgivingPackSources;
+  weeklySignalRuntime?: import('../../proactive/weekly-signal-collection.js').WeeklySignalRuntime;
+  weeklyAuditEvidence?: import('../../proactive/weekly-signal-audit.js').WeeklyAuditEvidenceReader;
   outdoorCalendarReader?: OutdoorCalendarReader;
   outdoorVenue?: OutdoorVenueDependencies;
   householdCalendarLink?: HouseholdCalendarConsumerLink;

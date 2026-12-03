@@ -170,6 +170,7 @@ export function briefingBody(composed: string | undefined, notes: string[]): str
 }
 
 export interface BriefingCalendarEvent {
+  visibility?: string;
   summary: string;
   start: string;
   end: string;

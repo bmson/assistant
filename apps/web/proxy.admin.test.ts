@@ -32,6 +32,21 @@ describe.each(['firestore', 'postgres'])('mobile administration in %s mode', (dr
       }
     }
   });
+  it('admits only the weekly Improvements read with preview off', () => {
+    config.PERSISTENCE_DRIVER = driver;
+    const base = 'https://assistant.test';
+    expect(
+      proxy(new NextRequest(`${base}/improvements/weekly`)).headers.get('x-middleware-next'),
+    ).toBe('1');
+    for (const method of ['POST', 'PATCH', 'DELETE']) {
+      expect(proxy(new NextRequest(`${base}/improvements/weekly`, { method })).status).toBe(405);
+    }
+    for (const path of ['/improvements', '/improvements/weekly/extra']) {
+      expect(proxy(new NextRequest(base + path)).headers.get('location')).toBe(`${base}/settings`);
+      expect(proxy(new NextRequest(base + path, { method: 'POST' })).status).toBe(410);
+    }
+  });
+
   it('admits the exact Costs page GET and cap-action POST to existing owner checks', () => {
     config.PERSISTENCE_DRIVER = driver;
     for (const path of ['/costs', '/costs?period=2026-10']) {
@@ -253,6 +268,18 @@ describe.each(['firestore', 'postgres'])('mobile administration in %s mode', (dr
       307,
     );
     expect(configure({ enabled: true, path: '/chat/not-a-conversation-id' }).status).toBe(307);
+
+    expect(
+      configure({ enabled: true, path: '/improvements' }).headers.get('x-middleware-next'),
+    ).toBe('1');
+    expect(configure({ enabled: false, path: '/improvements' }).status).toBe(307);
+    expect(configure({ enabled: true, path: '/improvements', method: 'POST' }).status).toBe(410);
+    expect(configure({ enabled: true, path: '/improvements', nodeEnv: 'production' }).status).toBe(
+      307,
+    );
+    expect(
+      configure({ enabled: true, path: '/improvements', host: 'preview.example.test' }).status,
+    ).toBe(307);
 
     // The preview setting does not broaden unrelated product routes or API gates.
     config.PERSISTENCE_DRIVER = 'firestore';

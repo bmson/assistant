@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+proof="$(realpath "$1")"
+historical_source=178c89c9c1475ca4189d7e8a31229c06f6866238
+predecessor_source=dcb8727bf161591db53ceaf3e768ccdc8f48b862
+saved=sha256:6ad75e8d75284c9e627e47a7756d977d5f88e7c4f620d5d96fa9fbf7ee96015a
+if docker image inspect "$saved" >/dev/null 2>&1; then
+  image="$saved"
+  mode=exact-saved-local-image
+  image_source="$historical_source"
+else
+  predecessor="$(realpath "$2")"
+  [[ "$(git -C "$predecessor" rev-parse HEAD)" == "$predecessor_source" ]]
+  [[ -z "$(git -C "$predecessor" status --porcelain)" ]]
+  tag="local/weekly-audit-0161-migration:$predecessor_source"
+  docker buildx build --platform linux/amd64 --load \
+    --label "org.opencontainers.image.revision=$predecessor_source" \
+    --file "$predecessor/infra/docker/migrate.Dockerfile" --tag "$tag" "$predecessor" \
+    >"$proof/0161-rebuild.log" 2>&1
+  image="$(docker image inspect "$tag" --format '{{.Id}}')"
+  mode=rebuild-from-pinned-source
+  image_source="$predecessor_source"
+fi
+export H2_PREDECESSOR_IMAGE="$image" H2_PREDECESSOR_MODE="$mode" H2_PREDECESSOR_SOURCE="$image_source"
+export ASSISTANT_TEST_NO_EXTERNAL_CREDENTIALS=1
+export NODE_OPTIONS="--import=$PWD/scripts/deny-test-egress.mjs"
+pnpm exec tsx scripts/qualify-weekly-audit-0162.ts "$proof"
