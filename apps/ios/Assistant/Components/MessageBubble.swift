@@ -1592,6 +1592,11 @@ enum MessageResponseCard: Identifiable {
         let compactCoverage: String?
         let sections: [Section]
 
+        func agendaTimeLabel(for item: AgendaItem, ownerTimeZoneID: String?, locale: Locale = .current) -> String {
+            let zone = timeZone ?? ownerTimeZoneID.flatMap(TimeZone.init(identifier:))
+            return item.localTimeLabel(timeZone: zone, locale: locale)
+        }
+
         init?(data: [String: JSONValue]) {
             guard let id = data["id"]?.string else { return nil }
             func text(_ object: [String: JSONValue], _ key: String) -> String { object[key]?.string ?? "" }
@@ -3002,7 +3007,7 @@ struct RichResponseCards: View {
             case let .generated(card):
                 generatedCard(card)
             case let .briefing(card):
-                BriefingCardView(card: card)
+                BriefingCardView(card: card, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone)
                     .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 22)
             case let .scoreboard(_, title, games, fetchedAt, pollSeconds, live):
                 ScoreboardCardView(title: title, initialGames: games, fetchedAt: fetchedAt,

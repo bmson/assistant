@@ -6,12 +6,14 @@ import {
 } from '@assistant/core/workflow/request-checklist-schema';
 import {
   approvals,
+  assertPostgresInstallationOwner,
   type Db,
   files,
   messages,
   modelCalls,
   notChatAdmissionCancellationSql,
   ownerActivityVisibilitySql,
+  postgresPlanReviewDismissals,
   tasks,
   toolCalls,
 } from '@assistant/db';
@@ -863,4 +865,8 @@ function timelinePage(
     nextTimelineCursor: hasMoreTimeline && oldest ? encodeTaskTimelineCursor(oldest) : null,
     onPage: (kind: TaskTimelineKind, id: string) => ids.has(`${kind}:${id}`),
   };
+}
+
+export async function getPostgresPlanReviewDismissals(db: Db, asOf: Date) {
+  return postgresPlanReviewDismissals(db)(await assertPostgresInstallationOwner(db), asOf);
 }
