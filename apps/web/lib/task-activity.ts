@@ -1,4 +1,10 @@
 import {
+  postgresPulseDeliveriesView,
+  postgresPulsePhoneHoldsView,
+  pulseDeliveriesView,
+  pulsePhoneHoldsView,
+} from '@assistant/application/proactive-health';
+import {
   type ActivityFilter,
   type ActivityStatus,
   archiveActivity,
@@ -34,6 +40,8 @@ import { loadConfig } from '@assistant/config';
 import {
   FirestoreTaskActivityCommandRepository,
   FirestoreTaskActivityRepository,
+  firestorePulseDeliveryClaims,
+  firestorePulsePhoneHoldClaims,
 } from '@assistant/firestore';
 import type {
   ActivityArchiveScope,
@@ -195,4 +203,32 @@ export async function reviseTaskActivityChecklistItem(
 export async function discoverTaskActivity(input: TaskDiscoveryInput) {
   const { repository, agentId } = await getTaskDiscoveryPorts();
   return discoverActivityWithRepository(repository, agentId, input);
+}
+
+export async function getActivityPulseDeliveries(asOf: Date) {
+  try {
+    const { id } = await getAgentIdentity();
+    if (!id) return null;
+    return loadConfig().PERSISTENCE_DRIVER === 'firestore'
+      ? pulseDeliveriesView(firestorePulseDeliveryClaims(getFirestoreInstallationStore()), id, asOf)
+      : postgresPulseDeliveriesView(getDb(), id, asOf);
+  } catch {
+    return null;
+  }
+}
+
+export async function getActivityPulsePhoneHolds(asOf: Date) {
+  try {
+    const { id } = await getAgentIdentity();
+    if (!id) return null;
+    return loadConfig().PERSISTENCE_DRIVER === 'firestore'
+      ? pulsePhoneHoldsView(
+          firestorePulsePhoneHoldClaims(getFirestoreInstallationStore()),
+          id,
+          asOf,
+        )
+      : postgresPulsePhoneHoldsView(getDb(), id, asOf);
+  } catch {
+    return null;
+  }
 }

@@ -222,6 +222,7 @@ export interface ExecutorDeps {
    */
   notifyOwner?: (input: {
     deliveryKey?: string;
+    pulseMomentId?: string;
     purpose?: OwnerNoticePurpose;
     taskId?: string;
     conversationId: string | null;

@@ -1,0 +1,646 @@
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdir, open, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { resetConfigForTest } from '@assistant/config';
+import { buildEmailContentProvenance, type ExecutorDeps, executeTask } from '@assistant/core';
+import {
+  agents,
+  assertPostgresInstallationOwner,
+  createPostgresApplicationChatPersistence,
+  createPostgresExecutionPersistence,
+  type Db,
+  emailIngest,
+  messages,
+  notificationPrefs,
+  postgresPulseDeliveryClaims,
+  proactiveMoments,
+  proactivePings,
+} from '@assistant/db';
+import {
+  createFirestoreExecutionPersistence,
+  FirestoreApplicationChatPersistence,
+  firestorePulseDeliveryClaims,
+} from '@assistant/firestore';
+import {
+  extractBillEmailEvidence,
+  notificationDeliveryKey,
+  notificationLeg,
+  type Records,
+} from '@assistant/persistence';
+import { eq } from 'drizzle-orm';
+import { chromium, type Page } from 'playwright';
+import { expect, it, vi } from 'vitest';
+import { encodeRecord } from '../../../packages/firestore/src/store.js';
+import {
+  disposeStore,
+  emulatorStore,
+  seedBudget,
+} from '../../../packages/firestore/src/test-store.js';
+import { createBasic5AuthCookie } from '../../../scripts/basic5-browser-acceptance-support.js';
+import { policyGatedOutOfBand } from './deps.js';
+import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+
+const output = process.env.H3_BROWSER_EVIDENCE_DIR;
+const ownerEmail = 'owner@example.test';
+const space = { provider: 'synthetic', model: 'pulse-test', dimensions: 1536, revision: '1' };
+const hour = 3_600_000;
+const titleMarker = 'Private fixture source marker';
+
+async function expectTotals(page: Page, url: string, total: number, kinds: Record<string, number>) {
+  await page.goto(`${url}/tasks`, { timeout: 240_000, waitUntil: 'domcontentloaded' });
+  await page.getByRole('heading', { name: 'Activity', exact: true }).waitFor();
+  const card = page.getByRole('region', { name: 'Pulse deliveries' });
+  await card.waitFor();
+  const text = await card.textContent();
+  expect(text).toContain(
+    `${total} recorded ${total === 1 ? 'delivery' : 'deliveries'} in the last 24 hours.`,
+  );
+  expect(text).toContain('Historical records may lack a retained chat message.');
+  expect(text).not.toContain(titleMarker);
+  expect(text).not.toContain('H3-INVOICE');
+  expect(await card.locator(':scope > dl dt').allTextContents()).toEqual(Object.keys(kinds));
+  expect(await card.locator(':scope > dl dd').allTextContents()).toEqual(
+    Object.values(kinds).map(String),
+  );
+}
+
+async function expectPhoneHolds(page: Page, expected: Record<string, string>) {
+  const panel = page.getByRole('region', { name: 'Phone alerts held' });
+  const text = await panel.textContent();
+  const total = Object.keys(expected).length;
+  expect(text).toContain(
+    `${total} recorded ${total === 1 ? 'hold' : 'holds'} in the last 24 hours.`,
+  );
+  expect(await panel.locator('h4').allTextContents()).toEqual(Object.keys(expected));
+  expect(await panel.locator('dt').allTextContents()).toEqual(Object.values(expected));
+  expect(await panel.locator('dd').allTextContents()).toEqual(Array(total).fill('1'));
+  expect(text).not.toContain(titleMarker);
+}
+
+for (const driver of ['postgres', 'firestore'] as const) {
+  it.skipIf(!output || (driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST))(
+    `${driver}: signed-in Activity reports committed Pulse cards and phone policy holds from the disposable store`,
+    async () => {
+      if (!output) throw new Error('Specify an evidence directory to opt into browser acceptance');
+      const asOf = Date.now();
+      const at = (hours: number) => new Date(asOf + hours * hour);
+      const installation = driver === 'postgres' ? await createIsolatedTestDatabase() : undefined;
+      const db = installation?.db ?? ({} as Db);
+      const store = driver === 'firestore' ? emulatorStore() : undefined;
+      const workspace = resolve(output, driver);
+      await mkdir(workspace, { recursive: true });
+      const clockPath = resolve(workspace, 'clock.cjs');
+      await writeFile(
+        clockPath,
+        `
+const RealDate = Date;
+globalThis.Date = new Proxy(RealDate, {
+  construct(target, args, newTarget) {
+    return Reflect.construct(target, args.length ? args : [${asOf}], newTarget);
+  },
+  get(target, key, receiver) {
+    return key === 'now' ? () => ${asOf} : Reflect.get(target, key, receiver);
+  }
+});
+`,
+      );
+      const agentId = store ? randomUUID() : await assertPostgresInstallationOwner(db);
+      const port = Number(process.env.H3_BROWSER_PORT ?? 13927);
+      const url = `http://127.0.0.1:${port}`;
+      const authSecret = randomUUID() + randomUUID();
+      const log = await open(resolve(workspace, 'next.log'), 'w');
+      const web = spawn(
+        process.execPath,
+        [
+          'node_modules/next/dist/bin/next',
+          'dev',
+          '--webpack',
+          '-H',
+          '127.0.0.1',
+          '-p',
+          String(port),
+        ],
+        {
+          cwd: resolve('apps/web'),
+          detached: true,
+          stdio: ['ignore', log.fd, log.fd],
+          env: {
+            PATH: process.env.PATH,
+            HOME: workspace,
+            NODE_ENV: 'development',
+            NODE_OPTIONS: `--require=${clockPath} --import=${resolve('scripts/deny-test-egress.mjs')}`,
+            ASSISTANT_TEST_NO_EXTERNAL_CREDENTIALS: '1',
+            NEXT_TELEMETRY_DISABLED: '1',
+            METADATA_SERVER_DETECTION: 'none',
+            DATABASE_URL: installation?.databaseUrl ?? process.env.DATABASE_URL,
+            PERSISTENCE_DRIVER: driver,
+            FIRESTORE_EMULATOR_HOST: process.env.FIRESTORE_EMULATOR_HOST,
+            FIRESTORE_AGENT_ID: agentId,
+            ASSISTANT_WORKSPACE_ID: store?.installationId ?? 'synthetic',
+            GCP_PROJECT: store ? 'demo-assistant-test' : '',
+            FIRESTORE_DATABASE_ID: '(default)',
+            FIRESTORE_EMBEDDING_SPACE: JSON.stringify(space),
+            AUTH_URL: url,
+            AUTH_SECRET: authSecret,
+            OWNER_EMAIL: ownerEmail,
+            OWNER_AUTH_MODE: 'google',
+            AUTH_GOOGLE_ID: 'synthetic.apps.googleusercontent.test',
+            AUTH_GOOGLE_SECRET: 'synthetic-oauth-unused',
+            AUTH_TRUST_HOST: 'true',
+            AUTH_DEV_BYPASS: 'false',
+            AUTH_LOCALHOST_BYPASS: 'false',
+            QUEUE_DRIVER: 'inert',
+          },
+        },
+      );
+      const webClosed = new Promise((done) => web.once('close', done));
+      try {
+        vi.stubEnv('OWNER_EMAIL', ownerEmail);
+        vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'false');
+        resetConfigForTest();
+        if (store) {
+          await store.doc('agents', agentId).set({
+            id: agentId,
+            name: 'Synthetic assistant',
+            email: 'assistant@example.test',
+            timezone: 'UTC',
+          });
+          await seedBudget(store);
+        }
+        const persistence = store
+          ? createFirestoreExecutionPersistence(store, agentId, space)
+          : createPostgresExecutionPersistence(db);
+        const policy = persistence.nudgePolicy;
+        if (!policy) throw new Error('Expected the real nudge policy repository');
+        const policyOwner = { id: agentId, timezone: 'UTC' };
+        async function preferences(cap: number | null, quietAt?: Date) {
+          const minute = quietAt ? quietAt.getUTCHours() * 60 + quietAt.getUTCMinutes() : 0;
+          const row = {
+            agentId,
+            ambientDailyCap: cap,
+            quietStartMin: quietAt ? minute : null,
+            quietEndMin: quietAt ? (minute + 1) % 1440 : null,
+          };
+          if (store) await store.doc('notificationPrefs', agentId).set(row, { merge: true });
+          else
+            await db.insert(notificationPrefs).values(row).onConflictDoUpdate({
+              target: notificationPrefs.agentId,
+              set: row,
+            });
+        }
+        const chat = store
+          ? new FirestoreApplicationChatPersistence(store, agentId)
+          : createPostgresApplicationChatPersistence(db);
+        const primary = await chat.getOrCreatePrimaryConversation(agentId);
+        const heads = new Map<
+          string,
+          { threadId: string; latestMessageId: string; latestReceivedAt: Date }
+        >();
+        async function seedMail(suffix: string, invoice?: string) {
+          const id = randomUUID();
+          const threadId = `synthetic-thread-${suffix}`;
+          const due = at(24).toLocaleDateString('en-US', {
+            month: 'long',
+            day: 'numeric',
+            year: 'numeric',
+            timeZone: 'UTC',
+          });
+          const body = invoice
+            ? `Invoice ${invoice}: USD 42.15 is due on ${due}.`
+            : 'Please confirm the community market volunteer rota.';
+          const provenance = buildEmailContentProvenance({
+            subject: titleMarker,
+            fullBody: body,
+            storedBody: body,
+            messagePrefix: '',
+            mode: 'direct',
+            authenticated: true,
+            parts: [{ path: '0', mimeType: 'text/plain', quoteMarkup: false, replyHeaders: false }],
+          });
+          const issuer = 'market@example.test';
+          const billEvidence = extractBillEmailEvidence({ agentId, issuer, body, provenance });
+          if (invoice) expect(billEvidence).toMatchObject({ kind: 'invoice', invoiceId: invoice });
+          const row = {
+            id,
+            agentId,
+            conversationId: primary.id,
+            channelMessageId: `gmail:${id}`,
+            providerMessageId: id,
+            providerThreadId: threadId,
+            providerReceivedAt: at(-16),
+            fromEmail: issuer,
+            subject: titleMarker,
+            category: 'personal',
+            importance: 5,
+            actionable: true,
+            contentTrust: 'known' as const,
+            ingestMode: 'direct' as const,
+            authenticated: true,
+            admittedSourceKind: 'automated_source' as const,
+            emailContentProvenance: provenance,
+            admittedSourceId: `source-${id}`,
+            hasExternalOrUnknown: false,
+            billEvidence,
+            obligationStatus: 'unknown',
+            obligationVersion: 0,
+            pipelineStage: 'complete',
+            createdAt: at(-16),
+            updatedAt: at(-16),
+          };
+          if (store) await store.doc('emailIngest', id).set(encodeRecord(row));
+          else await db.insert(emailIngest).values(row);
+          heads.set(threadId, { threadId, latestMessageId: id, latestReceivedAt: at(-16) });
+        }
+        let includeCalendar = false;
+        const readCalendar = vi.fn<NonNullable<ExecutorDeps['calendarReader']>>(async () => ({
+          complete: true,
+          events: includeCalendar
+            ? [
+                {
+                  summary: titleMarker,
+                  start: new Date(at(-2).getTime() + 10 * 60_000).toISOString(),
+                  end: at(-1).toISOString(),
+                  allDay: false,
+                  eventId: 'synthetic-calendar-event',
+                  location: 'Community market hall',
+                  calendar: 'Fixture calendar',
+                  attendees: [`${ownerEmail} (needsAction)`],
+                },
+              ]
+            : [],
+        }));
+        const transport = vi.fn(async () =>
+          notificationLeg('push', 'failed', 'synthetic-transport'),
+        );
+        const notify = vi.fn(
+          policyGatedOutOfBand(policy, async () => policyOwner, {
+            notifyOwner: transport,
+            notifyApprovals: async () => undefined,
+          }).notifyOwner,
+        );
+        const deps: ExecutorDeps = {
+          db,
+          persistence,
+          router: {} as ExecutorDeps['router'],
+          dispatcher: {} as ExecutorDeps['dispatcher'],
+          emailThreadReader: async ({ threadId }) => heads.get(threadId) ?? null,
+          calendarReader: readCalendar,
+          notifyOwner: notify,
+        };
+        async function run(hours: number, expected: string) {
+          vi.useFakeTimers({ toFake: ['Date'] });
+          vi.setSystemTime(at(hours));
+          try {
+            const { task } = await persistence.tasks.createTask({
+              agentId,
+              type: 'scheduled',
+              trust: 'assistant',
+              title: 'Synthetic Pulse check',
+              runAfter: null,
+              trigger: { source: 'schedule', payload: { job: 'pulse.check' } },
+            });
+            const result = await executeTask(deps, task.id);
+            expect(result).toMatchObject({
+              outcome: 'done',
+              detail: expect.stringContaining(expected),
+            });
+          } finally {
+            vi.useRealTimers();
+          }
+        }
+        const readClaims = store
+          ? firestorePulseDeliveryClaims(store)
+          : postgresPulseDeliveryClaims(db);
+        const claims = () => readClaims({ agentId, since: at(-24), until: at(0), limit: 100 });
+        for (let check = 0; check < 150; check++) {
+          try {
+            await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(1000) });
+            break;
+          } catch {
+            if (web.exitCode !== null || check === 149)
+              throw new Error('Local Activity server did not start');
+            await delay(500);
+          }
+        }
+        // Warm the normal route before launching Chrome to avoid overlapping
+        // the cold webpack compile with browser startup.
+        await fetch(`${url}/tasks`, { signal: AbortSignal.timeout(240_000) });
+        const browser = await chromium.launch({ channel: 'chrome', headless: true });
+        try {
+          const context = await browser.newContext({
+            viewport: { width: 900, height: 850 },
+            reducedMotion: 'reduce',
+          });
+          await context.route('**/*', (route) =>
+            new URL(route.request().url()).origin === url ? route.continue() : route.abort(),
+          );
+          const page = await context.newPage();
+          page.setDefaultNavigationTimeout(180_000);
+          await page.goto(`${url}/tasks`, { timeout: 240_000, waitUntil: 'domcontentloaded' });
+          await page.waitForURL('**/api/auth/signin*');
+          expect(await page.getByRole('region', { name: 'Pulse deliveries' }).count()).toBe(0);
+          const cookie = await createBasic5AuthCookie({
+            email: ownerEmail,
+            subject: 'h3-synthetic-owner',
+            formSessionScope: 'h3-synthetic-owner-session',
+            secret: authSecret,
+          });
+          await context.addCookies([{ ...cookie, url, httpOnly: true }]);
+          await expectTotals(page, url, 0, {});
+          expect(
+            await page
+              .getByRole('navigation', { name: 'Main navigation' })
+              .getByRole('link', { name: 'Activity', exact: true })
+              .getAttribute('aria-current'),
+          ).toBe('page');
+
+          await expectPhoneHolds(page, {});
+          await preferences(1);
+          expect(
+            await policy.evaluate(policyOwner, {
+              urgency: 'ambient',
+              now: at(-10),
+              channel: 'synthetic-unrelated',
+            }),
+          ).toEqual({ deliver: true });
+          await seedMail('mail');
+          await run(-10, 'mail-action delivered');
+          await preferences(null);
+          await seedMail('bill-a1', 'H3-INVOICE-A');
+          await seedMail('bill-a2', 'H3-INVOICE-A');
+          await seedMail('bill-b', 'H3-INVOICE-B');
+          await run(-8, 'bill-due delivered');
+          await run(-6, 'bill-due delivered');
+          expect(await claims()).toHaveLength(3);
+          await expectTotals(page, url, 3, { 'Mail actions': 1, 'Bills due': 2 });
+          await expectPhoneHolds(page, { 'Mail actions': 'Daily alert limit' });
+
+          includeCalendar = true;
+          const calendarCalls = readCalendar.mock.calls.length;
+          await run(-5.5, 'min-gap');
+          expect(readCalendar).toHaveBeenCalledTimes(calendarCalls);
+          includeCalendar = false;
+          await run(-4, 'pulse: quiet');
+          await expectTotals(page, url, 3, { 'Mail actions': 1, 'Bills due': 2 });
+          includeCalendar = true;
+          await preferences(null, at(-2));
+          await run(-2, 'event-lead delivered');
+          expect(notify).toHaveBeenCalledTimes(4);
+          expect(transport).toHaveBeenCalledTimes(2);
+
+          const delivered = await claims();
+          expect(delivered).toHaveLength(4);
+          const persisted = store
+            ? (
+                await store.collection('messages').where('conversationId', '==', primary.id).get()
+              ).docs.map((doc) => doc.get('parts'))
+            : (
+                await db
+                  .select({ parts: messages.parts })
+                  .from(messages)
+                  .where(eq(messages.conversationId, primary.id))
+              ).map((row) => row.parts);
+          const noticeKeys = persisted.flatMap((parts) =>
+            Array.isArray(parts)
+              ? parts.filter((part) => part.type === 'data-card').map((part) => part.data.id)
+              : [],
+          );
+          expect(noticeKeys.sort()).toEqual(delivered.map((row) => row.momentKey).sort());
+          await expectTotals(page, url, 4, {
+            'Upcoming events': 1,
+            'Mail actions': 1,
+            'Bills due': 2,
+          });
+          const categorized = {
+            'Upcoming events': 'Quiet hours',
+            'Mail actions': 'Daily alert limit',
+          };
+          await expectPhoneHolds(page, categorized);
+          const calendarNotice = notify.mock.calls[3]?.[0];
+          const mailNotice = notify.mock.calls[0]?.[0];
+          if (!calendarNotice?.pulseMomentId || !mailNotice?.pulseMomentId)
+            throw new Error('Ordinary Pulse did not pass the committed moment identity');
+          const readPingRows = async () =>
+            store
+              ? (
+                  await store.collection('proactivePings').where('agentId', '==', agentId).get()
+                ).docs.map((doc) => ({
+                  id: doc.get('id') as string,
+                  pulseMomentId: doc.get('pulseMomentId') as string | undefined,
+                  delivered: doc.get('delivered') as boolean,
+                  reason: doc.get('reason') as string | null,
+                }))
+              : db.select().from(proactivePings).where(eq(proactivePings.agentId, agentId));
+          const exact = (await readPingRows()).filter((row) => row.pulseMomentId);
+          expect(exact).toHaveLength(2);
+          expect(exact).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                pulseMomentId: mailNotice.pulseMomentId,
+                delivered: false,
+                reason: 'daily-cap',
+              }),
+              expect.objectContaining({
+                pulseMomentId: calendarNotice.pulseMomentId,
+                delivered: false,
+                reason: 'quiet-hours',
+              }),
+            ]),
+          );
+          for (const notice of [mailNotice, calendarNotice]) {
+            const momentKey = noticeKeys.find(
+              (key) => notificationDeliveryKey('pulse-notice', key) === notice.deliveryKey,
+            );
+            expect(momentKey).toBeDefined();
+            const row = store
+              ? (await store.doc('proactiveMoments', notice.pulseMomentId as string).get()).data()
+              : (
+                  await db
+                    .select()
+                    .from(proactiveMoments)
+                    .where(eq(proactiveMoments.id, notice.pulseMomentId as string))
+                )[0];
+            expect(row).toMatchObject({
+              id: notice.pulseMomentId,
+              agentId,
+              momentKey,
+              pinged: false,
+            });
+          }
+          await page.getByRole('region', { name: 'Pulse deliveries' }).screenshot({
+            animations: 'disabled',
+            path: resolve(workspace, 'ordinary-deliveries.png'),
+          });
+
+          const foreignId = randomUUID();
+          if (!store)
+            await db.insert(agents).values({
+              id: foreignId,
+              name: 'Other fixture',
+              email: 'other@example.test',
+              workspacePrefix: 'synthetic/other',
+            });
+          async function historical(
+            momentKey: string,
+            deliveredAt: Date,
+            owner = agentId,
+            kind = 'legacy-fixture-kind',
+          ) {
+            const row: Records['proactiveMoments'] = {
+              id: randomUUID(),
+              agentId: owner,
+              kind,
+              momentKey,
+              deliveredAt,
+              summary: titleMarker,
+              pinged: false,
+            };
+            if (store) await store.doc('proactiveMoments', row.id).set(encodeRecord(row));
+            else await db.insert(proactiveMoments).values(row);
+            return row;
+          }
+          await historical('before-window', new Date(at(-24).getTime() - 1));
+          await historical('window-start', at(-24));
+          await historical('window-end', at(0));
+          const foreign = await historical('foreign-owner', at(-1), foreignId);
+          const early = await historical('pre-window-card', at(-27), agentId, 'commitment-due');
+          const upper = await historical('future-hold-card', at(-26), agentId, 'situation-change');
+          async function seedPing(
+            createdAt: Date,
+            pulseMomentId: string | null,
+            reason = 'quiet-hours',
+            owner = agentId,
+          ) {
+            const row: Records['proactivePings'] = {
+              id: randomUUID(),
+              agentId: owner,
+              pulseMomentId,
+              createdAt,
+              reason,
+              channel: 'out-of-band',
+              urgency: 'ambient',
+              delivered: false,
+            };
+            if (store) {
+              await store.doc('proactivePings', row.id).set(
+                encodeRecord({
+                  ...row,
+                  pulseMomentId: pulseMomentId ?? undefined,
+                }),
+              );
+            } else await db.insert(proactivePings).values(row);
+          }
+          const heldAt = at(-2);
+          for (const [momentId, deliveryKey] of [
+            [foreign.id, notificationDeliveryKey('pulse-notice', foreign.momentKey)],
+            [randomUUID(), calendarNotice.deliveryKey],
+            [
+              calendarNotice.pulseMomentId,
+              notificationDeliveryKey('pulse-notice', 'wrong-fixture'),
+            ],
+            [mailNotice.pulseMomentId, mailNotice.deliveryKey],
+          ] as const) {
+            if (!deliveryKey) throw new Error('Missing test delivery key');
+            expect(
+              await policy.evaluate(policyOwner, {
+                urgency: 'ambient',
+                now: heldAt,
+                pulseOrigin: { momentId, deliveryKey },
+              }),
+            ).toEqual({ deliver: false, reason: 'quiet-hours' });
+          }
+          const allLinked = (await readPingRows()).filter((row) => row.pulseMomentId);
+          expect(allLinked).toHaveLength(3);
+          expect(
+            allLinked.filter((row) => row.pulseMomentId === mailNotice.pulseMomentId),
+          ).toHaveLength(2);
+          await seedPing(at(-1), null);
+          await seedPing(at(-1), randomUUID());
+          await seedPing(at(-1), foreign.id);
+          await seedPing(at(-1), calendarNotice.pulseMomentId, 'quiet-hours', foreignId);
+          await seedPing(at(-1), calendarNotice.pulseMomentId, 'unknown-fixture-reason');
+          await seedPing(new Date(at(-24).getTime() - 1), upper.id);
+          await seedPing(at(0), upper.id);
+          await seedPing(at(-24), early.id);
+          await expectTotals(page, url, 5, {
+            'Upcoming events': 1,
+            'Mail actions': 1,
+            'Bills due': 2,
+            'Other Pulse deliveries': 1,
+          });
+          await expectPhoneHolds(page, { ...categorized, 'Commitments due': 'Quiet hours' });
+          if (store) await historical('window-start', at(-24));
+          expect((await claims()).map(({ momentKey }) => momentKey)).toContain('window-start');
+          await expectTotals(page, url, 5, {
+            'Upcoming events': 1,
+            'Mail actions': 1,
+            'Bills due': 2,
+            'Other Pulse deliveries': 1,
+          });
+          expect(await page.getByText('legacy-fixture-kind', { exact: true }).count()).toBe(0);
+          const task = page
+            .getByRole('article')
+            .filter({ hasText: 'Synthetic Pulse check' })
+            .first();
+          const archivePost = page.waitForRequest(
+            (request) =>
+              request.method() === 'POST' && new URL(request.url()).pathname === '/tasks',
+          );
+          await task.getByRole('button', { name: 'Archive', exact: true }).click();
+          const authorizedArchive = await archivePost;
+          await page.getByRole('link', { name: 'Archived (1)' }).click();
+          await page.getByRole('heading', { name: 'Archived activity', exact: true }).waitFor();
+          expect(await page.getByRole('region', { name: 'Phone alerts held' }).count()).toBe(0);
+          await page.getByRole('button', { name: 'Restore', exact: true }).click();
+          await page.waitForURL(/\/tasks\/[0-9a-f-]+$/);
+          const anonymous = await browser.newContext();
+          try {
+            const headers = authorizedArchive.headers();
+            const denied = await anonymous.request.post(authorizedArchive.url(), {
+              data: authorizedArchive.postDataBuffer() ?? undefined,
+              headers: {
+                origin: url,
+                'content-type': headers['content-type'] ?? 'text/plain',
+                ...(headers['next-action'] ? { 'next-action': headers['next-action'] } : {}),
+              },
+              maxRedirects: 0,
+            });
+            const resultHeaders = denied.headers();
+            expect(resultHeaders['x-action-redirect'] ?? resultHeaders.location).toContain(
+              '/api/auth/signin',
+            );
+          } finally {
+            await anonymous.close();
+          }
+          const restored = await page.goto(`${url}/tasks`, { waitUntil: 'domcontentloaded' });
+          expect(restored?.status()).toBe(200);
+          expect(await page.getByRole('link', { name: 'Archived (1)' }).count()).toBe(0);
+          await page.goto(`${url}/tasks?filter=completed`, { waitUntil: 'domcontentloaded' });
+          expect(await page.getByRole('region', { name: 'Pulse deliveries' }).count()).toBe(0);
+
+          await historical('', at(-1));
+          await page.goto(`${url}/tasks`, { waitUntil: 'domcontentloaded' });
+          await page.getByRole('heading', { name: 'Activity', exact: true }).waitFor();
+          const unavailable = page.getByRole('region', { name: 'Pulse deliveries' });
+          expect(await unavailable.textContent()).toContain(
+            'Pulse delivery counts are unavailable.',
+          );
+          expect(await unavailable.locator(':scope > dl dd').count()).toBe(0);
+        } finally {
+          await browser.close();
+        }
+      } finally {
+        resetConfigForTest();
+        vi.unstubAllEnvs();
+        if (web.pid && web.exitCode === null) process.kill(-web.pid, 'SIGTERM');
+        await webClosed;
+        await log.close();
+        if (store) await disposeStore(store);
+        if (installation) await installation.close();
+      }
+    },
+    600_000,
+  );
+}

@@ -3116,6 +3116,8 @@ export const proactivePings = pgTable(
     urgency: text('urgency').notNull(),
     channel: text('channel').notNull(),
     delivered: boolean('delivered').notNull(),
+    /** Exact owned Pulse occurrence for a recorded policy hold. Older receipts lack it. */
+    pulseMomentId: uuid('pulse_moment_id'),
     /** Suppression reason ('quiet-hours' | 'daily-cap') when not delivered. */
     reason: text('reason'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
