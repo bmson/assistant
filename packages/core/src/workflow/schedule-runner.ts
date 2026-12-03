@@ -3,7 +3,9 @@ import {
   type GoalOccurrenceGuard,
   isCareLeadSchedule,
   isWeeklyReviewSchedule,
+  newsSearchFromTemplate,
   REPAIR_POLL_INTERVAL_MS,
+  SAVED_NEWS_SEARCH,
   type ScheduleRecord,
   type ScheduleRepository,
   scheduleBatch,
@@ -147,6 +149,9 @@ export async function runScheduleBatch(
             ...(template.reminderKind ? { reminderKind: template.reminderKind } : {}),
             ...(template.reminderEventDependency
               ? { reminderEventDependency: template.reminderEventDependency }
+              : {}),
+            ...(row.name === SAVED_NEWS_SEARCH
+              ? { newsSearchRevision: newsSearchFromTemplate(row.taskTemplate)?.revision }
               : {}),
             scheduleId: row.id,
             occurrenceId: `schedule:${row.id}:${row.nextRunAt.toISOString()}`,

@@ -3,7 +3,11 @@
 import type { NewsFeedRead, NewsProfileEdit } from '@assistant/application/news-profile';
 import { revalidatePath } from 'next/cache';
 import { requireOwner } from '@/auth';
-import { newsSettingsService, newsSettingsWritesAllowed } from '@/lib/server';
+import {
+  newsSettingsService,
+  newsSettingsWritesAllowed,
+  savedNewsSearchSettings,
+} from '@/lib/server';
 
 export type NewsSettingsResult = {
   message: string;
@@ -76,5 +80,32 @@ export async function changeNewsSettings(
           ? 'Could not save News settings. Use up to 12 short entries per list and a public HTTPS RSS address without a query or fragment.'
           : 'News settings are unavailable right now.',
     };
+  }
+}
+
+export async function changeSavedNewsSearch(
+  _previous: string | null,
+  form: FormData,
+): Promise<string> {
+  await requireOwner();
+  const command = readText(form, 'command');
+  if (command !== 'save' && command !== 'enable' && command !== 'disable')
+    return 'Choose an action for the saved search.';
+  try {
+    const updated = await (await savedNewsSearchSettings()).edit(
+      readText(form, 'revision') || null,
+      command,
+      {
+        topic: readText(form, 'topic'),
+        query: readText(form, 'query'),
+        count: Number(readText(form, 'count')),
+      },
+    );
+    revalidatePath('/settings');
+    return updated
+      ? 'Saved search settings updated.'
+      : 'The change could not be applied. Reopen News settings.';
+  } catch {
+    return 'Saved search settings could not be updated.';
   }
 }

@@ -32,6 +32,7 @@ export function registerPortableWebFetchTool(
           args.url,
           AbortSignal.any([ctx.signal, AbortSignal.timeout(15000)]),
           options.io,
+          { exactDestination: !!ctx.savedNewsSearchRead },
         );
         const text = extractWebText(fetched.contentType, fetched.body);
         if (looksLikeBotChallenge(fetched.status, text)) {
