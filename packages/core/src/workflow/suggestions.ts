@@ -42,7 +42,9 @@ const MAX_PENDING = 25;
 export function suggestionDeadline(suggestion: {
   origin: string;
   proposedAction: string;
+  expiresAt?: Date;
 }): Date | undefined {
+  if (suggestion.origin === 'trip-pack') return suggestion.expiresAt;
   if (suggestion.origin !== 'briefing') return undefined;
   const calendar =
     /^Create a calendar event on the owner's own calendar with no attendees for: [\s\S]*\. It starts at (\S+)(?: \([^)]+\))?\. This came from an email from [\s\S]*\. Check the calendar first[\s\S]*\.$/.exec(
