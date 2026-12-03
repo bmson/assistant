@@ -326,6 +326,9 @@ export async function acceptSuggestion(
           // decision, not an exemption.
           taintedOrigin: true,
           suggestionId: claimed.id,
+          ...(claimed.origin === 'household_handoff'
+            ? { householdHandoffRef: claimed.sourceRef }
+            : {}),
           ...(claimed.origin === 'known_sender_reply'
             ? {
                 acceptedProposal: {
@@ -423,7 +426,7 @@ export async function snoozeSuggestion(
 export async function listOpenSuggestions(
   store: Db | SuggestionRepository,
   agentId: string,
-  opts: { now?: Date; limit?: number } = {},
+  opts: { now?: Date; limit?: number; excludeOrigin?: string } = {},
 ): Promise<Array<SuggestionRow | SuggestionRecord>> {
   const now = opts.now ?? new Date();
   const rows = isSuggestionRepository(store)
@@ -442,7 +445,9 @@ export async function listOpenSuggestions(
         .orderBy(asc(suggestions.createdAt));
   // Filter legacy dated proposals before the display cap so stale cards cannot
   // crowd out current work. The query already excludes records beyond their TTL.
-  return rows.filter((row) => suggestionExpiresAt(row) > now).slice(0, opts.limit ?? MAX_PENDING);
+  return rows
+    .filter((row) => row.origin !== opts.excludeOrigin && suggestionExpiresAt(row) > now)
+    .slice(0, opts.limit ?? MAX_PENDING);
 }
 
 /**
