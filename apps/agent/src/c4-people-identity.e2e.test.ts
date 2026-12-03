@@ -161,7 +161,7 @@ const organizationFacts = [
 ];
 const chatPerson = { subject: 'Luljeta Gjoka', content: 'Luljeta Gjoka is my coworker.' };
 const nightlyPerson = { subject: '朴 素妍', content: '朴 素妍 is my neighbor.' };
-const nightlyPersonSource = `Remember that ${nightlyPerson.content} 朴 素妍 celebrates her birthday on January 23.`;
+const nightlyPersonSource = `Remember that ${nightlyPerson.content} 朴 素妍 celebrates her birthday on January 23. My sister Teodora Iliev celebrates on November 27. Robin Shaw was born on November 27, 2190.`;
 const birthdayOf = (name: string, month: number, day: number) => ({
   subject: { type: 'new_person_candidate', name },
   kind: 'birthday',
@@ -310,6 +310,7 @@ function routerFor(
   saveInputs: typeof savedFacts = savedFacts,
   homonymContactId?: string,
   onFirstStep?: () => Promise<void>,
+  birthdayContacts?: { confirmed: string; future: string },
 ) {
   let steps = 0;
   let extractionRan = false;
@@ -357,7 +358,25 @@ function routerFor(
             })),
             occasions:
               extractionCase?.text === nightlyPersonSource
-                ? [birthdayOf(nightlyPerson.subject, 1, 23)]
+                ? [
+                    birthdayOf(nightlyPerson.subject, 1, 23),
+                    ...(birthdayContacts
+                      ? [
+                          {
+                            ...birthdayOf('Teodora Iliev', 11, 27),
+                            subject: {
+                              type: 'known_contact',
+                              contactId: birthdayContacts.confirmed,
+                            },
+                          },
+                          {
+                            ...birthdayOf('Robin Shaw', 11, 27),
+                            year: 2190,
+                            subject: { type: 'known_contact', contactId: birthdayContacts.future },
+                          },
+                        ]
+                      : []),
+                  ]
                 : extractionCase?.text.includes(organizationFacts[0]?.content ?? '')
                   ? [birthdayOf('Copper Lantern', 4, 6)]
                   : [],
@@ -638,6 +657,27 @@ for (const driver of ['postgres', 'firestore'] as const) {
         signalIds.push(payment.id);
         const historicalBill = { ...bill, validTo: payment.validFrom, supersededBy: payment.id };
 
+        const confirmedBirthday = {
+          id: randomUUID(),
+          agentId,
+          contactId: teodoraId,
+          kind: 'birthday' as const,
+          month: 11,
+          day: 26,
+          year: 1915,
+          recurrence: 'annual' as const,
+          label: '',
+          leadDays: 7,
+          notes: '',
+          ownerConfirmed: true,
+          quarantined: false,
+          originTrust: 'owner',
+          source: 'profile',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        if (store) await store.doc('occasions', confirmedBirthday.id).set(confirmedBirthday);
+        else await db.insert(occasions).values(confirmedBirthday);
         const graphInput = {
           subject: { label: daughterName, contactId: daughterId, kind: 'person' as const },
           predicate: 'daughter_of',
@@ -863,7 +903,17 @@ for (const driver of ['postgres', 'firestore'] as const) {
         await reopen();
         const afterSave = await readback();
 
-        const extraction = routerFor('extraction', confirmedText, savedFacts, lookalikeId);
+        const extraction = routerFor(
+          'extraction',
+          confirmedText,
+          savedFacts,
+          lookalikeId,
+          undefined,
+          {
+            confirmed: teodoraId,
+            future: robinShawId,
+          },
+        );
         const extractionDeps = makeDeps(extraction.router);
         const { task } = await extractionDeps.persistence.tasks.createTask({
           agentId,
@@ -877,6 +927,27 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(extraction.evidence().extractionRan).toBe(true);
         await reopen();
         const afterExtraction = await readback();
+        const birthdayRows = store
+          ? (
+              await store
+                .collection('occasions')
+                .where('contactId', 'in', [teodoraId, robinShawId])
+                .get()
+            ).docs.map((doc) => doc.data())
+          : await db
+              .select()
+              .from(occasions)
+              .where(inArray(occasions.contactId, [teodoraId, robinShawId]));
+        expect(birthdayRows).toEqual([
+          expect.objectContaining({
+            id: confirmedBirthday.id,
+            contactId: teodoraId,
+            year: 1915,
+            month: 11,
+            day: 26,
+            ownerConfirmed: true,
+          }),
+        ]);
         const nightlyPersonId = afterExtraction.contacts.find(
           (row) => row.name === nightlyPerson.subject,
         )?.id;
@@ -958,6 +1029,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           extraction: { taskId: task.id, outcome: run.outcome },
           afterExtraction,
           nightlyPersonBirthdays,
+          birthdayRows,
           staleSubjectWrite,
           staleSource,
           replay,

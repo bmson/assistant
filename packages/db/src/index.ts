@@ -21,6 +21,7 @@ export { createPostgresCardFormAdmissionRepository } from './card-form-admission
 export { createPostgresCardRefreshRepository } from './card-refresh-repository.js';
 export { notChatAdmissionCancellationSql } from './chat-admission-projection.js';
 export * from './client.js';
+export { createPostgresContactAliasChatRepository } from './contact-alias-chat.js';
 export { createPostgresConversationSearchRepository } from './conversation-search-repository.js';
 export {
   createPostgresCostRepository,
@@ -53,6 +54,7 @@ export {
   postgresActiveGraphWhere,
 } from './graph-recall-repository.js';
 export { createPostgresHistoryRecallRepository } from './history-recall-repository.js';
+export * from './household-attribution-restore.js';
 export { createPostgresHouseholdHandoffRepository } from './household-handoffs.js';
 export { assertPostgresInstallationOwner } from './installation-owner.js';
 export { createPostgresKnowledgeGraphSyncRepository } from './knowledge-graph-sync-repository.js';
@@ -122,7 +124,7 @@ export * from './school-deadline-settings.js';
 export { createPostgresSecurityIncidentRepository } from './security-incident-repository.js';
 export { createPostgresSelfRepairRepository } from './self-repair-repository.js';
 export { createPostgresSettingsRepository } from './settings-repository.js';
-export { createPostgresSignalRepository } from './signals.js';
+export { createPostgresSignalRepository, readPostgresRenewalSource } from './signals.js';
 export { createPostgresSkillContextRepository } from './skill-context-repository.js';
 export { createPostgresSkillLibraryRepository } from './skill-library-repository.js';
 export { bumpSkillLibraryRevision, readSkillLibraryRevision } from './skill-library-revision.js';

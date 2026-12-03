@@ -11,10 +11,12 @@ import {
   createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
   createPostgresScheduleRepository,
+  createPostgresSignalRepository,
   emailIngest,
   maintenanceCursors,
   messages,
   proactiveMoments,
+  readPostgresRenewalSource,
   readPostgresSavedBriefing,
   readPostgresSchoolDeadlinePreference,
   reconcilePostgresSchoolDeadlines,
@@ -24,9 +26,11 @@ import {
 } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
+  createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
   InstallationStore,
+  readFirestoreRenewalSource,
   readFirestoreSavedBriefing,
   readFirestoreSchoolDeadlinePreference,
   reconcileFirestoreSchoolDeadlines,
@@ -106,6 +110,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
       'corrected-source',
       'withdrawn',
       'withdrawal-notice',
+      'school-and-renewal',
+      'renewal-with-withdrawn-school',
       'resolved',
       'snoozed',
       'quoted',
@@ -120,6 +126,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
     ] as const)(
     `reads the ordinary briefing on ${driver} for %s`,
     async (scenario) => {
+      const withRenewal =
+        scenario === 'school-and-renewal' || scenario === 'renewal-with-withdrawn-school';
+      const withdrawalNotice =
+        scenario === 'withdrawal-notice' || scenario === 'renewal-with-withdrawn-school';
       const receivedAt =
         scenario === '120-hours'
           ? '2026-12-03T15:45:00.000Z'
@@ -209,6 +219,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
           body: [
             schoolArtReplay.announcement,
             schoolArtReplay.deadlineSentence.replace('2026-12-10', initialCutoff),
+            ...(withRenewal
+              ? [
+                  'Subscription reference: SYN-ART-MEMBERSHIP.',
+                  'Your subscription will renew on January 15, 2027.',
+                  'Annual renewal price: USD 18.00.',
+                ]
+              : []),
           ].join('\n'),
         };
         const urgent = {
@@ -222,7 +239,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const newsletter = [form];
         if (
           scenario.startsWith('corrected') ||
-          scenario === 'withdrawal-notice' ||
+          withdrawalNotice ||
           scenario === 'quoted' ||
           scenario === 'ambiguous' ||
           scenario === 'legacy-reconciled-revised'
@@ -232,7 +249,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
               ? 'The school asks you to wait for updated instructions.'
               : scenario === 'quoted'
                 ? `School archive.\n> ${schoolArtReplay.deadlineSentence}`
-                : scenario === 'withdrawal-notice'
+                : withdrawalNotice
                   ? 'The art order form deadline has been withdrawn.'
                   : scenario === 'legacy-reconciled-revised'
                     ? 'The school has revised its instructions.\nThe art order form is due on 2026-12-11.'
@@ -241,7 +258,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             ...form,
             id: `revision-${randomUUID()}`,
             body:
-              scenario.startsWith('corrected') || scenario === 'withdrawal-notice'
+              scenario.startsWith('corrected') || withdrawalNotice
                 ? `${body}\n> Earlier quoted notice.`
                 : body,
             thread: scenario === 'quoted' ? `archive-${randomUUID()}` : form.thread,
@@ -412,7 +429,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             ? 0
             : scenario === 'capacity'
               ? SCHOOL_DEADLINE_DAY_LIMIT + 1
-              : scenario.startsWith('corrected') || scenario === 'withdrawal-notice'
+              : scenario.startsWith('corrected') || withdrawalNotice
                 ? 2
                 : 1,
         );
@@ -431,7 +448,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           validFrom: receivedAt,
         });
         if (!marker) throw new Error('Missing admitted signal');
-        if (scenario === 'withdrawal-notice')
+        if (withdrawalNotice)
           expect(markers).toContainEqual(
             expect.objectContaining({
               status: 'withdrawn',
@@ -451,7 +468,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           }),
         ).toBe(
           !scenario.startsWith('corrected') &&
-            scenario !== 'withdrawal-notice' &&
+            !withdrawalNotice &&
             scenario !== 'ambiguous' &&
             scenario !== 'legacy-reconciled-revised',
         );
@@ -696,6 +713,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const expectedForm = [
           '120-hours',
           'school-only',
+          'school-and-renewal',
           'older-than-14-days',
           'corrected-source',
           'quoted',
@@ -764,6 +782,37 @@ for (const driver of ['postgres', 'firestore'] as const) {
         }
         expect(phone).toHaveBeenCalledTimes(scenario === 'school-only' ? 0 : 1);
         expect(inbound).toHaveBeenCalledTimes(admissionReads);
+        let renewalReadback: unknown;
+        if (withRenewal) {
+          const repository = restartedDb
+            ? createPostgresSignalRepository(restartedDb)
+            : restartedStore && createFirestoreSignalRepository(restartedStore);
+          if (!repository) throw new Error('Missing restarted renewal repository');
+          const [renewal, duplicate] = await repository.list({
+            agentId: ownerId,
+            kind: 'renewal',
+            asOf: now,
+          });
+          expect(duplicate).toBeUndefined();
+          expect(renewal).toMatchObject({
+            kind: 'renewal',
+            subscriptionReference: 'SYN-ART-MEMBERSHIP',
+            renewalDate: '2027-01-15',
+            newAmountMinor: 1800,
+            sourceRefs: [{ kind: 'email', id: active.canonical.id }],
+          });
+          const source = restartedDb
+            ? await readPostgresRenewalSource(restartedDb, ownerId, active.canonical.id)
+            : restartedStore &&
+              (await readFirestoreRenewalSource(restartedStore, ownerId, active.canonical.id));
+          expect(source).toEqual({
+            agentId: ownerId,
+            id: active.canonical.id,
+            issuer: sender,
+            providerMessageId: active.row.providerMessageId,
+          });
+          renewalReadback = { renewal, source };
+        }
         const evidenceDir = process.env.D8_ART_FOCUSED_EVIDENCE;
         if (evidenceDir)
           writeFileSync(
@@ -780,6 +829,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
                 recovery,
                 marker,
                 admittedHistory: markers,
+                renewalReadback,
                 admissionReads,
                 schoolMoments,
                 providerReadsDuringBriefing: inbound.mock.calls.length - admissionReads,
