@@ -83,6 +83,8 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 
 A13 saved iPhone briefing fallback is in review. Both agenda layouts use the authenticated owner zone when a saved card has no valid zone.
 
+A13 Reminder Next uses the authenticated owner's time zone and displays the offset so the repeated hour is clear. The schedule still follows its saved recurrence zone.
+
 The person card opens confirmed occasions. Today uses the saved owner time zone and reports unavailable sources separately.
 
 The Scoreboard shows the saved or latest confirmed fetch in the owner’s time zone on web and iPhone.

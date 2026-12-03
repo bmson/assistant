@@ -70,6 +70,7 @@ import {
 import Image from 'next/image';
 import type { ReactNode } from 'react';
 import { useEffect, useRef, useState } from 'react';
+import { z } from 'zod';
 import { chip, focusRing, microLabelClass } from '@/lib/ui';
 import {
   CalendarHouseholdComparison,
@@ -219,7 +220,7 @@ function availabilityInterval(start: string, end: string, timeZone: string): str
   return startDate === endDate ? `${startDate} · ${times}` : `${startDate} ${times} → ${endDate}`;
 }
 
-function shortDate(value: string, timeZone: string): string {
+function shortDate(value: string, timeZone: string, showOffset = false): string {
   const date = new Date(value);
   if (Number.isNaN(date.valueOf())) return value;
   return new Intl.DateTimeFormat('en-US', {
@@ -228,6 +229,7 @@ function shortDate(value: string, timeZone: string): string {
     hour: 'numeric',
     minute: '2-digit',
     timeZone,
+    ...(showOffset ? { timeZoneName: 'shortOffset' } : {}),
   }).format(date);
 }
 
@@ -1706,14 +1708,30 @@ function StatusCard({ data }: { data: Raw }) {
   );
 }
 
-function ReminderCard({ data }: { data: Raw }) {
+const reminderInstant = z.iso.datetime({ offset: true }).regex(/T\d{2}:\d{2}:\d{2}/);
+
+function reminderNextRunLabel(value: string, timeZone: string): string {
+  if (!timeZone || !reminderInstant.safeParse(value).success || !Number.isFinite(Date.parse(value)))
+    return 'Time unavailable';
+  try {
+    return shortDate(value, timeZone, true);
+  } catch (error) {
+    if (error instanceof RangeError) return 'Time unavailable';
+    throw error;
+  }
+}
+
+function ReminderCard({ data, timeZone }: { data: Raw; timeZone: string }) {
+  const nextFires = str(data.nextFires);
   return (
     <CardShell icon={Bell} label="Reminder">
       <p className="text-sm font-medium text-strong">{str(data.title)}</p>
       <div className="mt-1.5">
         <DetailRows
           items={[
-            ...(str(data.nextFires) ? [{ label: 'Next', value: str(data.nextFires) }] : []),
+            ...(nextFires
+              ? [{ label: 'Next', value: reminderNextRunLabel(nextFires, timeZone) }]
+              : []),
             ...(str(data.schedule) ? [{ label: 'Schedule', value: str(data.schedule) }] : []),
           ]}
         />
@@ -3079,7 +3097,7 @@ function ResponseCardView({
     case 'status':
       return <StatusCard data={data} />;
     case 'reminder':
-      return <ReminderCard data={data} />;
+      return <ReminderCard data={data} timeZone={timeZone} />;
     case 'drive-results':
       return <DriveResultsCard data={data} timeZone={timeZone} />;
     case 'document-results':
