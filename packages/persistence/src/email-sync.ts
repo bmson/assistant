@@ -7,6 +7,7 @@ import type {
   PulseMailResolutionTarget,
 } from './pulse-mail-resolution.js';
 import type { Records } from './records.js';
+import type { SchoolDeadlineAdmission } from './school-form-deadline.js';
 import type {
   SecurityIncidentAttentionCandidate,
   SecurityIncidentObservation,
@@ -406,6 +407,7 @@ export interface EmailAdmissionCommitInput {
   scoreClaimToken: string;
   source: EmailAdmissionSource;
   finalizedIngest: NewEmailIngest;
+  schoolDeadline?: SchoolDeadlineAdmission;
   invitation?: InvitationAdmission;
   observers: readonly EmailObserverIdentity[];
   expectedPrivacyGeneration: string | null;

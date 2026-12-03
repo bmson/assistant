@@ -13,6 +13,7 @@ export * from './audit-investigation.js';
 export * from './autonomy-grant.js';
 export * from './bill-email-evidence.js';
 export * from './birthday-age.js';
+export * from './birthday-gift-idea.js';
 export * from './briefing.js';
 export * from './budget-caps.js';
 export * from './builtin-tools.js';
@@ -41,6 +42,7 @@ export * from './checklist-correction-evidence.js';
 export * from './code-jobs.js';
 export * from './commitment-maintenance.js';
 export * from './consolidation-temporal.js';
+export * from './contact-alias-chat.js';
 export * from './contact-names.js';
 export * from './contracts.js';
 export * from './conversation-memory-retention.js';
@@ -144,6 +146,7 @@ export * from './owner-call-grant-scope-fingerprint.js';
 export * from './owner-call-operation-receipt.js';
 export * from './owner-call-operations.js';
 export * from './owner-card-compilation.js';
+export * from './owner-chat-write.js';
 export * from './owner-context.js';
 export * from './owner-editor.js';
 export * from './owner-editor-identity.js';
@@ -179,11 +182,13 @@ export * from './profile-people-command.js';
 export * from './profile-people-read.js';
 export * from './pulse.js';
 export * from './pulse-mail-resolution.js';
+export * from './pulse-plan-review-dismissals.js';
 export * from './recall-feedback.js';
 export * from './recall-metrics.js';
 export * from './recall-surfacing.js';
 export * from './records.js';
 export * from './reminders.js';
+export * from './renewal-schedule.js';
 export { repairPathBlocked } from './repair-guard.js';
 export * from './repair-outcome.js';
 export * from './rescheduled-delivery.js';
@@ -192,6 +197,12 @@ export * from './research-assignment-repository.js';
 export * from './saved-places.js';
 export * from './schedule-retirement.js';
 export * from './schedules.js';
+export {
+  admittedSchoolDeadlineDate,
+  planSchoolDeadlineAdmission,
+  prepareSchoolDeadline,
+  type SchoolDeadlineSignal,
+} from './school-form-deadline.js';
 export * from './security-incidents.js';
 export * from './self-improvement.js';
 export * from './self-maintenance.js';
