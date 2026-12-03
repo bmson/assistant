@@ -16,7 +16,7 @@ private struct FixtureArguments {
             guard allowed.contains(key), values[key] == nil else { return nil }
             values[key] = args[index + 1]
         }
-        let scenes = ["approvals", "proactive", "household-calendar", "school-rhythm", "school-rhythm-screen",
+        let scenes = ["approvals", "proactive", "household-calendar", "household-rota", "school-rhythm", "school-rhythm-screen",
                       "noticing-healthy", "noticing-attention", "noticing-unavailable"]
         guard let scene = values["--fixture-case"], scenes.contains(scene),
               let theme = values["--fixture-theme"], ["light", "dark"].contains(theme),
@@ -53,7 +53,7 @@ private struct FixtureRoot: View {
     @State private var session: URLSession?
 
     private var showsSchool: Bool { arguments.scene.hasPrefix("school-rhythm") }
-    private var showsCalendar: Bool { arguments.scene == "household-calendar" || showsSchool }
+    private var showsCalendar: Bool { ["household-calendar", "household-rota"].contains(arguments.scene) || showsSchool }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -122,6 +122,7 @@ private struct FixtureRoot: View {
                 try JSONEncoder().encode(overview),
                 householdCalendar: showsCalendar,
                 schoolRhythm: showsSchool,
+                householdRota: arguments.scene == "household-rota",
                 noticing: try noticingResponse()
             )
             let configuration = URLSessionConfiguration.ephemeral

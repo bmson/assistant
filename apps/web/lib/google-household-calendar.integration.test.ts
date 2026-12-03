@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
-import { createFirestoreGoogleCalendarConnectionRepository } from '@assistant/firestore';
+import {
+  createFirestoreGoogleCalendarConnectionRepository,
+  prepareRestoredFirestoreHouseholdAttribution,
+} from '@assistant/firestore';
 import {
   GOOGLE_CALENDAR_READ_SCOPE,
   type GoogleCalendarConnectionRepository,
@@ -14,7 +17,7 @@ import { GoogleClient } from '../../../packages/tools/src/google/client.js';
 import { personalCalendarAccountResolver } from '../../../packages/tools/src/google/personal-calendar-account.js';
 import { ToolRegistry } from '../../../packages/tools/src/registry.js';
 import type { ToolContext } from '../../../packages/tools/src/types.js';
-import { getDb, getFirestoreInstallationStore } from './server';
+import { getDb, getFirestoreInstallationStore, getGoogleHouseholdCalendarService } from './server';
 
 vi.mock('@/auth', () => ({ isAuthed: vi.fn() }));
 
@@ -39,6 +42,12 @@ function request(path = '', body?: object, authenticated = true, extended: boole
 
 const v2 = (path = '', body?: object) => request(path, body, true, true);
 const v4 = (path = '', body?: object) => request(path, body, true, '4');
+function rotaRequest(path = '', body?: object) {
+  const input = v2(path, body);
+  input.headers.set('x-assistant-household-calendar-version', '4');
+  input.headers.set('x-assistant-on-call-rota-version', '1');
+  return input;
+}
 
 describe.each(types)('household Calendar through mobile routes on %s', (driver) => {
   const loopbackEmulator = /^(?:127\.0\.0\.1|localhost):\d+$/.test(
@@ -143,6 +152,8 @@ describe.each(types)('household Calendar through mobile routes on %s', (driver) 
       const family = 'family@example.test';
       const work = 'work@example.test';
       const other = 'other@example.test';
+      const rotaId = 'duty@example.test';
+      const decoyId = 'duty-copy@example.test';
       const purposeSources = [
         {
           id: 'school@example.test',
@@ -170,6 +181,9 @@ describe.each(types)('household Calendar through mobile routes on %s', (driver) 
       let attributionEvent: { title: string; attendees: { email: string }[] } | undefined;
       let duringFamilyRead: (() => Promise<unknown>) | undefined;
       let currentFamilyOwner = 'personal@example.test';
+      let rotaRoster = false;
+      let rotaFeed: Record<string, unknown> = {};
+      let duringRotaRead: (() => Promise<unknown>) | undefined;
       vi.stubGlobal('fetch', async (raw: string, init: RequestInit) => {
         const url = new URL(raw);
         if (url.href === 'https://oauth2.googleapis.com/token') {
@@ -203,6 +217,15 @@ describe.each(types)('household Calendar through mobile routes on %s', (driver) 
                 dataOwner: 'personal@example.test',
               },
               { id: work, summary: 'Work', accessRole: 'reader' },
+              ...(rotaRoster
+                ? [rotaId, decoyId].map((id) => ({
+                    id,
+                    summary: 'Duty rota',
+                    accessRole: 'owner',
+                    dataOwner: 'personal@example.test',
+                    timeZone: 'America/Los_Angeles',
+                  }))
+                : []),
               {
                 id: other,
                 summary: 'Other',
@@ -225,6 +248,16 @@ describe.each(types)('household Calendar through mobile routes on %s', (driver) 
         }
         if (url.pathname.includes('/users/me/calendarList/')) {
           const id = decodeURIComponent(url.pathname.split('/').at(-1) ?? '');
+          if (id === rotaId) {
+            providerCalls.push(`authority:${id}`);
+            return Response.json({
+              id,
+              summary: 'Duty rota',
+              accessRole: 'owner',
+              dataOwner: 'personal@example.test',
+              timeZone: 'America/Los_Angeles',
+            });
+          }
           providerCalls.push(`ownership:${id}`);
           return Response.json({ id, accessRole: 'owner', dataOwner: currentFamilyOwner });
         }
@@ -252,6 +285,15 @@ describe.each(types)('household Calendar through mobile routes on %s', (driver) 
         }
         const id = decodeURIComponent(url.pathname.split('/').at(-2) ?? '');
         providerCalls.push(`events:${id}`);
+        if (id === rotaId || id === decoyId) {
+          expect(id).toBe(rotaId);
+          expect(url.searchParams.get('showDeleted')).toBe('true');
+          expect(url.searchParams.get('fields')).not.toMatch(
+            /summary|description|location|attendees/,
+          );
+          await duringRotaRead?.();
+          return Response.json(rotaFeed);
+        }
         await duringFamilyRead?.();
         return Response.json({
           items: [
@@ -763,6 +805,306 @@ describe.each(types)('household Calendar through mobile routes on %s', (driver) 
         await removeContact(child.id);
         await removeContact(driverContact.id);
       }
+
+      vi.stubEnv('GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED', 'true');
+      resetConfigForTest();
+      rotaRoster = true;
+      const baselineRota = await (await GET(rotaRequest())).json();
+      expect(baselineRota.onCallAvailable).toBe(false);
+      const selection = { connectionId, revision: baselineRota.revision, onCallCalendarId: rotaId };
+      expect((await PUT(rotaRequest('', selection))).status).toBe(409);
+      vi.stubEnv('GOOGLE_ON_CALL_ROTA_PREVIEW_ENABLED', 'true');
+      resetConfigForTest();
+      const setup = await (await GET(rotaRequest())).json();
+      expect(setup.calendars).toEqual(
+        expect.arrayContaining(
+          [rotaId, decoyId].map((id) =>
+            expect.objectContaining({ id, name: 'Duty rota', canSelectOnCall: true }),
+          ),
+        ),
+      );
+      expect((await PUT(rotaRequest('', { ...selection, onCallCalendarId: work }))).status).toBe(
+        409,
+      );
+      expect(
+        (
+          await PUT(
+            rotaRequest('', {
+              connectionId,
+              revision: setup.revision,
+              choices: [...stored, { id: rotaId, purpose: 'on_call' }],
+            }),
+          )
+        ).status,
+      ).toBe(409);
+      const confirmed = await PUT(rotaRequest('', selection));
+      expect(confirmed.status).toBe(200);
+      let active = (await confirmed.json()).revision;
+      expect(
+        (await PUT(rotaRequest('', { ...selection, revision: active, onCallCalendarId: decoyId })))
+          .status,
+      ).toBe(409);
+      expect(await (await GET(rotaRequest())).json()).toMatchObject({
+        revision: active,
+        onCall: { id: rotaId, name: 'Duty rota', needsConfirmation: false },
+      });
+      expect((await repository.get(owner))?.household?.choices).toEqual(
+        expect.arrayContaining([...stored, { id: rotaId, purpose: 'on_call' }]),
+      );
+
+      const savedBase = (await repository.get(owner))?.household;
+      expect(savedBase?.revision).toBeTruthy();
+      expect(await (await GET(v2())).json()).toMatchObject({
+        state: 'incomplete',
+        remaining: null,
+      });
+      expect(
+        (
+          await PUT(
+            v2('', {
+              connectionId,
+              revision: savedBase?.revision,
+              choices: stored,
+            }),
+          )
+        ).status,
+      ).toBe(409);
+      expect((await repository.get(owner))?.household).toEqual(savedBase);
+      expect(
+        (
+          await PUT(
+            rotaRequest('', {
+              ...selection,
+              connectionId: randomUUID(),
+              revision: active,
+            }),
+          )
+        ).status,
+      ).toBe(409);
+
+      const zone = 'America/Los_Angeles';
+      const secondary = {
+        id: 'secondary-shift',
+        status: 'confirmed',
+        start: { dateTime: '2026-11-29T10:00:00-08:00' },
+        end: { dateTime: '2026-11-29T18:00:00-08:00' },
+        extendedProperties: {
+          private: { assistantRota: 'shift-v1', assistantRotaDuty: 'secondary' },
+        },
+      };
+      const primary = {
+        ...secondary,
+        id: 'primary-occurrence',
+        recurringEventId: 'primary-series',
+        originalStartTime: { dateTime: '2026-12-03T09:00:00-08:00' },
+        start: { dateTime: '2026-12-03T11:00:00-08:00' },
+        end: { dateTime: '2026-12-03T18:00:00-08:00' },
+        extendedProperties: {
+          private: { assistantRota: 'shift-v1', assistantRotaDuty: 'primary' },
+        },
+      };
+      // Actual Sunday 18:00 Pacific triggers and their following Monday-to-Monday windows.
+      const firstWeek = {
+        at: new Date('2026-11-23T02:00:00Z'),
+        range: { timeMin: '2026-11-23T08:00:00.000Z', timeMax: '2026-11-30T08:00:00.000Z' },
+      };
+      const nextWeek = {
+        at: new Date('2026-11-30T02:00:00Z'),
+        range: { timeMin: '2026-11-30T08:00:00.000Z', timeMax: '2026-12-07T08:00:00.000Z' },
+      };
+      const marker = ({ at, range }: typeof nextWeek) => ({
+        id: 'coverage',
+        status: 'confirmed',
+        start: { dateTime: range.timeMin },
+        end: { dateTime: range.timeMax },
+        extendedProperties: {
+          private: {
+            assistantRota: 'coverage-v1',
+            assistantRotaPublishedAt: new Date(+at - 60_000).toISOString(),
+          },
+        },
+      });
+      const read = (period = nextWeek) =>
+        getGoogleHouseholdCalendarService().readOnCall(owner, period.range, period.at);
+      const routeRead = `?onCall=1&${new URLSearchParams(nextWeek.range)}`;
+      rotaFeed = { items: [marker(firstWeek), secondary] };
+      providerCalls.length = 0;
+      const first = await read(firstWeek);
+      expect(first).toMatchObject({
+        state: 'ready',
+        timeZone: zone,
+        window: firstWeek.range,
+        binding: {
+          ownerId: owner,
+          calendarId: rotaId,
+          accountSubject: 'personal-fixture',
+          connectionId,
+          revision: active,
+        },
+        shifts: [
+          {
+            duty: 'secondary',
+            start: '2026-11-29T18:00:00.000Z',
+            occurrenceId: JSON.stringify([rotaId, secondary.id]),
+          },
+        ],
+      });
+      expect(providerCalls).toEqual([
+        `authority:${rotaId}`,
+        `events:${rotaId}`,
+        `authority:${rotaId}`,
+      ]);
+      rotaFeed = { items: [marker(nextWeek), primary] };
+      const second = await read();
+      const shifts = [
+        {
+          duty: 'primary',
+          start: '2026-12-03T19:00:00.000Z',
+          occurrenceId: JSON.stringify([
+            rotaId,
+            primary.recurringEventId,
+            '2026-12-03T17:00:00.000Z',
+          ]),
+        },
+      ];
+      expect(second).toMatchObject({
+        state: 'ready',
+        window: nextWeek.range,
+        timeZone: zone,
+        shifts,
+      });
+      if (second.state !== 'ready') throw new Error('Expected a valid primary shift receipt');
+      expect(await second.stillCurrent(nextWeek.at)).toBe(true);
+      expect(await read()).toMatchObject({ state: 'ready', shifts });
+      rotaFeed = { items: [marker({ at: new Date(), range: nextWeek.range }), primary] };
+      const checked = await GET(rotaRequest(routeRead));
+      expect(checked.headers.get('cache-control')).toBe('no-store');
+      expect(await checked.json()).toMatchObject({
+        state: 'ready',
+        calendarId: rotaId,
+        revision: active,
+        window: nextWeek.range,
+        timeZone: zone,
+        shifts,
+      });
+      const cancelled = { id: primary.id, status: 'cancelled' };
+      rotaFeed = { items: [marker(nextWeek), primary, cancelled] };
+      expect(await read()).toMatchObject({ state: 'ready', shifts: [] });
+      expect(await second.stillCurrent(nextWeek.at)).toBe(false);
+      rotaFeed = { items: [primary] };
+      expect(await (await GET(rotaRequest(routeRead))).json()).toEqual({ state: 'unsupported' });
+      rotaFeed = {
+        items: [
+          {
+            ...marker(nextWeek),
+            extendedProperties: {
+              private: {
+                assistantRota: 'coverage-v1',
+                assistantRotaPublishedAt: '2026-11-21T02:00:00Z',
+              },
+            },
+          },
+          primary,
+        ],
+      };
+      expect(await read()).toEqual({ state: 'unknown' });
+      rotaFeed = { items: [marker(nextWeek)], nextPageToken: 'unresolved' };
+      expect(await read()).toEqual({ state: 'unknown' });
+      rotaFeed = { items: [marker(nextWeek)] };
+      expect(await read()).toMatchObject({ state: 'ready', shifts: [] });
+
+      // Run the real snapshot preparation on the same record for each driver.
+      if (driver === 'firestore') {
+        await prepareRestoredFirestoreHouseholdAttribution(getFirestoreInstallationStore(), owner);
+      } else {
+        const { prepareRestoredHouseholdAttribution } = await import('@assistant/db');
+        await prepareRestoredHouseholdAttribution(getDb(), owner);
+      }
+      expect((await repository.get(owner))?.household?.choices).toEqual(
+        expect.arrayContaining([...stored, { id: rotaId, purpose: 'on_call_review_required' }]),
+      );
+      providerCalls.length = 0;
+      expect(await read()).toEqual({ state: 'unknown' });
+      expect(providerCalls).toEqual([]);
+      const restoredSetup = await (await GET(rotaRequest())).json();
+      expect(restoredSetup.onCall).toEqual({
+        id: rotaId,
+        name: 'Duty rota',
+        needsConfirmation: true,
+      });
+      const unrelatedSave = await PUT(
+        rotaRequest('', {
+          connectionId,
+          revision: restoredSetup.revision,
+          choices: [
+            ...stored,
+            { id: rotaId, purpose: 'on_call' },
+            { id: decoyId, purpose: 'ignore' },
+          ],
+        }),
+      );
+      expect(unrelatedSave.status).toBe(200);
+      const updated = await unrelatedSave.json();
+      expect(updated.onCall).toMatchObject({ needsConfirmation: true });
+      providerCalls.length = 0;
+      expect(await read()).toEqual({ state: 'unknown' });
+      expect(providerCalls).toEqual([]);
+      active = (
+        await (await PUT(rotaRequest('', { ...selection, revision: updated.revision }))).json()
+      ).revision;
+      expect(active).toBeTruthy();
+      expect(await read()).toMatchObject({ state: 'ready', shifts: [] });
+
+      rotaFeed = { items: [marker(nextWeek), primary] };
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      duringRotaRead = async () => {
+        entered.resolve();
+        await resume.promise;
+      };
+      const pending = read();
+      await entered.promise;
+      providerCalls.length = 0;
+      rosterMode = 'unavailable';
+      try {
+        const clear = await PUT(
+          rotaRequest('', { connectionId, revision: active, onCallCalendarId: null }),
+        );
+        expect(clear.status).toBe(200);
+        expect(await (await GET(rotaRequest(routeRead))).json()).toEqual({ state: 'off' });
+        expect(providerCalls).toEqual([]);
+      } finally {
+        resume.resolve();
+      }
+      expect(await pending).toEqual({ state: 'unknown' });
+      if (first.state !== 'ready') throw new Error('Expected a valid secondary shift receipt');
+      expect(await second.stillCurrent(nextWeek.at)).toBe(false);
+      rosterMode = 'ready';
+      const cleared = await (await GET(rotaRequest())).json();
+      expect(cleared.onCall).toBeNull();
+      expect((await repository.get(owner))?.household?.choices).toEqual(
+        expect.arrayContaining([...stored, { id: rotaId, purpose: 'ignore' }]),
+      );
+      attributionEvent = undefined;
+      const ordinary = await (await GET(rotaRequest(window(cleared.revision)))).json();
+      expect(ordinary.rows).toMatchObject([
+        { title: 'Family appointment' },
+        { title: 'Busy', calendar: 'Work' },
+      ]);
+      console.info(
+        'B2_ROTA_RECEIPT',
+        JSON.stringify({
+          driver,
+          selected: rotaId,
+          decoy: decoyId,
+          binding: first.binding,
+          timeZone: first.timeZone,
+          first: { window: first.window, shifts: first.shifts },
+          second: { window: second.window, shifts: second.shifts },
+          revoked: true,
+          oldChoiceRecordPreserved: true,
+        }),
+      );
       await repository.disconnect(owner);
       expect((await repository.get(owner))?.household).toBeUndefined();
       expect((await GET(request())).status).toBe(503);
