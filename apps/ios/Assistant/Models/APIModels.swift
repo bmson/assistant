@@ -2688,12 +2688,13 @@ struct PersonProfileContact: Codable, Sendable, Identifiable {
     var relationship: String
     let trust: String
     var phones: [String]?
+    var emails: [String]?
     /// Opaque revision for the exact identity snapshot shown by the detail read.
     /// Missing on older servers; clients must not invent or refetch it before save.
     var identityRevision: String? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, aliases, relationship, trust, identityRevision, phones
+        case id, name, aliases, relationship, trust, identityRevision, phones, emails
     }
 
     init(
@@ -2703,7 +2704,8 @@ struct PersonProfileContact: Codable, Sendable, Identifiable {
         relationship: String,
         trust: String,
         identityRevision: String? = nil,
-        phones: [String]? = nil
+        phones: [String]? = nil,
+        emails: [String]? = nil
     ) {
         self.id = id
         self.name = name
@@ -2712,6 +2714,7 @@ struct PersonProfileContact: Codable, Sendable, Identifiable {
         self.trust = trust
         self.identityRevision = identityRevision
         self.phones = phones
+        self.emails = emails
     }
 
     init(from decoder: Decoder) throws {
@@ -2725,6 +2728,7 @@ struct PersonProfileContact: Codable, Sendable, Identifiable {
         // otherwise readable detail unavailable to an older/newer client.
         identityRevision = try? container.decode(String.self, forKey: .identityRevision)
         phones = try? container.decode([String].self, forKey: .phones)
+        emails = try? container.decode([String].self, forKey: .emails)
     }
 }
 

@@ -2020,17 +2020,17 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         try await get("api/mobile/v1/people/\(id)")
     }
 
-    func importContactPhone(submission: ContactPhoneSubmission, checking: Bool) async throws -> ContactPhoneImportResult {
-        let url = configuration.baseURL.appending(path: "api/mobile/v1/memory/people/\(submission.destinationId)/contact-phone")
+    func importContactField(submission: ContactFieldSubmission, checking: Bool) async throws -> ContactFieldImportResult {
+        let url = configuration.baseURL.appending(path: "api/mobile/v1/memory/people/\(submission.destinationId)/contact-\(submission.kind.rawValue)")
         if checking {
             let statusURL = url.appending(queryItems: [URLQueryItem(name: "operationId", value: submission.operationId)])
-            return try await perform(makeRequest(url: statusURL), as: ContactPhoneImportResult.self)
+            return try await perform(makeRequest(url: statusURL), as: ContactFieldImportResult.self)
         }
         var request = makeRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.httpBody = try JSONEncoder().encode(submission)
-        return try await perform(request, as: ContactPhoneImportResult.self)
+        return try await perform(request, as: ContactFieldImportResult.self)
     }
 
     func importContactBirthday(

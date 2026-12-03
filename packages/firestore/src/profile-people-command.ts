@@ -8,11 +8,11 @@ import {
   type ContactAliasChatRepository,
   type ContactAliasEditResult,
   contactAliasCollision,
-  CONTACT_PHONE_DIRECTORY_LIMIT,
-  type ContactPhoneImport,
-  type ContactPhoneImportReceipt,
-  type ContactPhoneImportResult,
-  contactPhoneOperationReadback,
+  CONTACT_IMPORT_DIRECTORY_LIMIT,
+  type ContactFieldImport,
+  type ContactFieldImportReceipt,
+  type ContactFieldImportResult,
+  contactFieldOperationReadback,
   isContactIdentityRevision,
   normalizeContactAliases,
   normalizeContactName,
@@ -24,7 +24,7 @@ import {
   parseContactIdentityAuthority,
   runConfirmedOwnerChatWrite,
   sameContactAliasName,
-  planContactPhoneImport,
+  planContactFieldImport,
 } from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import { assertConfiguredOwner } from './knowledge-graph-read.js';
@@ -196,14 +196,14 @@ export class FirestoreProfilePeopleCommandRepository
     });
   }
 
-  importContactPhone(input: ContactPhoneImport): Promise<ContactPhoneImportResult> {
+  importContactField(input: ContactFieldImport): Promise<ContactFieldImportResult> {
     const ref = this.store.doc('contacts', input.contactId);
     const visible = (snapshot: DocumentSnapshot) =>
       snapshot.get('agentId') === undefined || snapshot.get('agentId') === this.configuredAgentId;
     const withReceipts = (snapshot: DocumentSnapshot) => ({
       ...readContact(snapshot),
       phoneImportReceipts: snapshot.get('phoneImportReceipts') as
-        | ContactPhoneImportReceipt[]
+        | ContactFieldImportReceipt[]
         | undefined,
     });
     return this.store.db.runTransaction(async (tx) => {
@@ -213,12 +213,12 @@ export class FirestoreProfilePeopleCommandRepository
       const contact = withReceipts(snapshot);
       if (contact.trust === 'owner') return { outcome: 'not_found' };
       const { selection } = input;
-      if (!selection) return contactPhoneOperationReadback(contact, input);
+      if (!selection) return contactFieldOperationReadback(contact, input);
       const rows = await tx.get(
-        this.store.collection('contacts').limit(CONTACT_PHONE_DIRECTORY_LIMIT + 1),
+        this.store.collection('contacts').limit(CONTACT_IMPORT_DIRECTORY_LIMIT + 1),
       );
-      if (rows.size > CONTACT_PHONE_DIRECTORY_LIMIT) return { outcome: 'review_required' };
-      const plan = planContactPhoneImport(
+      if (rows.size > CONTACT_IMPORT_DIRECTORY_LIMIT) return { outcome: 'review_required' };
+      const plan = planContactFieldImport(
         contact,
         this.editorContactRevision(snapshot),
         rows.docs.filter(visible).map(withReceipts),

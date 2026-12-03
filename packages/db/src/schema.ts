@@ -1557,7 +1557,7 @@ export const contacts = pgTable(
     /** Bounded recovery metadata, co-located with the private value it verifies. */
     phoneImportReceipts:
       jsonb('phone_import_receipts').$type<
-        import('@assistant/persistence').ContactPhoneImportReceipt[]
+        import('@assistant/persistence').ContactFieldImportReceipt[]
       >(),
     relationship: text('relationship').notNull().default(''),
     trust: text('trust').notNull().default('unknown'),
