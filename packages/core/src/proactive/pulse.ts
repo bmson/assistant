@@ -1606,7 +1606,15 @@ export async function runPulse(
       deliveryKey: notificationDeliveryKey('pulse-notice', moment.key),
       conversationId,
       ...(moment.kind === 'mail-action'
-        ? { pulseMailTarget: { agentId: agent.id, messageId: notice.messageId } }
+        ? {
+            pulseMailTarget: {
+              agentId: agent.id,
+              messageId: notice.messageId,
+              ...(notice.mailResolutionVersion !== undefined
+                ? { resolutionVersion: notice.mailResolutionVersion }
+                : {}),
+            },
+          }
         : {}),
       text: truncateAtBoundary(moment.text, 200),
       ...(opts.taskId ? { taskId: opts.taskId } : {}),

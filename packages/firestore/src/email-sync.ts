@@ -17,6 +17,7 @@ import type {
   InvitationResponseCheckpoint,
   NewEmailIngest,
   PreparedEmailScore,
+  PulseMailResolutionTarget,
   Records,
   RecoverableDirectIngest,
   SecurityIncidentAttentionCandidate,
@@ -35,6 +36,7 @@ import {
   emailObserverSourceId,
   emailObserverWorkId,
   invitationProviderSource,
+  isConfirmedOpenEmailObligation,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
   notificationDashboardMessageId,
@@ -44,8 +46,10 @@ import {
   planInvitationResponse,
   prepareDeliverySignal,
   prepareInvitationObservation,
+  pulseMailResolutionSource,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
+  savedPulseMailResolution,
   securityIncidentId,
   securityIncidentIdentity,
   securityIncidentMailboxHash,
@@ -3146,62 +3150,123 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
     if (input.decision === 'snooze' && (!input.snoozedUntil || input.snoozedUntil <= input.now)) {
       throw new Error('A snooze must end in the future');
     }
-    const ref = this.store.doc('emailIngest', uuidFrom(['email-ingest', input.channelMessageId]));
     return this.store.db.runTransaction(async (tx) => {
       await this.assertOperationalInTransaction(tx);
       await assertPrivacyErasureInactiveInTransaction(tx, this.store, this.agentId);
-      const snapshot = await tx.get(ref);
-      if (!snapshot.exists) return false;
-      const row = decodeRecord<Records['emailIngest']>(snapshot.data());
-      if (
-        row.agentId !== this.agentId ||
-        row.channelMessageId !== input.channelMessageId ||
-        !row.providerThreadId ||
-        row.actionable !== true ||
-        !emailIngestReadable(row) ||
-        (input.decision === 'reopen'
-          ? row.obligationStatus !== 'resolved'
-          : row.obligationStatus === 'resolved') ||
-        (row.obligationVersion ?? 0) !== input.expectedVersion
-      )
-        return false;
-      const threadRows = await tx.get(
-        this.store
-          .collection('emailIngest')
-          .where('agentId', '==', this.agentId)
-          .where('providerThreadId', '==', row.providerThreadId)
-          .limit(10_001),
-      );
-      if (threadRows.size > 10_000) throw new Error('Email thread source scan exceeded bound');
-      const created = row.providerReceivedAt?.getTime() ?? row.createdAt.getTime();
-      const identity = String(row.providerMessageId ?? row.channelMessageId);
-      for (const candidateDoc of threadRows.docs) {
-        if (candidateDoc.id === ref.id) continue;
-        const candidate = decodeRecord<Records['emailIngest']>(candidateDoc.data());
-        const received = candidate.providerReceivedAt?.getTime() ?? candidate.createdAt.getTime();
-        const candidateIdentity = String(candidate.providerMessageId ?? candidate.channelMessageId);
-        if (received > created || (received === created && candidateIdentity > identity))
-          return false;
-      }
-      const status =
-        input.decision === 'resolve'
-          ? 'resolved'
-          : input.decision === 'snooze'
-            ? 'snoozed'
-            : 'open';
-      tx.update(
-        ref,
-        encodeRecord({
-          obligationStatus: status,
-          obligationVersion: input.expectedVersion + 1,
-          obligationDecision: input.decision,
-          obligationDecisionAt: input.now,
-          obligationSnoozedUntil: input.decision === 'snooze' ? (input.snoozedUntil ?? null) : null,
-          updatedAt: input.now,
-        }),
-      );
-      return true;
+      return this.updateEmailObligation(tx, input);
     });
+  }
+
+  async resolvePulseMailObligation(target: PulseMailResolutionTarget, now: Date) {
+    if (target.agentId !== this.agentId) return null;
+    return this.store.db.runTransaction(async (tx) => {
+      await this.assertOperationalInTransaction(tx);
+      await assertPrivacyErasureInactiveInTransaction(tx, this.store, this.agentId);
+      const messageRef = this.store.doc('messages', target.messageId);
+      const [conversation, snapshot] = await tx.getAll(
+        this.store.doc('conversations', target.conversationId),
+        messageRef,
+      );
+      if (
+        conversation?.get('id') !== target.conversationId ||
+        conversation.get('agentId') !== this.agentId ||
+        conversation.get('channel') !== 'chat' ||
+        !snapshot?.exists
+      )
+        return null;
+      const message = decodeRecord<Records['messages']>(snapshot.data());
+      const card = savedPulseMailResolution(message, target);
+      if (!card) return null;
+      if (card.receipt) return card.receipt;
+      if (
+        !(await this.updateEmailObligation(
+          tx,
+          {
+            channelMessageId: card.channelMessageId,
+            expectedVersion: target.expectedVersion,
+            decision: 'resolve',
+            now,
+          },
+          card.source,
+        ))
+      )
+        return null;
+      const result = card.resolve(now);
+      tx.update(messageRef, encodeRecord({ parts: result.parts }));
+      return result.receipt;
+    });
+  }
+
+  private async updateEmailObligation(
+    tx: Transaction,
+    input: {
+      channelMessageId: string;
+      expectedVersion: number;
+      decision: EmailObligationDecision;
+      now: Date;
+      snoozedUntil?: Date;
+    },
+    pulseSource?: string,
+  ) {
+    const ref = this.store.doc('emailIngest', uuidFrom(['email-ingest', input.channelMessageId]));
+    const snapshot = await tx.get(ref);
+    if (!snapshot.exists) return false;
+    const row = decodeRecord<Records['emailIngest']>(snapshot.data());
+    if (
+      row.agentId !== this.agentId ||
+      row.channelMessageId !== input.channelMessageId ||
+      !row.providerThreadId ||
+      row.actionable !== true ||
+      !emailIngestReadable(row) ||
+      (input.decision === 'reopen'
+        ? row.obligationStatus !== 'resolved'
+        : row.obligationStatus === 'resolved') ||
+      (row.obligationVersion ?? 0) !== input.expectedVersion
+    )
+      return false;
+    if (
+      pulseSource &&
+      (!row.providerMessageId ||
+        !isConfirmedOpenEmailObligation(row) ||
+        pulseMailResolutionSource(
+          row.channelMessageId,
+          row.providerThreadId,
+          row.providerMessageId,
+        ) !== pulseSource)
+    )
+      return false;
+    const threadRows = await tx.get(
+      this.store
+        .collection('emailIngest')
+        .where('agentId', '==', this.agentId)
+        .where('providerThreadId', '==', row.providerThreadId)
+        .limit(10_001),
+    );
+    if (threadRows.size > 10_000) throw new Error('Email thread source scan exceeded bound');
+    const created = row.providerReceivedAt?.getTime() ?? row.createdAt.getTime();
+    const identity = String(row.providerMessageId ?? row.channelMessageId);
+    for (const candidateDoc of threadRows.docs) {
+      if (candidateDoc.id === ref.id) continue;
+      const candidate = decodeRecord<Records['emailIngest']>(candidateDoc.data());
+      const received = candidate.providerReceivedAt?.getTime() ?? candidate.createdAt.getTime();
+      const candidateIdentity = String(candidate.providerMessageId ?? candidate.channelMessageId);
+      if (received > created || (received === created && candidateIdentity > identity))
+        return false;
+    }
+    const status =
+      input.decision === 'resolve' ? 'resolved' : input.decision === 'snooze' ? 'snoozed' : 'open';
+    tx.update(
+      ref,
+      encodeRecord({
+        obligationStatus: status,
+        obligationVersion: input.expectedVersion + 1,
+        obligationDecision: input.decision,
+        obligationDecisionAt: input.now,
+        obligationSnoozedUntil: input.decision === 'snooze' ? (input.snoozedUntil ?? null) : null,
+        updatedAt: input.now,
+      }),
+    );
+    return true;
   }
 
   async triagedSince(since: Date): Promise<number> {

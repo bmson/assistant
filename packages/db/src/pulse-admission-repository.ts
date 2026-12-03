@@ -6,6 +6,7 @@ import {
   practiceChangeFromMail,
   pulseBillDueThrough,
   pulseDailyCap,
+  pulseMailResolutionPart,
   validatePulseNotice,
 } from '@assistant/persistence';
 import { and, count, eq, gte, isNull, sql } from 'drizzle-orm';
@@ -89,6 +90,7 @@ export function createPostgresPulseAdmissionRepository(
           )
             return { status: 'stale-source' as const };
         }
+        let resolutionPart: ReturnType<typeof pulseMailResolutionPart> = null;
         if (input.emailSource) {
           const source = input.emailSource;
           const [current] = await tx
@@ -146,6 +148,7 @@ export function createPostgresPulseAdmissionRepository(
             .limit(1);
           if (latest?.channelMessageId !== source.channelMessageId)
             return { status: 'stale-source' as const };
+          resolutionPart = pulseMailResolutionPart(input.moment, source, current);
         }
         if (input.securityIncident) {
           const [incident] = await tx
@@ -270,6 +273,7 @@ export function createPostgresPulseAdmissionRepository(
         const parts: unknown[] = [
           { type: 'text', text: input.notice.text },
           ...input.notice.extraParts,
+          ...(resolutionPart ? [resolutionPart] : []),
         ];
         let suggestionCreated = false;
         if (input.suggestion) {
@@ -332,6 +336,7 @@ export function createPostgresPulseAdmissionRepository(
           messageId,
           conversationId: destination.id,
           suggestionCreated,
+          ...(resolutionPart ? { mailResolutionVersion: resolutionPart.data.expectedVersion } : {}),
         };
       });
     },

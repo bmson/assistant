@@ -18,6 +18,7 @@ export type OwnerNoticePurpose =
 export interface PulseMailNotificationTarget {
   agentId: string;
   messageId: string;
+  resolutionVersion?: number;
 }
 
 export const HEALTH_CANARY_PUSH_TEXT = 'Assistant needs attention. Open the app to review.';

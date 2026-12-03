@@ -22,6 +22,7 @@ import {
   pulseBillDueThrough,
   pulseBillMailCandidate,
   pulseDailyCap,
+  pulseMailResolutionPart,
   type Records,
   type SuggestionRecord,
   securityIncidentId,
@@ -549,6 +550,7 @@ export class FirestorePulseRepository implements PulseRepository {
         )
           return { status: 'stale-source' };
       }
+      let resolutionPart: ReturnType<typeof pulseMailResolutionPart> = null;
       if (input.emailSource) {
         const source = input.emailSource;
         const thread = await tx.get(
@@ -595,6 +597,7 @@ export class FirestorePulseRepository implements PulseRepository {
             current.obligationSnoozedUntil > input.now)
         )
           return { status: 'stale-source' };
+        resolutionPart = pulseMailResolutionPart(input.moment, source, current);
         if (source.billInvoice) {
           const invoice = admittedBillEmailEvidence(current);
           const owner = await tx.get(this.store.doc('agents', input.agentId));
@@ -748,6 +751,7 @@ export class FirestorePulseRepository implements PulseRepository {
         now: input.now,
         extraParts: [
           ...input.notice.extraParts,
+          ...(resolutionPart ? [resolutionPart] : []),
           ...(suggestion
             ? [
                 {
@@ -766,6 +770,7 @@ export class FirestorePulseRepository implements PulseRepository {
         messageId,
         conversationId: destination.row.id,
         suggestionCreated: suggestion !== null,
+        ...(resolutionPart ? { mailResolutionVersion: resolutionPart.data.expectedVersion } : {}),
       };
     });
   }

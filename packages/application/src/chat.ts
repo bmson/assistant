@@ -16,6 +16,7 @@ import type {
   ChatTurnCancellationResult,
   GeneratedCardRepository,
 } from '@assistant/persistence';
+import { PULSE_MAIL_RESOLUTION_PART } from '@assistant/persistence';
 import type { UIMessage } from 'ai';
 import { listSavedCards } from './cards.js';
 import { taskActivityComposerChecklistCancellationPolicy } from './tasks/commands.js';
@@ -363,7 +364,10 @@ function toUiMessages(rows: PersistedMessage[]): UIMessage[] {
         parts: compactChatMessageParts(
           row.role === 'assistant' ? stripBackgroundNoticeEcho(row.text) : row.text,
           parts
-            .filter((part) => part?.type !== 'data-turn-origin')
+            .filter(
+              (part) =>
+                part?.type !== 'data-turn-origin' && part?.type !== PULSE_MAIL_RESOLUTION_PART,
+            )
             .map((part) =>
               row.role === 'assistant' && part?.type === 'text' && typeof part.text === 'string'
                 ? { ...part, text: stripBackgroundNoticeEcho(part.text) }

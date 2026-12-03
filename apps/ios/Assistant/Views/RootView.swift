@@ -246,6 +246,14 @@ struct RootView: View {
                 model.returnToChat()
             }
         }
+        .alert("Resolution recorded", isPresented: Binding(
+            get: { model.showMailResolutionReceipt },
+            set: { model.showMailResolutionReceipt = $0 }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The resolution for this notification was recorded.")
+        }
         .onReceive(NotificationManager.shared.$pendingDestination.compactMap { $0 }) { destination in
             Task {
                 await model.openNotificationDestination(destination)

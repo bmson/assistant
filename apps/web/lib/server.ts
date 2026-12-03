@@ -587,7 +587,7 @@ export async function withPostgresMemoryBrowseRead<T>(read: (db: Db) => Promise<
   });
 }
 
-export function getEmailObligationRepository() {
+export function getEmailObligationRepository(ownerId?: string) {
   const config = loadConfig();
   if (config.PERSISTENCE_DRIVER === 'firestore') {
     const problems = validateAgentPersistenceConfig(config);
@@ -597,7 +597,7 @@ export function getEmailObligationRepository() {
       config.FIRESTORE_AGENT_ID,
     );
   }
-  return createPostgresEmailSyncRepository(getDb());
+  return createPostgresEmailSyncRepository(getDb(), ownerId);
 }
 
 export function getGeneratedCards() {

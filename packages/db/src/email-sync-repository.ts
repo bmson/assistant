@@ -12,6 +12,7 @@ import type {
   EmailSyncLease,
   EmailSyncRepository,
   PreparedEmailScore,
+  PulseMailResolutionTarget,
   RecoverableDirectIngest,
 } from '@assistant/persistence';
 import {
@@ -23,6 +24,7 @@ import {
   emailObserverSourceId,
   emailObserverWorkId,
   invitationProviderSource,
+  isConfirmedOpenEmailObligation,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
   notificationDashboardMessageId,
@@ -32,8 +34,10 @@ import {
   planInvitationResponse,
   prepareDeliverySignal,
   prepareInvitationObservation,
+  pulseMailResolutionSource,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
+  savedPulseMailResolution,
 } from '@assistant/persistence';
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, not, or, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
@@ -96,6 +100,56 @@ function emailObserverRecord(row: typeof emailObserverWork.$inferSelect): EmailO
     workClass: row.workClass as EmailObserverWorkRecord['workClass'],
     sourceKind: row.sourceKind as EmailObserverWorkRecord['sourceKind'],
   };
+}
+
+async function updateEmailObligation(
+  db: Pick<Db, 'update'>,
+  agentId: string,
+  input: {
+    channelMessageId: string;
+    expectedVersion: number;
+    decision: EmailObligationDecision;
+    now: Date;
+    snoozedUntil?: Date;
+  },
+) {
+  if (input.decision === 'snooze' && (!input.snoozedUntil || input.snoozedUntil <= input.now)) {
+    throw new Error('A snooze must end in the future');
+  }
+  const status =
+    input.decision === 'resolve' ? 'resolved' : input.decision === 'snooze' ? 'snoozed' : 'open';
+  const allowedTransition =
+    input.decision === 'reopen'
+      ? sql`${emailIngest.obligationStatus} = 'resolved'`
+      : sql`${emailIngest.obligationStatus} <> 'resolved'`;
+  const [updated] = await db
+    .update(emailIngest)
+    .set({
+      obligationStatus: status,
+      obligationDecision: input.decision,
+      obligationDecisionAt: input.now,
+      obligationSnoozedUntil: input.decision === 'snooze' ? (input.snoozedUntil ?? null) : null,
+      obligationVersion: sql`${emailIngest.obligationVersion} + 1`,
+      updatedAt: input.now,
+    })
+    .where(sql`
+      ${emailIngest.channelMessageId} = ${input.channelMessageId}
+      AND ${emailIngest.agentId} = ${agentId}
+      AND ${emailIngest.obligationVersion} = ${input.expectedVersion}
+      AND ${emailIngest.actionable} = true
+      AND ${emailIngestReadableSql()}
+      AND ${allowedTransition}
+      AND ${emailIngest.providerThreadId} IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM ${emailIngest} newer
+        WHERE newer.agent_id = ${emailIngest.agentId}
+          AND newer.provider_thread_id = ${emailIngest.providerThreadId}
+          AND (COALESCE(newer.provider_received_at, newer.created_at), COALESCE(newer.provider_message_id, newer.channel_message_id))
+            > (COALESCE(${emailIngest.providerReceivedAt}, ${emailIngest.createdAt}), COALESCE(${emailIngest.providerMessageId}, ${emailIngest.channelMessageId}))
+      )
+    `)
+    .returning({ id: emailIngest.id });
+  return Boolean(updated);
 }
 
 /** Gmail sync's PostgreSQL state, with the queries the sync loop has always run. */
@@ -737,55 +791,69 @@ export function createPostgresEmailSyncRepository(
         .orderBy(desc(emailIngest.providerReceivedAt), desc(emailIngest.createdAt))
         .limit(100);
     },
-    async decideEmailObligation(input: {
-      channelMessageId: string;
-      expectedVersion: number;
-      decision: EmailObligationDecision;
-      now: Date;
-      snoozedUntil?: Date;
-    }) {
-      if (input.decision === 'snooze' && (!input.snoozedUntil || input.snoozedUntil <= input.now)) {
-        throw new Error('A snooze must end in the future');
-      }
+    async decideEmailObligation(input) {
       const owner = await this.mailbox();
-      const status =
-        input.decision === 'resolve'
-          ? 'resolved'
-          : input.decision === 'snooze'
-            ? 'snoozed'
-            : 'open';
-      const allowedTransition =
-        input.decision === 'reopen'
-          ? sql`${emailIngest.obligationStatus} = 'resolved'`
-          : sql`${emailIngest.obligationStatus} <> 'resolved'`;
-      const [updated] = await db
-        .update(emailIngest)
-        .set({
-          obligationStatus: status,
-          obligationDecision: input.decision,
-          obligationDecisionAt: input.now,
-          obligationSnoozedUntil: input.decision === 'snooze' ? (input.snoozedUntil ?? null) : null,
-          obligationVersion: sql`${emailIngest.obligationVersion} + 1`,
-          updatedAt: input.now,
-        })
-        .where(sql`
-          ${emailIngest.channelMessageId} = ${input.channelMessageId}
-          AND ${emailIngest.agentId} = ${owner.agentId}
-          AND ${emailIngest.obligationVersion} = ${input.expectedVersion}
-          AND ${emailIngest.actionable} = true
-          AND ${emailIngestReadableSql()}
-          AND ${allowedTransition}
-          AND ${emailIngest.providerThreadId} IS NOT NULL
-          AND NOT EXISTS (
-            SELECT 1 FROM ${emailIngest} newer
-            WHERE newer.agent_id = ${emailIngest.agentId}
-              AND newer.provider_thread_id = ${emailIngest.providerThreadId}
-              AND (COALESCE(newer.provider_received_at, newer.created_at), COALESCE(newer.provider_message_id, newer.channel_message_id))
-                > (COALESCE(${emailIngest.providerReceivedAt}, ${emailIngest.createdAt}), COALESCE(${emailIngest.providerMessageId}, ${emailIngest.channelMessageId}))
+      return updateEmailObligation(db, owner.agentId, input);
+    },
+    async resolvePulseMailObligation(target: PulseMailResolutionTarget, now: Date) {
+      const owner = await this.mailbox();
+      if (owner.agentId !== target.agentId) return null;
+      return db.transaction(async (tx) => {
+        await lockPostgresPrivacyObservationFence(tx, owner.agentId);
+        const [message] = await tx
+          .select({ row: messages })
+          .from(messages)
+          .innerJoin(conversations, eq(messages.conversationId, conversations.id))
+          .where(
+            and(
+              eq(messages.id, target.messageId),
+              eq(conversations.id, target.conversationId),
+              eq(conversations.agentId, owner.agentId),
+              eq(conversations.channel, 'chat'),
+            ),
           )
-        `)
-        .returning({ id: emailIngest.id });
-      return Boolean(updated);
+          .for('update', { of: messages });
+        if (!message) return null;
+        const card = savedPulseMailResolution(message.row, target);
+        if (!card) return null;
+        if (card.receipt) return card.receipt;
+        const [source] = await tx
+          .select()
+          .from(emailIngest)
+          .where(
+            and(
+              eq(emailIngest.agentId, owner.agentId),
+              eq(emailIngest.channelMessageId, card.channelMessageId),
+            ),
+          )
+          .for('update');
+        if (
+          !source?.providerThreadId ||
+          !source.providerMessageId ||
+          !isConfirmedOpenEmailObligation(source) ||
+          pulseMailResolutionSource(
+            source.channelMessageId,
+            source.providerThreadId,
+            source.providerMessageId,
+          ) !== card.source
+        )
+          return null;
+        if (
+          !(await updateEmailObligation(tx, owner.agentId, {
+            channelMessageId: card.channelMessageId,
+            expectedVersion: target.expectedVersion,
+            decision: 'resolve',
+            now,
+          }))
+        )
+          return null;
+        const result = card.resolve(now);
+        await tx
+          .update(messages)
+          .set({ parts: result.parts })
+          .where(eq(messages.id, target.messageId));
+        return result.receipt;
+      });
     },
     async beginForwardedIngest(row, options = { expectedPrivacyGeneration: null }) {
       if (ownerAgentId && row.agentId !== ownerAgentId)

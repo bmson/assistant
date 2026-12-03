@@ -168,6 +168,7 @@ export type PulseNoticeOutcome =
       messageId: string;
       conversationId: string;
       suggestionCreated: boolean;
+      mailResolutionVersion?: number;
     }
   | { status: 'already-said' | 'min-gap' | 'daily-cap' | 'stale-source' };
 
