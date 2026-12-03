@@ -2,6 +2,12 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { admittedBillEmailEvidence } from './bill-email-evidence.js';
 import {
+  type GiftArrivalSignal,
+  giftArrivalFields,
+  giftArrivalSignalId,
+  validGiftArrivalSignal,
+} from './gift-arrival-email.js';
+import {
   type InvitationSignal,
   invitationSignalFields,
   invitationSignalId,
@@ -56,6 +62,7 @@ export type RenewalSignal = SignalFields & z.infer<z.ZodObject<typeof renewalSig
 export type Signal =
   | BillSignal
   | DeliverySignal
+  | GiftArrivalSignal
   | InvitationSignal
   | RenewalSignal
   | SchoolDeadlineSignal;
@@ -92,6 +99,7 @@ const storedSignal = z.discriminatedUnion('kind', [
     signatureRequired: z.boolean().nullable(),
     replaces: signalId.nullable(),
   }),
+  signalFields.extend(giftArrivalFields),
   signalFields.extend(invitationSignalFields),
   signalFields.extend(renewalSignalFields),
   signalFields.extend(schoolDeadlineFields),
@@ -100,15 +108,17 @@ const storedSignal = z.discriminatedUnion('kind', [
 export function parseSignal(value: unknown): Signal {
   const signal = storedSignal.parse(value);
   const expectedId =
-    signal.kind === 'invitation'
-      ? invitationSignalId(signal)
-      : signal.kind === 'school-form-deadline'
-        ? schoolDeadlineId(signal)
-        : signal.kind === 'delivery'
-          ? deliverySignalId(signal)
-          : signal.kind === 'renewal'
-            ? renewalSignalId(signal)
-            : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
+    signal.kind === 'gift-arrival'
+      ? giftArrivalSignalId(signal)
+      : signal.kind === 'invitation'
+        ? invitationSignalId(signal)
+        : signal.kind === 'school-form-deadline'
+          ? schoolDeadlineId(signal)
+          : signal.kind === 'delivery'
+            ? deliverySignalId(signal)
+            : signal.kind === 'renewal'
+              ? renewalSignalId(signal)
+              : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
   if (
     signal.id !== expectedId ||
     JSON.stringify(signal.subjectPersonIds) !==
@@ -117,6 +127,7 @@ export function parseSignal(value: unknown): Signal {
     (signal.validTo !== null && signal.validTo <= signal.validFrom) ||
     ((signal.kind === 'payment' || signal.kind === 'renewal') && signal.supersededBy !== null) ||
     (signal.kind === 'renewal' && !validRenewalSignal(signal)) ||
+    (signal.kind === 'gift-arrival' && !validGiftArrivalSignal(signal)) ||
     (signal.kind === 'invitation' && !validInvitationSignal(signal)) ||
     (signal.kind === 'school-form-deadline' && !validSchoolDeadline(signal)) ||
     (signal.kind === 'delivery' &&
