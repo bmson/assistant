@@ -95,3 +95,53 @@ export function householdHandoffAfterTransfer(
       : null,
   };
 }
+export interface HouseholdHandoffPublication {
+  planRevision: string;
+  sourceRef: string;
+  deadline: Date;
+  summary: string;
+  actionLabel: string;
+  details: ReadonlyArray<{ label: string; value: string }>;
+}
+
+export const householdHandoffAction = 'Review the household handoff text.';
+
+export function householdHandoffPublicationCurrent(
+  value: unknown,
+  agentId: string,
+  proposal: HouseholdHandoffPublication,
+  now: Date,
+): boolean {
+  const parsed = householdHandoffRecord.safeParse(value);
+  return (
+    parsed.success &&
+    parsed.data.agentId === agentId &&
+    parsed.data.revision === proposal.planRevision &&
+    !!parsed.data.plan?.sharing &&
+    Date.parse(parsed.data.plan.availabilityEnd) > +now &&
+    +proposal.deadline > +now &&
+    /^household-handoff:[a-f0-9]{64}$/.test(proposal.sourceRef)
+  );
+}
+
+export function householdHandoffNoticePart(proposal: HouseholdHandoffPublication, id: string) {
+  return {
+    type: 'suggestion',
+    suggestionId: id,
+    summary: proposal.summary,
+    proposedAction: householdHandoffAction,
+    actionLabel: proposal.actionLabel,
+    contextCard: {
+      kind: 'proactive-alert',
+      id: proposal.sourceRef,
+      title: 'Household driving',
+      summary: proposal.summary,
+      details: proposal.details,
+    },
+  };
+}
+
+export function isHouseholdHandoffTask(trigger: unknown): boolean {
+  const payload = (trigger as { source?: unknown; payload?: unknown } | null)?.payload;
+  return !!payload && typeof payload === 'object' && Object.hasOwn(payload, 'householdHandoffRef');
+}

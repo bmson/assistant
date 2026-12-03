@@ -7,6 +7,7 @@ import {
   reportGoogleCalendarReadFailure,
 } from '@assistant/core/google-calendar-oauth';
 import { type ExecutionPersistence, GOOGLE_CALENDAR_WRITE_SCOPE } from '@assistant/persistence';
+import { listEventsInWindow } from './calendar.js';
 import type { PersonalCalendarReadAccount } from './calendar-connection.js';
 import { GoogleClient } from './client.js';
 
@@ -131,5 +132,40 @@ export function personalCalendarAccountResolver(
         },
       }),
     };
+  };
+}
+
+/** Read only the selected personal household detail sources for briefing.
+ * Work free/busy is checked separately when each adult can be identified. */
+export function selectedHouseholdAgendaReader(
+  config: Config,
+  persistence: Pick<
+    ExecutionPersistence,
+    'googleCalendarConnection' | 'listHouseholdCalendarContacts'
+  >,
+) {
+  const resolve = personalCalendarAccountResolver(config, persistence);
+  return async ({
+    agentId,
+    timeMin,
+    timeMax,
+  }: {
+    agentId: string;
+    timeMin: Date;
+    timeMax: Date;
+  }) => {
+    const personal = await resolve?.(agentId);
+    if (!personal?.household || !personal.assertCalendarSettingsCurrent) return null;
+    const calendarIds = personal.household.settings.choices
+      .filter(({ purpose }) => ['household', 'school', 'activity', 'holidays'].includes(purpose))
+      .map(({ id }) => id);
+    if (!calendarIds.length) return null;
+    const agenda = await listEventsInWindow(
+      personal.client,
+      { timeMin, timeMax, maxResults: 50 },
+      { ownerEmail: personal.email, agentId, household: personal.household, calendarIds },
+    );
+    await personal.assertCalendarSettingsCurrent();
+    return agenda;
   };
 }
