@@ -33,6 +33,7 @@ function isolatedTestTarget(): {
 }
 
 const target = isolatedTestTarget();
+const webAliases = { '@': fileURLToPath(new URL('./apps/web', import.meta.url)) };
 
 /**
  * Projects that never touch PostgreSQL run their files in parallel; the
@@ -91,14 +92,14 @@ export default defineConfig({
       parallel('packages/config'),
       parallel('packages/setup'),
       // Fixture and recovery scripts share the allocated PostgreSQL database.
-      serial('scripts', 7),
+      { ...serial('scripts', 7), resolve: { alias: webAliases } },
       {
         ...serial('apps/web', 8),
         // Next resolves "@/..." from the app's tsconfig paths; vitest does not
         // read those, so without this any web test that imports a component
         // reaching for @/lib fails to resolve the package rather than the file.
         resolve: {
-          alias: { '@': fileURLToPath(new URL('./apps/web', import.meta.url)) },
+          alias: webAliases,
         },
       },
       parallel('workers/browser-job'),
