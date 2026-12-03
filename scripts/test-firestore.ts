@@ -120,6 +120,7 @@ const files = [
   'apps/agent/src/firestore-pulse.test.ts',
   'apps/agent/src/proactive-replay.test.ts',
   'apps/agent/src/s21-replay.test.ts',
+  'apps/agent/src/s26-replay.test.ts',
   'apps/agent/src/invitation-admission.test.ts',
   'apps/agent/src/thanksgiving-pack-replay.test.ts',
   'apps/agent/src/school-form-admission.test.ts',
