@@ -15,9 +15,12 @@ import {
 
 const conversationId = '00000000-0000-4000-8000-000000000001';
 const taskId = '00000000-0000-4000-8000-000000000002';
+const messageId = '00000000-0000-4000-8000-000000000003';
 
 function channel() {
-  const send = vi.fn(async () => ({ ok: true }));
+  const send = vi
+    .fn<ApnsClient['send']>()
+    .mockResolvedValue({ ok: true, apnsId: 'fictional-push' });
   const rows = new Map<string, NotificationOutboxLeg>();
   let next = 0;
   const notificationOutbox: NotificationOutboxRepository = {
@@ -130,6 +133,50 @@ describe('push navigation identity', () => {
         data: { route: 'chat', agentId: 'owner', conversationId, taskId },
       }),
     );
+  });
+
+  it('preserves the exact Pulse mail destination through a push outbox retry', async () => {
+    const { deps, send, rows } = channel();
+    send.mockResolvedValueOnce({
+      ok: false,
+      unregistered: false,
+      status: 503,
+      reason: 'synthetic rejection',
+    });
+    const input = {
+      text: 'Check the fictional archive reminder.',
+      deliveryKey: notificationDeliveryKey('pulse-notice', 'mail-action:local-fixture'),
+      conversationId,
+      pulseMailTarget: { agentId: 'owner', messageId },
+    };
+
+    expect((await notifyOwnerByPush(deps, input)).legs[0]?.status).toBe('failed');
+    await drainPushNotificationOutbox(deps, new Date(Date.now() + 60_000));
+    expect(send).toHaveBeenCalledTimes(2);
+    for (const [alert] of send.mock.calls) {
+      expect(alert.category).toBe('ASSISTANT_UPDATE');
+      expect(alert.data).toEqual({ route: 'chat', agentId: 'owner', conversationId, messageId });
+    }
+    expect([...rows.values()].map((row) => row.status)).toEqual(['delivered']);
+  });
+
+  it.each([
+    { agentId: 'previous-owner', conversationId, messageId },
+    { agentId: 'owner', conversationId: '../other-chat', messageId },
+    { agentId: 'owner', conversationId, messageId: '../another-card' },
+  ])('suppresses invalid Pulse mail destinations (%j)', async (target) => {
+    const { deps, send, rows } = channel();
+    expect(
+      await notifyOwnerByPush(deps, {
+        text: 'Fictional Pulse mail notice',
+        conversationId: target.conversationId,
+        pulseMailTarget: { agentId: target.agentId, messageId: target.messageId },
+      }),
+    ).toEqual({
+      legs: [{ channel: 'push', status: 'skipped', reason: 'pulse-mail-destination-invalid' }],
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(rows.size).toBe(0);
   });
 
   it('drops paths, URLs and malformed destinations while keeping the legacy main-chat route', async () => {

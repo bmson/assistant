@@ -14,6 +14,12 @@ export type OwnerNoticePurpose =
   | 'watchdog-outage'
   | 'health-canary';
 
+/** Navigation identity from an admitted Pulse mail card, scoped to its publisher. */
+export interface PulseMailNotificationTarget {
+  agentId: string;
+  messageId: string;
+}
+
 export const HEALTH_CANARY_PUSH_TEXT = 'Assistant needs attention. Open the app to review.';
 
 export function healthCanaryDeliveryDay(key: string): string | null {

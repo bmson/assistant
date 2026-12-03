@@ -5,7 +5,7 @@
     "packages/config/src/index.ts": "2fdc77abb8d253869cd48e3ce6901d4e5d8b9121f02355f37929bddfaad76c6d",
     "apps/agent/src/deps.ts": "39a05b65da05e93dd3fbbd6ef365ce98e41c178d7d1801d77a1daa673bc47b52",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "22f9dbcc12b7c087f53738a5e19d7da0467b9fe24859b6b5a087a465f5817742",
+    "apps/web/lib/server.ts": "ecde730ae2f804b1ff1c4223150834e655636551040d75903d07f5668a4c46d0",
     "apps/web/proxy.ts": "91a2d0fdfc9331e7b38f5baacb3798fb3ebfe4aec43d45dff340d181feab759b",
     "packages/db/drizzle/meta/_journal.json": "e29f8cf5984d6bfcef855743f641c3e5d7c2d6a6f7e5a620c1712badf6e5d01e",
     "infra/gcp/release-contracts.json": "e7f6f2736b7bdafe6416be55e3181b17f97fb78242410d226a0d5863d4d801a8"
@@ -223,7 +223,7 @@
     },
     "apps/web/app/api/mobile/v1/chats/[id]/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "ee5ea7ed75e36dfeac3c307e79c83be1343a53ef4464acf04b51fa9c008de40d"
+      "sha256": "5edd8809a72e95bba88e7bd67d429858a8e70e89464f12c56faac7f401b50063"
     },
     "apps/web/app/api/mobile/v1/chats/route.ts": {
       "methods": ["POST"],

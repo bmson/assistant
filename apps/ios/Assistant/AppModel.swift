@@ -183,7 +183,7 @@ func isRequestCancellation(_ error: Error) -> Bool {
 }
 
 enum AssistantErrorSource {
-    case bootstrap, overview, workspace
+    case bootstrap, overview, workspace, notification
 }
 
 struct AssistantErrorNotice: Equatable {
@@ -253,13 +253,19 @@ struct NotificationTurnSettlements {
     }
 }
 
-/// One model observed per property; unrelated projection refreshes do not
-/// invalidate a screen that only reads its conversation or draft state.
 struct HeldTalkUtterance: Equatable {
     let scope: ComposerDraftScope
     let text: String
 }
 
+struct NotificationMessageFocus: Equatable {
+    let messageID: String
+    // A second tap on the same saved card still requests a new scroll.
+    private let requestID = UUID()
+}
+
+/// One model observed per property; unrelated projection refreshes do not
+/// invalidate a screen that only reads its conversation or draft state.
 @MainActor
 @Observable
 final class AppModel {
@@ -273,6 +279,7 @@ final class AppModel {
             // A slow notice must not replace the owner's newer navigation.
             notificationNavigationVersion += 1
             pendingNotificationDestination = nil
+            notificationMessageFocus = nil
         }
     }
     var presentedRoute: AssistantRoute? {
@@ -478,6 +485,8 @@ final class AppModel {
     @ObservationIgnored private var suggestionAnswers: [String: SuggestionAnswer] = [:]
     @ObservationIgnored private var suggestionsBeingAnswered: Set<String> = []
     @ObservationIgnored private var pendingNotificationDestination: AssistantNotificationDestination?
+    private(set) var notificationMessageFocus: NotificationMessageFocus?
+    private(set) var notificationMessageOutsideWindowID: String?
     @ObservationIgnored private var notificationNavigationVersion = 0
     @ObservationIgnored private var conversationIntentGeneration = 0
     @ObservationIgnored private var isResolvingNotification = false
@@ -935,6 +944,10 @@ final class AppModel {
         await resolvePendingNotificationDestination()
     }
 
+    func consumeNotificationMessageFocus(_ focus: NotificationMessageFocus) {
+        if notificationMessageFocus == focus { notificationMessageFocus = nil }
+    }
+
     private func resolvePendingNotificationDestination() async {
         guard !isResolvingNotification else { return }
         isResolvingNotification = true
@@ -944,6 +957,7 @@ final class AppModel {
             let version = notificationNavigationVersion
             pendingNotificationDestination = nil
             guard destination.belongsTo(ownerID: bootstrap.identity.id) else { continue }
+            if destination.messageID != nil { notificationMessageFocus = nil }
             guard destination.route == .chat else {
                 present(destination.route)
                 continue
@@ -952,7 +966,10 @@ final class AppModel {
             // conversation, not whichever side chat happened to be selected.
             let target = destination.conversationID ?? bootstrap.conversation.conversation.id
             do {
-                let conversation = try await client.conversation(id: target)
+                let conversation = try await client.conversation(
+                    id: target,
+                    notificationMessageID: destination.messageID
+                )
                 guard version == notificationNavigationVersion,
                       self.client?.configuration == client.configuration,
                       self.bootstrap?.identity.id == bootstrap.identity.id else { continue }
@@ -963,9 +980,28 @@ final class AppModel {
                     pendingNotificationDestination = destination
                     continue
                 }
+                let notificationMessage: ChatMessage?
+                if let messageID = destination.messageID {
+                    guard let message = conversation.messages.first(where: { $0.id.lowercased() == messageID }),
+                          message.isDeliveredPulseMailCard else {
+                        errorMessage = "This notification’s card is no longer available."
+                        errorSource = .notification
+                        continue
+                    }
+                    notificationMessage = message
+                } else {
+                    notificationMessage = nil
+                }
                 dismissHiddenMessageUndo()
                 setActiveConversation(conversation)
                 returnToChat()
+                if let notificationMessage {
+                    clearRecoveredError(from: .notification)
+                    if conversation.notificationMessageOutsideWindow == true {
+                        notificationMessageOutsideWindowID = notificationMessage.id
+                    }
+                    notificationMessageFocus = NotificationMessageFocus(messageID: notificationMessage.id)
+                }
             } catch {
                 guard version == notificationNavigationVersion,
                       self.client?.configuration == client.configuration,
@@ -974,8 +1010,15 @@ final class AppModel {
                     pendingNotificationDestination = destination
                     continue
                 }
+                // A failed card-targeted read keeps the current view. It must
+                // not present an unrelated card as the result of the tap.
+                if destination.messageID != nil {
+                    errorMessage = "Couldn’t open that notification’s card."
+                    errorSource = .notification
+                    continue
+                }
                 // Missing or foreign IDs fail at the owner-scoped endpoint.
-                // Retain an authenticated escape rather than a dead-end tap.
+                // Retain an authenticated escape for legacy conversation taps.
                 dismissHiddenMessageUndo()
                 setActiveConversation(bootstrap.conversation)
                 returnToChat()
@@ -1410,12 +1453,17 @@ final class AppModel {
     private func refreshConversationForNewlyEnabledForms(
         using client: APIClient, wasEnabled: Bool, version: Int
     ) async {
+        // The targeted read already used the enabled capability and may
+        // contain an older card outside the ordinary conversation window.
         guard !wasEnabled, client.nativeCardFormsEnabled,
+              notificationMessageFocus == nil, notificationMessageOutsideWindowID == nil,
               connectionIsCurrent(client, version: version),
               let conversationId else { return }
+        let navigationVersion = notificationNavigationVersion
         do {
             let latest = try await client.conversation(id: conversationId)
             guard connectionIsCurrent(client, version: version),
+                  navigationVersion == notificationNavigationVersion,
                   self.conversationId == conversationId,
                   latest.conversation.id == conversationId else { return }
             setActiveConversation(latest)
@@ -1936,6 +1984,8 @@ final class AppModel {
         sendDisplayState = nil
         cancelRequestedWithoutTaskID = false
         pendingNotificationDestination = nil
+        notificationMessageFocus = nil
+        notificationMessageOutsideWindowID = nil
         notificationNavigationVersion += 1
         notificationTurnSettlements = NotificationTurnSettlements()
         approvalReconciliation?.cancel()
@@ -2126,7 +2176,9 @@ final class AppModel {
             overview = withLocalApprovalDecisions(try read.result.get())
             clearRecoveredError(from: .overview)
         } catch {
-            if reportFailure {
+            // Startup may already have reported the result of an explicit
+            // notification tap. A supplementary read must not replace it.
+            if reportFailure, errorSource != .notification {
                 reportError(error, source: .overview, retry: { [weak self] in
                     guard let self else { return }
                     await self.refreshOverview()
@@ -5279,6 +5331,7 @@ final class AppModel {
             if preservingLocalMessages {
                 merge(response.conversation.messages)
             } else {
+                notificationMessageOutsideWindowID = nil
                 messages = logOrder.ordered(response.conversation.messages.map { withLocalDecisions($0) })
             }
         }
@@ -5297,6 +5350,8 @@ final class AppModel {
     }
 
     private func setActiveConversation(_ conversation: ConversationView) {
+        notificationMessageFocus = nil
+        notificationMessageOutsideWindowID = nil
         if conversation.conversation.id != self.conversationId,
            ordinaryTurn == nil, resumableTurn == nil {
             // A pending form admission belongs to the conversation being left.

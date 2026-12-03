@@ -134,6 +134,7 @@ producer / executor
 - In November, SMS was the largest cost line in production, ahead of all model calls.
 - In Firestore mode a `destination: 'notifications'` post throws (`packages/core/src/chat.ts:612-628`), so everything lands in the primary chat.
 - iOS renders proactive alerts as a card with no actions (`apps/ios/Assistant/Components/MessageBubble.swift:2098`, `proactive-alert`) (E4).
+- For delivered Pulse mail-action notices, tapping the iPhone notification opens the saved message after owner authentication. The chat read can include that exact visible message when it falls outside the latest page. Other proactive kinds have their existing destinations. Snooze and Done use E4's separate saved-card work.
 
 ## 6. Costs and admission
 

@@ -10,6 +10,7 @@ import type {
   OwnerNoticePurpose,
   PingDecision,
   ProactiveCanaryRepository,
+  PulseMailNotificationTarget,
 } from '@assistant/persistence';
 import {
   drainNotificationOutbox,
@@ -291,6 +292,7 @@ export async function notifyOwnerByPush(
     purpose?: OwnerNoticePurpose;
     taskId?: string;
     conversationId?: string | null;
+    pulseMailTarget?: PulseMailNotificationTarget;
     text: string;
     deliveryKey?: string;
     applicationConfirmationNoticeFence?: import('@assistant/persistence').ApplicationConfirmationNoticeFence;
@@ -309,6 +311,16 @@ export async function notifyOwnerByPush(
   if (answerReady && (!uuid(input.conversationId) || !input.deliveryKey))
     return notificationLeg('push', 'skipped', 'answer-ready-destination-invalid');
   const agent = await deps.owner();
+  const pulseMailTarget = input.pulseMailTarget;
+  if (
+    pulseMailTarget &&
+    (input.purpose ||
+      pulseMailTarget.agentId !== agent.id ||
+      !uuid(input.conversationId) ||
+      !uuid(pulseMailTarget.messageId))
+  ) {
+    return notificationLeg('push', 'skipped', 'pulse-mail-destination-invalid');
+  }
   return deliver(
     deps,
     agent.id,
@@ -337,6 +349,7 @@ export async function notifyOwnerByPush(
         ...(!privateNotice && uuid(input.conversationId)
           ? { conversationId: input.conversationId as string }
           : {}),
+        ...(pulseMailTarget ? { messageId: pulseMailTarget.messageId } : {}),
         ...(!privateNotice && !answerReady && uuid(input.taskId)
           ? { taskId: input.taskId as string }
           : {}),
