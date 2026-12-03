@@ -90,6 +90,8 @@ export interface DispatcherPort {
 
 export interface ToolContextLike {
   taskId: string;
+  /** Current lease token for an executor-bound dispatch. */
+  taskLeaseToken?: string | null;
   agentId: string;
   conversationId?: string;
   /** Text from the persisted admission of a direct owner dashboard chat turn. */
