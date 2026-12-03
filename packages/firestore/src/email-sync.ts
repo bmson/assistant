@@ -25,7 +25,9 @@ import type {
   SecurityIncidentSourceRecord,
 } from '@assistant/persistence';
 import {
+  activeAppointmentCommitmentId,
   admittedSchoolDeadlineDate,
+  appointmentCommitmentObservation,
   emailBookingKey,
   emailBookingObservationIsNewer,
   emailBookingOccurrenceId,
@@ -40,6 +42,7 @@ import {
   isValidEmailObserverPreparedResult,
   notificationDashboardMessageId,
   parseSignal,
+  planAppointmentCommitment,
   planDeliveryAdmission,
   planInvitationAdmission,
   planInvitationResponse,
@@ -1670,6 +1673,19 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
       const existingWork = workRefs.length ? await tx.getAll(...workRefs) : [];
       if (existingWork.some((row) => row.exists))
         throw new Error('Email observer work existed before its atomic admission');
+      const appointment = appointmentCommitmentObservation(
+        stored,
+        input,
+        stored.emailContentProvenance ?? input.finalizedIngest.emailContentProvenance ?? null,
+      );
+      const bookingDoc = appointment
+        ? await tx.get(this.store.doc('emailBookingOccurrences', appointment.id))
+        : null;
+      const booking = bookingDoc?.exists
+        ? decodeRecord<Records['emailBookingOccurrences']>(bookingDoc.data())
+        : null;
+      const activeId = appointment ? activeAppointmentCommitmentId(booking, appointment.id) : null;
+      const commitmentDoc = activeId ? await tx.get(this.store.doc('commitments', activeId)) : null;
       const sourceId =
         sourceKind === 'message'
           ? (messageId ?? randomUUID())
@@ -1816,6 +1832,29 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
             updatedAt: now,
           };
           tx.create(automatedRef, encodeRecord(sourceRow));
+        }
+      }
+      if (appointment && bookingDoc && commitmentDoc) {
+        const plan = planAppointmentCommitment(
+          input.agentId,
+          appointment,
+          booking,
+          commitmentDoc.exists ? decodeRecord<Records['commitments']>(commitmentDoc.data()) : null,
+          {
+            id: sourceId,
+            conversationId:
+              input.source.kind === 'message' ? input.source.message.conversationId : null,
+          },
+          now,
+        );
+        if (plan?.close) {
+          tx.set(bookingDoc.ref, encodeRecord(plan.booking));
+          tx.update(commitmentDoc.ref, encodeRecord(plan.close.patch));
+        } else if (plan?.open) {
+          tx.create(bookingDoc.ref, encodeRecord(plan.booking));
+        }
+        if (plan?.open) {
+          tx.create(this.store.doc('commitments', plan.open.id), encodeRecord(plan.open));
         }
       }
       const updatedIngest: Records['emailIngest'] = {

@@ -9,6 +9,19 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
         private var data: Data?
         private var noticing: Data?
         private var count = 0
+        private var commitments: Data?
+        private var afterUpdate: Data?
+
+        func installCommitments(open: Data, afterUpdate: Data) {
+            lock.lock(); defer { lock.unlock() }
+            commitments = open
+            self.afterUpdate = afterUpdate
+        }
+
+        func applyAppointmentUpdate() {
+            lock.lock(); defer { lock.unlock() }
+            commitments = afterUpdate
+        }
         private var householdCalendar = false
         private var choices: [String: String] = [:]
         private var revision: String?
@@ -45,6 +58,10 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
                         return Data("""
                         {"timezone":"America/Los_Angeles","quietStartMin":null,"quietEndMin":null}
                         """.utf8)
+                    }
+                    if request.httpMethod == "GET", url.path == "/api/mobile/v1/memory/commitments",
+                       url.query == nil, let commitments {
+                        return commitments
                     }
                     if householdCalendar, let response = householdResponse(for: request, url: url) {
                         return response

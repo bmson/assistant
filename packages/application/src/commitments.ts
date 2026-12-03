@@ -9,44 +9,51 @@ import {
   snoozeCommitment,
 } from '@assistant/core/memory/commitments';
 import type { Db } from '@assistant/db';
+import { commitmentIsLinkedAppointment, commitmentWasRescheduled } from '@assistant/persistence';
 
 export type CommitmentView = Pick<
   import('@assistant/db').CommitmentRow,
   'id' | 'kind' | 'title' | 'details' | 'nextAction' | 'dueAt' | 'status'
->;
+> & { appointment?: true };
 
 export async function listCommitmentOverview(db: Db): Promise<CommitmentView[]> {
   const agent = await getAgent(db);
   const rows = await listOpenCommitments(db, { agentId: agent.id, limit: 30 });
-  return rows.map(({ id, kind, title, details, nextAction, dueAt, status }) => ({
-    id,
-    kind,
-    title,
-    details,
-    nextAction,
-    dueAt,
-    status,
-  }));
+  return rows.map(
+    ({ id, kind, title, details, nextAction, dueAt, status, sourceOccurrenceKey }) => ({
+      id,
+      kind,
+      title,
+      details,
+      nextAction,
+      dueAt,
+      status,
+      ...(commitmentIsLinkedAppointment(sourceOccurrenceKey) ? { appointment: true as const } : {}),
+    }),
+  );
 }
 
 export type ClosedCommitmentView = Pick<
   import('@assistant/db').CommitmentRow,
   'id' | 'kind' | 'title' | 'details' | 'nextAction' | 'dueAt' | 'status' | 'updatedAt'
->;
+> & { rescheduled?: true };
 
 export async function listClosedCommitmentOverview(db: Db): Promise<ClosedCommitmentView[]> {
   const agent = await getAgent(db);
   const rows = await listRecentlyClosedCommitments(db, { agentId: agent.id, limit: 12 });
-  return rows.map(({ id, kind, title, details, nextAction, dueAt, status, updatedAt }) => ({
-    id,
-    kind,
-    title,
-    details,
-    nextAction,
-    dueAt,
-    status,
-    updatedAt,
-  }));
+  return rows.map(
+    ({ id, kind, title, details, nextAction, dueAt, status, updatedAt, resolution }) => ({
+      id,
+      kind,
+      title,
+      details,
+      nextAction,
+      dueAt,
+      status,
+      updatedAt,
+      ...(commitmentWasRescheduled(resolution) ? { rescheduled: true as const } : {}),
+    }),
+  );
 }
 
 export async function resolveOwnerCommitment(db: Db, id: string, resolution: string) {
