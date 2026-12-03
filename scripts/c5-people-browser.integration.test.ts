@@ -288,6 +288,32 @@ for (const driver of ['postgres', 'firestore'] as const) {
             .getByText(`Saved dates ${decision.date} (confirmed)`, { exact: true })
             .waitFor();
         }
+        const shippingRow = () =>
+          page
+            .locator('summary')
+            .filter({ hasText: /Ellis Vale’s birthday.*niece/u })
+            .locator('..');
+        const shippingInput = () =>
+          shippingRow().getByRole('spinbutton', {
+            name: 'Gift shipping lead (calendar days, optional)',
+          });
+        await shippingInput().fill('14');
+        const shippingResponse = page.waitForResponse(
+          (reply) =>
+            new URL(reply.url()).pathname === '/api/people/family-occasions' &&
+            reply.request().postDataJSON()?.action === 'shipping-lead',
+        );
+        await shippingRow().getByRole('button', { name: 'Save shipping lead' }).click();
+        const shippingReply = await shippingResponse;
+        expect(shippingReply.status()).toBe(200);
+        const shippingReceipt = await shippingReply.json();
+        expect(shippingReceipt).toMatchObject({ id: receipts[0]?.id, shippingLeadDays: 14 });
+        await shippingRow().getByRole('status').getByText('Shipping lead saved.').waitFor();
+        await page.getByRole('link', { name: 'Memory', exact: true }).first().click();
+        await page.waitForURL(`${origin}/profile`);
+        await openReview();
+        await shippingRow().locator('summary').click();
+        expect(await shippingInput().inputValue()).toBe('14');
         const canonical = pg
           ? await pg.db.select().from(occasions).where(inArray(occasions.contactId, ids))
           : (await store?.collection('occasions').get())?.docs.map((doc) => doc.data());
@@ -309,6 +335,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
             }),
           );
         }
+        expect(canonical).toContainEqual(
+          expect.objectContaining({ id: shippingReceipt.id, shippingLeadDays: 14, leadDays: 7 }),
+        );
+        console.log(
+          'D6_BROWSER_READBACK',
+          JSON.stringify({ driver, id: shippingReceipt.id, leadDays: 14 }),
+        );
         const screenshot = path.join(evidenceDir, 'people-reopened.png');
         await page.screenshot({ path: screenshot, fullPage: true, animations: 'disabled' });
         console.log(

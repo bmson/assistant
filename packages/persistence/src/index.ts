@@ -122,6 +122,7 @@ export * from './notification-delivery.js';
 export * from './notification-outbox.js';
 export * from './notifications.js';
 export * from './nudge-policy.js';
+export * from './occasion-reminders.js';
 export * from './owner-call-grant-scope-fingerprint.js';
 export * from './owner-call-operation-receipt.js';
 export * from './owner-call-operations.js';

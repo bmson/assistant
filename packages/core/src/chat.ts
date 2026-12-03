@@ -5,6 +5,7 @@ import {
   agents,
   budgets,
   type ConversationRow,
+  contacts,
   conversations,
   createPostgresGoalRuntimeRepository,
   createPostgresMessageRepository,
@@ -14,6 +15,7 @@ import {
   emailObserverSources,
   lockPostgresPrivacyObservationFence,
   messages,
+  occasions,
   postgresPrivacyObservationFence,
   proactiveMoments,
   readPostgresSavedBriefing,
@@ -33,6 +35,8 @@ import type {
   OwnerNoticeRepository,
 } from '@assistant/persistence';
 import {
+  birthdayReminderIsCurrent,
+  birthdayReminderReceiptField,
   briefingDeliveryFromSource,
   briefingMessageKey,
   parseSignal,
@@ -738,6 +742,39 @@ export async function postOwnerNoticeWithDecisionFence(
       const saved = await readPostgresSavedBriefing(tx, input.agentId, input.taskId);
       if (saved) return { status: 'posted', ...saved, replayed: true };
     }
+    const reminders = input.birthdayReminders ?? [];
+    const inactiveBirthdayReminderKeys: string[] = [];
+    if (reminders.length) {
+      const [owner] = await tx
+        .select({ timeZone: agents.timezone })
+        .from(agents)
+        .where(eq(agents.id, input.agentId));
+      for (const source of reminders) {
+        const [contact] = await tx
+          .select({ name: contacts.name })
+          .from(contacts)
+          .where(eq(contacts.id, source.contactId))
+          .for('share');
+        const rows = await tx
+          .select()
+          .from(occasions)
+          .where(
+            and(
+              eq(occasions.agentId, input.agentId),
+              eq(occasions.contactId, source.contactId),
+              eq(occasions.kind, 'birthday'),
+              eq(occasions.quarantined, false),
+            ),
+          )
+          .for('update');
+        if (
+          !owner ||
+          !contact ||
+          !birthdayReminderIsCurrent(source, rows, contact.name, input.now, owner.timeZone)
+        )
+          inactiveBirthdayReminderKeys.push(source.key);
+      }
+    }
     const inactiveSuggestionSourceRefs: string[] = [];
     const pendingSuggestionWindows: Array<{
       sourceRef: string;
@@ -892,10 +929,12 @@ export async function postOwnerNoticeWithDecisionFence(
     if (
       inactiveSuggestionSourceRefs.length ||
       inactiveSecurityIncidents.length ||
-      inactiveDeliveryKeys.length
+      inactiveDeliveryKeys.length ||
+      inactiveBirthdayReminderKeys.length
     )
       return {
         status: 'stale',
+        ...(inactiveBirthdayReminderKeys.length ? { inactiveBirthdayReminderKeys } : {}),
         inactiveSuggestionSourceRefs,
         inactiveSecurityIncidents,
         ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
@@ -916,6 +955,13 @@ export async function postOwnerNoticeWithDecisionFence(
       parts: [{ type: 'text', text: input.text }, ...(input.extraParts ?? [])],
       text: input.text,
     });
+    for (const source of reminders) {
+      if (!message) throw new Error('Birthday briefing message was not persisted');
+      await tx
+        .update(occasions)
+        .set({ [birthdayReminderReceiptField(source.stage)]: source.occurrence })
+        .where(and(eq(occasions.agentId, input.agentId), eq(occasions.id, source.occasionId)));
+    }
     for (const candidate of securityIncidentsToCheck) {
       const accepted = await tx
         .update(securityIncidentAttention)

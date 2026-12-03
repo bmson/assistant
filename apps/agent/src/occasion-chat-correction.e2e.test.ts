@@ -20,7 +20,7 @@ import {
   FirestoreProfileOccasionCommandRepository,
   FirestoreProfilePeopleReadRepository,
 } from '@assistant/firestore';
-import { chatAdmissionPayload, type EmbeddingSpace } from '@assistant/persistence';
+import { chatAdmissionPayload, type EmbeddingSpace, type Records } from '@assistant/persistence';
 import type { ModelMessage } from 'ai';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
@@ -238,7 +238,7 @@ describe.each(['postgres', 'firestore'] as const)(
           } else {
             await deps.db.insert(occasions).values(fixtureRows);
           }
-          const readStored = async () =>
+          const readStored = async (): Promise<Records['occasions'][]> =>
             store
               ? (
                   await store.collection('occasions').where('agentId', '==', agentId).get()

@@ -1,4 +1,5 @@
 import type { BriefingDelivery } from './briefing-delivery.js';
+import type { BirthdayReminder } from './occasion-reminders.js';
 /**
  * The owner's Notifications chat: where background work without a chat of its
  * own reports. It is created on first use, and concurrent first uses converge
@@ -54,6 +55,7 @@ export interface OwnerNoticeDecisionFenceInput {
   /** Missing rows are stale only for sources known to have an existing card. */
   requiredSuggestionSourceRefs: readonly string[];
   deliveries?: readonly BriefingDelivery[];
+  birthdayReminders?: readonly BirthdayReminder[];
   securityIncidents: readonly { incidentId: string; revision: number }[];
 }
 
@@ -61,6 +63,7 @@ export type OwnerNoticeDecisionFenceResult =
   | { status: 'posted'; conversationId: string; messageId?: string; replayed?: boolean }
   | {
       status: 'stale';
+      inactiveBirthdayReminderKeys?: string[];
       inactiveSuggestionSourceRefs: string[];
       inactiveDeliveryKeys?: string[];
       inactiveSecurityIncidents: Array<{ incidentId: string; revision: number }>;
