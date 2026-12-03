@@ -32,6 +32,7 @@ import {
   MEMORY_EXTRACTION_VERSION,
   personNameInferredFromSubject,
   personSourceTextHash,
+  validBirthdayDate,
 } from '@assistant/persistence';
 import { and, eq, gte, inArray, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -1010,6 +1011,7 @@ export async function runMemoryExtraction(
         // Occasions (Phase 17): recurring dates for named people. Same
         // attribution + quarantine rules as facts; a bad date never fails the run.
         for (const occ of prepared.occasions) {
+          if (occ.kind === 'birthday' && !validBirthdayDate(occ, new Date())) continue;
           if (!occ.subject) {
             preservePrepared = true;
             result.occasionsRejected += 1;

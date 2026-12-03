@@ -12,6 +12,7 @@ import {
   type Records,
   snapshotEmbeddingSpace,
   validateEmbedding,
+  validBirthdayDate,
 } from '@assistant/persistence';
 import {
   type DocumentSnapshot,
@@ -22,7 +23,11 @@ import {
 } from '@google-cloud/firestore';
 import { embeddingSpaceKey } from './memory.js';
 import { decodeMemoryRecord } from './memory-record.js';
-import { occasionDateKey, resolveOccasionIdentity } from './occasion-identity.js';
+import {
+  hasConfirmedBirthday,
+  occasionDateKey,
+  resolveOccasionIdentity,
+} from './occasion-identity.js';
 import {
   assertPrivacyErasureFenceUnchanged,
   privacyErasureIsActive,
@@ -472,7 +477,17 @@ export class FirestoreMemoryConsolidationRepository implements MemoryConsolidati
       if (new Set(occasionKeys).size !== occasionKeys.length)
         throw new Error('Duplicate consolidation occasions');
       const occasionResolutions = [];
-      for (const occasion of input.occasions ?? [])
+      const confirmedBirthday =
+        input.occasions?.some(({ kind }) => kind === 'birthday') &&
+        (await hasConfirmedBirthday(tx, this.store, agentId, subjectContactId));
+      for (const occasion of input.occasions ?? []) {
+        if (
+          occasion.kind === 'birthday' &&
+          (confirmedBirthday || !validBirthdayDate(occasion, now))
+        ) {
+          occasionResolutions.push(null);
+          continue;
+        }
         occasionResolutions.push(
           await resolveOccasionIdentity(tx, this.store, agentId, {
             contactId: subjectContactId,
@@ -481,6 +496,7 @@ export class FirestoreMemoryConsolidationRepository implements MemoryConsolidati
             day: occasion.day,
           }),
         );
+      }
       const occasionSourceIds = occasionResolutions.map((resolved) =>
         resolved?.snapshot ? String(resolved.snapshot.get('id')) : randomUUID(),
       );
@@ -497,7 +513,7 @@ export class FirestoreMemoryConsolidationRepository implements MemoryConsolidati
       });
       // For new occasions, add plans now that the deterministic IDs are fixed.
       for (let index = 0; index < occasionResolutions.length; index++) {
-        if (occasionResolutions[index]?.snapshot) continue;
+        if (!occasionResolutions[index] || occasionResolutions[index]?.snapshot) continue;
         const occasionId = occasionSourceIds[index];
         if (!occasionId) continue;
         for (const source of occasionSources)
