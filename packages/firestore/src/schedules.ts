@@ -12,6 +12,7 @@ import {
   isHistoricalMorningBriefDefault,
   newTaskRecord,
   occurrenceIsCurrent,
+  RENEWAL_DIGEST_TEMPLATE_KEY,
   type Records,
   reactivatedBriefingTemplate,
   type ScheduleCommitResult,
@@ -335,6 +336,9 @@ export class FirestoreScheduleRepository implements DigestScheduleRepository {
           ? { seedReviewRequired: true }
           : {}),
         ...(enabled ? { nextRunAt: null } : {}),
+        ...(row.seedTemplateKey === RENEWAL_DIGEST_TEMPLATE_KEY && row.enabled !== enabled
+          ? { lastRunAt: null }
+          : {}),
         updatedAt: now,
       });
       return true;

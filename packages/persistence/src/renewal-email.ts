@@ -11,7 +11,7 @@ export const renewalEvidenceFields = {
   subscriptionReference: z.string().regex(/^[a-z0-9][a-z0-9_-]{2,79}$/iu),
   statementDate: date.nullable(),
   effectiveDate: date.nullable(),
-  renewalDate: date,
+  renewalDate: date.nullable(),
   previousAmountMinor: amountMinor.nullable(),
   newAmountMinor: amountMinor.nullable(),
   amountChangeMinor: z.number().int().nullable(),
@@ -22,7 +22,7 @@ export const renewalEvidenceFields = {
       subscriptionReference: exactText,
       statementDate: exactText.nullable(),
       effectiveDate: exactText.nullable(),
-      renewalDate: exactText,
+      renewalDate: exactText.nullable(),
       priceChange: exactText.nullable(),
       renewalPrice: exactText.nullable(),
       cadence: exactText.nullable(),
@@ -133,7 +133,7 @@ export function extractRenewalEvidence(
     const renewalDate = parseDate(day);
     return renewalDate ? { renewalDate, cadence: cadence(term) } : null;
   });
-  if (!reference || !renewal) return null;
+  if (!reference || renewal === null) return null;
 
   const statementDate = fact(texts, STATEMENT, ([, , day]) => parseDate(day));
   const effectiveDate = fact(texts, EFFECTIVE, ([, , day]) => parseDate(day));
@@ -149,15 +149,18 @@ export function extractRenewalEvidence(
   if (statementDate === null || effectiveDate === null || change === null || price === null)
     return null;
 
-  const { renewalDate, cadence: renewalCadence } = renewal.value;
+  // A next price alone cannot establish that a price changed.
+  if (!renewal && (!change || change.value.prior === change.value.next)) return null;
+  const renewalDate = renewal?.value.renewalDate ?? null;
+  const renewalCadence = renewal?.value.cadence ?? null;
   const rates = [renewalCadence, change?.value.rate, price?.value.rate].filter(Boolean);
   const rate = renewalCadence ?? change?.value.rate ?? price?.value.rate ?? null;
   if (
     rates.some((item) => item !== rate) ||
     (change && price && change.value.next !== price.value.next) ||
-    (statementDate && statementDate.value > renewalDate) ||
+    (renewalDate && statementDate && statementDate.value > renewalDate) ||
     (effectiveDate &&
-      (effectiveDate.value > renewalDate ||
+      ((renewalDate && effectiveDate.value > renewalDate) ||
         (statementDate && effectiveDate.value < statementDate.value)))
   )
     return null;
@@ -178,11 +181,11 @@ export function extractRenewalEvidence(
       subscriptionReference: reference.quote,
       statementDate: statementDate?.quote ?? null,
       effectiveDate: effectiveDate?.quote ?? null,
-      renewalDate: renewal.quote,
+      renewalDate: renewal?.quote ?? null,
       priceChange: change?.quote ?? null,
       renewalPrice: price?.quote ?? null,
       cadence: renewalCadence
-        ? renewal.quote
+        ? (renewal?.quote ?? null)
         : change?.value.rate
           ? change.quote
           : price?.value.rate
