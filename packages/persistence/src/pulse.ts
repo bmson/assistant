@@ -4,6 +4,7 @@ import {
   billDueMomentKey,
   type EmailBillStatus,
 } from './bill-email-evidence.js';
+import type { BriefingBookingOccurrence } from './briefing.js';
 import type { CalendarRecoveryObservation } from './calendar-recovery.js';
 import { ownerLocalDay } from './nudge-policy.js';
 import { type PracticeChangeMailFact, practiceChangeFromMail } from './practice-change-mail.js';
@@ -122,6 +123,13 @@ export interface PulseEmailSourceFence {
   billInvoice?: Extract<BillEmailEvidence, { kind: 'invoice' }>;
 }
 
+export type PulseTripBooking = BriefingBookingOccurrence;
+export interface PulseBookingSourceFence {
+  bookingKey: string;
+  version: number;
+}
+export const PULSE_TRIP_BOOKING_SCAN_LIMIT = 2_000;
+
 export interface PulseCommitment {
   id: string;
   title: string;
@@ -150,6 +158,7 @@ export interface PulseNoticeInput {
   securityIncident?: { id: string; revision: number };
   /** Recheck the current ingested source and owner decision inside admission. */
   emailSource?: PulseEmailSourceFence;
+  bookingSource?: PulseBookingSourceFence;
 }
 
 export type PulseNoticeOutcome =
@@ -199,6 +208,19 @@ export function validatePulseNotice(input: PulseNoticeInput): void {
       input.moment.key !== expectedKey
     )
       throw new Error('Pulse email source does not match the moment');
+  }
+  if (input.moment.kind === 'trip-pack' || input.bookingSource) {
+    const source = input.bookingSource;
+    if (
+      input.moment.kind !== 'trip-pack' ||
+      !source ||
+      !/^[a-f0-9]{64}$/.test(source.bookingKey) ||
+      !Number.isSafeInteger(source.version) ||
+      source.version < 1 ||
+      input.moment.key !== `trip-pack:${source.bookingKey}` ||
+      input.suggestion?.sourceRef !== input.moment.key
+    )
+      throw new Error('Invalid Pulse trip booking binding');
   }
   const dates = [input.now, input.pacing.gapSince, input.pacing.windowSince];
   if (dates.some((date) => !(date instanceof Date) || !Number.isFinite(date.getTime())))
@@ -309,6 +331,8 @@ export interface PulseRepository {
    */
   admitNotice(input: PulseNoticeInput): Promise<PulseNoticeOutcome>;
   markPinged(agentId: string, momentId: string, pinged: boolean): Promise<void>;
+  /** Existing owner-scoped booking lifecycles; null when the bounded read is incomplete. */
+  tripBookings?(agentId: string): Promise<PulseTripBooking[] | null>;
   /** The owner's unarchived situation packs, with their source changes. */
   situationPacks(agentId: string): Promise<SituationPackView[]>;
 }

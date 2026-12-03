@@ -3,11 +3,13 @@ import { emailProvenanceText, isForwardedIngest } from '../email-provenance.js';
 import type { ClarificationContinuation, Trust } from '../events.js';
 import type { ResolvedReadIntent } from './active-read-intent.js';
 import type { OwnerCalendarScope } from './calendar-scope.js';
+import { contactAliasChatTool } from './contact-alias-chat.js';
 import {
   explicitlyDisallowsTools,
   isConversationLocalContext,
 } from './conversation-local-context.js';
 import { detectFutureWatchIntent, namedWatchCancellation } from './future-watch-intent.js';
+import { isMemoryForgetRequest } from './memory-forget.js';
 
 export {
   detectFutureWatchIntent,
@@ -16,7 +18,6 @@ export {
 } from './future-watch-intent.js';
 
 import { detectLiveLookup } from './live-lookup.js';
-import { isMemoryForgetRequest } from './memory-forget.js';
 import { occasionMutationTool } from './occasion-correction.js';
 import { detectPersonalReadRequest } from './read-intent.js';
 
@@ -943,8 +944,13 @@ export function extractOwnerIntent(input: {
   }
   const authored = split.authored;
   const scopes = scopesFor(authored);
+  const aliases = contactAliasChatTool(authored);
+  if (aliases === 'contacts.aliases' && !scopes.includes('private_read'))
+    scopes.push('private_read');
   if (
-    (occasionMutationTool(authored) || isMemoryForgetRequest(authored)) &&
+    (occasionMutationTool(authored) ||
+      aliases === 'contacts.update' ||
+      isMemoryForgetRequest(authored)) &&
     !scopes.includes('memory_write')
   )
     scopes.push('memory_write');

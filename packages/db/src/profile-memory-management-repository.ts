@@ -325,7 +325,7 @@ export function createPostgresProfileMemoryManagementRepository(
   };
 }
 
-async function forgetPostgresMemoryInTransaction(
+export async function forgetPostgresMemoryInTransaction(
   tx: Db,
   agentId: string,
   id: string,
