@@ -179,6 +179,25 @@ describe('push navigation identity', () => {
     expect(rows.size).toBe(0);
   });
 
+  it.each([
+    { agentId: 'previous-owner', conversationId, messageId },
+    { agentId: 'owner', conversationId: taskId, messageId },
+    { agentId: 'owner', conversationId, messageId: 'briefing:invalid' },
+  ])('suppresses a mismatched saved briefing destination (%j)', async (target) => {
+    const { deps, send, rows } = channel();
+    expect(
+      await notifyOwnerByPush(deps, {
+        text: 'Fictional morning briefing',
+        conversationId,
+        savedMessageTarget: { kind: 'briefing', ...target },
+      }),
+    ).toEqual({
+      legs: [{ channel: 'push', status: 'skipped', reason: 'saved-message-destination-invalid' }],
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(rows.size).toBe(0);
+  });
+
   it('drops paths, URLs and malformed destinations while keeping the legacy main-chat route', async () => {
     for (const invalid of ['../other-owner', 'https://other.example', 'not-an-id', null]) {
       const { deps, send } = channel();

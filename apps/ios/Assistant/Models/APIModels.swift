@@ -1184,6 +1184,7 @@ struct ConversationView: Codable, Sendable {
     let cursor: String?
     let asyncTurn: AsyncTurn?
     var notificationMessageOutsideWindow: Bool? = nil
+    var notificationMessageId: String? = nil
 }
 
 struct BootstrapResponse: Codable, Sendable {

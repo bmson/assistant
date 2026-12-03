@@ -11,11 +11,13 @@ import type {
   PingDecision,
   ProactiveCanaryRepository,
   PulseMailNotificationTarget,
+  SavedMessageNotificationTarget,
 } from '@assistant/persistence';
 import {
   drainNotificationOutbox,
   HEALTH_CANARY_PUSH_TEXT,
   healthCanaryDeliveryDay,
+  isBriefingNotificationMessageId,
   isWatchdogOutageDeliveryKey,
   type NotificationDeliveryResult,
   type NotificationLegResult,
@@ -293,6 +295,7 @@ export async function notifyOwnerByPush(
     taskId?: string;
     conversationId?: string | null;
     pulseMailTarget?: PulseMailNotificationTarget;
+    savedMessageTarget?: SavedMessageNotificationTarget;
     text: string;
     deliveryKey?: string;
     applicationConfirmationNoticeFence?: import('@assistant/persistence').ApplicationConfirmationNoticeFence;
@@ -320,6 +323,19 @@ export async function notifyOwnerByPush(
       !uuid(pulseMailTarget.messageId))
   ) {
     return notificationLeg('push', 'skipped', 'pulse-mail-destination-invalid');
+  }
+  const savedMessage = input.savedMessageTarget;
+  if (
+    savedMessage &&
+    (input.purpose ||
+      pulseMailTarget ||
+      savedMessage.agentId !== agent.id ||
+      savedMessage.conversationId !== input.conversationId ||
+      !uuid(savedMessage.conversationId) ||
+      savedMessage.kind !== 'briefing' ||
+      !isBriefingNotificationMessageId(savedMessage.messageId))
+  ) {
+    return notificationLeg('push', 'skipped', 'saved-message-destination-invalid');
   }
   return deliver(
     deps,
@@ -350,6 +366,9 @@ export async function notifyOwnerByPush(
           ? { conversationId: input.conversationId as string }
           : {}),
         ...(pulseMailTarget ? { messageId: pulseMailTarget.messageId } : {}),
+        ...(savedMessage
+          ? { messageId: savedMessage.messageId, messageKind: savedMessage.kind }
+          : {}),
         ...(!privateNotice && !answerReady && uuid(input.taskId)
           ? { taskId: input.taskId as string }
           : {}),

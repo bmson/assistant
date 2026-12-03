@@ -1,3 +1,5 @@
+import type { ChatConversationViewInput } from '@assistant/application';
+import { isBriefingNotificationMessageId } from '@assistant/persistence';
 import { projectMobileCardCapabilities } from '@/lib/mobile-card-capabilities';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
 import { getChatApplication } from '@/lib/server';
@@ -14,13 +16,32 @@ export async function GET(
   if (!(await isMobileAuthed(request))) return mobileUnauthorized();
   const { id } = await params;
   if (!UUID_RE.test(id)) return mobileJson({ error: 'invalid chat id' }, { status: 400 });
-  const requestedMessage = new URL(request.url).searchParams.get('messageId');
-  if (requestedMessage !== null && !UUID_RE.test(requestedMessage))
-    return mobileJson({ error: 'invalid message id' }, { status: 400 });
-  const conversation = await getChatApplication().getChatConversation(
-    id,
-    requestedMessage ? { messageId: requestedMessage.toLowerCase() } : {},
-  );
+  const { searchParams } = new URL(request.url);
+  const messageId = searchParams.get('messageId');
+  const kind = searchParams.get('messageKind');
+  const agentId = searchParams.get('agentId');
+  const input: ChatConversationViewInput = {};
+  if (kind !== null || agentId !== null) {
+    if (
+      kind !== 'briefing' ||
+      !agentId ||
+      agentId.length > 128 ||
+      !messageId ||
+      !isBriefingNotificationMessageId(messageId)
+    )
+      return mobileJson({ error: 'invalid saved message target' }, { status: 400 });
+    input.savedMessageTarget = {
+      kind,
+      agentId,
+      conversationId: id.toLowerCase(),
+      messageId: messageId.toLowerCase(),
+    };
+  } else if (messageId !== null) {
+    if (!UUID_RE.test(messageId))
+      return mobileJson({ error: 'invalid message id' }, { status: 400 });
+    input.messageId = messageId.toLowerCase();
+  }
+  const conversation = await getChatApplication().getChatConversation(id.toLowerCase(), input);
   return conversation
     ? mobileJson(projectMobileCardCapabilities(conversation, request))
     : mobileJson({ error: 'chat not found' }, { status: 404 });
