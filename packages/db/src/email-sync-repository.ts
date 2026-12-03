@@ -34,6 +34,7 @@ import {
   planSchoolDeadlineAdmission,
   prepareDeliverySignal,
   prepareInvitationObservation,
+  prepareRenewalSignal,
   prepareSchoolDeadline,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
@@ -2522,12 +2523,13 @@ export function createPostgresEmailSyncRepository(
             }
           }
         }
+        const signalSource = {
+          ...ingest,
+          emailContentProvenance:
+            ingest.emailContentProvenance ?? input.finalizedIngest.emailContentProvenance,
+        };
         const invitation = prepareInvitationObservation(
-          {
-            ...ingest,
-            emailContentProvenance:
-              ingest.emailContentProvenance ?? input.finalizedIngest.emailContentProvenance,
-          },
+          signalSource,
           sourceText,
           sourceId,
           input.invitation,
@@ -2555,6 +2557,13 @@ export function createPostgresEmailSyncRepository(
                 .set({ record: change.close })
                 .where(and(eq(signals.agentId, input.agentId), eq(signals.id, change.close.id)));
           }
+        }
+        const renewal =
+          sourceKind === 'message'
+            ? prepareRenewalSignal(signalSource, sourceText, sourceId)
+            : null;
+        if (renewal) {
+          await txDb.insert(signals).values({ ...renewal, record: renewal });
         }
         const observerIds: string[] = [];
         for (const observer of snapshot) {

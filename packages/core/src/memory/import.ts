@@ -904,7 +904,10 @@ export async function runImportJob(
               },
               { generation: observedPrivacyGeneration },
             );
-            if (result.occasion.source !== FAMILY_OCCASION_SOURCE)
+            if (
+              result.occasion.source !== FAMILY_OCCASION_SOURCE &&
+              !(occ.kind === 'birthday' && result.occasion.ownerConfirmed)
+            )
               await tx
                 .insert(occasionImportLineage)
                 .values({ source: payload.source, occasionId: result.occasion.id })
