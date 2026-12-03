@@ -39,6 +39,7 @@ import type {
 import {
   briefingDeliveryFromSource,
   briefingMessageKey,
+  commitmentDueMomentKey,
   eveningPublicationIsCurrent,
   eveningPublicationKey,
   eveningSourceIds,
@@ -971,7 +972,26 @@ export async function postOwnerNoticeWithDecisionFence(
         inactiveDeliveryKeys.push(delivery.momentKey);
     }
     const inactiveMorningCommitmentIds: string[] = [];
+    const commitmentMomentKeys: string[] = [];
     for (const expected of input.morningCommitments ?? []) {
+      if (!expected.dueAt) {
+        inactiveMorningCommitmentIds.push(expected.id);
+        continue;
+      }
+      const momentKey = commitmentDueMomentKey(expected.id, expected.dueAt);
+      const [previous] = await tx
+        .select({ id: proactiveMoments.id })
+        .from(proactiveMoments)
+        .where(
+          and(
+            eq(proactiveMoments.agentId, input.agentId),
+            eq(proactiveMoments.momentKey, momentKey),
+          ),
+        );
+      if (previous) {
+        inactiveMorningCommitmentIds.push(expected.id);
+        continue;
+      }
       const [current] = await tx
         .select()
         .from(commitments)
@@ -1009,6 +1029,8 @@ export async function postOwnerNoticeWithDecisionFence(
         })
       ) {
         inactiveMorningCommitmentIds.push(expected.id);
+      } else {
+        commitmentMomentKeys.push(momentKey);
       }
     }
     const grounded = input.groundedBill;
@@ -1138,6 +1160,18 @@ export async function postOwnerNoticeWithDecisionFence(
         pinged: false,
         deliveredAt: publicationNow,
       });
+    }
+    if (commitmentMomentKeys.length) {
+      await tx.insert(proactiveMoments).values(
+        commitmentMomentKeys.map((momentKey) => ({
+          agentId: input.agentId,
+          kind: 'commitment-due',
+          momentKey,
+          summary: 'Commitment due today',
+          pinged: false,
+          deliveredAt: publicationNow,
+        })),
+      );
     }
     if (!message) throw new Error('Briefing publication could not be verified');
     return {
