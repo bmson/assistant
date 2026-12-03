@@ -179,7 +179,7 @@ describe('occasions store (integration)', () => {
       notes: 'Owner added flowers',
       originTrust: 'owner',
     });
-    expect(ownerUpdate.occasion.year).toBe(1992);
+    expect(ownerUpdate.occasion.year).toBeNull();
     expect(ownerUpdate.occasion.notes).toContain('Owner added flowers');
     await db.delete(occasions).where(eq(occasions.id, accepted.occasion.id));
   });

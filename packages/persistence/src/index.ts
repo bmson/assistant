@@ -12,6 +12,7 @@ export * from './assistant-health.js';
 export * from './audit-investigation.js';
 export * from './autonomy-grant.js';
 export * from './bill-email-evidence.js';
+export * from './birthday-age.js';
 export * from './briefing.js';
 export * from './budget-caps.js';
 export * from './builtin-tools.js';
@@ -30,6 +31,7 @@ export {
   sameCalendarOccurrence,
 } from './calendar-occurrence.js';
 export * from './calendar-recovery.js';
+export * from './calendar-subject.js';
 export * from './call-sessions.js';
 export * from './card-form.js';
 export * from './card-form-admission.js';
@@ -39,6 +41,7 @@ export * from './checklist-correction-evidence.js';
 export * from './code-jobs.js';
 export * from './commitment-maintenance.js';
 export * from './consolidation-temporal.js';
+export * from './contact-alias-chat.js';
 export * from './contact-names.js';
 export * from './contracts.js';
 export * from './conversation-memory-retention.js';
@@ -80,6 +83,7 @@ export * from './embedding.js';
 export * from './estimated-cost-approval.js';
 export * from './estimated-cost-baseline-provision.js';
 export * from './estimated-cost-card-identity.js';
+export * from './evening-look-ahead.js';
 export * from './exact-timestamp.js';
 export * from './execution.js';
 export * from './execution-context.js';
@@ -94,11 +98,30 @@ export * from './google-calendar-connection.js';
 export * from './graph-curiosity.js';
 export * from './graph-date-backfill.js';
 export * from './graph-recall.js';
+export * from './grounded-bill.js';
 export * from './history-recall.js';
 export * from './home-weather.js';
 export * from './household-handoff.js';
 export * from './import-jobs.js';
 export * from './import-overview.js';
+export {
+  extractInvitationEvidence,
+  type InvitationAdmission,
+  invitationMessageId,
+  invitationReplyStatus,
+  singleInvitationAddress,
+} from './invitation-email.js';
+export {
+  type InvitationResponseCheckpoint,
+  type InvitationResponseReadback,
+  type InvitationResponseReply,
+  type InvitationSignal,
+  invitationProviderSource,
+  isInvitationReplacement,
+  planInvitationAdmission,
+  planInvitationResponse,
+  prepareInvitationObservation,
+} from './invitation-signal.js';
 export * from './knowledge-assertions.js';
 export * from './knowledge-graph-curation.js';
 export * from './knowledge-graph-sync.js';
@@ -123,6 +146,7 @@ export * from './owner-call-grant-scope-fingerprint.js';
 export * from './owner-call-operation-receipt.js';
 export * from './owner-call-operations.js';
 export * from './owner-card-compilation.js';
+export * from './owner-chat-write.js';
 export * from './owner-context.js';
 export * from './owner-editor.js';
 export * from './owner-editor-identity.js';
