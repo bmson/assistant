@@ -430,6 +430,7 @@ export async function runCodeJobPhase(
         importJobRepository: deps.importJobRepository,
         calendarReader: deps.calendarReader,
         thanksgivingPackSources: deps.thanksgivingPackSources,
+        newsBriefingReader: deps.newsBriefingReader,
         outdoorCalendarReader: deps.outdoorCalendarReader,
         outdoorVenue: deps.outdoorVenue,
         householdCalendarLink: deps.householdCalendarLink,

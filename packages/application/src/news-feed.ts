@@ -27,14 +27,32 @@ export function newsFeedUrl(value: string): string {
   return url.href;
 }
 
+const RSS_DATE =
+  /^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), )?(\d{1,2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}:\d{2}(?::\d{2})?) (GMT|UTC|[+-]\d{4})$/;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function publicationTime(value: string): string | undefined {
+  if (value.length > 80) return;
+  const [, day, month, year, time, zone] = RSS_DATE.exec(value.trim().replace(/\s+/g, ' ')) ?? [];
+  if (!day || !month || !year || !time || !zone) return;
+  const date = `${year}-${String(MONTHS.indexOf(month) + 1).padStart(2, '0')}-${day.padStart(2, '0')}`;
+  const local = `${date}T${time.length === 5 ? `${time}:00` : time}`;
+  const utc = new Date(`${local}Z`);
+  // Date parsing can roll impossible dates and 24:00 into the next day.
+  if (!Number.isFinite(+utc) || utc.toISOString().slice(0, 19) !== local) return;
+  const offset = zone === 'GMT' || zone === 'UTC' ? 'Z' : `${zone.slice(0, 3)}:${zone.slice(3)}`;
+  const published = new Date(`${local}${offset}`);
+  if (Number.isFinite(+published)) return published.toISOString();
+}
+
 function parseRss(xml: string): NewsFeedItem[] {
   const items: NewsFeedItem[] = [];
   const seen = new Set<string>();
   let depth = 0;
   let isChannel = false;
   let sawChannel = false;
-  let item: { title: string; link: string } | null = null;
-  let field: 'title' | 'link' | null = null;
+  let item: Record<'title' | 'link' | 'pubDate', string> | null = null;
+  let field: 'title' | 'link' | 'pubDate' | null = null;
   const parser = new SaxesParser({ xmlns: false });
   parser.on('doctype', () => {
     throw new Error('Feed document types are unsupported');
@@ -51,12 +69,14 @@ function parseRss(xml: string): NewsFeedItem[] {
       sawChannel = true;
     }
     if (depth === 3 && isChannel && name === 'item' && items.length < MAX_ITEMS) {
-      item = { title: '', link: '' };
+      item = { title: '', link: '', pubDate: '' };
     }
-    if (depth === 4 && item && (name === 'title' || name === 'link')) field = name;
+    if (depth === 4 && item && (name === 'title' || name === 'link' || name === 'pubDate'))
+      field = name;
   });
   function append(value: string) {
-    if (depth === 4 && item && field) item[field] = (item[field] + value).slice(0, 2048);
+    if (depth === 4 && item && field)
+      item[field] = (item[field] + value).slice(0, field === 'pubDate' ? 81 : 2048);
   }
   parser.on('text', append);
   parser.on('cdata', append);
@@ -72,10 +92,11 @@ function parseRss(xml: string): NewsFeedItem[] {
       } catch {
         // A headline can be displayed without a valid article link.
       }
-      const key = JSON.stringify([url, title]);
+      const publishedAt = publicationTime(item.pubDate);
+      const key = JSON.stringify([url, title, publishedAt]);
       if (title && !seen.has(key)) {
         seen.add(key);
-        items.push({ title, url });
+        items.push({ title, url, ...(publishedAt ? { publishedAt } : {}) });
       }
       item = null;
     }

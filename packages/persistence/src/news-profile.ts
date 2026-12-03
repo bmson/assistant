@@ -1,6 +1,8 @@
 export interface NewsFeedItem {
   title: string;
   url: string | null;
+  /** A validated RSS publication timestamp, when provided. */
+  publishedAt?: string;
 }
 
 export type NewsFeedRead =

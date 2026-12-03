@@ -23,6 +23,7 @@
     "./leave-trip": "./src/leave-trip.ts",
     "./saved-places": "./src/saved-places.ts",
     "./news-profile": "./src/news-profile.ts",
+    "./news-selection": "./src/news-selection.ts",
     "./home-weather": "./src/home-weather.ts",
     "./health": "./src/health.ts",
     "./imports": "./src/imports.ts",

@@ -74,6 +74,7 @@ export { createPostgresModelCatalogRepository } from './model-catalog-repository
 export * from './model-config.js';
 export { createPostgresModelConnectionRepository } from './model-connection-repository.js';
 export { createPostgresModelRoutingRepository } from './model-routing-repository.js';
+export * from './news-briefing.js';
 export { createPostgresNewsProfileRepository } from './news-profile-repository.js';
 export { createPostgresNotificationOutboxRepository } from './notification-outbox-repository.js';
 export { createPostgresNotificationsConversationRepository } from './notifications-conversation-repository.js';

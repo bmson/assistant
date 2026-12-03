@@ -2,6 +2,10 @@
 
 > Historical source inventory, last updated 2026-09-26. Route totals and classifications below are retained as a dated snapshot, not a current route-drift check or production receipt. Reconcile against `apps/web/app` and the proxy before relying on an individual row. See the [runtime support matrix](runtime-support-matrix.md) and [cutover checklist](firestore-cutover-checklist.md).
 
+## Scheduled personal news
+
+`POST /api/internal/briefing-news` serves the daily briefing worker on both stores. Owner web requires a dedicated service credential, the current installation and owner, a live scheduled briefing lease, an exact saved profile revision, and the installed feeds module. The request accepts no source URL. The route is inert without the service credential and does not use an owner browser session.
+
 ## G4 local Calendar consent
 
 `GET` and `POST /api/household-calendar-sharing` use the household consent repository in either local store. The Settings preview, agenda, and briefing links all require the owner session. An agenda or briefing link is scoped to the current grant and becomes inert on withdrawal. The independent adult uses an invitation, verified Google sign-in, and a separate browser session. The authenticated B2 mobile Settings response can include the sharing status. The existing Google Calendar callback handles the distinct `g4.` flow. This capability is off by default and unavailable in production.

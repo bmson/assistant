@@ -85,6 +85,9 @@ export function proxy(request: NextRequest) {
       { status: 503 },
     );
   }
+  // This exact service endpoint authenticates the worker and verifies the persisted claim.
+  if (path === '/api/internal/briefing-news' && request.method === 'POST')
+    return NextResponse.next();
   if (path === '/api/oauth/mcp/client-metadata' && ['GET', 'HEAD'].includes(request.method))
     return NextResponse.next();
   // Browser chat and administration pages are owner surfaces. Native APIs

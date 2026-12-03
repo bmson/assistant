@@ -176,6 +176,8 @@ const ConfigSchema = z.object({
    */
   INTERNAL_AUTH_MODE: z.enum(['oidc', 'shared-secret']).default('oidc'),
   INTERNAL_API_SECRET: z.string().default(''),
+  /** Dedicated agent-to-owner-web credential. Empty disables scheduled news. */
+  NEWS_BRIEFING_SERVICE_SECRET: z.string().default(''),
   /** Service URL used to derive a distinct OIDC audience for each internal route. */
   INTERNAL_OIDC_AUDIENCE: z.string().default(''),
   INTERNAL_OIDC_SERVICE_ACCOUNT: z.string().default(''),

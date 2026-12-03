@@ -1,0 +1,82 @@
+import { readBoundedJson } from '@assistant/application/http-body';
+import { isModuleEnabled } from '@assistant/config/modules';
+import { createPostgresNewsProfileRepository } from '@assistant/db';
+import { createFirestoreNewsProfileRepository } from '@assistant/firestore';
+import { feedsModule } from '@assistant/modules';
+import {
+  NEWS_BRIEFING_PATH,
+  type NewsBriefingReader,
+  newsBriefingRequest,
+  newsBriefingResult,
+  scheduledBriefingIdentity,
+} from '@assistant/persistence';
+import composition from '../../../assistant.config.js';
+import type { AgentDeps } from './deps.js';
+
+export function scheduledNewsReader(deps: AgentDeps): NewsBriefingReader | undefined {
+  const { config } = deps;
+  const secret = config.NEWS_BRIEFING_SERVICE_SECRET;
+  const installed = () =>
+    composition.modules.includes(feedsModule) && isModuleEnabled(config, 'feeds');
+  if (
+    !installed() ||
+    secret.length < 32 ||
+    config.RESTORE_REHEARSAL ||
+    config.ASSISTANT_RELEASE_WRITES_PAUSED ||
+    config.POSTGRES_SOURCE_WRITES_FENCED
+  )
+    return;
+  let url: URL;
+  try {
+    url = new URL(NEWS_BRIEFING_PATH, config.WEB_URL);
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if (
+      (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) ||
+      url.username ||
+      url.password
+    )
+      return;
+  } catch {
+    return;
+  }
+  const profiles = deps.firestoreStore
+    ? createFirestoreNewsProfileRepository(deps.firestoreStore)
+    : createPostgresNewsProfileRepository(deps.db);
+  return async (task) => {
+    if (!installed() || !scheduledBriefingIdentity(task) || !task.leaseToken) return null;
+    try {
+      const profile = await profiles.read(task.agentId);
+      const request = newsBriefingRequest.safeParse({
+        installationId: config.ASSISTANT_WORKSPACE_ID,
+        agentId: task.agentId,
+        taskId: task.id,
+        leaseToken: task.leaseToken,
+        revision: profile?.revision,
+      });
+      if (!request.success || !profile?.sourceAuthority) return null;
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+        body: JSON.stringify(request.data),
+        cache: 'no-store',
+        redirect: 'error',
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (response.status !== 200) return null;
+      const body = await readBoundedJson(response, 16_384, 2000);
+      const result = body.ok && newsBriefingResult.safeParse(body.value);
+      if (
+        !result ||
+        !result.success ||
+        !installed() ||
+        Object.entries(request.data).some(
+          ([key, value]) => result.data.fence[key as keyof typeof request.data] !== value,
+        )
+      )
+        return null;
+      return result.data;
+    } catch {
+      return null;
+    }
+  };
+}
