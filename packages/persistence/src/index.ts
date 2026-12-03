@@ -169,6 +169,7 @@ export * from './profile-overview.js';
 export * from './profile-people-command.js';
 export * from './profile-people-read.js';
 export * from './pulse.js';
+export * from './pulse-card-rating.js';
 export * from './pulse-kind-preferences.js';
 export * from './pulse-mail-feedback.js';
 export * from './recall-feedback.js';

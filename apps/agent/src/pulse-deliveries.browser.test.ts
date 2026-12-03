@@ -10,6 +10,8 @@ import {
   assertPostgresInstallationOwner,
   createPostgresApplicationChatPersistence,
   createPostgresExecutionPersistence,
+  createPostgresPulseAdmissionRepository,
+  createPostgresPulseCardRatingRepository,
   type Db,
   emailIngest,
   messages,
@@ -17,10 +19,13 @@ import {
   postgresPulseDeliveryClaims,
   proactiveMoments,
   proactivePings,
+  pulseCardRatings,
 } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
   FirestoreApplicationChatPersistence,
+  FirestorePulseCardRatingRepository,
+  FirestorePulseRepository,
   firestorePulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
@@ -32,7 +37,7 @@ import {
 import { eq } from 'drizzle-orm';
 import { chromium, type Page } from 'playwright';
 import { expect, it, vi } from 'vitest';
-import { encodeRecord } from '../../../packages/firestore/src/store.js';
+import { decodeRecord, encodeRecord } from '../../../packages/firestore/src/store.js';
 import {
   disposeStore,
   emulatorStore,
@@ -327,6 +332,20 @@ globalThis.Date = new Proxy(RealDate, {
         // Warm the normal route before launching Chrome to avoid overlapping
         // the cold webpack compile with browser startup.
         await fetch(`${url}/tasks`, { signal: AbortSignal.timeout(240_000) });
+        const cookie = await createBasic5AuthCookie({
+          email: ownerEmail,
+          subject: 'h3-synthetic-owner',
+          formSessionScope: 'h3-synthetic-owner-session',
+          secret: authSecret,
+        });
+        if (process.env.H3_RATINGS_ACCEPTANCE === '1') {
+          const warmed = await fetch(`${url}/chat/${primary.id}`, {
+            headers: { cookie: `${cookie.name}=${cookie.value}` },
+            signal: AbortSignal.timeout(300_000),
+          });
+          expect(warmed.status).toBe(200);
+          await warmed.arrayBuffer();
+        }
         const browser = await chromium.launch({ channel: 'chrome', headless: true });
         try {
           const context = await browser.newContext({
@@ -341,14 +360,16 @@ globalThis.Date = new Proxy(RealDate, {
           await page.goto(`${url}/tasks`, { timeout: 240_000, waitUntil: 'domcontentloaded' });
           await page.waitForURL('**/api/auth/signin*');
           expect(await page.getByRole('region', { name: 'Pulse deliveries' }).count()).toBe(0);
-          const cookie = await createBasic5AuthCookie({
-            email: ownerEmail,
-            subject: 'h3-synthetic-owner',
-            formSessionScope: 'h3-synthetic-owner-session',
-            secret: authSecret,
-          });
           await context.addCookies([{ ...cookie, url, httpOnly: true }]);
           await expectTotals(page, url, 0, {});
+          if (process.env.H3_RATINGS_ACCEPTANCE === '1') {
+            const empty = page.getByRole('region', { name: 'Pulse card usefulness' });
+            for (const kind of ['Upcoming events', 'Bills due']) {
+              expect(
+                await empty.getByRole('row', { name: kind }).getByRole('cell').allTextContents(),
+              ).toEqual(['0', '0', '0', '—']);
+            }
+          }
           expect(
             await page
               .getByRole('navigation', { name: 'Main navigation' })
@@ -468,6 +489,264 @@ globalThis.Date = new Proxy(RealDate, {
               momentKey,
               pinged: false,
             });
+          }
+          if (process.env.H3_RATINGS_ACCEPTANCE === '1') {
+            const repository = store
+              ? new FirestorePulseCardRatingRepository(store)
+              : createPostgresPulseCardRatingRepository(db);
+            const readRatings = async () =>
+              store
+                ? (
+                    await store.collection('pulseCardRatings').where('agentId', '==', agentId).get()
+                  ).docs.map((doc) => decodeRecord<Records['pulseCardRatings']>(doc.data()))
+                : db.select().from(pulseCardRatings).where(eq(pulseCardRatings.agentId, agentId));
+            const initial = await readRatings();
+            expect(initial).toHaveLength(3);
+            expect(
+              initial.every(({ revision, verdict }) => revision === 0 && verdict === null),
+            ).toBe(true);
+            const eventRating = initial.find(
+              ({ momentId }) => momentId === calendarNotice.pulseMomentId,
+            );
+            const billA = initial.find(({ cardId }) => cardId.includes('H3-INVOICE-A'));
+            const billB = initial.find(({ cardId }) => cardId.includes('H3-INVOICE-B'));
+            // Invoice keys are source-derived. Resolve the stored card title if the key hashes it.
+            async function invoiceRating(invoice: string, fallback?: Records['pulseCardRatings']) {
+              if (fallback) return fallback;
+              for (const row of initial) {
+                const notice = store
+                  ? (await store.doc('messages', row.messageId).get()).get('parts')
+                  : (
+                      await db
+                        .select({ parts: messages.parts })
+                        .from(messages)
+                        .where(eq(messages.id, row.messageId))
+                    )[0]?.parts;
+                if (JSON.stringify(notice)?.includes(invoice)) return row;
+              }
+              throw new Error('Missing invoice rating delivery');
+            }
+            const firstBill = await invoiceRating('H3-INVOICE-A', billA);
+            const secondBill = await invoiceRating('H3-INVOICE-B', billB);
+            if (!eventRating) throw new Error('Missing rating link for held calendar alert');
+            const chatUrl = `${url}/chat/${primary.id}`;
+            const otherTab = await context.newPage();
+            await page.goto(chatUrl, { waitUntil: 'domcontentloaded' });
+            await otherTab.goto(chatUrl, { waitUntil: 'domcontentloaded' });
+            const groups = page.getByRole('group', { name: 'Was this card useful?' });
+            try {
+              await expect.poll(() => groups.count(), { timeout: 60_000 }).toBe(3);
+            } catch (error) {
+              await page.screenshot({ path: resolve(workspace, 'rating-controls-failure.png') });
+              throw error;
+            }
+            // Use exact card shells to keep a nearby card or reply footer out of the action.
+            const ratingShell = (tab: Page, title: string) =>
+              tab
+                .locator('[data-response-card]')
+                .filter({ has: tab.getByText(title, { exact: true }) })
+                .getByRole('group', { name: 'Was this card useful?' });
+            const verdictButton = (tab: Page, title: string, name: string, pressed: boolean) =>
+              ratingShell(tab, title)
+                .getByRole('button', { name, exact: true })
+                .and(tab.locator(`button[aria-pressed="${pressed}"]`));
+            const waitForVerdict = (tab: Page, title: string, name: string, pressed = true) =>
+              verdictButton(tab, title, name, pressed).waitFor({ timeout: 45_000 });
+            const eventControl = ratingShell(page, titleMarker);
+            const eventWrite = page.waitForRequest(
+              (request) =>
+                request.method() === 'POST' &&
+                request.postData()?.includes(eventRating.messageId) === true &&
+                request.postData()?.includes('"useful"') === true,
+            );
+            await eventControl.getByRole('button', { name: 'Useful', exact: true }).click();
+            const authorized = await eventWrite;
+            await waitForVerdict(page, titleMarker, 'Useful');
+
+            const billTitle = 'Invoice H3-INVOICE-A';
+            const tabOne = ratingShell(page, billTitle);
+            const tabTwo = ratingShell(otherTab, billTitle);
+            await Promise.all([
+              waitForVerdict(page, billTitle, 'Useful', false),
+              waitForVerdict(otherTab, billTitle, 'Not useful', false),
+            ]);
+            await Promise.all([
+              tabOne.getByRole('button', { name: 'Useful', exact: true }).click(),
+              tabTwo.getByRole('button', { name: 'Not useful', exact: true }).click(),
+            ]);
+            await expect
+              .poll(
+                async () =>
+                  (await readRatings()).find(({ messageId }) => messageId === firstBill.messageId)
+                    ?.revision,
+                { timeout: 20_000 },
+              )
+              .toBe(1);
+            const target = {
+              agentId,
+              conversationId: primary.id,
+              messageId: eventRating.messageId,
+              cardId: eventRating.cardId,
+            };
+            const payload = JSON.parse(authorized.postData() ?? 'null');
+            expect(payload[0]).toMatchObject({
+              conversationId: primary.id,
+              messageId: target.messageId,
+              cardId: target.cardId,
+            });
+            const originalChoice = payload[1];
+            expect(await repository.rating(target, originalChoice)).toMatchObject({
+              receipt: { verdict: 'useful', revision: 1 },
+              conflict: false,
+            });
+
+            await otherTab.close();
+            await page.reload({ waitUntil: 'domcontentloaded' });
+            const billControl = ratingShell(page, billTitle);
+            await billControl.getByRole('button', { name: 'Not useful', exact: true }).click();
+            await waitForVerdict(page, billTitle, 'Not useful');
+            await page.goto(`${url}/tasks`, { waitUntil: 'domcontentloaded' });
+            const ratingsPanel = page.getByRole('region', { name: 'Pulse card usefulness' });
+            await expect
+              .poll(() =>
+                ratingsPanel
+                  .getByRole('row', { name: /Upcoming events/ })
+                  .getByRole('cell')
+                  .allTextContents(),
+              )
+              .toEqual(['1', '1', '1', '100%']);
+            await expect
+              .poll(() =>
+                ratingsPanel
+                  .getByRole('row', { name: /Bills due/ })
+                  .getByRole('cell')
+                  .allTextContents(),
+              )
+              .toEqual(['2', '1', '0', '0%']);
+            await ratingsPanel.screenshot({
+              path: resolve(workspace, 'card-usefulness.png'),
+              animations: 'disabled',
+            });
+
+            await page.goto(chatUrl, { waitUntil: 'domcontentloaded' });
+            const reopened = ratingShell(page, titleMarker);
+            await waitForVerdict(page, titleMarker, 'Useful');
+            await reopened.getByRole('button', { name: 'Not useful', exact: true }).click();
+            await waitForVerdict(page, titleMarker, 'Not useful');
+            expect(await repository.rating(target, originalChoice)).toEqual({
+              receipt: { verdict: 'not_useful', revision: 2 },
+              conflict: true,
+            });
+            expect(
+              (await readRatings()).find(({ messageId }) => messageId === secondBill.messageId),
+            ).toEqual(secondBill);
+            await reopened.screenshot({
+              path: resolve(workspace, 'reopened-rating.png'),
+              animations: 'disabled',
+            });
+
+            const otherStore = store ? emulatorStore() : undefined;
+            const otherInstallation = store ? undefined : await createIsolatedTestDatabase();
+            try {
+              const otherOwner = otherInstallation
+                ? await assertPostgresInstallationOwner(otherInstallation.db)
+                : randomUUID();
+              if (otherStore)
+                await otherStore.doc('agents', otherOwner).set({
+                  id: otherOwner,
+                  name: 'Other',
+                  email: 'ratings-other@example.test',
+                  timezone: 'UTC',
+                });
+              const otherDb = otherInstallation?.db ?? db;
+              const otherPulse = otherStore
+                ? new FirestorePulseRepository(otherStore)
+                : createPostgresPulseAdmissionRepository(otherDb);
+              const foreignRepository = otherStore
+                ? new FirestorePulseCardRatingRepository(otherStore)
+                : createPostgresPulseCardRatingRepository(otherDb);
+              const foreignKey = 'event-lead:synthetic-other-owner';
+              const foreignDelivery = await otherPulse.admitNotice({
+                agentId: otherOwner,
+                now: at(-3),
+                observationFence: await otherPulse.observationFence(otherOwner),
+                pacing: { gapSince: at(-4), windowSince: at(-24), dailyCap: 6 },
+                moment: { kind: 'event-lead', key: foreignKey, summary: 'Foreign fixture event' },
+                notice: {
+                  text: 'Foreign fixture event',
+                  extraParts: [
+                    {
+                      type: 'data-card',
+                      data: {
+                        kind: 'proactive-alert',
+                        id: foreignKey,
+                        category: 'event',
+                        title: 'Foreign fixture event',
+                      },
+                    },
+                  ],
+                },
+              });
+              if (foreignDelivery.status !== 'persisted')
+                throw new Error('Other owner did not receive a card');
+              const foreignTarget = {
+                agentId: otherOwner,
+                conversationId: foreignDelivery.conversationId,
+                messageId: foreignDelivery.messageId,
+                cardId: foreignKey,
+              };
+              const foreignChoice = {
+                verdict: 'useful' as const,
+                expectedRevision: 0,
+                operationId: randomUUID(),
+              };
+              expect(
+                await repository.rating({ ...foreignTarget, agentId }, foreignChoice),
+              ).toBeNull();
+              expect(await foreignRepository.rating(foreignTarget, foreignChoice)).toMatchObject({
+                receipt: { verdict: 'useful', revision: 1 },
+              });
+              const denied = await context.request.post(authorized.url(), {
+                headers: {
+                  origin: url,
+                  'content-type': authorized.headers()['content-type'] ?? 'text/plain',
+                  'next-action': authorized.headers()['next-action'] ?? '',
+                },
+                data: JSON.stringify([
+                  { ...foreignTarget, agentId: otherOwner },
+                  { verdict: 'not_useful', expectedRevision: 1, operationId: randomUUID() },
+                ]),
+              });
+              expect(denied.ok()).toBe(true);
+              expect(await denied.text()).toMatch(/(?:^|\n)\d+:null(?:\n|$)/);
+              expect(await foreignRepository.rating(foreignTarget)).toMatchObject({
+                receipt: { verdict: 'useful', revision: 1 },
+              });
+              await writeFile(
+                resolve(workspace, 'rating-readback.json'),
+                JSON.stringify(
+                  {
+                    initial,
+                    final: await readRatings(),
+                    foreign: await foreignRepository.rating(foreignTarget),
+                  },
+                  null,
+                  2,
+                ),
+              );
+            } finally {
+              if (otherStore) await disposeStore(otherStore);
+              if (otherInstallation) await otherInstallation.close();
+            }
+            await page.goto(`${url}/tasks`, { waitUntil: 'domcontentloaded' });
+            await expect
+              .poll(() =>
+                ratingsPanel
+                  .getByRole('row', { name: /Upcoming events/ })
+                  .getByRole('cell')
+                  .allTextContents(),
+              )
+              .toEqual(['1', '1', '0', '0%']);
           }
           await page.getByRole('region', { name: 'Pulse deliveries' }).screenshot({
             animations: 'disabled',

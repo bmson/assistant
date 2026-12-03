@@ -2383,6 +2383,20 @@
       ]
     },
     {
+      "collectionGroup": "pulseCardRatings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "agentId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "deliveredAt",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "proactiveMoments",
       "queryScope": "COLLECTION",
       "fields": [

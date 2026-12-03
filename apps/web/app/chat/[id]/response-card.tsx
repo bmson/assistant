@@ -84,6 +84,7 @@ import { requestCardPolling } from './card-refresh-events';
 import { CardRefreshReceiptStorageError, submitCardRefresh } from './card-refresh-operations';
 import { CardSteps, cardStepsOf } from './card-steps';
 import { type CardRefreshAttempt, cardIsRefreshing } from './generated-card-state';
+import { PulseCardRating } from './pulse-card-rating';
 import { PulseMailActions } from './pulse-mail-actions';
 import { RouteCard } from './route-card';
 import { savedMailDateLabel } from './saved-mail-date';
@@ -1354,6 +1355,17 @@ function ProactiveAlertCard({
             ]}
           />
         </div>
+      ) : null}
+      {conversationId &&
+      messageId &&
+      data.pulseRatingAvailable === true &&
+      typeof data.id === 'string' ? (
+        <PulseCardRating
+          key={JSON.stringify([conversationId, messageId, data.id])}
+          conversationId={conversationId}
+          messageId={messageId}
+          cardId={data.id}
+        />
       ) : null}
       {conversationId && messageId && typeof data.pulseMailSource === 'string' ? (
         <PulseMailActions

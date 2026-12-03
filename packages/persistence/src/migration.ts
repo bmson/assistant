@@ -16,6 +16,7 @@ import {
 } from './owner-call-operation-receipt.js';
 import { parseOwnerCorrection } from './owner-memory-correction.js';
 import { parseContactIdentityAuthority } from './profile-contact-identity.js';
+import { isPulseCardVerdict, isPulseRatingCard } from './pulse-card-rating.js';
 import { savedPlaceRecord } from './saved-places.js';
 import { schoolRhythmKey, schoolRhythmRecord } from './school-rhythm.js';
 import { isDeliveryReplacement, parseSignal } from './signals.js';
@@ -332,6 +333,7 @@ export const MIGRATION_TABLES = [
     scope: 'agent',
   },
   { table: 'proactive_pings', collection: 'proactivePings', id: 'id', scope: 'agent' },
+  { table: 'pulse_card_ratings', collection: 'pulseCardRatings', id: 'message_id', scope: 'agent' },
   { table: 'rate_limits', collection: 'rateLimits', id: 'scope', scope: 'installation' },
   { table: 'rate_table', collection: 'rateTable', id: 'key', scope: 'installation' },
   { table: 'recall_feedback', collection: 'recallFeedback', id: 'id', scope: 'agent' },
@@ -965,6 +967,7 @@ export function validateMigrationReferences(
 ): void {
   const ids = new Map<string, Set<string>>();
   const linkedRows = new Map<string, MigrationRecord>();
+  const ratedMomentIds = new Set<string>();
   for (const record of records) {
     const values = ids.get(record.table) ?? new Set<string>();
     values.add(record.id);
@@ -1112,6 +1115,7 @@ export function validateMigrationReferences(
     'proactive_moments',
     'proactive_pings',
     'pulse_mail_feedback',
+    'pulse_card_ratings',
     'recall_feedback',
     'recall_metrics',
     'recall_surfaces',
@@ -1571,6 +1575,48 @@ export function validateMigrationReferences(
     if (record.table === 'recall_metrics') {
       requireReference(record, 'taskId', 'tasks');
       requireReference(record, 'conversationId', 'conversations');
+    }
+    if (record.table === 'pulse_card_ratings') {
+      requireReference(record, 'messageId', 'messages', true);
+      requireReference(record, 'momentId', 'proactive_moments', true);
+      const moment = linked('proactive_moments', record.data.momentId);
+      const message = linked('messages', record.data.messageId);
+      const conversation = linked('conversations', message?.data.conversationId);
+      const rating = decodedData(record);
+      const momentDeliveredAt = moment && decodedData(moment).deliveredAt;
+      const unrated =
+        rating.verdict === null &&
+        rating.revision === 0 &&
+        rating.operationId === null &&
+        rating.ratedAt === null;
+      const rated =
+        isPulseCardVerdict(rating.verdict) &&
+        typeof rating.revision === 'number' &&
+        Number.isInteger(rating.revision) &&
+        rating.revision > 0 &&
+        rating.revision <= 2_147_483_647 &&
+        typeof rating.operationId === 'string' &&
+        UUID.test(rating.operationId) &&
+        rating.ratedAt instanceof Date;
+      if (
+        rating.agentId !== sourceAgentId ||
+        rating.messageId !== record.id ||
+        typeof rating.momentId !== 'string' ||
+        ratedMomentIds.has(rating.momentId) ||
+        moment?.data.agentId !== sourceAgentId ||
+        conversation?.data.agentId !== sourceAgentId ||
+        message?.data.role !== 'assistant' ||
+        message?.data.origin !== 'assistant' ||
+        typeof rating.cardId !== 'string' ||
+        rating.cardId !== moment.data.momentKey ||
+        !(rating.deliveredAt instanceof Date) ||
+        !(momentDeliveredAt instanceof Date) ||
+        rating.deliveredAt.getTime() !== momentDeliveredAt.getTime() ||
+        !isPulseRatingCard(decodedData(message).parts, rating.cardId, moment.data.kind) ||
+        !(unrated || rated)
+      )
+        throw new Error(`Invalid Pulse card rating linkage or receipt: ${record.id}`);
+      ratedMomentIds.add(rating.momentId);
     }
     if (record.table === 'recall_feedback' || record.table === 'pulse_mail_feedback')
       requireReference(record, 'messageId', 'messages', true);
