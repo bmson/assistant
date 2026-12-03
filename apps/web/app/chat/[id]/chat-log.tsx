@@ -381,6 +381,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
       {renderCards ? (
         <ResponseCards
           cards={cards}
+          messageId={message.id}
           timeZone={agentTimezone}
           conversationId={conversationId}
           formSessionScope={formSessionScope}

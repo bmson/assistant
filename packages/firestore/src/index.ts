@@ -27,6 +27,7 @@ export {
   createFirestoreEstimatedCostApprovalRepository,
   FirestoreCostRepository,
 } from './costs.js';
+export { firestoreDeliveryNotice } from './delivery-notice.js';
 export { FirestoreDeviceTokenRepository } from './device-tokens.js';
 export { FirestoreDocumentCatalogRepository } from './document-catalog.js';
 export { FirestoreDocumentDeletionRepository } from './document-deletion.js';

@@ -133,7 +133,7 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | open                                                          |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | in review (commitment slice, Calendar follow-up)              |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | open                                                          |
-| E4  | Card actions                                                           | 3     | M    | —          | open                                                          |
+| E4  | Card actions                                                           | 3     | M    | —          | open (S08 shipment notice Snooze and Done in review)          |
 | E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | in progress (iPhone quiet hours, caps and kinds pending)      |
 | E6  | Internal notices out of the owner's chats                              | 3     | S    | A4         | in progress (Activity diagnostics and Calendar owner notices) |
 | E7  | Per-person and per-day views                                           | 4     | M    | C6         | in review (person agenda only)                                |
