@@ -80,23 +80,44 @@ Each kind follows [target-design.md §4](target-design.md#4-moment-engine-v2): c
 | D13 | Proposed situation packs for holiday weeks, trips, birthdays with gifts                                                                                                                                                  | A holiday-week pack proposed about 10 days ahead                                                    |
 | D14 | Grounded dream anticipations become moments                                                                                                                                                                              | Shown only with source facts                                                                        |
 
-### D3 · Dormant storage and consent foundation
+### D3 · Household conflict proposal
 
-Schema 146 adds the stored driving plan and consent service while the Settings
-and briefing entry points remain unmounted. The PostgreSQL qualification
-upgrades a populated B5 database and repeats the migration against the same data.
+Start with [S03](golden-signals.md#signal-injection-benchmark). Take two
+overlapping obligations from the ordinary C6 household agenda. Verify separate
+free/busy coverage for each adult and an explicit origin and destination for
+each trip. Propose one split when both drives and appointments fit. Show the
+driver’s checked calendar window, the two travel estimates, and who would cover
+each appointment. Treat missing attribution, free/busy coverage, or a required
+route as an unresolved conflict.
 
-Workspace transfer keeps the owner's selected appointments, source and settings.
-It omits the participant's saved origin and grant from the exported bundle. The
-importer also neutralizes older bundles carrying a grant, then rotates plan and
-revision identities so source invitations and pending callbacks cannot be used.
-A participant must consent again against the destination plan.
+In Settings → Household driving, the owner confirms which appointment they
+will keep, which appointment they would hand off, their starting address,
+their selected calendar availability sources, and the adult's text number.
+The owner gives the private link to the other adult. That adult signs in with
+their own Google account, confirms use of their primary calendar’s busy times
+for the displayed window, and enters their starting address. They can use the
+same link to stop sharing. Provider free/busy access is required separately.
+The app makes no invitation send.
 
-Raw database backups are byte-preserving. PostgreSQL restore rehearsal runs
-inert and a managed Firestore restore leaves the new database disconnected from
-the runtime. Keep a raw restored installation fenced until its D3 grants and
-old invitation and callback identities have been reset. Raw backup reactivation
-is separate from the logical workspace transfer covered here.
+The morning briefing proposes one split only when both trips and appointments
+fit the checked calendars. A usual-driver preference supplies no permission
+to read a calendar or send a text. Accepting opens the ordinary approval for
+the exact recipient and message. Dispatch rechecks fresh calendar, travel,
+availability consent and the running task. An edited payload or changed
+authority requires a fresh suggestion. The existing dispatcher owns the
+durable effect and replay behavior. The briefing checks consent again after
+phrasing and commits the handoff suggestion and message under the same plan
+revision. Prior driving suggestions and exact approval summaries stay out of
+new briefing recaps. A withdrawal during composition does not remove unrelated
+sections, including an independently eligible venue forecast.
+
+Local verification uses scripted identities and calendar and route responses.
+It exercises Settings, the adult link, the wake briefing, and the usual
+suggestion and approval routes on PostgreSQL and Firestore. The transport is
+a fake recipient sink. Migration 0146 stores the driving plan. The normal
+briefing also needs C6's separate attribution extension at 0148, after the
+frozen C5 migration at 0147. B2 settings continue to store only the calendar
+and purpose. The general G4 Settings preview has a separate grant.
 
 ## E · Delivery and iOS
 
