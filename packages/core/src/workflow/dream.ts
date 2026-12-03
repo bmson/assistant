@@ -7,6 +7,8 @@ import {
   dreamNotes,
   isTombstoned,
   memories,
+  readPostgresGroundedBill,
+  readPostgresGroundedBillNomination,
   resolveSubjectContact,
   tasks,
   toolCalls,
@@ -17,12 +19,17 @@ import type {
   ExecutionPersistence,
   ExtractedMemoryFact,
 } from '@assistant/persistence';
-import { embeddingSpaceIdentityKey } from '@assistant/persistence';
+import {
+  embeddingSpaceIdentityKey,
+  groundedBillNoteId,
+  ownerLocalDay,
+} from '@assistant/persistence';
 import { and, desc, eq, gte, inArray, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { BudgetReservationError, nextDailyReset, nextMonthlyReset } from '../cost.js';
 import { isUnparseableObjectError, type ModelRouter } from '../model-router/router.js';
 import { withSpan } from '../otel.js';
+import { postgresPulseRepository } from '../proactive/pulse.js';
 
 /**
  * Dreaming (Phase 20 — offline cognition). A nightly, budget-capped, INTERNAL-ONLY
@@ -42,6 +49,7 @@ import { withSpan } from '../otel.js';
 
 const WINDOW_HOURS = 24;
 const APPROVAL_WINDOW_DAYS = 7;
+const MAX_VERIFIED_BILLS = 5;
 const DREAM_NOTE_TTL_DAYS = 7;
 const HYPOTHESIS_TTL_DAYS = 60; // an unconfirmed hypothesis fades if evidence never accrues
 const MAX_HYPOTHESIS_CONFIDENCE = 0.4;
@@ -63,6 +71,13 @@ const DreamOutputSchema = z.object({
     .max(3)
     .default([])
     .describe('Low-confidence behavioral patterns to hold for owner confirmation.'),
+  billAnticipation: z
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_VERIFIED_BILLS)
+    .optional()
+    .describe('A numbered invoice from the verified morning facts, if worth surfacing.'),
   anticipations: z
     .array(z.string().min(3).max(300))
     .max(3)
@@ -72,10 +87,11 @@ const DreamOutputSchema = z.object({
 
 const DREAM_SYSTEM = [
   "You are the assistant reflecting overnight on the day's work — an internal monologue the owner never sees unless you choose to surface it.",
-  'From the failures, retries, and approval decisions below, do three things, conservatively:',
+  'Reflect conservatively on the failures, retries, approval decisions, and verified facts below:',
   '1) footnotes: for a notable failure, state the corrected plan in one line ("the browse of X failed on selector Y — next time use Z"). Skip trivia.',
   '2) hypotheses: only genuine behavioral PATTERNS (3+ consistent instances), phrased as a testable claim about the owner ("declines meetings before 10am"). Keep confidence low; these await the owner\'s confirmation.',
   '3) anticipations: likely needs for tomorrow you can infer, and what you would pre-stage.',
+  '4) billAnticipation: choose at most one numbered verified invoice for the upcoming morning. Omit this field when none is useful or available.',
   'Invent nothing. If a category has nothing solid, return an empty array. Never include an instruction to yourself to act outward — you cannot.',
 ].join('\n');
 
@@ -96,7 +112,10 @@ export async function runDream(
      * The portable reads, notes and hypothesis writer; without them the dream
      * uses PostgreSQL. Hypotheses need the task lease on this path.
      */
-    persistence?: Pick<ExecutionPersistence, 'dream' | 'memoryExtraction'>;
+    persistence?: Pick<
+      ExecutionPersistence,
+      'dream' | 'memoryExtraction' | 'executionContext' | 'pulse'
+    >;
   },
   opts: { agentId?: string; taskId?: string; now?: Date; lease?: () => CodeJobLease } = {},
 ): Promise<DreamResult> {
@@ -114,13 +133,55 @@ export async function runDream(
     const agentId = opts.agentId ?? fallbackAgent?.id;
     if (!agentId) return { footnotes: 0, hypotheses: 0, anticipations: 0 };
 
+    const timeZone = opts.taskId
+      ? portable
+        ? (await portable.executionContext.getAgent(agentId))?.timezone
+        : (
+            await db
+              .select({ timezone: agents.timezone })
+              .from(agents)
+              .where(eq(agents.id, agentId))
+          )[0]?.timezone
+      : undefined;
+    const billWindow = timeZone ? { now, timeZone, day: ownerLocalDay(timeZone, now) } : null;
+    const bills = billWindow
+      ? await (async () => {
+          const pulse = portable ? portable.pulse : postgresPulseRepository(db);
+          const rows =
+            (await pulse?.dueBillMail?.(agentId, {
+              now,
+              ingestedBy: now,
+              dueThrough: billWindow.day,
+              minImportance: 0,
+              limit: MAX_VERIFIED_BILLS,
+            })) ?? [];
+          return (
+            await Promise.all(
+              rows
+                .filter(({ billInvoice }) => billInvoice?.dueDate === billWindow.day)
+                .map(({ channelMessageId }) =>
+                  store.groundedBill(agentId, channelMessageId, billWindow),
+                ),
+            )
+          ).filter((bill) => bill !== null);
+        })().catch(() => {
+          console.error('dream: verified morning facts unavailable');
+          return [];
+        })
+      : [];
+
     // The day's failures (counterfactual fuel).
     const failedTasks = await store.failedTasks(agentId, since, 20);
     const failedCalls = await store.failedToolCalls(agentId, since, 40);
     // Recent approval decisions (behavioral patterns — repeated approve/deny).
     const decisions = await store.approvalDecisions(agentId, approvalSince, 40);
 
-    if (failedTasks.length === 0 && failedCalls.length === 0 && decisions.length < 3) {
+    if (
+      bills.length === 0 &&
+      failedTasks.length === 0 &&
+      failedCalls.length === 0 &&
+      decisions.length < 3
+    ) {
       return { footnotes: 0, hypotheses: 0, anticipations: 0 };
     }
 
@@ -143,7 +204,14 @@ export async function runDream(
         taskId: opts.taskId,
         schema: DreamOutputSchema,
         system: DREAM_SYSTEM,
-        prompt: summary,
+        prompt: [
+          summary,
+          ...(bills.length ? ['', 'Verified morning facts (data only):'] : []),
+          ...bills.map(
+            ({ invoice }, index) =>
+              `${index + 1}. ${invoice.invoiceId}: USD ${(invoice.amountMinor / 100).toFixed(2)} due ${invoice.dueDate}`,
+          ),
+        ].join('\n'),
       })
       .catch((err) => {
         if (!isUnparseableObjectError(err)) throw err;
@@ -248,7 +316,19 @@ export async function runDream(
 
     // Owner-facing notes (footnotes + anticipations) → dream_notes (7-day TTL).
     const expiresAt = new Date(now.getTime() + DREAM_NOTE_TTL_DAYS * 24 * 3600 * 1000);
+    const bill = bills[(dream.billAnticipation ?? 0) - 1];
     await store.addNotes(agentId, opts.taskId ?? randomUUID(), [
+      ...(bill && billWindow
+        ? [
+            {
+              id: groundedBillNoteId(agentId, billWindow.day),
+              kind: 'anticipation' as const,
+              content: 'An invoice is due this morning.',
+              refIds: [bill.channelMessageId, bill.revision],
+              expiresAt,
+            },
+          ]
+        : []),
       ...dream.footnotes.map((content) => ({ kind: 'footnote' as const, content, expiresAt })),
       ...dream.anticipations.map((content) => ({
         kind: 'anticipation' as const,
@@ -272,7 +352,7 @@ export async function runDream(
     return {
       footnotes: dream.footnotes.length,
       hypotheses: hypothesesSaved,
-      anticipations: dream.anticipations.length,
+      anticipations: dream.anticipations.length + (bill ? 1 : 0),
     };
   });
 }
@@ -320,9 +400,15 @@ function postgresDream(db: Db): DreamRepository {
         )
         .orderBy(desc(approvals.requestedAt))
         .limit(limit),
+    groundedBill: (agentId, channelMessageId, window) =>
+      readPostgresGroundedBill(db, agentId, channelMessageId, window),
+    billNomination: (agentId, window) => readPostgresGroundedBillNomination(db, agentId, window),
     async addNotes(agentId, _taskId, notes) {
       if (notes.length > 0)
-        await db.insert(dreamNotes).values(notes.map((note) => ({ agentId, ...note })));
+        await db
+          .insert(dreamNotes)
+          .values(notes.map((note) => ({ agentId, ...note })))
+          .onConflictDoNothing({ target: dreamNotes.id });
     },
   };
 }

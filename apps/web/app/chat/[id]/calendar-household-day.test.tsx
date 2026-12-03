@@ -47,6 +47,30 @@ describe('read-only household agenda rendering (synthetic)', () => {
   });
 
   it.each([
+    [
+      {
+        state: 'attributed',
+        people: [{ id: 'child-a', label: 'Child A' }],
+        basis: ['title_prefix'],
+      },
+      'Child A',
+    ],
+    [{ state: 'unknown' }, 'Unknown'],
+    [{ state: 'conflict' }, 'Conflicting evidence'],
+  ])('renders saved attribution independently of RSVP and driving', (subjectAttribution, label) => {
+    const card = householdDayFixture();
+    const [first] = agendaItems(card);
+    if (!first) throw new Error('Expected a synthetic agenda item');
+    (first.householdDetails as Raw).subjectAttribution = subjectAttribution;
+    first.note = `For: ${label}. · Your RSVP: accepted. · Driving: not stated.`;
+    const html = render(card);
+    expect(html).toContain(`For: ${label}.`);
+    expect(html).toContain(`>${label}</dd>`);
+    expect(html).toContain('Your RSVP: accepted');
+    expect(html).toContain('Driving: not stated.');
+  });
+
+  it.each([
     ['unknown version', { version: 2 }],
     ['partial coverage', { version: 1, coverage: { complete: true } }],
     ['malformed', 'not a projection'],

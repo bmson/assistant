@@ -2498,6 +2498,64 @@ final class APIModelsTests: XCTestCase {
         XCTAssertEqual(items[0].localTimeLabel(timeZone: nil), "18:30–19:45 UTC")
     }
 
+    func testBriefingAgendaUsesTrustedOwnerZoneWhenSavedCardZoneIsMissing() throws {
+        let json = #"""
+        {
+          "id":"boundary-agenda","sections":[{"type":"agenda","title":"Agenda","items":[
+            {"day":"Timed","title":"Overnight fixture","time":"07:45–08:15 UTC",
+             "start":"2026-11-19T07:45:00Z","end":"2026-11-19T08:15:00Z"},
+            {"day":"Timed","title":"Fall-back fixture","time":"07:45–09:15 UTC",
+             "start":"2026-11-01T07:45:00Z","end":"2026-11-01T09:15:00Z"},
+            {"day":"Timed","title":"Spring-forward fixture","time":"09:45–10:15 UTC",
+             "start":"2026-03-08T09:45:00Z","end":"2026-03-08T10:15:00Z"},
+            {"day":"All day","title":"All-day fixture","time":"All day · through November 19",
+             "start":"2026-11-19T07:45:00Z"},
+            {"day":"Timed","title":"Label-only fixture","time":"9:00 AM"}
+          ]}]
+        }
+        """#
+        let locale = Locale(identifier: "en_US_POSIX")
+        let data = try JSONDecoder().decode([String: JSONValue].self, from: Data(json.utf8))
+        let ownerZone = "America/Los_Angeles"
+        let ownerLabels = [
+            "Nov 18, 2026 at 11:45 PM – Nov 19, 2026 at 12:15 AM",
+            "12:45 AM – 1:15 AM",
+            "1:45 AM – 3:15 AM",
+            "All day · through November 19",
+            "9:00 AM",
+        ]
+        let storedLabels = ["07:45–08:15 UTC", "07:45–09:15 UTC", "09:45–10:15 UTC",
+                            "All day · through November 19", "9:00 AM"]
+
+        for presentation in [nil, MessageResponseCard.BriefingCard.Presentation.calendarAgenda] {
+            var payload = data
+            payload["presentation"] = presentation.map { .string($0.rawValue) }
+            func labels(cardZone: String?, ownerZone: String?) throws -> [String] {
+                var fixture = payload
+                fixture["timeZone"] = cardZone.map { .string($0) }
+                let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: fixture))
+                XCTAssertEqual(card.presentation, presentation)
+                guard case let .agenda(_, _, _, items)? = card.sections.first else {
+                    XCTFail("Expected briefing agenda items")
+                    return []
+                }
+                return items.map {
+                    card.agendaTimeLabel(for: $0, ownerTimeZoneID: ownerZone, locale: locale)
+                        .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+                }
+            }
+
+            XCTAssertEqual(try labels(cardZone: nil, ownerZone: ownerZone), ownerLabels)
+            XCTAssertEqual(try labels(cardZone: "Not/AZone", ownerZone: ownerZone), ownerLabels)
+            XCTAssertEqual(try labels(cardZone: ownerZone, ownerZone: nil), ownerLabels)
+            XCTAssertEqual(try labels(cardZone: "Asia/Tokyo", ownerZone: ownerZone),
+                           ["4:45 PM – 5:15 PM", "4:45 PM – 6:15 PM", "6:45 PM – 7:15 PM",
+                            "All day · through November 19", "9:00 AM"])
+            XCTAssertEqual(try labels(cardZone: nil, ownerZone: nil), storedLabels)
+            XCTAssertEqual(try labels(cardZone: nil, ownerZone: "Not/AZone"), storedLabels)
+        }
+    }
+
     func testCalendarAgendaUnknownDayMarkerNeverMasqueradesAsTimed() throws {
         let json = #"{"kind":"briefing","id":"unknown-time","presentation":"calendar-agenda","lead":"Two events","sections":[{"type":"agenda","title":"Today","items":[{"day":"Mystery provider value","time":"9:00 AM","title":"Unknown source event"},{"day":"Timed","time":"","title":"Missing time event"}]}]}"#
         let part = MessagePart(type: "data-card", data: try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8)))
