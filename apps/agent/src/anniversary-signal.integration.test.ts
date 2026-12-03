@@ -1,4 +1,9 @@
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 import {
   assertPostgresInstallationOwner,
   contacts,
@@ -23,6 +28,9 @@ import { eq, sql } from 'drizzle-orm';
 import { expect, it } from 'vitest';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+
+const exec = promisify(execFile);
+const repoRoot = new URL('../../../', import.meta.url);
 
 for (const driver of ['postgres', 'firestore'] as const) {
   it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
@@ -238,12 +246,33 @@ for (const driver of ['postgres', 'firestore'] as const) {
               }),
             ).rejects.toThrow('Signal v2 writes are disabled');
             expect((await destination.doc('coordination', 'migration').get()).exists).toBe(false);
-            await importWorkspaceBundle(destination, bundle, {
-              sourceAgentId: agentId,
-              target,
-              mode: 'write',
-              allowSignalV2Writes: true,
-            });
+            const bundleDir = await mkdtemp(join(tmpdir(), 'anniversary-recovery-'));
+            try {
+              const bundlePath = join(bundleDir, 'bundle.json');
+              await writeFile(bundlePath, JSON.stringify(bundle), { mode: 0o600 });
+              const args = [
+                'workspace:import',
+                '--in',
+                bundlePath,
+                '--agent-id',
+                agentId,
+                '--project-id',
+                target.projectId,
+                '--database-id',
+                target.databaseId,
+                '--installation-id',
+                target.installationId,
+              ];
+              await expect(exec('pnpm', [...args, '--write'], { cwd: repoRoot })).rejects.toThrow(
+                'Signal v2 writes are disabled',
+              );
+              await exec('pnpm', [...args, '--write', '--confirm-v2-signal-readers'], {
+                cwd: repoRoot,
+              });
+              await exec('pnpm', [...args, '--verify'], { cwd: repoRoot });
+            } finally {
+              await rm(bundleDir, { recursive: true, force: true });
+            }
             const imported = createFirestoreSignalRepository(destination);
             expect(await imported.get(agentId, revised.id)).toEqual({
               ...revised,
@@ -257,6 +286,82 @@ for (const driver of ['postgres', 'firestore'] as const) {
             await disposeStore(destination);
           }
         }
+
+        const args = [
+          '--silent',
+          'workspace:anniversary-signal',
+          '--agent-id',
+          agentId,
+          '--occasion-id',
+          corrected.sourceId,
+          '--year',
+          '2028',
+          ...(store
+            ? [
+                '--project-id',
+                'demo-assistant-test',
+                '--database-id',
+                '(default)',
+                '--installation-id',
+                store.installationId,
+              ]
+            : []),
+        ];
+        const runAdmission = (...options: string[]) =>
+          exec('pnpm', [...args, ...options], {
+            cwd: repoRoot,
+            env: {
+              ...process.env,
+              PERSISTENCE_DRIVER: driver,
+              ...(pg
+                ? { DATABASE_URL: pg.databaseUrl, POSTGRES_SOURCE_WRITES_FENCED: 'false' }
+                : {}),
+            },
+          });
+        const review = JSON.parse((await runAdmission()).stdout);
+        expect(review).toMatchObject({
+          mode: 'preview',
+          agentId,
+          sourceId: corrected.sourceId,
+          sourceRevision: corrected.expectedRevision,
+          civilDate: revised.civilDate.replace(/^2027/, '2028'),
+        });
+        await expect(runAdmission('--apply')).rejects.toThrow('--confirm-v2-signal-readers');
+        const applyArgs = ['--apply', '--confirm-v2-signal-readers', '--source-revision'];
+        await expect(runAdmission(...applyArgs, observed.expectedRevision)).rejects.toThrow(
+          'stale',
+        );
+        const readAt = {
+          agentId,
+          personId: contactId,
+          from: new Date('2028-01-01'),
+          to: new Date('2029-01-01'),
+        };
+        expect(await defaultReader.list({ ...readAt, asOf: new Date() })).toEqual([]);
+        if (store) {
+          const marker = store.doc('coordination', 'migration');
+          await marker.set({ status: 'verified' });
+          await expect(runAdmission(...applyArgs, review.sourceRevision)).rejects.toThrow(
+            'Workspace migration is not active',
+          );
+          await marker.update({ status: 'active' });
+        }
+        const receipt = JSON.parse(
+          (await runAdmission(...applyArgs, review.sourceRevision)).stdout,
+        );
+        expect(receipt).toMatchObject({
+          mode: 'applied',
+          sourceRevision: review.sourceRevision,
+          civilDate: review.civilDate,
+        });
+        expect(await defaultReader.get(agentId, receipt.signalId)).toMatchObject({
+          civilDate: review.civilDate,
+          version: 2,
+          status: 'open',
+        });
+        expect(
+          JSON.parse((await runAdmission(...applyArgs, review.sourceRevision)).stdout),
+        ).toEqual(receipt);
 
         if (pg)
           await pg.db

@@ -7,6 +7,7 @@ import {
   planSignalWrite,
   prepareBillSignal,
   prepareOwnerOccasionSignal,
+  previewOwnerOccasionSignal,
   type Signal,
   type SignalQuery,
   signalQueryTimes,
@@ -75,6 +76,13 @@ export function createPostgresSignalRepository(
         }
         return write.signal;
       }),
+    previewOwnerOccasion: (input) =>
+      withPostgresPrivacyObservationFence(db, input.agentId, async (tx) =>
+        previewOwnerOccasionSignal(
+          input,
+          await occurrenceSource(tx, input.agentId, input.sourceId),
+        ),
+      ),
     recordOwnerOccasion: async (input) => {
       if (!allowSignalV2Writes) throw new Error('Signal v2 writes are disabled');
       return db.transaction(async (tx) => {

@@ -145,6 +145,20 @@ function civilDay(year: number, source: Pick<OwnerOccasionSource, 'month' | 'day
   return `${String(year).padStart(4, '0')}-${String(source.month).padStart(2, '0')}-${String(source.day).padStart(2, '0')}`;
 }
 
+export type OwnerOccasionPreviewInput = Pick<
+  OwnerOccasionSignalInput,
+  'agentId' | 'sourceId' | 'occurrenceYear' | 'now'
+>;
+
+export function previewOwnerOccasionSignal(
+  input: OwnerOccasionPreviewInput,
+  source: OwnerOccasionSource | null | undefined,
+) {
+  const revision = source && ownerOccasionSourceRevision(source, input.agentId);
+  if (!revision) throw new Error('Owner occasion source is unavailable or stale');
+  return prepareOwnerOccasionSignal({ ...input, expectedRevision: revision }, source);
+}
+
 export function prepareOwnerOccasionSignal(
   input: OwnerOccasionSignalInput,
   source: OwnerOccasionSource | null | undefined,

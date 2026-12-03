@@ -7,6 +7,7 @@ import {
   planSignalWrite,
   prepareBillSignal,
   prepareOwnerOccasionSignal,
+  previewOwnerOccasionSignal,
   type Records,
   type Signal,
   type SignalQuery,
@@ -87,10 +88,20 @@ export function createFirestoreSignalRepository(
           );
         return write.signal;
       }),
+    async previewOwnerOccasion(input) {
+      const fence = await readPrivacyErasureFence(store, input.agentId);
+      const source = await occurrenceSource(store, input.agentId, input.sourceId);
+      const candidate = previewOwnerOccasionSignal(input, source);
+      await assertPrivacyErasureFenceUnchanged(store, input.agentId, fence);
+      return candidate;
+    },
     recordOwnerOccasion: async (input) => {
       if (!allowSignalV2Writes) throw new Error('Signal v2 writes are disabled');
       return store.db.runTransaction(async (tx) => {
         await assertPrivacyErasureInactiveInTransaction(tx, store, input.agentId);
+        const migration = await tx.get(store.doc('coordination', 'migration'));
+        if (migration.exists && migration.get('status') !== 'active')
+          throw new Error('Workspace migration is not active');
         const source = await occurrenceSource(store, input.agentId, input.sourceId, tx);
         const candidate = prepareOwnerOccasionSignal(input, source);
         const history = await tx.get(
