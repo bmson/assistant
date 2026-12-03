@@ -117,7 +117,7 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | in review (ordinary briefing and approved handoff)            |
 | D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | open                                                          |
 | D5  | Weather impact on outdoor events                                       | 3     | M    | B6, D1     | open                                                          |
-| D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | private T−21 gift card in review                              |
+| D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | private gift idea and post-arrival thank-you in review         |
 | D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | in progress (bill timing, paid bills, payroll contract)       |
 | D8  | School: early dismissal, closures, breaks, forms                       | 3     | M    | C6, C7     | open                                                          |
 | D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | in progress (rescheduled store deliveries verified)           |
