@@ -1840,6 +1840,23 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         try await get("api/mobile/v1/people/\(id)")
     }
 
+    func personAgenda(id: String, anchor: Date, timeZone: String?) async throws -> PersonAgenda {
+        var components = URLComponents(
+            url: configuration.baseURL.appending(path: "api/mobile/v1/people/\(id)"),
+            resolvingAgainstBaseURL: false
+        )
+        var items = [
+            URLQueryItem(name: "view", value: "agenda"),
+            URLQueryItem(name: "anchor", value: ISO8601DateFormatter().string(from: anchor)),
+        ]
+        if let timeZone { items.append(URLQueryItem(name: "timeZone", value: timeZone)) }
+        components?.queryItems = items
+        guard let url = components?.url else { throw APIError.invalidResponse }
+        let response = try await perform(makeRequest(url: url), as: PersonAgenda.self)
+        guard response.personId == id else { throw APIError.invalidResponse }
+        return response
+    }
+
     func addOccasion(personId: String, occasion: OccasionMutation) async throws {
         var request = makeRequest(
             url: configuration.baseURL.appending(
