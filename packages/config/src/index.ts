@@ -4,7 +4,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { z } from 'zod';
-import { type AssistantModule, assistantModuleNames, parseAssistantModules } from './modules.js';
+import {
+  type AssistantModule,
+  assistantModuleNames,
+  isModuleEnabled,
+  parseAssistantModules,
+} from './modules.js';
 
 export { mcpOAuthReleaseReady } from './mcp-oauth-release.js';
 export {
@@ -753,4 +758,14 @@ export function configuredOwnerPhoneRecipientFingerprint(recipientE164: string):
   return createHash('sha256')
     .update(JSON.stringify(['configured-owner-phone-v1', configured]))
     .digest('hex');
+}
+
+/** Current local authority for publishing a saved direct-mail gift arrival. */
+export function configuredGiftArrivalOwnerEmail(config: Config = loadConfig()): string | undefined {
+  const syncEnabled =
+    config.GMAIL_SYNC_ENABLED === 'true' ||
+    (config.GMAIL_SYNC_ENABLED !== 'false' && process.env.NODE_ENV === 'production');
+  return syncEnabled && isModuleEnabled(config, 'google') && config.EMAIL_INGEST_MODE === 'direct'
+    ? config.OWNER_EMAIL?.toLowerCase()
+    : undefined;
 }

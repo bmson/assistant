@@ -1,13 +1,18 @@
+import { configuredGiftArrivalOwnerEmail } from '@assistant/config';
 import {
   type GiftThankYouReference,
   giftArrivalNoteLimit,
   giftArrivalSearchStart,
+  giftMailThankYouReference,
+  giftThankYouIsDue,
   giftThankYouReceiptKeys,
+  parseSignal,
   type Records,
   readGiftArrivalNote,
   sameGiftThankYou,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
+import { readFirestoreGiftArrivalSource } from './gift-arrival-source.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import { decodeRecord, type InstallationStore } from './store.js';
 
@@ -22,6 +27,8 @@ export async function readFirestoreGiftThankYou(
   const owner = await tx.get(store.doc('agents', agentId));
   const timeZone = owner.get('timezone');
   if (owner.get('id') !== agentId || typeof timeZone !== 'string') return null;
+  if (expected && 'emailSignalId' in expected)
+    return readGiftMail(store, tx, agentId, now, timeZone, expected, messageId);
   const notes = expected
     ? [await tx.get(store.doc('memories', expected.memoryId))]
     : (
@@ -75,6 +82,66 @@ export async function readFirestoreGiftThankYou(
     )
       continue;
     return { reference, name, timeZone };
+  }
+  return expected ? null : readGiftMail(store, tx, agentId, now, timeZone);
+}
+
+async function readGiftMail(
+  store: InstallationStore,
+  tx: Transaction,
+  agentId: string,
+  now: Date,
+  timeZone: string,
+  expected?: Extract<GiftThankYouReference, { emailSignalId: string }>,
+  messageId?: string,
+) {
+  if (!configuredGiftArrivalOwnerEmail()) return null;
+  const rows = expected
+    ? [await tx.get(store.doc('signals', expected.emailSignalId))]
+    : (
+        await tx.get(
+          store
+            .collection('signals')
+            .where('agentId', '==', agentId)
+            .where('kind', '==', 'gift-arrival')
+            .where('at', '>=', giftArrivalSearchStart(now).toISOString())
+            .where('at', '<=', now.toISOString())
+            .orderBy('at')
+            .limit(giftArrivalNoteLimit),
+        )
+      ).docs;
+  for (const row of rows) {
+    if (!row.exists) continue;
+    const signal = parseSignal(decodeRecord(row.data()));
+    if (
+      signal.kind !== 'gift-arrival' ||
+      signal.agentId !== agentId ||
+      row.ref.path !== store.doc('signals', signal.id).path ||
+      signal.validFrom > now.toISOString()
+    )
+      continue;
+    const reference = giftMailThankYouReference(signal);
+    if (
+      !giftThankYouIsDue(reference, now, timeZone) ||
+      (expected && !sameGiftThankYou(reference, expected))
+    )
+      continue;
+    const receipts = await tx.getAll(
+      ...giftThankYouReceiptKeys(agentId, reference).map((key) =>
+        store.doc('maintenanceCursors', key),
+      ),
+    );
+    if (
+      receipts.some((receipt) => (messageId ? receipt.get('cursor') !== messageId : receipt.exists))
+    )
+      continue;
+    const contact = await readFirestoreGiftArrivalSource(
+      store,
+      tx,
+      signal,
+      configuredGiftArrivalOwnerEmail(),
+    );
+    if (contact) return { reference, name: contact.name, timeZone };
   }
   return null;
 }
