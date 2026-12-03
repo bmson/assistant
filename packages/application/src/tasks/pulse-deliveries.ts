@@ -4,9 +4,6 @@ import {
   type ReadPulseDeliveryClaims,
 } from '@assistant/persistence';
 
-// These producers share proactiveMoments for pacing and deduplication.
-const nonPulseKinds = new Set(['delivery-today', 'sweep-recovery', 'watchdog-outage']);
-
 const labels = {
   'event-lead': 'Upcoming events',
   'mail-action': 'Mail actions',
@@ -20,7 +17,10 @@ const labels = {
   'calendar-cancelled': 'Calendar cancellations',
   'calendar-moved': 'Calendar moves',
   'calendar-declined': 'Declined calendar events',
-  other: 'Other Pulse kinds',
+  'delivery-today': 'Delivery expected today',
+  'sweep-recovery': 'Scheduled checks resumed',
+  'watchdog-outage': 'Watchdog outage',
+  other: 'Other proactive kinds',
 } as const;
 
 export async function pulseDeliveriesView(
@@ -43,7 +43,6 @@ export async function pulseDeliveriesView(
     ) {
       throw new Error('Invalid Pulse delivery record');
     }
-    if (nonPulseKinds.has(row.kind)) continue;
     const previous = occurrences.get(row.momentKey);
     if (previous && previous.kind !== row.kind)
       throw new Error('Conflicting Pulse kinds for one occurrence');

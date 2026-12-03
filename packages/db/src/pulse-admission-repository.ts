@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto';
 import {
   admittedBillEmailEvidence,
   emailIngestReadable,
+  isTextOnlyProactiveNotice,
   type PulseRenewalRecheck,
   type PulseRepository,
   practiceChangeFromMail,
   prepareRenewalDigestNotice,
   pulseBillDueThrough,
   pulseDailyCap,
+  pulseNoticeMessageId,
   RENEWAL_LEDGER_LIMIT,
   validatePulseNotice,
 } from '@assistant/persistence';
@@ -215,7 +217,7 @@ export function createPostgresPulseAdmissionRepository(
             );
           if (attention) return { status: 'already-said' as const };
         }
-        if (input.moment.kind !== 'sweep-recovery' && input.moment.kind !== 'watchdog-outage') {
+        if (!isTextOnlyProactiveNotice(input.moment.kind)) {
           const [prefs] = await tx
             .select({ cap: notificationPrefs.ambientDailyCap })
             .from(notificationPrefs)
@@ -338,7 +340,9 @@ export function createPostgresPulseAdmissionRepository(
             suggestionCreated = true;
           }
         }
-        const messageId = randomUUID();
+        const messageId = isTextOnlyProactiveNotice(input.moment.kind)
+          ? pulseNoticeMessageId(input.agentId, input.moment.key)
+          : randomUUID();
         const momentId = randomUUID();
         await tx.insert(messages).values({
           id: messageId,

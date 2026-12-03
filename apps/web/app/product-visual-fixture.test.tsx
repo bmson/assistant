@@ -1033,9 +1033,9 @@ it.each(fixtureStates)(
     const html = renderToString(await fixtureLayout(child));
     if (page.productName === 'activity') {
       expect(html).toContain('Plan needs review suggestions');
-      expect(html).toContain('Pulse in-app deliveries');
+      expect(html).toContain('Proactive Chat deliveries');
       expect(html).toContain(
-        page.empty ? 'saved Chat notice in the last 24 hours.' : 'Commitments due',
+        page.empty ? 'verified in Chat in the last 24 hours.' : 'Commitments due',
       );
       expect(html).toContain(
         page.empty ? 'No linked suggestions in the last 24 hours.' : '1 of 2 dismissed',
@@ -1220,6 +1220,6 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
   vi.mocked(getActivityPulseDeliveries).mockResolvedValueOnce(null);
   const { default: Page } = await import('./tasks/page');
   const html = renderToString(await Page({ searchParams: Promise.resolve({}) }));
-  expect(html).toContain('Pulse delivery counts are unavailable.');
-  expect(html).not.toContain('0 cards');
+  expect(html).toContain('Proactive delivery counts are unavailable.');
+  expect(html).not.toContain('0 deliveries');
 });
