@@ -1940,6 +1940,7 @@ private struct DailyAlertLimitSection: View {
                     .keyboardType(.numberPad)
                     .multilineTextAlignment(.trailing)
                     .accessibilityLabel("Maximum routine alerts per day")
+                    .accessibilityIdentifier("assistant.noticing.dailyAlertLimit")
                     .focused(editingLimit)
                     .disabled(saving)
                 }
