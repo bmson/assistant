@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { handleChatTurn } from '@assistant/application';
@@ -599,6 +599,18 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             return { summaries, cursor: JSON.parse(rawCursor ?? 'null') };
           };
 
+          const { start, end } = care(friday);
+          const fridayGapKey = createHash('sha256')
+            .update(
+              JSON.stringify([
+                'care',
+                childId,
+                new Date(start).toISOString(),
+                new Date(end).toISOString(),
+              ]),
+            )
+            .digest('hex');
+          const receipt = `school-care-delivery:${ownerId}:${fridayGapKey}`;
           const proofDirectory = process.env.ASSISTANT_SCHEMA152_PRODUCT_PROOF_DIR;
           const earlyCursor = `school-care-lead-v1:${ownerId}`;
           const readLead = () => readPublication('School break coverage', earlyCursor);
@@ -647,7 +659,11 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               expect(fallback.summaries).toHaveLength(1);
               expect(message?.text).toMatch(/Care coverage needed.*Fri, Nov 27.*9:00 AM.*5:00 PM/u);
               expect(message?.text).not.toContain('School closed.');
-              expect(fallback.cursor.messageId).toBe(message?.id);
+              expect(fallback.cursor).toMatchObject({
+                messageId: message?.id,
+                delivered: [fridayGapKey],
+              });
+              expect(await readCursor(receipt)).toBe(message?.id);
               expect(await readLead()).toEqual(lead);
               if (proofDirectory)
                 await writeFile(
@@ -699,7 +715,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             });
             expect(await earlyExecutor.weeklyReviewJob?.(leadTask)).toMatchObject({ done: true });
             expect(await readLead()).toEqual(lead);
-            const receipt = `school-care-delivery:${ownerId}:${lead.cursor.delivered[0]}`;
+            expect(lead.cursor.delivered).toContain(fridayGapKey);
             expect(await readCursor(receipt)).toBe(message?.id);
 
             clockAt(sunday);
@@ -947,7 +963,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             }),
           );
           expect(cursor).toMatchObject({ week: weekStart, messageId: weeklyMessage?.id });
-          const receipt = `school-care-delivery:${ownerId}:${cursor.delivered[0]}`;
+          expect(cursor.delivered).toContain(fridayGapKey);
           expect(await readCursor(receipt)).toBe(weeklyMessage?.id);
           expect(await readLead()).toEqual({ summaries: [], cursor: null });
           if (proofDirectory) {
