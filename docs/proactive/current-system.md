@@ -35,6 +35,7 @@ Seeded in `packages/db/src/seed.ts` (`scheduleSeed`, line 209); cron times are o
 - `life-awareness` is defined once in `packages/persistence/src/proactive-awareness.ts`. PostgreSQL seeds it; Firestore installations get it from `ensureAwarenessSchedule` (`apps/agent/src/awareness-schedule.ts:10`, called from `firestore-sweep.ts:117`). Owner edits and pauses are preserved.
 - The built-in `tomorrow-check` schedule runs the commitment pass before its existing prompt. The stored schedule identity, cadence and pause are preserved. Owner-authored templates keep their configured instruction.
 - The job reads active, actionable promises from the owner’s retained chat evidence. It leaves quiet, incomplete and stale results without a commitment card. It rechecks the current schedule, commitment and cited owner messages when saving. The saved message is keyed by owner and target local day. It consumes neither morning briefing eligibility nor Pulse admission, and has no phone delivery leg.
+- The Calendar pass checks recurring exceptions updated in the past 30 days on the configured owner calendar. A current provider event read must confirm the original occurrence and, for moves, its replacement date. An unavailable, incomplete or changed result stays quiet. The Calendar card has its own daily publication key and preserves Pulse eligibility. The legacy prompt still covers other Calendar and mail inputs.
 
 ## 3. Sources
 

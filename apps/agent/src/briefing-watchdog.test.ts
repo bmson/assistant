@@ -401,7 +401,7 @@ async function exerciseRankedStack(fixture: Fixture) {
           return {
             ok: true,
             modelId: 'synthetic',
-            object: { lead: choices[withdraw ? 1 : 2] },
+            object: { lead: choices[withdraw ? 1 : 2] ?? choices[0] },
           };
         },
       } as unknown as ExecutorDeps['router'],
@@ -471,7 +471,7 @@ async function exerciseRankedStack(fixture: Fixture) {
         taskId: task.id,
         trigger: task.trigger,
       }),
-    ).toMatchObject({ outcome: { kind: 'delivered' }, pinged: false });
+    ).toMatchObject({ outcome: { kind: 'delivered', messageId: capped?.id }, pinged: false });
     expect(ping.mock.calls).toHaveLength(attempts);
     expect(await fixture.countSaved(task.id)).toBe(1);
 
@@ -499,6 +499,42 @@ async function exerciseRankedStack(fixture: Fixture) {
       'below target',
     );
     expect(prompts).toHaveLength(1);
+
+    // Exercise a confirmed first-open winner even when the first day's race
+    // happened to be won by the scheduled sweep.
+    clock.setUTCDate(clock.getUTCDate() + 1);
+    vi.setSystemTime(clock);
+    fixture.setClock(clock);
+    due.setUTCDate(due.getUTCDate() + 1);
+    const event = calendarEvents[0];
+    if (!event) throw new Error('Missing synthetic Calendar event');
+    events = [
+      {
+        ...event,
+        start: new Date(Date.parse(event.start) + 48 * HOUR).toISOString(),
+        end: new Date(Date.parse(event.end) + 48 * HOUR).toISOString(),
+      },
+    ];
+    withdraw = false;
+    expect(await fixture.open()).toEqual({ ok: true, wakeBriefFired: true });
+    expect(await runScheduleBatch(repo, 'UTC', { now: due })).toEqual([]);
+    const wakeId = `schedule:${schedule.id}:wake:${clock.toISOString().slice(0, 10)}`;
+    const dueTasks = await deps.persistence?.tasks.findDueTasks();
+    const wakes = dueTasks?.filter((candidate) => candidate.externalEventId === wakeId);
+    expect(wakes).toHaveLength(1);
+    const wake = wakes?.[0];
+    if (!wake) throw new Error('Missing first-open occurrence');
+    const wakeResult = await executeTask(stackDeps, wake.id);
+    expect(wakeResult.outcome, wakeResult.detail).toBe('done');
+    const wakeMessage = await readStack(wake.id, [event.summary]);
+    expect(
+      await runBriefing(stackDeps, { agentId, taskId: wake.id, trigger: wake.trigger }),
+    ).toMatchObject({
+      outcome: { kind: 'delivered', messageId: wakeMessage?.id },
+      morningStackCount: 1,
+      pinged: false,
+    });
+    expect(await fixture.countSaved(wake.id)).toBe(1);
   } finally {
     vi.useRealTimers();
     await fixture.close();
