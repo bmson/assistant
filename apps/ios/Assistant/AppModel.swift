@@ -4317,6 +4317,22 @@ final class AppModel {
         catch { if connectionIsCurrent(client, version: version) { reportError(error) } }
     }
 
+    func importContactBirthday(
+        personId: String, connection: Int, submission: ContactBirthdaySubmission, checking: Bool
+    ) async throws -> ContactBirthdayImportResult {
+        guard let client, activityConnectionVersion == connection else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        let response = try await client.importContactBirthday(personId: personId, submission: submission, checking: checking)
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        if response.verifies(submission, personId: personId) {
+            await loadPersonProfile(id: personId)
+            await loadPersonCard(id: personId)
+            await loadPeople()
+        }
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        return response
+    }
+
     func addOccasion(personId: String, mutation: OccasionMutation, occasionId: String? = nil) async -> Bool {
         guard !personId.hasPrefix("local:"), occasionId?.hasPrefix("local:") != true else { return false }
         let id = occasionId ?? "local:" + UUID().uuidString
