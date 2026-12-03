@@ -12,6 +12,7 @@ import {
   type Db,
   emailIngest,
   emailObserverSources,
+  householdHandoffs,
   lockPostgresPrivacyObservationFence,
   messages,
   postgresPrivacyObservationFence,
@@ -37,6 +38,9 @@ import {
   briefingDeliveryFromSource,
   briefingMessageKey,
   groundedBillMorning,
+  householdHandoffAction,
+  householdHandoffNoticePart,
+  householdHandoffPublicationCurrent,
   parseSignal,
   sameBriefingDelivery,
 } from '@assistant/persistence';
@@ -812,6 +816,14 @@ export async function postOwnerNoticeWithDecisionFence(
           inactiveSecurityIncidents.push(expected);
       }
     }
+    const handoff = input.householdHandoff;
+    const [handoffPlan] = handoff
+      ? await tx
+          .select()
+          .from(householdHandoffs)
+          .where(eq(householdHandoffs.agentId, input.agentId))
+          .for('update')
+      : [];
     // The owner lock above serializes these checks with mail admission and other briefings.
     const inactiveDeliveryKeys: string[] = [];
     for (const delivery of input.deliveries ?? []) {
@@ -908,6 +920,11 @@ export async function postOwnerNoticeWithDecisionFence(
         !groundedBillMorning({ ...grounded.window, now: new Date() });
     }
     const publicationNow = new Date();
+    if (
+      handoff &&
+      !householdHandoffPublicationCurrent(handoffPlan, input.agentId, handoff, publicationNow)
+    )
+      inactiveSuggestionSourceRefs.push(handoff.sourceRef);
     for (const row of pendingSuggestionWindows) {
       if (
         row.expiresAt <= publicationNow ||
@@ -933,6 +950,21 @@ export async function postOwnerNoticeWithDecisionFence(
     const conversationId =
       (await findPrimaryConversation(txDb, input.agentId))?.id ??
       (await getOrCreateNotificationsConversation(txDb, input.agentId));
+    const [createdHandoff] = handoff
+      ? await tx
+          .insert(suggestions)
+          .values({
+            agentId: input.agentId,
+            conversationId,
+            sourceRef: handoff.sourceRef,
+            summary: 'Household driving',
+            proposedAction: householdHandoffAction,
+            origin: 'household_handoff',
+            expiresAt: handoff.deadline,
+          })
+          .onConflictDoNothing({ target: [suggestions.agentId, suggestions.sourceRef] })
+          .returning({ id: suggestions.id })
+      : [];
     const message = await persistMessage(txDb, {
       conversationId,
       ...(input.taskId ? { taskId: input.taskId } : {}),
@@ -941,7 +973,13 @@ export async function postOwnerNoticeWithDecisionFence(
         : {}),
       role: 'assistant',
       origin: 'assistant',
-      parts: [{ type: 'text', text: input.text }, ...(input.extraParts ?? [])],
+      parts: [
+        { type: 'text', text: input.text },
+        ...(input.extraParts ?? []),
+        ...(handoff && createdHandoff
+          ? [householdHandoffNoticePart(handoff, createdHandoff.id)]
+          : []),
+      ],
       text: input.text,
     });
     for (const candidate of securityIncidentsToCheck) {
@@ -983,7 +1021,12 @@ export async function postOwnerNoticeWithDecisionFence(
       });
     }
     if (!message) throw new Error('Briefing publication could not be verified');
-    return { status: 'posted', conversationId, messageId: message.id } as const;
+    return {
+      status: 'posted',
+      conversationId,
+      messageId: message.id,
+      ...(createdHandoff ? { householdHandoffPublished: true } : {}),
+    } as const;
   });
 }
 
