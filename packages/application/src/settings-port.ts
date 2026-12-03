@@ -7,7 +7,11 @@ import type {
   ScheduleRepository,
   SettingsRepository,
 } from '@assistant/persistence';
-import { reminderScheduleIsActive, reminderScheduleTemplate } from '@assistant/persistence';
+import {
+  reminderScheduleIsActive,
+  reminderScheduleTemplate,
+  SAVED_NEWS_SEARCH,
+} from '@assistant/persistence';
 
 export interface QuietHoursSettings extends QuietHoursWindow {
   timezone: string;
@@ -154,7 +158,10 @@ export function createSettingsFacade(
       return {
         agent,
         schedules: scheduleRows.filter(
-          (row) => !row.name.startsWith('goal:') && !row.name.startsWith('reminder:'),
+          (row) =>
+            row.name !== SAVED_NEWS_SEARCH &&
+            !row.name.startsWith('goal:') &&
+            !row.name.startsWith('reminder:'),
         ),
         reminders: reminderSchedules.filter(reminderScheduleIsActive).map((row) => {
           const template = reminderScheduleTemplate(row.taskTemplate);

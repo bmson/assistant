@@ -27,7 +27,7 @@ export function feedResponse(
   };
 }
 
-const serviceSecret = 'synthetic-d11-briefing-service-secret';
+export const serviceSecret = 'synthetic-d11-briefing-service-secret';
 const internalEndpoint = `${origin}/api/internal/briefing-news`;
 const newsFields = {
   topics: 'Robotics',
@@ -38,6 +38,7 @@ const newsFields = {
 export async function qualifyScheduledNews(input: {
   fixture: { get: ReturnType<typeof vi.fn>; omitFeeds: boolean };
   ownerSecret: string;
+  deps: import('../../../agent/src/deps').AgentDeps;
   driver: 'postgres' | 'firestore';
   db: import('@assistant/db').Db | null;
   store: InstallationStore | null;
@@ -51,9 +52,8 @@ export async function qualifyScheduledNews(input: {
   savedRevision(): Promise<string>;
   resetConfig(): void;
 }) {
-  const { db, store, agentId, act, savedRevision, fixture, ownerSecret } = input;
+  const { db, store, agentId, act, savedRevision, fixture, ownerSecret, deps } = input;
   const [
-    { buildDeps },
     { executeAgentTask },
     { runScheduleBatch },
     postgres,
@@ -63,7 +63,6 @@ export async function qualifyScheduledNews(input: {
     { ResponseCards, responseCardPayloads, rendersAllCards },
     { eq },
   ] = await Promise.all([
-    import('../../../agent/src/deps'),
     import('../../../agent/src/task-runner'),
     import('@assistant/core/workflow/schedules'),
     import('@assistant/db'),
@@ -73,15 +72,6 @@ export async function qualifyScheduledNews(input: {
     import('../chat/[id]/response-card'),
     import('drizzle-orm'),
   ]);
-
-  vi.stubEnv('WEB_URL', origin);
-  vi.stubEnv('NEWS_BRIEFING_SERVICE_SECRET', serviceSecret);
-  vi.stubEnv('AUTH_SECRET', '');
-  input.resetConfig();
-  const deps = buildDeps();
-  expect(deps.config.AUTH_SECRET).toBe('');
-  vi.stubEnv('AUTH_SECRET', ownerSecret);
-  input.resetConfig();
 
   const tasks = deps.persistence?.tasks;
   const notices = deps.persistence?.ownerNotices;

@@ -6,6 +6,7 @@ import {
   createPostgresTaskRepository,
 } from '@assistant/db';
 import type { CostRepository, ToolCallEffectOutcome } from '@assistant/persistence';
+import { SAVED_NEWS_SEARCH } from '@assistant/persistence';
 import type { ModelMessage } from 'ai';
 import { hashCallbackToken } from '../../browse.js';
 import { PROMPT_VERSION } from '../../chat.js';
@@ -419,6 +420,20 @@ export async function runCodeJobPhase(
   const { db, router } = deps;
   const lease = task;
   const job = codeJobName(task);
+  if (job === SAVED_NEWS_SEARCH) {
+    const result = (await deps.savedNewsSearch?.(lease)) ?? 'unavailable';
+    const summary = {
+      inactive: 'Saved news search inactive.',
+      unavailable: 'Saved news source unavailable.',
+      'no-result': 'Saved news search returned no public article.',
+      read: 'Read one article from the saved news search.',
+    }[result];
+    const completed = await completeTask(deps.persistence?.tasks ?? db, lease, {
+      status: 'done',
+      progress: summary,
+    });
+    return completed ? { outcome: 'done', detail: summary } : LOST_LEASE;
+  }
   if (job) {
     const outcome = await runCodeJob(
       {
