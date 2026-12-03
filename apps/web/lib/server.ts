@@ -485,7 +485,7 @@ export async function getCallsPorts(): Promise<CallsPorts> {
 }
 
 /** Bound to the installation's direct inbox. Household and personal source connections stay separate. */
-export async function getRelationshipCadence() {
+export async function getRelationshipCadence(expectedOwnerId?: string) {
   const config = loadConfig();
   const calendarEnabled = Boolean(googleCalendarOAuthConfig(config));
   const textSource = syntheticTextReceiptSource({
@@ -497,7 +497,10 @@ export async function getRelationshipCadence() {
   const enabled =
     config.EMAIL_INGEST_MODE === 'direct' && config.ASSISTANT_MODULES.includes('google');
   if (config.PERSISTENCE_DRIVER === 'firestore') {
-    if (validateAgentPersistenceConfig(config).length)
+    if (
+      (expectedOwnerId !== undefined && config.FIRESTORE_AGENT_ID !== expectedOwnerId) ||
+      validateAgentPersistenceConfig(config).length
+    )
       throw new Error('Relationship cadence persistence is unavailable');
     return createFirestoreRelationshipCadenceRepository(
       getFirestoreInstallationStore(),
@@ -510,7 +513,7 @@ export async function getRelationshipCadence() {
   const db = getDb();
   return createPostgresRelationshipCadenceRepository(
     db,
-    await assertPostgresInstallationOwner(db),
+    await assertPostgresInstallationOwner(db, expectedOwnerId),
     enabled,
     calendarEnabled,
     textSource,

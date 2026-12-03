@@ -604,6 +604,22 @@ private struct PersonOpenItemsScreen: View {
                         }
                         if items.hasMore { Text("Showing the 30 most recently updated open commitments.") }
                     }
+                    if let suggestion = items.reconnect?.suggestion {
+                        Section("Reconnect") {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Consider getting back in touch.")
+                                let days = suggestion.reconnectEveryDays
+                                Text(days == 1 ? "Your reconnect interval is 1 day." : "Your reconnect interval is \(days) days.")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .accessibilityIdentifier("assistant.person.reconnectSuggestion")
+                        }
+                    } else if items.reconnect?.state == .unavailable {
+                        Section("Reconnect") {
+                            Text("Reconnect suggestions are unavailable.")
+                        }
+                    }
                 case .failure:
                     Text("This person’s open items are unavailable.")
                     Button("Try again") { Task { await load() } }

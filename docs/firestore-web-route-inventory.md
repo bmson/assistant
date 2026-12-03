@@ -57,6 +57,7 @@ confirmed occasions, and dated open commitments. Each source reports its coverag
 On iOS, People → Open items uses `GET /api/mobile/v1/memory/commitments?personId=<UUID>`.
 The owner links or unlinks saved commitments through the existing POST handler.
 The read uses the selected People ID and the existing owner-visible commitment rules.
+It also reads the current opt-in weekly reconnect suggestion through the existing People repository.
 
 ## September 26 snapshot
 
