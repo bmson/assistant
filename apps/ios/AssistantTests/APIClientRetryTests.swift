@@ -8547,10 +8547,10 @@ extension APIClientRetryTests {
         let statusPath = "/api/mobile/v1/chat/status"
         let turns = [
             ("How many steps did I take yesterday, and how was my heart rate?",
-             "I don’t have access to yesterday’s step count or heart-rate data.",
+             "I don’t have access to yesterday’s step count or heart-rate data. This assistant doesn’t connect directly to Apple Health. If you have a compatible MCP server for these readings, you can add it under Connected tools in web Settings or iPhone More.",
              "33333333-3333-4333-8333-333333333333"),
             ("And today?",
-             "I don’t have access to today’s step count or heart-rate data.",
+             "I don’t have access to today’s step count or heart-rate data. This assistant doesn’t connect directly to Apple Health. If you have a compatible MCP server for these readings, you can add it under Connected tools in web Settings or iPhone More.",
              "44444444-4444-4444-8444-444444444444"),
         ]
         StubURLProtocol.prime([], paths: [
