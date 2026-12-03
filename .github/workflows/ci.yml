@@ -134,6 +134,8 @@ jobs:
         run: pnpm exec turbo typecheck --concurrency=1 --log-order=stream
       - name: Typecheck repository scripts
         run: pnpm exec tsc --noEmit -p scripts/tsconfig.json --extendedDiagnostics
+      - name: Typecheck cross-app proactive replay
+        run: pnpm exec tsc --noEmit -p scripts/proactive-replay/tsconfig.json
       - run: pnpm test
       - name: Qualify PostgreSQL native owner-editor recovery adapter
         timeout-minutes: 8
