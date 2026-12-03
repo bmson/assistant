@@ -28,6 +28,7 @@ import {
   type BirthdayGiftReference,
   type BriefingInputs,
   type BriefingRunOutcome,
+  birthdayGiftPlanOrigin,
   birthdayGiftTarget,
   briefingDeliveryFromSource,
   type CalendarOccurrenceIdentity,
@@ -1384,18 +1385,21 @@ export async function runBriefing(
       row.sourceRef.startsWith('booking:') ||
       bookingMailIds.has(row.sourceRef.split(':payment_due:', 1)[0] ?? '');
     const hasBookingSuggestion = openSuggestionRows.some(isBookingSuggestion);
-    let openSuggestions = openSuggestionRows.map((row) =>
-      isBookingSuggestion(row)
-        ? {
-            ...row,
-            summary: row.bookingCancellation
-              ? 'Review a booking cancellation'
-              : row.sourceRef.startsWith('booking:')
-                ? 'Review a booking calendar suggestion'
-                : 'Review a booking payment reminder',
-          }
-        : row,
-    );
+    // Birthday gift plans are presented alongside their private gift card.
+    let openSuggestions = openSuggestionRows
+      .filter((row) => row.origin !== birthdayGiftPlanOrigin)
+      .map((row) =>
+        isBookingSuggestion(row)
+          ? {
+              ...row,
+              summary: row.bookingCancellation
+                ? 'Review a booking cancellation'
+                : row.sourceRef.startsWith('booking:')
+                  ? 'Review a booking calendar suggestion'
+                  : 'Review a booking payment reminder',
+            }
+          : row,
+      );
     const securityCandidates = await emailSync.listSecurityAttentionCandidates(
       agent.id,
       MAX_SECURITY_INCIDENTS,
