@@ -40,6 +40,11 @@ export async function GET(
   if (!(await isMobileAuthed(request))) return mobileUnauthorized();
   const { id } = await params;
   if (!UUID_RE.test(id)) return mobileJson({ error: 'invalid person id' }, { status: 400 });
+  const query = new URL(request.url).searchParams;
+  if (query.get('view') === 'agenda') {
+    const { readMobilePersonAgenda } = await import('@/lib/mobile-person-agenda');
+    return readMobilePersonAgenda(request, id, query);
+  }
   const now = new Date();
   const config = loadConfig();
   if (config.PERSISTENCE_DRIVER === 'firestore') {
