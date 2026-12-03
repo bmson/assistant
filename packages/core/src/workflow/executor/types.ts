@@ -20,6 +20,7 @@ import type { WorkspaceReader } from '../../memory/import.js';
 import type { CodeJobOutcome, ReminderSportsScoreboardReader } from '../../memory/jobs.js';
 import type { ModelRouter } from '../../model-router/router.js';
 import type { EveningCalendarReader } from '../../proactive/evening-calendar.js';
+import type { EveningDeliveryReader } from '../../proactive/evening-look-ahead.js';
 import type { ThanksgivingPackSources } from '../../proactive/thanksgiving-pack.js';
 import type {
   BriefingCalendarReader,
@@ -185,6 +186,8 @@ export interface ExecutorDeps {
   eveningCalendarReader?: EveningCalendarReader;
   /** Compose the staged D5 weather path into the default Evening look-ahead. */
   eveningWeatherHandoff?: boolean;
+  /** Supplied when the deterministic evening delivery producer is composed. */
+  eveningDeliveryReader?: EveningDeliveryReader;
   emailThreadReader?: EmailThreadHeadReader;
   repairRepositoryReader?: RepairRepositoryReader;
   renewalDigestJob?: (task: TaskRow) => Promise<CodeJobOutcome>;

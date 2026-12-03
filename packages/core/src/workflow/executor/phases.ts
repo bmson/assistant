@@ -440,6 +440,7 @@ export async function runCodeJobPhase(
       await runEveningLookAhead(
         {
           calendarReader: deps.eveningCalendarReader,
+          deliveryReader: deps.eveningDeliveryReader,
           executionContext:
             deps.persistence?.executionContext ?? createPostgresExecutionContextRepository(db),
           ownerContext: deps.persistence?.ownerContext ?? createPostgresOwnerContextRepository(db),

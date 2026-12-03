@@ -8,7 +8,13 @@ export interface BriefingDelivery {
   ingestId: string;
   momentKey: string;
   deliveryDate: string;
+  previousDeliveryDate?: string;
   shipmentReference: string;
+}
+
+export function deliveryDateWindow(date: string) {
+  const from = new Date(deliveryDayKey(date));
+  return { date, from, to: new Date(from.getTime() + 86_400_000) };
 }
 
 /** Civil delivery keys have no timezone offset. The briefing clock does. */
@@ -21,8 +27,7 @@ export function deliveryMorning(now: Date, timeZone: string) {
   const [date, time] = local.split(' ');
   // The ordinary briefing runs at 07:45 and an owner wake can advance it to 04:00.
   if (!date || !time || time < '04:00' || time >= '12:00') return null;
-  const from = new Date(deliveryDayKey(date));
-  return { date, from, to: new Date(from.getTime() + 86_400_000) };
+  return deliveryDateWindow(date);
 }
 
 /** Bind the active delivery signal to its admitted, still-available sender evidence. */
@@ -33,6 +38,7 @@ export function briefingDeliveryFromSource(
   agentId: string,
   deliveryDate: string,
   now: Date,
+  purpose: 'morning' | 'evening' = 'morning',
 ): BriefingDelivery | null {
   if (
     signal.kind !== 'delivery' ||
@@ -54,6 +60,15 @@ export function briefingDeliveryFromSource(
     !row.emailContentProvenance
   )
     return null;
+  if (purpose === 'evening') {
+    const status = row.obligationStatus ?? 'unknown';
+    if (
+      status !== 'unknown' &&
+      status !== 'open' &&
+      !(status === 'snoozed' && row.obligationSnoozedUntil && row.obligationSnoozedUntil <= now)
+    )
+      return null;
+  }
   const match = extractDeliveryEmailEvidence(canonicalText, row.emailContentProvenance);
   if (
     !match ||
@@ -70,6 +85,7 @@ export function briefingDeliveryFromSource(
     ingestId: row.id,
     momentKey: `delivery-today:${row.channelMessageId}`,
     deliveryDate,
+    ...(match.previousDeliveryDate ? { previousDeliveryDate: match.previousDeliveryDate } : {}),
     shipmentReference: match.shipmentReference,
   };
 }
@@ -84,6 +100,7 @@ export function sameBriefingDelivery(
     actual.ingestId === expected.ingestId &&
     actual.momentKey === expected.momentKey &&
     actual.deliveryDate === expected.deliveryDate &&
+    actual.previousDeliveryDate === expected.previousDeliveryDate &&
     actual.shipmentReference === expected.shipmentReference
   );
 }
