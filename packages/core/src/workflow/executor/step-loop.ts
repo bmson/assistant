@@ -6,6 +6,7 @@ import {
   createPostgresSkillLibraryRepository,
   suggestions,
 } from '@assistant/db';
+import { hasEveningCommitmentCheck } from '@assistant/persistence';
 import type { ModelMessage } from 'ai';
 import { and, eq } from 'drizzle-orm';
 import { hashCallbackToken } from '../../browse.js';
@@ -5005,7 +5006,9 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
           text: '',
           progress: isScheduledGoalCheck(task)
             ? 'Goal check completed; no material update to report.'
-            : 'Arrival observation completed; no useful notice to send.',
+            : hasEveningCommitmentCheck(task)
+              ? 'Evening check completed.'
+              : 'Arrival observation completed; no useful notice to send.',
           terminalStatus: 'done',
           outcome: 'done',
           contractBlocked: false,
