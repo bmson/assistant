@@ -2,6 +2,7 @@ import {
   createPostgresAuditInvestigationRepository,
   createPostgresExecutionContextRepository,
   createPostgresMessageRepository,
+  createPostgresScheduleRepository,
   createPostgresSelfRepairRepository,
   createPostgresTaskRepository,
   type Db,
@@ -267,6 +268,43 @@ function reminderMessageParts(taskId: string, reminderText: string): unknown[] {
       },
     },
   ];
+}
+
+export async function runScheduledEveningWeather(
+  deps: {
+    db: Db;
+    persistence?: ExecutionPersistence;
+    outdoorCalendarReader?: OutdoorCalendarReader;
+    outdoorVenue?: OutdoorVenueDependencies;
+  },
+  task: { id: string; agentId: string; trigger: unknown },
+  origin: 'd5' | 'look-ahead' = 'd5',
+): Promise<string> {
+  const notices = deps.persistence?.ownerNotices;
+  if (deps.persistence?.driver === 'firestore' && (!notices || !deps.persistence.schedules))
+    throw new Error('Weather impact owner notice storage is unavailable');
+  const noticeStore = notices ?? deps.db;
+  return runWeatherImpactEvening(
+    {
+      executionContext:
+        deps.persistence?.executionContext ?? createPostgresExecutionContextRepository(deps.db),
+      schedules: deps.persistence?.schedules ?? createPostgresScheduleRepository(deps.db),
+      outdoorCalendarReader: deps.outdoorCalendarReader,
+      outdoorVenue: deps.outdoorVenue,
+      notices: {
+        observationFence: (agentId) => ownerNoticeObservationFence(noticeStore, agentId),
+        readBriefingPublication: (agentId, taskId) => {
+          if (!notices) return readPostgresSavedBriefing(deps.db, agentId, taskId);
+          if (!notices.readBriefingPublication)
+            throw new Error('Weather impact readback is unavailable');
+          return notices.readBriefingPublication(agentId, taskId);
+        },
+        postWithDecisionFence: (input) => postOwnerNoticeWithDecisionFence(noticeStore, input),
+      },
+    },
+    task,
+    origin,
+  );
 }
 
 export async function runCodeJob(
@@ -653,29 +691,7 @@ export async function runCodeJob(
     case 'weather-impact.evening': {
       if (!isCodeJobEnabled(job)) return { done: true, summary: 'Weather impact: disabled' };
       await deps.heartbeat?.();
-      const notices = deps.persistence?.ownerNotices;
-      if (deps.persistence?.driver === 'firestore' && !notices)
-        throw new Error('Weather impact owner notice storage is unavailable');
-      const noticeStore = notices ?? deps.db;
-      const summary = await runWeatherImpactEvening(
-        {
-          executionContext:
-            deps.persistence?.executionContext ?? createPostgresExecutionContextRepository(deps.db),
-          outdoorCalendarReader: deps.outdoorCalendarReader,
-          outdoorVenue: deps.outdoorVenue,
-          notices: {
-            observationFence: (agentId) => ownerNoticeObservationFence(noticeStore, agentId),
-            readBriefingPublication: (agentId, taskId) => {
-              if (!notices) return readPostgresSavedBriefing(deps.db, agentId, taskId);
-              if (!notices.readBriefingPublication)
-                throw new Error('Weather impact readback is unavailable');
-              return notices.readBriefingPublication(agentId, taskId);
-            },
-            postWithDecisionFence: (input) => postOwnerNoticeWithDecisionFence(noticeStore, input),
-          },
-        },
-        task,
-      );
+      const summary = await runScheduledEveningWeather(deps, task);
       return { done: true, summary };
     }
     case 'renewal.digest': {

@@ -43,6 +43,8 @@ import {
   eveningPublicationKey,
   eveningScheduleIsCurrent,
   eveningSourceIds,
+  eveningWeatherMomentKey,
+  eveningWeatherScheduleIsCurrent,
   groundedBillMorning,
   householdHandoffAction,
   householdHandoffNoticePart,
@@ -833,6 +835,58 @@ export async function postOwnerNoticeWithDecisionFence(
           return stale;
       }
     }
+    const weather = input.eveningWeather;
+    const weatherKeys =
+      weather?.occurrences.map((id) => eveningWeatherMomentKey(weather.tomorrow, id)) ?? [];
+    if (weather && weatherKeys.length) {
+      const [owner] = await tx
+        .select({ timezone: agents.timezone })
+        .from(agents)
+        .where(eq(agents.id, input.agentId));
+      const current = await tx
+        .select()
+        .from(schedules)
+        .where(
+          and(
+            eq(schedules.agentId, input.agentId),
+            inArray(schedules.id, [weather.scheduleId, weather.weatherScheduleId]),
+          ),
+        )
+        .for('share');
+      const currentWeather = current.find(({ id }) => id === weather.weatherScheduleId);
+      const currentLookAhead = current.find(({ id }) => id === weather.scheduleId);
+      const existing = await tx
+        .select({ key: proactiveMoments.momentKey })
+        .from(proactiveMoments)
+        .where(
+          and(
+            eq(proactiveMoments.agentId, input.agentId),
+            inArray(proactiveMoments.momentKey, weatherKeys),
+          ),
+        );
+      const seen = new Set(existing.map(({ key }) => key));
+      const inactiveWeatherOccurrences =
+        owner &&
+        eveningWeatherScheduleIsCurrent(
+          weather,
+          input.agentId,
+          owner.timezone,
+          new Date(),
+          currentWeather,
+          currentLookAhead,
+        )
+          ? weather.occurrences.filter((id) =>
+              seen.has(eveningWeatherMomentKey(weather.tomorrow, id)),
+            )
+          : [...weather.occurrences];
+      if (inactiveWeatherOccurrences.length)
+        return {
+          status: 'stale',
+          inactiveSuggestionSourceRefs: [],
+          inactiveSecurityIncidents: [],
+          inactiveWeatherOccurrences,
+        };
+    }
     const inactiveSuggestionSourceRefs: string[] = [];
     const pendingSuggestionWindows: Array<{
       sourceRef: string;
@@ -1097,6 +1151,18 @@ export async function postOwnerNoticeWithDecisionFence(
           summary: 'Delivery expected today',
           pinged: false,
           deliveredAt: input.now,
+        })),
+      );
+    }
+    if (weatherKeys.length) {
+      await tx.insert(proactiveMoments).values(
+        weatherKeys.map((momentKey) => ({
+          agentId: input.agentId,
+          kind: 'weather-impact',
+          momentKey,
+          summary: 'Evening weather impact',
+          pinged: false,
+          deliveredAt: publicationNow,
         })),
       );
     }
