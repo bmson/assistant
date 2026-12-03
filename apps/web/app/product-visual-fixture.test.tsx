@@ -647,6 +647,8 @@ vi.mock('@assistant/application/tasks', () => ({
 }));
 vi.mock('@/lib/task-activity', () => ({
   listTaskActivity: async () => data().activity,
+  getActivityPlanReviewDismissals: async () =>
+    state.empty ? { eligible: 0, dismissed: 0 } : { eligible: 2, dismissed: 1 },
   getTaskActivityDetail: async () => data().task,
 }));
 vi.mock('@/lib/workspace-reviews', () => ({
@@ -1020,6 +1022,12 @@ it.each(fixtureStates)(
       searchParams: Promise.resolve(page.query ?? {}),
     });
     const html = renderToString(await fixtureLayout(child));
+    if (page.productName === 'activity') {
+      expect(html).toContain('Plan needs review suggestions');
+      expect(html).toContain(
+        page.empty ? 'No linked suggestions in the last 24 hours.' : '1 of 2 dismissed',
+      );
+    }
     if (page.productName === 'spending-request') {
       expect(html).toContain('Review spending request');
       expect(html).toContain('href="/costs"');
