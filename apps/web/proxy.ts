@@ -114,6 +114,13 @@ export function proxy(request: NextRequest) {
   // authenticates its owner before any configured-owner read.
   if (memoryBrowsePage && !memoryBrowseRead)
     return Response.json({ error: 'Memory browsing is read-only.' }, { status: 405 });
+  if (path === '/api/people/family-occasions')
+    return request.method === 'POST'
+      ? NextResponse.next()
+      : Response.json(
+          { error: 'Method not allowed.' },
+          { status: 405, headers: { Allow: 'POST' } },
+        );
   // These exact adapters enforce owner, origin, session, signed issuance and
   // transactional receipt authority themselves. No prefix/action dispatch.
   if (
@@ -206,7 +213,7 @@ export function proxy(request: NextRequest) {
   const securityReviewIdPath = /^\/api\/mobile\/v1\/security-reviews\/([^/]+)$/;
   if (
     path.startsWith('/api/auth/') ||
-    (path === '/api/oauth/google-calendar/callback' && request.method === 'GET') ||
+    (path === '/api/oauth/google-calendar/callback' && ['GET', 'POST'].includes(request.method)) ||
     (path === '/api/oauth/mcp/callback' && request.method === 'GET') ||
     (/^\/api\/mobile\/v1\/mcp\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/oauth$/i.test(
       path,

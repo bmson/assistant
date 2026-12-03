@@ -5,6 +5,7 @@ import {
   createPostgresExecutionContextRepository,
   createPostgresPulseAdmissionRepository,
   type Db,
+  emailBookingOccurrences,
   emailIngest,
   emailIngestReadableSql,
   notificationPrefs,
@@ -16,6 +17,7 @@ import {
 } from '@assistant/db';
 import {
   admittedBillEmailEvidence,
+  billDueMomentKey,
   calendarRecoveryFact,
   calendarRecoveryHash,
   commitmentDueMomentKey,
@@ -25,6 +27,8 @@ import {
   notificationDeliveryKey,
   ownerLocalDay,
   PULSE_BILL_DISCOVERY_LIMIT,
+  PULSE_TRIP_BOOKING_SCAN_LIMIT,
+  type PulseBookingSourceFence,
   type PulseCalendarSnapshot,
   type PulseEmailSourceFence,
   type PulseMail,
@@ -79,6 +83,8 @@ import { resolveCalendarWindow } from './calendar-resolution.js';
 import { type EventSalience, salientEvents } from './calendar-salience.js';
 import { isFlightLikeCalendarEvent } from './flight-calendar.js';
 import { type ProactiveNotifier, pingOwner } from './notify.js';
+import { type ThanksgivingPackSources, thanksgivingPackMoment } from './thanksgiving-pack.js';
+import { tripPackMoment } from './trip-pack.js';
 
 /**
  * The pulse: the assistant noticing things during the day.
@@ -166,6 +172,8 @@ export type PulseMomentKind =
   | 'bill-due'
   | 'commitment-due'
   | 'situation-change'
+  | 'thanksgiving-pack'
+  | 'trip-pack'
   | 'calendar-unverified'
   | 'calendar-cancelled'
   | 'calendar-moved'
@@ -230,7 +238,8 @@ export interface PulseMoment {
   /** Grounded presentation for chat; text remains the push and compatibility fallback. */
   card: ResponseCard;
   /** An optional proposal to attach, promoted only if the owner accepts it. */
-  suggestion?: { summary: string; proposedAction: string; sourceRef: string };
+  suggestion?: { summary: string; proposedAction: string; sourceRef: string; expiresAt?: Date };
+  bookingSource?: PulseBookingSourceFence;
   securityIncident?: { id: string; revision: number };
   emailSource?: PulseEmailSourceFence;
 }
@@ -349,6 +358,7 @@ export async function persistNextPulseMoment(
       },
       ...(moment.securityIncident ? { securityIncident: moment.securityIncident } : {}),
       ...(moment.emailSource ? { emailSource: moment.emailSource } : {}),
+      ...(moment.bookingSource ? { bookingSource: moment.bookingSource } : {}),
       notice: {
         text: moment.text,
         extraParts: [{ type: 'data-card', data: { ...moment.card, timeZone: input.timeZone } }],
@@ -359,8 +369,9 @@ export async function persistNextPulseMoment(
               summary: moment.suggestion.summary.slice(0, 500),
               proposedAction: moment.suggestion.proposedAction.slice(0, 2000),
               sourceRef: moment.suggestion.sourceRef,
-              origin: 'pulse',
-              expiresAt: new Date(input.now.getTime() + 7 * 24 * 3600_000),
+              origin: moment.kind === 'trip-pack' ? 'trip-pack' : 'pulse',
+              expiresAt:
+                moment.suggestion.expiresAt ?? new Date(input.now.getTime() + 7 * 24 * 3600_000),
             },
           }
         : {}),
@@ -863,7 +874,7 @@ export function mailMoment(
       day: 'numeric',
       year: 'numeric',
     }).format(new Date(`${invoice.dueDate}T00:00:00Z`));
-    const invoiceKey = `bill-due:${invoice.identity}`;
+    const invoiceKey = billDueMomentKey(invoice.identity);
     return {
       kind: 'bill-due',
       key: invoiceKey,
@@ -1252,6 +1263,19 @@ export function postgresPulseRepository(db: Db): PulseRepository {
         .set({ pinged })
         .where(and(eq(proactiveMoments.id, momentId), eq(proactiveMoments.agentId, _agentId)));
     },
+    async tripBookings(agentId) {
+      const rows = await db
+        .select()
+        .from(emailBookingOccurrences)
+        .where(
+          and(
+            eq(emailBookingOccurrences.agentId, agentId),
+            eq(emailBookingOccurrences.sourceAuthenticated, true),
+          ),
+        )
+        .limit(PULSE_TRIP_BOOKING_SCAN_LIMIT + 1);
+      return rows.length > PULSE_TRIP_BOOKING_SCAN_LIMIT ? null : rows;
+    },
     situationPacks: (agentId) => listSituationPacks(db, agentId),
   };
 }
@@ -1259,6 +1283,7 @@ export function postgresPulseRepository(db: Db): PulseRepository {
 export interface PulseDeps {
   db: Db;
   calendarReader?: BriefingCalendarReader;
+  thanksgivingPackSources?: ThanksgivingPackSources;
   calendarEventReader?: CalendarEventReader;
   emailThreadReader?: EmailThreadHeadReader;
   notifyOwner?: ProactiveNotifier;
@@ -1325,7 +1350,10 @@ export async function runPulse(
   const store = deps.persistence?.pulse ?? postgresPulseRepository(db);
 
   return withSpan('proactive.pulse', {}, async () => {
-    let agent: Pick<Awaited<ReturnType<typeof getAgent>>, 'id' | 'name' | 'email' | 'timezone'>;
+    let agent: Pick<
+      Awaited<ReturnType<typeof getAgent>>,
+      'id' | 'name' | 'email' | 'timezone' | 'locale'
+    >;
     if (context) {
       if (!opts.agentId) throw new Error('pulse: portable runs need the task owner');
       const owner = await context.getAgent(opts.agentId);
@@ -1509,8 +1537,24 @@ export async function runPulse(
       .filter(
         (moment): moment is PulseMoment => moment !== null && !seenPackChanges.has(moment.key),
       );
+    const thanksgivingPack = await (deps.thanksgivingPackSources
+      ? thanksgivingPackMoment(deps.thanksgivingPackSources, agent, now).catch(() => {
+          console.error('pulse: Thanksgiving planning sources unavailable');
+          return null;
+        })
+      : null);
+    const bookings = await store.tripBookings?.(agent.id).catch(() => {
+      console.error('pulse: trip booking evidence unavailable');
+      return null;
+    });
+    const tripPacks = (bookings ?? []).flatMap((booking) => {
+      const moment = tripPackMoment(booking, agent.id, agent.timezone, now);
+      return moment ? [moment] : [];
+    });
     const candidates: PulseMoment[] = [
       ...packMoments,
+      ...tripPacks,
+      ...(thanksgivingPack ? [thanksgivingPack] : []),
       ...eventLeadMoments(salient, now, rankingDedupeV2),
       ...changedCalendarMoments,
       ...mail.map((row) => ({
@@ -1556,6 +1600,8 @@ export async function runPulse(
     result.delivered = moment.kind;
     acknowledgedCalendarKeys.add(moment.key);
     await saveCalendarSnapshot();
+    // A planning proposal belongs in the conversation without an interrupt.
+    if (moment.kind === 'thanksgiving-pack' || moment.kind === 'trip-pack') return result;
     result.pinged = await pingOwner(deps.notifyOwner, {
       deliveryKey: notificationDeliveryKey('pulse-notice', moment.key),
       conversationId,

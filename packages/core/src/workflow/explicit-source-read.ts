@@ -9,6 +9,8 @@ import {
   explicitCalendarPages,
   explicitSourceEvidence,
   gmailSearchThreadIds,
+  matchesGmailScope,
+  metadataDateOverlapsWindow,
   type PersonalReadRequest,
   type ReadToolEvidence,
 } from './read-intent.js';
@@ -92,10 +94,11 @@ export function explicitSourceCoverage(
           );
         });
     if (child.explicitSource === 'mail') {
-      const searchPages = boundedMailSearchPages(child, evidence);
+      const scoped = evidence.filter((row) => matchesGmailScope(child, row));
+      const searchPages = boundedMailSearchPages(child, scoped);
       const ids = gmailSearchThreadIds(rows, child);
       const full = new Set(
-        compoundTripCompleteSourceThreads(child, evidence).map((row) => object(row.args)?.threadId),
+        compoundTripCompleteSourceThreads(child, scoped).map((row) => object(row.args)?.threadId),
       );
       complete =
         searchPages.length === rows.length &&
@@ -187,9 +190,10 @@ function assessExplicitReadSources(
       );
     }
     if (child.explicitSource === 'mail') {
-      const messages = compoundTripSourceMessages(child, evidence);
+      const scoped = evidence.filter((row) => matchesGmailScope(child, row));
+      const messages = compoundTripSourceMessages(child, scoped);
       const receivedIds = new Set(
-        compoundTripCompleteSourceThreads(child, evidence).flatMap((row) => {
+        compoundTripCompleteSourceThreads(child, scoped).flatMap((row) => {
           const messages = object(row.result)?.messages;
           return Array.isArray(messages)
             ? messages.map((message) => string(object(message)?.messageId)).filter(Boolean)
@@ -201,18 +205,43 @@ function assessExplicitReadSources(
           'mail',
           'Retrieved mail exceeded the source assessment limits; some messages were not assessed.',
         );
-      if (messages.length > 6)
+      const matching = child.mailEventWindow
+        ? messages.flatMap((row) => {
+            const text = row.text
+              .split(/\n+|(?<=[.!?])\s+/u)
+              .filter((line) => !/^\s*>/u.test(line))
+              .filter((line) =>
+                metadataDateOverlapsWindow(
+                  line,
+                  child.mailEventWindow,
+                  child.timeZone,
+                  row.receivedAt,
+                ),
+              )
+              .join('\n');
+            if (text) return [{ ...row, text }];
+            return metadataDateOverlapsWindow(
+              row.subject,
+              child.mailEventWindow,
+              child.timeZone,
+              row.receivedAt,
+            )
+              ? [{ ...row, text: '' }]
+              : [];
+          })
+        : messages;
+      if (matching.length > 6)
         unassessed(
           'mail',
-          `${messages.length - 6} retrieved mail messages exceeded the six-message synthesis limit and were not assessed.`,
+          `${matching.length - 6} retrieved mail messages exceeded the six-message synthesis limit and were not assessed.`,
         );
-      if (messages.slice(0, 6).some((row) => row.text.length > 4000))
+      if (matching.slice(0, 6).some((row) => row.text.length > 4000))
         unassessed(
           'mail',
           'Retrieved mail content exceeded the 4,000-character synthesis limit; trimmed content was not assessed.',
         );
       sources.push(
-        ...messages.slice(0, 6).map((row) => ({
+        ...matching.slice(0, 6).map((row) => ({
           key: `mail:${row.threadId}:${row.messageId}`,
           body: row.text.slice(0, 4000),
           label: row.subject || 'Booking email',
@@ -227,7 +256,14 @@ function assessExplicitReadSources(
           const event = object(raw);
           const id = string(event?.eventId);
           const calendarId = string(event?.calendarId);
-          if (!event || !id || !calendarId) continue;
+          if (
+            !event ||
+            !id ||
+            !calendarId ||
+            (child.calendarIds && !child.calendarIds.includes(calendarId)) ||
+            (request.schoolRead && event.status === 'cancelled')
+          )
+            continue;
           const start = string(event.start);
           const end = string(event.end);
           // Provider search bounds alone do not license an out-of-window event.
@@ -249,7 +285,7 @@ function assessExplicitReadSources(
               'calendar',
               'A returned calendar event had no valid source interval and could not be placed in the requested window.',
             );
-            if (index < 50) {
+            if (index < 50 && !request.schoolRead) {
               const body = [
                 string(event.summary),
                 `Source identity: calendar ${calendarId}, event ${id}`,
@@ -472,8 +508,12 @@ function calendarLocalLabel(
   interval: { start: number; end: number },
   timeZone?: string,
 ): string {
-  if (event.allDay === true || /^\d{4}-\d{2}-\d{2}$/u.test(string(event.start)))
-    return `All-day source dates (end exclusive): ${string(event.start)}–${string(event.end)} (${string(event.calendarTimeZone)})`;
+  if (/^\d{4}-\d{2}-\d{2}$/u.test(string(event.start))) {
+    const first = string(event.start);
+    const afterLast = Date.parse(`${string(event.end)}T00:00:00Z`);
+    const last = new Date(afterLast - 86_400_000).toISOString().slice(0, 10);
+    return first === last ? `${first} (all day)` : `${first} through ${last} (all day)`;
+  }
   if (!timeZone) return '';
   try {
     const format = new Intl.DateTimeFormat('en-US', {
@@ -643,11 +683,79 @@ function bookingReference(quote: string, identity: string): boolean {
 }
 
 /** Answer first, clickable server-bound citations, then explicit unresolved work and coverage. */
+function datedSourceResponse(request: PersonalReadRequest, evidence: readonly ReadToolEvidence[]) {
+  if (request.temporalIssue) return { text: request.temporalIssue, blocked: true };
+  const coverage = explicitSourceCoverage(request, evidence);
+  const sources = explicitReadSources(request, evidence);
+  const lines: string[] = [];
+  for (const item of coverage) {
+    if (item.source !== 'calendar' && item.source !== 'mail') continue;
+    const calendar = item.source === 'calendar';
+    const sourceLabel = calendar
+      ? 'School calendar'
+      : request.schoolRead
+        ? 'School email'
+        : 'Email';
+    const checked = sources.filter((source) => source.key.startsWith(`${item.source}:`));
+    lines.push(`**${sourceLabel}**`);
+    for (const source of checked) {
+      const title = source.url
+        ? `[${markdown(source.label)}](${source.url})`
+        : markdown(source.label);
+      const details = calendar ? source.body.split('\n').slice(1, 2).join('') : source.body.trim();
+      lines.push(`- ${title}${details ? ` · ${markdown(details)}` : ''}`);
+    }
+    if (!item.complete)
+      lines.push(
+        item.issue ?? `I could only check part of the ${sourceLabel.toLowerCase()} source.`,
+      );
+    else if (checked.length === 0)
+      lines.push('I found no entries with confirmed dates in this window.');
+    if (!calendar && request.schoolRead) {
+      const child = request.sourceReads?.find((entry) => entry.explicitSource === 'mail');
+      const pages = child
+        ? boundedMailSearchPages(
+            child,
+            evidence.filter((row) => matchesGmailScope(child, row)),
+          )
+        : [];
+      const messages = new Map<string, boolean>();
+      let unreadStatusKnown = true;
+      for (const page of pages) {
+        const rows = object(page.result)?.results;
+        if (!Array.isArray(rows)) continue;
+        for (const raw of rows) {
+          const row = object(raw);
+          if (typeof row?.messageId !== 'string' || typeof row.unread !== 'boolean') {
+            unreadStatusKnown = false;
+            continue;
+          }
+          messages.set(row.messageId, row.unread);
+        }
+      }
+      const count = [...messages.values()].filter(Boolean).length;
+      const finalPage = object(pages.at(-1)?.result);
+      const metadataComplete = finalPage?.complete === true && finalPage.hasMore === false;
+      if (metadataComplete && unreadStatusKnown)
+        lines.push(
+          `${count} unread ${count === 1 ? 'message' : 'messages'} from the authorized school senders.`,
+        );
+      else if (count > 0)
+        lines.push(`At least ${count} unread messages from the school senders were confirmed.`);
+      else if (pages.length > 0) lines.push('I could not verify the unread count.');
+      if (item.complete && !unreadStatusKnown) item.complete = false;
+    }
+    lines.push('');
+  }
+  return { text: lines.join('\n').trim(), blocked: coverage.some((item) => !item.complete) };
+}
+
 export function explicitSourceResponse(
   request: PersonalReadRequest,
   evidence: ReadonlyArray<ReadToolEvidence>,
   selection?: ExplicitSourceSelection,
 ) {
+  if (request.schoolRead || request.datedSourceRead) return datedSourceResponse(request, evidence);
   const coverage = explicitSourceCoverage(request, evidence);
   const valid = selection && validSelection(request, selection, evidence);
   const sourceList = explicitReadSources(request, evidence);

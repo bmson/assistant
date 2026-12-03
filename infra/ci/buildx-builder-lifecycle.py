@@ -25,16 +25,30 @@ OWNER_ENV = "ASSISTANT_MEMORY_WITNESS_OWNER"
 BUILDKIT_IMAGE = "moby/buildkit:buildx-stable-1"
 CPU_QUOTA = 200000
 CPU_PERIOD = 100000
-MEMORY = 4 * 1024**3
+# The schema qualification builds the web image first. Next.js and BuildKit
+# exceeded 4 GiB during its webpack build, so keep both within a 6 GiB cap.
+MEMORY = 6 * 1024**3
 BUILDKIT_STATE_DIR = "/var/lib/buildkit"
-STATE_VOLUME_REMOVE_TIMEOUT_SECONDS = 50
+CLEANUP_BUDGET_SECONDS = 100
+STATE_VOLUME_REMOVE_TIMEOUT_SECONDS = 60
 POST_REMOVE_OBSERVATION_SECONDS = 15
 POST_REMOVE_POLL_SECONDS = 0.5
 POST_REMOVE_READ_DRAIN_RESERVE_SECONDS = 7
-POST_REMOVE_CLOSURE_RESERVE_SECONDS = 43
+# The final phase keeps a drain reserve plus time to write the receipt. Its
+# daemon requests still have individual caps and share the aggregate deadline.
+FINAL_INVENTORY_BUDGET_SECONDS = 11
+FINAL_REQUEST_RESERVE_SECONDS = POST_REMOVE_READ_DRAIN_RESERVE_SECONDS + 1
 
 
 class LifecycleError(RuntimeError):
+    pass
+
+
+class UndrainedProcessError(LifecycleError):
+    pass
+
+
+class VolumeObservationDeadline(LifecycleError):
     pass
 
 
@@ -294,7 +308,7 @@ class Lifecycle:
                 "stderr": result.stderr[-8192:],
             }
         if not result.drained:
-            raise LifecycleError(f"{stage} process group did not drain after SIGKILL")
+            raise UndrainedProcessError(f"{stage} process group did not drain after SIGKILL")
         return result
 
     def record_local(self, stage: str, fields: dict[str, Any]) -> None:
@@ -319,11 +333,13 @@ class Lifecycle:
             rows.append((parts[0], parts[1]))
         return rows
 
-    def list_all_containers(self, stage: str) -> list[tuple[str, str]]:
+    def list_all_containers(
+        self, stage: str, *, reserve_seconds: float = 24
+    ) -> list[tuple[str, str]]:
         result = self.call(
             stage,
             ["container", "ls", "--all", "--no-trunc", "--format", "{{.ID}} {{.Names}}"],
-            2,
+            2, reserve_seconds=reserve_seconds,
         )
         if result.code != 0:
             raise LifecycleError(f"{stage} failed: {result.stderr[-1000:]}")
@@ -335,21 +351,25 @@ class Lifecycle:
             rows.append((parts[0], parts[1]))
         return rows
 
-    def list_volumes(self, stage: str, name: str) -> list[str]:
+    def list_volumes(
+        self, stage: str, name: str, *, reserve_seconds: float = 24
+    ) -> list[str]:
         result = self.call(
             stage,
             ["volume", "ls", "--filter", f"name=^{name}$", "--format", "{{.Name}}"],
-            2,
+            2, reserve_seconds=reserve_seconds,
         )
         if result.code != 0:
             raise LifecycleError(f"{stage} failed: {result.stderr[-1000:]}")
         return [line for line in result.stdout.splitlines() if line]
 
-    def list_builders(self, stage: str) -> set[str]:
+    def list_builders(
+        self, stage: str, *, reserve_seconds: float = 24
+    ) -> set[str]:
         result = self.call(
             stage,
             ["buildx", "ls", "--timeout", "2s", "--format", "{{.Name}}"],
-            3,
+            3, reserve_seconds=reserve_seconds,
         )
         if result.code != 0:
             raise LifecycleError(f"{stage} failed: {result.stderr[-1000:]}")
@@ -516,7 +536,7 @@ def create_builder(proof: Path, builder: str, source_sha: str, run_id: str, atte
         args = [
             "buildx", "create", "--name", builder, "--driver", "docker-container",
             "--driver-opt", f"image={BUILDKIT_IMAGE}",
-            "--driver-opt", "memory=4g", "--driver-opt", "memory-swap=4g",
+            "--driver-opt", f"memory={MEMORY}", "--driver-opt", f"memory-swap={MEMORY}",
             "--driver-opt", f"cpu-quota={CPU_QUOTA}", "--driver-opt", f"cpu-period={CPU_PERIOD}",
             "--driver-opt", "restart-policy=no", "--driver-opt", f"env.{OWNER_ENV}={lease['ownerToken']}",
             "--bootstrap",
@@ -569,8 +589,39 @@ def create_builder(proof: Path, builder: str, source_sha: str, run_id: str, atte
         return 1
 
 
+def _verify_terminal_inventory(
+    lifecycle: Lifecycle, lease: dict[str, Any], identity: dict[str, Any] | None
+) -> None:
+    reserve = FINAL_REQUEST_RESERVE_SECONDS
+    inspections = (
+        ("terminal-container-inventory", lambda stage: any(
+            name == lease["containerName"] or (identity and cid == identity["containerId"])
+            for cid, name in lifecycle.list_all_containers(stage, reserve_seconds=reserve)
+        )),
+        ("terminal-state-volume-absence", lambda stage: bool(
+            lifecycle.list_volumes(stage, lease["stateVolume"], reserve_seconds=reserve)
+        )),
+        ("terminal-builder-metadata-absence", lambda stage:
+            lease["builder"] in lifecycle.list_builders(stage, reserve_seconds=reserve)
+        ),
+    )
+    first_problem = None
+    for stage, present in inspections:
+        try:
+            if present(stage):
+                raise LifecycleError(f"{stage} observed a remaining resource")
+        except UndrainedProcessError:
+            raise
+        except LifecycleError as error:
+            lifecycle.record_local("terminal-inventory-unverified", {"inventory": stage, "reason": str(error)})
+            if first_problem is None:
+                first_problem = error
+    if first_problem is not None:
+        raise first_problem
+
+
 def cleanup_builder(proof: Path, runner: Any | None = None) -> int:
-    lifecycle = Lifecycle(proof, runner, budget_seconds=100)
+    lifecycle = Lifecycle(proof, runner, budget_seconds=CLEANUP_BUDGET_SECONDS)
     lease_path = proof / "builder-owner-lease.json"
     if not lease_path.is_file():
         _terminal_receipt(
@@ -750,7 +801,11 @@ def cleanup_builder(proof: Path, runner: Any | None = None) -> int:
                 "remove-exact-owned-state-volume",
                 ["volume", "rm", lease["stateVolume"]],
                 STATE_VOLUME_REMOVE_TIMEOUT_SECONDS,
-                reserve_seconds=POST_REMOVE_CLOSURE_RESERVE_SECONDS,
+                reserve_seconds=(
+                    POST_REMOVE_READ_DRAIN_RESERVE_SECONDS
+                    + POST_REMOVE_OBSERVATION_SECONDS
+                    + FINAL_INVENTORY_BUDGET_SECONDS
+                ),
             )
             if removed.code != 0:
                 lifecycle.record_local(
@@ -768,7 +823,7 @@ def cleanup_builder(proof: Path, runner: Any | None = None) -> int:
                 # consume the metadata/terminal-proof reserve after this window.
                 read_timeout = min(2, observation_remaining - POST_REMOVE_READ_DRAIN_RESERVE_SECONDS)
                 if read_timeout <= 0:
-                    raise LifecycleError("state volume absence remained unknown at observation deadline")
+                    raise VolumeObservationDeadline("state volume absence remained unknown at observation deadline")
                 listing = lifecycle.call(
                     "observe-state-volume-after-remove",
                     [
@@ -776,6 +831,7 @@ def cleanup_builder(proof: Path, runner: Any | None = None) -> int:
                         "--format", "{{.Name}}",
                     ],
                     read_timeout,
+                    reserve_seconds=FINAL_INVENTORY_BUDGET_SECONDS,
                 )
                 if listing.code != 0:
                     lifecycle.record_local(
@@ -793,11 +849,12 @@ def cleanup_builder(proof: Path, runner: Any | None = None) -> int:
                 observation_remaining = observation_deadline - time.monotonic()
                 read_timeout = min(3, observation_remaining - POST_REMOVE_READ_DRAIN_RESERVE_SECONDS)
                 if read_timeout <= 0:
-                    raise LifecycleError("state volume absence remained unknown at observation deadline")
+                    raise VolumeObservationDeadline("state volume absence remained unknown at observation deadline")
                 inspected = lifecycle.call(
                     "inspect-state-volume-after-remove",
                     ["volume", "inspect", lease["stateVolume"]],
                     read_timeout,
+                    reserve_seconds=FINAL_INVENTORY_BUDGET_SECONDS,
                 )
                 if inspected.code != 0:
                     lifecycle.record_local(
@@ -816,7 +873,7 @@ def cleanup_builder(proof: Path, runner: Any | None = None) -> int:
                 observation_remaining = observation_deadline - time.monotonic()
                 read_timeout = min(2, observation_remaining - POST_REMOVE_READ_DRAIN_RESERVE_SECONDS)
                 if read_timeout <= 0:
-                    raise LifecycleError("state volume absence remained unknown at observation deadline")
+                    raise VolumeObservationDeadline("state volume absence remained unknown at observation deadline")
                 users_result = lifecycle.call(
                     "observe-state-volume-users-after-remove",
                     [
@@ -824,6 +881,7 @@ def cleanup_builder(proof: Path, runner: Any | None = None) -> int:
                         f"volume={lease['stateVolume']}", "--format", "{{.ID}} {{.Names}}",
                     ],
                     read_timeout,
+                    reserve_seconds=FINAL_INVENTORY_BUDGET_SECONDS,
                 )
                 if users_result.code != 0:
                     lifecycle.record_local(
@@ -851,26 +909,33 @@ def cleanup_builder(proof: Path, runner: Any | None = None) -> int:
                 )
                 remaining = observation_deadline - time.monotonic()
                 if remaining <= 0:
-                    raise LifecycleError("owned state volume remains at observation deadline")
+                    raise VolumeObservationDeadline("owned state volume remains at observation deadline")
                 time.sleep(min(POST_REMOVE_POLL_SECONDS, remaining))
 
         # Prove both Docker resources absent before closing Buildx's local record.
-        premetadata_rows = lifecycle.list_all_containers("pre-metadata-container-inventory")
+        premetadata_rows = lifecycle.list_all_containers(
+            "pre-metadata-container-inventory", reserve_seconds=FINAL_REQUEST_RESERVE_SECONDS
+        )
         if any(name == lease["containerName"] for _, name in premetadata_rows):
             raise LifecycleError("container reappeared before metadata closure")
         if identity and any(cid == identity["containerId"] for cid, _ in premetadata_rows):
             raise LifecycleError("container CID remains before metadata closure")
-        if lifecycle.list_volumes("pre-metadata-volume-absence", lease["stateVolume"]):
+        if lifecycle.list_volumes(
+            "pre-metadata-volume-absence", lease["stateVolume"],
+            reserve_seconds=FINAL_REQUEST_RESERVE_SECONDS,
+        ):
             raise LifecycleError("state volume remains before metadata closure")
 
-        builders = lifecycle.list_builders("pre-metadata-builder-registration")
+        builders = lifecycle.list_builders(
+            "pre-metadata-builder-registration", reserve_seconds=FINAL_REQUEST_RESERVE_SECONDS
+        )
         if _builder_rows_include(builders, lease["builder"]):
             if not lease.get("builderCreateAttempted") or not identity:
                 raise LifecycleError("refusing to close unproven builder metadata")
             close = lifecycle.call(
                 "close-exact-builder-metadata",
                 ["buildx", "rm", "--force", "--keep-daemon", "--timeout", "0", lease["builder"]],
-                5,
+                5, reserve_seconds=FINAL_REQUEST_RESERVE_SECONDS,
             )
             if close.code != 0:
                 lifecycle.record_local(
@@ -879,13 +944,7 @@ def cleanup_builder(proof: Path, runner: Any | None = None) -> int:
                 )
 
         # Final independent observations are all required for success.
-        terminal_rows = lifecycle.list_all_containers("terminal-container-inventory")
-        final_names = [row for row in terminal_rows if row[1] == lease["containerName"]]
-        final_ids = [row for row in terminal_rows if identity and row[0] == identity["containerId"]]
-        final_volumes = lifecycle.list_volumes("terminal-state-volume-absence", lease["stateVolume"])
-        final_builders = lifecycle.list_builders("terminal-builder-metadata-absence")
-        if final_names or final_ids or final_volumes or lease["builder"] in final_builders:
-            raise LifecycleError("terminal absence proof failed for builder, container, or state volume")
+        _verify_terminal_inventory(lifecycle, lease, identity)
 
         if lifecycle.first_mutation_failure is not None:
             outcome = "closed_with_error"
@@ -898,6 +957,13 @@ def cleanup_builder(proof: Path, runner: Any | None = None) -> int:
         outcome = "unknown"
         reason = str(error)
         return_code = 1
+        if isinstance(error, VolumeObservationDeadline):
+            # Keep an unresolved observation failed and do not close metadata.
+            # Independent read-only inventories still show what could be proven.
+            try:
+                _verify_terminal_inventory(lifecycle, lease, identity)
+            except LifecycleError as inventory_error:
+                lifecycle.record_local("terminal-proof-incomplete", {"reason": str(inventory_error)})
         print(f"builder cleanup incomplete: {error}", file=sys.stderr)
     finally:
         _terminal_receipt(

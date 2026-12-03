@@ -44,16 +44,33 @@ export function registerSmsTools(registry: ToolRegistry, deps: SmsToolDeps): Too
           ? 'autonomous'
           : 'approval',
       acceptsUntrustedInput: false,
-      prepare: async (args) => {
+      prepare: async (args, ctx) => {
         const sourceBody = (args as z.infer<typeof schema>).body;
-        if (!deps.prepareOutbound) return { ...args, sourceBody };
+        if (ctx.householdHandoff || !deps.prepareOutbound) return { ...args, sourceBody };
         const result = await deps.prepareOutbound(sourceBody);
         // Preserve the pre-rewrite body so the idempotency key stays stable
         // across a crash-retry (which re-runs the nondeterministic rewrite).
         return { ...args, body: result.text, voiceFlag: result.flagged, sourceBody };
       },
+      approvalBindingArgument: '_approvalHouseholdHandoff',
+      prepareSecurity: async (args, ctx, phase) => {
+        const binding = (args as { _approvalHouseholdHandoff?: unknown })._approvalHouseholdHandoff;
+        if (!ctx.householdHandoff && binding === undefined) return args;
+        const current = await ctx.householdHandoff?.current();
+        if (
+          !current ||
+          !ctx.householdHandoff ||
+          args.to !== current.to ||
+          args.body !== current.body ||
+          (phase === 'approved' && binding !== ctx.householdHandoff.revision)
+        )
+          throw new Error('The household handoff changed. Review a fresh proposal.');
+        return { ...args, _approvalHouseholdHandoff: ctx.householdHandoff.revision };
+      },
       approvalSummary: (args) => {
         const a = args as z.infer<typeof schema>;
+        if ((args as { _approvalHouseholdHandoff?: unknown })._approvalHouseholdHandoff)
+          return `Send SMS to ${a.to}: "${a.body}"`;
         return `Send SMS to ${a.to}: "${a.body.slice(0, 80)}${a.body.length > 80 ? '…' : ''}"`;
       },
       idempotencyKey: (args, ctx) => {
@@ -99,7 +116,17 @@ export function registerSmsTools(registry: ToolRegistry, deps: SmsToolDeps): Too
           },
         };
       },
-      execute: async (args) => {
+      execute: async (args, ctx) => {
+        if (ctx.householdHandoff) {
+          const current = await ctx.householdHandoff.current();
+          if (
+            ctx.signal.aborted ||
+            !current ||
+            args.to !== current.to ||
+            args.body !== current.body
+          )
+            throw new Error('The household handoff changed. Review a fresh proposal.');
+        }
         const result = await submitSms(deps.sender, args.to, args.body);
         return {
           sid: result.sid,

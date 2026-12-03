@@ -29,6 +29,7 @@ export interface Records {
     record: Signal;
   };
   googleCalendarConnections: { agentId: string; state: unknown; updatedAt: Date };
+  googleHouseholdAttribution: { agentId: string; settings: unknown };
   googleHouseholdCalendarChoices: { agentId: string; settings: unknown };
   ownerEditorOperations: OwnerEditorOperationRecord;
   ownerCallGrantOperations: OwnerCallGrantOperation;
@@ -656,6 +657,7 @@ export interface Records {
     createdAt: Date;
   };
   occasions: {
+    deceased?: boolean;
     id: string;
     createdAt: Date;
     updatedAt: Date;

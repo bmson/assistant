@@ -40,6 +40,12 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
                        url.query == nil, let noticing {
                         return noticing
                     }
+                    if request.httpMethod == "GET", url.path == "/api/mobile/v1/settings/quiet-hours",
+                       url.query == nil, noticing != nil {
+                        return Data("""
+                        {"timezone":"America/Los_Angeles","quietStartMin":null,"quietEndMin":null}
+                        """.utf8)
+                    }
                     if householdCalendar, let response = householdResponse(for: request, url: url) {
                         return response
                     }
@@ -51,7 +57,7 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
 
         private func householdResponse(for request: URLRequest, url: URL) -> Data? {
             if url.path == calendarRoot + "/household",
-               request.value(forHTTPHeaderField: "x-assistant-household-calendar-version") != "2" { return nil }
+               !["2", "4"].contains(request.value(forHTTPHeaderField: "x-assistant-household-calendar-version") ?? "") { return nil }
             switch (request.httpMethod, url.path) {
             case ("GET", "/api/mobile/v1/bootstrap"):
                 return Data("""

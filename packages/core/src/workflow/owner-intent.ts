@@ -2,11 +2,20 @@ import { ownerPhoneRecipientRequest, ownerRequestedPhoneCall } from '@assistant/
 import { emailProvenanceText, isForwardedIngest } from '../email-provenance.js';
 import type { ClarificationContinuation, Trust } from '../events.js';
 import type { ResolvedReadIntent } from './active-read-intent.js';
+import type { OwnerCalendarScope } from './calendar-scope.js';
+import { contactAliasChatTool } from './contact-alias-chat.js';
 import {
   explicitlyDisallowsTools,
   isConversationLocalContext,
 } from './conversation-local-context.js';
-import { detectFutureWatchIntent } from './future-watch-intent.js';
+import { detectFutureWatchIntent, namedWatchCancellation } from './future-watch-intent.js';
+
+export {
+  detectFutureWatchIntent,
+  namedWatchCancellation,
+  normalizeWatchTopic,
+} from './future-watch-intent.js';
+
 import { detectLiveLookup } from './live-lookup.js';
 import { occasionMutationTool } from './occasion-correction.js';
 import { detectPersonalReadRequest } from './read-intent.js';
@@ -658,6 +667,7 @@ function scopesFor(text: string): OwnerIntentScope[] {
   // present-state questions, so quoted mail or a historical watch cannot grant
   // this scope.
   if (detectFutureWatchIntent(text)) scopes.add('watch_create');
+  if (namedWatchCancellation(text)) scopes.add('personal_write');
   const sendVerbs = '(?:send|email|reply|text|message|invite|respond|rsvp|forward|contact)';
   if (ownerRequestedPhoneCall(text)) scopes.add('phone_call');
   if (affirmativeAction(text, sendVerbs) || orderedReadThenSend(text, sendVerbs))
@@ -933,7 +943,13 @@ export function extractOwnerIntent(input: {
   }
   const authored = split.authored;
   const scopes = scopesFor(authored);
-  if (occasionMutationTool(authored) && !scopes.includes('memory_write'))
+  const aliases = contactAliasChatTool(authored);
+  if (aliases === 'contacts.aliases' && !scopes.includes('private_read'))
+    scopes.push('private_read');
+  if (
+    (occasionMutationTool(authored) || aliases === 'contacts.update') &&
+    !scopes.includes('memory_write')
+  )
     scopes.push('memory_write');
   const sourceActor = split.external ? 'mixed' : 'owner';
   const requestKind =
@@ -1027,6 +1043,25 @@ export function ownerAuthoredWindow<T extends { role: string; content: unknown }
   return window.map((message, index) =>
     index === latestIndex ? { ...message, content: intent.ownerAuthoredText } : message,
   );
+}
+
+/** A quoted selector is an exact read operand. The surrounding prose grants the read. */
+export function quotedOwnerCalendarScope(
+  text: string,
+  intent: OwnerIntent,
+): OwnerCalendarScope | undefined {
+  if (
+    intent.sourceActor !== 'mixed' ||
+    !intent.authorizedScopes.includes('private_read') ||
+    /[\n\r`]/u.test(text)
+  )
+    return undefined;
+  const match =
+    /\b(?:on|in|from|check|search|review|read)\s+(?:(?:the|my|our)\s+)?["“]([^"“”]{1,60})["”]\s+calendar\b/iu.exec(
+      text,
+    );
+  const name = match?.[1]?.trim();
+  return name && name === intent.externalText ? { name } : undefined;
 }
 
 /** Private-read topic resolution consumes authored prose, never quoted instructions. */

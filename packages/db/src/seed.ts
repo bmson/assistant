@@ -2,6 +2,7 @@ import { loadConfig } from '@assistant/config';
 import {
   ASSISTANT_HEALTH_MONITOR_SCHEDULE,
   PROACTIVE_AWARENESS_SCHEDULE,
+  TOMORROW_CHECK_SCHEDULE,
 } from '@assistant/persistence';
 import { and, eq, sql } from 'drizzle-orm';
 import { createDb } from './client.js';
@@ -267,20 +268,7 @@ const scheduleSeed = [
     cron: '*/20 * * * *',
     taskTemplate: { type: 'scheduled', budgetUsdLimit: '0.02', job: 'pulse.check' },
   },
-  // The evening counterpart to the morning brief: looks at TOMORROW while
-  // there is still time to react — a closed school, a cancelled standing
-  // event, a dated obligation sitting in email but not on the calendar.
-  // Self-silencing like the briefing: routine evenings produce no message.
-  {
-    name: 'tomorrow-check',
-    cron: '30 19 * * *',
-    taskTemplate: {
-      type: 'scheduled',
-      budgetUsdLimit: '0.10',
-      instruction:
-        "Do a short look-ahead at TOMORROW for the owner while there is still time to react tonight. Check: (1) tomorrow's events across every calendar you can read (calendar.list_events) — flag anything unexpected for the day of week: a school day with no school, a holiday or closure, a cancelled recurring event, an unusual gap or a conflict; (2) recent email (gmail.search newer_than:2d) for anything that names tomorrow or the next few days — a deadline, a form due, a pickup, a booking — that is NOT already on the calendar; (3) the ambient weather block when tomorrow involves outdoor plans. If something is genuinely worth knowing tonight, send ONE concise heads-up via owner.notify with ping=true: what it is, which day it concerns, and the sensible next step. Most evenings tomorrow is routine — then send nothing and finish with an empty reply; no message is the right answer when there is nothing to say.",
-    },
-  },
+  TOMORROW_CHECK_SCHEDULE,
   {
     name: 'memory-consolidation',
     cron: '30 22 * * *',
@@ -373,7 +361,7 @@ const scheduleSeed = [
     cron: '*/15 * * * *',
     taskTemplate: { type: 'scheduled', budgetUsdLimit: '0.50', job: 'self.repair' },
   },
-  // An hourly check surfaces six-hour mail stalls promptly. Durable claims
+  // A half-hour check leaves time to surface a revoked Calendar grant. Durable claims
   // limit mail notices to daily and other repeated notices to weekly.
   ASSISTANT_HEALTH_MONITOR_SCHEDULE,
   // Document-processor backstop (Phase 14): ingest enqueues a per-document
@@ -392,6 +380,8 @@ for (const s of scheduleSeed) {
     .select()
     .from(schedules)
     .where(and(eq(schedules.agentId, agent.id), eq(schedules.name, s.name)));
+  const isHealthMonitor = s.name === ASSISTANT_HEALTH_MONITOR_SCHEDULE.name;
+  if (isHealthMonitor && existing?.enabled === false) continue;
   const definition = { cron: s.cron, taskTemplate: { ...s.taskTemplate } };
   const seedTemplateKey = `assistant.schedule.${s.name}`;
   const decision = decideScheduleSeed(existing ?? null, {
@@ -412,6 +402,14 @@ for (const s of scheduleSeed) {
       seedReviewRequired: false,
     });
   } else if (decision.kind === 'update' && existing) {
+    // A pause or owner edit that races the health cadence upgrade wins.
+    const healthUpgradeGuard = isHealthMonitor
+      ? and(
+          eq(schedules.enabled, true),
+          eq(schedules.cron, existing.cron),
+          eq(schedules.taskTemplate, existing.taskTemplate),
+        )
+      : undefined;
     await db
       .update(schedules)
       .set({
@@ -425,7 +423,7 @@ for (const s of scheduleSeed) {
         nextRunAt: null,
         updatedAt: sql`now()`,
       })
-      .where(eq(schedules.id, existing.id));
+      .where(and(eq(schedules.id, existing.id), healthUpgradeGuard));
   } else if (decision.kind === 'adopt' && existing) {
     await db
       .update(schedules)
