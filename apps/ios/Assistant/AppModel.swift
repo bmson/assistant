@@ -4391,6 +4391,18 @@ final class AppModel {
         catch { if connectionIsCurrent(client, version: version) { reportError(error) } }
     }
 
+    func loadPersonAgenda(id: String, anchor: Date, timeZone: String?) async throws -> PersonAgenda {
+        guard let client else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        let editRevision = edits.revision(for: [.person(id), .personCaches])
+        let response = try await client.personAgenda(id: id, anchor: anchor, timeZone: timeZone)
+        guard connectionIsCurrent(client, version: version),
+              edits.revision(for: [.person(id), .personCaches]) == editRevision else {
+            throw CancellationError()
+        }
+        return response
+    }
+
     func loadPersonProfile(id: String) async {
         guard let client else { return }
         let version = connectionVersion
