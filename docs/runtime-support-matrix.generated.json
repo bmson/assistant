@@ -5,8 +5,8 @@
     "packages/config/src/index.ts": "e597e706c9df7639c079e8729a71475832614f41dae8df338a3591a0c33ce133",
     "apps/agent/src/deps.ts": "4405f9c198f86ae4ef5a5d06cd2c4a78c3d8ac1ca3f4bf665832c5e2c0cd0ea3",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "705ee1eb17e2df3157eb25a48310c224c58983e902b08afbeaa08be9ffdcb95a",
-    "apps/web/proxy.ts": "c33110dc71c3c108ff858b28d28c8a41de7acc0980bc6b8d7d46c35c7ae641d2",
+    "apps/web/lib/server.ts": "b5d6a6da116d58970e57641ba78002c4d693f8df9cbf0447b03fb2454e21bed3",
+    "apps/web/proxy.ts": "faba2b085c0d8bf941afd0718b5d211fdd610be70a25cb558a785c6ba3b85f77",
     "packages/db/drizzle/meta/_journal.json": "c160a5a6237cd9fcff9c735443ee5d73e25783da3c1eb9eacf704f4ba8701db3",
     "infra/gcp/release-contracts.json": "7bb26d1d5c0e341d5bf4f1efa0660889463473f5747f4175572a50978504d649"
   },
@@ -494,8 +494,8 @@
       "sha256": "505529d5a57e7cb906d1fceb30c68463374e687aa82a746e2b07d7c92f27f996"
     },
     "apps/web/app/api/oauth/google-calendar/callback/route.ts": {
-      "methods": ["GET"],
-      "sha256": "870c12104a64faa5899fdf03d0a052255b4ee8a27a571a5797e7e29819be0dcd"
+      "methods": ["GET", "POST"],
+      "sha256": "69194a482b30943e308477edf7cb28a044b1da99bda3350be7316614dab1dde2"
     },
     "apps/web/app/api/oauth/mcp/callback/route.ts": {
       "methods": ["GET"],

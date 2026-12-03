@@ -84,7 +84,8 @@
     "./decisions/jev": "./src/decisions/jev.ts",
     "./memory/owner-family-fact": "./src/memory/owner-family-fact.ts",
     "./memory/owner-family-presentation": "./src/memory/owner-family-presentation.ts",
-    "./google-calendar-oauth": "./src/google-calendar-oauth.ts"
+    "./google-calendar-oauth": "./src/google-calendar-oauth.ts",
+    "./household-conflict": "./src/workflow/household-conflict.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"
