@@ -124,7 +124,7 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | D10 | Weekly reconnect suggestions                                           | 4     | S    | C8         | open                                                          |
 | D11 | Personal news digest                                                   | 4     | M    | B7         | open                                                          |
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8         | open                                                          |
-| D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (Thanksgiving merged, trip in review)               |
+| D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (holiday/trip merged; birthday in review)           |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | invoice slice in local review                                 |
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | open                                                          |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | in review (commitment-only slice)                             |
