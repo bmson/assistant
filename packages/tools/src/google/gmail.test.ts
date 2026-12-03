@@ -648,3 +648,50 @@ describe('gmail.modify', () => {
     ).toBe(false);
   });
 });
+
+describe('F7 provider receipt boundaries', () => {
+  it('uses the provider receipt time at both edges and in thread evidence', async () => {
+    const start = '2026-11-26T08:00:00.000Z';
+    const endExclusive = '2026-11-27T08:00:00.000Z';
+    const message = (id: string, received: number) => ({
+      id,
+      threadId: 'thread-window',
+      internalDate: String(received),
+      payload: {
+        mimeType: 'text/plain',
+        headers: [{ name: 'Date', value: 'Thu, 26 Nov 2026 12:00:00 +0000' }],
+        body: { data: Buffer.from(id).toString('base64url') },
+      },
+    });
+    const messages = [
+      message('just-before', Date.parse(start) - 1),
+      message('at-start', Date.parse(start)),
+      message('just-inside', Date.parse(endExclusive) - 1),
+      message('at-end', Date.parse(endExclusive)),
+    ];
+    const api = vi.fn(async (value: string) => {
+      const url = new URL(value);
+      if (url.pathname.endsWith('/messages'))
+        return { messages, resultSizeEstimate: messages.length };
+      if (url.pathname.endsWith('/threads/thread-window')) return { messages };
+      return messages.find(({ id }) => url.pathname.endsWith(`/${id}`));
+    });
+    const tools = registerGmailTools(new ToolRegistry(), {
+      client: { api } as never,
+      botEmail: 'bot@example.test',
+    });
+    const received = { start, endExclusive };
+    const search = await tools
+      .get('gmail.search')
+      ?.tool.execute({ query: 'test', maxResults: 20, received }, context(false));
+    const thread = await tools
+      .get('gmail.read_thread')
+      ?.tool.execute({ threadId: 'thread-window', received }, context(false));
+    const expected = [
+      expect.objectContaining({ messageId: 'at-start', receivedAt: start }),
+      expect.objectContaining({ messageId: 'just-inside', receivedAt: '2026-11-27T07:59:59.999Z' }),
+    ];
+    expect(search).toMatchObject({ results: expected, complete: true });
+    expect(thread).toMatchObject({ messages: expected, complete: true });
+  });
+});

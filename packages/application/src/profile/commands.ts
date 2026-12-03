@@ -12,6 +12,7 @@ import {
   createPostgresProfileMemoryManagementRepository,
   type Db,
   deleteContact,
+  lockPostgresPrivacyObservationFence,
   mergeContacts,
   normalizeContactAliases,
   normalizeContactName,
@@ -22,7 +23,11 @@ import {
 import type { OwnerKnowledgeGraphFactRepository } from '@assistant/persistence';
 import {
   type ActiveJobLookup,
+  assertValidOccasionBirthday,
+  BIRTHDAY_DATE_ERROR,
+  FAMILY_OCCASION_SOURCE,
   isContactIdentityRevision,
+  isFamilyOccasionSlot,
   isOwnerCardCompilationRepository,
   isProfileOccasionCommandRepository,
   isProfilePeopleCommandRepository,
@@ -34,8 +39,9 @@ import {
   type ProfilePeopleRemovalRepository,
   type TaskRepository,
   type VoiceSamplePurgeRepository,
+  validBirthdayDate,
 } from '@assistant/persistence';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import type { OwnerEditorDomainPort } from '../owner-editor.js';
 import {
   createOwnerEditorDomain,
@@ -615,23 +621,34 @@ export async function addPersonOccasion(
       } else {
         const db = store;
         const agent = await getAgent(db);
-        const updated = await db
-          .update(occasions)
-          .set({
-            ...normalizedInput.value,
-            originTrust: 'owner',
-            ownerConfirmed: true,
-            quarantined: false,
-            updatedAt: sql`now()`,
-          })
-          .where(
-            and(
-              eq(occasions.id, occasionId),
-              eq(occasions.agentId, agent.id),
-              eq(occasions.contactId, contactId),
-            ),
-          )
-          .returning({ id: occasions.id });
+        const updated = await db.transaction(async (tx) => {
+          await lockPostgresPrivacyObservationFence(tx, agent.id);
+          await assertNoOtherReviewedOccasion(
+            tx,
+            agent.id,
+            contactId,
+            normalizedInput.value.kind,
+            normalizedInput.value.label,
+            occasionId,
+          );
+          return tx
+            .update(occasions)
+            .set({
+              ...normalizedInput.value,
+              originTrust: 'owner',
+              ownerConfirmed: true,
+              quarantined: false,
+              updatedAt: sql`now()`,
+            })
+            .where(
+              and(
+                eq(occasions.id, occasionId),
+                eq(occasions.agentId, agent.id),
+                eq(occasions.contactId, contactId),
+              ),
+            )
+            .returning({ id: occasions.id });
+        });
         return updated.length ? {} : { error: 'That occasion no longer exists.' };
       }
     }
@@ -662,8 +679,9 @@ export async function addPersonOccasion(
   return {};
 }
 
-function normalizePersonOccasionInput(
+export function normalizePersonOccasionInput(
   input: PersonOccasionInput,
+  now = new Date(),
 ): { value: Omit<ProfileOccasionCommandInput, 'contactId'> } | { error: string } {
   if (!isOccasionKind(input.kind)) return { error: 'Choose an occasion type.' };
   const month = Number(input.month);
@@ -679,7 +697,13 @@ function normalizePersonOccasionInput(
   ) {
     return { error: 'Enter a valid month (1–12) and day (1–31).' };
   }
-  if (year !== null && (!Number.isInteger(year) || year < 1900 || year > 2200)) {
+  if (input.kind === 'birthday' && !validBirthdayDate({ month, day, year }, now))
+    return { error: BIRTHDAY_DATE_ERROR };
+  if (
+    input.kind !== 'birthday' &&
+    year !== null &&
+    (!Number.isInteger(year) || year < 1900 || year > 2200)
+  ) {
     return { error: 'Enter a valid year, or leave it blank.' };
   }
   if (day > new Date(Date.UTC(year ?? 2000, month, 0)).getUTCDate()) {
@@ -715,6 +739,33 @@ export async function forgetPersonOccasion(
     .where(and(eq(occasions.id, occasionId), eq(occasions.agentId, agent.id)));
 }
 
+async function assertNoOtherReviewedOccasion(
+  db: Pick<Db, 'select'>,
+  agentId: string,
+  contactId: string,
+  kind: string,
+  label: string,
+  occasionId: string,
+) {
+  if (!isFamilyOccasionSlot(kind, label)) return;
+  const [other] = await db
+    .select({ id: occasions.id })
+    .from(occasions)
+    .where(
+      and(
+        eq(occasions.agentId, agentId),
+        eq(occasions.contactId, contactId),
+        eq(occasions.kind, kind),
+        eq(occasions.source, FAMILY_OCCASION_SOURCE),
+        eq(occasions.quarantined, false),
+        eq(occasions.ownerConfirmed, true),
+        ne(occasions.id, occasionId),
+      ),
+    )
+    .limit(1);
+  if (other) throw new Error('Change the confirmed date in Review family occasions.');
+}
+
 export async function reviewPersonOccasion(
   store: Db | ProfileOccasionCommandRepository,
   occasionId: string,
@@ -725,10 +776,28 @@ export async function reviewPersonOccasion(
   const db = store;
   const agent = await getAgent(db);
   if (verdict === 'approve') {
-    await db
-      .update(occasions)
-      .set({ quarantined: false, ownerConfirmed: true, updatedAt: sql`now()` })
-      .where(and(eq(occasions.id, occasionId), eq(occasions.agentId, agent.id)));
+    await db.transaction(async (tx) => {
+      await lockPostgresPrivacyObservationFence(tx, agent.id);
+      const [row] = await tx
+        .select()
+        .from(occasions)
+        .where(and(eq(occasions.id, occasionId), eq(occasions.agentId, agent.id)))
+        .for('update');
+      if (!row) return;
+      if (!row.ownerConfirmed) assertValidOccasionBirthday(row, new Date());
+      await assertNoOtherReviewedOccasion(
+        tx,
+        agent.id,
+        row.contactId,
+        row.kind,
+        row.label,
+        occasionId,
+      );
+      await tx
+        .update(occasions)
+        .set({ quarantined: false, ownerConfirmed: true, updatedAt: sql`now()` })
+        .where(and(eq(occasions.id, occasionId), eq(occasions.agentId, agent.id)));
+    });
   } else {
     await db
       .delete(occasions)

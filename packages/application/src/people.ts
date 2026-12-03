@@ -98,7 +98,8 @@ export function personSummaryFromStoredRow(
   },
   now: Date,
 ): PersonSummary {
-  const { contact, birthday } = row;
+  const { contact } = row;
+  const birthday = row.birthday?.deceased ? null : row.birthday;
   const daysUntil = birthday ? daysUntilOccurrence(birthday, now) : null;
   return {
     id: contact.id,
@@ -116,7 +117,7 @@ export function personSummaryFromStoredRow(
             day: birthday.day,
             year: birthday.year,
             daysUntil,
-            turningAge: turningAge(birthday.year, daysUntil, now),
+            turningAge: turningAge(birthday, daysUntil, now),
           }
         : null,
     lastContactAt: row.lastContactAt,
@@ -228,18 +229,31 @@ function experienceMemory() {
 const occurredAt = sql<Date>`coalesce(${memories.validFrom}, ${memories.createdAt})`;
 
 function toBirthday(
-  rows: Array<Pick<OccasionRow, 'kind' | 'quarantined' | 'month' | 'day' | 'year' | 'recurrence'>>,
+  rows: Array<
+    Pick<
+      Records['occasions'],
+      | 'kind'
+      | 'quarantined'
+      | 'month'
+      | 'day'
+      | 'year'
+      | 'recurrence'
+      | 'ownerConfirmed'
+      | 'deceased'
+    >
+  >,
   now: Date,
 ): BirthdayView | null {
-  const birthday = rows.find((row) => row.kind === 'birthday' && !row.quarantined);
-  if (!birthday) return null;
+  const birthdays = rows.filter((row) => row.kind === 'birthday' && !row.quarantined);
+  const birthday = birthdays.find((row) => row.ownerConfirmed) ?? birthdays[0];
+  if (!birthday || birthday.deceased) return null;
   const daysUntil = daysUntilOccurrence(birthday, now);
   return {
     month: birthday.month,
     day: birthday.day,
     year: birthday.year,
     daysUntil,
-    turningAge: turningAge(birthday.year, daysUntil, now),
+    turningAge: turningAge(birthday, daysUntil, now),
   };
 }
 
@@ -431,8 +445,17 @@ export function personDossierFromStoredParts(
     /** Non-quarantined occasions for this contact. */
     occasions: Array<
       Pick<
-        OccasionRow,
-        'quarantined' | 'kind' | 'label' | 'month' | 'day' | 'year' | 'recurrence' | 'leadDays'
+        Records['occasions'],
+        | 'quarantined'
+        | 'kind'
+        | 'label'
+        | 'month'
+        | 'day'
+        | 'year'
+        | 'recurrence'
+        | 'leadDays'
+        | 'ownerConfirmed'
+        | 'deceased'
       >
     >;
   },

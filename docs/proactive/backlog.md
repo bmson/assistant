@@ -40,6 +40,12 @@ Brief template:
 | B8  | HealthKit (opt-in): sleep, wake, steps, workouts → `deviceDaily`                                                                                                                                                                | New `HealthSync.swift`, entitlements, usage strings, mobile route                                                                | Wake time known by 7:00 on 90% of opted-in days                        |
 | B9  | Mail coverage: verify forwarded ingest; optional read-only OAuth on the owner's mailbox                                                                                                                                         | Google module, H4                                                                                                                | Mail scored every day; health green                                    |
 
+### B1 · Personal Google Calendar connection health
+
+The managed health monitor checks the linked personal grant at minutes 15 and 45. Migrate untouched active schedules and preserve owner-customized and paused schedules. Use the existing refresh lease to check the current grant and skip accounts that are disconnected or already need reconnect.
+
+An explicit revocation preserves the account and makes the reconnect warning available on the phone within an hour on a healthy managed schedule. A temporary provider outage is shown as unavailable and retried on the next run. Noticing reads stored health. Denied consent preserves the warning. Successful same-account reconnect clears the active warning and retains the original Notifications message. Push delivery follows the existing health alert policy. Verify with both disposable stores before an authorized check on the owner's iPhone.
+
 ## C · Understanding
 
 | ID  | Spec                                                                                                                                                                                                                                                                     | Key code                                                                                                                 | Done when                                                                  |
@@ -74,30 +80,51 @@ Each kind follows [target-design.md §4](target-design.md#4-moment-engine-v2): c
 | D13 | Proposed situation packs for holiday weeks, trips, birthdays with gifts                                                                                                                                                  | A holiday-week pack proposed about 10 days ahead                                                    |
 | D14 | Grounded dream anticipations become moments                                                                                                                                                                              | Shown only with source facts                                                                        |
 
-### D3 · Dormant storage and consent foundation
+### D3 · Household conflict proposal
 
-Schema 146 adds the stored driving plan and consent service while the Settings
-and briefing entry points remain unmounted. The PostgreSQL qualification
-upgrades a populated B5 database and repeats the migration against the same data.
+Start with [S03](golden-signals.md#signal-injection-benchmark). Take two
+overlapping obligations from the ordinary C6 household agenda. Verify separate
+free/busy coverage for each adult and an explicit origin and destination for
+each trip. Propose one split when both drives and appointments fit. Show the
+driver’s checked calendar window, the two travel estimates, and who would cover
+each appointment. Treat missing attribution, free/busy coverage, or a required
+route as an unresolved conflict.
 
-Workspace transfer keeps the owner's selected appointments, source and settings.
-It omits the participant's saved origin and grant from the exported bundle. The
-importer also neutralizes older bundles carrying a grant, then rotates plan and
-revision identities so source invitations and pending callbacks cannot be used.
-A participant must consent again against the destination plan.
+In Settings → Household driving, the owner confirms which appointment they
+will keep, which appointment they would hand off, their starting address,
+their selected calendar availability sources, and the adult's text number.
+The owner gives the private link to the other adult. That adult signs in with
+their own Google account, confirms use of their primary calendar’s busy times
+for the displayed window, and enters their starting address. They can use the
+same link to stop sharing. Provider free/busy access is required separately.
+The app makes no invitation send.
 
-Raw database backups are byte-preserving. PostgreSQL restore rehearsal runs
-inert and a managed Firestore restore leaves the new database disconnected from
-the runtime. Keep a raw restored installation fenced until its D3 grants and
-old invitation and callback identities have been reset. Raw backup reactivation
-is separate from the logical workspace transfer covered here.
+The morning briefing proposes one split only when both trips and appointments
+fit the checked calendars. A usual-driver preference supplies no permission
+to read a calendar or send a text. Accepting opens the ordinary approval for
+the exact recipient and message. Dispatch rechecks fresh calendar, travel,
+availability consent and the running task. An edited payload or changed
+authority requires a fresh suggestion. The existing dispatcher owns the
+durable effect and replay behavior. The briefing checks consent again after
+phrasing and commits the handoff suggestion and message under the same plan
+revision. Prior driving suggestions and exact approval summaries stay out of
+new briefing recaps. A withdrawal during composition does not remove unrelated
+sections, including an independently eligible venue forecast.
+
+Local verification uses scripted identities and calendar and route responses.
+It exercises Settings, the adult link, the wake briefing, and the usual
+suggestion and approval routes on PostgreSQL and Firestore. The transport is
+a fake recipient sink. Migration 0146 stores the driving plan. The normal
+briefing also needs C6's separate attribution extension at 0148, after the
+frozen C5 migration at 0147. B2 settings continue to store only the calendar
+and purpose. The general G4 Settings preview has a separate grant.
 
 ## E · Delivery and iOS
 
 | ID  | Spec                                                                                         | Key code                                                                                                   | Done when                                                       |
 | --- | -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
 | E1  | One morning stack, assembled in code, triggered after wake (HealthKit, or first app open)    | `briefing.ts`, `schedules.ts:689` (`maybeFireWakeBrief`)                                                   | Within 15 minutes of wake on 95% of days                        |
-| E2  | Evening look-ahead as a code job over moments, replacing the prompt-only `tomorrow-check`    | `packages/db/src/seed.ts:272`                                                                              | Fires only on non-routine evenings; no false "all clear"        |
+| E2  | Evening look-ahead uses verified moments. The commitment pass runs beside the prompt.        | `packages/core/src/proactive/evening-look-ahead.ts`                                                        | Routine and incomplete nights stay quiet                        |
 | E3  | Weekly review (Sunday 18:00) and monthly renewals                                            | New code job                                                                                               | Sunday stack with week-ahead logistics                          |
 | E4  | Card actions: Add to calendar, RSVP, Text spouse (approval), Snooze, Done, Not useful        | `apps/ios/Assistant/Components/CardActions.swift`, `GeneratedCardBlocks.swift`, `MessageBubble.swift:2098` | At least one action on 80% of cards                             |
 | E5  | Settings on the phone: sleep window or quiet hours, caps, kinds, and a Noticing card from H4 | `apps/ios/Assistant/Views/MoreView.swift`, `proactive-health.ts`                                           | The owner can see why it's quiet and tune it                    |

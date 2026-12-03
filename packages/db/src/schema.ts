@@ -1840,6 +1840,7 @@ export const occasions = pgTable(
     quarantined: boolean('quarantined').notNull().default(false),
     ownerConfirmed: boolean('owner_confirmed').notNull().default(false),
     source: text('source'),
+    deceased: boolean('deceased').notNull().default(false),
     ...timestamps,
   },
   (t) => [
@@ -3810,6 +3811,13 @@ export const signals = pgTable(
 );
 /** Owner choices scoped to the current personal Calendar grant. */
 export const googleHouseholdCalendarChoices = pgTable('google_household_calendar_choices', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => googleCalendarConnections.agentId, { onDelete: 'cascade' }),
+  settings: jsonb('settings').notNull(),
+});
+
+export const googleHouseholdAttribution = pgTable('google_household_attribution', {
   agentId: uuid('agent_id')
     .primaryKey()
     .references(() => googleCalendarConnections.agentId, { onDelete: 'cascade' }),

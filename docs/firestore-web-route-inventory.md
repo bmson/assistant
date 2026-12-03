@@ -2,6 +2,16 @@
 
 > Historical source inventory, last updated 2026-09-26. Route totals and classifications below are retained as a dated snapshot, not a current route-drift check or production receipt. Reconcile against `apps/web/app` and the proxy before relying on an individual row. See the [runtime support matrix](runtime-support-matrix.md) and [cutover checklist](firestore-cutover-checklist.md).
 
+## Household driving
+
+The authenticated Settings panel saves occurrence assignments and the owner's
+chosen availability source. The existing Google Calendar callback handles a
+separate, scoped adult confirmation and revocation flow. Its public POST
+requires the installation's own origin and a signed invitation. Sharing changes
+require a matching verified Google account, a one-time browser challenge, and
+a current plan revision. Suggestion and approval decisions use their existing
+mobile routes.
+
 ## November mobile additions
 
 `GET` and `PUT /api/mobile/v1/connections/google-calendar/household` use the authenticated owner's personal Google connection repository in either store. Setup exposes roster metadata and saved choices. A dated preview uses those choices to request household event details and work free/busy. An unavailable roster cannot establish completeness or accept edits.
@@ -41,7 +51,7 @@ Classification:
 | Surface                                            | Total | Ready | Degraded | Gated | SQL |
 | -------------------------------------------------- | ----: | ----: | -------: | ----: | --: |
 | Mobile API handlers (`/api/mobile/v1`, per method) |    82 |    82 |        0 |     0 |   0 |
-| Web API handlers (`/api`, per method)              |    26 |    26 |        0 |     0 |   0 |
+| Web API handlers (`/api`, per method)              |    27 |    27 |        0 |     0 |   0 |
 | Pages (30 `page.tsx`)                              |    30 |    30 |        0 |     0 |   0 |
 | Server Action modules (17)                         |    17 |    17 |        0 |     0 |   0 |
 
@@ -77,6 +87,7 @@ Handlers that were SQL, Gated, or Degraded in the 2026-09-23 snapshot, and what 
 | `health` GET                                                                                                                                                                                          | Ready |                                                                                                                           |
 | `ready` GET                                                                                                                                                                                           | Ready | `checkWebReadiness()` probes for exactly one configured owner; no SQL connection.                                         |
 | `files` GET                                                                                                                                                                                           | Ready | `downloadOwnerArtifact()` gates on `FirestoreWorkspaceFileLookup`.                                                        |
+| `people/family-occasions` POST                                                                                                                                                                        | Ready | Owner-initiated preview and explicit confirmation through the portable People and occasion repositories.                  |
 | `profile-export` GET                                                                                                                                                                                  | Ready | `FirestorePrivacyExportRepository`                                                                                        |
 | `shell/status` GET                                                                                                                                                                                    | Ready |                                                                                                                           |
 | `live/scoreboard` GET                                                                                                                                                                                 | Ready | Same as the mobile route.                                                                                                 |
