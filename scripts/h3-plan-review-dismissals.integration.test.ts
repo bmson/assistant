@@ -16,6 +16,7 @@ import {
   messages,
   postgresPlanReviewDismissals,
   postgresPrivacyObservationFence,
+  postgresPulseDeliveryClaims,
   proactiveMoments,
   suggestions,
 } from '@assistant/db';
@@ -25,12 +26,16 @@ import {
   FirestorePulseRepository,
   FirestoreSuggestionDecisionRepository,
   firestorePlanReviewDismissals,
+  firestorePulseDeliveryClaims,
 } from '@assistant/firestore';
 import { eq } from 'drizzle-orm';
 import { chromium } from 'playwright';
 import { expect, it } from 'vitest';
 import { decideSuggestion } from '../packages/application/src/suggestions.js';
+import { pulseDeliveriesView } from '../packages/application/src/tasks/pulse-deliveries.js';
 import {
+  commitmentMoment,
+  type PulseMoment,
   persistNextPulseMoment,
   situationChangeMoment,
 } from '../packages/core/src/proactive/pulse.js';
@@ -58,6 +63,7 @@ async function dismissInChat(input: {
   messageId: string;
   storeId: string | undefined;
   readStatus: () => Promise<unknown>;
+  commitment: { momentId: string; messageId: string; cardId: string };
 }) {
   const port = await new Promise<number>((resolvePort, reject) => {
     const server = createServer().once('error', reject);
@@ -154,7 +160,9 @@ async function dismissInChat(input: {
       redirect: 'manual',
       signal: AbortSignal.timeout(120_000),
     });
-    expect(await anonymous.text()).not.toContain('Plan needs review suggestions');
+    const anonymousBody = await anonymous.text();
+    expect(anonymousBody).not.toContain('Plan needs review suggestions');
+    expect(anonymousBody).not.toContain('Pulse in-app deliveries');
     const cookie = await createBasic5AuthCookie({
       email: ownerEmail,
       subject: input.owner,
@@ -165,6 +173,13 @@ async function dismissInChat(input: {
     const activity = page.getByRole('region', { name: 'Plan needs review suggestions' });
     await page.goto(`${origin}/tasks`, { timeout: 120_000 });
     await activity.getByText(/0 of 2 dismissed/).waitFor();
+    const deliveries = page.getByRole('region', { name: 'Pulse in-app deliveries' });
+    await deliveries.getByText(/4 cards with a saved Chat notice/).waitFor();
+    await deliveries.getByText(/Commitments due · 1 delivered/).waitFor();
+    await deliveries.getByText(/Plan needs review · 3 delivered/).waitFor();
+    await deliveries.getByText(/Other Pulse kinds · 0 delivered · 1 record-only/).waitFor();
+    const priorDeliveries = await deliveries.textContent();
+
     const chatUrl = `${origin}/chat/${input.conversationId}`;
     // Chat starts polling after the interactive client has hydrated.
     const clientStarted = page.waitForRequest(
@@ -179,6 +194,8 @@ async function dismissInChat(input: {
     );
     await page.goto(chatUrl, { timeout: 120_000, waitUntil: 'domcontentloaded' });
     await clientStarted;
+    await page.getByText('Synthetic due commitment', { exact: true }).first().waitFor();
+
     const dismiss = page
       .getByRole('listitem')
       .filter({ hasText: 'Synthetic travel plan' })
@@ -217,9 +234,13 @@ async function dismissInChat(input: {
       .waitFor();
     await page.goto(`${origin}/tasks`, { waitUntil: 'domcontentloaded' });
     await activity.getByText(/1 of 2 dismissed/).waitFor();
+    await deliveries.getByText(/4 cards with a saved Chat notice/).waitFor();
+    expect(await deliveries.textContent()).toBe(priorDeliveries);
+
     const evidence = process.env.H3_PLAN_REVIEW_EVIDENCE;
     if (evidence) {
       const driver = input.storeId ? 'firestore' : 'postgres';
+      await deliveries.screenshot({ path: resolve(evidence, `${driver}-deliveries.png`) });
       await activity.screenshot({ path: resolve(evidence, `${driver}-activity.png`) });
       await writeFile(
         resolve(evidence, `${driver}-signed-in.json`),
@@ -234,6 +255,8 @@ async function dismissInChat(input: {
             replayStatus: retry.status(),
             saved,
             activity: await activity.textContent(),
+            deliveries: priorDeliveries,
+            commitment: input.commitment,
           },
           null,
           2,
@@ -276,6 +299,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
     const read = db
       ? postgresPlanReviewDismissals(db)
       : firestorePlanReviewDismissals(required(store));
+    const readDeliveries = db
+      ? postgresPulseDeliveryClaims(db)
+      : firestorePulseDeliveryClaims(required(store));
+    const deliveryView = (asOf: Date) => pulseDeliveriesView(readDeliveries, owner, asOf);
     const issued = {
       moments: [] as string[],
       messages: [] as string[],
@@ -315,7 +342,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
           },
         ],
       });
-      if (!candidate) throw new Error('Missing synthetic Pulse candidate');
+      return publish(required(candidate), now);
+    }
+
+    async function publish(candidate: PulseMoment, now: Date) {
       const outcome = await persistNextPulseMoment(pulse, {
         agentId: owner,
         timeZone: 'UTC',
@@ -362,12 +392,22 @@ for (const driver of ['postgres', 'firestore'] as const) {
         });
       trace('owner ready');
       expect(await read(owner, asOf)).toEqual(initial);
+      expect(await deliveryView(asOf)).toEqual({ delivered: 0, recordOnly: 0, byKind: [] });
       trace('empty cohort verified');
       const planId = randomUUID();
       const { notice } = await deliver('Synthetic travel plan', firstAt, planId);
       if (!notice) throw new Error('Pulse did not persist a Plan needs review card');
       const selected = await suggestionId(notice.messageId);
       trace('published card read from the store');
+      expect(await deliveryView(firstAt)).toMatchObject({ delivered: 0 });
+      expect(await deliveryView(new Date(firstAt.getTime() + 1))).toMatchObject({ delivered: 1 });
+      expect(await deliveryView(new Date(firstAt.getTime() + 24 * hour))).toMatchObject({
+        delivered: 1,
+      });
+      expect(await deliveryView(new Date(firstAt.getTime() + 24 * hour + 1))).toMatchObject({
+        delivered: 0,
+      });
+
       expect(await read(owner, firstAt)).toEqual(initial);
       expect(await read(owner, new Date(firstAt.getTime() + 1))).toEqual({
         dismissed: 0,
@@ -426,6 +466,44 @@ for (const driver of ['postgres', 'firestore'] as const) {
       expect(await read(owner, asOf)).toEqual({ dismissed: 0, eligible: 2 });
 
       trace('wrong-owner and missing attachments excluded');
+      const secondAt = new Date(base - 30 * 60_000);
+      const commitment = commitmentMoment(
+        {
+          id: randomUUID(),
+          title: 'Synthetic due commitment',
+          nextAction: 'Review the invitation',
+          dueAt: new Date(base + hour),
+        },
+        'UTC',
+        secondAt,
+      );
+      const published = required((await publish(commitment, secondAt)).notice);
+      const replay = await publish(commitment, secondAt);
+      expect(replay.notice).toBeNull();
+      expect(replay.alreadySaidKeys).toEqual([commitment.key]);
+
+      const legacy = {
+        id: randomUUID(),
+        agentId: owner,
+        kind: 'legacy-demo-kind',
+        momentKey: `legacy:${randomUUID()}`,
+        deliveredAt: new Date(base - 20 * 60_000),
+        summary: 'Retained claim without a Chat message',
+        pinged: false,
+      };
+      issued.moments.push(legacy.id);
+      if (store) await store.doc('proactiveMoments', legacy.id).set(legacy);
+      else await required(db).insert(proactiveMoments).values(legacy);
+      expect(await deliveryView(asOf)).toEqual({
+        delivered: 4,
+        recordOnly: 1,
+        byKind: [
+          { label: 'Commitments due', delivered: 1, recordOnly: 0 },
+          { label: 'Plan needs review', delivered: 3, recordOnly: 0 },
+          { label: 'Other Pulse kinds', delivered: 0, recordOnly: 1 },
+        ],
+      });
+
       if (process.env.H3_PLAN_REVIEW_BROWSER === '1') {
         await dismissInChat({
           owner,
@@ -435,6 +513,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
           momentId: notice.momentId,
           messageId: notice.messageId,
           readStatus: () => savedRow(selected),
+          commitment: {
+            momentId: published.momentId,
+            messageId: published.messageId,
+            cardId: commitment.key,
+          },
         });
       } else {
         const dismiss = store
