@@ -147,12 +147,12 @@ and purpose. The general G4 Settings preview has a separate grant.
 
 ## G · Trust and privacy
 
-| ID  | Spec                                                                                                                                                             | Done when                                                    |
-| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| G1  | Sensitive-topic filter (health, intimate, finances) for unrelated answers and briefings (first slice: private booking lookups and mail-derived briefing entries) | A seeded sensitive fact never appears in an unrelated answer |
-| G2  | Health data minimization: on-phone summaries, explicit consent, 30-day retention, never saved to memory automatically                                            | Privacy review passed                                        |
-| G3  | Permissions live in policy, not memory: migrate permission-like memories into reviewable standing approvals, or delete them                                      | No permission-like memories                                  |
-| G4  | Household consent: spouse calendar and mail only with consent; visibility rules in Settings                                                                      | Documented and visible                                       |
+| ID  | Spec                                                                                                                                                    | Done when                                                    |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| G1  | Sensitive-topic filter (health, intimate, finances) for unrelated answers and briefings (booking lookups, calendar agendas, and their briefing entries) | A seeded sensitive fact never appears in an unrelated answer |
+| G2  | Health data minimization: on-phone summaries, explicit consent, 30-day retention, never saved to memory automatically                                   | Privacy review passed                                        |
+| G3  | Permissions live in policy, not memory: migrate permission-like memories into reviewable standing approvals, or delete them                             | No permission-like memories                                  |
+| G4  | Household consent: spouse calendar and mail only with consent; visibility rules in Settings                                                             | Documented and visible                                       |
 
 G1's first slice covers fresh private booking lookups and their mail-derived daily briefing entries.
 It projects booking logistics before answer or card composition, excludes older chat context for those
@@ -165,8 +165,13 @@ can include a single verified reservation total from the current booking. The to
 model inputs, narrow lookups, and briefings. Explicit trip and history reads keep their own
 source contracts. Routine briefings use fixed labels for booking mail, date labels, booking tasks
 and suggestions, and calendar occurrences matched to a booking. They use a deterministic headline
-when displaying booking information. Other unrelated answers, non-booking briefing sources,
-background Gmail ingestion, and historical content remain outside this slice.
+when displaying booking information.
+
+The calendar slice covers ordinary owner agendas and scheduled briefings. Recognizable health,
+intimate, and financial details, plus provider-marked private events, display as Busy. Times,
+overlaps, and ordinary entries remain visible. A specific time question can name one matching
+authorized event from complete current calendar results while keeping unrelated details out.
+Other answer and briefing sources, background ingestion, and historical content are outside these slices.
 
 ## H · Evaluation
 

@@ -257,6 +257,8 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
         const notifyOwner = vi.fn(async (..._input: unknown[]) =>
           notificationLeg('phone', 'delivered'),
         );
+        const confidentialTitle = 'Private fixture errand';
+        const confidentialVenue = 'Private fixture venue';
         let ordinaryNews = false;
         const setClock = (iso: string) => {
           clock = new Date(iso);
@@ -265,7 +267,14 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
         let nomination: number | undefined = 1;
         const dreamModel = vi.fn(async (role: string, { prompt }: { prompt: string }) => {
           if (role === 'draft' && (ordinaryNews || readHandoff))
-            return { ok: true, object: { lead: 'Two calendar events overlap this morning.' } };
+            return {
+              ok: true,
+              object: {
+                lead: ordinaryNews
+                  ? `Two calendar events overlap this morning. ${confidentialTitle}.`
+                  : 'Two calendar events overlap this morning.',
+              },
+            };
           if (role !== 'batch') throw new Error(`Unexpected briefing draft: ${prompt}`);
           expect(prompt).toContain('Verified morning facts');
           return {
@@ -294,15 +303,26 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           calendarReader: async () => ({
             complete: true,
             events: ordinaryNews
-              ? ['Studio rehearsal', 'Library orientation'].map((summary, index) => ({
-                  summary,
-                  eventId: `event-${index}`,
-                  calendarId: 'fixture-calendar',
-                  calendar: 'Personal',
-                  allDay: false,
-                  start: new Date(+clock + (120 + 15 * index) * 60_000).toISOString(),
-                  end: new Date(+clock + (180 + 15 * index) * 60_000).toISOString(),
-                }))
+              ? ['Studio rehearsal', 'Library orientation', confidentialTitle].map(
+                  (summary, index) => ({
+                    summary,
+                    eventId: `event-${index}`,
+                    calendarId: 'fixture-calendar',
+                    calendar: 'Personal',
+                    allDay: false,
+                    ...(index === 2
+                      ? { visibility: 'confidential', location: confidentialVenue }
+                      : index === 0
+                        ? { location: 'Alder rehearsal room' }
+                        : {}),
+                    start: new Date(
+                      +clock + (index === 2 ? 240 : 120 + 15 * index) * 60_000,
+                    ).toISOString(),
+                    end: new Date(
+                      +clock + (index === 2 ? 300 : 180 + 15 * index) * 60_000,
+                    ).toISOString(),
+                  }),
+                )
               : [],
           }),
         } as unknown as ExecutorDeps;
@@ -670,6 +690,13 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                 );
               }
               if (ordinaryNews) {
+                expect(saved?.text).toContain('Busy');
+                for (const protectedDetail of [confidentialTitle, confidentialVenue]) {
+                  expect(JSON.stringify(saved)).not.toContain(protectedDetail);
+                  expect(JSON.stringify(reopened)).not.toContain(protectedDetail);
+                  expect(JSON.stringify(dreamModel.mock.calls)).not.toContain(protectedDetail);
+                }
+                expect(JSON.stringify(reopened)).toContain('Alder rehearsal room');
                 expect(saved?.text).toContain('Studio rehearsal');
                 expect(saved?.text).toContain('Library orientation');
               } else if (!mixed) {

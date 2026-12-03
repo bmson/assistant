@@ -255,7 +255,7 @@ export function calendarEventMatchEvidence(
   if (/\s+v(?:s\.?)?\s+/i.test(`${text(left.summary)} ${text(right.summary)}`)) return;
   const a = titleProfile(left.summary);
   const b = titleProfile(right.summary);
-  if (!a.title || !b.title) return;
+  if (!a.title || !b.title || a.title === 'busy' || b.title === 'busy') return;
   if (
     a.types.size &&
     b.types.size &&

@@ -154,6 +154,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
           recurringEventId: event.recurringEventId,
           originalStartTime: event.originalStartTime,
           status: event.status,
+          visibility: event.visibility,
           blocksTime: event.blocksTime,
           ownerParticipation: event.ownerParticipation,
           calendarPurpose: event.calendarPurpose,
