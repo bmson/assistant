@@ -3157,6 +3157,48 @@ final class APIModelsTests: XCTestCase {
         )
     }
 
+    func testReminderNextRunUsesConfirmedOwnerZoneWithoutChangingSavedCard() throws {
+        let part = MessagePart(
+            type: "data-card",
+            data: .object([
+                "kind": .string("reminder"), "id": .string("reminder-overnight"),
+                "title": .string("Check the oven timer"), "schedule": .string("45 23 * * *"),
+                "nextFires": .string("2026-11-26T07:45:00Z"), "enabled": .bool(true),
+            ])
+        )
+        let card = try XCTUnwrap(MessageResponseCard(part: part))
+        guard case let .reminder(id, title, schedule, instant, enabled) = card else {
+            return XCTFail("Expected a reminder card")
+        }
+        let original = try JSONEncoder().encode(part.data)
+        let locale = Locale(identifier: "en_US_POSIX")
+
+        func label(_ value: String, zone: String?) -> String? {
+            CardText.reminderNextRunLabel(value, ownerTimeZoneID: zone, locale: locale)?
+                .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        }
+
+        XCTAssertEqual(label(instant, zone: "America/Los_Angeles"), "Nov 25, 2026 at 11:45 PM GMT-8")
+        XCTAssertEqual(label(instant, zone: "America/New_York"), "Nov 26, 2026 at 2:45 AM GMT-5")
+        XCTAssertEqual(label("2026-11-01T01:30:00-07:00", zone: "America/Los_Angeles"), "Nov 1, 2026 at 1:30 AM GMT-7")
+        XCTAssertEqual(label("2026-11-01T01:30:00-08:00", zone: "America/Los_Angeles"), "Nov 1, 2026 at 1:30 AM GMT-8")
+        XCTAssertEqual(label(instant, zone: nil), "Next run time unavailable")
+        XCTAssertEqual(label(instant, zone: "Not/AZone"), "Next run time unavailable")
+        XCTAssertEqual(label("2026-11-26T07:45:00", zone: "America/Los_Angeles"), "Next run time unavailable")
+        XCTAssertEqual(label("2026-11-26T08:15:00Z", zone: "America/Los_Angeles"), "Nov 26, 2026 at 12:15 AM GMT-8")
+        for invalid in ["2026-11-26", "2026-02-30T07:45:00Z", "2026-11-26T07:45:00+25:00"] {
+            XCTAssertEqual(label(invalid, zone: "America/Los_Angeles"), "Next run time unavailable")
+        }
+        XCTAssertNil(label("", zone: "America/Los_Angeles"))
+
+        XCTAssertEqual(id, "reminder-overnight")
+        XCTAssertEqual(title, "Check the oven timer")
+        XCTAssertEqual(schedule, "45 23 * * *")
+        XCTAssertEqual(instant, "2026-11-26T07:45:00Z")
+        XCTAssertTrue(enabled)
+        XCTAssertEqual(try JSONDecoder().decode(JSONValue.self, from: original), part.data)
+    }
+
     func testOtherStructuredCardsDecodeCompleteToolBackedData() {
         let reminder = MessagePart(
             type: "data-card",

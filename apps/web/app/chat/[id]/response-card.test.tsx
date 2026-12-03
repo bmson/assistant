@@ -11,6 +11,52 @@ import {
   visibleCalendarAgendaItems,
 } from './response-card.js';
 
+describe('reminder next-run time', () => {
+  function render(nextFires: string, timeZone: string) {
+    return renderToStaticMarkup(
+      <ResponseCards
+        timeZone={timeZone}
+        cards={[
+          {
+            kind: 'reminder',
+            id: 'reminder-synthetic',
+            title: 'Check the oven timer',
+            timezone: 'Asia/Tokyo',
+            schedule: '45 16 * * * (Asia/Tokyo)',
+            nextFires,
+          },
+        ]}
+      />,
+    );
+  }
+
+  it.each([
+    ['2026-11-26T07:45:00.000Z', 'America/Los_Angeles', 'Nov 25, 11:45 PM GMT-8'],
+    ['2026-11-26T16:45:00+09:00', 'America/Los_Angeles', 'Nov 25, 11:45 PM GMT-8'],
+    ['2026-11-26T07:45:00Z', 'Asia/Tokyo', 'Nov 26, 4:45 PM GMT+9'],
+    ['2026-11-01T01:30:00-07:00', 'America/Los_Angeles', 'Nov 1, 1:30 AM GMT-7'],
+    ['2026-11-01T01:30:00-08:00', 'America/Los_Angeles', 'Nov 1, 1:30 AM GMT-8'],
+    ['2026-11-26T07:45:00Z', '', 'Time unavailable'],
+    ['2026-11-26T07:45:00Z', 'Not/AZone', 'Time unavailable'],
+    ['2026-11-26T07:45:00', 'America/Los_Angeles', 'Time unavailable'],
+    ['2026-11-26T08:15:00Z', 'America/Los_Angeles', 'Nov 26, 12:15 AM GMT-8'],
+    ['2026-11-26T07:45:00+25:00', 'America/Los_Angeles', 'Time unavailable'],
+    ['2026-11-26', 'America/Los_Angeles', 'Time unavailable'],
+    ['2026-02-30T07:45:00Z', 'America/Los_Angeles', 'Time unavailable'],
+  ])('formats %s in the saved owner zone %s', (instant, ownerTimeZone, expected) => {
+    const html = render(instant, ownerTimeZone);
+    expect(html.match(/>Next<\/dt><dd[^>]*>([^<]+)<\/dd>/)?.[1]).toBe(expected);
+    expect(html).not.toContain(instant);
+    expect(html).toContain('45 16 * * * (Asia/Tokyo)');
+  });
+
+  it('omits Next when a saved reminder has no next run', () => {
+    const html = render('', 'America/Los_Angeles');
+    expect(html).not.toContain('>Next</dt>');
+    expect(html).toContain('45 16 * * * (Asia/Tokyo)');
+  });
+});
+
 describe('generated card icon fallback', () => {
   it.each(['future-icon', '__proto__', 'constructor', 'toString'])(
     'keeps the answer readable for an unrecognized icon %s',
