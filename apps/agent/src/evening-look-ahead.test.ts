@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { recordOwnerForegroundWithRepository } from '@assistant/application';
 import { type ExecutorDeps, executeTask, runBriefing, runDueSchedules } from '@assistant/core';
 import {
   agents,
   commitments,
   conversations,
   createPostgresExecutionPersistence,
+  createPostgresScheduleRepository,
   type Db,
   emailIngest,
   messages,
@@ -708,6 +710,167 @@ describe('Evening look-ahead through the ordinary scheduler', () => {
           );
           expect(briefing.outcome?.kind).toBe('delivered');
           expect(await mailMoments()).toEqual([`delivery-today:${replacement.channelMessageId}`]);
+
+          deps.builtInEveningLookAhead = true;
+          const foregroundSchedules = store
+            ? new FirestoreScheduleRepository(store)
+            : createPostgresScheduleRepository(db);
+          const foreground = () =>
+            recordOwnerForegroundWithRepository(foregroundSchedules, owner, new Date());
+          const executeBuiltIn = async (taskId: string) => {
+            const plannerCalls = plan.mock.calls.length;
+            const modelCalls = step.mock.calls.length;
+            expect(await executeTask(deps, taskId)).toMatchObject({ outcome: 'done' });
+            expect(plan).toHaveBeenCalledTimes(plannerCalls);
+            expect(step).toHaveBeenCalledTimes(modelCalls);
+          };
+          // A cutover after the two older cards were saved must retain the
+          // newly available commitment without repeating those cards.
+          await editCommitment({
+            dueAt: new Date('2026-11-03T02:00:00Z'),
+            status: 'open',
+            resolvedAt: null,
+          });
+          calendarList.mockResolvedValue({ events: [cancelledEvent], complete: true });
+          calendarCurrent.mockResolvedValue(cancelledEvent);
+          await executeBuiltIn(await takeOccurrence(eveningMinute + 10));
+          const savedAcrossUpgrade = (await readCards()).slice(4);
+          expect(savedAcrossUpgrade).toHaveLength(1);
+          const upgradeParts = savedAcrossUpgrade[0]?.parts;
+          if (!Array.isArray(upgradeParts)) throw new Error('Missing saved upgrade card');
+          expect(upgradeParts.filter((part) => part?.type === 'data-card')).toEqual([
+            expect.objectContaining({ data: expect.objectContaining({ title: FORM_TITLE }) }),
+          ]);
+
+          const mondayEvening = eveningMinute + 24 * 60;
+          const quietAt = new Date(+NIGHT + mondayEvening * 60_000);
+          vi.setSystemTime(new Date(+quietAt - 60_000));
+          await editSchedule({ enabled: true, nextRunAt: quietAt });
+          const beforeReplacement = await assistantHistory();
+          expect(await foreground()).toEqual({ ok: true, wakeBriefFired: false });
+          expect((await foregroundSchedules.getByName(agentId, schedule.name))?.nextRunAt).toEqual(
+            quietAt,
+          );
+          expect(await fire()).toEqual([]);
+          const quiet = await takeOccurrence(mondayEvening);
+          await executeBuiltIn(quiet);
+          expect(await persistence.executionContext.getTask(agentId, quiet)).toMatchObject({
+            status: 'done',
+            progress: 'evening: no verified findings',
+          });
+          expect(await assistantHistory()).toEqual(beforeReplacement);
+
+          const tuesday = '2026-11-03';
+          const nextMail = await insertMail(
+            `Store delivery ${shipment} was moved from ${revisedDate}. The current delivery date is ${tuesday}.`,
+            new Date(),
+          );
+          const nextChange = planDeliveryAdmission(nextMail.signal, [change.next]);
+          if (!nextChange?.close) throw new Error('Missing current rescheduled delivery');
+          await saveSignal(nextChange.close);
+          await saveSignal(nextChange.next);
+          await editCommitment({
+            dueAt: new Date('2026-11-04T02:00:00Z'),
+            status: 'open',
+            resolvedAt: null,
+          });
+          readMail.mockRejectedValueOnce(new Error('mail unavailable'));
+          await editCommitment({ status: 'resolved', resolvedAt: new Date() });
+          const unavailable = await takeOccurrence(mondayEvening + 1);
+          await executeBuiltIn(unavailable);
+          expect(await assistantHistory()).toEqual(beforeReplacement);
+          await editCommitment({ status: 'open', resolvedAt: null });
+
+          const cancellationTuesday = { ...cancelledEvent, originalStartTime: tuesday };
+          calendarList.mockResolvedValue({ events: [cancellationTuesday], complete: true });
+          calendarCurrent.mockResolvedValue(cancellationTuesday);
+          const first = await takeOccurrence(mondayEvening + 2);
+          const duplicate = await takeOccurrence(mondayEvening + 3);
+          await Promise.all([executeBuiltIn(first), executeBuiltIn(duplicate)]);
+          const completed = await Promise.all(
+            [first, duplicate].map((id) => persistence.executionContext.getTask(agentId, id)),
+          );
+          expect(completed.map((task) => task?.progress).sort()).toEqual([
+            'evening: already saved',
+            'evening: saved',
+          ]);
+          expect(await foreground()).toEqual({ ok: true, wakeBriefFired: false });
+          const grouped = (await readCards()).slice(5);
+          expect(grouped).toHaveLength(1);
+          expect(grouped[0]?.parts).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ data: expect.objectContaining({ title: FORM_TITLE }) }),
+              expect.objectContaining({
+                data: expect.objectContaining({ urgencyLabel: 'Cancelled' }),
+              }),
+              expect.objectContaining({
+                data: expect.objectContaining({ title: 'Delivery moved to tomorrow' }),
+              }),
+            ]),
+          );
+          expect(await mailMoments()).toEqual([`delivery-today:${replacement.channelMessageId}`]);
+
+          const wednesday = '2026-11-04';
+          const withdrawnMail = await insertMail(
+            `Store delivery ${shipment} was moved from ${tuesday}. The current delivery date is ${wednesday}.`,
+            new Date(),
+          );
+          const withdrawnChange = planDeliveryAdmission(withdrawnMail.signal, [nextChange.next]);
+          if (!withdrawnChange?.close) throw new Error('Missing current mail to withdraw');
+          await saveSignal(withdrawnChange.close);
+          await saveSignal(withdrawnChange.next);
+          const cancellationWednesday = { ...cancelledEvent, originalStartTime: wednesday };
+          calendarList.mockResolvedValue({ events: [cancellationWednesday], complete: true });
+          calendarCurrent.mockResolvedValue(cancellationWednesday);
+          const withdrawAtSave = vi.fn(() => hideMail(withdrawnMail.sourceId, new Date()));
+          readMail.mockImplementationOnce(async (...args) => {
+            const observed = await readDelivery(...args);
+            if (observed.some(({ signalId }) => signalId === withdrawnChange.next.id))
+              await withdrawAtSave();
+            return observed;
+          });
+          const tuesdayEvening = mondayEvening + 24 * 60;
+          await executeBuiltIn(await takeOccurrence(tuesdayEvening));
+          expect(withdrawAtSave).toHaveBeenCalledTimes(1);
+          const afterWithdrawal = (await readCards()).slice(6);
+          expect(afterWithdrawal).toHaveLength(1);
+          const partsAfterWithdrawal = afterWithdrawal[0]?.parts;
+          if (!Array.isArray(partsAfterWithdrawal)) throw new Error('Missing saved card parts');
+          expect(partsAfterWithdrawal.filter((part) => part?.type === 'data-card')).toEqual([
+            expect.objectContaining({
+              data: expect.objectContaining({ urgencyLabel: 'Cancelled' }),
+            }),
+          ]);
+
+          const queuedBeforePause = await takeOccurrence(tuesdayEvening + 1);
+          await editSchedule({ enabled: false });
+          const beforePaused = await assistantHistory();
+          const readsBeforePaused = calendarList.mock.calls.length;
+          await executeBuiltIn(queuedBeforePause);
+          expect(await fire()).toEqual([]);
+          expect(await assistantHistory()).toEqual(beforePaused);
+          expect(calendarList).toHaveBeenCalledTimes(readsBeforePaused);
+
+          const queuedBeforeTimeEdit = await takeOccurrence(tuesdayEvening + 2);
+          const customCron = '15 21 * * 6';
+          await editSchedule({ cron: customCron });
+          await executeBuiltIn(queuedBeforeTimeEdit);
+          expect(await assistantHistory()).toEqual(beforePaused);
+          expect(calendarList).toHaveBeenCalledTimes(readsBeforePaused);
+
+          await editSchedule({ taskTemplate: CUSTOM_TEMPLATE });
+          step.mockImplementationOnce(async () => ({
+            ok: true,
+            modelId: 'synthetic-legacy',
+            degraded: false,
+            text: 'Custom schedule response',
+            finishReason: 'stop',
+            toolCalls: [],
+          }));
+          await executeLegacy(await takeOccurrence(tuesdayEvening + 3));
+          expect((await readSchedule())?.cron).toBe(customCron);
+          expect(calendarList).toHaveBeenCalledTimes(readsBeforePaused);
+          expect(await readCards()).toHaveLength(7);
         } finally {
           vi.useRealTimers();
           if (postgres) await postgres.close();

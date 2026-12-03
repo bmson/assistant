@@ -184,6 +184,8 @@ export interface ExecutorDeps {
   householdHandoffReader?: HouseholdHandoffReader;
   calendarEventReader?: CalendarEventReader;
   eveningCalendarReader?: EveningCalendarReader;
+  /** Replace the unedited built-in prompt through ordinary agent composition. */
+  builtInEveningLookAhead?: boolean;
   /** Compose the staged D5 weather path into the default Evening look-ahead. */
   eveningWeatherHandoff?: boolean;
   /** Supplied when the deterministic evening delivery producer is composed. */

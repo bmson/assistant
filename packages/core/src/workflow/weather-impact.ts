@@ -139,28 +139,30 @@ export async function currentWeatherImpact(
   return { items, projection: checked };
 }
 
-export async function runWeatherImpactEvening(
-  deps: {
-    executionContext: Pick<ExecutionContextRepository, 'getAgent'>;
-    schedules: Pick<ScheduleRepository, 'getByName'>;
-    notices: Required<
-      Pick<
-        OwnerNoticeRepository,
-        'observationFence' | 'readBriefingPublication' | 'postWithDecisionFence'
-      >
-    >;
-    outdoorCalendarReader?: OutdoorCalendarReader;
-    outdoorVenue?: OutdoorVenueDependencies;
-  },
-  task: { id: string; agentId: string; trigger: unknown },
-  origin: 'd5' | 'look-ahead' = 'd5',
+type EveningWeatherDependencies = {
+  executionContext: Pick<ExecutionContextRepository, 'getAgent'>;
+  schedules: Pick<ScheduleRepository, 'getByName'>;
+  notices: Required<
+    Pick<
+      OwnerNoticeRepository,
+      'observationFence' | 'readBriefingPublication' | 'postWithDecisionFence'
+    >
+  >;
+  outdoorCalendarReader?: OutdoorCalendarReader;
+  outdoorVenue?: OutdoorVenueDependencies;
+};
+
+type WeatherTask = { id: string; agentId: string; trigger: unknown };
+
+export async function prepareEveningWeather(
+  deps: EveningWeatherDependencies,
+  task: WeatherTask,
+  origin: 'd5' | 'look-ahead',
   now = () => new Date(),
-): Promise<string> {
+) {
   const { agentId, id: taskId } = task;
   const agent = await deps.executionContext.getAgent(agentId);
   if (!agent) throw new Error('Weather impact owner is unavailable');
-  const saved = await deps.notices.readBriefingPublication(agentId, taskId);
-  if (saved) return 'Weather impact: evening heads-up already saved';
   const reader = deps.outdoorCalendarReader;
   if (!reader) return 'Weather impact: outdoor forecast access unavailable';
   const trigger = task.trigger as {
@@ -209,8 +211,8 @@ export async function runWeatherImpactEvening(
     eligible,
     only: true,
   });
-  const skipped = new Set<string>();
-  while (true) {
+  const scheduleId = payload.scheduleId;
+  return async (skipped: ReadonlySet<string>) => {
     const { items } = await currentWeatherImpact(
       reader,
       project,
@@ -224,7 +226,7 @@ export async function runWeatherImpactEvening(
       !remaining.length ||
       zonedParts(agent.timezone, now()).date !== zonedParts(agent.timezone, due).date
     )
-      return 'Weather impact: no current evening rain estimate to publish';
+      return null;
 
     const lead = 'Rain may affect tomorrow’s outdoor plans.';
     const card: BriefingCard = {
@@ -241,12 +243,12 @@ export async function runWeatherImpactEvening(
       sections: [{ type: 'attention', title: 'Weather impact tomorrow', items: remaining }],
     };
     const occurrences = remaining.map(({ weatherImpact }) => weatherImpact.occurrence);
-    const result = await deps.notices.postWithDecisionFence({
+    return {
       agentId,
       taskId,
       deduplicateBriefing: true,
       eveningWeather: {
-        scheduleId: payload.scheduleId,
+        scheduleId,
         weatherScheduleId: activeWeather.id,
         weatherCron: activeWeather.cron,
         tomorrow: targetDay('evening', time, agent.timezone),
@@ -260,13 +262,30 @@ export async function runWeatherImpactEvening(
       suggestionSourceRefs: [],
       requiredSuggestionSourceRefs: [],
       securityIncidents: [],
-    });
+    } satisfies import('@assistant/persistence').OwnerNoticeDecisionFenceInput;
+  };
+}
+
+export async function runWeatherImpactEvening(
+  deps: EveningWeatherDependencies,
+  task: WeatherTask,
+  origin: 'd5' | 'look-ahead' = 'd5',
+): Promise<string> {
+  const saved = await deps.notices.readBriefingPublication(task.agentId, task.id);
+  if (saved) return 'Weather impact: evening heads-up already saved';
+  const prepare = await prepareEveningWeather(deps, task, origin);
+  if (typeof prepare === 'string') return prepare;
+  const skipped = new Set<string>();
+  while (true) {
+    const input = await prepare(skipped);
+    if (!input) return 'Weather impact: no current evening rain estimate to publish';
+    const result = await deps.notices.postWithDecisionFence(input);
     if (result.status === 'posted' && result.messageId)
       return 'Weather impact: evening heads-up saved';
     if (result.status !== 'stale' || !result.inactiveWeatherOccurrences?.length)
       throw new Error('Weather impact heads-up could not be verified');
     for (const occurrence of result.inactiveWeatherOccurrences) skipped.add(occurrence);
-    if (occurrences.every((occurrence) => skipped.has(occurrence)))
+    if (input.eveningWeather.occurrences.every((occurrence) => skipped.has(occurrence)))
       return 'Weather impact: evening publication already saved or no longer eligible';
   }
 }

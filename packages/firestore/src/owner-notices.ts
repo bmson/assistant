@@ -9,6 +9,7 @@ import type {
   Records,
 } from '@assistant/persistence';
 import {
+  alreadyPublishedEveningFindings,
   briefingDeliveryFromSource,
   briefingMessageKey,
   eveningDelivery,
@@ -27,6 +28,7 @@ import {
   nextCivilDay,
   ownerLocalDay,
   parseSignal,
+  priorEveningPublicationKeys,
   sameBriefingDelivery,
   securityIncidentId,
 } from '@assistant/persistence';
@@ -516,6 +518,18 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           inactiveSecurityIncidents: [],
           inactiveDeliveryKeys: [],
         } satisfies OwnerNoticeDecisionFenceResult;
+        const priorKeys = priorEveningPublicationKeys(this.agentId, input.evening);
+        const keys = Object.values(priorKeys).filter((key) => key !== undefined);
+        if (keys.length) {
+          const published = await tx.getAll(...keys.map((key) => this.store.doc('messages', key)));
+          const seen = new Set(
+            keys.filter(
+              (key, index) => published[index]?.exists && published[index]?.get('id') === key,
+            ),
+          );
+          if (seen.size)
+            return { ...stale, ...alreadyPublishedEveningFindings(priorKeys, seen, input.evening) };
+        }
         if (!expected) {
           const schedule = await tx.get(this.store.doc('schedules', input.evening.scheduleId));
           if (
@@ -551,7 +565,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
                 .map((message) => decodeRecord<Records['messages']>(message.data())),
             })
           )
-            return stale;
+            return { ...stale, inactiveEveningCommitment: true };
         }
       }
       const weather = input.eveningWeather;
