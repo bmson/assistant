@@ -137,9 +137,15 @@ describe.each(['firestore', 'postgres'])('mobile administration in %s mode', (dr
       }
     }
   });
-  it('admits only owner chat routes and preserves other retired-page boundaries', () => {
+  it('admits owner chat and Activity routes and preserves other retired-page boundaries', () => {
     config.PERSISTENCE_DRIVER = driver;
-    for (const path of ['/chat', '/chat/all', `/chat/${randomUUID()}`]) {
+    for (const path of [
+      '/chat',
+      '/chat/all',
+      `/chat/${randomUUID()}`,
+      '/tasks',
+      `/tasks/${randomUUID()}`,
+    ]) {
       for (const method of ['GET', 'HEAD', 'POST']) {
         const response = proxy(new NextRequest(`https://assistant.test${path}`, { method }));
         expect(response.status).toBe(200);
@@ -191,15 +197,15 @@ describe.each(['firestore', 'postgres'])('mobile administration in %s mode', (dr
     expect(proxy(new NextRequest('https://assistant.test/api/auth/session')).status).toBe(200);
   });
 
-  it('lets the owner read Activity and limits browser access to reads', () => {
+  it('allows exact Activity reads and actions while rejecting unsupported methods', () => {
     config.PERSISTENCE_DRIVER = driver;
     for (const path of ['/tasks', `/tasks/${randomUUID()}`]) {
-      for (const method of ['GET', 'HEAD']) {
+      for (const method of ['GET', 'HEAD', 'POST']) {
         const response = proxy(new NextRequest(`https://assistant.test${path}`, { method }));
         expect(response.headers.get('x-middleware-next')).toBe('1');
       }
       expect(
-        proxy(new NextRequest(`https://assistant.test${path}`, { method: 'POST' })).status,
+        proxy(new NextRequest(`https://assistant.test${path}`, { method: 'PATCH' })).status,
       ).toBe(410);
     }
   });

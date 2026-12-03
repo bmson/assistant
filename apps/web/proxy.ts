@@ -90,11 +90,13 @@ export function proxy(request: NextRequest) {
   // Browser chat and administration pages are owner surfaces. Native APIs
   // retain their existing persistence and authentication boundaries below.
   const adminPage = ['/settings', '/security', '/signin', '/setup'].includes(path);
-  // Reach only the existing owner-checked Costs page and cap Server Action.
   const activityPage =
     path === '/tasks' ||
     /^\/tasks\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(path);
   const ownerActivityRead = activityPage && ['GET', 'HEAD'].includes(request.method);
+  // These exact pages and their existing Server Actions check the owner.
+  const ownerActivityAction = activityPage && request.method === 'POST';
+  // Reach only the existing owner-checked Costs page and cap Server Action.
   const costsPage = path === '/costs' && ['GET', 'POST'].includes(request.method);
   // The review page authenticates the owner before rendering. Its separate
   // API handlers enforce authorization for reads and decisions.
@@ -162,6 +164,7 @@ export function proxy(request: NextRequest) {
         !auditPage &&
         !localChatPage &&
         !ownerActivityRead &&
+        !ownerActivityAction &&
         !ownerChatPage &&
         !memoryBrowseRead)
     ) {
@@ -300,6 +303,7 @@ export function proxy(request: NextRequest) {
     ) &&
       ['GET', 'POST'].includes(request.method)) ||
     ownerActivityRead ||
+    ownerActivityAction ||
     (chatPage && ['GET', 'HEAD', 'POST'].includes(request.method)) ||
     (['/icon.svg', '/apple-icon.png', '/favicon.ico', '/manifest.webmanifest'].includes(path) &&
       request.method === 'GET') ||

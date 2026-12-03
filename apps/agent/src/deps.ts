@@ -656,6 +656,9 @@ export function policyGatedOutOfBand(
         return inner.notifyOwner(input);
       const decision = await evaluateOutOfBandPing(policy, await owner(), {
         urgency: input.urgency ?? 'interrupt',
+        ...(input.pulseMomentId && input.deliveryKey?.startsWith('pulse-notice:')
+          ? { pulseOrigin: { momentId: input.pulseMomentId, deliveryKey: input.deliveryKey } }
+          : {}),
         ...(input.deliveryKey?.startsWith('curiosity-notice:')
           ? { channel: curiosityNudgeChannel(input.deliveryKey) }
           : {}),

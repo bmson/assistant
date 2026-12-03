@@ -146,7 +146,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [in review](g4-household-consent.md) (Calendar)               |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | in progress (6 of 28 measured on both drivers)                |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | open                                                          |
-| H3  | Proactive telemetry                                                    | 5     | M    | —          | open                                                          |
+| H3  | Proactive telemetry                                                    | 5     | M    | —          | open (recorded Pulse deliveries and phone holds in Activity)  |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)        |
 
 ### F7 search scope
