@@ -92,6 +92,9 @@ export type OwnerNoticeDecisionFenceResult =
       inactiveSchoolDeadlineIds?: string[];
       inactiveDeliveryKeys?: string[];
       inactiveMorningCommitmentIds?: string[];
+      inactiveEveningCommitment?: true;
+      inactiveEveningCalendar?: true;
+      inactiveWeatherOccurrences?: string[];
       inactiveGroundedBill?: true;
       inactiveSecurityIncidents: Array<{ incidentId: string; revision: number }>;
     };

@@ -116,15 +116,22 @@ export function eligibleEveningCommitment(
 
 export interface EveningScheduleFence {
   scheduleId: string;
+  cron?: string;
   timeZone: string;
   tomorrow: string;
 }
 
 export type EveningPublicationFence = EveningScheduleFence &
   (
-    | { commitment: EveningCommitment; calendar?: never; delivery?: never }
-    | { calendar: true; commitment?: never; delivery?: never }
-    | { delivery: EveningDelivery; commitment?: never; calendar?: never }
+    | { commitment: EveningCommitment; calendar?: never; delivery?: never; combined?: never }
+    | { calendar: true; commitment?: never; delivery?: never; combined?: never }
+    | { delivery: EveningDelivery; commitment?: never; calendar?: never; combined?: never }
+    | {
+        combined: true;
+        commitment?: EveningCommitment;
+        calendar?: true;
+        delivery?: EveningDelivery;
+      }
   );
 
 export type EveningDelivery = BriefingDelivery & { previousDeliveryDate: string };
@@ -139,8 +146,43 @@ export function eveningDelivery(
 }
 
 export function eveningPublicationKey(agentId: string, fence: EveningPublicationFence): string {
-  const lane = fence.calendar ? 'calendar:' : fence.delivery ? 'delivery:' : '';
+  const lane = fence.combined
+    ? 'combined:'
+    : fence.calendar
+      ? 'calendar:'
+      : fence.delivery
+        ? 'delivery:'
+        : '';
   return `evening-look-ahead:${lane}${agentId}:${fence.tomorrow}`;
+}
+
+/** A queued occurrence can cross the deployment that replaces the separate saves. */
+export function priorEveningPublicationKeys(agentId: string, fence: EveningPublicationFence) {
+  if (!fence.combined) return {};
+  const suffix = `${agentId}:${fence.tomorrow}`;
+  return {
+    commitment: fence.commitment ? `evening-look-ahead:${suffix}` : undefined,
+    calendar: fence.calendar ? `evening-look-ahead:calendar:${suffix}` : undefined,
+    delivery: fence.delivery ? `evening-look-ahead:delivery:${suffix}` : undefined,
+  };
+}
+
+export function alreadyPublishedEveningFindings(
+  keys: ReturnType<typeof priorEveningPublicationKeys>,
+  published: ReadonlySet<string>,
+  fence: EveningPublicationFence,
+) {
+  return {
+    ...(keys.commitment && published.has(keys.commitment)
+      ? { inactiveEveningCommitment: true as const }
+      : {}),
+    ...(keys.calendar && published.has(keys.calendar)
+      ? { inactiveEveningCalendar: true as const }
+      : {}),
+    ...(keys.delivery && published.has(keys.delivery) && fence.delivery
+      ? { inactiveDeliveryKeys: [fence.delivery.momentKey] }
+      : {}),
+  };
 }
 
 export function eveningScheduleIsCurrent(
@@ -156,6 +198,7 @@ export function eveningScheduleIsCurrent(
     schedule?.enabled === true &&
     schedule.id === fence.scheduleId &&
     schedule.agentId === agentId &&
+    (fence.cron === undefined || schedule.cron === fence.cron) &&
     isBuiltInTomorrowCheck(schedule.name, schedule.taskTemplate)
   );
 }
