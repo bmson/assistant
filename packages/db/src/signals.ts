@@ -3,6 +3,7 @@ import {
   parseSignal,
   planSignalWrite,
   prepareBillSignal,
+  type SignalQuery,
   type SignalRepository,
   signalQueryTimes,
   signalsValidAt,
@@ -53,27 +54,32 @@ export function createPostgresSignalRepository(db: Db): SignalRepository {
       withPostgresPrivacyObservationFence(db, agentId, (tx) => getSignal(tx, agentId, id)),
     list: (query) =>
       withPostgresPrivacyObservationFence(db, query.agentId, async (tx) => {
-        const { from, to, asOf } = signalQueryTimes(query);
-        const rows = await tx
-          .select({ record: signals.record })
-          .from(signals)
-          .where(
-            and(
-              eq(signals.agentId, query.agentId),
-              query.kind === undefined ? undefined : eq(signals.kind, query.kind),
-              query.personId === undefined
-                ? undefined
-                : arrayContains(signals.subjectPersonIds, [query.personId]),
-              from === undefined ? undefined : gte(signals.at, from),
-              to === undefined ? undefined : lt(signals.at, to),
-            ),
-          );
-        return signalsValidAt(
-          rows.map(({ record }) => parseSignal(record)),
-          asOf,
-        );
+        return listPostgresSignals(tx, query);
       }),
   };
+}
+
+/** Used within an already fenced owner transaction. */
+export async function listPostgresSignals(tx: Pick<Db, 'select'>, query: SignalQuery) {
+  const { from, to, asOf } = signalQueryTimes(query);
+  const rows = await tx
+    .select({ record: signals.record })
+    .from(signals)
+    .where(
+      and(
+        eq(signals.agentId, query.agentId),
+        query.kind === undefined ? undefined : eq(signals.kind, query.kind),
+        query.personId === undefined
+          ? undefined
+          : arrayContains(signals.subjectPersonIds, [query.personId]),
+        from === undefined ? undefined : gte(signals.at, from),
+        to === undefined ? undefined : lt(signals.at, to),
+      ),
+    );
+  return signalsValidAt(
+    rows.map(({ record }) => parseSignal(record)),
+    asOf,
+  );
 }
 
 export async function readPostgresRenewalSource(
