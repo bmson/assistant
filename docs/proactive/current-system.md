@@ -41,7 +41,7 @@ Seeded in `packages/db/src/seed.ts` (`scheduleSeed`, line 209); cron times are o
 
 ### 3.1 Calendar
 
-- Google calendars come through the google module (`packages/tools/src/google/calendar.ts`). iPhone calendars come through a snapshot the app publishes (`apps/ios/Assistant/System/PhoneCalendarSharingCoordinator.swift:158-250, 421-451`), only while the app is in the foreground; there is no background refresh.
+- Google calendars come through the google module (`packages/tools/src/google/calendar.ts`). iPhone calendars come through a snapshot the app publishes (`apps/ios/Assistant/System/PhoneCalendarSharingCoordinator.swift:158-250, 421-451`), on foreground refresh and, with a separate opt-in, when iOS runs the calendar background task. The task checks the paired owner, publisher, installation, consent generation and permission before collecting the selected calendars. The authenticated readback confirms persisted snapshot availability without returning events.
 - Agenda answers and coverage lines: `calendarAgendaSummary` (`packages/core/src/workflow/calendar-agenda.ts:1437`) and `packages/persistence/src/phone-calendars.ts:162`.
 - Household view: `CalendarHouseholdItemV1` (`packages/persistence/src/calendar-household-day.ts:29-42`) types `eventFor` and `driving` as the literal `'not_stated'`. The schema exists; nothing infers who an event is for or who drives.
 
