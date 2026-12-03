@@ -30,6 +30,7 @@ export {
   sameCalendarOccurrence,
 } from './calendar-occurrence.js';
 export * from './calendar-recovery.js';
+export * from './calendar-subject.js';
 export * from './call-sessions.js';
 export * from './card-form.js';
 export * from './card-form-admission.js';
@@ -93,11 +94,30 @@ export * from './google-calendar-connection.js';
 export * from './graph-curiosity.js';
 export * from './graph-date-backfill.js';
 export * from './graph-recall.js';
+export * from './grounded-bill.js';
 export * from './history-recall.js';
 export * from './home-weather.js';
 export * from './household-handoff.js';
 export * from './import-jobs.js';
 export * from './import-overview.js';
+export {
+  extractInvitationEvidence,
+  type InvitationAdmission,
+  invitationMessageId,
+  invitationReplyStatus,
+  singleInvitationAddress,
+} from './invitation-email.js';
+export {
+  type InvitationResponseCheckpoint,
+  type InvitationResponseReadback,
+  type InvitationResponseReply,
+  type InvitationSignal,
+  invitationProviderSource,
+  isInvitationReplacement,
+  planInvitationAdmission,
+  planInvitationResponse,
+  prepareInvitationObservation,
+} from './invitation-signal.js';
 export * from './knowledge-assertions.js';
 export * from './knowledge-graph-curation.js';
 export * from './knowledge-graph-sync.js';
@@ -132,6 +152,7 @@ export * from './owner-knowledge-graph-fact.js';
 export * from './owner-memory-correction.js';
 export * from './owner-memory-provenance.js';
 export * from './owner-memory-write-witness.js';
+export * from './payroll-source.js';
 export * from './person-evidence.js';
 export * from './phone-calendar-compatibility.js';
 export * from './phone-calendar-sharing.js';

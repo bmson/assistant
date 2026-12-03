@@ -1,13 +1,16 @@
 import { createHash } from 'node:crypto';
 import {
   admittedBillEmailEvidence,
+  billDueMomentKey,
   type CalendarRecoveryObservation,
   calendarRecoveryCursor,
   commitmentDueMomentKey,
   commitmentIsActive,
+  emailBookingOccurrenceId,
   emailIngestReadable,
   mergeCalendarRecovery,
   PULSE_BILL_DISCOVERY_LIMIT,
+  PULSE_TRIP_BOOKING_SCAN_LIMIT,
   type PulseBillMailQuery,
   type PulseCalendarSnapshot,
   type PulseCommitment,
@@ -34,7 +37,13 @@ import { readFirestoreEmailBillStatus } from './bill-email-evidence.js';
 import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
 import { FirestoreSituationPackReadRepository } from './situation-packs.js';
-import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
+import {
+  decodeRecord,
+  documentKey,
+  encodeRecord,
+  type InstallationStore,
+  proactiveMomentDocumentId,
+} from './store.js';
 import { suggestionIdFor } from './suggestions.js';
 
 /** Stored calendar events per owner: a day and a half of events plus a day of stale ones. */
@@ -54,13 +63,6 @@ function snapshotKey(calendarId: string, eventId: string): string {
 function snapshotIdFor(agentId: string, calendarId: string, eventId: string): string {
   return `calendar-snapshot:${createHash('sha256')
     .update(JSON.stringify([agentId, calendarId, eventId]))
-    .digest('hex')}`;
-}
-
-/** A stable id per `(agentId, momentKey)`, so concurrent claims converge on one document. */
-function momentIdFor(agentId: string, momentKey: string): string {
-  return `pulse-moment:${createHash('sha256')
-    .update(JSON.stringify([agentId, momentKey]))
     .digest('hex')}`;
 }
 
@@ -109,6 +111,20 @@ export class FirestorePulseRepository implements PulseRepository {
 
   constructor(readonly store: InstallationStore) {
     this.packs = new FirestoreSituationPackReadRepository(store);
+  }
+
+  async tripBookings(agentId: string) {
+    const snapshot = await this.store
+      .collection('emailBookingOccurrences')
+      .where('agentId', '==', agentId)
+      .where('sourceAuthenticated', '==', true)
+      .limit(PULSE_TRIP_BOOKING_SCAN_LIMIT + 1)
+      .get();
+    if (snapshot.size > PULSE_TRIP_BOOKING_SCAN_LIMIT) return null;
+    return snapshot.docs.map((doc) => {
+      assertOwnedIdentity(doc, agentId);
+      return decodeRecord<Records['emailBookingOccurrences']>(doc.data());
+    });
   }
 
   async deliveredSince(agentId: string, since: Date): Promise<number> {
@@ -310,7 +326,9 @@ export class FirestorePulseRepository implements PulseRepository {
         continue;
       const candidate = pulseBillMailCandidate(row, input);
       if (!candidate) continue;
-      if (await this.momentAlreadyAdmitted(agentId, `bill-due:${candidate.billInvoice.identity}`))
+      if (
+        await this.momentAlreadyAdmitted(agentId, billDueMomentKey(candidate.billInvoice.identity))
+      )
         continue;
       if ((await this.billStatus(agentId, candidate.billInvoice, input.now)).kind !== 'due')
         continue;
@@ -482,7 +500,7 @@ export class FirestorePulseRepository implements PulseRepository {
 
   async admitNotice(input: PulseNoticeInput): Promise<PulseNoticeOutcome> {
     validatePulseNotice(input);
-    const id = momentIdFor(input.agentId, input.moment.key);
+    const id = proactiveMomentDocumentId(input.agentId, input.moment.key);
     const ref = this.store.doc('proactiveMoments', id);
     const messageId = messageIdFor(input.agentId, input.moment.key);
     const messageRef = this.store.doc('messages', messageId);
@@ -514,6 +532,23 @@ export class FirestorePulseRepository implements PulseRepository {
       }
       // Imported ledger-only claims are inert: their notice history is unknown.
       if (byId.exists || !byKey.empty) return { status: 'already-said' };
+      if (input.bookingSource) {
+        const source = input.bookingSource;
+        const snapshot = await tx.get(
+          this.store.doc(
+            'emailBookingOccurrences',
+            emailBookingOccurrenceId(input.agentId, source.bookingKey),
+          ),
+        );
+        if (
+          snapshot.get('agentId') !== input.agentId ||
+          snapshot.get('bookingKey') !== source.bookingKey ||
+          snapshot.get('sourceAuthenticated') !== true ||
+          snapshot.get('version') !== source.version ||
+          !['confirmed', 'rescheduled'].includes(snapshot.get('lifecycle'))
+        )
+          return { status: 'stale-source' };
+      }
       if (input.emailSource) {
         const source = input.emailSource;
         const thread = await tx.get(
@@ -662,8 +697,8 @@ export class FirestorePulseRepository implements PulseRepository {
             proposedAction: proposal.proposedAction,
             sourceRef: proposal.sourceRef,
             origin: proposal.origin,
-            bookingKey: null,
-            bookingVersion: null,
+            bookingKey: input.bookingSource?.bookingKey ?? null,
+            bookingVersion: input.bookingSource?.version ?? null,
             bookingCancellation: null,
             status: 'pending',
             expiresAt: proposal.expiresAt,
