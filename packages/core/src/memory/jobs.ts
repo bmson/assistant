@@ -35,12 +35,14 @@ import { fetchScoreboard, leagueByKey, type ScoreboardGame } from '../sports/ind
 import { runAnomalyScan } from '../workflow/anomaly.js';
 import {
   type BriefingCalendarReader,
+  type BriefingHouseholdAgendaReader,
   briefingSummary,
   type CalendarEventReader,
   runBriefing,
 } from '../workflow/briefing.js';
 import { runDream } from '../workflow/dream.js';
 import { runAssistantHealthMonitor } from '../workflow/health-monitor.js';
+import type { HouseholdHandoffReader } from '../workflow/household-conflict.js';
 import { runSelfImprove } from '../workflow/improve.js';
 import type {
   OutdoorCalendarReader,
@@ -265,6 +267,8 @@ export async function runCodeJob(
     outdoorCalendarReader?: OutdoorCalendarReader;
     outdoorVenue?: OutdoorVenueDependencies;
     householdCalendarLink?: HouseholdCalendarConsumerLink;
+    householdAgendaReader?: BriefingHouseholdAgendaReader;
+    householdHandoffReader?: HouseholdHandoffReader;
     calendarEventReader?: CalendarEventReader;
     emailThreadReader?: EmailThreadHeadReader;
     calendarCancellationEnabled?: boolean;
