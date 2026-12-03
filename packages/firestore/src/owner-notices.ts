@@ -11,6 +11,7 @@ import type {
 import {
   briefingDeliveryFromSource,
   briefingMessageKey,
+  eveningDelivery,
   eveningPublicationIsCurrent,
   eveningPublicationKey,
   eveningScheduleIsCurrent,
@@ -21,6 +22,8 @@ import {
   householdHandoffPublicationCurrent,
   matchesApplicationConfirmationNoticeLineage,
   matchesPreparedEmailObserverClaim,
+  nextCivilDay,
+  ownerLocalDay,
   parseSignal,
   sameBriefingDelivery,
   securityIncidentId,
@@ -490,9 +493,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         if (saved) return { status: 'posted', ...saved, replayed: true };
       }
 
-      const eveningKey =
-        input.evening &&
-        eveningPublicationKey(this.agentId, input.evening.tomorrow, input.evening.calendar);
+      const eveningKey = input.evening && eveningPublicationKey(this.agentId, input.evening);
       if (input.evening && eveningKey) {
         const saved = await tx.get(this.store.doc('messages', eveningKey));
         if (saved.exists) {
@@ -642,21 +643,34 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       }
       const inactiveDeliveryKeys: string[] = [];
       const deliveryMoments: Records['proactiveMoments'][] = [];
-      for (const delivery of input.deliveries ?? []) {
+      const eveningMail = input.evening?.delivery;
+      for (const delivery of [...(input.deliveries ?? []), ...(eveningMail ? [eveningMail] : [])]) {
+        const isEvening = delivery === eveningMail;
         const { momentKey } = delivery;
         const id = proactiveMomentDocumentId(this.agentId, momentKey);
         const [signal, source, existing] = await Promise.all([
           tx.get(this.store.doc('signals', delivery.signalId)),
           tx.get(this.store.doc('emailIngest', delivery.ingestId)),
-          tx.get(this.store.doc('proactiveMoments', id)),
+          isEvening ? null : tx.get(this.store.doc('proactiveMoments', id)),
         ]);
         const currentSignal = signal.exists ? parseSignal(decodeRecord(signal.data())) : null;
         const ingest = source.exists ? decodeRecord<Records['emailIngest']>(source.data()) : null;
-        if (existing.exists || !currentSignal || !ingest) {
+        if (
+          existing?.exists ||
+          !currentSignal ||
+          !ingest ||
+          (isEvening && !eveningDelivery(delivery, input.evening?.tomorrow ?? ''))
+        ) {
           inactiveDeliveryKeys.push(momentKey);
           continue;
         }
-        const text = await readFirestoreDeliveryText(this.store, this.agentId, ingest, tx);
+        const text = await readFirestoreDeliveryText(
+          this.store,
+          this.agentId,
+          ingest,
+          tx,
+          isEvening,
+        );
         if (
           text === null ||
           !sameBriefingDelivery(
@@ -666,7 +680,8 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
               text,
               this.agentId,
               delivery.deliveryDate,
-              input.now,
+              isEvening ? this.store.now() : input.now,
+              isEvening ? 'evening' : 'morning',
             ),
             delivery,
           )
@@ -674,15 +689,16 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           inactiveDeliveryKeys.push(momentKey);
           continue;
         }
-        deliveryMoments.push({
-          id,
-          agentId: this.agentId,
-          kind: 'delivery-today',
-          momentKey,
-          summary: 'Delivery expected today',
-          pinged: false,
-          deliveredAt: input.now,
-        });
+        if (!isEvening)
+          deliveryMoments.push({
+            id,
+            agentId: this.agentId,
+            kind: 'delivery-today',
+            momentKey,
+            summary: 'Delivery expected today',
+            pinged: false,
+            deliveredAt: input.now,
+          });
       }
       if (
         inactiveSuggestionSourceRefs.length ||
@@ -759,6 +775,12 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         )
       )
         inactiveSuggestionSourceRefs.push(handoff.sourceRef);
+      if (
+        input.evening?.delivery &&
+        nextCivilDay(ownerLocalDay(input.evening.timeZone, publicationNow)) !==
+          input.evening.tomorrow
+      )
+        inactiveDeliveryKeys.push(input.evening.delivery.momentKey);
       for (const row of pendingSuggestionWindows) {
         if (
           row.expiresAt <= publicationNow ||
@@ -771,9 +793,14 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         (currentBill?.revision !== grounded.bill.revision ||
           currentBill?.momentKey !== grounded.bill.momentKey ||
           !groundedBillMorning({ ...grounded.window, now: publicationNow }));
-      if (inactiveSuggestionSourceRefs.length || inactiveGroundedBill)
+      if (
+        inactiveSuggestionSourceRefs.length ||
+        inactiveGroundedBill ||
+        inactiveDeliveryKeys.length
+      )
         return {
           ...(inactiveGroundedBill ? { inactiveGroundedBill: true } : {}),
+          ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
           status: 'stale',
           inactiveSuggestionSourceRefs,
           inactiveSecurityIncidents,

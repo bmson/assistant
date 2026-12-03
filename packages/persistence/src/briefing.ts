@@ -50,6 +50,7 @@ export interface BriefingInputs {
 export interface BriefingRepository {
   readonly kind: 'briefing-repository';
   deliveries(agentId: string, now: Date, timeZone: string): Promise<BriefingDelivery[]>;
+  eveningDeliveries?(agentId: string, now: Date, date: string): Promise<BriefingDelivery[]>;
   inputs(
     agentId: string,
     window: {
