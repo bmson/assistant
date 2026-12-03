@@ -30,16 +30,19 @@ import {
   sqlMailHealthCounts,
 } from '../proactive/pipeline-health.js';
 import { pulseSummary, runPulse } from '../proactive/pulse.js';
+import type { ThanksgivingPackSources } from '../proactive/thanksgiving-pack.js';
 import { fetchScoreboard, leagueByKey, type ScoreboardGame } from '../sports/index.js';
 import { runAnomalyScan } from '../workflow/anomaly.js';
 import {
   type BriefingCalendarReader,
+  type BriefingHouseholdAgendaReader,
   briefingSummary,
   type CalendarEventReader,
   runBriefing,
 } from '../workflow/briefing.js';
 import { runDream } from '../workflow/dream.js';
 import { runAssistantHealthMonitor } from '../workflow/health-monitor.js';
+import type { HouseholdHandoffReader } from '../workflow/household-conflict.js';
 import { runSelfImprove } from '../workflow/improve.js';
 import type {
   OutdoorCalendarReader,
@@ -260,8 +263,11 @@ export async function runCodeJob(
      * the google module is installed (core holds no provider credentials).
      */
     calendarReader?: BriefingCalendarReader;
+    thanksgivingPackSources?: ThanksgivingPackSources;
     outdoorCalendarReader?: OutdoorCalendarReader;
     outdoorVenue?: OutdoorVenueDependencies;
+    householdAgendaReader?: BriefingHouseholdAgendaReader;
+    householdHandoffReader?: HouseholdHandoffReader;
     calendarEventReader?: CalendarEventReader;
     emailThreadReader?: EmailThreadHeadReader;
     calendarCancellationEnabled?: boolean;
