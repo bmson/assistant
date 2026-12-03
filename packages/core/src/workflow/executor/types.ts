@@ -17,7 +17,7 @@ import type { StagedJobPending } from '../../code-exec.js';
 import type { Trust } from '../../events.js';
 import type { DocumentProcessorConfig } from '../../memory/document-processor.js';
 import type { WorkspaceReader } from '../../memory/import.js';
-import type { ReminderSportsScoreboardReader } from '../../memory/jobs.js';
+import type { CodeJobOutcome, ReminderSportsScoreboardReader } from '../../memory/jobs.js';
 import type { ModelRouter } from '../../model-router/router.js';
 import type { ThanksgivingPackSources } from '../../proactive/thanksgiving-pack.js';
 import type {
@@ -183,6 +183,7 @@ export interface ExecutorDeps {
   calendarEventReader?: CalendarEventReader;
   emailThreadReader?: EmailThreadHeadReader;
   repairRepositoryReader?: RepairRepositoryReader;
+  renewalDigestJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
   /** True only when the active dispatcher exposes the bound cancellation tool. */
   calendarCancellationEnabled?: boolean;
   /** Synthetic provider seam for event-completion reminder tests. */
