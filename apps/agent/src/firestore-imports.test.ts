@@ -67,6 +67,19 @@ function windowFacts(letter: string, source: string): { facts: Fact[]; occasions
           },
         ],
         occasions: [
+          ...(source === 'old-notes' || source === 'replay-notes'
+            ? [
+                {
+                  subject: 'Grace Hopper',
+                  kind: 'birthday',
+                  label: '',
+                  month: 12,
+                  day: 8,
+                  year: 2190,
+                  notes: '',
+                },
+              ]
+            : []),
           // Earlier source-deletion cases tombstone Grace's birthday. This
           // retry fixture also needs a distinct, newly imported occasion to
           // exercise asset cleanup without resurrecting that forgotten date.
@@ -89,7 +102,7 @@ function windowFacts(letter: string, source: string): { facts: Fact[]; occasions
             label: '',
             month: 12,
             day: 9,
-            year: null,
+            year: source === 'replay-notes' ? 1980 : null,
             notes: '',
           },
         ],
@@ -394,6 +407,7 @@ describe.skipIf(!emulator)('Firestore import jobs with PostgreSQL offline', () =
     expect(afterReplay.size).toBe(1);
     expect(afterReplay.docs.find((doc) => doc.get('id') === occasionId)?.data()).toMatchObject({
       day: 10,
+      year: null,
       notes: 'Owner corrected the date',
       ownerConfirmed: true,
     });
