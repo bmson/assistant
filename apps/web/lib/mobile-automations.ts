@@ -1,4 +1,9 @@
-import { isHistoricalMorningBriefDefault, type ScheduleRecord } from '@assistant/persistence';
+import {
+  isHistoricalMorningBriefDefault,
+  RENEWAL_DIGEST_SCHEDULE,
+  RENEWAL_DIGEST_TEMPLATE_KEY,
+  type ScheduleRecord,
+} from '@assistant/persistence';
 
 const rhythms = new Map([
   ['daily-briefing', 'Morning brief'],
@@ -8,9 +13,14 @@ const rhythms = new Map([
 
 export function mobileAutomations(schedules: readonly ScheduleRecord[]) {
   return schedules.flatMap((row) => {
-    const label = rhythms.get(row.name);
+    const template = row.taskTemplate as { job?: unknown; instruction?: unknown } | null;
+    const renewalDigest =
+      row.seedTemplateKey === RENEWAL_DIGEST_TEMPLATE_KEY &&
+      row.cron === RENEWAL_DIGEST_SCHEDULE.cron &&
+      template?.job === RENEWAL_DIGEST_SCHEDULE.taskTemplate.job &&
+      !row.seedReviewRequired;
+    const label = renewalDigest ? RENEWAL_DIGEST_SCHEDULE.name : rhythms.get(row.name);
     if (!label) {
-      const template = row.taskTemplate as { job?: unknown; instruction?: unknown } | null;
       if (
         row.seedTemplateKey ||
         row.name === 'life-awareness' ||
