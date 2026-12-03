@@ -1047,10 +1047,12 @@ it.skipIf(!imagesReceipt && !localSourceProof && !predecessorReceipt)(
         ...forwardEntry('0161_pulse_kind_preferences'),
       });
       const readPreferences = async (connection: ReturnType<typeof postgres>) =>
-        (await connection`
+        (
+          await connection`
           SELECT quiet_start_min AS "quietStartMin", quiet_end_min AS "quietEndMin",
                  ambient_daily_cap AS "ambientDailyCap", disabled_pulse_kinds AS "disabledPulseKinds"
-          FROM notification_prefs WHERE agent_id=${owner}`)[0];
+          FROM notification_prefs WHERE agent_id=${owner}`
+        )[0];
       const legacyPreferences = await readPreferences(client);
       expect(legacyPreferences).toEqual({
         quietStartMin: 1320,

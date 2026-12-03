@@ -31,7 +31,6 @@ import {
   type PulseCalendarSnapshot,
   type PulseEmailSourceFence,
   type PulseMail,
-  type PulseMomentKind as RoutinePulseMomentKind,
   type PulseNoticeOutcome,
   type PulseRepository,
   practiceChangeFromMail,
@@ -39,6 +38,7 @@ import {
   pulseBillMailCandidate,
   pulseDailyCap,
   pulseMailCandidatePool,
+  type PulseMomentKind as RoutinePulseMomentKind,
 } from '@assistant/persistence';
 import {
   and,
@@ -1627,19 +1627,22 @@ export async function runPulse(
 
     // The ledger, message and inert proposal are one atomic admission. A
     // rejected write leaves the candidate eligible for retry.
-    const { moment, notice, alreadySaidKeys, disabledKeys, heldBy } = await persistNextPulseMoment(store, {
-      agentId: agent.id,
-      timeZone: agent.timezone,
-      now,
-      candidates: rankingDedupeV2
-        ? candidates
-        : candidates.map(({ urgency: _urgency, relevance: _relevance, ...moment }) => moment),
-      rankingDedupeV2,
-      ...(fenceFixedLeaveLead ? { fenceFixedLeaveLead } : {}),
-      observationFence,
-      dailyCap,
-      ...(opts.taskId ? { taskId: opts.taskId } : {}),
-    });
+    const { moment, notice, alreadySaidKeys, disabledKeys, heldBy } = await persistNextPulseMoment(
+      store,
+      {
+        agentId: agent.id,
+        timeZone: agent.timezone,
+        now,
+        candidates: rankingDedupeV2
+          ? candidates
+          : candidates.map(({ urgency: _urgency, relevance: _relevance, ...moment }) => moment),
+        rankingDedupeV2,
+        ...(fenceFixedLeaveLead ? { fenceFixedLeaveLead } : {}),
+        observationFence,
+        dailyCap,
+        ...(opts.taskId ? { taskId: opts.taskId } : {}),
+      },
+    );
     // Reconcile only the bounded candidates encountered in this run; do not
     // load an ever-growing history of all calendar moment keys on every diff.
     for (const key of alreadySaidKeys) acknowledgedCalendarKeys.add(key);
