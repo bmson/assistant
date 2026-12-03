@@ -169,6 +169,7 @@ const files = [
   'apps/web/app/api/mobile/v1/memory/profile/maintenance.firestore.test.ts',
   'apps/web/app/anomalies/actions.firestore.test.ts',
   'apps/web/lib/mobile-improvements-server.test.ts',
+  'apps/web/lib/mobile-payroll.integration.test.ts',
   'apps/web/app/tasks/actions.firestore.test.ts',
   'apps/web/app/chat/actions.firestore.test.ts',
   'apps/web/app/api/mobile/v1/devices/route.firestore.test.ts',

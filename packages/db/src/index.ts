@@ -100,6 +100,7 @@ export * from './owner-editor-people.js';
 export * from './owner-editor-recovery.js';
 export * from './owner-editor-repository.js';
 export * from './owner-editor-retention.js';
+export { createPostgresPayrollSourceRepository } from './payroll-source.js';
 export { createPostgresPhoneCalendarSharingRepository } from './phone-calendar-sharing-repository.js';
 export {
   assertPostgresPrivacyObservationFence,

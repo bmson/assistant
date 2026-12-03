@@ -305,6 +305,7 @@ export function proxy(request: NextRequest) {
     // uploaded bytes go to the workspace store and the records to Firestore.
     (path === '/import' && ['GET', 'POST'].includes(request.method)) ||
     (path === '/api/import/upload' && request.method === 'POST') ||
+    (path === '/api/mobile/v1/payroll' && ['GET', 'POST'].includes(request.method)) ||
     (path === '/api/mobile/v1/imports' && request.method === 'POST') ||
     (path === '/skills' && ['GET', 'POST'].includes(request.method)) ||
     (path === '/approvals' && ['GET', 'POST'].includes(request.method)) ||

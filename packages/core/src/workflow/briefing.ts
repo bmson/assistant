@@ -1133,7 +1133,13 @@ async function briefingDeliveriesFromSql(db: Db, agentId: string, now: Date, tim
 /** The briefing's portable stores; without them it reads and writes PostgreSQL. */
 type BriefingPersistence = Pick<
   ExecutionPersistence,
-  'executionContext' | 'ownerContext' | 'briefing' | 'suggestions' | 'ownerNotices' | 'emailSync'
+  | 'executionContext'
+  | 'ownerContext'
+  | 'briefing'
+  | 'suggestions'
+  | 'ownerNotices'
+  | 'emailSync'
+  | 'payrollSource'
 >;
 
 /** The schedule records the original occurrence independently of worker start time. */
@@ -1251,6 +1257,17 @@ export async function runBriefing(
     if (occurrenceExpired()) {
       result.outcome = { kind: 'aborted' };
       return result;
+    }
+
+    // Payroll is a separate private in-app item from the ordinary scheduled job.
+    // Its transaction selects and rechecks current evidence without exposing it
+    // to briefing notes, the model, or the push publisher.
+    if (intendedDate && opts.taskId && deps.persistence?.payrollSource) {
+      try {
+        await deps.persistence.payrollSource(agent.id).publish(opts.taskId, now, agent.timezone);
+      } catch {
+        console.error('briefing: private payroll publication unavailable');
+      }
     }
 
     // The calendar read is the one input that can fail noisily (an expired

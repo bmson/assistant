@@ -34,6 +34,7 @@ import { createPostgresNotificationsConversationRepository } from './notificatio
 import { createPostgresNudgePolicyRepository } from './nudge-policy-repository.js';
 import { createPostgresOwnerCardCompilationRepository } from './owner-card-compilation-repository.js';
 import { createPostgresOwnerContextRepository } from './owner-context-repository.js';
+import { createPostgresPayrollSourceRepository } from './payroll-source.js';
 import { createPostgresProactiveCanaryRepository } from './proactive-canaries.js';
 import { createPostgresProfilePeopleReadRepository } from './profile-people-read-repository.js';
 import { createPostgresRecallMetricsRepository } from './recall-metrics-repository.js';
@@ -51,6 +52,7 @@ export function createPostgresExecutionPersistence(
   calendarDigestEnabled = false,
 ): ExecutionPersistence {
   return {
+    payrollSource: (agentId) => createPostgresPayrollSourceRepository(db, agentId),
     driver: 'postgres',
     proactiveCanaries: createPostgresProactiveCanaryRepository(db),
     googleCalendarConnection: createPostgresGoogleCalendarConnectionRepository(

@@ -47,6 +47,7 @@ import {
   notificationOutbox,
   occasions,
   ownerCard,
+  payrollSources,
   pulseCardRatings,
   recallSurfaces,
   savedPlaces,
@@ -953,6 +954,7 @@ export function createPostgresPrivacyErasureRepository(db: Db): PrivacyErasureRe
         await tx.delete(occasions).where(eq(occasions.agentId, agentId));
         await erasePostgresPhoneCalendarSharing(tx, agentId, new Date());
         await tx.delete(newsProfiles).where(eq(newsProfiles.agentId, agentId));
+        await tx.delete(payrollSources).where(eq(payrollSources.agentId, agentId));
         const samples = await tx.delete(writingSamples).returning({ id: writingSamples.id });
         const now = new Date();
         await tx

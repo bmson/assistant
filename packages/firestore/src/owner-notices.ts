@@ -197,6 +197,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
   async prepareNoticeInTransaction(
     tx: Transaction,
     taskId?: string,
+    destination: 'default' | 'notifications' = 'default',
   ): Promise<OwnerNoticeDestination> {
     await this.owner(tx);
     if (taskId) {
@@ -204,6 +205,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       if (!task.exists || task.get('id') !== taskId || task.get('agentId') !== this.agentId)
         throw new Error('Owner notice task is outside the configured installation');
     }
+    if (destination === 'notifications') return this.resolveNotifications(tx);
     const primary = await this.primary(tx);
     return primary
       ? { row: primary, created: false, createNotificationsMarker: false }
@@ -228,7 +230,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         ...(input.taskId ? { taskId: input.taskId } : {}),
         role: 'assistant',
         origin: 'assistant',
-        parts: [{ type: 'text', text: input.text }, ...input.extraParts],
+        parts: [...(input.text ? [{ type: 'text', text: input.text }] : []), ...input.extraParts],
         text: input.text,
       },
       input.id,

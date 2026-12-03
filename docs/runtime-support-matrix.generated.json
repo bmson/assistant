@@ -5,13 +5,13 @@
     "packages/config/src/index.ts": "a659704931612d3cfa9cc417d5b662713e3b0aaae4bc43f1915b6374f782550a",
     "apps/agent/src/deps.ts": "5d14a636193a3b96b371f4b33047357d1dbcad79aeef4ebe74e46b60f2a0592f",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "992aaf66783f9bc20f430004b684bc35f771f0468220121f1187a67d166fc046",
-    "apps/web/proxy.ts": "5f21900d90786fc91b92ab8c2138008b3039be9fb5ae60de76894ee4a3751f59",
-    "packages/db/drizzle/meta/_journal.json": "7460076cf125f6d3d47eecfb032898a4eac34c81474a591b67a60577cae04ba0",
-    "infra/gcp/release-contracts.json": "2abc821e0a64166d49b9fd7d2885d36bab060c1510e75b9d630d78e3eed42608"
+    "apps/web/lib/server.ts": "db8917abd22500e4978521db1fc928696400cf076a0ce5b5cebb5ff967076adc",
+    "apps/web/proxy.ts": "1b594e53f7d9de26ea22152ffa37bbdef36779bbecacf04b573bdbf47024ca5f",
+    "packages/db/drizzle/meta/_journal.json": "3227f377654f0c6880ba8ed437ff1cf7ec549bf9b971c7d572e3ffb8e7bf745f",
+    "infra/gcp/release-contracts.json": "ce44e9b2f968286188f5680a0f98585fa61fb001bf7f5cabc813c264135332f2"
   },
-  "latestPostgresMigration": "0165_news_feedback",
-  "postgresSchemaVersion": 165,
+  "latestPostgresMigration": "0166_payroll_sources",
+  "postgresSchemaVersion": 166,
   "releaseContracts": {
     "agent": {
       "apiContract": 3,
@@ -20,8 +20,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 165,
-        "max": 165
+        "min": 166,
+        "max": 166
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -32,8 +32,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 165,
-        "max": 165
+        "min": 166,
+        "max": 166
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -44,8 +44,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 165,
-        "max": 165
+        "min": 166,
+        "max": 166
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -56,8 +56,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 165,
-        "max": 165
+        "min": 166,
+        "max": 166
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -68,14 +68,14 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 165,
-        "max": 165
+        "min": 166,
+        "max": 166
       },
       "currentPostgresSchemaCompatible": true
     }
   },
   "agentWebSchemaCompatible": true,
-  "webApiRouteCount": 129,
+  "webApiRouteCount": 130,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {
       "methods": ["GET"],
@@ -416,6 +416,10 @@
     "apps/web/app/api/mobile/v1/packs/route.ts": {
       "methods": ["GET", "POST"],
       "sha256": "395001aa1719430440702d0394e9484ad0daad3bd4ec468cc622e1a107fc736f"
+    },
+    "apps/web/app/api/mobile/v1/payroll/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "c89d5e37c2a25e12074736a04474ade1a6cce5a94e6a65d8d6d2553fe8a5a8c8"
     },
     "apps/web/app/api/mobile/v1/people/[id]/route.ts": {
       "methods": ["GET"],
