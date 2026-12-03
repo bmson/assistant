@@ -325,6 +325,12 @@ export const MIGRATION_TABLES = [
     scope: 'agent',
   },
   { table: 'proactive_moments', collection: 'proactiveMoments', id: 'id', scope: 'agent' },
+  {
+    table: 'pulse_mail_feedback',
+    collection: 'pulseMailFeedback',
+    id: 'messageId',
+    scope: 'agent',
+  },
   { table: 'proactive_pings', collection: 'proactivePings', id: 'id', scope: 'agent' },
   { table: 'rate_limits', collection: 'rateLimits', id: 'scope', scope: 'installation' },
   { table: 'rate_table', collection: 'rateTable', id: 'key', scope: 'installation' },
@@ -1105,6 +1111,7 @@ export function validateMigrationReferences(
     'commitment_digest_mentions',
     'proactive_moments',
     'proactive_pings',
+    'pulse_mail_feedback',
     'recall_feedback',
     'recall_metrics',
     'recall_surfaces',
@@ -1565,7 +1572,8 @@ export function validateMigrationReferences(
       requireReference(record, 'taskId', 'tasks');
       requireReference(record, 'conversationId', 'conversations');
     }
-    if (record.table === 'recall_feedback') requireReference(record, 'messageId', 'messages', true);
+    if (record.table === 'recall_feedback' || record.table === 'pulse_mail_feedback')
+      requireReference(record, 'messageId', 'messages', true);
   }
   for (const slot of ownerCallSlots) {
     if (slot.currentGrantId === null) continue;

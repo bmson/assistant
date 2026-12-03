@@ -16,7 +16,7 @@ private struct FixtureArguments {
             guard allowed.contains(key), values[key] == nil else { return nil }
             values[key] = args[index + 1]
         }
-        let scenes = ["approvals", "proactive", "household-calendar", "school-rhythm", "school-rhythm-screen",
+        let scenes = ["approvals", "proactive", "pulse-mail", "household-calendar", "school-rhythm", "school-rhythm-screen",
                       "noticing-healthy", "noticing-attention", "noticing-unavailable"]
         guard let scene = values["--fixture-case"], scenes.contains(scene),
               let theme = values["--fixture-theme"], ["light", "dark"].contains(theme),
@@ -70,6 +70,16 @@ private struct FixtureRoot: View {
                 if arguments.scene == "approvals", let model {
                     NavigationStack { ApprovalsView().environment(model) }
                         .accessibilityIdentifier("fixture.surface.approvals")
+                } else if arguments.scene == "pulse-mail", let model {
+                    ScrollView {
+                        ForEach(model.messages) { message in
+                            MessageBubble(message: message, userPrompt: nil, isStreaming: false,
+                                openApprovals: {}, runForReal: nil, retry: nil, decideApproval: nil)
+                                .padding(.horizontal, 16)
+                        }
+                    }
+                    .environment(model)
+                    .accessibilityIdentifier("fixture.surface.pulse-mail")
                 } else if arguments.scene == "school-rhythm-screen", let model {
                     NavigationStack { SchoolRhythmEditor(childId: "fixture-child") }
                         .environment(model)
@@ -107,6 +117,28 @@ private struct FixtureRoot: View {
             guard let store = UserDefaults(suiteName: suite) else { throw APIError.invalidResponse }
             store.removePersistentDomain(forName: suite)
             defaults = store
+            if arguments.scene == "pulse-mail" {
+                // The test uses only the fixed loopback fixture server and a non-secret test token.
+                let client = APIClient(configuration: .init(
+                    baseURL: URL(string: "http://127.0.0.1:56649")!, token: "synthetic-e4-pulse-fixture"))
+                let model = AppModel(apiClient: client, defaults: store,
+                    storeConnectionToken: { _ in }, enqueueAutomaticSpeech: { _ in },
+                    scheduleLocalNotification: { _, _, _, _, _, _ in false },
+                    registerNotificationHandlers: { _ in }, systemSurfaces: FixtureSystemSurfaces(),
+                    phoneCalendarSharing: PhoneCalendarSharingCoordinator(source: FixtureCalendarSource(),
+                        recordStore: FixtureCalendarRecords(), installationID: "synthetic-installation"),
+                    captureCurrentPlace: { nil },
+                    cardFormMobileSessionFactory: { _, _ in throw APIError.invalidResponse })
+                let conversation = "42420000-0000-4000-8000-000000000004"
+                await model.connect()
+                guard await model.openConversation(id: conversation),
+                      model.messages.contains(where: { $0.parts.contains(where: {
+                          $0.data?.objectValue?["pulseMailSource"]?.string == "gmail:synthetic-e4-mail"
+                      }) }) else { throw APIError.invalidResponse }
+                self.model = model
+                ready = true
+                return
+            }
             let id = "approval"
             let pending = PendingApproval(approval: .init(id: id, taskId: "synthetic-task", shortCode: "A12",
                 summary: "Send the synthetic arrival update only to the named recipient. Keep the confirmed time and original scope; do not change the booking, add recipients or agree to a fee.",

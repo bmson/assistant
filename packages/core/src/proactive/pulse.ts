@@ -360,7 +360,21 @@ export async function persistNextPulseMoment(
         : {}),
       notice: {
         text: moment.text,
-        extraParts: [{ type: 'data-card', data: { ...moment.card, timeZone: input.timeZone } }],
+        extraParts: [
+          {
+            type: 'data-card',
+            data: {
+              ...moment.card,
+              timeZone: input.timeZone,
+              ...(moment.kind === 'mail-action' &&
+              moment.emailSource &&
+              !moment.securityIncident &&
+              moment.key === `mail-action:${moment.emailSource.channelMessageId}`
+                ? { pulseMailSource: moment.emailSource.channelMessageId }
+                : {}),
+            },
+          },
+        ],
       },
       ...(moment.suggestion
         ? {

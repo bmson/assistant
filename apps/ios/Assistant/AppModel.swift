@@ -2903,6 +2903,25 @@ final class AppModel {
         }
     }
 
+    func pulseMailCard(conversationId: String, messageId: String, choice: PulseMailCardChoice? = nil, feedback: PulseMailFeedbackChoice? = nil) async -> PulseMailCardReadback? {
+        guard let client, let ownerID = bootstrap?.identity.id,
+              self.conversationId == conversationId,
+              messages.contains(where: { $0.id == messageId && $0.isDurableLogRow }) else { return nil }
+        let version = connectionVersion
+        let result: PulseMailCardReadback?
+        do {
+            result = try await client.pulseMailCard(conversationId: conversationId, messageId: messageId, choice: choice, feedback: feedback)
+        } catch {
+            guard choice != nil || feedback != nil, connectionIsCurrent(client, version: version) else { return nil }
+            // A failed write response may have lost only the reply. Read the
+            // exact card through the captured connection before allowing another choice.
+            result = try? await client.pulseMailCard(conversationId: conversationId, messageId: messageId, choice: nil)
+        }
+        guard connectionIsCurrent(client, version: version),
+              bootstrap?.identity.id == ownerID, self.conversationId == conversationId else { return nil }
+        return result
+    }
+
     func hideMessage(_ message: ChatMessage) async {
         guard let client, let conversationId, message.isDurableLogRow else { return }
         guard let index = messages.firstIndex(where: { $0.id == message.id }) else { return }

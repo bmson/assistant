@@ -14,10 +14,16 @@ import type {
   ApplicationChatMessage,
   ApplicationChatPersistence,
   ChatTurnCancellationResult,
+  EmailObligationDecision,
+  EmailSyncRepository,
   GeneratedCardRepository,
+  PulseMailFeedbackChoice,
+  PulseMailFeedbackRepository,
 } from '@assistant/persistence';
+import { pulseMailSource } from '@assistant/persistence';
 import type { UIMessage } from 'ai';
 import { listSavedCards } from './cards.js';
+import { decideOwnerEmailObligation } from './email-obligations.js';
 import { taskActivityComposerChecklistCancellationPolicy } from './tasks/commands.js';
 
 export type { PostgresAgentResolutionStage };
@@ -168,6 +174,86 @@ function cardPersistence(store: ChatStore): GeneratedCardRepository | undefined 
 
 function persistedParts(row: PersistedMessage): unknown[] {
   return Array.isArray(row.parts) ? row.parts : [];
+}
+
+export type PulseMailDecision = Exclude<EmailObligationDecision, 'confirm_open'>;
+
+export async function pulseMailCard(
+  store: ChatStore,
+  obligations: Pick<EmailSyncRepository, 'getEmailObligation' | 'decideEmailObligation'>,
+  conversationId: string,
+  messageId: string,
+  choice?: { decision: PulseMailDecision; expectedVersion: number },
+  now = new Date(),
+) {
+  if (!UUID_RE.test(conversationId) || !UUID_RE.test(messageId)) return null;
+  const chat = chatPersistence(store);
+  const { id: agentId } = await chat.resolveAgent();
+  const [message] = (await chat.listMessagesByIds(agentId, conversationId, [messageId])) ?? [];
+  const channelMessageId = message && pulseMailSource(message);
+  if (!channelMessageId) return null;
+  const read = () => obligations.getEmailObligation(agentId, channelMessageId);
+  let row = await read();
+  if (!row) return { state: null, confirmed: false };
+  if (
+    choice &&
+    row.obligationVersion === choice.expectedVersion &&
+    (row.obligationStatus === 'resolved'
+      ? choice.decision === 'reopen'
+      : choice.decision !== 'reopen' &&
+        !(
+          row.obligationStatus === 'snoozed' &&
+          row.obligationSnoozedUntil &&
+          row.obligationSnoozedUntil > now
+        ))
+  ) {
+    try {
+      await decideOwnerEmailObligation(obligations, {
+        agentId,
+        channelMessageId,
+        ...choice,
+        now,
+        ...(choice.decision === 'snooze'
+          ? { snoozedUntil: new Date(now.getTime() + 86_400_000) }
+          : {}),
+      });
+    } catch {
+      // A lost write response is ambiguous. Re-read the same source below.
+    }
+    row = await read();
+  }
+  if (!row) return { state: null, confirmed: false };
+  const state = {
+    version: row.obligationVersion,
+    status:
+      row.obligationStatus === 'resolved'
+        ? ('done' as const)
+        : row.obligationStatus === 'snoozed' &&
+            row.obligationSnoozedUntil &&
+            row.obligationSnoozedUntil > now
+          ? ('snoozed' as const)
+          : ('open' as const),
+    lastDecision: row.obligationDecision,
+    snoozedUntil: row.obligationSnoozedUntil?.toISOString() ?? null,
+  };
+  const confirmed = Boolean(
+    choice &&
+      state.version === choice.expectedVersion + 1 &&
+      state.lastDecision === choice.decision,
+  );
+  return { state, confirmed };
+}
+
+export async function pulseMailFeedback(
+  store: ChatStore,
+  repository: PulseMailFeedbackRepository,
+  conversationId: string,
+  messageId: string,
+  choice?: PulseMailFeedbackChoice,
+) {
+  if (!UUID_RE.test(conversationId) || !UUID_RE.test(messageId)) return null;
+  const { id: agentId } = await chatPersistence(store).resolveAgent();
+  return repository.feedback({ agentId, conversationId, messageId }, choice);
 }
 
 function hasPart(row: PersistedMessage, type: string): boolean {

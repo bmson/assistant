@@ -210,6 +210,8 @@ export function proxy(request: NextRequest) {
     /^\/api\/mobile\/v1\/cards\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   const chatMessagePath =
     /^\/api\/mobile\/v1\/chats\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/messages\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const pulseMailCardPath =
+    /^\/api\/mobile\/v1\/chats\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/messages\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/mail-obligation$/i;
   const securityReviewIdPath = /^\/api\/mobile\/v1\/security-reviews\/([^/]+)$/;
   if (
     path.startsWith('/api/auth/') ||
@@ -416,7 +418,8 @@ export function proxy(request: NextRequest) {
       request.method === 'POST') ||
     (path === '/api/mobile/v1/chats' && request.method === 'POST') ||
     (chatIdPath.test(path) && ['GET', 'POST'].includes(request.method)) ||
-    (chatMessagePath.test(path) && request.method === 'POST')
+    (chatMessagePath.test(path) && request.method === 'POST') ||
+    (pulseMailCardPath.test(path) && ['GET', 'POST'].includes(request.method))
   ) {
     return NextResponse.next();
   }

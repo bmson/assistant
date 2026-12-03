@@ -1437,6 +1437,14 @@ export interface Records {
     historyUsed: number;
     sourceCount: number;
   };
+  pulseMailFeedback: {
+    messageId: string;
+    agentId: string;
+    cardId: string;
+    reason: string;
+    operationId: string;
+    savedAt: Date;
+  };
   recallFeedback: {
     id: string;
     createdAt: Date;

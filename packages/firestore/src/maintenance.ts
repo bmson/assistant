@@ -596,7 +596,10 @@ export class FirestoreMaintenanceRepository implements MaintenanceRepository {
           channelRefs.length ? tx.getAll(...channelRefs) : Promise.resolve([]),
         ]);
         const doomedSet = new Set(doomedIds);
-        for (const { ref } of doomed) tx.delete(ref);
+        for (const { row, ref } of doomed) {
+          tx.delete(ref);
+          tx.delete(this.store.doc('pulseMailFeedback', row.id));
+        }
         for (const card of cards) tx.update(card.ref, { messageId: null });
         for (const commitment of commitments) tx.update(commitment.ref, { sourceMessageId: null });
         for (const row of feedback) tx.delete(row.ref);

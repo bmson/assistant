@@ -437,17 +437,29 @@ beforeAll(async () => {
         .update(await readFile(join(folder, '0156_leave_trips.sql')))
         .digest('hex'),
     ).toBe(expectedLeaveTripHash);
-    expect(journal.entries.at(-1)).toMatchObject({
+    expect(journal.entries.at(-2)).toMatchObject({
       idx: 156,
       tag: '0156_leave_trips',
       when: expectedLeaveTripTime,
+    });
+    const expectedFeedbackHash = 'd2a0bed198116af1eb1768a2013370a56228624673e6b7b7db10237067be9c6e';
+    const expectedFeedbackTime = 1795768399035;
+    expect(
+      createHash('sha256')
+        .update(await readFile(join(folder, '0157_pulse_mail_feedback.sql')))
+        .digest('hex'),
+    ).toBe(expectedFeedbackHash);
+    expect(journal.entries.at(-1)).toMatchObject({
+      idx: 157,
+      tag: '0157_pulse_mail_feedback',
+      when: expectedFeedbackTime,
     });
     const [endpoint] = await client`
       SELECT hash, created_at::text AS "createdAt"
       FROM drizzle.__drizzle_migrations ORDER BY id DESC LIMIT 1`;
     expect(endpoint).toEqual({
-      hash: expectedLeaveTripHash,
-      createdAt: String(expectedLeaveTripTime),
+      hash: expectedFeedbackHash,
+      createdAt: String(expectedFeedbackTime),
     });
     const [ledgerCount] =
       await client`SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations`;
@@ -456,7 +468,7 @@ beforeAll(async () => {
       SELECT hash,created_at::text AS "createdAt"
       FROM drizzle.__drizzle_migrations ORDER BY id`;
     expect(ledgerBeforeRerun).toHaveLength(journal.entries.length);
-    expect(ledgerBeforeRerun.slice(-9)).toEqual([
+    expect(ledgerBeforeRerun.slice(-10)).toEqual([
       { hash: expectedAttributionHash, createdAt: String(expectedAttributionTime) },
       { hash: expectedCalendarConsentHash, createdAt: String(expectedCalendarConsentTime) },
       { hash: expectedSchoolRhythmsHash, createdAt: String(expectedSchoolRhythmsTime) },
@@ -466,8 +478,9 @@ beforeAll(async () => {
       { hash: expectedDigestHash, createdAt: String(expectedDigestTime) },
       { hash: expectedReminderHash, createdAt: String(expectedReminderTime) },
       { hash: expectedLeaveTripHash, createdAt: String(expectedLeaveTripTime) },
+      { hash: expectedFeedbackHash, createdAt: String(expectedFeedbackTime) },
     ]);
-    expect(ledgerBeforeRerun.slice(-23).map(({ hash }) => hash)).toEqual([
+    expect(ledgerBeforeRerun.slice(-24).map(({ hash }) => hash)).toEqual([
       expectedOwnerMemoryHash,
       expectedWitnessHash,
       expectedCalendarHash,
@@ -491,6 +504,7 @@ beforeAll(async () => {
       expectedDigestHash,
       expectedReminderHash,
       expectedLeaveTripHash,
+      expectedFeedbackHash,
     ]);
     await client.end();
     client = undefined;

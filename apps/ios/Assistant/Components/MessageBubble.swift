@@ -330,7 +330,8 @@ struct MessageBubble: View {
                     onSend: retry,
                     onRefresh: refreshCard,
                     cardFormActions: cardFormActions,
-                    cardFormTaskRevision: cardFormTaskRevision
+                    cardFormTaskRevision: cardFormTaskRevision,
+                    pulseMailContext: pulseMailCardContext
                 )
             }
 
@@ -340,6 +341,18 @@ struct MessageBubble: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
+    }
+
+    private var pulseMailCardContext: PulseMailCardContext? {
+        guard let model, let conversationId = model.conversationId, message.isDurableLogRow,
+              let part = message.parts.first(where: {
+                  $0.type == "data-card" && $0.data?.objectValue?["pulseMailSource"]?.string != nil
+              }),
+              let id = part.data?.objectValue?["id"]?.string else { return nil }
+        return PulseMailCardContext(cardId: id, messageId: message.id) { choice, feedback in
+            await model.pulseMailCard(conversationId: conversationId, messageId: message.id,
+                choice: choice, feedback: feedback)
+        }
     }
 
     private func sendPhaseLabel(_ phase: ChatSendDisplayPhase) -> some View {
@@ -2852,15 +2865,19 @@ struct RichResponseCards: View {
     let cardFormActions: NativeCardFormActions?
     let cardFormTaskRevision: Int
 
+    let pulseMailContext: PulseMailCardContext?
+
     init(cards: [MessageResponseCard], onSend: ((String) -> Void)? = nil,
          onRefresh: ((String, String?) async -> String?)? = nil,
          cardFormActions: NativeCardFormActions? = nil,
-         cardFormTaskRevision: Int = 0) {
+         cardFormTaskRevision: Int = 0,
+         pulseMailContext: PulseMailCardContext? = nil) {
         self.cards = cards
         self.onSend = onSend
         self.onRefresh = onRefresh
         self.cardFormActions = cardFormActions
         self.cardFormTaskRevision = cardFormTaskRevision
+        self.pulseMailContext = pulseMailContext
     }
 
     @Environment(AppModel.self) private var model: AppModel?
@@ -2994,8 +3011,9 @@ struct RichResponseCards: View {
                 knowledgeGraphCard(title: title, edges: edges, complete: complete)
             case let .calendarConflicts(_, title, conflicts, complete):
                 calendarConflictsCard(title: title, conflicts: conflicts, complete: complete)
-            case let .proactiveAlert(_, category, urgency, title, summary, startsAt, dueAt, timeZone, details):
+            case let .proactiveAlert(id, category, urgency, title, summary, startsAt, dueAt, timeZone, details):
                 proactiveAlertCard(
+                    id: id,
                     category: category,
                     urgency: urgency,
                     title: title,
@@ -4329,6 +4347,7 @@ struct RichResponseCards: View {
     }
 
     private func proactiveAlertCard(
+        id: String,
         category: String,
         urgency: String,
         title: String,
@@ -4338,9 +4357,15 @@ struct RichResponseCards: View {
         timeZone: TimeZone?,
         details: [MessageResponseCard.Detail]
     ) -> some View {
-        ProactiveAlertContent(category: category, urgency: urgency, title: title, summary: summary,
-            startsAt: startsAt, dueAt: dueAt, timeZone: timeZone, details: details)
-            .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 20)
+        VStack(alignment: .leading, spacing: 10) {
+            ProactiveAlertContent(category: category, urgency: urgency, title: title, summary: summary,
+                startsAt: startsAt, dueAt: dueAt, timeZone: timeZone, details: details)
+            if let context = pulseMailContext, context.cardId == id {
+                PulseMailCardActions(context: context, timeZone: timeZone ?? .current)
+                    .id(context.messageId)
+            }
+        }
+        .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 20)
     }
 
     private func generatedCard(_ card: MessageResponseCard.GeneratedCard) -> some View {

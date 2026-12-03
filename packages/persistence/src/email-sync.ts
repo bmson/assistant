@@ -662,8 +662,13 @@ export interface EmailSyncRepository {
   }): Promise<boolean>;
   /** Current thread obligations only; legacy classifier-only rows stay unknown. */
   listEmailObligations(now: Date): Promise<EmailObligationRecord[]>;
+  getEmailObligation(
+    agentId: string,
+    channelMessageId: string,
+  ): Promise<EmailObligationRecord | null>;
   /** Owner decision CAS. Rejects stale source IDs and revisions. */
   decideEmailObligation(input: {
+    agentId?: string;
     channelMessageId: string;
     expectedVersion: number;
     decision: EmailObligationDecision;

@@ -242,6 +242,9 @@ it('keeps portable record types compatible with all PostgreSQL tables', () => {
   expectTypeOf<Records['recallMetrics']>().toEqualTypeOf<
     typeof schema.recallMetrics.$inferSelect
   >();
+  expectTypeOf<Records['pulseMailFeedback']>().toEqualTypeOf<
+    typeof schema.pulseMailFeedback.$inferSelect
+  >();
   expectTypeOf<Records['recallFeedback']>().toEqualTypeOf<
     typeof schema.recallFeedback.$inferSelect
   >();

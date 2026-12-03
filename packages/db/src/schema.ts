@@ -3923,3 +3923,27 @@ export const leaveTrips = pgTable('leave_trips', {
   revision: uuid('revision').notNull(),
   record: jsonb('record').$type<import('@assistant/persistence').LeaveTripRecord>().notNull(),
 });
+
+/** Private feedback for one delivered Pulse mail card. Message deletion removes the receipt. */
+export const pulseMailFeedback = pgTable(
+  'pulse_mail_feedback',
+  {
+    messageId: uuid('message_id')
+      .primaryKey()
+      .references(() => messages.id, { onDelete: 'cascade' }),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    cardId: text('card_id').notNull(),
+    reason: text('reason').notNull(),
+    operationId: uuid('operation_id').notNull(),
+    savedAt: timestamp('saved_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    check(
+      'pulse_mail_feedback_reason_check',
+      sql`${t.reason} IN ('already_knew', 'wrong_or_outdated', 'not_relevant')`,
+    ),
+    index('pulse_mail_feedback_agent_idx').on(t.agentId),
+  ],
+);

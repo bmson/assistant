@@ -14,6 +14,10 @@
 
 The existing `GET` and `POST /settings` route serves the owner-only Leave times preview in Firestore. The Settings actions save and reopen the selected occurrence, confirmed saved places, and per-trip route permission. The owner can withdraw permission from the same panel.
 
+## E4 saved Pulse mail actions
+
+`GET` and `POST /api/mobile/v1/chats/[id]/messages/[messageId]/mail-obligation` read and update the authenticated owner's saved mail card. Both stores verify the conversation, delivery and source message before accepting an obligation decision or private feedback.
+
 ## November mobile additions
 
 `GET` and `PUT /api/mobile/v1/connections/google-calendar/household` use the authenticated owner's personal Google connection repository in either store. Setup exposes roster metadata and saved choices. A dated preview uses those choices to request household event details and work free/busy. An unavailable roster cannot establish completeness or accept edits.
