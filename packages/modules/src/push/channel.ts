@@ -331,13 +331,15 @@ export async function notifyOwnerByPush(
     (input.purpose ||
       pulseMailTarget ||
       savedMessage.agentId !== agent.id ||
-      savedMessage.conversationId !== input.conversationId ||
+      (savedMessage.conversationId !== input.conversationId &&
+        !(savedMessage.kind === 'topic-watch' && input.conversationId == null)) ||
       !uuid(savedMessage.conversationId) ||
       !isSavedNotificationMessageKind(savedMessage.kind) ||
       !isSavedNotificationMessageId(savedMessage.kind, savedMessage.messageId))
   ) {
     return notificationLeg('push', 'skipped', 'saved-message-destination-invalid');
   }
+  const conversationId = savedMessage?.conversationId ?? input.conversationId;
   return deliver(
     deps,
     agent.id,
@@ -363,8 +365,8 @@ export async function notifyOwnerByPush(
       category: UPDATE_CATEGORY,
       data: {
         ...privatePushRoute(agent.id, healthCanary),
-        ...(!privateNotice && uuid(input.conversationId)
-          ? { conversationId: input.conversationId as string }
+        ...(!privateNotice && uuid(conversationId)
+          ? { conversationId: conversationId as string }
           : {}),
         ...(pulseMailTarget ? { messageId: pulseMailTarget.messageId } : {}),
         ...(savedMessage

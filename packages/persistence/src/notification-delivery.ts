@@ -20,12 +20,12 @@ export interface PulseMailNotificationTarget {
   messageId: string;
 }
 
-export type SavedNotificationMessageKind = 'briefing' | 'reminder';
+export type SavedNotificationMessageKind = 'briefing' | 'reminder' | 'topic-watch';
 
 export function isSavedNotificationMessageKind(
   value: unknown,
 ): value is SavedNotificationMessageKind {
-  return value === 'briefing' || value === 'reminder';
+  return value === 'briefing' || value === 'reminder' || value === 'topic-watch';
 }
 
 /** Navigation identity returned by a committed proactive chat publication. */
