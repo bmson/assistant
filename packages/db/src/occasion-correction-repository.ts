@@ -14,6 +14,7 @@ import {
   occasionChatResult,
   occasionCorrectionReadback,
   sameOccasionContactName,
+  validBirthdayDate,
 } from '@assistant/persistence';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
@@ -103,6 +104,8 @@ async function mutate(
   const sameDay = old.month === date.month && old.day === date.day;
   if (sameDay && old.year === date.year)
     return { outcome: 'unchanged', occasion: occasionCorrectionReadback(old, contact.name) };
+  if (old.kind === 'birthday' && !validBirthdayDate(date, new Date()))
+    return { outcome: 'invalid_date' };
   if (!sameDay) {
     const [occupied] = await tx
       .select({ id: occasions.id })

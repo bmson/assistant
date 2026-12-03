@@ -17,7 +17,13 @@ Both clients support creating packs, adding linked items, recording decisions, e
 
 Pulse can offer an in-app Thanksgiving-week plan from 10 owner-local days before the holiday through the day before the holiday week. It uses the F7 regional date rules, including the selected holiday calendar when configured, and requires at least one confirmed all-day school-break weekday in that week from an explicitly configured, readable school calendar. Incomplete or conflicting evidence stays quiet.
 
-The proposal shows the dates and prompts the owner to check camp and caregiver coverage. It uses ordinary Pulse pacing and offers one suggestion per owner and Thanksgiving year. Accepting the suggestion starts the usual approval flow for creating the pack with two planning notes. The proposal itself does not create a pack or send a push alert. Trip and birthday packs and verified coverage gaps remain open.
+The proposal shows the dates and prompts the owner to check camp and caregiver coverage. It uses ordinary Pulse pacing and offers one suggestion per owner and Thanksgiving year. Accepting the suggestion starts the usual approval flow for creating the pack with two planning notes. The proposal itself does not create a pack or send a push alert. Birthday packs and verified coverage gaps remain open.
+
+## Trip proposals
+
+Pulse can offer an in-app trip plan from seven owner-local calendar days before a confirmed flight departure until that departure. It reuses the owner-scoped, authenticated booking record and requires one unambiguous flight departure with an explicit time offset. Ambiguous, lodging-only, tentative, and cancelled records stay quiet.
+
+The proposal shows the departure in the owner's time zone and suggests reviewing travel documents and airport transfer. One proposal is offered per booking identity. A reschedule or cancellation retires an open proposal through the existing booking lifecycle. A changed booking revision blocks stale acceptance and pack creation. After a reschedule, the original proposal remains in conversation history and Pulse does not replace it. The owner can ask for the current itinerary in chat, then create a fresh plan or explicitly edit an existing pack. The producer does not update saved packs or send a push alert.
 
 ## Birthday gift plans
 

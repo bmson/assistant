@@ -1,18 +1,20 @@
 import {
+  emailIngestReadable,
   parseSignal,
   planSignalWrite,
   prepareBillSignal,
+  type SignalQuery,
   type SignalRepository,
   signalQueryTimes,
   signalsValidAt,
 } from '@assistant/persistence';
-import { and, arrayContains, eq, gte, lt } from 'drizzle-orm';
+import { and, arrayContains, eq, gte, isNull, lt } from 'drizzle-orm';
 import type { Db } from './client.js';
 import {
   lockPostgresPrivacyObservationFence,
   withPostgresPrivacyObservationFence,
 } from './privacy-erasure-repository.js';
-import { emailIngest, signals } from './schema.js';
+import { conversations, emailIngest, messages, signals } from './schema.js';
 
 async function getSignal(db: Pick<Db, 'select'>, agentId: string, id: string) {
   const [row] = await db
@@ -52,25 +54,67 @@ export function createPostgresSignalRepository(db: Db): SignalRepository {
       withPostgresPrivacyObservationFence(db, agentId, (tx) => getSignal(tx, agentId, id)),
     list: (query) =>
       withPostgresPrivacyObservationFence(db, query.agentId, async (tx) => {
-        const { from, to, asOf } = signalQueryTimes(query);
-        const rows = await tx
-          .select({ record: signals.record })
-          .from(signals)
-          .where(
-            and(
-              eq(signals.agentId, query.agentId),
-              query.kind === undefined ? undefined : eq(signals.kind, query.kind),
-              query.personId === undefined
-                ? undefined
-                : arrayContains(signals.subjectPersonIds, [query.personId]),
-              from === undefined ? undefined : gte(signals.at, from),
-              to === undefined ? undefined : lt(signals.at, to),
-            ),
-          );
-        return signalsValidAt(
-          rows.map(({ record }) => parseSignal(record)),
-          asOf,
-        );
+        return listPostgresSignals(tx, query);
       }),
   };
+}
+
+/** Used within an already fenced owner transaction. */
+export async function listPostgresSignals(tx: Pick<Db, 'select'>, query: SignalQuery) {
+  const { from, to, asOf } = signalQueryTimes(query);
+  const rows = await tx
+    .select({ record: signals.record })
+    .from(signals)
+    .where(
+      and(
+        eq(signals.agentId, query.agentId),
+        query.kind === undefined ? undefined : eq(signals.kind, query.kind),
+        query.personId === undefined
+          ? undefined
+          : arrayContains(signals.subjectPersonIds, [query.personId]),
+        from === undefined ? undefined : gte(signals.at, from),
+        to === undefined ? undefined : lt(signals.at, to),
+      ),
+    );
+  return signalsValidAt(
+    rows.map(({ record }) => parseSignal(record)),
+    asOf,
+  );
+}
+
+export async function readPostgresRenewalSource(
+  tx: Pick<Db, 'select'>,
+  agentId: string,
+  id: string,
+) {
+  const [row] = await tx
+    .select({ ingest: emailIngest })
+    .from(messages)
+    .innerJoin(conversations, eq(messages.conversationId, conversations.id))
+    .innerJoin(emailIngest, eq(emailIngest.channelMessageId, messages.channelMessageId))
+    .where(
+      and(
+        eq(messages.id, id),
+        isNull(messages.hiddenAt),
+        eq(conversations.agentId, agentId),
+        eq(emailIngest.agentId, agentId),
+        eq(emailIngest.admittedSourceId, id),
+      ),
+    )
+    .for('share', { of: [messages, emailIngest] });
+  const source = row?.ingest;
+  return source?.admittedSourceKind === 'message' &&
+    source.ingestMode === 'direct' &&
+    source.authenticated &&
+    (source.contentTrust === 'owner' || source.contentTrust === 'known') &&
+    emailIngestReadable(source) &&
+    source.providerMessageId &&
+    source.channelMessageId === `gmail:${source.providerMessageId}`
+    ? {
+        agentId,
+        id,
+        issuer: source.fromEmail.toLowerCase(),
+        providerMessageId: source.providerMessageId,
+      }
+    : null;
 }

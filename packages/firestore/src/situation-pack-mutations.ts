@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   birthdayGiftPlanContents,
   birthdayGiftPlanTitle,
+  emailBookingOccurrenceId,
+  type PulseBookingSourceFence,
   type Records,
 } from '@assistant/persistence';
 import {
@@ -91,7 +93,11 @@ export class FirestoreSituationPackMutationRepository {
 
   async command(
     input: unknown,
-    options: { ownerConfirmed?: boolean; birthdayGiftTaskId?: string } = {},
+    options: {
+      ownerConfirmed?: boolean;
+      bookingSource?: PulseBookingSourceFence;
+      birthdayGiftTaskId?: string;
+    } = {},
   ) {
     const parsed = PackCommandSchema.safeParse(input);
     if (!parsed.success)
@@ -129,6 +135,28 @@ export class FirestoreSituationPackMutationRepository {
           throw new Error('Privacy erasure is in progress');
 
         if (command.action === 'create') {
+          if (command.creationKey.startsWith('trip-pack:') || options.bookingSource) {
+            const source = options.bookingSource;
+            if (!source || command.creationKey !== `trip-pack:${source.bookingKey}`)
+              return { ok: false as const, error: 'The approved trip booking is required.' };
+            const booking = await tx.get(
+              this.store.doc(
+                'emailBookingOccurrences',
+                emailBookingOccurrenceId(this.configuredAgentId, source.bookingKey),
+              ),
+            );
+            if (
+              booking.get('agentId') !== this.configuredAgentId ||
+              booking.get('bookingKey') !== source.bookingKey ||
+              booking.get('version') !== source.version ||
+              booking.get('sourceAuthenticated') !== true ||
+              !['confirmed', 'rescheduled'].includes(booking.get('lifecycle'))
+            )
+              return {
+                ok: false as const,
+                error: 'This trip changed. Review the current booking before making a plan.',
+              };
+          }
           let title = command.title;
           let notes = command.initialNotes;
           if (command.creationKey.startsWith('birthday-gift-plan:')) {

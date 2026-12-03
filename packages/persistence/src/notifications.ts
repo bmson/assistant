@@ -55,6 +55,7 @@ export interface OwnerNoticeDecisionFenceInput {
   taskId?: string;
   /** Bind one dashboard publication to this briefing task across retries. */
   deduplicateBriefing?: boolean;
+  evening?: import('./evening-look-ahead.js').EveningPublicationFence;
   extraParts?: readonly unknown[];
   now: Date;
   observationFence: string | null;

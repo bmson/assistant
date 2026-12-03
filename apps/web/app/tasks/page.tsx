@@ -13,7 +13,7 @@ import { AutoRefresh } from '@/app/auto-refresh';
 import { requireOwner } from '@/auth';
 import { formatUsd, relativeTime, stripMarkdown, truncate } from '@/lib/format';
 import { getEmailObligationRepository } from '@/lib/server';
-import { listTaskActivity } from '@/lib/task-activity';
+import { getActivityPlanReviewDismissals, listTaskActivity } from '@/lib/task-activity';
 import {
   btn,
   cardShellClass,
@@ -88,12 +88,16 @@ export default async function TasksPage({
   const filter = FILTERS.some((item) => item.value === rawFilter)
     ? (rawFilter as ActivityFilter)
     : 'all';
-  const { items: rows, archivedCount } = await listTaskActivity({ archived, filter });
+  const now = new Date();
+  const showPlanReview = !archived && filter === 'all';
+  const [{ items: rows, archivedCount }, planReview] = await Promise.all([
+    listTaskActivity({ archived, filter }),
+    showPlanReview ? getActivityPlanReviewDismissals(now) : null,
+  ]);
   const reviewOwnerId =
     !archived && (filter === 'all' || filter === 'needs-you')
       ? (await getEmailObligationRepository().mailbox()).agentId
       : null;
-  const now = new Date();
   const groups = [...new Set(rows.map((task) => calendarDay(task.updatedAt)))].map((day) => ({
     day,
     label: dayHeading(
@@ -146,6 +150,21 @@ export default async function TasksPage({
       ) : null}
 
       {reviewOwnerId ? <SecurityNoticeReview key={reviewOwnerId} ownerId={reviewOwnerId} /> : null}
+
+      {showPlanReview ? (
+        <section aria-labelledby="plan-review-suggestions" className={`${cardShellClass} mt-6 p-4`}>
+          <h2 id="plan-review-suggestions" className="text-base font-semibold text-strong">
+            Plan needs review suggestions
+          </h2>
+          <p className="mt-1 text-sm text-muted">
+            {planReview === null
+              ? 'Dismissal counts are unavailable.'
+              : planReview.eligible === 0
+                ? 'No linked suggestions in the last 24 hours.'
+                : `${planReview.dismissed} of ${planReview.eligible} dismissed among linked suggestions on cards delivered in the last 24 hours.`}
+          </p>
+        </section>
+      ) : null}
 
       {rows.length === 0 ? (
         <EmptyState

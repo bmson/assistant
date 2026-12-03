@@ -25,6 +25,7 @@ import type {
   SecurityIncidentSourceRecord,
 } from '@assistant/persistence';
 import {
+  admittedSchoolDeadlineDate,
   emailBookingKey,
   emailBookingObservationIsNewer,
   emailBookingOccurrenceId,
@@ -42,8 +43,11 @@ import {
   planDeliveryAdmission,
   planInvitationAdmission,
   planInvitationResponse,
+  planSchoolDeadlineAdmission,
   prepareDeliverySignal,
   prepareInvitationObservation,
+  prepareRenewalSignal,
+  prepareSchoolDeadline,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
   securityIncidentId,
@@ -1677,9 +1681,37 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
       };
       const signalChanges: Array<
         NonNullable<
-          ReturnType<typeof planDeliveryAdmission> | ReturnType<typeof planInvitationAdmission>
+          | ReturnType<typeof planDeliveryAdmission>
+          | ReturnType<typeof planInvitationAdmission>
+          | ReturnType<typeof planSchoolDeadlineAdmission>
         >
       > = [];
+      const school = prepareSchoolDeadline(
+        {
+          ...stored,
+          emailContentProvenance:
+            input.finalizedIngest.emailContentProvenance ?? stored.emailContentProvenance,
+        },
+        canonicalText,
+        sourceId,
+        input.schoolDeadline,
+      );
+      const schoolHistory = school
+        ? await tx.get(
+            this.store.collection('signals').where('formIdentity', '==', school.formIdentity),
+          )
+        : null;
+      const schoolChange =
+        school && schoolHistory
+          ? planSchoolDeadlineAdmission(
+              school,
+              schoolHistory.docs.map((doc) => {
+                const signal = parseSignal(decodeRecord(doc.data()));
+                if (documentKey(signal.id) !== doc.id) throw new Error('Signal identity mismatch');
+                return signal;
+              }),
+            )
+          : null;
       const delivery = prepareDeliverySignal(stored, canonicalText, sourceId);
       if (delivery) {
         const history = await tx.get(
@@ -1719,6 +1751,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
         );
         if (change) signalChanges.push(change);
       }
+      if (schoolChange) signalChanges.push(schoolChange);
       // Firestore requires all reads before the first write, including when
       // the same canonical email qualifies for more than one signal kind.
       for (const change of signalChanges) {
@@ -1731,6 +1764,13 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
               supersededBy: change.close.supersededBy,
             }),
           );
+      }
+      const renewal =
+        sourceKind === 'message'
+          ? prepareRenewalSignal(signalSource, canonicalText, sourceId)
+          : null;
+      if (renewal) {
+        tx.create(this.store.doc('signals', renewal.id), encodeRecord(renewal));
       }
       const now = this.store.now();
       if (input.source.kind === 'message') {
@@ -1780,6 +1820,10 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
       }
       const updatedIngest: Records['emailIngest'] = {
         ...stored,
+        dates: [
+          ...(Array.isArray(stored.dates) ? stored.dates : []),
+          ...admittedSchoolDeadlineDate(schoolChange?.next),
+        ],
         conversationId:
           input.source.kind === 'message' ? input.source.message.conversationId : null,
         messagePersisted: input.source.kind === 'message',
