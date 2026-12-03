@@ -242,6 +242,7 @@ export interface PulseMoment {
   bookingSource?: PulseBookingSourceFence;
   securityIncident?: { id: string; revision: number };
   emailSource?: PulseEmailSourceFence;
+  commitmentOccurrence?: { commitmentId: string; dueAt: string };
 }
 
 export interface PulseResult {
@@ -957,6 +958,7 @@ export function commitmentMoment(
   const nextAction = collapseWhitespace(row.nextAction);
   return {
     kind: 'commitment-due',
+    commitmentOccurrence: { commitmentId: row.id, dueAt: row.dueAt.toISOString() },
     key: commitmentDueMomentKey(row.id, row.dueAt),
     text: `"${title}" is due ${when}${nextAction ? ` — next: ${nextAction.replace(/[.\s]+$/u, '')}` : ''}.`,
     card: {
@@ -1607,6 +1609,15 @@ export async function runPulse(
       conversationId,
       ...(moment.kind === 'mail-action'
         ? { pulseMailTarget: { agentId: agent.id, messageId: notice.messageId } }
+        : {}),
+      ...(moment.commitmentOccurrence
+        ? {
+            pulseCommitmentTarget: {
+              agentId: agent.id,
+              messageId: notice.messageId,
+              ...moment.commitmentOccurrence,
+            },
+          }
         : {}),
       text: truncateAtBoundary(moment.text, 200),
       ...(opts.taskId ? { taskId: opts.taskId } : {}),

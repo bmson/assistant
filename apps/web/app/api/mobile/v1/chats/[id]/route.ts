@@ -1,7 +1,13 @@
+import { commitmentDueMomentKey, isCanonicalNotificationDueAt } from '@assistant/persistence';
 import { projectMobileCardCapabilities } from '@/lib/mobile-card-capabilities';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
-import { getChatApplication } from '@/lib/server';
-import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
+import { getChatApplication, hasCurrentCommitmentDueOccurrence } from '@/lib/server';
+import {
+  isMobileAuthed,
+  mobileJson,
+  mobileUnauthorized,
+  resolveAuthenticatedInstallationOwner,
+} from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,13 +20,41 @@ export async function GET(
   if (!(await isMobileAuthed(request))) return mobileUnauthorized();
   const { id } = await params;
   if (!UUID_RE.test(id)) return mobileJson({ error: 'invalid chat id' }, { status: 400 });
-  const requestedMessage = new URL(request.url).searchParams.get('messageId');
+  const { searchParams } = new URL(request.url);
+  const requestedMessage = searchParams.get('messageId');
   if (requestedMessage !== null && !UUID_RE.test(requestedMessage))
     return mobileJson({ error: 'invalid message id' }, { status: 400 });
-  const conversation = await getChatApplication().getChatConversation(
-    id,
-    requestedMessage ? { messageId: requestedMessage.toLowerCase() } : {},
-  );
+
+  const commitmentId = searchParams.get('commitmentId')?.toLowerCase();
+  const dueAt = searchParams.get('commitmentDueAt');
+  let commitmentKey: string | undefined;
+  if (commitmentId !== undefined || dueAt !== null) {
+    if (
+      !requestedMessage ||
+      !commitmentId ||
+      !UUID_RE.test(commitmentId) ||
+      !dueAt ||
+      !isCanonicalNotificationDueAt(dueAt)
+    ) {
+      return mobileJson({ error: 'invalid commitment occurrence' }, { status: 400 });
+    }
+    const owner = await resolveAuthenticatedInstallationOwner();
+    if (!owner.ok) return mobileJson({ error: 'Commitment unavailable' }, { status: 503 });
+    if (
+      !(await hasCurrentCommitmentDueOccurrence({
+        agentId: owner.ownerId,
+        id: commitmentId,
+        dueAt,
+      }))
+    )
+      return mobileJson({ error: 'Commitment occurrence unavailable' }, { status: 404 });
+    commitmentKey = commitmentDueMomentKey(commitmentId, new Date(dueAt));
+  }
+
+  const conversation = await getChatApplication().getChatConversation(id, {
+    ...(requestedMessage ? { messageId: requestedMessage.toLowerCase() } : {}),
+    ...(commitmentKey ? { commitmentKey } : {}),
+  });
   return conversation
     ? mobileJson(projectMobileCardCapabilities(conversation, request))
     : mobileJson({ error: 'chat not found' }, { status: 404 });

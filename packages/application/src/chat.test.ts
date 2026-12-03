@@ -72,53 +72,74 @@ function hydrationStore(state: Partial<ApplicationChatHydrationState> = {}) {
 }
 
 describe('notification chat read', () => {
-  it('includes the exact owner-scoped saved Pulse card beyond the latest page without advancing the cursor', async () => {
-    const targetId = '00000000-0000-4000-8000-000000000041';
-    const siblingId = '00000000-0000-4000-8000-000000000042';
-    const conversationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-    const target = row(
-      targetId,
-      'Return library books',
-      [
-        {
-          type: 'data-card',
-          data: {
-            kind: 'proactive-alert',
-            category: 'email',
-            id: 'mail-action:fictional-library',
-            title: 'Return library books',
+  it.each([
+    { category: 'email', cardId: 'mail-action:fictional-library', commitmentKey: undefined },
+    {
+      category: 'commitment',
+      cardId: 'commitment-due:fixture',
+      commitmentKey: 'commitment-due:fixture',
+    },
+  ])(
+    'opens a saved $category card beyond the latest page with the normal cursor',
+    async ({ category, cardId, commitmentKey }) => {
+      const targetId = '00000000-0000-4000-8000-000000000041';
+      const siblingId = '00000000-0000-4000-8000-000000000042';
+      const conversationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const target = row(
+        targetId,
+        'Return library books',
+        [
+          {
+            type: 'data-card',
+            data: {
+              kind: 'proactive-alert',
+              category,
+              id: cardId,
+              title: 'Return library books',
+            },
           },
-        },
-      ],
-      '2026-11-09T01:00:00Z',
-    );
-    const sibling = row(siblingId, 'Confirm garden club date', [], '2026-11-10T02:00:00Z');
-    const { store, resolveAgent } = hydrationStore();
-    const agentId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
-    resolveAgent.mockResolvedValue({ id: agentId, name: 'Assistant', timezone: 'UTC' });
-    const listMessagesByIds = vi.fn().mockResolvedValueOnce([target]).mockResolvedValueOnce([]);
-    Object.assign(store, {
-      getConversation: vi.fn().mockResolvedValue({ id: conversationId, isPrimary: false }),
-      markConversationRead: vi.fn().mockResolvedValue(undefined),
-      listMessages: vi.fn().mockResolvedValue({ messages: [sibling], hasMore: true }),
-      listMessagesByIds,
-      countActiveTasks: vi.fn().mockResolvedValue(0),
-      listEnabledModels: vi.fn().mockResolvedValue([]),
-    });
+        ],
+        '2026-11-09T01:00:00Z',
+      );
+      const sibling = row(siblingId, 'Confirm garden club date', [], '2026-11-10T02:00:00Z');
+      const { store, resolveAgent } = hydrationStore();
+      const agentId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+      resolveAgent.mockResolvedValue({ id: agentId, name: 'Assistant', timezone: 'UTC' });
+      const listMessagesByIds = vi.fn().mockResolvedValueOnce([target]).mockResolvedValueOnce([]);
+      Object.assign(store, {
+        getConversation: vi.fn().mockResolvedValue({ id: conversationId, isPrimary: false }),
+        markConversationRead: vi.fn().mockResolvedValue(undefined),
+        listMessages: vi.fn().mockResolvedValue({ messages: [sibling], hasMore: true }),
+        listMessagesByIds,
+        countActiveTasks: vi.fn().mockResolvedValue(0),
+        listEnabledModels: vi.fn().mockResolvedValue([]),
+      });
 
-    const baseline = await getChatConversationView(store, conversationId, {});
-    const anchored = await getChatConversationView(store, conversationId, { messageId: targetId });
-    const stale = await getChatConversationView(store, conversationId, { messageId: targetId });
-    expect(listMessagesByIds.mock.calls).toEqual([
-      [agentId, conversationId, [targetId]],
-      [agentId, conversationId, [targetId]],
-    ]);
-    expect(anchored?.messages.map((message) => message.id)).toEqual([targetId, siblingId]);
-    expect(anchored?.notificationMessageOutsideWindow).toBe(true);
-    expect(anchored?.cursor).toBe(baseline?.cursor);
-    expect(stale?.messages.map((message) => message.id)).toEqual([siblingId]);
-    expect(stale?.notificationMessageOutsideWindow).toBeUndefined();
-  });
+      const baseline = await getChatConversationView(store, conversationId, {});
+      const anchored = await getChatConversationView(store, conversationId, {
+        messageId: targetId,
+        commitmentKey,
+      });
+      const stale = await getChatConversationView(store, conversationId, {
+        messageId: targetId,
+        commitmentKey,
+      });
+      expect(listMessagesByIds.mock.calls).toEqual([
+        [agentId, conversationId, [targetId]],
+        [agentId, conversationId, [targetId]],
+      ]);
+      expect(anchored?.messages.map((message) => message.id)).toEqual([targetId, siblingId]);
+      expect(anchored?.notificationMessageOutsideWindow).toBe(true);
+      expect(anchored?.cursor).toBe(baseline?.cursor);
+      if (commitmentKey) {
+        expect(stale).toBeNull();
+        expect(anchored?.notificationCommitmentKey).toBe(commitmentKey);
+      } else {
+        expect(stale?.messages.map((message) => message.id)).toEqual([siblingId]);
+      }
+      expect(stale?.notificationMessageOutsideWindow).toBeUndefined();
+    },
+  );
 });
 
 describe('hydrateChatApprovals', () => {

@@ -968,7 +968,8 @@ final class AppModel {
             do {
                 let conversation = try await client.conversation(
                     id: target,
-                    notificationMessageID: destination.messageID
+                    notificationMessageID: destination.messageID,
+                    commitmentOccurrence: destination.commitmentOccurrence
                 )
                 guard version == notificationNavigationVersion,
                       self.client?.configuration == client.configuration,
@@ -982,8 +983,10 @@ final class AppModel {
                 }
                 let notificationMessage: ChatMessage?
                 if let messageID = destination.messageID {
-                    guard let message = conversation.messages.first(where: { $0.id.lowercased() == messageID }),
-                          message.isDeliveredPulseMailCard else {
+                    let key = destination.commitmentOccurrence?.cardKey
+                    guard key == nil || conversation.notificationCommitmentKey == key,
+                          let message = conversation.messages.first(where: { $0.id.lowercased() == messageID }),
+                          message.matchesNotificationCard(commitmentKey: key) else {
                         errorMessage = "This notification’s card is no longer available."
                         errorSource = .notification
                         continue
@@ -1013,7 +1016,11 @@ final class AppModel {
                 // A failed card-targeted read keeps the current view. It must
                 // not present an unrelated card as the result of the tap.
                 if destination.messageID != nil {
-                    errorMessage = "Couldn’t open that notification’s card."
+                    if case APIError.server(status: 404, message: _) = error, destination.commitmentOccurrence != nil {
+                        errorMessage = "This commitment reminder is no longer available."
+                    } else {
+                        errorMessage = "Couldn’t open that notification’s card."
+                    }
                     errorSource = .notification
                     continue
                 }

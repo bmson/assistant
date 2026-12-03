@@ -10,12 +10,14 @@ import type {
   OwnerNoticePurpose,
   PingDecision,
   ProactiveCanaryRepository,
+  PulseCommitmentNotificationTarget,
   PulseMailNotificationTarget,
 } from '@assistant/persistence';
 import {
   drainNotificationOutbox,
   HEALTH_CANARY_PUSH_TEXT,
   healthCanaryDeliveryDay,
+  isCanonicalNotificationDueAt,
   isWatchdogOutageDeliveryKey,
   type NotificationDeliveryResult,
   type NotificationLegResult,
@@ -293,6 +295,7 @@ export async function notifyOwnerByPush(
     taskId?: string;
     conversationId?: string | null;
     pulseMailTarget?: PulseMailNotificationTarget;
+    pulseCommitmentTarget?: PulseCommitmentNotificationTarget;
     text: string;
     deliveryKey?: string;
     applicationConfirmationNoticeFence?: import('@assistant/persistence').ApplicationConfirmationNoticeFence;
@@ -320,6 +323,19 @@ export async function notifyOwnerByPush(
       !uuid(pulseMailTarget.messageId))
   ) {
     return notificationLeg('push', 'skipped', 'pulse-mail-destination-invalid');
+  }
+  const commitment = input.pulseCommitmentTarget;
+  if (
+    commitment &&
+    (pulseMailTarget ||
+      input.purpose ||
+      commitment.agentId !== agent.id ||
+      !uuid(input.conversationId) ||
+      !uuid(commitment.messageId) ||
+      !uuid(commitment.commitmentId) ||
+      !isCanonicalNotificationDueAt(commitment.dueAt))
+  ) {
+    return notificationLeg('push', 'skipped', 'commitment-destination-invalid');
   }
   return deliver(
     deps,
@@ -350,6 +366,13 @@ export async function notifyOwnerByPush(
           ? { conversationId: input.conversationId as string }
           : {}),
         ...(pulseMailTarget ? { messageId: pulseMailTarget.messageId } : {}),
+        ...(commitment
+          ? {
+              commitmentMessageId: commitment.messageId,
+              commitmentId: commitment.commitmentId,
+              commitmentDueAt: commitment.dueAt,
+            }
+          : {}),
         ...(!privateNotice && !answerReady && uuid(input.taskId)
           ? { taskId: input.taskId as string }
           : {}),
