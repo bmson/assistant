@@ -1,3 +1,4 @@
+import { householdCalendarProtectionEnabled } from '@assistant/config/google-calendar';
 import { isModuleEnabled } from '@assistant/config/modules';
 import { readPhoneCalendars } from '@assistant/persistence';
 import {
@@ -33,6 +34,7 @@ export const calendarModule = defineModule<GoogleClient>({
           botEmail: config.ASSISTANT_EMAIL,
           ownerEmail: config.OWNER_EMAIL,
           googleAvailable: client.configured(),
+          verifiedOwnedOnly: householdCalendarProtectionEnabled(config),
           phoneCalendars: (agentId) => readPhoneCalendars(persistence.toolExecution, agentId),
           personalAccount,
           creationExecution: persistence.toolExecution,
@@ -46,6 +48,7 @@ export const calendarModule = defineModule<GoogleClient>({
         client,
         botEmail: config.ASSISTANT_EMAIL,
         ownerEmail: config.OWNER_EMAIL,
+        verifiedOwnedOnly: householdCalendarProtectionEnabled(config),
         phoneCalendars: (agentId) => readPhoneCalendars(persistence.toolExecution, agentId),
       });
     }

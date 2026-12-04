@@ -1,6 +1,15 @@
+import { createHash } from 'node:crypto';
 import type { BriefingDelivery } from './briefing-delivery.js';
 import type { OccasionToolRow } from './builtin-tools.js';
+import { commitmentIsActive } from './commitment-maintenance.js';
+import { ownerLocalDay } from './nudge-policy.js';
+import {
+  isOwnerContextFixtureConversationMetadata,
+  isOwnerContextFixtureMessageSource,
+} from './owner-context.js';
+import type { InvitationReminder, InvitationReminderSlot } from './invitation-reminder.js';
 import type { Records } from './records.js';
+import type { SchoolDeadlineEvidence } from './school-deadline-reminder.js';
 
 export * from './briefing-delivery.js';
 
@@ -49,6 +58,21 @@ export interface BriefingInputs {
 /** The `briefing.compose` job's reads. Composing and posting stay in core. */
 export interface BriefingRepository {
   readonly kind: 'briefing-repository';
+  schoolDeadlines?(
+    agentId: string,
+    cutoffDate: string,
+    now: Date,
+    recentSince?: Date,
+  ): Promise<SchoolDeadlineEvidence>;
+  reconcileSchoolDeadlines?(agentId: string, now: Date): Promise<unknown>;
+  schoolDeadlinePreference?(
+    agentId: string,
+  ): Promise<import('./school-deadline-reminder.js').SchoolDeadlinePreference | null>;
+  invitationReminders?(
+    owner: { id: string; email: string; timezone: string },
+    slot: InvitationReminderSlot,
+    now: Date,
+  ): Promise<InvitationReminder[]>;
   deliveries(agentId: string, now: Date, timeZone: string): Promise<BriefingDelivery[]>;
   inputs(
     agentId: string,
@@ -61,6 +85,118 @@ export interface BriefingRepository {
       watchLimit: number;
     },
   ): Promise<BriefingInputs>;
+}
+
+export type MorningCommitment = Pick<
+  Records['commitments'],
+  | 'id'
+  | 'agentId'
+  | 'conversationId'
+  | 'sourceMessageId'
+  | 'sourceOccurrenceKey'
+  | 'kind'
+  | 'status'
+  | 'resolvedAt'
+  | 'snoozedUntil'
+  | 'dueAt'
+  | 'title'
+  | 'nextAction'
+>;
+
+export function morningCommitmentSourceIds(row: MorningCommitment): string[] {
+  const prefix = `v1:${row.agentId}:${row.conversationId}:${row.kind}:`;
+  if (!row.sourceMessageId || !row.sourceOccurrenceKey?.startsWith(prefix)) return [];
+  const ids = row.sourceOccurrenceKey.slice(prefix.length).split(',');
+  return ids.length <= 12 &&
+    new Set(ids).size === ids.length &&
+    ids.includes(row.sourceMessageId) &&
+    ids.every((id) => /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id))
+    ? ids
+    : [];
+}
+
+export function eligibleMorningPromise(
+  row: MorningCommitment,
+  now: Date,
+  timeZone: string,
+): row is MorningCommitment & { dueAt: Date } {
+  return (
+    row.kind === 'promise' &&
+    row.status !== 'stale' &&
+    commitmentIsActive(row, now) &&
+    (!row.snoozedUntil || row.snoozedUntil <= now) &&
+    row.dueAt instanceof Date &&
+    Number.isFinite(row.dueAt.getTime()) &&
+    ownerLocalDay(timeZone, row.dueAt) === ownerLocalDay(timeZone, now) &&
+    Boolean(row.title.trim()) &&
+    Boolean(row.nextAction.trim()) &&
+    morningCommitmentSourceIds(row).length > 0
+  );
+}
+
+/** A Dream nomination only ranks the same source and due time it observed. */
+export function morningPromiseRevision(row: MorningCommitment): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        row.id,
+        row.agentId,
+        row.conversationId,
+        row.sourceMessageId,
+        row.sourceOccurrenceKey,
+        row.dueAt,
+        row.title,
+        row.nextAction,
+      ]),
+    )
+    .digest('hex');
+}
+
+export function morningCommitmentIsCurrent(input: {
+  expected: MorningCommitment;
+  current: MorningCommitment | undefined;
+  conversation: Records['conversations'] | undefined;
+  messages: readonly Records['messages'][];
+  agentId: string;
+  now: Date;
+}): boolean {
+  const { expected, current, conversation, messages, agentId, now } = input;
+  if (
+    !current ||
+    current.id !== expected.id ||
+    current.agentId !== agentId ||
+    current.conversationId !== expected.conversationId ||
+    current.sourceMessageId !== expected.sourceMessageId ||
+    current.sourceOccurrenceKey !== expected.sourceOccurrenceKey ||
+    current.kind !== 'promise' ||
+    current.status === 'stale' ||
+    !commitmentIsActive(current, now) ||
+    (current.snoozedUntil && current.snoozedUntil > now) ||
+    current.dueAt?.getTime() !== expected.dueAt?.getTime() ||
+    current.title !== expected.title ||
+    current.nextAction !== expected.nextAction ||
+    conversation?.id !== current.conversationId ||
+    conversation.agentId !== agentId ||
+    conversation.channel !== 'chat' ||
+    conversation.trust !== 'owner' ||
+    isOwnerContextFixtureConversationMetadata(conversation.metadata)
+  )
+    return false;
+  const ids = morningCommitmentSourceIds(current);
+  return (
+    ids.length > 0 &&
+    ids.every((id) =>
+      messages.some(
+        (message) =>
+          message.id === id &&
+          message.conversationId === conversation.id &&
+          message.role === 'user' &&
+          message.origin === 'owner' &&
+          message.hiddenAt == null &&
+          !isOwnerContextFixtureMessageSource(message.channelMessageId),
+      ),
+    )
+  );
 }
 
 export type BriefingRunOutcome =
@@ -101,6 +237,16 @@ export function briefingCursorName(agentId: string, scheduleId: string) {
 
 export function briefingMessageKey(taskId: string) {
   return `briefing:${taskId}`;
+}
+
+export function savedMorningStackCount(parts: unknown): number | undefined {
+  if (!Array.isArray(parts)) return undefined;
+  const envelope = parts.find(
+    (part: { type?: unknown; data?: { kind?: unknown } } | null) =>
+      part?.type === 'data-card' && part.data?.kind === 'briefing',
+  );
+  const value = envelope?.data?.morningStackCount;
+  return Number.isInteger(value) && value >= 0 && value <= 7 ? value : undefined;
 }
 
 export function savedBriefingMatches(message: unknown, taskId: string): boolean {

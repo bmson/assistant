@@ -242,6 +242,7 @@ export function createGoogleHouseholdCalendarService(
   ) => HouseholdCalendarProvider,
   extendedPurposesEnabled = false,
   listContacts: (ownerId: string) => Promise<CalendarRosterContact[]> = async () => [],
+  ownSourcesOnly = false,
 ) {
   const readState = (ownerId: string, attribution: boolean) =>
     attribution && repository.getHousehold
@@ -319,6 +320,17 @@ export function createGoogleHouseholdCalendarService(
   }
 
   return {
+    async schoolSources(ownerId: string) {
+      const { roster, accountEmail, household, assertCurrent } = await open(ownerId);
+      if (!roster.complete) return [];
+      const selected = new Set(
+        household?.choices.filter(({ purpose }) => purpose === 'school').map(({ id }) => id),
+      );
+      await assertCurrent();
+      return roster.calendars
+        .filter((calendar) => selected.has(calendar.id) && canShowDetails(calendar, accountEmail))
+        .map(({ id, name }) => ({ id, name }));
+    },
     roleSetup,
     async saveRole(ownerId: string, input: z.infer<typeof householdCalendarSaveRole>) {
       const setup = await roleSetup(ownerId, input);
@@ -633,8 +645,15 @@ export function createGoogleHouseholdCalendarService(
     ) {
       const current = await open(ownerId, input, false, supportsBindings);
       if (!current.roster.complete) return { complete: false, rows: [] };
+      // The picker still manages readable work calendars for its existing
+      // scoped workflows. The preview reads only sources with proven ownership.
+      const previewSources = ownSourcesOnly
+        ? current.roster.calendars.filter((calendar) =>
+            canShowDetails(calendar, current.accountEmail),
+          )
+        : current.roster.calendars;
       const { details, busy } = selectHouseholdCalendarSources(
-        current.roster.calendars,
+        previewSources,
         current.household,
         current.accountEmail,
         supportsExtended,

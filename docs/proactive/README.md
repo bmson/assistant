@@ -113,24 +113,24 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | open                                                          |
 | C4  | People cleanup                                                         | 1     | M    | —          | in review (birthday bounds; identity safeguards #1000)        |
 | C5  | Rebuild occasions                                                      | 1     | M    | C4         | in progress (family date review merged, owner check open)     |
-| C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | in review (separate household attribution)                    |
-| C7  | Time-off and coverage model                                            | 2     | M    | C6         | open                                                          |
+| C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | in review (household attribution and school settings)         |
+| C7  | Time-off and coverage model                                            | 2     | M    | C6         | local schema 152 review for saved school care and Sunday gaps |
 | C8  | Relationship cadence                                                   | 4     | M    | C4         | open                                                          |
-| D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1         | open                                                          |
+| D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1, C2     | 48-hour invitation reminder staged for review                 |
 | D2  | 14-day change detection and change digest                              | 3     | M    | D1         | open                                                          |
 | D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | in review (ordinary briefing and approved handoff)            |
 | D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | open                                                          |
 | D5  | Weather impact on outdoor events                                       | 3     | M    | B6, D1     | open                                                          |
 | D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | private T−21 gift card in review                              |
 | D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | in progress (bill timing, paid bills, payroll contract)       |
-| D8  | School: early dismissal, closures, breaks, forms                       | 3     | M    | C6, C7     | open                                                          |
+| D8  | School: early dismissal, closures, breaks, forms | 3 | M | C2, C6, C7 | Integrating school-form reminders, confirmed closures and care gaps |
 | D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | in progress (rescheduled store deliveries verified)           |
 | D10 | Weekly reconnect suggestions                                           | 4     | S    | C8         | open                                                          |
 | D11 | Personal news digest                                                   | 4     | M    | B7         | open                                                          |
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8         | open                                                          |
 | D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (Thanksgiving merged, trip in review)               |
-| D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | invoice slice in local review                                 |
-| E1  | Morning stack on wake                                                  | 3     | M    | D1         | open                                                          |
+| D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | invoice merged, owner promise in review                       |
+| E1  | Morning stack on wake                                                  | 3     | M    | D1         | in review (first-open and cron)                               |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | in review (commitment slice, Calendar follow-up)              |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | open                                                          |
 | E4  | Card actions                                                           | 3     | M    | —          | open                                                          |
@@ -149,7 +149,7 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | G1  | Sensitive-topic filter                                                 | 4     | M    | —          | booking lookup and routine briefing privacy implemented       |
 | G2  | Health data minimization                                               | 4     | M    | —          | open                                                          |
 | G3  | Permissions live in policy, not memory                                 | 5     | S    | —          | open                                                          |
-| G4  | Household consent and visibility                                       | 5     | S    | B2         | open                                                          |
+| G4  | Household consent and visibility                                       | 5     | S    | B2         | [in review](g4-household-consent.md) (Calendar)               |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | in progress (6 of 28 measured on both drivers)                |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | open                                                          |
 | H3  | Proactive telemetry                                                    | 5     | M    | —          | open · Pulse deliveries and Plan needs review dismissals      |

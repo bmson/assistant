@@ -7,6 +7,7 @@ import type {
   ExecutionPersistence,
   FinalChannelDeliveryReport,
   FinalChannelDeliveryResult,
+  HouseholdCalendarConsumerLink,
   ImportJobRepository,
   NotificationDeliveryResult,
   OwnerNoticePurpose,
@@ -179,6 +180,8 @@ export interface ExecutorDeps {
   thanksgivingPackSources?: ThanksgivingPackSources;
   outdoorCalendarReader?: OutdoorCalendarReader;
   outdoorVenue?: OutdoorVenueDependencies;
+  householdCalendarLink?: HouseholdCalendarConsumerLink;
+  weeklyCareReader?: import('./care-read.js').WeeklyCareReader;
   householdAgendaReader?: BriefingHouseholdAgendaReader;
   householdHandoffReader?: HouseholdHandoffReader;
   calendarEventReader?: CalendarEventReader;
@@ -186,6 +189,7 @@ export interface ExecutorDeps {
   emailThreadReader?: EmailThreadHeadReader;
   repairRepositoryReader?: RepairRepositoryReader;
   renewalDigestJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
+  weeklyReviewJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
   /** True only when the active dispatcher exposes the bound cancellation tool. */
   calendarCancellationEnabled?: boolean;
   /** Synthetic provider seam for event-completion reminder tests. */

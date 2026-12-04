@@ -1,10 +1,12 @@
 import { loadConfig } from '@assistant/config';
 import {
   ASSISTANT_HEALTH_MONITOR_SCHEDULE,
+  CARE_LEAD_SCHEDULE,
   PROACTIVE_AWARENESS_SCHEDULE,
   RENEWAL_DIGEST_SCHEDULE,
   RENEWAL_DIGEST_TEMPLATE_KEY,
   TOMORROW_CHECK_SCHEDULE,
+  WEEKLY_REVIEW_SCHEDULE,
 } from '@assistant/persistence';
 import { and, eq, sql } from 'drizzle-orm';
 import { createDb } from './client.js';
@@ -214,6 +216,7 @@ await db.transaction(async (tx) => {
 
 const scheduleSeed = [
   PROACTIVE_AWARENESS_SCHEDULE,
+  CARE_LEAD_SCHEDULE,
   // 'morning-brief' (cron 30 7 * * *) was retired: it ran fifteen minutes
   // before 'daily-briefing' below, read the same calendar/mail tables with no
   // cross-surface dedupe, and duplicated every category daily-briefing already
@@ -221,6 +224,7 @@ const scheduleSeed = [
   // unverifiable free text that also narrated internal task-failure telemetry
   // and a dead-end list of pending suggestions at the owner. daily-briefing is
   // the deterministic code job that replaces it in full; do not re-add this.
+  WEEKLY_REVIEW_SCHEDULE,
   // Phase 8: extraction and consolidation are code jobs, not model-prompted
   // tasks — the executor dispatches on taskTemplate.job. Extraction reviews
   // the day's conversations; consolidation dedupes/resolves per entity and
@@ -420,7 +424,13 @@ for (const s of scheduleSeed) {
       .update(schedules)
       .set({
         cron: s.cron,
-        taskTemplate: { ...s.taskTemplate },
+        taskTemplate:
+          s.name === 'daily-briefing'
+            ? sql`${JSON.stringify(s.taskTemplate)}::jsonb || CASE
+              WHEN ${schedules.taskTemplate} ? 'schoolDeadlineRevision'
+                THEN jsonb_build_object('schoolDeadlineRevision', ${schedules.taskTemplate}->'schoolDeadlineRevision')
+              ELSE '{}'::jsonb END`
+            : { ...s.taskTemplate },
         seedTemplateKey: decision.seedTemplateKey,
         seedTemplateRevision: decision.seedTemplateRevision,
         seedDefinition: decision.seedDefinition,

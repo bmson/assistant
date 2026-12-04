@@ -5,6 +5,7 @@ import type {
   NewDreamNote,
   Records,
 } from '@assistant/persistence';
+import { dreamPromiseNomination, dreamPromiseNoteId } from '@assistant/persistence';
 import type { QueryDocumentSnapshot } from '@google-cloud/firestore';
 import { readFirestoreGroundedBill, readFirestoreGroundedBillNomination } from './grounded-bill.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
@@ -115,6 +116,17 @@ export class FirestoreDreamRepository implements DreamRepository {
   billNomination(agentId: string, window: GroundedBillWindow) {
     this.owned(agentId);
     return readFirestoreGroundedBillNomination(this.store, agentId, window);
+  }
+
+  async promiseNomination(agentId: string, day: string, now: Date) {
+    this.owned(agentId);
+    const snapshot = await this.store.doc('dreamNotes', dreamPromiseNoteId(agentId, day)).get();
+    return dreamPromiseNomination(
+      snapshot.exists ? decodeRecord<Records['dreamNotes']>(snapshot.data()) : undefined,
+      agentId,
+      day,
+      now,
+    );
   }
 
   async addNotes(agentId: string, taskId: string, notes: NewDreamNote[]): Promise<void> {

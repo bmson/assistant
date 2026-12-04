@@ -1470,6 +1470,12 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         configuration.baseURL.appending(path: "api/mobile/v1/connections/google-calendar/household")
     }
 
+    var householdCalendarSharingSettingsURL: URL? {
+        var url = URLComponents(url: configuration.baseURL.appending(path: "settings"), resolvingAgainstBaseURL: false)
+        url?.fragment = "household-calendar-sharing"
+        return url?.url
+    }
+
     private func googleHouseholdCalendarRequest(url: URL) -> URLRequest {
         var request = makeRequest(url: url)
         request.setValue("4", forHTTPHeaderField: "X-Assistant-Household-Calendar-Version")
@@ -1487,6 +1493,34 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(input)
         return try await perform(request, as: GoogleHouseholdRolesSetup.self)
+    }
+
+    func schoolRhythm(childId: String) async throws -> SchoolRhythmSetup {
+        let url = googleHouseholdCalendarURL.appending(queryItems: [.init(name: "schoolChildId", value: childId)])
+        return try await perform(googleHouseholdCalendarRequest(url: url), as: SchoolRhythmSetup.self)
+    }
+
+    func saveSchoolRhythm(_ input: SchoolRhythmSave) async throws -> SchoolRhythmSetup {
+        var request = googleHouseholdCalendarRequest(url: googleHouseholdCalendarURL)
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(input)
+        return try await perform(request, as: SchoolRhythmSetup.self)
+    }
+
+    func weeklyCare(childId: String, week: String) async throws -> WeeklyCareSetup {
+        let url = googleHouseholdCalendarURL.appending(queryItems: [
+            .init(name: "schoolChildId", value: childId), .init(name: "careWeek", value: week)
+        ])
+        return try await perform(googleHouseholdCalendarRequest(url: url), as: WeeklyCareSetup.self)
+    }
+
+    func saveWeeklyCare(_ input: WeeklyCareSave) async throws -> WeeklyCareSetup {
+        var request = googleHouseholdCalendarRequest(url: googleHouseholdCalendarURL)
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(input)
+        return try await perform(request, as: WeeklyCareSetup.self)
     }
 
     func googleHouseholdCalendar() async throws -> GoogleHouseholdCalendarSetup {
