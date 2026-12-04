@@ -177,6 +177,7 @@ export * from './pulse.js';
 export * from './pulse-card-rating.js';
 export * from './pulse-kind-preferences.js';
 export * from './pulse-mail-feedback.js';
+export * from './pulse-mail-resolution.js';
 export * from './recall-feedback.js';
 export * from './recall-metrics.js';
 export * from './recall-surfacing.js';

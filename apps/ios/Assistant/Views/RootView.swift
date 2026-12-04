@@ -246,13 +246,18 @@ struct RootView: View {
                 model.returnToChat()
             }
         }
-        .alert("Commitment", isPresented: Binding(
-            get: { model.commitmentNotificationFeedback != nil },
-            set: { if !$0 { model.commitmentNotificationFeedback = nil } }
+        .alert(model.showMailResolutionReceipt ? "Resolution recorded" : "Commitment", isPresented: Binding(
+            get: { model.showMailResolutionReceipt || model.commitmentNotificationFeedback != nil },
+            set: {
+                if !$0 {
+                    model.showMailResolutionReceipt = false
+                    model.commitmentNotificationFeedback = nil
+                }
+            }
         )) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(model.commitmentNotificationFeedback ?? "")
+            Text(model.showMailResolutionReceipt ? "The resolution for this notification was recorded." : model.commitmentNotificationFeedback ?? "")
         }
         .onReceive(NotificationManager.shared.$pendingDestination.compactMap { $0 }) { destination in
             Task {
