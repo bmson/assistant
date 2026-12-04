@@ -9,6 +9,7 @@ import {
   splitHouseholdAttribution,
   withHouseholdAttribution,
 } from '@assistant/persistence';
+import type { Transaction } from '@google-cloud/firestore';
 import { decodeRecord, encodeRecord, type InstallationStore } from './store.js';
 
 export function createFirestoreGoogleCalendarConnectionRepository(
@@ -137,4 +138,20 @@ export async function prepareRestoredFirestoreHouseholdAttribution(
       }),
     );
   });
+}
+
+export async function readFirestoreHouseholdCalendarInTransaction(
+  tx: Transaction,
+  store: InstallationStore,
+  ownerId: string,
+) {
+  const [doc, settings, extension] = await tx.getAll(
+    store.doc('googleCalendarConnections', ownerId),
+    store.doc('googleHouseholdCalendarChoices', ownerId),
+    store.doc('googleHouseholdAttribution', ownerId),
+  );
+  const base = doc?.exists ? readState(doc.data(), settings?.data(), ownerId) : null;
+  const household =
+    base && withHouseholdAttribution(base, extensionSettings(extension?.data(), ownerId));
+  return { base, household };
 }

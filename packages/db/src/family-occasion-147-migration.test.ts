@@ -215,7 +215,7 @@ it('upgrades a populated 0146 household through 0148, preserving each prior ledg
         // A populated C5 row carries the explicit new value before the C6 upgrade.
         await client`update occasions set deceased = true where id = ${birthdayId}`;
         const preserved147 = await checkpoint();
-        const c6 = entries.at(-1);
+        const c6 = entries.find(({ idx }) => idx === 148);
         expect(c6).toMatchObject({
           idx: 148,
           tag: '0148_google_household_attribution',

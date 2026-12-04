@@ -1,7 +1,9 @@
 import {
+  type BriefingDelivery,
   EVENING_LOOK_AHEAD_LABEL,
   type ExecutionPersistence,
   eligibleEveningCommitment,
+  eveningDelivery,
   nextCivilDay,
   type OwnerNoticeDecisionFenceInput,
   type OwnerNoticeDecisionFenceResult,
@@ -14,9 +16,16 @@ import { type EveningCalendarReader, eveningCalendarCard } from './evening-calen
 
 const COMMITMENT_READ_LIMIT = 60;
 
+export type EveningDeliveryReader = (
+  agentId: string,
+  now: Date,
+  date: string,
+) => Promise<BriefingDelivery[]>;
+
 export async function runEveningLookAhead(
   deps: Pick<ExecutionPersistence, 'executionContext' | 'ownerContext'> & {
     calendarReader?: EveningCalendarReader;
+    deliveryReader?: EveningDeliveryReader;
     observationFence(agentId: string): Promise<string | null>;
     publish(input: OwnerNoticeDecisionFenceInput): Promise<OwnerNoticeDecisionFenceResult>;
   },
@@ -69,6 +78,47 @@ export async function runEveningLookAhead(
         });
     } catch {
       // An unavailable provider read or write must not block the commitment pass.
+    }
+  }
+
+  if (deps.deliveryReader) {
+    try {
+      const observationFence = await deps.observationFence(agentId);
+      const rows = await deps.deliveryReader(agentId, now, tomorrow);
+      const delivery = rows
+        .filter((row) => eveningDelivery(row, tomorrow))
+        .sort((a, b) => a.signalId.localeCompare(b.signalId))[0];
+      if (delivery)
+        await deps.publish({
+          agentId,
+          taskId: task.id,
+          now,
+          observationFence,
+          evening: { ...schedule, delivery },
+          suggestionSourceRefs: [],
+          requiredSuggestionSourceRefs: [],
+          securityIncidents: [],
+          text: EVENING_LOOK_AHEAD_LABEL,
+          extraParts: [
+            {
+              type: 'data-card',
+              data: {
+                kind: 'proactive-alert',
+                id: `evening-delivery:${tomorrow}`,
+                category: 'event',
+                urgencyLabel: 'Rescheduled',
+                title: 'Delivery moved to tomorrow',
+                summary: 'Check whether someone can receive the delivery.',
+                details: [
+                  { label: 'Originally', value: delivery.previousDeliveryDate },
+                  { label: 'Now', value: delivery.deliveryDate },
+                ],
+              },
+            },
+          ],
+        });
+    } catch {
+      // Missing or withdrawn mail must not block independent evening findings.
     }
   }
 

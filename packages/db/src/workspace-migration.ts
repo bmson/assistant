@@ -18,6 +18,7 @@ import {
   migrationCoverageOmittedTables,
   OWNER_EDITOR_RUNTIME_EXCLUSIONS_V1,
   portableAnniversaryReadback,
+  portableHouseholdCalendarConsent,
   serializeMigrationTimestamp,
   serializeMigrationValueV3,
   serializeMigrationVector,
@@ -136,7 +137,7 @@ function serializeTypedColumn(
 export async function exportWorkspaceSnapshot(
   options: WorkspaceSnapshotOptions,
 ): Promise<MigrationBundle> {
-  const tables = assertSupportedMigrationTables(
+  const requestedTables = assertSupportedMigrationTables(
     options.tables ?? MIGRATION_TABLES.map(({ table }) => table),
   );
   const client = postgres(options.databaseUrl, {
@@ -159,7 +160,7 @@ export async function exportWorkspaceSnapshot(
         { count: string }[]
       >`select count(*)::text as count from agents`;
       const agentCount = agentCountRow?.count;
-      const completeRequested = tables.length === MIGRATION_TABLES.length;
+      const completeRequested = requestedTables.length === MIGRATION_TABLES.length;
       const installationOnly = new Set<MigrationTable>([
         'budgets',
         'canary_runs',
@@ -182,7 +183,7 @@ export async function exportWorkspaceSnapshot(
       ]);
       if (
         Number(agentCount) !== 1 &&
-        (completeRequested || tables.some((table) => installationOnly.has(table)))
+        (completeRequested || requestedTables.some((table) => installationOnly.has(table)))
       )
         throw new Error('Installation migration requires exactly one PostgreSQL agent');
       if (Number(agentCount) === 1) {
@@ -194,6 +195,10 @@ export async function exportWorkspaceSnapshot(
         { table_name: string }[]
       >`select table_name from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE' order by table_name`;
       const sourceTableNames = new Set(sourceTables.map((row) => row.table_name));
+      const tables = requestedTables.filter(
+        (table) =>
+          table !== 'household_calendar_consents' || options.tables || sourceTableNames.has(table),
+      );
       for (const table of ESTIMATED_COST_AUTHORITY_TABLES) {
         if (!sourceTableNames.has(table)) continue;
         const [row] = await connection.unsafe<{ present: boolean }[]>(
@@ -282,7 +287,10 @@ export async function exportWorkspaceSnapshot(
         }
         if (table === 'maintenance_cursors') rows = filterPortableMaintenanceCursorRows(rows);
         for (const row of rows) {
-          const portableRow = omitInstallationLocalMemoryWitnessColumns(table, row);
+          const portableRow =
+            table === 'household_calendar_consents'
+              ? { ...row, state: portableHouseholdCalendarConsent(row.state) }
+              : omitInstallationLocalMemoryWitnessColumns(table, row);
           const rawId = portableRow[definition.id];
           if (rawId === undefined || rawId === null)
             throw new Error(`Missing ${table}.${definition.id}`);

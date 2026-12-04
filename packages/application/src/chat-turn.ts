@@ -31,6 +31,7 @@ import {
   type ModelRouter,
   type StreamOutcome,
 } from '@assistant/core/model-router';
+import { isWeeklyCareRequest } from '@assistant/core/proactive/care-coverage';
 import { getQueueNotifier } from '@assistant/core/queue';
 import { isSituationRequest } from '@assistant/core/situations-schema';
 import { buildAutonomyGrant } from '@assistant/core/workflow/autonomy';
@@ -882,21 +883,23 @@ export async function handleChatTurn(
   // overrides, and budget selection without making a provider request. A budget
   // park/block is still a normal route outcome; executor admission keeps its
   // existing budget semantics.
-  try {
-    await router.route('draft', {
-      taskId: dependencies.resumeTask?.id,
-      modelOverride: existingConversation?.modelOverride ?? undefined,
-      modelOverrideResolved: true,
-    });
-  } catch {
-    return Response.json(
-      {
-        error:
-          'The selected model route could not be verified. Check AI providers in Settings, then retry.',
-        code: 'not_configured',
-      },
-      { status: 503 },
-    );
+  if (!isWeeklyCareRequest(userText)) {
+    try {
+      await router.route('draft', {
+        taskId: dependencies.resumeTask?.id,
+        modelOverride: existingConversation?.modelOverride ?? undefined,
+        modelOverrideResolved: true,
+      });
+    } catch {
+      return Response.json(
+        {
+          error:
+            'The selected model route could not be verified. Check AI providers in Settings, then retry.',
+          code: 'not_configured',
+        },
+        { status: 503 },
+      );
+    }
   }
 
   const conversation = existingConversation ?? (await chat.createConversation(agent.id));

@@ -150,8 +150,15 @@ enum AssistantRoute: String, Hashable, Identifiable, CaseIterable, Sendable {
 enum AssistantDestination: Hashable {
     case route(AssistantRoute)
     case peopleConnections
+    case phoneCalendars
     case person(id: String)
     case estimatedCostApproval(operationID: String)
+}
+
+enum PhoneCalendarManualSyncResult {
+    case complete
+    case incomplete
+    case unconfirmed
 }
 
 /// An action the error banner can offer when a failure is worth another go.
@@ -2166,12 +2173,33 @@ final class AppModel {
         await phoneCalendarSharing.refresh(client: client, expectedOwnerID: ownerID, publishIfEnabled: false)
     }
 
-    func refreshPhoneCalendarSharingSnapshot() async {
+    var canSyncPhoneCalendarsFromAgenda: Bool {
+        guard let client, let ownerID = bootstrap?.identity.id else { return false }
+        return phoneCalendarSharing.matchesBinding(client: client, expectedOwnerID: ownerID)
+            && phoneCalendarSharing.isOwnerVerified
+            && phoneCalendarSharing.isSharingEnabled
+            && phoneCalendarSharing.canStopSharing
+            && phoneCalendarSharing.access == .fullAccess
+            && !phoneCalendarSharing.hasPendingMutation
+    }
+
+    @discardableResult
+    func refreshPhoneCalendarSharingSnapshot() async -> PhoneCalendarManualSyncResult {
         guard let client, let ownerID = bootstrap?.identity.id else {
             phoneCalendarSharing.cancelInFlightBinding()
-            return
+            return .unconfirmed
         }
+        guard !phoneCalendarSharing.isWorking else { return .unconfirmed }
+        let version = connectionVersion
+        let publication = phoneCalendarSharing.completedSnapshotPublicationRevision
         await phoneCalendarSharing.refresh(client: client, expectedOwnerID: ownerID, publishIfEnabled: true)
+        guard connectionIdentityIsCurrent(client, version: version),
+              bootstrap?.identity.id == ownerID,
+              phoneCalendarSharing.matchesBinding(client: client, expectedOwnerID: ownerID),
+              phoneCalendarSharing.completedSnapshotPublicationRevision != publication,
+              phoneCalendarSharing.errorMessage == nil,
+              let state = phoneCalendarSharing.serverState, state.receivedAt != nil else { return .unconfirmed }
+        return state.complete == true && state.truncated != true ? .complete : .incomplete
     }
 
     func phoneCalendarEventsChanged() {
