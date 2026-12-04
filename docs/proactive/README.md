@@ -150,7 +150,7 @@ A13 Scoreboard freshness is in review. Web and iPhone show the saved or latest c
 | F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in progress (digests and inbox topic watches)                 |
 | F3  | Reply integrity                                                        | 2     | M    | A4         | open                                                          |
 | F4  | Dictated email bodies stay verbatim                                    | 2     | S    | —          | in review (local implementation)                              |
-| F5  | Follow-up context and spoken register                                  | 5     | M    | A15        | open                                                          |
+| F5  | Follow-up context and spoken register                                  | 5     | M    | A15        | in review (sleep and activity source gaps, text and Talk)     |
 | F6  | Model evaluation for proactive jobs                                    | 4     | M    | H1         | open                                                          |
 | F7  | Relative dates in every calendar and mail path                         | 2     | S    | —          | done (holiday dates and school searches on both stores)       |
 | G1  | Sensitive-topic filter                                                 | 4     | M    | —          | booking lookup and routine briefing privacy implemented       |

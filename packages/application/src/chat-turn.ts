@@ -91,6 +91,7 @@ import { requestSavedCardRefresh, savedCardRefreshId } from './cards.js';
 import { budgetReplyTarget, isApprovalReply } from './chat-budget-reply.js';
 import { pumpWithCues, type StreamChunk } from './chat-cue-stream.js';
 import { guardDraft } from './chat-guard.js';
+import { healthSourceGapReply } from './chat-health-source-gap.js';
 import {
   isLastTwoRequestsContinuation,
   isTaskProgressQuestion,
@@ -1343,6 +1344,38 @@ export async function handleChatTurn(
       'x-message-cursor': messageCursor,
       'x-owner-message-id': persistedUser.id,
     });
+  }
+
+  if (!autonomousRequested && !forceRequested) {
+    const responseText = healthSourceGapReply(persistedUser, historyRows);
+    // There is no built-in HealthKit reader. An enabled custom source might
+    // answer, so use the ordinary routing path when one may be available.
+    const hasExternalSource = responseText
+      ? await chat.hasEnabledMcpConnection(agent.id).catch(() => undefined)
+      : undefined;
+    if (responseText && hasExternalSource === false) {
+      const completed = await finishApplicationChatTask(chat, agent.id, admittedTask, {
+        status: 'done',
+        progress: responseText,
+        responseText,
+        privacyObservationGeneration,
+      });
+      if (!completed)
+        return Response.json(
+          {
+            error:
+              'This chat turn changed before its reply could be saved. Reload the chat to check its current state.',
+            code: 'chat_turn_fenced',
+          },
+          { status: 409 },
+        );
+      return acceptedStreamResponse(admittedTask.id, {
+        'x-conversation-id': conversation.id,
+        'x-async-task': admittedTask.id,
+        'x-message-cursor': messageCursor,
+        'x-owner-message-id': persistedUser.id,
+      });
+    }
   }
 
   // Triage: conversation streams below; action requests go to the executor.
