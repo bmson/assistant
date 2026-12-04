@@ -22,12 +22,13 @@ The existing `GET` and `POST /settings` route serves the owner-only Leave times 
 
 `GET` and `POST /api/mobile/v1/chats/[id]/messages/[messageId]/mail-obligation` read and update the authenticated owner's saved mail card. Both stores verify the conversation, delivery and source message before accepting an obligation decision or private feedback.
 
-## November mobile additions
+## Later mobile additions
 
 `GET` and `PUT /api/mobile/v1/connections/google-calendar/household` use the authenticated owner's personal Google connection repository in either store. Setup exposes roster metadata and saved choices. A dated preview uses those choices to request household event details and work free/busy. An unavailable roster cannot establish completeness or accept edits.
 
 | Route                                                                                                                                    | Firestore behavior                                                                                                                                                                  |
 | ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`, `POST /api/mobile/v1/chat/delivery-notice`                                                                                        | Reads or decides one owner-owned Morning Briefing shipment notice. Both stores verify the saved card, delivery record, and current admitted mail source.                            |
 | `GET, POST /api/mobile/v1/payroll`                                                                                                       | Owner-authenticated signing grant, signed import, opt-out and same-record notice readback.                                                                                          |
 | `GET /api/mobile/v1/proactive-health`                                                                                                    | Owner-scoped source, producer and mail health, budget and phone-alert holds by reason, and urgent text usage. An unavailable read returns 503.                                      |
 | `GET`, `PATCH /api/mobile/v1/settings/quiet-hours`                                                                                       | The authenticated owner reads or changes their quiet window, with the saved timezone and canonical saved times.                                                                     |

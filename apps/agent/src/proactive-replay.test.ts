@@ -20,6 +20,7 @@ import {
   type Db,
   emailIngest,
   messages,
+  postgresDeliveryNotice,
   proactiveMoments,
   schedules,
 } from '@assistant/db';
@@ -28,6 +29,7 @@ import {
   createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
+  firestoreDeliveryNotice,
 } from '@assistant/firestore';
 import {
   admittedBillEmailEvidence,
@@ -35,6 +37,7 @@ import {
   commitmentDueMomentKey,
   DAILY_BRIEFING,
   DEFAULT_CHAT_MESSAGE_LIMIT,
+  type DeliveryNoticeTarget,
   type ExecutionPersistence,
   emailIngestReadable,
   matchesCommitmentDueOccurrence,
@@ -1216,7 +1219,11 @@ describe('frozen proactive replay', () => {
                 .replace(`date is ${deliveryMail.replacement.date}`, `date is ${to}`),
             });
           await reschedule(deliveryMail.replacement.date, '2026-12-11', '2026-12-10T16:06:00.000Z');
-          await reschedule('2026-12-11', '2026-12-12', '2026-12-10T16:07:00.000Z');
+          const currentMail = await reschedule(
+            '2026-12-11',
+            '2026-12-12',
+            '2026-12-10T16:07:00.000Z',
+          );
           clock = new Date('2026-12-11T16:05:00.000Z');
           expect((await deliveryBriefing()).outcome).toEqual({ kind: 'quiet' });
           expect(await countOwnerNotices()).toBe(noticesAfterRevisedDate);
@@ -1245,11 +1252,114 @@ describe('frozen proactive replay', () => {
           expect(await countOwnerNotices()).toBe(noticesAfterRevisedDate + 1);
           expect(await deliveryMoments()).toHaveLength(2);
 
+          // Actions use the ordinary scheduled publication above. They stay outside
+          // the frozen S08 score and use the same saved read on either client.
+          if (scheduledBriefing.outcome?.kind !== 'delivered')
+            throw new Error('Expected a saved scheduled briefing');
+          const messageId = scheduledBriefing.outcome.messageId;
+          const conversationId = store
+            ? (await store.doc('messages', messageId).get()).get('conversationId')
+            : (await db.select().from(messages).where(eq(messages.id, messageId)))[0]
+                ?.conversationId;
+          if (typeof conversationId !== 'string') throw new Error('Saved briefing lost its chat');
+          const cardId = `delivery-today:${currentMail.channelMessageId}`;
+          const target = { agentId, conversationId, messageId, cardId };
+          const readOrDecide = (input: DeliveryNoticeTarget) =>
+            store
+              ? firestoreDeliveryNotice(store, input)
+              : postgresDeliveryNotice(db, input, () => clock);
+          const messageBefore = await readMessageParts(messageId);
+          const currentSourceId = currentMail.admittedSourceId;
+          if (!currentSourceId) throw new Error('Expected an admitted shipment source');
+          const mailBefore = await readMessageParts(currentSourceId);
+          const ledgerBefore = await deliveryMoments();
+          expect(await readOrDecide(target)).toMatchObject({ status: 'active', version: 0 });
+          const snooze = {
+            operationId: randomUUID(),
+            decision: 'snooze',
+            expectedVersion: 0,
+          } as const;
+          const doneFromOldView = {
+            operationId: randomUUID(),
+            decision: 'done',
+            expectedVersion: 0,
+          } as const;
+          const [sleeping, repeated] = await Promise.all([
+            readOrDecide({ ...target, choice: snooze }),
+            readOrDecide({ ...target, choice: snooze }),
+          ]);
+          expect(sleeping).toMatchObject({
+            status: 'snoozed',
+            version: 1,
+            operationId: snooze.operationId,
+            snoozedUntil: '2026-12-12T16:15:00.000Z',
+            timeZone: owner.timezone,
+          });
+          expect(repeated).toEqual(sleeping);
+          expect(await readOrDecide(target)).toEqual(sleeping);
+          expect(await readOrDecide({ ...target, choice: doneFromOldView })).toEqual(sleeping);
+          expect(
+            await readOrDecide({
+              ...target,
+              cardId: `delivery-today:${updatedMail.channelMessageId}`,
+            }),
+          ).toBeNull();
+          expect(await readOrDecide({ ...target, conversationId: randomUUID() })).toBeNull();
+          clock = new Date('2026-12-12T16:15:00.000Z');
+          const expired = await readOrDecide(target);
+          expect(expired).toMatchObject({
+            status: 'active',
+            version: 1,
+            operationId: snooze.operationId,
+            snoozedUntil: '2026-12-12T16:15:00.000Z',
+          });
+          expect(await readOrDecide({ ...target, choice: snooze })).toEqual(expired);
+          const done = { operationId: randomUUID(), decision: 'done', expectedVersion: 1 } as const;
+          const doneReceipt = await readOrDecide({ ...target, choice: done });
+          expect(doneReceipt).toMatchObject({
+            status: 'done',
+            version: 2,
+            operationId: done.operationId,
+          });
+          expect(await readOrDecide(target)).toEqual(doneReceipt);
+          expect(await readOrDecide({ ...target, choice: done })).toEqual(doneReceipt);
+          const persisted = await readMessageParts(messageId);
+          expect(persisted).toContainEqual(
+            expect.objectContaining({
+              type: 'data-card',
+              data: expect.objectContaining({
+                id: cardId,
+                deliveryDecision: { ...done, snoozedUntil: null },
+              }),
+            }),
+          );
+          expect(persisted).toEqual(
+            messageBefore.map((part) => {
+              const stored = part as { data?: { id?: string } };
+              return stored.data?.id === cardId
+                ? {
+                    ...stored,
+                    data: { ...stored.data, deliveryDecision: { ...done, snoozedUntil: null } },
+                  }
+                : part;
+            }),
+          );
+          expect(await readMessageParts(currentSourceId)).toEqual(mailBefore);
+          expect(await deliveryMoments()).toEqual(ledgerBefore);
+
           const withdrawn = await reschedule(
             '2026-12-12',
             '2026-12-13',
             '2026-12-12T15:46:00.000Z',
           );
+          expect(
+            await readOrDecide({
+              ...target,
+              choice: { ...done, operationId: randomUUID(), expectedVersion: 2 },
+            }),
+          ).toBeNull();
+          expect(await readOrDecide(target)).toBeNull();
+          expect(await readMessageParts(messageId)).toEqual(persisted);
           const sourceId = withdrawn.admittedSourceId;
           if (!sourceId) throw new Error('Missing withdrawal source');
           clock = new Date('2026-12-13T16:05:00.000Z');

@@ -332,6 +332,7 @@ export function proxy(request: NextRequest) {
     ((path === '/api/chat' || path === '/api/mobile/v1/chat') && request.method === 'POST') ||
     (path === '/api/chat/cancel' && request.method === 'POST') ||
     (path === '/api/mobile/v1/chat/cancel' && request.method === 'POST') ||
+    (path === '/api/mobile/v1/chat/delivery-notice' && ['GET', 'POST'].includes(request.method)) ||
     (path === '/api/mobile/v1/chat/forms' && request.method === 'POST') ||
     ((path === '/api/chat/status' || path === '/api/mobile/v1/chat/status') &&
       request.method === 'GET') ||

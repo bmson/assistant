@@ -4465,3 +4465,24 @@ struct NoticingHealth: Decodable, Sendable {
         return value.assistantDate ?? AssistantFormatters.internetDateTime.date(from: value)
     }
 }
+
+struct DeliveryNoticeChoice: Encodable {
+    enum Decision: String, Encodable { case snooze, done }
+    let decision: Decision
+    let expectedVersion: Int
+    let operationId = UUID()
+}
+
+struct DeliveryNoticeState: Decodable {
+    enum Status: String, Decodable { case active, snoozed, done, past }
+    let status: Status
+    let version: Int
+    let operationId: UUID?
+    let snoozedUntil: String?
+    let canSnooze: Bool
+    let timeZone: String
+
+    var deadline: Date? {
+        snoozedUntil.flatMap { try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse($0) }
+    }
+}
