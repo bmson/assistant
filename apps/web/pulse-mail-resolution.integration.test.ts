@@ -3,13 +3,6 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getChatConversationView } from '@assistant/application/chat';
 import { decideOwnerEmailObligation } from '@assistant/application/email-obligations';
-import { getAgent } from '@assistant/core/chat';
-import {
-  createPostgresEmailSyncRepository,
-  createPostgresNotificationOutboxRepository,
-  type Db,
-  emailIngest,
-} from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
   FirestoreApplicationChatPersistence,
@@ -18,14 +11,12 @@ import {
 } from '@assistant/firestore';
 import type { EmailSyncRepository, PulseMailResolutionTarget } from '@assistant/persistence';
 import { PULSE_MAIL_RESOLUTION_PART, type Records } from '@assistant/persistence';
-import type { ApnsClient } from '@assistant/tools/modules/push';
-import { eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
 import { runPulse } from '../../packages/core/src/proactive/pulse.js';
 import { decodeRecord, encodeRecord } from '../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../packages/firestore/src/test-store.js';
 import { notifyOwnerByPush } from '../../packages/modules/src/push/channel.js';
-import { createIsolatedTestDatabase } from '../agent/src/isolated-test-database.fixture.js';
+import { createPulseMailPostgresFixture } from '../agent/src/pulse-mail-postgres.fixture.js';
 
 import { GET as readChat } from './app/api/mobile/v1/chats/[id]/route.js';
 import {
@@ -67,6 +58,9 @@ async function obligationReadback() {
   return (await response.json()).obligations;
 }
 
+type ApnsClient = Parameters<typeof notifyOwnerByPush>[0]['apns'];
+type PulseDatabase = Parameters<typeof runPulse>[0]['db'];
+
 const SPACE = { provider: 'synthetic', model: 'mail-fixture', dimensions: 1536, revision: '1' };
 const now = new Date('2026-12-03T18:00:00Z');
 const received = new Date('2026-12-03T14:00:00Z');
@@ -85,10 +79,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
     `publishes and replays the exact confirmed mail resolution on ${driver}`,
     { timeout: 60_000 },
     async () => {
-      const postgres = driver === 'postgres' ? await createIsolatedTestDatabase() : undefined;
+      const postgres = driver === 'postgres' ? await createPulseMailPostgresFixture() : undefined;
       const firestore = driver === 'firestore' ? emulatorStore() : undefined;
       try {
-        const agentId = postgres ? (await getAgent(postgres.db)).id : randomUUID();
+        const agentId = postgres?.agentId ?? randomUUID();
         const channelMessageId = `gmail:e8-${randomUUID()}`;
         const providerMessageId = channelMessageId;
         const providerThreadId = `thread:${channelMessageId}`;
@@ -116,12 +110,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
           obligationVersion: 0,
         } as const;
         const setSource = async (patch: Partial<Records['emailIngest']>) => {
-          if (postgres)
-            await postgres.db.update(emailIngest).set(patch).where(eq(emailIngest.id, id));
+          if (postgres) await postgres.setSource(id, patch);
           else await firestore?.doc('emailIngest', id).update(encodeRecord(patch));
         };
         if (postgres) {
-          await postgres.db.insert(emailIngest).values(row);
+          await postgres.seedSource(row);
         } else if (firestore) {
           await firestore.doc('agents', agentId).set(
             encodeRecord({
@@ -136,10 +129,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
           await firestore.doc('emailIngest', id).set(encodeRecord(row));
         } else throw new Error('Missing store');
         const email = postgres
-          ? createPostgresEmailSyncRepository(postgres.db, agentId)
+          ? postgres.email
           : new FirestoreEmailSyncRepository(firestore!, agentId);
         const outbox = postgres
-          ? createPostgresNotificationOutboxRepository(postgres.db)
+          ? postgres.outbox
           : new FirestoreNotificationOutboxRepository(firestore!, agentId);
         const chat = postgres
           ? postgres.db
@@ -166,7 +159,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           .mockResolvedValue({ ok: true, apnsId: 'fictional-apns' });
         const pushed = await runPulse(
           {
-            db: postgres?.db ?? ({} as Db),
+            db: postgres?.db ?? ({} as PulseDatabase),
             ...(firestore
               ? { persistence: createFirestoreExecutionPersistence(firestore, agentId, SPACE) }
               : {}),
