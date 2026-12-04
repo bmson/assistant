@@ -44,19 +44,19 @@ import type {
   OwnerNoticeRepository,
 } from '@assistant/persistence';
 import {
+  alreadyPublishedEveningFindings,
   birthdayGiftPart,
   birthdayGiftReceipt,
-  alreadyPublishedEveningFindings,
   briefingDeliveryFromSource,
   briefingMessageKey,
   commitmentDueMomentKey,
   eveningDelivery,
   eveningPublicationIsCurrent,
   eveningPublicationKey,
-  eveningWeatherMomentKey,
-  eveningWeatherScheduleIsCurrent,
   eveningScheduleIsCurrent,
   eveningSourceIds,
+  eveningWeatherMomentKey,
+  eveningWeatherScheduleIsCurrent,
   giftLocalDay,
   groundedBillMorning,
   householdHandoffAction,
@@ -71,8 +71,8 @@ import {
   nextCivilDay,
   ownerLocalDay,
   parseSignal,
-  sameBirthdayGift,
   priorEveningPublicationKeys,
+  sameBirthdayGift,
   sameBriefingDelivery,
   schoolDeadlineMomentKey,
 } from '@assistant/persistence';
@@ -1157,7 +1157,8 @@ export async function postOwnerNoticeWithDecisionFence(
             school.since,
           )
         : null;
-    const schoolKeys = school?.items.map(schoolDeadlineMomentKey) ?? [];
+    const schoolKeys =
+      school?.items.map((item) => schoolDeadlineMomentKey(item, school.slot)) ?? [];
     const deliveredSchool = schoolKeys.length
       ? await tx
           .select({ key: proactiveMoments.momentKey })
@@ -1263,7 +1264,7 @@ export async function postOwnerNoticeWithDecisionFence(
         ? inactiveSchoolDeadlineIds(school, schoolEvidence, schoolOwner?.zone, publicationNow)
         : (school?.items.map(({ ingestId }) => ingestId) ?? []);
     for (const item of school?.items ?? []) {
-      if (deliveredSchool.some(({ key }) => key === schoolDeadlineMomentKey(item)))
+      if (deliveredSchool.some(({ key }) => key === schoolDeadlineMomentKey(item, school?.slot)))
         inactiveSchool.push(item.ingestId);
     }
     const inactiveBirthdayGift =
@@ -1322,6 +1323,16 @@ export async function postOwnerNoticeWithDecisionFence(
           .returning({ id: suggestions.id })
       : [];
     const writeAt = new Date();
+    const eveningWindow = input.evening?.combined ? input.evening : input.eveningWeather;
+    if (
+      eveningWindow &&
+      nextCivilDay(ownerLocalDay(eveningWindow.timeZone, writeAt)) !== eveningWindow.tomorrow
+    )
+      throw new BriefingPublicationExpired({
+        status: 'stale',
+        inactiveSuggestionSourceRefs: [],
+        inactiveSecurityIncidents: [],
+      });
     const giftExpired =
       gift && verifiedGift && giftLocalDay(writeAt, verifiedGift.timeZone) !== gift.due;
     const expiredInvitationKeys = invitations
@@ -1416,8 +1427,9 @@ export async function postOwnerNoticeWithDecisionFence(
         school.items.map((item) => ({
           agentId: input.agentId,
           kind: 'school-form-deadline',
-          momentKey: schoolDeadlineMomentKey(item),
-          summary: 'School form due in two days',
+          momentKey: schoolDeadlineMomentKey(item, school?.slot),
+          summary:
+            school?.slot === 'evening' ? 'School form due tomorrow' : 'School form due in two days',
           pinged: false,
           deliveredAt: publicationNow,
         })),

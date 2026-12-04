@@ -10,19 +10,19 @@ import type {
   Records,
 } from '@assistant/persistence';
 import {
+  alreadyPublishedEveningFindings,
   birthdayGiftPart,
   birthdayGiftReceipt,
-  alreadyPublishedEveningFindings,
   briefingDeliveryFromSource,
   briefingMessageKey,
   commitmentDueMomentKey,
   eveningDelivery,
   eveningPublicationIsCurrent,
   eveningPublicationKey,
-  eveningWeatherMomentKey,
-  eveningWeatherScheduleIsCurrent,
   eveningScheduleIsCurrent,
   eveningSourceIds,
+  eveningWeatherMomentKey,
+  eveningWeatherScheduleIsCurrent,
   giftLocalDay,
   groundedBillMorning,
   householdHandoffAction,
@@ -39,8 +39,8 @@ import {
   nextCivilDay,
   ownerLocalDay,
   parseSignal,
-  sameBirthdayGift,
   priorEveningPublicationKeys,
+  sameBirthdayGift,
   sameBriefingDelivery,
   schoolDeadlineMomentKey,
   securityIncidentId,
@@ -808,7 +808,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             )
           : null;
       const schoolMoments = (school?.items ?? []).map((item) => {
-        const momentKey = schoolDeadlineMomentKey(item);
+        const momentKey = schoolDeadlineMomentKey(item, school?.slot);
         const id = proactiveMomentDocumentId(this.agentId, momentKey);
         return { item, momentKey, id, ref: this.store.doc('proactiveMoments', id) };
       });
@@ -931,6 +931,13 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         : null;
       // Recheck the clock after the last source and destination read, before any writes.
       const publicationNow = this.store.now();
+      const eveningWindow = input.evening?.combined ? input.evening : input.eveningWeather;
+      if (
+        eveningWindow &&
+        nextCivilDay(ownerLocalDay(eveningWindow.timeZone, publicationNow)) !==
+          eveningWindow.tomorrow
+      )
+        return { status: 'stale', inactiveSuggestionSourceRefs: [], inactiveSecurityIncidents: [] };
       const inactiveSchool =
         school && schoolEvidence
           ? inactiveSchoolDeadlineIds(school, schoolEvidence, owner.timezone, publicationNow)
@@ -1063,7 +1070,10 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             momentKey,
             agentId: this.agentId,
             kind: 'school-form-deadline',
-            summary: 'School form due in two days',
+            summary:
+              school?.slot === 'evening'
+                ? 'School form due tomorrow'
+                : 'School form due in two days',
             pinged: false,
             deliveredAt: publicationNow,
           }),

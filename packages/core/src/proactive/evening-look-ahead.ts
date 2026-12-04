@@ -11,15 +11,20 @@ import {
   type OwnerNoticeDecisionFenceResult,
   ownerLocalDay,
   type Records,
+  type SchoolDeadlinePublication,
   TOMORROW_CHECK_SCHEDULE,
 } from '@assistant/persistence';
 import { ownerDateTime, truncateAtBoundary } from '../owner-text.js';
+import type { BriefingCalendarReader } from '../workflow/briefing.js';
+import type { WeeklyCareReader } from '../workflow/executor/care-read.js';
 import {
   type EveningCalendarReader,
   type EveningSchoolCalendarReader,
   eveningCalendarCard,
+  eveningConflictCards,
   eveningSchoolClosureCard,
 } from './evening-calendar.js';
+import { eveningCareCards } from './evening-care.js';
 
 const COMMITMENT_READ_LIMIT = 60;
 
@@ -43,6 +48,12 @@ type EveningLookAheadDependencies = Pick<
   composed?: {
     readSchedule: (agentId: string, name: string) => Promise<Records['schedules'] | null>;
     prepareWeather: () => Promise<WeatherObservation | null>;
+    readCalendar?: BriefingCalendarReader;
+    readCare?: WeeklyCareReader;
+    readSchoolDeadlines?: (
+      schedule: EveningScheduleFence,
+      now: Date,
+    ) => Promise<SchoolDeadlinePublication | null>;
   };
   observationFence(agentId: string): Promise<string | null>;
   publish(input: OwnerNoticeDecisionFenceInput): Promise<OwnerNoticeDecisionFenceResult>;
@@ -62,6 +73,7 @@ async function publishComposedEvening(
   let commitment = observed.find(({ evening }) => evening?.commitment);
   let mail = observed.find(({ evening }) => evening?.delivery);
   let skipCalendar = false;
+  let deadlines = await deps.composed?.readSchoolDeadlines?.(schedule, startedAt).catch(() => null);
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const rain = await weather?.(excludedWeather).catch(() => null);
     const calendar = await (!skipCalendar && deps.calendarReader
@@ -70,9 +82,30 @@ async function publishComposedEvening(
     const school = await (deps.schoolCalendarReader
       ? eveningSchoolClosureCard(deps.schoolCalendarReader, schedule, agentId).catch(() => null)
       : null);
-    const parts = [commitment, calendar, school, mail, rain].flatMap(
-      (finding) => finding?.extraParts ?? [],
-    );
+    const overlaps = await (deps.composed?.readCalendar
+      ? eveningConflictCards(deps.composed.readCalendar, schedule, agentId).catch(() => [])
+      : []);
+    const care = await (deps.composed?.readCare
+      ? eveningCareCards(deps.composed.readCare, schedule, agentId).catch(() => [])
+      : []);
+    const deadlineCards = (deadlines?.items ?? []).map(({ cutoff, ingestId }) => ({
+      type: 'data-card',
+      data: {
+        kind: 'proactive-alert',
+        id: `evening-school-deadline:${ingestId}`,
+        category: 'event',
+        urgencyLabel: 'Due tomorrow',
+        title: 'School form due tomorrow',
+        summary: truncateAtBoundary(cutoff.formName, 160),
+        details: [{ label: 'Due date', value: cutoff.iso }],
+      },
+    }));
+    const parts = [
+      ...[commitment, calendar, school, mail, rain].flatMap((finding) => finding?.extraParts ?? []),
+      ...overlaps,
+      ...care,
+      ...deadlineCards,
+    ];
     if (!parts.length) return 'evening: no verified findings';
     const result = await deps.publish({
       agentId,
@@ -87,6 +120,7 @@ async function publishComposedEvening(
         delivery: mail?.evening?.delivery,
       },
       eveningWeather: rain?.eveningWeather,
+      schoolDeadlines: deadlines ?? undefined,
       suggestionSourceRefs: [],
       requiredSuggestionSourceRefs: [],
       securityIncidents: [],
@@ -112,6 +146,12 @@ async function publishComposedEvening(
     if (result.inactiveWeatherOccurrences?.length) {
       for (const id of result.inactiveWeatherOccurrences) excludedWeather.add(id);
       changed = true;
+    }
+    if (deadlines && result.inactiveSchoolDeadlineIds?.length) {
+      const inactive = new Set(result.inactiveSchoolDeadlineIds);
+      const items = deadlines.items.filter(({ ingestId }) => !inactive.has(ingestId));
+      changed ||= items.length !== deadlines.items.length;
+      deadlines = items.length ? { ...deadlines, items } : null;
     }
     if (!changed) return 'evening: unavailable (publication authority changed)';
   }
