@@ -179,6 +179,7 @@ export interface ExecutorDeps {
   observeCalendarDigest?: (ownerId: string, now: Date) => Promise<void>;
   emailThreadReader?: EmailThreadHeadReader;
   repairRepositoryReader?: RepairRepositoryReader;
+  weeklyReconnectJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
   weeklyReviewJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
   /** True only when the active dispatcher exposes the bound cancellation tool. */
   calendarCancellationEnabled?: boolean;

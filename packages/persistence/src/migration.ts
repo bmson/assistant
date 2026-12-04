@@ -23,6 +23,7 @@ import { schoolRhythmKey, schoolRhythmRecord } from './school-rhythm.js';
 import { isDeliveryReplacement, parseSignal } from './signals.js';
 import { toolCallReceiptKeyId } from './tool-call-receipts.js';
 import { weeklyCarePlanKey, weeklyCarePlanRecord } from './weekly-care-plan.js';
+import { weeklyReconnectState } from './weekly-reconnect.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const FINGERPRINT = /^[a-f0-9]{64}$/;
@@ -1146,6 +1147,8 @@ export function validateMigrationReferences(
       requireReference(record, 'agentId', 'agents', true);
       householdHandoffRecord.parse(decodedData(record));
     }
+    if (record.table === 'agents' && record.data.weeklyReconnect != null)
+      weeklyReconnectState.parse(decodedData(record).weeklyReconnect);
     if (record.table === 'google_calendar_connections') {
       if (record.id !== sourceAgentId || record.data.agentId !== sourceAgentId)
         throw new Error('Invalid Google Calendar migration owner');
