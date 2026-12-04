@@ -108,8 +108,8 @@ A13 Scoreboard freshness is in review. Web and iPhone show the saved or latest c
 | A17 | Texts only for urgent items                                            | 0     | S    | —          | in review (urgent SMS quota and retry checks)                        |
 | B1  | Calendar connection health and warning                                 | 1     | S    | —          | in progress (read-only reconnect merged, owner warning open)         |
 | B2  | Household calendar setup and classification                            | 1     | M    | B1         | Household, Work, School, Activity, Holidays and Ignore               |
-| B3  | Reliable iPhone calendar snapshots                                     | 1     | M    | —          | in review (publisher recovery and background refresh)         |
-| B4  | iPhone Contacts import (opt-in)                                        | 4     | M    | C4         | in review (selected iPhone birthdays)                         |
+| B3  | Reliable iPhone calendar snapshots                                     | 1     | M    | —          | in review (publisher recovery and background refresh)                |
+| B4  | iPhone Contacts import (opt-in)                                        | 4     | M    | C4         | in review (selected iPhone birthdays)                                |
 | B5  | Places and home-place weather fallback                                 | 1     | M    | —          | in progress (Home and Saved places local)                            |
 | B6  | Weather at each outdoor event's place and time                         | 1     | S    | B5         | in review (owner-selected calendars and saved venues)                |
 | B7  | News profile and feeds; public reads without approval                  | 4     | M    | —          | open                                                                 |
@@ -141,16 +141,16 @@ A13 Scoreboard freshness is in review. Web and iPhone show the saved or latest c
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Evening look-ahead covers commitments, Calendar and rescheduled mail |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics and opt-in monthly renewal digest                   |
 | E4  | Card actions                                                           | 3     | M    | —          | open                                                                 |
-| E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | in progress (iPhone quiet hours and cap, kinds pending)       |
+| E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | in progress (iPhone quiet hours and cap, kinds pending)              |
 | E6  | Internal notices out of the owner's chats                              | 3     | S    | A4         | in progress (Activity diagnostics and Calendar owner notices)        |
-| E7  | Per-person and per-day views                                           | 4     | M    | C6         | in review (person agenda; Today candidate)                    |
+| E7  | Per-person and per-day views                                           | 4     | M    | C6         | in review (person agenda; Today candidate)                           |
 | E8  | Actionable push notifications                                          | 4     | M    | E4         | open                                                                 |
 | E9  | More shows only meaningful automations                                 | 3     | S    | A10        | in review (native Automations list)                                  |
 | F1  | Tools: `memory.forget`, `contacts.update`, `occasions.update`/`delete` | 2     | M    | —          | open (occasion and alias edits, confirmed saved-note forget)         |
 | F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in progress (digests and inbox topic watches)                        |
 | F3  | Reply integrity                                                        | 2     | M    | A4         | open                                                                 |
-| F4  | Dictated email bodies stay verbatim                                    | 2     | S    | —          | in review (local implementation)                              |
-| F5  | Follow-up context and spoken register                                  | 5     | M    | A15        | in review (sleep and activity source gaps, text and Talk)     |
+| F4  | Dictated email bodies stay verbatim                                    | 2     | S    | —          | in review (local implementation)                                     |
+| F5  | Follow-up context and spoken register                                  | 5     | M    | A15        | in review (sleep and activity source gaps, text and Talk)            |
 | F6  | Model evaluation for proactive jobs                                    | 4     | M    | H1         | open                                                                 |
 | F7  | Relative dates in every calendar and mail path                         | 2     | S    | —          | done (holiday dates and school searches on both stores)              |
 | G1  | Sensitive-topic filter                                                 | 4     | M    | —          | booking lookup and routine briefing privacy implemented              |
