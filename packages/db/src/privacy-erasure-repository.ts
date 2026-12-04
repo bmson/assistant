@@ -10,6 +10,7 @@ import {
 } from '@assistant/persistence';
 import { and, asc, eq, gt, inArray, like, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
+import { resetPostgresHouseholdCalendarConsent } from './household-calendar-consent.js';
 import {
   erasePostgresEditorReceiptPage,
   rotateExistingPostgresEditorForErasure,
@@ -290,6 +291,7 @@ async function ensureActiveErasure(db: Db, agentId: string): Promise<void> {
       .limit(1);
     if (current) {
       parseActiveErasure(current.cursor);
+      await resetPostgresHouseholdCalendarConsent(tx, agentId);
       return;
     }
     await tx.update(agents).set({ homeWeather: null }).where(eq(agents.id, agentId));
@@ -310,6 +312,7 @@ async function ensureActiveErasure(db: Db, agentId: string): Promise<void> {
     // Invalidate all issued editor handles before any private receipt is scrubbed.
     // The active erasure fence prevents both new claims and late worker commits.
     await rotateExistingPostgresEditorForErasure(tx, agentId);
+    await resetPostgresHouseholdCalendarConsent(tx, agentId);
     await tx.insert(maintenanceCursors).values({
       name: activeName(agentId),
       cursor: JSON.stringify(state),

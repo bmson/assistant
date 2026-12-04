@@ -20,6 +20,7 @@ import type { Signal } from './signals.js';
 export interface Records {
   savedPlaces: SavedPlaceRecord;
   householdHandoffs: HouseholdHandoffRecord;
+  householdCalendarConsents: { agentId: string; state: unknown };
   signals: {
     id: string;
     agentId: string;

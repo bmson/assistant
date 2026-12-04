@@ -57,6 +57,10 @@ export { FirestoreGraphCuriosityRepository } from './graph-curiosity.js';
 export { FirestoreGraphDateBackfillRepository } from './graph-date-backfill.js';
 export { FirestoreGraphRecallRepository } from './graph-recall.js';
 export { FirestoreHistoryRecallRepository } from './history-recall.js';
+export {
+  createFirestoreHouseholdCalendarConsentRepository,
+  prepareRestoredHouseholdCalendarConsent,
+} from './household-calendar-consent.js';
 export { createFirestoreHouseholdHandoffRepository } from './household-handoffs.js';
 export { FirestoreImportOverviewRepository } from './import-overview.js';
 export { FirestoreImportCommandRepository, FirestoreImportJobRepository } from './imports.js';

@@ -242,6 +242,7 @@ export function createGoogleHouseholdCalendarService(
   ) => HouseholdCalendarProvider,
   extendedPurposesEnabled = false,
   listContacts: (ownerId: string) => Promise<CalendarRosterContact[]> = async () => [],
+  ownSourcesOnly = false,
 ) {
   const readState = (ownerId: string, attribution: boolean) =>
     attribution && repository.getHousehold
@@ -633,8 +634,15 @@ export function createGoogleHouseholdCalendarService(
     ) {
       const current = await open(ownerId, input, false, supportsBindings);
       if (!current.roster.complete) return { complete: false, rows: [] };
+      // The picker still manages readable work calendars for its existing
+      // scoped workflows. The preview reads only sources with proven ownership.
+      const previewSources = ownSourcesOnly
+        ? current.roster.calendars.filter((calendar) =>
+            canShowDetails(calendar, current.accountEmail),
+          )
+        : current.roster.calendars;
       const { details, busy } = selectHouseholdCalendarSources(
-        current.roster.calendars,
+        previewSources,
         current.household,
         current.accountEmail,
         supportsExtended,

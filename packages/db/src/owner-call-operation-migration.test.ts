@@ -335,17 +335,30 @@ beforeAll(async () => {
         .update(await readFile(join(folder, '0148_google_household_attribution.sql')))
         .digest('hex'),
     ).toBe(expectedAttributionHash);
-    expect(journal.entries.at(-1)).toMatchObject({
+    expect(journal.entries.at(-2)).toMatchObject({
       idx: 148,
       tag: '0148_google_household_attribution',
       when: expectedAttributionTime,
+    });
+
+    const expectedFinalHash = 'da4c673462cd000abfc387a60774870e91c1d8adb21a2c5149ca14ac2fb0749d';
+    const expectedFinalTime = 1795719075266;
+    expect(
+      createHash('sha256')
+        .update(await readFile(join(folder, '0149_household_calendar_consents.sql')))
+        .digest('hex'),
+    ).toBe(expectedFinalHash);
+    expect(journal.entries.at(-1)).toMatchObject({
+      idx: 149,
+      tag: '0149_household_calendar_consents',
+      when: expectedFinalTime,
     });
     const [endpoint] = await client`
       SELECT hash, created_at::text AS "createdAt"
       FROM drizzle.__drizzle_migrations ORDER BY id DESC LIMIT 1`;
     expect(endpoint).toEqual({
-      hash: expectedAttributionHash,
-      createdAt: String(expectedAttributionTime),
+      hash: expectedFinalHash,
+      createdAt: String(expectedFinalTime),
     });
     const [ledgerCount] =
       await client`SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations`;
@@ -354,7 +367,7 @@ beforeAll(async () => {
       SELECT hash,created_at::text AS "createdAt"
       FROM drizzle.__drizzle_migrations ORDER BY id`;
     expect(ledgerBeforeRerun).toHaveLength(journal.entries.length);
-    expect(ledgerBeforeRerun.slice(-15).map(({ hash }) => hash)).toEqual([
+    expect(ledgerBeforeRerun.slice(-16).map(({ hash }) => hash)).toEqual([
       expectedOwnerMemoryHash,
       expectedWitnessHash,
       expectedCalendarHash,
@@ -370,6 +383,7 @@ beforeAll(async () => {
       expectedHandoffHash,
       expectedFamilyOccasionHash,
       expectedAttributionHash,
+      expectedFinalHash,
     ]);
     await client.end();
     client = undefined;

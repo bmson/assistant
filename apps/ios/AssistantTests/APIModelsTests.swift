@@ -2468,6 +2468,39 @@ final class APIModelsTests: XCTestCase {
         XCTAssertEqual(items[0].meetingLink?.url, "http://meet.example/meeting")
     }
 
+    func testAgendaDecodesPhoneSyncAndScopedHouseholdSharingIndependently() throws {
+        func decode(link: String, action: String = "phone-calendar-sync") throws -> MessageResponseCard.BriefingCard {
+            try XCTUnwrap(MessageResponseCard.BriefingCard(data: [
+                "id": .string("synthetic-agenda"),
+                "presentation": .string("calendar-agenda"),
+                "lead": .string("Calendar coverage is incomplete."),
+                "compactCoverageAction": .string(action),
+                "householdCalendarLink": .string(link),
+            ]))
+        }
+
+        let endpoint = "https://assistant.example.test/api/household-calendar-sharing"
+        let agendaLink = endpoint + "?view=agenda&ref=fixture-reference"
+        let combined = try decode(link: agendaLink)
+        XCTAssertTrue(combined.offersPhoneCalendarSync)
+        XCTAssertEqual(combined.householdCalendarLink?.absoluteString, agendaLink)
+
+        for invalid in [
+            endpoint + "?view=briefing&ref=fixture-reference",
+            endpoint + "?view=agenda&ref=",
+            "http://assistant.example.test/api/household-calendar-sharing?view=agenda&ref=fixture-reference",
+            "https://assistant.example.test/settings?view=agenda&ref=fixture-reference",
+        ] {
+            let card = try decode(link: invalid)
+            XCTAssertTrue(card.offersPhoneCalendarSync, invalid)
+            XCTAssertNil(card.householdCalendarLink, invalid)
+        }
+
+        let householdOnly = try decode(link: agendaLink, action: "unrecognized")
+        XCTAssertFalse(householdOnly.offersPhoneCalendarSync)
+        XCTAssertEqual(householdOnly.householdCalendarLink?.absoluteString, agendaLink)
+    }
+
     func testBriefingAgendaFormatsInstantsInCardTimeZoneAndPreservesLegacyLabels() throws {
         let json = #"""
         {

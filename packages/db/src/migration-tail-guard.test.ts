@@ -84,6 +84,10 @@ const expected: MigrationTailMetadata[] = [
     folderMillis: 1795717725181,
     hash: '3de6874868e0c2ccd2f6f699b65dec63d15c00205a9eed3460ed7e74e35e17d5',
   },
+  {
+    folderMillis: 1795719075266,
+    hash: 'da4c673462cd000abfc387a60774870e91c1d8adb21a2c5149ca14ac2fb0749d',
+  },
 ];
 const applied = (count: number): AppliedMigrationTailRow[] =>
   expected.slice(0, count).map((migration) => ({

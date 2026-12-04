@@ -30,9 +30,9 @@ describe('MCP OAuth release declarations', () => {
       ASSISTANT_RELEASE_WEB_API_MIN: '3',
       ASSISTANT_RELEASE_WEB_API_MAX: '3',
       ASSISTANT_RELEASE_SCHEMA_DRIVER: 'postgres',
-      ASSISTANT_RELEASE_SCHEMA_MIN: '148',
-      ASSISTANT_RELEASE_SCHEMA_MAX: '148',
-      ASSISTANT_RELEASE_SCHEMA_VERSION: '148',
+      ASSISTANT_RELEASE_SCHEMA_MIN: '149',
+      ASSISTANT_RELEASE_SCHEMA_MAX: '149',
+      ASSISTANT_RELEASE_SCHEMA_VERSION: '149',
     };
     const postgresConfig = { ...config, PERSISTENCE_DRIVER: 'postgres' as const };
     expect(mcpOAuthReleaseReady(postgresConfig, 'agent', postgres)).toBe(true);
@@ -53,7 +53,7 @@ describe('MCP OAuth release declarations', () => {
       readFileSync(new URL('../../db/drizzle/meta/_journal.json', import.meta.url), 'utf8'),
     );
     const version = String(journal.entries.at(-1).idx);
-    expect(version).toBe('148');
+    expect(version).toBe('149');
     for (const role of ['web', 'agent'] as const) {
       const peer = role === 'web' ? 'agent' : 'web';
       const runtime = contract.components[role];
@@ -69,7 +69,7 @@ describe('MCP OAuth release declarations', () => {
       };
       const postgresConfig = { ...config, PERSISTENCE_DRIVER: 'postgres' as const };
       expect(mcpOAuthReleaseReady(postgresConfig, role, env)).toBe(true);
-      for (const schema of ['138', '141', '142', '143', '144', '145', '146', '147', '149']) {
+      for (const schema of ['138', '141', '142', '143', '144', '145', '146', '147', '148']) {
         expect(
           mcpOAuthReleaseReady(postgresConfig, role, {
             ...env,

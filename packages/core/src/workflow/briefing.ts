@@ -23,6 +23,7 @@ import {
   watches,
   watchFires,
 } from '@assistant/db';
+import type { HouseholdCalendarConsumerLink } from '@assistant/persistence';
 import {
   admittedBillEmailEvidence,
   type BirthdayGiftReference,
@@ -1223,6 +1224,7 @@ export async function runBriefing(
     calendarReader?: BriefingCalendarReader;
     outdoorCalendarReader?: OutdoorCalendarReader;
     outdoorVenue?: OutdoorVenueDependencies;
+    householdCalendarLink?: HouseholdCalendarConsumerLink;
     householdAgendaReader?: BriefingHouseholdAgendaReader;
     householdHandoffReader?: HouseholdHandoffReader;
     calendarCancellationEnabled?: boolean;
@@ -2089,8 +2091,19 @@ export async function runBriefing(
       ].join('\n\n');
     let body = buildBody();
     if (!body && !giftIdea) return result;
+    const householdCalendarLink = opts.taskId
+      ? await deps
+          .householdCalendarLink?.({
+            agentId: agent.id,
+            use: 'briefing',
+            timeMin: now.toISOString(),
+            timeMax: new Date(+now + CALENDAR_WINDOW_HOURS * 3600_000).toISOString(),
+          })
+          .catch(() => null)
+      : null;
     const buildCard = (): BriefingCard => ({
       kind: 'briefing',
+      ...(householdCalendarLink ? { householdCalendarLink } : {}),
       id: `briefing-${opts.taskId ?? now.toISOString()}`,
       date: new Intl.DateTimeFormat('en-US', {
         timeZone: agent.timezone,

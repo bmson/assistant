@@ -1470,6 +1470,12 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         configuration.baseURL.appending(path: "api/mobile/v1/connections/google-calendar/household")
     }
 
+    var householdCalendarSharingSettingsURL: URL? {
+        var url = URLComponents(url: configuration.baseURL.appending(path: "settings"), resolvingAgainstBaseURL: false)
+        url?.fragment = "household-calendar-sharing"
+        return url?.url
+    }
+
     private func googleHouseholdCalendarRequest(url: URL) -> URLRequest {
         var request = makeRequest(url: url)
         request.setValue("4", forHTTPHeaderField: "X-Assistant-Household-Calendar-Version")

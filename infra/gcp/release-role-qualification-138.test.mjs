@@ -7,15 +7,15 @@ const workflow = await readFile(
   'utf8',
 );
 const title =
-  'qualifies the schema 148 migration image, runtime readiness, and generic write compatibility';
+  'qualifies the schema 149 migration image, runtime readiness, and generic write compatibility';
 const selectedFile = 'packages/db/src/memory-witness-135-role-qualification.test.ts';
 const qualification = await readFile(new URL(`../../${selectedFile}`, import.meta.url), 'utf8');
 
-test('current schema 148 qualification binds coherent artifacts, exact test selection and role ranges', () => {
-  assert.ok(workflow.includes('name: Memory witness schema 148 qualification'));
-  assert.ok(workflow.includes("assert manifest['schemaVersion']==148"));
-  assert.ok(workflow.includes("assert manifest['components'][role]['schema']['min']==148"));
-  assert.ok(workflow.includes("assert manifest['components'][role]['schema']['max']==148"));
+test('current schema 149 qualification binds coherent artifacts, exact test selection and role ranges', () => {
+  assert.ok(workflow.includes('name: Memory witness schema 149 qualification'));
+  assert.ok(workflow.includes("assert manifest['schemaVersion']==149"));
+  assert.ok(workflow.includes("assert manifest['components'][role]['schema']['min']==149"));
+  assert.ok(workflow.includes("assert manifest['components'][role]['schema']['max']==149"));
   assert.ok(workflow.includes(`title='${title}'`));
   assert.ok(qualification.includes(`'${title}'`));
   assert.ok(workflow.includes(`pnpm test ${selectedFile}`));
@@ -23,12 +23,12 @@ test('current schema 148 qualification binds coherent artifacts, exact test sele
   assert.ok(workflow.includes("report.get('numTotalTests')==1"));
   assert.ok(workflow.includes("report.get('numPendingTests')==0"));
   assert.ok(workflow.includes('if not ok: raise SystemExit'));
-  assert.ok(workflow.includes('steps.schema148_populated_test.outcome'));
+  assert.ok(workflow.includes('steps.schema149_populated_test.outcome'));
   assert.ok(!workflow.includes('schema-135-local-image-manifest.json'));
-  assert.ok(workflow.includes('schema-148-local-image-manifest.json'));
+  assert.ok(workflow.includes('schema-149-local-image-manifest.json'));
 });
 
-test('forward qualification retains populated data through the 0135 to 0148 tail', () => {
+test('forward qualification retains populated data through the 0135 to 0149 tail', () => {
   assert.ok(qualification.includes('journal.entries.slice(0, 135)'));
   assert.ok(qualification.includes("toBe('0134_owner_memory_creation')"));
   assert.ok(qualification.includes('journal.entries.slice(135)'));
@@ -47,6 +47,7 @@ test('forward qualification retains populated data through the 0135 to 0148 tail
     '0146_household_handoffs',
     '0147_family_occasion_deceased',
     '0148_google_household_attribution',
+    '0149_household_calendar_consents',
   ])
     assert.ok(qualification.includes(migration));
   assert.equal(qualification.split('await runMemoryWitnessMigrationImage(').length - 1, 2);
@@ -87,6 +88,8 @@ test('forward qualification retains populated data through the 0135 to 0148 tail
   assert.ok(qualification.includes('legacyHomeWeatherStartsUnconfigured: legacyHome?.isSqlNull'));
   assert.ok(qualification.includes('expect(legacyMcpConnection).toEqual({'));
   assert.ok(qualification.includes('oauthState: null'));
+  assert.ok(qualification.includes(').toEqual([{ settings: attribution }])'));
+  assert.ok(qualification.includes('calendarConsentReadback: consentAfter?.state'));
   assert.ok(qualification.includes('await qualifyMemoryWitnessRoleImages('));
-  assert.ok(qualification.includes('schema-148-forward-upgrade.json'));
+  assert.ok(qualification.includes('schema-149-forward-upgrade.json'));
 });

@@ -1582,6 +1582,7 @@ enum MessageResponseCard: Identifiable {
         let presentation: Presentation?
         let compactCoverage: String?
         let offersPhoneCalendarSync: Bool
+        let householdCalendarLink: URL?
         let sections: [Section]
 
         func agendaTimeLabel(for item: AgendaItem, ownerTimeZoneID: String?, locale: Locale = .current) -> String {
@@ -1684,6 +1685,18 @@ enum MessageResponseCard: Identifiable {
             self.presentation = Presentation(rawValue: text(data, "presentation"))
             self.compactCoverage = data["compactCoverage"]?.string
             self.offersPhoneCalendarSync = data["compactCoverageAction"]?.string == "phone-calendar-sync"
+            let use = self.presentation == .calendarAgenda ? "agenda" : "briefing"
+            if let raw = data["householdCalendarLink"]?.string,
+               let url = URLComponents(string: raw),
+               url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
+               url.path == "/api/household-calendar-sharing",
+               url.queryItems?.first(where: { $0.name == "view" })?.value == use,
+               let reference = url.queryItems?.first(where: { $0.name == "ref" })?.value,
+               !reference.isEmpty {
+                self.householdCalendarLink = url.url
+            } else {
+                self.householdCalendarLink = nil
+            }
             self.sections = sections
         }
 

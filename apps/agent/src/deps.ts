@@ -10,6 +10,7 @@ import {
   repoRoot,
   validateAgentPersistenceConfig,
 } from '@assistant/config';
+import { householdCalendarProtectionEnabled } from '@assistant/config/google-calendar';
 import {
   createConnectedModelProviders,
   type DocumentProcessorConfig,
@@ -1067,6 +1068,7 @@ export function composeFirestoreAgent(config: Config): AgentDeps {
     persistence.toolExecution,
     config.INTERNAL_API_SECRET || config.AUTH_SECRET,
     config.OWNER_EMAIL,
+    householdCalendarProtectionEnabled(config),
   );
   const modules: InstalledModuleSet = {
     ...installedModules,
@@ -1247,6 +1249,7 @@ export function composePostgresAgent(config: Config): AgentDeps {
     persistence.toolExecution,
     config.INTERNAL_API_SECRET || config.AUTH_SECRET,
     config.OWNER_EMAIL,
+    householdCalendarProtectionEnabled(config),
   );
   const modules: InstalledModuleSet = {
     ...installedModules,
