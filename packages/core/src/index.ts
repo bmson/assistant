@@ -21,6 +21,7 @@ export * from './voice.js';
 export { parseContactAliasEdit, parseContactAliasRead } from './workflow/contact-alias-chat.js';
 export { dispatchOutbox } from './workflow/dispatch.js';
 export * from './workflow/index.js';
+export { parseMemoryForget } from './workflow/memory-forget.js';
 export {
   matchesOccasionCorrection,
   matchesOccasionTarget,
