@@ -16,6 +16,7 @@ const { values } = parseArgs({
     verify: { type: 'boolean' },
     activate: { type: 'boolean' },
     'allow-cloud': { type: 'boolean' },
+    'confirm-v2-signal-readers': { type: 'boolean' },
     'gcloud-auth': { type: 'boolean' },
     in: { type: 'string' },
     'agent-id': { type: 'string' },
@@ -32,10 +33,13 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    'Preview, import, verify, or explicitly activate a bundle. Cloud writes use ADC by default; --gcloud-auth uses the active gcloud identity.',
+    'Preview, import, verify, or explicitly activate a bundle. Cloud writes use ADC by default; --gcloud-auth uses the active gcloud identity. A v2 signal bundle requires --confirm-v2-signal-readers with --write.',
   );
   process.exit(0);
 }
+
+if (values['confirm-v2-signal-readers'] && !values.write)
+  throw new Error('--confirm-v2-signal-readers requires --write');
 
 const input = values.in;
 if (!input) throw new Error('--in is required');
@@ -142,6 +146,7 @@ try {
         sourceAgentId,
         target,
         mode: values.verify ? 'verify' : 'write',
+        allowSignalV2Writes: values['confirm-v2-signal-readers'] === true,
       });
   console.log(JSON.stringify(result, null, 2));
 } finally {
