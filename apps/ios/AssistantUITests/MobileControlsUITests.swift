@@ -36,6 +36,88 @@ final class MobileControlsUITests: XCTestCase {
         }
     }
 
+    func testNoticingSavesAndReopensTheDailyAlertLimit() throws {
+        continueAfterFailure = false
+        executionTimeAllowance = 100
+        deadline = ContinuousClock.now.advanced(by: .seconds(100))
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        try launch(app, fixture: "noticing-cap")
+
+        let noticing = app.buttons["Noticing"]
+        let field = app.textFields["assistant.noticing.dailyAlertLimit"]
+        let save = app.buttons["Save daily alert limit"]
+        let remove = app.buttons["Remove limit"]
+        let reads = app.staticTexts["fixture.daily-cap.reads"]
+        func expectRead(_ count: String) throws {
+            let predicate = NSPredicate(format: "exists == true AND label == %@", count)
+            let expectation = XCTNSPredicateExpectation(predicate: predicate, object: reads)
+            try require(XCTWaiter.wait(for: [expectation], timeout: waitBudget()) == .completed,
+                        "Opening Noticing did not fetch the saved limit", app)
+        }
+        func reveal(_ item: XCUIElement, scrollingBack: Bool = false) throws {
+            for _ in 0..<4 {
+                if item.isHittable { return }
+                if scrollingBack {
+                    app.swipeDown(velocity: .slow)
+                } else {
+                    app.swipeUp(velocity: .slow)
+                }
+            }
+            try require(item.isHittable, "Daily alert limit control is unavailable", app)
+        }
+        func open() throws {
+            try require(noticing.waitForExistence(timeout: waitBudget()), "Noticing link unavailable", app)
+            noticing.tap()
+            try require(field.waitForExistence(timeout: waitBudget()), "Daily alert limit did not load", app)
+            try reveal(field)
+        }
+        func close() { app.navigationBars["Noticing"].buttons.firstMatch.tap() }
+        func text(_ label: String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
+        }
+        func expectFeedback(_ label: String) throws {
+            let feedback = text(label)
+            try require(feedback.waitForExistence(timeout: waitBudget()),
+                        "Daily alert limit did not report \(label)", app)
+            try reveal(feedback)
+        }
+
+        try open()
+        try expectRead("1")
+        try require(text("Routine alerts paused").exists, "The saved legacy zero must display as paused", app)
+        field.tap()
+        field.typeText("4")
+        let done = app.buttons["Done"].firstMatch
+        if done.isHittable { done.tap() }
+        try reveal(save)
+        save.tap()
+        try expectFeedback("The server rejected the change")
+        try require(field.value as? String == "4", "Rejection must keep the draft", app)
+        try require(text("Routine alerts paused").exists, "Rejection must preserve the saved legacy limit", app)
+        try capture(app, "daily-cap-rejected-draft")
+        try reveal(save, scrollingBack: true)
+        save.tap()
+        try expectFeedback("Daily alert limit saved.")
+
+        close()
+        try open()
+        try expectRead("2")
+        try require(field.value as? String == "4" && text("Saved limit, 4").exists,
+                    "Reopening must show the saved cap", app)
+        try capture(app, "daily-cap-saved-and-reopened")
+        try reveal(remove)
+        remove.tap()
+        try expectFeedback("Daily alert limit removed.")
+        close()
+        try open()
+        try expectRead("3")
+        try require(text("No custom limit").exists && !remove.exists,
+                    "Reopening must show that the cap was removed", app)
+        try assertTransport(app)
+        try capture(app, "daily-cap-removed-and-reopened")
+    }
+
     func testNativeControlsCapability() throws {
         continueAfterFailure = true
         executionTimeAllowance = 60
