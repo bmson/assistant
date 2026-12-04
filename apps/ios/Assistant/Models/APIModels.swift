@@ -2470,6 +2470,22 @@ struct WorkspacePerson: Codable, Identifiable, Sendable {
     let factCount: Int
 }
 
+struct ConfirmedPersonOccasions: Decodable, Sendable {
+    struct Occasion: Decodable, Identifiable, Sendable {
+        let id: String
+        let kind: String
+        let label: String
+        let month: Int
+        let day: Int
+        let year: Int?
+    }
+
+    let personId: String
+    let name: String
+    let relationship: String
+    let occasions: [Occasion]
+}
+
 struct PersonProfileResponse: Codable, Sendable {
     var contact: PersonProfileContact
     var occasions: [PersonOccasion]

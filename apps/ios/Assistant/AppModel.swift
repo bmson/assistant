@@ -4444,6 +4444,18 @@ final class AppModel {
         return response
     }
 
+    func loadConfirmedPersonOccasions(id: String) async throws -> ConfirmedPersonOccasions {
+        guard let client else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        let editRevision = edits.revision(for: [.person(id), .personCaches])
+        let result = try await client.confirmedPersonOccasions(id: id)
+        guard connectionIsCurrent(client, version: version),
+              edits.revision(for: [.person(id), .personCaches]) == editRevision else {
+            throw CancellationError()
+        }
+        return result
+    }
+
     func addOccasion(personId: String, mutation: OccasionMutation, occasionId: String? = nil) async -> Bool {
         guard !personId.hasPrefix("local:"), occasionId?.hasPrefix("local:") != true else { return false }
         let id = occasionId ?? "local:" + UUID().uuidString
