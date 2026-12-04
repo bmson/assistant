@@ -17,6 +17,7 @@ import {
   readPostgresBirthdayGift,
   readPostgresEmailBillStatus,
   readPostgresGroundedBillNomination,
+  readPostgresInvitationReminders,
   readPostgresSavedBriefing,
   readPostgresSchoolDeadlinePreference,
   readPostgresSchoolDeadlines,
@@ -43,6 +44,7 @@ import {
   groundedBillMorning,
   type HouseholdHandoffPublication,
   hasSchoolFormDeadline,
+  type InvitationReminderSlot,
   type OwnerNoticeDecisionFenceResult,
   parseSignal,
   resolveBookingLocalDateTime,
@@ -119,7 +121,7 @@ import {
   outdoorForecastNotes,
 } from './outdoor-event-weather.js';
 import { weatherResponseCards } from './response-cards.js';
-import { zonedParts } from './schedule-time.js';
+import { nextRun, startOfZonedDay, zonedParts } from './schedule-time.js';
 import {
   createSuggestion,
   inactiveSuggestionSourceRefs,
@@ -1198,7 +1200,10 @@ type BriefingPersistence = Pick<
 >;
 
 /** The schedule records the original occurrence independently of worker start time. */
-function briefingOccurrenceDate(trigger: unknown, timeZone: string): string | undefined {
+function briefingOccurrence(
+  trigger: unknown,
+  timeZone: string,
+): { date: string; due?: Date } | undefined {
   const event = trigger as {
     source?: unknown;
     externalEventId?: unknown;
@@ -1218,10 +1223,25 @@ function briefingOccurrenceDate(trigger: unknown, timeZone: string): string | un
   if (!payload.occurrenceId.startsWith(prefix)) return;
   const occurrence = payload.occurrenceId.slice(prefix.length);
   const wake = /^wake:(\d{4}-\d{2}-\d{2})$/.exec(occurrence);
-  if (wake) return wake[1];
+  if (wake?.[1]) return { date: wake[1] };
   const due = new Date(occurrence);
   if (Number.isFinite(due.getTime()) && due.toISOString() === occurrence)
-    return zonedParts(timeZone, due).date;
+    return { date: zonedParts(timeZone, due).date, due };
+}
+
+function invitationReminderSlot(due: Date, timeZone: string): InvitationReminderSlot {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(due);
+  const hour = parts.find(({ type }) => type === 'hour')?.value;
+  const minute = parts.find(({ type }) => type === 'minute')?.value;
+  const today = startOfZonedDay(timeZone, due);
+  const yesterday = startOfZonedDay(timeZone, new Date(+today - 1));
+  const previous = nextRun(`${minute} ${hour} * * *`, timeZone, new Date(+yesterday - 1));
+  return { due, previous, timeZone };
 }
 
 export async function runBriefing(
@@ -1301,7 +1321,16 @@ export async function runBriefing(
       }
     }
 
-    const intendedDate = briefingOccurrenceDate(opts.trigger, agent.timezone);
+    const occurrence = briefingOccurrence(opts.trigger, agent.timezone);
+    const intendedDate = occurrence?.date;
+    const mailConfig = loadConfig();
+    const rsvpSlot =
+      opts.taskId &&
+      occurrence?.due &&
+      mailConfig.EMAIL_INGEST_MODE === 'direct' &&
+      mailConfig.GMAIL_SYNC_ENABLED !== 'false'
+        ? invitationReminderSlot(occurrence.due, agent.timezone)
+        : null;
     const occurrenceExpired = () =>
       intendedDate !== undefined &&
       intendedDate !== zonedParts(agent.timezone, opts.now ?? new Date()).date;
@@ -1384,6 +1413,12 @@ export async function runBriefing(
     let deliveries = [
       ...new Map(deliveryRows.map((delivery) => [delivery.momentKey, delivery])).values(),
     ];
+    let invitationReminders = rsvpSlot
+      ? await (portable
+          ? (portable.briefing.invitationReminders?.(agent, rsvpSlot, now) ?? Promise.resolve([]))
+          : readPostgresInvitationReminders(db, agent, rsvpSlot, now)
+        ).catch(() => [])
+      : [];
     const { mail, pending, goalDeltas, watchHits } = inputs;
     const preference =
       opts.taskId && intendedDate
@@ -1749,6 +1784,7 @@ export async function runBriefing(
     const hasBriefingContent = (securityIncidents: number) =>
       deliveries.length > 0 ||
       schoolDeadlines.length > 0 ||
+      invitationReminders.length > 0 ||
       Boolean(giftIdea) ||
       Boolean(groundedBill) ||
       hasOtherNews(securityIncidents);
@@ -2003,7 +2039,8 @@ export async function runBriefing(
       });
     }
     const fallbackLead = () =>
-      giftIdea && !groundedBill && !hasOtherNews(claimedSecurity.length)
+      !hasOtherNews(claimedSecurity.length) &&
+      (invitationReminders.length > 0 || (giftIdea && !groundedBill))
         ? ''
         : briefingHeadline(result);
     let lead =
@@ -2073,6 +2110,20 @@ export async function runBriefing(
                   },
                 }),
               ),
+            }
+          : undefined,
+        invitationReminders.length
+          ? {
+              type: 'attention' as const,
+              title: 'RSVP reminders',
+              items: invitationReminders.map(({ title, deadline, providerMessageId }) => ({
+                title,
+                detail: 'RSVP requested · no confirmed response on record',
+                ...(deadline ? { meta: `Reply by ${deadline}` } : {}),
+                source: {
+                  href: `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(providerMessageId)}`,
+                },
+              })),
             }
           : undefined,
         listSection('attention', 'Commitments to follow through', life.commitments),
@@ -2297,6 +2348,9 @@ export async function runBriefing(
               ...proposalSourceById.values(),
             ]),
           ],
+          ...(rsvpSlot && invitationReminders.length
+            ? { invitationReminders: { slot: rsvpSlot, items: invitationReminders } }
+            : {}),
           securityIncidents: claimedSecurity.map((candidate) => ({
             incidentId: candidate.incidentId,
             revision: candidate.revision,
@@ -2319,6 +2373,10 @@ export async function runBriefing(
       if (publication.inactiveGroundedBill) groundedBill = null;
       const inactiveDeliveries = new Set(publication.inactiveDeliveryKeys);
       deliveries = deliveries.filter((delivery) => !inactiveDeliveries.has(delivery.momentKey));
+      const inactiveInvitations = new Set(publication.inactiveInvitationReminderKeys);
+      invitationReminders = invitationReminders.filter(
+        ({ momentKey }) => !inactiveInvitations.has(momentKey),
+      );
       const inactiveRefs = new Set(publication.inactiveSuggestionSourceRefs);
       const handoffWentStale = handoffPublication && inactiveRefs.has(handoffPublication.sourceRef);
       if (handoffWentStale) discardHandoff();

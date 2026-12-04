@@ -96,6 +96,7 @@ There is no news source. `web.search` is registered as `autonomous` (`packages/t
 
 - **Composition.** Deterministic, with no tools (`:97`): agenda, coverage, overlaps, weather (from the ambient snapshot), needs-you, mail worth reading, "coming up" (dates extracted from mail), goals that moved.
 - **Life context** (since #910). `briefingLifeContext` (`packages/core/src/proactive/life-context.ts`, called at `briefing.ts:1091`) adds up to six upcoming occasions and up to five open commitments. Occasions must be owner-confirmed or owner-sourced and inside their lead window (capped at 30 days). Commitments are due within 7 days, or undated and stale.
+- **RSVP reminders.** The first eligible Daily Briefing at least 48 hours after the original invitation can include one source link for a still-authorized, unanswered invitation. The digest records the reminder with the published card. A reminder alone does not push or initiate a reply.
 - **Missing sections.** Bills, school, news, people and holidays.
 - **Times.** Card times come from `formatTime(value, timeZone?)` (`packages/core/src/workflow/response-cards.ts:200`); without a zone they render in UTC. iOS prints `item.time` verbatim (`apps/ios/Assistant/Components/BriefingCardView.swift:226-234`) (A13).
 

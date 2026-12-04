@@ -24,6 +24,9 @@ import {
   householdHandoffNoticePart,
   householdHandoffPublicationCurrent,
   inactiveSchoolDeadlineIds,
+  INVITATION_REMINDER_LIMIT,
+  invitationReminderReceiptId,
+  invitationReminderWindowOpen,
   matchesApplicationConfirmationNoticeLineage,
   matchesPreparedEmailObserverClaim,
   parseSignal,
@@ -46,6 +49,7 @@ import {
 } from './privacy-erasure.js';
 import { readFirestoreSchoolDeadlines } from './school-deadline-briefing.js';
 import { readFirestoreSchoolDeadlinePreference } from './school-deadline-settings.js';
+import { readFirestoreInvitationReminder } from './signals.js';
 import {
   decodeRecord,
   documentKey,
@@ -461,6 +465,14 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
   ): Promise<OwnerNoticeDecisionFenceResult> {
     if (input.agentId !== this.agentId)
       throw new Error('Owner notice is outside the configured installation');
+    const invitations = input.invitationReminders;
+    if (
+      invitations &&
+      (invitations.items.length > INVITATION_REMINDER_LIMIT ||
+        new Set(invitations.items.map(({ momentKey }) => momentKey)).size !==
+          invitations.items.length)
+    )
+      throw new Error('Invalid briefing invitation batch');
     const refs = [...new Set(input.suggestionSourceRefs)];
     const requiredRefs = [...new Set(input.requiredSuggestionSourceRefs)];
     const incidents = [
@@ -792,13 +804,27 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
               ),
             ])
           : [];
-      // Sample the clock only after all source and destination reads have
-      // completed. A delayed transaction read must not let an item expire
-      // against a timestamp captured before that wait.
+      const inactiveInvitationReminderKeys = new Set<string>();
+      for (const item of invitations?.items ?? []) {
+        const current =
+          invitations && typeof owner.email === 'string' && typeof owner.timezone === 'string'
+            ? await readFirestoreInvitationReminder(
+                tx,
+                this.store,
+                owner,
+                invitations.slot,
+                this.store.now(),
+                item.signalId,
+              )
+            : null;
+        if (JSON.stringify(current) !== JSON.stringify(item))
+          inactiveInvitationReminderKeys.add(item.momentKey);
+      }
       const gift = input.birthdayGift;
       const verifiedGift = gift
         ? await readFirestoreBirthdayGift(this.store, tx, this.agentId, gift, this.store.now())
         : null;
+      // Recheck the clock after the last source and destination read, before any writes.
       const publicationNow = this.store.now();
       const inactiveSchool =
         school && schoolEvidence
@@ -822,6 +848,10 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         )
       )
         inactiveSuggestionSourceRefs.push(handoff.sourceRef);
+      for (const item of invitations?.items ?? []) {
+        if (invitations && !invitationReminderWindowOpen(invitations.slot, item, publicationNow))
+          inactiveInvitationReminderKeys.add(item.momentKey);
+      }
       for (const row of pendingSuggestionWindows) {
         if (
           row.expiresAt <= publicationNow ||
@@ -838,12 +868,16 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         inactiveSuggestionSourceRefs.length ||
         inactiveSchool.length ||
         inactiveGroundedBill ||
-        inactiveBirthdayGift
+        inactiveBirthdayGift ||
+        inactiveInvitationReminderKeys.size
       )
         return {
           ...(inactiveGroundedBill ? { inactiveGroundedBill: true } : {}),
           status: 'stale',
           ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
+          ...(inactiveInvitationReminderKeys.size
+            ? { inactiveInvitationReminderKeys: [...inactiveInvitationReminderKeys] }
+            : {}),
           inactiveSuggestionSourceRefs,
           inactiveSchoolDeadlineIds: inactiveSchool,
           inactiveSecurityIncidents,
@@ -891,6 +925,17 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           cursor: messageId,
           updatedAt: publicationNow,
         });
+      }
+      for (const { momentKey } of invitations?.items ?? []) {
+        const id = invitationReminderReceiptId(this.agentId, momentKey);
+        const row: Records['commitmentDigestMentions'] = {
+          id,
+          agentId: this.agentId,
+          momentKey,
+          messageId,
+          deliveredAt: publicationNow,
+        };
+        tx.create(this.store.doc('commitmentDigestMentions', id), encodeRecord(row));
       }
       for (const attention of attentionToAccept)
         tx.update(attention.ref, { deliveryStatus: 'accepted', updatedAt: publicationNow });

@@ -112,6 +112,7 @@ export {
   invitationReplyStatus,
   singleInvitationAddress,
 } from './invitation-email.js';
+export * from './invitation-reminder.js';
 export {
   type InvitationResponseCheckpoint,
   type InvitationResponseReadback,

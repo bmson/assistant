@@ -116,7 +116,7 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | in review (household attribution and school settings)         |
 | C7  | Time-off and coverage model                                            | 2     | M    | C6         | local schema 152 review for saved school care and Sunday gaps |
 | C8  | Relationship cadence                                                   | 4     | M    | C4         | open                                                          |
-| D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1         | open                                                          |
+| D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1, C2     | 48-hour invitation reminder staged for review                 |
 | D2  | 14-day change detection and change digest                              | 3     | M    | D1         | open                                                          |
 | D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | in review (ordinary briefing and approved handoff)            |
 | D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | open                                                          |
