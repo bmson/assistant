@@ -452,6 +452,7 @@ export async function runCodeJobPhase(
       summary = await runEveningLookAhead(
         {
           calendarReader: deps.eveningCalendarReader,
+          schoolCalendarReader: deps.eveningSchoolCalendarReader,
           deliveryReader,
           composed:
             useBuiltInJob && scheduleReader

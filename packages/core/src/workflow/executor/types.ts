@@ -20,7 +20,10 @@ import type { DocumentProcessorConfig } from '../../memory/document-processor.js
 import type { WorkspaceReader } from '../../memory/import.js';
 import type { CodeJobOutcome, ReminderSportsScoreboardReader } from '../../memory/jobs.js';
 import type { ModelRouter } from '../../model-router/router.js';
-import type { EveningCalendarReader } from '../../proactive/evening-calendar.js';
+import type {
+  EveningCalendarReader,
+  EveningSchoolCalendarReader,
+} from '../../proactive/evening-calendar.js';
 import type { EveningDeliveryReader } from '../../proactive/evening-look-ahead.js';
 import type { ThanksgivingPackSources } from '../../proactive/thanksgiving-pack.js';
 import type {
@@ -187,6 +190,7 @@ export interface ExecutorDeps {
   householdHandoffReader?: HouseholdHandoffReader;
   calendarEventReader?: CalendarEventReader;
   eveningCalendarReader?: EveningCalendarReader;
+  eveningSchoolCalendarReader?: EveningSchoolCalendarReader;
   /** Replace the unedited built-in prompt through ordinary agent composition. */
   builtInEveningLookAhead?: boolean;
   /** Supplied when the deterministic evening delivery producer is composed. */

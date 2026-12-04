@@ -233,6 +233,9 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
     householdAgendaReader: householdCalendarPersistence?.googleCalendarConnection
       ? selectedHouseholdAgendaReader(deps.config, householdCalendarPersistence)
       : undefined,
+    eveningSchoolCalendarReader: householdCalendarPersistence?.googleCalendarConnection
+      ? selectedHouseholdAgendaReader(deps.config, householdCalendarPersistence, 'school')
+      : undefined,
     householdHandoffReader:
       householdCalendarPersistence?.googleCalendarConnection && deps.registry?.get('sms.send')
         ? householdHandoffReader({

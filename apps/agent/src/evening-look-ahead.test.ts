@@ -871,6 +871,59 @@ describe('Evening look-ahead through the ordinary scheduler', () => {
           expect((await readSchedule())?.cron).toBe(customCron);
           expect(calendarList).toHaveBeenCalledTimes(readsBeforePaused);
           expect(await readCards()).toHaveLength(7);
+
+          await editSchedule({ taskTemplate: LEGACY_TEMPLATE });
+          calendarList.mockResolvedValue({ events: [], complete: false });
+          const readSchool = vi.fn<NonNullable<ExecutorDeps['eveningSchoolCalendarReader']>>();
+          deps.eveningSchoolCalendarReader = readSchool;
+          const closure = {
+            calendarId: 'fixture-school',
+            eventId: 'one-closure',
+            calendar: 'School Fixture',
+            summary: 'School closed',
+            allDay: true,
+            status: 'confirmed',
+            start: '2026-11-05',
+            end: '2026-11-06',
+          };
+          const wednesdayEvening = tuesdayEvening + 24 * 60;
+          const beforeSchool = await assistantHistory();
+          readSchool.mockResolvedValueOnce({ complete: false, events: [closure] });
+          await executeBuiltIn(await takeOccurrence(wednesdayEvening));
+          readSchool.mockResolvedValueOnce({
+            complete: true,
+            events: [{ ...closure, summary: 'School closure planning' }],
+          });
+          await executeBuiltIn(await takeOccurrence(wednesdayEvening + 1));
+          readSchool
+            .mockResolvedValueOnce({ complete: true, events: [closure] })
+            .mockResolvedValueOnce(null);
+          await executeBuiltIn(await takeOccurrence(wednesdayEvening + 2));
+          expect(await assistantHistory()).toEqual(beforeSchool);
+          expect(readSchool).toHaveBeenCalledTimes(4);
+          expect(readSchool).toHaveBeenCalledWith({
+            agentId,
+            timeMin: new Date('2026-11-05T08:00:00Z'),
+            timeMax: new Date('2026-11-06T08:00:00Z'),
+          });
+          readSchool.mockResolvedValue({ complete: true, events: [closure] });
+          await executeBuiltIn(await takeOccurrence(wednesdayEvening + 3));
+          await executeBuiltIn(await takeOccurrence(wednesdayEvening + 4));
+          const schoolReadback = (await readCards()).slice(7);
+          expect(schoolReadback).toHaveLength(1);
+          expect(schoolReadback[0]?.parts).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                data: expect.objectContaining({
+                  title: 'School closure on a selected calendar',
+                  details: [
+                    { label: 'Date', value: 'Thursday, November 5, 2026' },
+                    { label: 'School calendars', value: 'School Fixture' },
+                  ],
+                }),
+              }),
+            ]),
+          );
         } finally {
           vi.useRealTimers();
           if (postgres) await postgres.close();
