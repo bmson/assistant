@@ -5,6 +5,7 @@ import {
   agents,
   budgets,
   type ConversationRow,
+  commitmentDigestMentions,
   commitments,
   conversations,
   createPostgresGoalRuntimeRepository,
@@ -22,7 +23,10 @@ import {
   proactiveMoments,
   readPostgresBirthdayGift,
   readPostgresGroundedBillNomination,
+  readPostgresInvitationReminder,
   readPostgresSavedBriefing,
+  readPostgresSchoolDeadlinePreference,
+  readPostgresSchoolDeadlines,
   schedules,
   securityIncidentAttention,
   securityIncidents,
@@ -44,6 +48,8 @@ import {
   birthdayGiftReceipt,
   briefingDeliveryFromSource,
   briefingMessageKey,
+  commitmentDueMomentKey,
+  eveningDelivery,
   eveningPublicationIsCurrent,
   eveningPublicationKey,
   eveningScheduleIsCurrent,
@@ -53,9 +59,18 @@ import {
   householdHandoffAction,
   householdHandoffNoticePart,
   householdHandoffPublicationCurrent,
+  INVITATION_REMINDER_LIMIT,
+  inactiveSchoolDeadlineIds,
+  invitationReminderReceiptId,
+  invitationReminderWindowOpen,
+  morningCommitmentIsCurrent,
+  morningCommitmentSourceIds,
+  nextCivilDay,
+  ownerLocalDay,
   parseSignal,
   sameBirthdayGift,
   sameBriefingDelivery,
+  schoolDeadlineMomentKey,
 } from '@assistant/persistence';
 import {
   and,
@@ -699,7 +714,11 @@ export async function ownerNoticeObservationFence(
   return postgresPrivacyObservationFence(store as Db, agentId);
 }
 
-class BriefingBirthdayGiftExpired extends Error {}
+class BriefingPublicationExpired extends Error {
+  constructor(readonly result: Extract<OwnerNoticeDecisionFenceResult, { status: 'stale' }>) {
+    super('Briefing items expired before publication');
+  }
+}
 
 /**
  * Publish a notice only if the exact source decisions still qualify. The
@@ -710,6 +729,14 @@ export async function postOwnerNoticeWithDecisionFence(
   store: Db | OwnerNoticeRepository,
   input: OwnerNoticeDecisionFenceInput,
 ): Promise<OwnerNoticeDecisionFenceResult> {
+  const invitations = input.invitationReminders;
+  if (
+    invitations &&
+    (invitations.items.length > INVITATION_REMINDER_LIMIT ||
+      new Set(invitations.items.map(({ momentKey }) => momentKey)).size !==
+        invitations.items.length)
+  )
+    throw new Error('Invalid briefing invitation batch');
   const suggestionSourceRefs = [...new Set(input.suggestionSourceRefs)];
   const requiredSuggestionSourceRefs = [...new Set(input.requiredSuggestionSourceRefs)];
   const securityIncidentsToCheck = [
@@ -762,9 +789,7 @@ export async function postOwnerNoticeWithDecisionFence(
       const saved = await readPostgresSavedBriefing(tx, input.agentId, input.taskId);
       if (saved) return { status: 'posted', ...saved, replayed: true };
     }
-    const eveningKey =
-      input.evening &&
-      eveningPublicationKey(input.agentId, input.evening.tomorrow, input.evening.calendar);
+    const eveningKey = input.evening && eveningPublicationKey(input.agentId, input.evening);
     if (input.evening && eveningKey) {
       const [saved] = await tx
         .select({ messageId: messages.id, conversationId: conversations.id })
@@ -925,30 +950,42 @@ export async function postOwnerNoticeWithDecisionFence(
       : [];
     // The owner lock above serializes these checks with mail admission and other briefings.
     const inactiveDeliveryKeys: string[] = [];
-    for (const delivery of input.deliveries ?? []) {
+    const deliveries = (input.deliveries ?? []).map((delivery) => ({
+      delivery,
+      isEvening: false,
+    }));
+    if (input.evening?.delivery)
+      deliveries.push({ delivery: input.evening.delivery, isEvening: true });
+    for (const { delivery, isEvening } of deliveries) {
+      const sourceQuery = tx
+        .select()
+        .from(emailIngest)
+        .where(and(eq(emailIngest.agentId, input.agentId), eq(emailIngest.id, delivery.ingestId)));
       const [[signal], [source], [alreadyDelivered]] = await Promise.all([
         tx
           .select({ record: signals.record })
           .from(signals)
           .where(and(eq(signals.agentId, input.agentId), eq(signals.id, delivery.signalId))),
-        tx
-          .select()
-          .from(emailIngest)
-          .where(
-            and(eq(emailIngest.agentId, input.agentId), eq(emailIngest.id, delivery.ingestId)),
-          ),
-        tx
-          .select({ id: proactiveMoments.id })
-          .from(proactiveMoments)
-          .where(
-            and(
-              eq(proactiveMoments.agentId, input.agentId),
-              eq(proactiveMoments.momentKey, delivery.momentKey),
-            ),
-          ),
+        isEvening ? sourceQuery.for('share') : sourceQuery,
+        isEvening
+          ? []
+          : tx
+              .select({ id: proactiveMoments.id })
+              .from(proactiveMoments)
+              .where(
+                and(
+                  eq(proactiveMoments.agentId, input.agentId),
+                  eq(proactiveMoments.momentKey, delivery.momentKey),
+                ),
+              ),
       ]);
       const currentSignal = signal ? parseSignal(signal.record) : null;
-      if (alreadyDelivered || !currentSignal || !source) {
+      if (
+        alreadyDelivered ||
+        !currentSignal ||
+        !source ||
+        (isEvening && !eveningDelivery(delivery, input.evening?.tomorrow ?? ''))
+      ) {
         inactiveDeliveryKeys.push(delivery.momentKey);
         continue;
       }
@@ -965,6 +1002,7 @@ export async function postOwnerNoticeWithDecisionFence(
                   eq(messages.id, sourceId),
                   eq(messages.channelMessageId, source.channelMessageId),
                   eq(conversations.agentId, input.agentId),
+                  isEvening ? isNull(messages.hiddenAt) : undefined,
                 ),
               )
               .for('share')
@@ -988,12 +1026,134 @@ export async function postOwnerNoticeWithDecisionFence(
             canonical.text,
             input.agentId,
             delivery.deliveryDate,
-            input.now,
+            isEvening ? new Date() : input.now,
+            isEvening ? 'evening' : 'morning',
           ),
           delivery,
         )
       )
         inactiveDeliveryKeys.push(delivery.momentKey);
+    }
+    const inactiveInvitationReminderKeys: string[] = [];
+    if (invitations?.items.length) {
+      const [owner] = await tx
+        .select({
+          id: agents.id,
+          email: agents.email,
+          timezone: agents.timezone,
+        })
+        .from(agents)
+        .where(eq(agents.id, input.agentId))
+        .for('share');
+      for (const item of invitations.items) {
+        const candidate = owner
+          ? await readPostgresInvitationReminder(
+              tx,
+              owner,
+              invitations.slot,
+              new Date(),
+              item.signalId,
+            )
+          : null;
+        if (JSON.stringify(candidate) !== JSON.stringify(item))
+          inactiveInvitationReminderKeys.push(item.momentKey);
+      }
+    }
+    const school = input.schoolDeadlines;
+    const schoolPref = school
+      ? await readPostgresSchoolDeadlinePreference(tx, input.agentId)
+      : null;
+    const eligible =
+      school &&
+      schoolPref?.revision === school.preference.revision &&
+      schoolPref.scheduleId === school.preference.scheduleId &&
+      schoolPref.scheduleEnabled;
+    const [schoolOwner] = eligible
+      ? await tx.select({ zone: agents.timezone }).from(agents).where(eq(agents.id, input.agentId))
+      : [];
+    const schoolEvidence =
+      school && eligible
+        ? await readPostgresSchoolDeadlines(
+            tx as unknown as Db,
+            input.agentId,
+            school.cutoffDate,
+            new Date(),
+            school.since,
+          )
+        : null;
+    const schoolKeys = school?.items.map(schoolDeadlineMomentKey) ?? [];
+    const deliveredSchool = schoolKeys.length
+      ? await tx
+          .select({ key: proactiveMoments.momentKey })
+          .from(proactiveMoments)
+          .where(
+            and(
+              eq(proactiveMoments.agentId, input.agentId),
+              inArray(proactiveMoments.momentKey, schoolKeys),
+            ),
+          )
+      : [];
+    const inactiveMorningCommitmentIds: string[] = [];
+    const commitmentMomentKeys: string[] = [];
+    for (const expected of input.morningCommitments ?? []) {
+      if (!expected.dueAt) {
+        inactiveMorningCommitmentIds.push(expected.id);
+        continue;
+      }
+      const momentKey = commitmentDueMomentKey(expected.id, expected.dueAt);
+      const [previous] = await tx
+        .select({ id: proactiveMoments.id })
+        .from(proactiveMoments)
+        .where(
+          and(
+            eq(proactiveMoments.agentId, input.agentId),
+            eq(proactiveMoments.momentKey, momentKey),
+          ),
+        );
+      if (previous) {
+        inactiveMorningCommitmentIds.push(expected.id);
+        continue;
+      }
+      const [current] = await tx
+        .select()
+        .from(commitments)
+        .where(and(eq(commitments.id, expected.id), eq(commitments.agentId, input.agentId)))
+        .for('share');
+      const [conversation] = await tx
+        .select()
+        .from(conversations)
+        .where(
+          and(
+            eq(conversations.id, expected.conversationId),
+            eq(conversations.agentId, input.agentId),
+          ),
+        )
+        .for('share');
+      const sourceIds = morningCommitmentSourceIds(expected);
+      const source =
+        conversation && sourceIds.length
+          ? await tx
+              .select()
+              .from(messages)
+              .where(
+                and(inArray(messages.id, sourceIds), eq(messages.conversationId, conversation.id)),
+              )
+              .for('share')
+          : [];
+      if (
+        !morningCommitmentIsCurrent({
+          expected,
+          current,
+          conversation,
+          messages: source,
+          agentId: input.agentId,
+          now: new Date(),
+        })
+      ) {
+        inactiveMorningCommitmentIds.push(expected.id);
+      } else {
+        commitmentMomentKeys.push(momentKey);
+      }
     }
     const grounded = input.groundedBill;
     let inactiveGroundedBill = false;
@@ -1022,6 +1182,14 @@ export async function postOwnerNoticeWithDecisionFence(
       ? await readPostgresBirthdayGift(tx, input.agentId, gift, new Date())
       : null;
     const publicationNow = new Date();
+    const inactiveSchool =
+      school && schoolEvidence
+        ? inactiveSchoolDeadlineIds(school, schoolEvidence, schoolOwner?.zone, publicationNow)
+        : (school?.items.map(({ ingestId }) => ingestId) ?? []);
+    for (const item of school?.items ?? []) {
+      if (deliveredSchool.some(({ key }) => key === schoolDeadlineMomentKey(item)))
+        inactiveSchool.push(item.ingestId);
+    }
     const inactiveBirthdayGift =
       gift && (!verifiedGift || !sameBirthdayGift(verifiedGift.reference, gift));
     if (
@@ -1040,15 +1208,21 @@ export async function postOwnerNoticeWithDecisionFence(
       inactiveSuggestionSourceRefs.length ||
       inactiveSecurityIncidents.length ||
       inactiveDeliveryKeys.length ||
+      inactiveSchool.length ||
+      inactiveMorningCommitmentIds.length ||
       inactiveBirthdayGift ||
-      inactiveGroundedBill
+      inactiveGroundedBill ||
+      inactiveInvitationReminderKeys.length
     )
       return {
         status: 'stale',
         ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
+        ...(inactiveInvitationReminderKeys.length ? { inactiveInvitationReminderKeys } : {}),
         inactiveSuggestionSourceRefs,
+        inactiveSchoolDeadlineIds: inactiveSchool,
         inactiveSecurityIncidents,
         ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
+        ...(inactiveMorningCommitmentIds.length ? { inactiveMorningCommitmentIds } : {}),
         ...(inactiveGroundedBill ? { inactiveGroundedBill: true } : {}),
       } as const;
 
@@ -1072,8 +1246,29 @@ export async function postOwnerNoticeWithDecisionFence(
           .returning({ id: suggestions.id })
       : [];
     const writeAt = new Date();
-    if (gift && verifiedGift && giftLocalDay(writeAt, verifiedGift.timeZone) !== gift.due)
-      throw new BriefingBirthdayGiftExpired();
+    const giftExpired =
+      gift && verifiedGift && giftLocalDay(writeAt, verifiedGift.timeZone) !== gift.due;
+    const expiredInvitationKeys = invitations
+      ? invitations.items
+          .filter((item) => !invitationReminderWindowOpen(invitations.slot, item, writeAt))
+          .map(({ momentKey }) => momentKey)
+      : [];
+    const expiredEveningDelivery =
+      input.evening?.delivery &&
+      nextCivilDay(ownerLocalDay(input.evening.timeZone, writeAt)) !== input.evening.tomorrow
+        ? input.evening.delivery.momentKey
+        : null;
+    if (giftExpired || expiredInvitationKeys.length || expiredEveningDelivery)
+      throw new BriefingPublicationExpired({
+        status: 'stale',
+        inactiveSuggestionSourceRefs: [],
+        inactiveSecurityIncidents: [],
+        ...(giftExpired ? { inactiveBirthdayGift: true } : {}),
+        ...(expiredEveningDelivery ? { inactiveDeliveryKeys: [expiredEveningDelivery] } : {}),
+        ...(expiredInvitationKeys.length
+          ? { inactiveInvitationReminderKeys: expiredInvitationKeys }
+          : {}),
+      });
     const message = await persistMessage(txDb, {
       conversationId,
       ...(input.taskId ? { taskId: input.taskId } : {}),
@@ -1094,12 +1289,24 @@ export async function postOwnerNoticeWithDecisionFence(
       ],
       text: input.text,
     });
-    if (gift && message)
+    if (!message) throw new Error('Briefing publication could not be verified');
+    if (gift)
       await tx.insert(maintenanceCursors).values({
         name: birthdayGiftReceipt(input.agentId, gift),
         cursor: message.id,
         updatedAt: writeAt,
       });
+    if (invitations?.items.length) {
+      await tx.insert(commitmentDigestMentions).values(
+        invitations.items.map(({ momentKey }) => ({
+          id: invitationReminderReceiptId(input.agentId, momentKey),
+          agentId: input.agentId,
+          momentKey,
+          messageId: message.id,
+          deliveredAt: writeAt,
+        })),
+      );
+    }
     for (const candidate of securityIncidentsToCheck) {
       const accepted = await tx
         .update(securityIncidentAttention)
@@ -1128,6 +1335,17 @@ export async function postOwnerNoticeWithDecisionFence(
         })),
       );
     }
+    if (school)
+      await tx.insert(proactiveMoments).values(
+        school.items.map((item) => ({
+          agentId: input.agentId,
+          kind: 'school-form-deadline',
+          momentKey: schoolDeadlineMomentKey(item),
+          summary: 'School form due in two days',
+          pinged: false,
+          deliveredAt: publicationNow,
+        })),
+      );
     if (grounded) {
       await tx.insert(proactiveMoments).values({
         agentId: input.agentId,
@@ -1138,7 +1356,18 @@ export async function postOwnerNoticeWithDecisionFence(
         deliveredAt: publicationNow,
       });
     }
-    if (!message) throw new Error('Briefing publication could not be verified');
+    if (commitmentMomentKeys.length) {
+      await tx.insert(proactiveMoments).values(
+        commitmentMomentKeys.map((momentKey) => ({
+          agentId: input.agentId,
+          kind: 'commitment-due',
+          momentKey,
+          summary: 'Commitment due today',
+          pinged: false,
+          deliveredAt: publicationNow,
+        })),
+      );
+    }
     return {
       status: 'posted',
       conversationId,
@@ -1147,13 +1376,8 @@ export async function postOwnerNoticeWithDecisionFence(
     } as const;
   });
   return publication.catch((error: unknown) => {
-    if (!(error instanceof BriefingBirthdayGiftExpired)) throw error;
-    return {
-      status: 'stale',
-      inactiveBirthdayGift: true,
-      inactiveSuggestionSourceRefs: [],
-      inactiveSecurityIncidents: [],
-    } as const;
+    if (error instanceof BriefingPublicationExpired) return error.result;
+    throw error;
   });
 }
 

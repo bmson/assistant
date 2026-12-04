@@ -18,6 +18,7 @@ export { recheckRenewals, runRenewalDigest } from './proactive/renewal-digest.js
 export * from './queue.js';
 export * from './sports/index.js';
 export * from './voice.js';
+export { type BriefingCalendarReader, findConflicts } from './workflow/briefing.js';
 export { parseContactAliasEdit, parseContactAliasRead } from './workflow/contact-alias-chat.js';
 export { dispatchOutbox } from './workflow/dispatch.js';
 export * from './workflow/index.js';
@@ -28,3 +29,4 @@ export {
   parseOccasionCorrection,
   parseOccasionDeletion,
 } from './workflow/occasion-correction.js';
+export { careLeadWindow, weeklyReviewWindow } from './workflow/weekly-review-time.js';

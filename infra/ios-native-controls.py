@@ -14,10 +14,13 @@ action, _, phase = sys.argv[1].partition('-')
 smoke = bool(phase)
 if phase == 'calendar':
     evidence_name = 'household-calendar-smoke'
-    expected_methods = ['HouseholdCalendarUITests/testHouseholdCalendarChoicesReopenAndPreview']
+    expected_methods = [
+        'HouseholdCalendarUITests/testHouseholdCalendarChoicesReopenAndPreview',
+        'HouseholdCalendarUITests/testSchoolSettingsSaveReopenAndClear',
+    ]
     result_name = 'household-calendar.xcresult'
-    scope = 'synthetic household calendar picker smoke only'
-    qualification = 'synthetic calendar picker simulator smoke'
+    scope = 'synthetic household calendar picker and school settings smoke only'
+    qualification = 'synthetic calendar picker and school settings simulator smoke'
     build_seconds, test_seconds, allowance = 350, 300, '240'
 elif phase == 'noticing':
     evidence_name = 'noticing-smoke'

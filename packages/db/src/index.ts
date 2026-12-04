@@ -59,6 +59,10 @@ export {
 } from './graph-recall-repository.js';
 export { createPostgresHistoryRecallRepository } from './history-recall-repository.js';
 export * from './household-attribution-restore.js';
+export {
+  createPostgresHouseholdCalendarConsentRepository,
+  prepareRestoredHouseholdCalendarConsent,
+} from './household-calendar-consent.js';
 export { createPostgresHouseholdHandoffRepository } from './household-handoffs.js';
 export { assertPostgresInstallationOwner } from './installation-owner.js';
 export { createPostgresKnowledgeGraphSyncRepository } from './knowledge-graph-sync-repository.js';
@@ -127,12 +131,18 @@ export { assertPostgresRestoreRehearsalReadOnly } from './restore-readonly.js';
 export { createPostgresSavedPlacesRepository } from './saved-places.js';
 export { createPostgresScheduleRepository } from './schedule-repository.js';
 export * from './schema.js';
+export * from './school-deadline-briefing.js';
+export * from './school-deadline-reconciliation.js';
+export * from './school-deadline-settings.js';
+export * from './school-rhythms.js';
 export { createPostgresSecurityIncidentRepository } from './security-incident-repository.js';
 export { createPostgresSelfRepairRepository } from './self-repair-repository.js';
 export { createPostgresSettingsRepository } from './settings-repository.js';
 export {
   createPostgresSignalRepository,
   listPostgresSignals,
+  readPostgresInvitationReminder,
+  readPostgresInvitationReminders,
   readPostgresRenewalSource,
 } from './signals.js';
 export { createPostgresSkillContextRepository } from './skill-context-repository.js';
@@ -146,5 +156,6 @@ export { lockPostgresToolCallReceiptKeys } from './tool-call-receipt-lock.js';
 export { createPostgresToolExecutionRepository } from './tool-execution-repository.js';
 export { createPostgresVoiceContextRepository } from './voice-context-repository.js';
 export { createPostgresWatchRepository } from './watch-repository.js';
+export * from './weekly-care-plans.js';
 export { createPostgresWorkspaceFileLookup } from './workspace-file-lookup.js';
 export * from './write-fence.js';

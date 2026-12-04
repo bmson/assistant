@@ -1,5 +1,6 @@
 import { getGoogleCalendarConnectionService } from '@/lib/google-calendar-connection-runtime';
-import { householdHandoffSettingsPorts } from '@/lib/server';
+import { completeHouseholdCalendarSignIn } from '@/lib/household-calendar-sharing-http';
+import { householdCalendarConsentRuntime, householdHandoffSettingsPorts } from '@/lib/server';
 
 export const dynamic = 'force-dynamic';
 const headers = {
@@ -73,6 +74,12 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   try {
+    if (state.startsWith('g4.')) {
+      const service = await householdCalendarConsentRuntime();
+      return service
+        ? completeHouseholdCalendarSignIn(service, request)
+        : new Response(null, { status: 404, headers });
+    }
     const result = await getGoogleCalendarConnectionService().callback(url.searchParams);
     if (result.flowId) {
       const completion = new URL('assistant-oauth://google-calendar/callback');
