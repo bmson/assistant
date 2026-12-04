@@ -1,5 +1,8 @@
 import {
-  type SchoolCareAuthority,
+  canConfirmHouseholdRole,
+  profileContactIdentityRevision,
+  type SchoolPickupAuthority,
+  type SchoolRhythmFence,
   schoolRhythmKey,
   type WeeklyCarePlanFence,
   type WeeklyCarePlanRepository,
@@ -7,16 +10,16 @@ import {
   weeklyCarePlanRecord,
   weeklyCareSchoolPermissionCurrent,
 } from '@assistant/persistence';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { readLockedPostgresHouseholdCalendar } from './google-calendar-connection-repository.js';
 import { lockPostgresPrivacyObservationFence } from './privacy-erasure-repository.js';
-import { schoolRhythms, weeklyCarePlans } from './schema.js';
+import { contacts, schoolRhythms, weeklyCarePlans } from './schema.js';
 
 const key = ({ ownerId, childId, weekStart }: WeeklyCarePlanFence) =>
   weeklyCarePlanKey(ownerId, childId, weekStart);
 
-export async function postgresSchoolCareCurrent(db: Db, input: SchoolCareAuthority) {
+export async function postgresSchoolCareCurrent(db: Db, input: SchoolRhythmFence) {
   const { base, household } = await readLockedPostgresHouseholdCalendar(db, input.ownerId);
   const [school] = await db
     .select({ revision: schoolRhythms.revision, record: schoolRhythms.record })
@@ -31,6 +34,29 @@ export async function postgresSchoolCareCurrent(db: Db, input: SchoolCareAuthori
   return (
     school?.revision === input.schoolRevision &&
     weeklyCareSchoolPermissionCurrent(input, school.record, base, household)
+  );
+}
+
+export async function postgresSchoolPickupCurrent(
+  db: Db,
+  ownerId: string,
+  input: SchoolPickupAuthority,
+) {
+  if (input.ownerId !== ownerId || !(await postgresSchoolCareCurrent(db, input))) return false;
+  const [row] = await db
+    .select({
+      contact: contacts,
+      native: sql<Record<string, unknown>>`to_jsonb(${contacts})`,
+    })
+    .from(contacts)
+    .where(eq(contacts.id, input.childId))
+    .for('share');
+  return Boolean(
+    row &&
+      canConfirmHouseholdRole(row.contact) &&
+      row.contact.name === input.childLabel &&
+      profileContactIdentityRevision({ driver: 'postgres', ownerId, native: row.native }) ===
+        input.childRevision,
   );
 }
 

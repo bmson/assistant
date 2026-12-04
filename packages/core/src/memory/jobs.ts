@@ -11,6 +11,7 @@ import {
   type TaskRow,
 } from '@assistant/db';
 import type {
+  BriefingSchoolPickupReader,
   DocumentExtractionRepository,
   EmailThreadHeadReader,
   ExecutionPersistence,
@@ -285,6 +286,7 @@ export async function runCodeJob(
      */
     calendarReader?: BriefingCalendarReader;
     thanksgivingPackSources?: ThanksgivingPackSources;
+    schoolPickupReader?: BriefingSchoolPickupReader;
     outdoorCalendarReader?: OutdoorCalendarReader;
     outdoorVenue?: OutdoorVenueDependencies;
     householdCalendarLink?: HouseholdCalendarConsumerLink;
