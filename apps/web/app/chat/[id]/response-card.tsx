@@ -3059,7 +3059,7 @@ function ResponseCardView({
     case 'scoreboard':
       return (
         <CardShell icon={Trophy} label={str(data.title) || 'Scores'}>
-          <ScoreboardCard data={data} />
+          <ScoreboardCard data={data} timeZone={timeZone} />
         </CardShell>
       );
     case 'calendar-event':

@@ -43,6 +43,7 @@ export * from './code-jobs.js';
 export * from './commitment-maintenance.js';
 export * from './consolidation-temporal.js';
 export * from './contact-alias-chat.js';
+export * from './contact-birthday-import.js';
 export * from './contact-names.js';
 export * from './contracts.js';
 export * from './conversation-memory-retention.js';
@@ -72,6 +73,7 @@ export {
 } from './document-types.js';
 export * from './dream.js';
 export * from './email-attachment-custody.js';
+export * from './email-body-review.js';
 export * from './email-booking.js';
 export * from './email-extraction.js';
 export * from './email-ingest-readiness.js';

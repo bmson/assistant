@@ -21,7 +21,9 @@ import {
   completeChecklistCorrectionEvidence,
   composerChecklistCancellationRequestHash,
   EMAIL_REVIEW_CHAT_BUDGET_PROFILE,
+  EmailRecipientNeedsConfirmation,
   isChatAdmissionCancellationProjection,
+  isConfirmedEmailAddress,
   isOwnerTaskMemoryEphemeral,
   isPinnedOwnerChatRequestMessage,
   MAX_CHECKLIST_CORRECTION_LEDGER_ROWS,
@@ -33,6 +35,7 @@ import {
   ownerTurnReferencesEphemeralContext,
   ownerTurnRequestsEphemeralMemory,
   recallSurfaceRefs,
+  resolveConfirmedEmail,
   withChatAdmissionPhase,
 } from '@assistant/persistence';
 import { type Query, type QueryDocumentSnapshot, Timestamp } from '@google-cloud/firestore';
@@ -40,6 +43,7 @@ import { resolveFirestoreBirthdayGift } from './birthday-gift-idea.js';
 import { conversationDocument } from './conversation-document.js';
 import { FirestoreExecutionEvidenceRepository } from './execution-evidence.js';
 import { assertFirestoreInstallationOwner } from './installation-owner.js';
+import { FirestoreMcpConnectionReadRepository } from './mcp-connections.js';
 import { createWakeIntent } from './outbox.js';
 import {
   assertPrivacyErasureGenerationInTransaction,
@@ -229,6 +233,13 @@ export class FirestoreApplicationChatPersistence implements ApplicationChatPersi
       throw new Error('Privacy observation is outside the configured Firestore owner');
     const fence = await readPrivacyErasureFence(this.store, agentId);
     return fence ? `${fence.seconds}:${fence.nanoseconds}` : null;
+  }
+
+  async hasEnabledMcpConnection(agentId: string): Promise<boolean> {
+    if (agentId !== this.configuredAgentId)
+      throw new Error('MCP connection read is outside the configured installation');
+    const connections = new FirestoreMcpConnectionReadRepository(this.store, agentId);
+    return (await connections.list(agentId)).some((connection) => connection.enabled);
   }
 
   async resolveAgent() {
@@ -1126,6 +1137,7 @@ export class FirestoreApplicationChatPersistence implements ApplicationChatPersi
       summary: String(doc.get('summary')),
       status: String(doc.get('status')),
       payload: decodeRecord(doc.get('payload')),
+      resolutionPayload: decodeRecord(doc.get('resolutionPayload')),
       toolName:
         toolNameById.get(String(doc.get('toolCallId')))?.taskId === String(doc.get('taskId'))
           ? toolNameById.get(String(doc.get('toolCallId')))?.toolName
@@ -1561,6 +1573,18 @@ export class FirestoreApplicationChatPersistence implements ApplicationChatPersi
       const ephemeralMemory =
         ownerTurnRequestsEphemeralMemory(input.text) || inheritsEphemeralContext;
 
+      let confirmedEmail: ReturnType<typeof resolveConfirmedEmail> | undefined;
+      if (input.confirmedEmail) {
+        const snapshot = isConfirmedEmailAddress(input.confirmedEmail.recipient)
+          ? null
+          : await tx.get(this.store.collection('contacts').limit(1000));
+        if (snapshot && snapshot.size >= 1000) throw new EmailRecipientNeedsConfirmation();
+        confirmedEmail = resolveConfirmedEmail(
+          input.confirmedEmail,
+          snapshot?.docs.map((doc) => ({ name: doc.get('name'), emails: doc.get('emails') })) ?? [],
+        );
+      }
+
       const budget = await tx.get(this.store.doc('budgets', 'task_default'));
       const now = this.store.now();
       const trigger = {
@@ -1570,6 +1594,7 @@ export class FirestoreApplicationChatPersistence implements ApplicationChatPersi
         trust: 'owner',
         payload: {
           text: input.text,
+          ...(confirmedEmail ? { confirmedEmail } : {}),
           ...(ephemeralMemory ? { memoryRetention: OWNER_TASK_MEMORY_RETENTION } : {}),
           triggerMessageId: messageId,
           requestAt: now.toISOString(),
