@@ -575,7 +575,8 @@ describe('first invitation reminder', () => {
             }),
           });
           const invitationKey = `rsvp-pending:first:${invitation.invitationIdentity}`;
-          const newReceipts = async () => (await receipts()).filter(({ id }) => !earlierReceipts.has(id));
+          const newReceipts = async () =>
+            (await receipts()).filter(({ id }) => !earlierReceipts.has(id));
           const firstReceipts = await newReceipts();
           expect(firstReceipts).toMatchObject([
             {

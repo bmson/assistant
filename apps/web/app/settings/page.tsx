@@ -37,22 +37,28 @@ export default async function SettingsPage() {
   const proto = requestHeaders.get('x-forwarded-proto') ?? 'http';
   const serverUrl = host ? `${proto}://${host}` : config.AUTH_URL;
   const token = authMode === 'passkey' ? '' : await getMobileAccessToken();
-  const [settings, homeWeather, householdHandoff, savedPlaces, householdCalendarSharing, schoolDeadlines] =
-    await Promise.all([
-      getWorkspaceSettings(),
-      homeWeatherSettingsPorts()
-        .then(async ({ repository, agentId }) => {
-          const choice = await repository.getHomeWeather(agentId);
-          return choice ? { city: choice.city, enabled: choice.enabled } : null;
-        })
-        .catch(() => undefined),
-      householdHandoffSettingsView().catch(() => null),
-      savedPlacesSettingsPorts()
-        .then(({ repository, agentId }) => repository.list(agentId))
-        .catch(() => undefined),
-      householdCalendarProtectionEnabled(config) ? HouseholdCalendarSharing() : null,
-      getSchoolDeadlineSetting().catch(() => undefined),
-    ]);
+  const [
+    settings,
+    homeWeather,
+    householdHandoff,
+    savedPlaces,
+    householdCalendarSharing,
+    schoolDeadlines,
+  ] = await Promise.all([
+    getWorkspaceSettings(),
+    homeWeatherSettingsPorts()
+      .then(async ({ repository, agentId }) => {
+        const choice = await repository.getHomeWeather(agentId);
+        return choice ? { city: choice.city, enabled: choice.enabled } : null;
+      })
+      .catch(() => undefined),
+    householdHandoffSettingsView().catch(() => null),
+    savedPlacesSettingsPorts()
+      .then(({ repository, agentId }) => repository.list(agentId))
+      .catch(() => undefined),
+    householdCalendarProtectionEnabled(config) ? HouseholdCalendarSharing() : null,
+    getSchoolDeadlineSetting().catch(() => undefined),
+  ]);
   let mcpConnections: ComponentProps<typeof McpConnectionsPanel>['connections'] | null = null;
   try {
     mcpConnections = await listOwnerMcpConnections();

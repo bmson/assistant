@@ -6,8 +6,8 @@ import {
   RENEWAL_DIGEST_SCHEDULE,
   RENEWAL_DIGEST_TEMPLATE_KEY,
   TOMORROW_CHECK_SCHEDULE,
-  WEEKLY_REVIEW_SCHEDULE,
   WEATHER_IMPACT_EVENING_SCHEDULE,
+  WEEKLY_REVIEW_SCHEDULE,
 } from '@assistant/persistence';
 import { and, eq, sql } from 'drizzle-orm';
 import { createDb } from './client.js';

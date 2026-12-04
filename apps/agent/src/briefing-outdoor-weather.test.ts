@@ -32,10 +32,13 @@ import {
   setFirestoreSchoolDeadlinePreference,
 } from '@assistant/firestore';
 import {
+  admittedBillEmailEvidence,
+  billDueMomentKey,
   DAILY_BRIEFING,
   type ExecutionPersistence,
   GOOGLE_CALENDAR_READ_SCOPE,
   type HomeWeatherSettings,
+  type Records,
   type SavedPlacesRepository,
   WEATHER_IMPACT_EVENING_SCHEDULE,
 } from '@assistant/persistence';
@@ -225,9 +228,30 @@ async function admitMorningInvoice(state: Fixture) {
   const sourceId = pointer.admittedSourceId;
   if (store) await store.doc('emailIngest', pointer.id).update(encodeRecord({ createdAt: now }));
   else await db.update(emailIngest).set({ createdAt: now }).where(eq(emailIngest.id, pointer.id));
-  return async () => {
-    if (store) await store.doc('messages', sourceId).delete();
-    else await db.delete(messages).where(eq(messages.id, sourceId));
+  const source = store
+    ? decodeRecord<Records['emailIngest']>(
+        (await store.doc('emailIngest', pointer.id).get()).data(),
+      )
+    : (await db.select().from(emailIngest).where(eq(emailIngest.id, pointer.id)))[0];
+  expect(source).toMatchObject({
+    agentId,
+    channelMessageId: `gmail:${id}`,
+    admittedSourceId: sourceId,
+  });
+  const invoice = source && admittedBillEmailEvidence(source);
+  if (invoice?.kind !== 'invoice') throw new Error('Missing admitted invoice evidence');
+  expect(invoice).toMatchObject({
+    invoiceId: INVOICE_ID,
+    issuer: INVOICE_SENDER,
+    amountMinor: 2400,
+    currency: 'USD',
+  });
+  return {
+    momentKey: billDueMomentKey(invoice.identity),
+    async withdraw() {
+      if (store) await store.doc('messages', sourceId).delete();
+      else await db.delete(messages).where(eq(messages.id, sourceId));
+    },
   };
 }
 
@@ -1100,7 +1124,6 @@ for (const driver of ['postgres', 'firestore'] as const) {
       let mutated = false;
       let venueIdentity: { id: string; revision: string } | undefined;
       let withdraw: (() => Promise<void>) | undefined;
-      let withdrawInvoice: (() => Promise<void>) | undefined;
       const weatherCalls: Array<{ phase: string; venue: string | null }> = [];
       const privateKey = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
       const { agentId } = state;
@@ -1114,8 +1137,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
       clearMapsTokenCache();
       try {
         withdraw = await connectCalendar(state, scenario, 24 * HOUR);
-        const withInvoice = ['ordinary', 'withdrawn', 'invoice withdrawn'].includes(scenario);
-        if (withInvoice) withdrawInvoice = await admitMorningInvoice(state);
+        const invoice = ['ordinary', 'withdrawn', 'invoice withdrawn'].includes(scenario)
+          ? await admitMorningInvoice(state)
+          : null;
         for (const [label, address] of [
           [venue, ADDRESS],
           [otherVenue, FIELD_ADDRESS],
@@ -1199,7 +1223,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           if (isMorning && latitude === '22.57' && !mutated) {
             mutated = true;
             if (scenario === 'withdrawn') await withdraw?.();
-            if (scenario === 'invoice withdrawn') await withdrawInvoice?.();
+            if (scenario === 'invoice withdrawn') await invoice?.withdraw();
             if (scenario === 'venue removed' && venueIdentity) {
               const removed = await updateSavedPlace(state.places, agentId, {
                 id: venueIdentity.id,
@@ -1352,7 +1376,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(eveningSaved?.text).toContain(qualifyingTitle);
         expect(eveningSaved?.text).not.toContain(INVOICE_ID);
 
-        if (withInvoice) {
+        if (invoice) {
           vi.setSystemTime(new Date('2026-11-20T08:30:00Z'));
           const { task } = await state.persistence.tasks.createTask({
             agentId,
@@ -1419,14 +1443,29 @@ for (const driver of ['postgres', 'firestore'] as const) {
         };
         const eveningItems = impacts(eveningSaved, 'Weather impact tomorrow');
         const morningItems = impacts(morningSaved, 'Weather impact today');
-        const invoiceItems = impacts(morningSaved, 'Due this morning');
-        if (withInvoice && scenario !== 'invoice withdrawn') {
-          expect(invoiceItems).toEqual([
-            { title: `Invoice ${INVOICE_ID}`, detail: `$24.00 due today · ${INVOICE_SENDER}` },
-          ]);
+        const ranked = (
+          (morningSaved?.parts ?? []) as Array<{
+            type: string;
+            data?: { kind: string; id?: string };
+          }>
+        ).flatMap(({ type, data }) =>
+          type === 'data-card' && data?.kind === 'proactive-alert' ? [data] : [],
+        );
+        const invoiceItems = ranked.filter(({ id }) => id?.startsWith('bill-due:'));
+        if (invoice && scenario !== 'invoice withdrawn') {
+          expect(ranked[0]).toMatchObject({
+            id: invoice.momentKey,
+            category: 'email',
+            title: `Invoice ${INVOICE_ID}`,
+            summary: `$24.00 due today · ${INVOICE_SENDER}`,
+          });
+          expect(invoiceItems).toEqual([ranked[0]]);
           expect(morningSaved?.text).toContain(`Invoice ${INVOICE_ID}`);
         } else {
           expect(invoiceItems).toEqual([]);
+          const savedParts = JSON.stringify(morningSaved?.parts ?? []);
+          expect(savedParts).not.toContain(INVOICE_ID);
+          if (invoice) expect(savedParts).not.toContain(invoice.momentKey);
           expect(morningSaved?.text).not.toContain(INVOICE_ID);
         }
         expect(eveningItems).toHaveLength(2);
