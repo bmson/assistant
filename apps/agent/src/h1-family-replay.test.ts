@@ -481,6 +481,7 @@ async function replayParty(driver: ReplayDriver) {
         `Event ID: ${reference}`,
         `You're invited to the ${partyTitle} on ${eventDate}.`,
         'The party starts at 2:30 PM at Fixture Gardens.',
+        'Please RSVP.',
         'We are still awaiting your RSVP.',
       ].join('\n');
       const accepted = `RSVP for ${reference}: accepted.\n${guestLogistics}`;
@@ -749,8 +750,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
     `scores the ordinary S01 birthday and S19 settled party on ${driver}`,
     async () => {
       const birthday = await replayBirthday(driver);
-      const party = await replayParty(driver);
-      writeReplayEvidence(driver, [birthday, party], 'family');
+      const completed = [birthday];
+      try {
+        completed.push(await replayParty(driver));
+      } finally {
+        writeReplayEvidence(driver, completed, 'family');
+      }
     },
     120_000,
   );

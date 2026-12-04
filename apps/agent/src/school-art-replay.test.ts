@@ -13,12 +13,15 @@ import {
   messages,
   readPostgresSavedBriefing,
   schedules,
+  setPostgresSchoolDeadlinePreference,
+  signals,
 } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
   readFirestoreSavedBriefing,
+  setFirestoreSchoolDeadlinePreference,
 } from '@assistant/firestore';
 import { calendarModule } from '@assistant/modules';
 import {
@@ -26,6 +29,7 @@ import {
   DAILY_BRIEFING,
   emailIngestReadable,
   notificationLeg,
+  parseSignal,
   type Records,
   readBriefingWatchdogRecord,
   scheduledBriefingIdentity,
@@ -293,8 +297,27 @@ for (const driver of ['postgres', 'firestore'] as const) {
           contentTrust: 'known',
           scoreStatus: 'prepared',
           importance: 4,
-          dates: [cutoff],
         });
+        const markers = sql
+          ? (
+              await sql.db.select().from(signals).where(eq(signals.kind, 'school-form-deadline'))
+            ).map(({ record }) => parseSignal(record))
+          : (
+              (await store?.collection('signals').where('kind', '==', 'school-form-deadline').get())
+                ?.docs ?? []
+            ).map((doc) => parseSignal(decodeRecord(doc.data())));
+        const exactMarker = markers.find(
+          (item) =>
+            item?.kind === 'school-form-deadline' &&
+            item.sourceRefs.some(({ id }) => id === active.canonical.id),
+        );
+        const oldProjection = active.row.dates.find(
+          (item) => item.kind === 'school-notice' && item.iso === cutoff.iso,
+        );
+        const settingsSaved = sql
+          ? await setPostgresSchoolDeadlinePreference(sql.db, ownerId, true)
+          : store && (await setFirestoreSchoolDeadlinePreference(store, ownerId, true));
+        expect(settingsSaved).toBe(true);
         expect(quoted.row).toMatchObject({ contentTrust: 'known', hasExternalOrUnknown: true });
         expect(untrusted.row.contentTrust).toBe('unknown');
 
@@ -409,7 +432,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
           return {
             kind: 'school-deadline',
             exactSource:
-              part.includes(active.canonical.id) || part.includes(active.row.channelMessageId),
+              part.includes(active.canonical.id) ||
+              part.includes(active.row.channelMessageId) ||
+              part.includes(
+                `https://mail.google.com/mail/u/0/#all/${active.row.providerMessageId}`,
+              ),
             durableCard: message.id === publication?.messageId,
             groundedCard:
               /art order/i.test(wording) &&
@@ -439,7 +466,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
           return {
             ...observation(name),
             reason: 'no trusted sender-authored cutoff',
-            ownerNotices: Math.max(savedDeadlines, targetNotices),
+            ownerNotices: Math.max(
+              savedDeadlines,
+              targetNotices,
+              markers.filter((marker) =>
+                marker?.sourceRefs.some(({ id }) => id === readback.canonical.id),
+              ).length,
+            ),
           };
         };
         const ticks: ReplayTick[] = [
@@ -473,8 +506,17 @@ for (const driver of ['postgres', 'firestore'] as const) {
           driver,
           [
             scoreReplayCase(schoolArtReplayCase, ticks, {
-              deadline: cutoff.iso,
-              dateEvidence: cutoff.dateEvidence,
+              deadline:
+                exactMarker?.kind === 'school-form-deadline'
+                  ? exactMarker.cutoffDate
+                  : (oldProjection?.iso ?? null),
+              sourceMarkers: JSON.stringify(markers),
+              settingsSaved: Boolean(settingsSaved),
+              dateEvidence:
+                (exactMarker || oldProjection) &&
+                JSON.stringify(active.canonical.parts).includes(cutoff.dateEvidence)
+                  ? cutoff.dateEvidence
+                  : null,
               formName: cutoff.formName,
               sourceReceipt: JSON.stringify({ active, quoted, untrusted }),
               workerReceipt: JSON.stringify({

@@ -23,6 +23,7 @@ import {
   briefingCursorName,
   DAILY_BRIEFING,
   GOOGLE_CALENDAR_READ_SCOPE,
+  ownerLocalDay,
   type Records,
   readBriefingWatchdogRecord,
   TOMORROW_CHECK_SCHEDULE,
@@ -363,7 +364,8 @@ async function exercise(driver: Driver, scenario: Scenario) {
     vi.spyOn(calendar, 'api').mockImplementation(async (input, options) => {
       return fixture.api(new URL(input), 'assistant', options) as never;
     });
-    // The fallback model may compose prose, but it cannot create a proposal or send a notice.
+    // The ordinary fallback reads tomorrow's Calendar once, then returns a
+    // silent completion. Any scored notice must come from the real producer.
     vi.spyOn(worker.router, 'object').mockImplementation(
       async (role) =>
         ({
@@ -374,14 +376,32 @@ async function exercise(driver: Driver, scenario: Scenario) {
             role === 'plan' ? { action: 'workflow' } : { lead: 'Synthetic upcoming calendar.' },
         }) as never,
     );
-    const modelSteps = vi.spyOn(worker.router, 'step').mockResolvedValue({
-      ok: true,
-      modelId: 'synthetic',
-      degraded: false,
-      text: '',
-      toolCalls: [],
-      finishReason: 'stop',
+    const readTasks = new Set<string>();
+    const modelSteps = vi.spyOn(worker.router, 'step').mockImplementation(async (_, input) => {
+      const taskId = input.taskId;
+      const needsRead = !!taskId && !readTasks.has(taskId);
+      if (taskId) readTasks.add(taskId);
+      const localMidnight = new Date(`${ownerLocalDay(zone, now)}T00:00:00-08:00`);
+      const nextDay = new Date(+localMidnight + 86_400_000);
+      const end = new Date(+nextDay + 86_400_000);
+      return {
+        ok: true,
+        modelId: 'synthetic',
+        degraded: false,
+        text: '',
+        toolCalls: needsRead
+          ? [
+              {
+                toolCallId: `fixture-calendar-read-${taskId}`,
+                toolName: 'calendar.list_events',
+                input: { timeMin: nextDay.toISOString(), timeMax: end.toISOString() },
+              },
+            ]
+          : [],
+        finishReason: needsRead ? 'tool-calls' : 'stop',
+      };
     });
+    vi.spyOn(worker.router, 'embeddingSpace').mockResolvedValue(space);
     vi.spyOn(worker.router, 'embed').mockImplementation(async (texts) =>
       texts.map(() => Array(1536).fill(0.01)),
     );

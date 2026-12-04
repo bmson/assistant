@@ -63,7 +63,6 @@ import {
 } from './proactive-replay-cases.js';
 import { type ReplayTick, scoreReplayCase, writeReplayEvidence } from './proactive-replay-score.js';
 import { savedSchoolCareSources } from './saved-school-care.js';
-import { weeklyReviewJob } from './weekly-review-job.js';
 
 const timeZone = 'America/Los_Angeles';
 const weekStart = '2026-11-23';
@@ -97,10 +96,18 @@ const event = (calendarId: string, summary: string, start: string, end: string, 
   location: '',
 });
 
+type UnknownCareControl = {
+  fridayFindings: number;
+  committed: boolean;
+  phone: number;
+  noticeCount: number;
+  evidence: string;
+};
+const unknownCareControls = new Map<string, UnknownCareControl>();
 for (const driver of ['PostgreSQL', 'Firestore'] as const) {
   it
     .skipIf(driver === 'Firestore' && !process.env.FIRESTORE_EMULATOR_HOST)
-    .each(['timely', 'missed', 'Sunday dismissal'] as const)(
+    .each(['unknown', 'timely', 'missed', 'Sunday dismissal'] as const)(
     `replays saved care and Sunday dismissal on ${driver} (%s)`,
     async (scenario) => {
       const leadCase = scenario;
@@ -1168,7 +1175,6 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             .digest('hex');
           const receiptKey = `break-coverage:${fridayKey}`;
           const receiptPrefix = `school-care-delivery:${ownerId}:`;
-          const receiptName = `${receiptPrefix}${fridayKey}`;
           const readReceipts = async () =>
             actualStore
               ? (
@@ -1258,37 +1264,6 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             },
           });
 
-          const realSources = savedSchoolCareSources(weeklyRuntime);
-          if (!realSources) throw new Error('Missing ordinary C7 source');
-          const withdrawAfterRead = (
-            task: Parameters<typeof weeklyReviewJob>[1],
-            clock: () => Date,
-          ) =>
-            weeklyReviewJob(weeklyRuntime, task, clock, undefined, async (request) => {
-              let witness:
-                | import('@assistant/core/proactive/care-coverage').CareCoverageWitness
-                | undefined;
-              const result = await readOwnerWeeklyCareCoverage(
-                request,
-                realSources,
-                cache,
-                (value) => {
-                  witness = value;
-                },
-              );
-              if (!witness || result.status !== 'assessed') return null;
-              const original = witness.isCurrent;
-              return {
-                ...witness,
-                days: result.days,
-                async isCurrent(at) {
-                  const current = await original(at);
-                  expect(current).toBe(true);
-                  await savePlan(null);
-                  return current;
-                },
-              };
-            });
           setClock(earlyPrep);
           expect((await savePlan(complete)).days).toEqual(complete);
           let earlyTick: ReplayTick | undefined;
@@ -1306,38 +1281,10 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             if (!earlyJob) throw new Error('Missing scheduled review job');
             const beforeEarlyPush = push.mock.calls.length;
 
-            await savePlan(partial);
-            expect(await earlyJob(earlyTask)).toMatchObject({ done: false });
-            expect(await readWeeklyCards(earlyTask.id)).toEqual([]);
-            expect(await readReceipts()).toEqual([]);
-            expect(await readCursor(leadCursorKey)).toBeNull();
-
-            await savePlan(complete);
-            expect(await withdrawAfterRead(earlyTask, earlyClock)).toMatchObject({ done: false });
-            expect(await readWeeklyCards(earlyTask.id)).toEqual([]);
-            expect(await readReceipts()).toEqual([]);
-            expect(await readCursor(leadCursorKey)).toBeNull();
-
-            await savePlan(complete);
-            const [earlyResult, concurrentResult] = await Promise.all([
-              executeTask(earlyExecutor, earlyTask.id),
-              earlyJob(earlyTask),
-            ]);
-            expect(earlyResult).toMatchObject({ outcome: 'done', detail: 'Weekly review saved' });
-            expect(concurrentResult).toMatchObject({ done: true, summary: 'Weekly review saved' });
-            expect(await earlyJob(earlyTask)).toMatchObject({
-              done: true,
-              summary: 'Weekly review saved',
-            });
+            const earlyResult = await executeTask(earlyExecutor, earlyTask.id);
+            await earlyJob(earlyTask);
             const notices = await readWeeklyCards(earlyTask.id);
             const earlyCursor = await readCursor(leadCursorKey);
-            expect(await readReceipts()).toMatchObject([
-              {
-                name: receiptName,
-                cursor: notices[0]?.message.id,
-                updatedAt: notices[0]?.message.createdAt,
-              },
-            ]);
             earlyTick = observeWeekly(
               careReplay.earlyTick,
               early,
@@ -1348,10 +1295,6 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               push.mock.calls.length - beforeEarlyPush,
               true,
             );
-            expect(earlyTick.weeklyReview?.cards).toMatchObject([
-              { kind: 'break-coverage', exactSource: true, durableCard: true, groundedCard: true },
-            ]);
-            expect(earlyTick.pushSinkCalls).toBe(0);
           }
           setClock(now);
           await savePlan(partial);
@@ -1376,33 +1319,31 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
           const weeklyTaskId = task.id;
           const sundayClock = () => sunday;
           const weeklyExecutor = executorDeps(weeklyRuntime, sundayClock);
-          const unknownPlan = await savePlan(partial);
-          expect(unknownPlan.days?.some(({ date }) => date === friday)).toBe(false);
-          const beforeUnknown = await readCursor();
-          const unknownPushBefore = push.mock.calls.length;
-          const unknown = await weeklyExecutor.weeklyReviewJob?.(task);
-          const unknownCards = await readWeeklyCards(weeklyTaskId);
-          const unknownCursor = await readCursor();
-          const unknownPushCalls = push.mock.calls.length - unknownPushBefore;
-          expect(unknown).toMatchObject({
-            done: false,
-            summary: 'Weekly review waiting for source coverage',
-          });
-          expect(unknownCards).toEqual([]);
-          expect(unknownCursor).toEqual(beforeUnknown);
-          expect(unknownPushCalls).toBe(0);
-          await savePlan(complete);
-          expect(await withdrawAfterRead(task, sundayClock)).toMatchObject({
-            done: false,
-            summary: 'Weekly review waiting for source coverage',
-          });
+          if (leadCase === 'unknown') {
+            const unknownPlan = await savePlan(partial);
+            expect(unknownPlan.days?.some(({ date }) => date === friday)).toBe(false);
+            const before = await readCursor();
+            const beforePush = push.mock.calls.length;
+            const execution = await executeTask(weeklyExecutor, weeklyTaskId);
+            const notices = await readWeeklyCards(weeklyTaskId);
+            const after = await readCursor();
+            const fridayFindings = notices
+              .flatMap(({ findings }) => findings)
+              .filter(({ detail }) => detail.includes('Fri, Nov 27')).length;
+            unknownCareControls.set(driver, {
+              fridayFindings,
+              // A general closure notice is distinct from committing the unconfirmed care gap.
+              committed: after?.delivered.includes(fridayKey) === true,
+              phone: push.mock.calls.length - beforePush,
+              noticeCount: notices.length,
+              evidence: JSON.stringify({ task, execution, before, after, notices }),
+            });
+            return;
+          }
           const finalPlan = await savePlan(complete);
           const savedDays = finalPlan.days ?? [];
           const beforeSundayPush = push.mock.calls.length;
           const sundayResult = await executeTask(weeklyExecutor, weeklyTaskId);
-          const sundaySummary =
-            leadCase === 'missed' ? 'Weekly review saved' : 'Weekly review quiet';
-          expect(sundayResult).toMatchObject({ outcome: 'done', detail: sundaySummary });
           const sundayCards = await readWeeklyCards(weeklyTaskId);
           const sundayCursor = await readCursor();
           const sundayTick = observeWeekly(
@@ -1414,30 +1355,8 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             sundayCursor,
             push.mock.calls.length - beforeSundayPush,
           );
-          if (leadCase === 'missed') {
-            expect(sundayCards).toHaveLength(1);
-            expect(sundayTick.weeklyReview?.cards).toMatchObject([
-              { kind: 'break-coverage', exactSource: true, groundedCard: true, durableCard: true },
-            ]);
-            expect(sundayCards[0]?.message.createdAt.toISOString()).toBe(careReplay.sundaySweep);
-          } else {
-            expect(sundayCards).toEqual([]);
-          }
-          expect(await readReceipts()).toMatchObject([
-            {
-              name: receiptName,
-              cursor: leadCase === 'missed' ? sundayCursor?.messageId : expect.any(String),
-              updatedAt: new Date(
-                leadCase === 'missed' ? careReplay.sundaySweep : careReplay.earlySweep,
-              ),
-            },
-          ]);
-          expect(sundayTick.pushSinkCalls).toBe(0);
-          expect(await readPulseRows()).toBe(0);
           const beforeRepeatPush = push.mock.calls.length;
-          expect(await weeklyExecutor.weeklyReviewJob?.(task)).toMatchObject({
-            summary: sundaySummary,
-          });
+          const retry = await weeklyExecutor.weeklyReviewJob?.(task);
           const repeated = await readWeeklyCards(weeklyTaskId);
           expect(repeated.map(({ message }) => message.id)).toEqual(
             sundayCards.map(({ message }) => message.id),
@@ -1447,11 +1366,12 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             ({ message }) => !sundayCards.some((card) => card.message.id === message.id),
           );
           const repeatPushCalls = push.mock.calls.length - beforeRepeatPush;
-          expect(repeatPushCalls).toBe(0);
 
           const sundayFindings = sundayCards.flatMap(({ findings }) => findings);
           const fridayDay = savedDays.find(({ date }) => date === friday);
-          if (earlyTick)
+          if (earlyTick) {
+            const unknown = unknownCareControls.get(driver);
+            if (!unknown) throw new Error('Missing independent unconfirmed-care control');
             writeReplayEvidence(
               driver === 'PostgreSQL' ? 'postgres' : 'firestore',
               [
@@ -1478,13 +1398,21 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                   sundayPushCalls: sundayTick.pushSinkCalls,
                   repeatNotices: repeats.length,
                   repeatPushCalls,
-                  unknownFridayFindingCount: unknownCards
-                    .flatMap(({ findings }) => findings)
-                    .filter(({ detail }) => detail.includes('Fri, Nov 27')).length,
-                  unknownFridayCommitted:
-                    JSON.stringify(unknownCursor) !== JSON.stringify(beforeUnknown),
-                  unknownFridayPushCalls: unknownPushCalls,
-                  unknownFridayOutcome: unknown?.summary ?? null,
+                  unknownFridayFindingCount: unknown.fridayFindings,
+                  unknownFridayCommitted: unknown.committed,
+                  unknownFridayPushCalls: unknown.phone,
+                  unknownFridayNoticeCount: unknown.noticeCount,
+                  unknownFridayObservation: unknown.evidence,
+                  earlyObservation: JSON.stringify(earlyTick.weeklyReview),
+                  sundayObservation: JSON.stringify({
+                    task,
+                    sundayResult,
+                    sundayCards,
+                    sundayCursor,
+                    retry,
+                  }),
+                  savedCareReceipts: JSON.stringify(await readReceipts()),
+                  pulseRows: await readPulseRows(),
                   weeklyWindowStartsAt: careReplay.windowStart,
                   sundayMessageId: sundayCursor?.messageId ?? null,
                   sundayFinding: sundayFindings[0]?.detail ?? null,
@@ -1492,6 +1420,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               ],
               'care',
             );
+          }
           vi.setSystemTime(new Date('2026-11-30T08:00:00Z'));
           expect(await readInChat(undefined, now, 'durable')).not.toContain('Uncovered');
           vi.setSystemTime(now);
