@@ -1,4 +1,9 @@
 import { createHash, createHash as hashBytes } from 'node:crypto';
+import {
+  type CommitmentReminderDecision,
+  commitmentReminderResolution,
+  resolveCommitmentPatch,
+} from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import { privacyErasureIsActive } from './privacy-erasure.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
@@ -22,6 +27,7 @@ type Commitment = {
   sourceTaskId?: string | null;
   sourceOccurrenceKey?: string | null;
   dueAt?: Date | null;
+  notificationResolveReceipt?: unknown;
   reopenedFromId?: string | null;
   reopenOperationId?: string | null;
 };
@@ -103,13 +109,25 @@ export class FirestoreCommitmentMutationRepository {
   }
 
   resolve(id: string, resolution: string): Promise<boolean> {
-    return this.mutate(id, (_row, now) => ({
-      status: 'resolved',
-      resolvedAt: now,
-      snoozedUntil: null,
-      resolution,
-      updatedAt: now,
-    }));
+    return this.mutate(id, (_row, now) => resolveCommitmentPatch(now, resolution));
+  }
+
+  resolveReminder(input: CommitmentReminderDecision, apply: boolean) {
+    const ref = this.store.doc('commitments', input.id);
+    return this.store.db.runTransaction(async (tx) => {
+      await this.ownerFence(tx);
+      const row = validCommitment(await tx.get(ref), this.configuredAgentId);
+      const result = commitmentReminderResolution(
+        row ? { ...row, dueAt: row.dueAt ?? null } : undefined,
+        this.configuredAgentId,
+        input,
+        this.store.now(),
+        apply,
+      );
+      if (result?.patch)
+        tx.update(ref, { ...result.patch, notificationResolveReceipt: result.receipt });
+      return result?.receipt ?? null;
+    });
   }
 
   snooze(id: string, until: Date): Promise<boolean> {

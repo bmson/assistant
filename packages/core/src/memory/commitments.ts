@@ -12,10 +12,13 @@ import {
 import {
   type CommitmentMaintenanceRepository,
   type CommitmentMaintenanceResult,
+  type CommitmentReminderDecision,
+  commitmentReminderResolution,
   isOwnerContextRepository,
   isOwnerTaskMemoryEphemeral,
   type OwnerCommitment,
   type OwnerContextRepository,
+  resolveCommitmentPatch,
 } from '@assistant/persistence';
 import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -610,13 +613,7 @@ export async function resolveCommitment(
 ): Promise<boolean> {
   const rows = await db
     .update(commitments)
-    .set({
-      status: 'resolved',
-      resolvedAt: new Date(),
-      snoozedUntil: null,
-      resolution,
-      updatedAt: new Date(),
-    })
+    .set(resolveCommitmentPatch(new Date(), resolution))
     .where(
       and(
         eq(commitments.id, id),
@@ -627,6 +624,31 @@ export async function resolveCommitment(
     )
     .returning({ id: commitments.id });
   return rows.length === 1;
+}
+
+export function resolveCommitmentReminder(
+  db: Db,
+  agentId: string,
+  input: CommitmentReminderDecision,
+  apply: boolean,
+  clock = () => new Date(),
+) {
+  return db.transaction(async (tx) => {
+    await lockPostgresPrivacyObservationFence(tx as unknown as Db, agentId);
+    const [row] = await tx
+      .select()
+      .from(commitments)
+      .where(and(eq(commitments.id, input.id), eq(commitments.agentId, agentId)))
+      .for('update');
+    const result = commitmentReminderResolution(row, agentId, input, clock(), apply);
+    if (result?.patch) {
+      await tx
+        .update(commitments)
+        .set({ ...result.patch, notificationResolveReceipt: result.receipt })
+        .where(and(eq(commitments.id, input.id), eq(commitments.agentId, agentId)));
+    }
+    return result?.receipt ?? null;
+  });
 }
 
 export async function snoozeCommitment(

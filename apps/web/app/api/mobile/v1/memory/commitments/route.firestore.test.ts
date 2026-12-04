@@ -1,12 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { resetConfigForTest } from '@assistant/config';
 import { createInstallationStore } from '@assistant/firestore';
+import { commitmentReminderOperationId } from '@assistant/persistence';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const auth = vi.hoisted(() => ({ mobile: vi.fn() }));
 vi.mock('@/mobile-auth', () => ({
   isMobileAuthed: auth.mobile,
+  resolveAuthenticatedInstallationOwner: async () => ({
+    ok: true,
+    ownerId: process.env.FIRESTORE_AGENT_ID,
+  }),
   mobileJson: (body: unknown, init?: ResponseInit) =>
     Response.json(body, { ...init, headers: { 'cache-control': 'no-store' } }),
   mobileUnauthorized: () => Response.json({ error: 'unauthorized' }, { status: 401 }),
@@ -113,6 +118,43 @@ describe.skipIf(!localEmulator)('Firestore mobile commitments with PostgreSQL of
     expect(status('/api/mobile/v1/memory/commitments')).toBe(200);
     expect(status('/api/mobile/v1/memory/commitments', 'POST')).toBe(200);
     expect(status('/api/mobile/v1/memory/commitments/other')).toBe(503);
+  });
+
+  it('reads the same Resolve receipt through the application service with PostgreSQL offline', async () => {
+    const action = 'resolve-reminder';
+    const { GET, POST } = await import('./route.js');
+    const id = randomUUID();
+    const reminderDueAt = new Date(Date.now() + 4 * 3_600_000);
+    const saved = row(id, { dueAt: reminderDueAt, updatedAt: now });
+    await store.doc('commitments', id).set(saved);
+    const input = {
+      id,
+      dueAt: reminderDueAt.toISOString(),
+      expectedUpdatedAt: now.toISOString(),
+    };
+    const operationId = commitmentReminderOperationId(agentId, input);
+    const request = { ...input, action, operationId };
+    const read = () => GET(new Request(`${url}?${new URLSearchParams(request)}`));
+    const apply = () =>
+      POST(
+        new Request(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(request),
+        }),
+      );
+    expect((await read()).status).toBe(404);
+    const submitted = await apply();
+    expect(submitted.status).toBe(200);
+    const receipt = await submitted.json();
+    expect(receipt).toMatchObject({
+      ...input,
+      operationId,
+      status: 'resolved',
+    });
+    expect(await (await read()).json()).toEqual(receipt);
+    expect(await (await apply()).json()).toEqual(receipt);
+    await store.doc('commitments', id).delete();
   });
 
   it('preserves the exact JSON contract and active ranking without PostgreSQL', async () => {
