@@ -6,6 +6,7 @@ import {
   storedHouseholdCalendarSettings,
 } from './google-calendar-connection.js';
 import { homeWeatherSettings } from './home-weather.js';
+import { householdCalendarConsent } from './household-calendar-consent.js';
 import { householdHandoffRecord } from './household-handoff.js';
 import { isInvitationReplacement } from './invitation-signal.js';
 import {
@@ -51,6 +52,12 @@ export function portableSignal(record: MigrationRecord) {
  * here so a manifest cannot claim completeness while silently omitting it.
  */
 export const MIGRATION_TABLES = [
+  {
+    table: 'household_calendar_consents',
+    collection: 'householdCalendarConsentRecords',
+    id: 'agent_id',
+    scope: 'agent',
+  },
   {
     table: 'google_calendar_connections',
     collection: 'googleCalendarConnections',
@@ -1101,6 +1108,17 @@ export function validateMigrationReferences(
       } catch {
         throw new Error('Invalid Google Calendar migration state');
       }
+    }
+    if (record.table === 'household_calendar_consents') {
+      const state = householdCalendarConsent.parse(decodedData(record).state);
+      if (
+        record.id !== sourceAgentId ||
+        record.data.agentId !== sourceAgentId ||
+        state.participant !== null ||
+        state.invitation !== null ||
+        state.recoveryEpoch !== undefined
+      )
+        throw new Error('Household Calendar transfer must carry a scoped consent reset.');
     }
     if (record.table === 'google_household_attribution') {
       if (record.id !== sourceAgentId || record.data.agentId !== sourceAgentId)

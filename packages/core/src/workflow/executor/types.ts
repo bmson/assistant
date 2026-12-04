@@ -7,6 +7,7 @@ import type {
   ExecutionPersistence,
   FinalChannelDeliveryReport,
   FinalChannelDeliveryResult,
+  HouseholdCalendarConsumerLink,
   ImportJobRepository,
   NotificationDeliveryResult,
   OwnerNoticePurpose,
@@ -179,6 +180,7 @@ export interface ExecutorDeps {
   thanksgivingPackSources?: ThanksgivingPackSources;
   outdoorCalendarReader?: OutdoorCalendarReader;
   outdoorVenue?: OutdoorVenueDependencies;
+  householdCalendarLink?: HouseholdCalendarConsumerLink;
   householdAgendaReader?: BriefingHouseholdAgendaReader;
   householdHandoffReader?: HouseholdHandoffReader;
   calendarEventReader?: CalendarEventReader;

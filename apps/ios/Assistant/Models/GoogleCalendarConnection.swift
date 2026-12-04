@@ -200,6 +200,30 @@ struct GoogleHouseholdCalendarSetup: Decodable, Sendable {
         var id: String { contactId }
     }
 
+    struct ParticipantSharing: Decodable, Sendable {
+        struct UseStatus: Decodable, Sendable {
+            let state: String
+            let calendar: String?
+            var label: String { ParticipantSharing.label(state) }
+        }
+
+        let state: String
+        let calendar: String?
+        let agenda: UseStatus?
+        let briefing: UseStatus?
+
+        var label: String { Self.label(state) }
+
+        private static func label(_ state: String) -> String {
+            switch state {
+            case "off": return "Off"
+            case "busy": return "Busy times only"
+            case "titles": return "Titles and times"
+            default: return "Couldn’t check sharing"
+            }
+        }
+    }
+
     let state: String
     let connectionId: String
     let revision: String?
@@ -210,6 +234,7 @@ struct GoogleHouseholdCalendarSetup: Decodable, Sendable {
     let people: [Person]?
     let unavailableBindings: [UnavailableBinding]?
     let householdRoles: [HouseholdPerson]?
+    let participantSharing: ParticipantSharing?
 }
 
 struct GoogleHouseholdCalendarSave: Encodable, Sendable {

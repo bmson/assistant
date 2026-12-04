@@ -12,6 +12,7 @@ import type {
   DocumentExtractionRepository,
   EmailThreadHeadReader,
   ExecutionPersistence,
+  HouseholdCalendarConsumerLink,
   ImportJobRepository,
   ReminderEventDependency,
 } from '@assistant/persistence';
@@ -268,6 +269,7 @@ export async function runCodeJob(
     thanksgivingPackSources?: ThanksgivingPackSources;
     outdoorCalendarReader?: OutdoorCalendarReader;
     outdoorVenue?: OutdoorVenueDependencies;
+    householdCalendarLink?: HouseholdCalendarConsumerLink;
     householdAgendaReader?: BriefingHouseholdAgendaReader;
     householdHandoffReader?: HouseholdHandoffReader;
     calendarEventReader?: CalendarEventReader;

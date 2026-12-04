@@ -181,6 +181,27 @@ private struct GoogleHouseholdCalendarView: View {
 
     var body: some View {
         AssistantSettingsList {
+            if let sharing = setup?.participantSharing {
+                Section("Other adult’s calendar sharing") {
+                    if let calendar = sharing.calendar {
+                        Text(calendar)
+                    }
+                    LabeledContent("Settings preview", value: sharing.label)
+                        .accessibilityIdentifier("household-participant-sharing-state")
+                    if let agenda = sharing.agenda {
+                        LabeledContent("Agenda", value: agenda.label)
+                    }
+                    if let briefing = sharing.briefing {
+                        LabeledContent("Scheduled briefing", value: briefing.label)
+                    }
+                    if let url = model.googleCalendarRequestContext()?.client.householdCalendarSharingSettingsURL {
+                        Link("Manage sharing in web Settings", destination: url)
+                    }
+                    Text("Only the adult who owns the calendar can choose what to share. The household owner can see shared times in the uses the adult allows.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+
             Section {
                 if let notice {
                     AssistantInlineFailure(message: notice)

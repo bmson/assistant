@@ -101,6 +101,7 @@ export * from './graph-recall.js';
 export * from './grounded-bill.js';
 export * from './history-recall.js';
 export * from './home-weather.js';
+export * from './household-calendar-consent.js';
 export * from './household-handoff.js';
 export * from './import-jobs.js';
 export * from './import-overview.js';

@@ -62,7 +62,7 @@ import {
   isBookingProjectionSafe,
   type VerifiedHotelTotal,
 } from '../booking-disclosure.js';
-import { calendarAgendaSummary } from '../calendar-agenda.js';
+import { calendarAgendaSummary, wantsCalendarAgenda } from '../calendar-agenda.js';
 import { CARD_NOT_BUILT, requestedCardIntent } from '../card-intent.js';
 import { responseCardSteps } from '../card-steps.js';
 import type { CompoundTripExtraction } from '../compound-trip-extraction.js';
@@ -780,9 +780,47 @@ export async function stageFinalResponse(
   }
   // Primary agenda clients suppress the prose body. Keep checked guidance,
   // skill receipts and unfinished-outcome notices inside the supported card.
-  const primaryAgenda = pending.responseCards?.find(
+  let primaryAgenda = pending.responseCards?.find(
     (card) => card.kind === 'briefing' && card.presentation === 'calendar-agenda',
   );
+  const trigger = task.trigger as { source?: string } | null;
+  if (
+    deps.householdCalendarLink &&
+    (primaryAgenda || !pending.responseCards?.length) &&
+    pending.text.trim() &&
+    task.type === 'chat_turn' &&
+    task.trust === 'owner' &&
+    task.conversationId &&
+    trigger?.source === 'chat'
+  ) {
+    const request = detectPersonalReadRequest(window, {
+      now: task.createdAt,
+      ...(state.requestTimeZone ? { timeZone: state.requestTimeZone } : {}),
+    });
+    if (request?.timeWindow && !request.calendarScope && wantsCalendarAgenda(request)) {
+      const link = await deps
+        .householdCalendarLink({
+          agentId: task.agentId,
+          use: 'agenda',
+          timeMin: request.timeWindow.timeMin,
+          timeMax: request.timeWindow.timeMax,
+        })
+        .catch(() => null);
+      if (link) {
+        if (!primaryAgenda) {
+          primaryAgenda = {
+            kind: 'briefing',
+            presentation: 'calendar-agenda',
+            id: `shared-calendar-reference-${task.id}`,
+            lead: pending.text,
+            sections: [],
+          };
+          pending.responseCards = [primaryAgenda];
+        }
+        primaryAgenda.householdCalendarLink = link;
+      }
+    }
+  }
   if (primaryAgenda) {
     const guidance = pending.text
       .split(/\n+/)

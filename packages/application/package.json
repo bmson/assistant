@@ -55,7 +55,8 @@
     "./approval-policy-presentation": "./src/approval-policy-presentation.ts",
     "./google-calendar-connection": "./src/google-calendar-connection.ts",
     "./google-household-calendar": "./src/google-household-calendar.ts",
-    "./household-handoff": "./src/household-handoff.ts"
+    "./household-handoff": "./src/household-handoff.ts",
+    "./household-calendar-consent": "./src/household-calendar-consent.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"
