@@ -480,21 +480,25 @@ describe('first invitation reminder', () => {
 
           now = cronDue;
           vi.setSystemTime(now);
-          const runDailySchedule = async () =>
-            (await runScheduleBatch(repository, ZONE, { now })).find(
-              (item) => item.schedule === schedule.name,
-            );
+          const runDailySchedule = async () => {
+            const batch = await runScheduleBatch(repository, ZONE, { now });
+            const occurrenceId = `schedule:${schedule.id}:${now.toISOString()}`;
+            for (const item of batch.filter(({ schedule: name }) => name === schedule.name)) {
+              const candidate = store
+                ? await persistence?.tasks.getTask(item.taskId)
+                : (await db.select().from(tasks).where(eq(tasks.id, item.taskId)))[0];
+              if (candidate?.agentId === agentId && candidate.externalEventId === occurrenceId)
+                return candidate;
+            }
+            return undefined;
+          };
           expect(await runDailySchedule()).toBeUndefined();
 
           now = new Date(+cronDue + DAY);
           vi.setSystemTime(now);
           const next = await runDailySchedule();
           if (!next) throw new Error('Missing next scheduled briefing');
-          const scheduledTask = store
-            ? await persistence?.tasks.getTask(next.taskId)
-            : (await db.select().from(tasks).where(eq(tasks.id, next.taskId)))[0];
-          if (!scheduledTask) throw new Error('Missing saved scheduled briefing task');
-          const scheduled = await briefing({ taskId: next.taskId, trigger: scheduledTask.trigger });
+          const scheduled = await briefing({ taskId: next.id, trigger: next.trigger });
           const laterReceipt = (await receipts()).find(
             (item) => item.momentKey === `rsvp-pending:first:${afterWake.invitationIdentity}`,
           );
