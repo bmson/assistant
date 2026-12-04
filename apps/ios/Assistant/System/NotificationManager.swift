@@ -26,7 +26,9 @@ struct AssistantNotificationDestination: Equatable, Sendable {
     let commitmentDecision: CommitmentReminderDecision?
     let messageKind: SavedNotificationMessageKind?
 
-    init?(userInfo: [AnyHashable: Any], commitmentAction: CommitmentReminderDecision.Action? = nil) {
+    let mailResolutionVersion: Int?
+
+    init?(userInfo: [AnyHashable: Any], commitmentAction: CommitmentReminderDecision.Action? = nil, resolveMail: Bool = false) {
         guard let rawRoute = userInfo["route"] as? String,
               let route = AssistantRoute(rawValue: rawRoute) else { return nil }
         self.route = route == .settings && userInfo["section"] as? String == "noticing" ? .noticing : route
@@ -51,6 +53,8 @@ struct AssistantNotificationDestination: Equatable, Sendable {
                   let commitment = Self.uuid(userInfo["commitmentId"]),
                   let dueAt = userInfo["commitmentDueAt"] as? String,
                   Self.isTimestamp(dueAt) else { return nil }
+            guard !resolveMail else { return nil }
+            mailResolutionVersion = nil
             messageID = message
             commitmentOccurrence = CommitmentNotificationOccurrence(id: commitment, dueAt: dueAt)
             if let commitmentAction {
@@ -82,6 +86,14 @@ struct AssistantNotificationDestination: Equatable, Sendable {
         } else {
             guard messageKind == nil else { return nil }
             messageID = nil
+        }
+        if resolveMail {
+            guard messageKind == nil, messageID != nil, let agentID, Self.uuid(agentID) == agentID,
+                  let value = userInfo["mailResolutionVersion"] as? String,
+                  let version = Int(value), (1...2_147_483_646).contains(version) else { return nil }
+            mailResolutionVersion = version
+        } else {
+            mailResolutionVersion = nil
         }
     }
 
@@ -134,6 +146,8 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     nonisolated static let snoozableCommitmentCategory = "ASSISTANT_COMMITMENT_SNOOZABLE"
     nonisolated static let snoozeCommitmentAction = "ASSISTANT_COMMITMENT_SNOOZE"
     nonisolated static let resolveCommitmentAction = "ASSISTANT_COMMITMENT_RESOLVE"
+    nonisolated static let mailObligationCategory = "ASSISTANT_MAIL_OBLIGATION"
+    nonisolated static let resolveMailAction = "ASSISTANT_RESOLVE_MAIL_OBLIGATION"
     nonisolated static let approveAction = "ASSISTANT_APPROVE"
     nonisolated static let denyAction = "ASSISTANT_DENY"
 
@@ -339,6 +353,11 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     nonisolated static func responseDestination(
         _ actionIdentifier: String, category: String, userInfo: [AnyHashable: Any]
     ) -> AssistantNotificationDestination? {
+        if actionIdentifier == resolveMailAction {
+            guard category == mailObligationCategory else { return nil }
+            return AssistantNotificationDestination(userInfo: userInfo, resolveMail: true)
+        }
+        if category == mailObligationCategory && actionIdentifier != UNNotificationDefaultActionIdentifier { return nil }
         if actionIdentifier == snoozeCommitmentAction {
             guard category == snoozableCommitmentCategory else { return nil }
             return AssistantNotificationDestination(userInfo: userInfo, commitmentAction: .snooze)
@@ -367,6 +386,11 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         approvalID: String?
     ) async {
         guard let destination else { return }
+        if actionIdentifier == Self.resolveMailAction {
+            guard destination.mailResolutionVersion != nil else { return }
+            pendingDestination = destination
+            return
+        }
         if destination.messageID != nil, destination.commitmentDecision == nil,
            actionIdentifier != UNNotificationDefaultActionIdentifier {
             return
@@ -410,6 +434,11 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
             title: "Snooze for 1 hour",
             options: [.authenticationRequired, .foreground]
         )
+        let resolveMail = UNNotificationAction(
+            identifier: Self.resolveMailAction,
+            title: "Mark obligation resolved",
+            options: [.authenticationRequired, .foreground]
+        )
         center.setNotificationCategories([
             UNNotificationCategory(
                 identifier: Self.snoozableCommitmentCategory,
@@ -423,6 +452,13 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
                 actions: [resolveCommitment],
                 intentIdentifiers: [],
                 hiddenPreviewsBodyPlaceholder: "Commitment reminder",
+                options: []
+            ),
+            UNNotificationCategory(
+                identifier: Self.mailObligationCategory,
+                actions: [resolveMail],
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: "Mail obligation",
                 options: []
             ),
             UNNotificationCategory(

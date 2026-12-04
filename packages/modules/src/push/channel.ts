@@ -31,6 +31,8 @@ import {
   notificationLeg,
   ownerLocalDay,
   ownerLocalMidnightUtc,
+  PULSE_MAIL_RESOLUTION_CATEGORY,
+  pulseMailResolutionTarget,
   pushDeviceKey,
   sendNotificationOutboxLeg,
   WATCHDOG_OUTAGE_TEXT,
@@ -394,6 +396,17 @@ export async function notifyOwnerByPush(
     return notificationLeg('push', 'skipped', 'saved-message-destination-invalid');
   }
   const conversationId = savedMessage?.conversationId ?? input.conversationId;
+  const resolutionVersion = pulseMailTarget?.resolutionVersion;
+  if (
+    resolutionVersion !== undefined &&
+    !pulseMailResolutionTarget.safeParse({
+      agentId: agent.id,
+      conversationId: input.conversationId,
+      messageId: pulseMailTarget?.messageId,
+      expectedVersion: resolutionVersion,
+    }).success
+  )
+    return notificationLeg('push', 'skipped', 'pulse-mail-resolution-invalid');
   return deliver(
     deps,
     agent.id,
@@ -420,7 +433,9 @@ export async function notifyOwnerByPush(
         ? SNOOZABLE_COMMITMENT_CATEGORY
         : resolutionData
           ? COMMITMENT_CATEGORY
-          : UPDATE_CATEGORY,
+          : resolutionVersion !== undefined
+            ? PULSE_MAIL_RESOLUTION_CATEGORY
+            : UPDATE_CATEGORY,
       data: {
         ...privatePushRoute(agent.id, healthCanary),
         ...(!privateNotice && uuid(conversationId)
@@ -438,6 +453,9 @@ export async function notifyOwnerByPush(
           : {}),
         ...(savedMessage
           ? { messageId: savedMessage.messageId, messageKind: savedMessage.kind }
+          : {}),
+        ...(resolutionVersion !== undefined
+          ? { mailResolutionVersion: String(resolutionVersion) }
           : {}),
         ...(!privateNotice && !answerReady && uuid(input.taskId)
           ? { taskId: input.taskId as string }

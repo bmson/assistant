@@ -1,5 +1,9 @@
 import { Buffer } from 'node:buffer';
 import type { AppendMessageInput } from './contracts.js';
+import type {
+  PulseMailResolutionReceipt,
+  PulseMailResolutionTarget,
+} from './pulse-mail-resolution.js';
 import type { Records } from './records.js';
 import type {
   SecurityIncidentAttentionCandidate,
@@ -675,6 +679,10 @@ export interface EmailSyncRepository {
     now: Date;
     snoozedUntil?: Date;
   }): Promise<boolean>;
+  resolvePulseMailObligation(
+    input: PulseMailResolutionTarget,
+    now: Date,
+  ): Promise<PulseMailResolutionReceipt | null>;
   /** Current occurrence token used to fence accepted mail-derived calendar tasks. */
   isBookingOccurrenceCurrent(input: {
     agentId: string;

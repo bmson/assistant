@@ -1,10 +1,17 @@
 import {
   decideOwnerEmailObligation,
   listOwnerEmailObligations,
+  resolveOwnerPulseMailObligation,
 } from '@assistant/application/email-obligations';
+import { pulseMailResolutionTarget } from '@assistant/persistence';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
 import { getEmailObligationRepository } from '@/lib/server';
-import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
+import {
+  isMobileAuthed,
+  mobileJson,
+  mobileUnauthorized,
+  resolveAuthenticatedInstallationOwner,
+} from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -20,8 +27,30 @@ export async function POST(request: Request): Promise<Response> {
     'channelMessageId',
     'decision',
     'expectedVersion',
+    'agentId',
+    'conversationId',
+    'messageId',
   ]);
   if (!mutationBody.ok) return mutationBody.response;
+  if (mutationBody.value.decision === 'resolve-notification') {
+    const target = pulseMailResolutionTarget.safeParse(mutationBody.value);
+    if (!target.success || 'channelMessageId' in mutationBody.value)
+      return mobileJson({ error: 'Invalid mail notification target.' }, { status: 400 });
+    const owner = await resolveAuthenticatedInstallationOwner();
+    if (!owner.ok) return mobileJson({ error: 'Mail obligation unavailable.' }, { status: 503 });
+    const receipt =
+      target.data.agentId === owner.ownerId
+        ? await resolveOwnerPulseMailObligation(
+            getEmailObligationRepository(owner.ownerId),
+            target.data,
+          )
+        : null;
+    return receipt
+      ? mobileJson(receipt)
+      : mobileJson({ error: 'Mail obligation unavailable.' }, { status: 409 });
+  }
+  if (['agentId', 'conversationId', 'messageId'].some((key) => key in mutationBody.value))
+    return mobileJson({ error: 'Unexpected mail notification target.' }, { status: 400 });
   const body = mutationBody.value as {
     channelMessageId?: unknown;
     expectedVersion?: unknown;

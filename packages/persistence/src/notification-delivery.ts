@@ -18,6 +18,7 @@ export type OwnerNoticePurpose =
 export interface PulseMailNotificationTarget {
   agentId: string;
   messageId: string;
+  resolutionVersion?: number;
 }
 
 /** Identity of the saved Pulse due occurrence, carried only for Open. */

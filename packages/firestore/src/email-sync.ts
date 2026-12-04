@@ -16,6 +16,7 @@ import type {
   EmailSyncState,
   NewEmailIngest,
   PreparedEmailScore,
+  PulseMailResolutionTarget,
   Records,
   RecoverableDirectIngest,
   SecurityIncidentAttentionCandidate,
@@ -33,14 +34,17 @@ import {
   emailObserverMessageBody,
   emailObserverSourceId,
   emailObserverWorkId,
+  isConfirmedOpenEmailObligation,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
   notificationDashboardMessageId,
   parseSignal,
   planDeliveryAdmission,
   prepareDeliverySignal,
+  pulseMailResolutionSource,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
+  savedPulseMailResolution,
   securityIncidentId,
   securityIncidentIdentity,
   securityIncidentMailboxHash,
@@ -3083,35 +3087,97 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
     return this.store.db.runTransaction(async (tx) => {
       await this.assertOperationalInTransaction(tx);
       await assertPrivacyErasureInactiveInTransaction(tx, this.store, this.agentId);
-      const current = await this.currentEmailObligation(tx, input.channelMessageId);
-      if (!current) return false;
-      const { row, ref } = current;
-      if (
-        (input.decision === 'reopen'
-          ? row.obligationStatus !== 'resolved'
-          : row.obligationStatus === 'resolved') ||
-        (row.obligationVersion ?? 0) !== input.expectedVersion
-      )
-        return false;
-      const status =
-        input.decision === 'resolve'
-          ? 'resolved'
-          : input.decision === 'snooze'
-            ? 'snoozed'
-            : 'open';
-      tx.update(
-        ref,
-        encodeRecord({
-          obligationStatus: status,
-          obligationVersion: input.expectedVersion + 1,
-          obligationDecision: input.decision,
-          obligationDecisionAt: input.now,
-          obligationSnoozedUntil: input.decision === 'snooze' ? (input.snoozedUntil ?? null) : null,
-          updatedAt: input.now,
-        }),
-      );
-      return true;
+      return this.updateEmailObligation(tx, input);
     });
+  }
+
+  async resolvePulseMailObligation(target: PulseMailResolutionTarget, now: Date) {
+    if (target.agentId !== this.agentId) return null;
+    return this.store.db.runTransaction(async (tx) => {
+      await this.assertOperationalInTransaction(tx);
+      await assertPrivacyErasureInactiveInTransaction(tx, this.store, this.agentId);
+      const messageRef = this.store.doc('messages', target.messageId);
+      const [conversation, snapshot] = await tx.getAll(
+        this.store.doc('conversations', target.conversationId),
+        messageRef,
+      );
+      if (
+        conversation?.get('id') !== target.conversationId ||
+        conversation.get('agentId') !== this.agentId ||
+        conversation.get('channel') !== 'chat' ||
+        !snapshot?.exists
+      )
+        return null;
+      const message = decodeRecord<Records['messages']>(snapshot.data());
+      const card = savedPulseMailResolution(message, target);
+      if (!card) return null;
+      if (card.receipt) return card.receipt;
+      if (
+        !(await this.updateEmailObligation(
+          tx,
+          {
+            channelMessageId: card.channelMessageId,
+            expectedVersion: target.expectedVersion,
+            decision: 'resolve',
+            now,
+          },
+          card.source,
+        ))
+      )
+        return null;
+      const result = card.resolve(now);
+      tx.update(messageRef, encodeRecord({ parts: result.parts }));
+      return result.receipt;
+    });
+  }
+
+  private async updateEmailObligation(
+    tx: Transaction,
+    input: {
+      channelMessageId: string;
+      expectedVersion: number;
+      decision: EmailObligationDecision;
+      now: Date;
+      snoozedUntil?: Date;
+    },
+    pulseSource?: string,
+  ) {
+    const current = await this.currentEmailObligation(tx, input.channelMessageId);
+    if (!current) return false;
+    const { row, ref } = current;
+    if (
+      (input.decision === 'reopen'
+        ? row.obligationStatus !== 'resolved'
+        : row.obligationStatus === 'resolved') ||
+      (row.obligationVersion ?? 0) !== input.expectedVersion
+    )
+      return false;
+    if (
+      pulseSource &&
+      (!row.providerThreadId ||
+        !row.providerMessageId ||
+        !isConfirmedOpenEmailObligation(row) ||
+        pulseMailResolutionSource(
+          row.channelMessageId,
+          row.providerThreadId,
+          row.providerMessageId,
+        ) !== pulseSource)
+    )
+      return false;
+    const status =
+      input.decision === 'resolve' ? 'resolved' : input.decision === 'snooze' ? 'snoozed' : 'open';
+    tx.update(
+      ref,
+      encodeRecord({
+        obligationStatus: status,
+        obligationVersion: input.expectedVersion + 1,
+        obligationDecision: input.decision,
+        obligationDecisionAt: input.now,
+        obligationSnoozedUntil: input.decision === 'snooze' ? (input.snoozedUntil ?? null) : null,
+        updatedAt: input.now,
+      }),
+    );
+    return true;
   }
 
   async triagedSince(since: Date): Promise<number> {

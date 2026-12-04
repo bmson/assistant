@@ -1747,7 +1747,15 @@ export async function runPulse(
       pulseMomentId: notice.momentId,
       conversationId,
       ...(moment.kind === 'mail-action'
-        ? { pulseMailTarget: { agentId: agent.id, messageId: notice.messageId } }
+        ? {
+            pulseMailTarget: {
+              agentId: agent.id,
+              messageId: notice.messageId,
+              ...(notice.mailResolutionVersion !== undefined
+                ? { resolutionVersion: notice.mailResolutionVersion }
+                : {}),
+            },
+          }
         : {}),
       ...(moment.commitmentOccurrence
         ? {

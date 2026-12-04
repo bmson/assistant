@@ -28,6 +28,7 @@ import {
   isPulseCardVerdict,
   isSavedNotificationMessageId,
   isSavedNotificationMessageKind,
+  PULSE_MAIL_RESOLUTION_PART,
   pulseMailSource,
   watchDashboardMessageText,
 } from '@assistant/persistence';
@@ -500,7 +501,10 @@ function toUiMessages(rows: PersistedMessage[]): UIMessage[] {
         parts: compactChatMessageParts(
           row.role === 'assistant' ? stripBackgroundNoticeEcho(row.text) : row.text,
           parts
-            .filter((part) => part?.type !== 'data-turn-origin')
+            .filter(
+              (part) =>
+                part?.type !== 'data-turn-origin' && part?.type !== PULSE_MAIL_RESOLUTION_PART,
+            )
             .map((part) =>
               row.role === 'assistant' && part?.type === 'text' && typeof part.text === 'string'
                 ? { ...part, text: stripBackgroundNoticeEcho(part.text) }
