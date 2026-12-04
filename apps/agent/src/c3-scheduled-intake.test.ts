@@ -11,16 +11,19 @@ import {
   commitments,
   contacts,
   createDb,
+  createPostgresApplicationChatPersistence,
   createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
   emailBookingOccurrences,
 } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
+  FirestoreApplicationChatPersistence,
   getFirestoreClosedCommitmentOverview,
   getFirestoreCommitmentOverview,
 } from '@assistant/firestore';
-import type { Records } from '@assistant/persistence';
+import { noopOwnerNotifier, watchesModule } from '@assistant/modules';
+import type { Records, WatchCreateInput } from '@assistant/persistence';
 import { ToolRegistry } from '@assistant/tools/registry';
 import { Firestore } from '@google-cloud/firestore';
 import { eq } from 'drizzle-orm';
@@ -31,11 +34,13 @@ import {
   InstallationStore,
 } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import { drainEmailObservers } from '../../../packages/modules/src/email-observers.js';
 import { googleModule } from '../../../packages/modules/src/google/module.js';
 import type { ModuleServices } from '../../../packages/modules/src/platform.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
 const sender = 'clinic@example.test';
+const urgentSubject = 'Clinic action needed today';
 const now = () => new Date('2026-11-18T23:00:00Z');
 const space = {
   provider: 'synthetic',
@@ -44,7 +49,7 @@ const space = {
   revision: '1',
 };
 
-async function installation(driver: 'postgres' | 'firestore') {
+async function installation(driver: 'postgres' | 'firestore', withWatches = false) {
   const local = driver === 'postgres' ? await createIsolatedTestDatabase() : null;
   const originalStore = local ? null : emulatorStore(now);
   const owner = local
@@ -86,13 +91,15 @@ async function installation(driver: 'postgres' | 'firestore') {
     headers: { name: string; value: string }[] = [],
     labels = ['INBOX'],
     from = sender,
+    receivedAt?: Date,
   ) {
     const id = randomUUID();
+    const stagedAt = ++historyId;
     mail.set(id, {
       id,
       threadId: thread,
       labelIds: labels,
-      internalDate: String(now().getTime() + ++historyId * 1000),
+      internalDate: String(receivedAt?.getTime() ?? now().getTime() + stagedAt * 1000),
       payload: {
         mimeType: 'text/plain',
         body: { data: Buffer.from(body).toString('base64url') },
@@ -165,23 +172,28 @@ async function installation(driver: 'postgres' | 'firestore') {
       persistence,
       registry: new ToolRegistry(),
       router: {
-        object: async () => ({
-          ok: true,
-          object: {
-            category: 'appointment',
-            actionable: false,
-            importance: 3,
-            dates: [],
-            reason: 'Synthetic appointment',
-          },
-        }),
-      },
-      workspace: {},
-      ownerNotifier: {
-        notifyOwner: async () => {
-          throw new Error('Unexpected outbound notification');
+        object: async (_kind: string, { prompt }: { prompt: string }) => {
+          const important = prompt.includes(`Subject: ${urgentSubject}\n`);
+          return {
+            ok: true,
+            object: {
+              category: 'appointment',
+              actionable: important,
+              importance: important ? 4 : 3,
+              dates: [],
+              reason: important ? 'Synthetic action due today' : 'Synthetic appointment',
+            },
+          };
         },
       },
+      workspace: {},
+      ownerNotifier: withWatches
+        ? noopOwnerNotifier
+        : {
+            notifyOwner: async () => {
+              throw new Error('Unexpected outbound notification');
+            },
+          },
       emailObservers: [],
       durableEmailObservers: [
         {
@@ -190,12 +202,24 @@ async function installation(driver: 'postgres' | 'firestore') {
       ],
       operationalReady: async () => true,
     } as unknown as ModuleServices;
-    const runtime = googleModule.create({
+    const context = {
       ...service,
       workspacePrefix: 'synthetic-c3',
       workspaceRoot: process.cwd(),
       repoRoot: process.cwd(),
-    });
+    };
+    const runtime = googleModule.create(context);
+    if (withWatches) {
+      const routing = runtime.hooks?.durableEmailObservers?.find(
+        ({ identity }) => identity.key === 'google.direct-email-routing',
+      );
+      const watches = watchesModule.create(context).hooks?.durableEmailObservers;
+      if (!routing || !watches) throw new Error('Missing durable inbox observers');
+      service.durableEmailObservers = [routing, ...watches];
+    }
+    const chat = db
+      ? createPostgresApplicationChatPersistence(db)
+      : new FirestoreApplicationChatPersistence(store!, owner.id);
     if (!runtime.exports) throw new Error('Missing Google module client');
     vi.spyOn(runtime.exports, 'configured').mockReturnValue(true);
     vi.spyOn(runtime.exports, 'api').mockImplementation(provider as typeof runtime.exports.api);
@@ -203,6 +227,22 @@ async function installation(driver: 'postgres' | 'firestore') {
     if (!route) throw new Error('Missing scheduled Gmail handler');
     return {
       sweep: () => route.handler(service),
+      drain: () => drainEmailObservers(service, owner.id),
+      createWatch: (name: string, match: WatchCreateInput['match']) =>
+        persistence.watches.create({
+          agentId: owner.id,
+          kind: 'email',
+          tier: 'notify',
+          name,
+          match,
+          maxFires: null,
+          expiresAt: new Date(Date.now() + 7 * 86_400_000),
+        }),
+      notices: async (conversationId: string) =>
+        (await chat.listMessages(owner.id, conversationId, { limit: 50 }))?.messages.filter(
+          ({ channelMessageId }) => channelMessageId?.startsWith('watch-fire:'),
+        ) ?? [],
+
       scanPage: () =>
         persistence.emailSync?.listLinkedEmailReplies?.(
           {
@@ -261,6 +301,120 @@ function retain(name: string, evidence: unknown) {
 
 describe('C3 through the scheduled Gmail intake handler', () => {
   for (const driver of ['postgres', 'firestore'] as const) {
+    it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+      `settles the right inbox commitments and keeps independent watch notices on ${driver}`,
+      async () => {
+        const home = await installation(driver, true);
+        try {
+          let worker = await home.worker();
+          const important = await worker.createWatch('Important inbox', {
+            mode: 'importance',
+            minImportance: 4,
+            actionableOnly: true,
+          });
+          const topic = await worker.createWatch('Garden invoice', {
+            mode: 'topic',
+            topic: 'garden invoice',
+          });
+          if (!important.conversationId || !topic.conversationId)
+            throw new Error('Expected both watch conversations');
+          expect(await worker.sweep()).toMatchObject({ status: 200 });
+          home.stage('Appointment RX-314 is confirmed for 2026-12-03T17:00:00Z.', 'appointment');
+          const request = home.stage(
+            'Please reply with your preferred time.',
+            'reply',
+            'Synthetic request',
+          );
+          home.stage('Please reply with your receipt number.', 'unrelated', 'Unrelated receipt');
+          const garden = home.stage(
+            'Your garden invoice is available.',
+            'garden',
+            'Garden invoice',
+          );
+          expect(await worker.sweep()).toMatchObject({ status: 200, json: { processed: 4 } });
+          await worker.drain();
+          expect(await worker.notices(important.conversationId)).toEqual([]);
+          expect(await worker.notices(topic.conversationId)).toMatchObject([
+            {
+              channelMessageId: `watch-fire:${topic.id}:${(await worker.ingest(garden))?.admittedSourceId}`,
+            },
+          ]);
+          const before = await worker.open();
+          const appointment = before.find(({ title }) => title === 'Appointment RX-314');
+          const reply = before.find(({ title }) => title === 'Draft a reply: Synthetic request');
+          const unrelated = before.find(
+            ({ title }) => title === 'Draft a reply: Unrelated receipt',
+          );
+          if (!appointment || !reply || !unrelated) throw new Error('Missing original commitments');
+          const reschedule = home.stage(
+            'We moved your appointment from December 3 at 9 AM to December 4 at 11 AM. Both times are Pacific. Booking reference: RX-314.',
+            'appointment',
+          );
+          const sent = home.stage(
+            'Tuesday afternoon works for me.',
+            'reply',
+            'Re: Synthetic request',
+            [
+              { name: 'To', value: sender },
+              { name: 'In-Reply-To', value: `<${request.slice(6)}@example.test>` },
+            ],
+            ['SENT'],
+            home.email,
+          );
+          const urgent = home.stage(
+            'Your clinic needs you to check in by today.',
+            'urgent',
+            urgentSubject,
+            [],
+            ['INBOX'],
+            sender,
+            new Date(),
+          );
+          expect(await worker.sweep()).toMatchObject({ status: 200, json: { processed: 2 } });
+          await worker.drain();
+          await home.stop();
+          worker = await home.worker();
+          const active = await worker.open();
+          const closed = await worker.closed();
+          const importantNotices = await worker.notices(important.conversationId);
+          const topicNotices = await worker.notices(topic.conversationId);
+          expect(active).toHaveLength(2);
+          expect(active).toContainEqual(unrelated);
+          expect(active).toContainEqual(
+            expect.objectContaining({
+              title: appointment.title,
+              dueAt: new Date('2026-12-04T19:00:00Z'),
+            }),
+          );
+          expect(closed.map(({ id }) => id).sort()).toEqual([appointment.id, reply.id].sort());
+          expect((await worker.commitment(appointment.id))?.resolution).toContain(reschedule);
+          expect((await worker.commitment(reply.id))?.resolution).toBe(
+            `Reply sent. Evidence: ${sent} <${sent.slice(6)}@example.test>`,
+          );
+          expect(importantNotices).toMatchObject([
+            {
+              channelMessageId: `watch-fire:${important.id}:${(await worker.ingest(urgent))?.admittedSourceId}`,
+            },
+          ]);
+          expect(topicNotices).toHaveLength(1);
+          await worker.sweep();
+          await worker.drain();
+          expect(await worker.open()).toEqual(active);
+          expect(await worker.closed()).toEqual(closed);
+          expect(await worker.notices(important.conversationId)).toEqual(importantNotices);
+          expect(await worker.notices(topic.conversationId)).toEqual(topicNotices);
+          retain(`${driver}-inbox-commitments-delivery.json`, {
+            active,
+            closed,
+            importantNotices,
+            topicNotices,
+          });
+        } finally {
+          await home.close();
+        }
+      },
+      90_000,
+    );
     it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
       `preserves exact appointment obligations and their history across restart on ${driver}`,
       async () => {
