@@ -1,17 +1,22 @@
 import {
   briefingMessageKey,
+  briefingQueryEvidence,
+  briefingQueryGrant,
+  briefingQueryOccurrenceRange,
   DAILY_BRIEFING,
   type NewsBriefingFence,
   type NewsBriefingRequest,
   newsClaimDate,
   newsFeedbackRules,
   newsOccurrenceDate,
+  newsQueryAuthorityHash,
   newsSourceAuthorityHash,
   previousNewsOccurrences,
+  SAVED_NEWS_SEARCH,
   savedBriefingMatches,
   savedNewsStories,
 } from '@assistant/persistence';
-import { and, eq, gte, inArray, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, lt, lte, or, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import {
   agents,
@@ -21,6 +26,7 @@ import {
   newsProfiles,
   schedules,
   tasks,
+  toolCalls,
 } from './schema.js';
 
 export async function postgresNewsClock(db: Pick<Db, 'execute'>): Promise<Date> {
@@ -46,29 +52,72 @@ export async function readPostgresNewsClaim(
   const [schedule] = await (lock ? scheduleQuery.for('share') : scheduleQuery);
   const taskQuery = db.select().from(tasks).where(eq(tasks.id, request.taskId));
   const [task] = await (lock ? taskQuery.for('share') : taskQuery);
-  const profileQuery = db.select().from(newsProfiles).where(eq(newsProfiles.agentId, owner.id));
-  const [profile] = await (lock ? profileQuery.for('share') : profileQuery);
+  const now = new Date();
   const date = newsClaimDate({
     request,
     task,
     schedule,
     owner,
-    now: new Date(),
+    now,
     leaseNow: await postgresNewsClock(db),
   });
-  if (!date || !schedule || !task?.lockedUntil || !profile || profile.revision !== request.revision)
-    return null;
-  const [feedback] = await db
+  if (!date || !schedule || !task?.lockedUntil) return null;
+  const base = { date, owner, scheduleId: schedule.id, lockedUntil: task.lockedUntil };
+  const feedbackQuery = db
     .select({ rules: newsFeedback.rules })
     .from(newsFeedback)
     .where(eq(newsFeedback.agentId, owner.id));
-  const authorityHash = newsSourceAuthorityHash({
-    ...profile,
-    feedback: newsFeedbackRules.parse(feedback?.rules ?? []),
-  });
+  const [savedFeedback] = await (lock ? feedbackQuery.for('share') : feedbackQuery);
+  const feedback = newsFeedbackRules.parse(savedFeedback?.rules ?? []);
+  if (request.source === 'query') {
+    const searchScheduleQuery = db
+      .select()
+      .from(schedules)
+      .where(and(eq(schedules.agentId, owner.id), eq(schedules.name, SAVED_NEWS_SEARCH)));
+    const [searchSchedule] = await (lock ? searchScheduleQuery.for('share') : searchScheduleQuery);
+    const grant = briefingQueryGrant(searchSchedule, request, now);
+    if (!grant || !searchSchedule) return null;
+    const { from, until } = briefingQueryOccurrenceRange(searchSchedule.id, now);
+    const searchTaskQuery = db
+      .select()
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.agentId, owner.id),
+          gte(tasks.externalEventId, from),
+          lte(tasks.externalEventId, until),
+        ),
+      )
+      .orderBy(desc(tasks.externalEventId))
+      .limit(1);
+    const [searchTask] = await (lock ? searchTaskQuery.for('share') : searchTaskQuery);
+    if (!searchTask) return null;
+    const callsQuery = db
+      .select()
+      .from(toolCalls)
+      .where(eq(toolCalls.taskId, searchTask.id))
+      .limit(3);
+    const calls = await (lock ? callsQuery.for('share') : callsQuery);
+    const query = briefingQueryEvidence(grant, searchSchedule.id, searchTask, calls);
+    return query
+      ? {
+          ...base,
+          query: { ...query, feedback },
+          fence: {
+            ...request,
+            authorityHash: newsQueryAuthorityHash(query.authorityHash, feedback),
+            passkey: null,
+          },
+        }
+      : null;
+  }
+  const profileQuery = db.select().from(newsProfiles).where(eq(newsProfiles.agentId, owner.id));
+  const [profile] = await (lock ? profileQuery.for('share') : profileQuery);
+  if (!profile || profile.revision !== request.revision) return null;
+  const authorityHash = newsSourceAuthorityHash({ ...profile, feedback });
   if (!authorityHash) return null;
   const fence: NewsBriefingFence = { ...request, authorityHash, passkey: null };
-  return { fence, date, owner, scheduleId: schedule.id, lockedUntil: task.lockedUntil };
+  return { ...base, fence, query: null };
 }
 
 export async function previousPostgresNews(

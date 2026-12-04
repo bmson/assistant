@@ -16,6 +16,7 @@ import {
   listOwnerMcpConnections,
   newsSettingsService,
   newsSettingsWritesAllowed,
+  savedNewsSearchSettings,
   savedPlacesSettingsPorts,
   weeklyAuditSettings,
 } from '@/lib/server';
@@ -51,6 +52,7 @@ export default async function SettingsPage() {
     householdMailSharing,
     news,
     audit,
+    newsSearch,
   ] = await Promise.all([
     getWorkspaceSettings(),
     homeWeatherSettingsPorts()
@@ -68,6 +70,9 @@ export default async function SettingsPage() {
       .then((service) => service.view())
       .catch(() => undefined),
     weeklyAuditSettings().catch(() => null),
+    savedNewsSearchSettings()
+      .then((service) => service.view())
+      .catch(() => undefined),
   ]);
   const leaveTrip = leaveTripsEnabled(config)
     ? await leaveTripSettingsPorts()
@@ -158,7 +163,7 @@ export default async function SettingsPage() {
       <HomeWeatherForm choice={homeWeather} />
       {householdCalendarSharing}
       {householdMailSharing}
-      <NewsPanel profile={news} writable={newsSettingsWritesAllowed()} />
+      <NewsPanel profile={news} search={newsSearch} writable={newsSettingsWritesAllowed()} />
       <StandingApprovals policies={standingPolicies} />
     </PageShell>
   );

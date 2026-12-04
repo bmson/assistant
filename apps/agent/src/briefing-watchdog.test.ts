@@ -188,10 +188,10 @@ async function exercise(fixture: Fixture) {
     const scheduledAt = new Date();
     expect(await fixture.health(scheduledAt)).toMatchObject({ ok: false, state: 'stale' });
     async function dispatch(offset: number, options = deps) {
-      const due = new Date(scheduledAt.getTime() - (4 - offset) * HOUR);
       const clock = new Date(scheduledAt.getTime() + offset * 1000);
       fixture.setClock(clock);
-      await fixture.makeDue(scheduleId, due);
+      // Keep each fixture occurrence on its own current scheduler date.
+      await fixture.makeDue(scheduleId, clock);
       const [occurrence] = await runScheduleBatch(repo, 'UTC', { now: clock });
       if (!occurrence) throw new Error('Due briefing did not fire');
       expect(await runScheduleBatch(repo, 'UTC', { now: clock })).toEqual([]);
