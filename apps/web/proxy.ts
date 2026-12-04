@@ -239,7 +239,7 @@ export function proxy(request: NextRequest) {
   const securityReviewIdPath = /^\/api\/mobile\/v1\/security-reviews\/([^/]+)$/;
   if (
     path.startsWith('/api/auth/') ||
-    (path === '/api/oauth/google-calendar/callback' && request.method === 'GET') ||
+    (path === '/api/oauth/google-calendar/callback' && ['GET', 'POST'].includes(request.method)) ||
     (path === '/api/household-mail-sharing' && ['GET', 'POST'].includes(request.method)) ||
     (path === '/api/household-calendar-sharing' && ['GET', 'POST'].includes(request.method)) ||
     (path === '/api/oauth/mcp/callback' && request.method === 'GET') ||

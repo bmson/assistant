@@ -14,6 +14,7 @@ import {
   goalOccurrenceIsCurrent,
   isWeeklySignalSchedule,
   occurrenceIsCurrent,
+  RENEWAL_DIGEST_TEMPLATE_KEY,
   reactivatedBriefingTemplate,
   scheduleBatch,
   scheduleCanRun,
@@ -181,7 +182,8 @@ export function createPostgresScheduleRepository(db: Db): DigestScheduleReposito
           .set({
             enabled,
             ...(enabled ? { nextRunAt: null } : {}),
-            ...(current.seedTemplateKey === WEEKLY_REVIEW_TEMPLATE_KEY &&
+            ...((current.seedTemplateKey === RENEWAL_DIGEST_TEMPLATE_KEY ||
+              current.seedTemplateKey === WEEKLY_REVIEW_TEMPLATE_KEY) &&
             current.enabled !== enabled
               ? { lastRunAt: null }
               : {}),

@@ -25,8 +25,15 @@ import type { DocumentProcessorConfig } from '../../memory/document-processor.js
 import type { WorkspaceReader } from '../../memory/import.js';
 import type { CodeJobOutcome, ReminderSportsScoreboardReader } from '../../memory/jobs.js';
 import type { ModelRouter } from '../../model-router/router.js';
+import type { EveningCalendarReader } from '../../proactive/evening-calendar.js';
+import type { EveningDeliveryReader } from '../../proactive/evening-look-ahead.js';
 import type { ThanksgivingPackSources } from '../../proactive/thanksgiving-pack.js';
-import type { BriefingCalendarReader, CalendarEventReader } from '../briefing.js';
+import type {
+  BriefingCalendarReader,
+  BriefingHouseholdAgendaReader,
+  CalendarEventReader,
+} from '../briefing.js';
+import type { HouseholdHandoffReader } from '../household-conflict.js';
 import type { OutdoorCalendarReader, OutdoorVenueDependencies } from '../outdoor-event-weather.js';
 import type { OwnerIntent } from '../owner-intent.js';
 import type { RepairRepositoryReader } from '../self-repair.js';
@@ -94,7 +101,12 @@ export interface DispatcherPort {
 }
 
 export interface ToolContextLike {
+  householdHandoff?: {
+    revision: string;
+    current: () => Promise<{ to: string; body: string } | null>;
+  };
   taskId: string;
+  taskLeaseToken?: string | null;
   agentId: string;
   conversationId?: string;
   /** Text from the persisted admission of a direct owner dashboard chat turn. */
@@ -179,10 +191,16 @@ export interface ExecutorDeps {
   outdoorVenue?: OutdoorVenueDependencies;
   householdCalendarLink?: HouseholdCalendarConsumerLink;
   weeklyCareReader?: import('./care-read.js').WeeklyCareReader;
+  householdAgendaReader?: BriefingHouseholdAgendaReader;
+  householdHandoffReader?: HouseholdHandoffReader;
   calendarEventReader?: CalendarEventReader;
   observeCalendarDigest?: (ownerId: string, now: Date) => Promise<void>;
+  eveningCalendarReader?: EveningCalendarReader;
+  /** Supplied when the deterministic evening delivery producer is composed. */
+  eveningDeliveryReader?: EveningDeliveryReader;
   emailThreadReader?: EmailThreadHeadReader;
   repairRepositoryReader?: RepairRepositoryReader;
+  renewalDigestJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
   weeklyReconnectJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
   weeklyReviewJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
   /** True only when the active dispatcher exposes the bound cancellation tool. */

@@ -11,12 +11,15 @@ import { mapKitCredentials } from '@assistant/core/maps';
 import {
   assertPostgresInstallationOwner,
   createPostgresHouseholdCalendarConsentRepository,
+  createPostgresHouseholdHandoffRepository,
   createPostgresSavedPlacesRepository,
   createPostgresScheduleRepository,
   createPostgresWeeklySignalCollection,
 } from '@assistant/db';
 import {
+  assertFirestoreInstallationOwner,
   createFirestoreHouseholdCalendarConsentRepository,
+  createFirestoreHouseholdHandoffRepository,
   createFirestoreSavedPlacesRepository,
   createFirestoreWeeklySignalCollection,
   FirestoreScheduleRepository,
@@ -30,17 +33,21 @@ import {
   weeklyPulseAccountKey,
 } from '@assistant/persistence';
 import {
+  eveningCalendarChangesReader,
   gmailThreadHeadReader,
+  householdHandoffReader,
   isVerifiedOwnedGoogleCalendar,
   listEventsInWindow,
   readCalendarEvent,
   readWeeklyAuditCalendar,
+  selectedHouseholdAgendaReader,
 } from '@assistant/tools/modules/google';
 import { scheduledNewsReader } from './briefing-news-reader.js';
 import { calendarDigestObserver } from './calendar-change-digest.js';
 import { readOwnerWeeklyCareCoverage } from './care-coverage.js';
 import { type AgentDeps, agentServices } from './deps.js';
 import { outdoorCalendarReader } from './outdoor-calendar-reader.js';
+import { renewalDigestJob } from './renewal-digest-job.js';
 import { repairRepositoryReader } from './repair-repository.js';
 import { savedSchoolCareSources } from './saved-school-care.js';
 import { weeklyReconnectJob } from './weekly-reconnect-job.js';
@@ -153,6 +160,20 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
       complete: res.complete,
     };
   };
+  const householdCalendarPersistence =
+    deps.config.GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED &&
+    deps.config.ASSISTANT_MODULES?.some((module) => module === 'calendar' || module === 'google')
+      ? deps.persistence
+      : undefined;
+  const assertEveningCalendarOwner = async (agentId: string) => {
+    if (deps.config.PERSISTENCE_DRIVER === 'firestore') {
+      if (!deps.firestoreStore || agentId !== deps.config.FIRESTORE_AGENT_ID)
+        throw new Error('Evening Calendar owner is unavailable');
+      await assertFirestoreInstallationOwner(deps.firestoreStore, agentId);
+    } else {
+      await assertPostgresInstallationOwner(deps.db, agentId);
+    }
+  };
   return {
     db: deps.db,
     ...(accountKey &&
@@ -207,6 +228,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
     repairRepositoryReader: repairRepositoryReader(deps),
     newsBriefingReader: scheduledNewsReader(deps),
     weeklyReconnectJob: (task) => weeklyReconnectJob(deps, task, clock()),
+    renewalDigestJob: (task) => renewalDigestJob(deps, task, clock()),
     weeklyReviewJob: (task) =>
       weeklyReviewJob(
         deps,
@@ -256,6 +278,19 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
           },
         }
       : {}),
+    householdAgendaReader: householdCalendarPersistence?.googleCalendarConnection
+      ? selectedHouseholdAgendaReader(deps.config, householdCalendarPersistence)
+      : undefined,
+    householdHandoffReader:
+      householdCalendarPersistence?.googleCalendarConnection && deps.registry?.get('sms.send')
+        ? householdHandoffReader({
+            config: deps.config,
+            persistence: householdCalendarPersistence,
+            repository: deps.firestoreStore
+              ? createFirestoreHouseholdHandoffRepository(deps.firestoreStore)
+              : createPostgresHouseholdHandoffRepository(deps.db),
+          })
+        : undefined,
     thanksgivingPackSources: {
       holidayCalendarId: deps.config.ASSISTANT_HOLIDAY_CALENDAR_ID || undefined,
       schoolCalendarIds: deps.config.ASSISTANT_SCHOOL_CALENDAR_IDS,
@@ -313,6 +348,28 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
       )
         return null;
       return event;
+    },
+    eveningCalendarReader: {
+      list: async (input) => {
+        const client = calendarReadClient();
+        if (!client.configured()) return { events: [], complete: false };
+        await assertEveningCalendarOwner(input.agentId);
+        const result = await eveningCalendarChangesReader(client, deps.config.OWNER_EMAIL).list(
+          input,
+        );
+        await assertEveningCalendarOwner(input.agentId);
+        return result;
+      },
+      current: async (input) => {
+        const client = calendarReadClient();
+        if (!client.configured()) return null;
+        await assertEveningCalendarOwner(input.agentId);
+        const result = await eveningCalendarChangesReader(client, deps.config.OWNER_EMAIL).current(
+          input,
+        );
+        await assertEveningCalendarOwner(input.agentId);
+        return result;
+      },
     },
     // Under Firestore, a job that still needs PostgreSQL completes benignly
     // (a task imported or queued before its port landed) rather than failing

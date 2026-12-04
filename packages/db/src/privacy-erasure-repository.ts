@@ -7,6 +7,7 @@ import type {
 import {
   emailAttachmentCustodyCleanupIntentId,
   notificationDashboardMessageId,
+  schoolDeadlineReconciliationKey,
 } from '@assistant/persistence';
 import { and, asc, eq, gt, inArray, like, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
@@ -824,6 +825,9 @@ export function createPostgresPrivacyErasureRepository(db: Db): PrivacyErasureRe
         await tx
           .delete(maintenanceCursors)
           .where(like(maintenanceCursors.name, `memory-embedding-refresh:${agentId}:%`));
+        await tx
+          .delete(maintenanceCursors)
+          .where(eq(maintenanceCursors.name, schoolDeadlineReconciliationKey(agentId)));
         // Retain report identities and settled receipts so maintenance cannot rebuild
         // an erased report or replay an already accepted/ambiguous delivery.
         await tx

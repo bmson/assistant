@@ -14,6 +14,7 @@ import { homeWeatherSettings } from './home-weather.js';
 import { householdCalendarConsent } from './household-calendar-consent.js';
 import { householdHandoffRecord } from './household-handoff.js';
 import { householdMailConsent } from './household-mail-consent.js';
+import { isInvitationReplacement } from './invitation-signal.js';
 import {
   ownerCallGrantOperationMatchesSlot,
   parseOwnerCallGrantOperation,
@@ -24,6 +25,7 @@ import { parseContactIdentityAuthority } from './profile-contact-identity.js';
 import { isPulseCardVerdict, isPulseRatingCard } from './pulse-card-rating.js';
 import { relationshipCadencePreference } from './relationship-cadence.js';
 import { savedPlaceRecord } from './saved-places.js';
+import { isSchoolDeadlineReplacement } from './school-form-deadline.js';
 import { schoolRhythmKey, schoolRhythmRecord } from './school-rhythm.js';
 import { isDeliveryReplacement, parseSignal } from './signals.js';
 import { toolCallReceiptKeyId } from './tool-call-receipts.js';
@@ -441,10 +443,19 @@ export type MigrationRuntimeExclusionsV3 = {
   maintenanceCursorPrefixes: ['owner-editor-epoch:'];
 };
 
+export const LEAVE_TRIP_RUNTIME_TABLE = 'leave_trips';
+
+export type MigrationRuntimeExclusionsV4 = {
+  version: 4;
+  tables: [...MigrationRuntimeExclusionsV3['tables'], typeof LEAVE_TRIP_RUNTIME_TABLE];
+  maintenanceCursorPrefixes: ['owner-editor-epoch:'];
+};
+
 export type MigrationRuntimeExclusions =
   | MigrationRuntimeExclusionsV1
   | MigrationRuntimeExclusionsV2
-  | MigrationRuntimeExclusionsV3;
+  | MigrationRuntimeExclusionsV3
+  | MigrationRuntimeExclusionsV4;
 
 export const INSTALLATION_RUNTIME_EXCLUSIONS_V2: MigrationRuntimeExclusionsV2 = {
   version: 2,
@@ -455,6 +466,12 @@ export const INSTALLATION_RUNTIME_EXCLUSIONS_V2: MigrationRuntimeExclusionsV2 = 
 export const INSTALLATION_RUNTIME_EXCLUSIONS_V3: MigrationRuntimeExclusionsV3 = {
   version: 3,
   tables: [...INSTALLATION_RUNTIME_EXCLUSIONS_V2.tables, CALENDAR_DIGEST_RUNTIME_TABLE],
+  maintenanceCursorPrefixes: ['owner-editor-epoch:'],
+};
+
+export const INSTALLATION_RUNTIME_EXCLUSIONS_V4: MigrationRuntimeExclusionsV4 = {
+  version: 4,
+  tables: [...INSTALLATION_RUNTIME_EXCLUSIONS_V3.tables, LEAVE_TRIP_RUNTIME_TABLE],
   maintenanceCursorPrefixes: ['owner-editor-epoch:'],
 };
 
@@ -559,7 +576,10 @@ function validateRuntimeExclusions(value: unknown): value is MigrationRuntimeExc
           JSON.stringify(INSTALLATION_RUNTIME_EXCLUSIONS_V2.tables)) ||
       (exclusion.version === 3 &&
         JSON.stringify(exclusion.tables) ===
-          JSON.stringify(INSTALLATION_RUNTIME_EXCLUSIONS_V3.tables))) &&
+          JSON.stringify(INSTALLATION_RUNTIME_EXCLUSIONS_V3.tables)) ||
+      (exclusion.version === 4 &&
+        JSON.stringify(exclusion.tables) ===
+          JSON.stringify(INSTALLATION_RUNTIME_EXCLUSIONS_V4.tables))) &&
     Array.isArray(exclusion.maintenanceCursorPrefixes) &&
     exclusion.maintenanceCursorPrefixes.length === 1 &&
     exclusion.maintenanceCursorPrefixes[0] === 'owner-editor-epoch:'
@@ -1236,19 +1256,38 @@ export function validateMigrationReferences(
           next?.validFrom === signal.validTo &&
           (signal.kind === 'delivery'
             ? next?.kind === 'delivery' && isDeliveryReplacement(signal, next)
-            : next?.kind === 'payment' &&
-              next.agentId === signal.agentId &&
-              next.billIdentity === signal.billIdentity &&
-              next.amountMinor === signal.amountMinor &&
-              next.validFrom > signal.validFrom &&
-              JSON.stringify(next.subjectPersonIds) === JSON.stringify(signal.subjectPersonIds));
+            : signal.kind === 'school-form-deadline'
+              ? next?.kind === 'school-form-deadline' && isSchoolDeadlineReplacement(signal, next)
+              : signal.kind === 'invitation'
+                ? next?.kind === 'invitation' && isInvitationReplacement(signal, next)
+                : signal.kind === 'bill' &&
+                  next?.kind === 'payment' &&
+                  next.agentId === signal.agentId &&
+                  next.billIdentity === signal.billIdentity &&
+                  next.amountMinor === signal.amountMinor &&
+                  next.validFrom > signal.validFrom &&
+                  JSON.stringify(next.subjectPersonIds) ===
+                    JSON.stringify(signal.subjectPersonIds));
         if (!valid) throw new Error('Invalid signal migration supersession');
       }
-      if (signal.kind === 'delivery' && signal.replaces !== null) {
+      if (
+        (signal.kind === 'delivery' || signal.kind === 'school-form-deadline') &&
+        signal.replaces !== null
+      ) {
         const predecessor = linked('signals', signal.replaces);
         const prior = predecessor && portableSignal(predecessor);
-        if (prior?.kind !== 'delivery' || prior.supersededBy !== signal.id)
-          throw new Error('Invalid delivery migration predecessor');
+        if (prior?.kind !== signal.kind || prior.supersededBy !== signal.id)
+          throw new Error('Invalid mail signal migration predecessor');
+      }
+      if (signal.kind === 'invitation' && signal.replaces !== null) {
+        const predecessor = linked('signals', signal.replaces);
+        const prior = predecessor && portableSignal(predecessor);
+        if (
+          prior?.kind !== 'invitation' ||
+          prior.supersededBy !== signal.id ||
+          !isInvitationReplacement(prior, signal)
+        )
+          throw new Error('Invalid invitation migration predecessor');
       }
     }
     if (record.table === 'contacts') {

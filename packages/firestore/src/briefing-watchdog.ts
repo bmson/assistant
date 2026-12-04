@@ -8,6 +8,7 @@ import {
   type Records,
   readBriefingWatchdogRecord,
   savedBriefingMatches,
+  savedMorningStackCount,
   shouldReplaceBriefingWatchdog,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
@@ -47,7 +48,12 @@ export async function readFirestoreSavedBriefing(
   taskId: string,
   expectedMessageId?: string,
   tx?: Transaction,
-): Promise<{ messageId: string; conversationId: string; createdAt: Date } | null> {
+): Promise<{
+  messageId: string;
+  conversationId: string;
+  createdAt: Date;
+  morningStackCount?: number;
+} | null> {
   const ref = store.doc('messages', expectedMessageId ?? briefingMessageKey(taskId));
   const snapshot = await (tx ? tx.get(ref) : ref.get());
   let message = decodeRecord<Records['messages'] | undefined>(snapshot.data());
@@ -86,6 +92,7 @@ export async function readFirestoreSavedBriefing(
     messageId: message.id,
     conversationId: message.conversationId,
     createdAt: message.createdAt,
+    morningStackCount: savedMorningStackCount(message.parts),
   };
 }
 

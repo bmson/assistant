@@ -11,6 +11,7 @@ import { getMobileAccessToken, hasMobileTokenRotationCapability } from '@/lib/mo
 import {
   getWorkspaceSettings,
   homeWeatherSettingsPorts,
+  householdHandoffSettingsView,
   isMcpOAuthConfigured,
   leaveTripSettingsPorts,
   listOwnerMcpConnections,
@@ -21,8 +22,10 @@ import {
 } from '@/lib/server';
 import { projectStandingApprovalPolicy } from '@/lib/standing-approval-view';
 import { btn, Card, PageHeader, PageShell, SectionHeading } from '@/lib/ui';
+import { getSchoolDeadlineSetting, setSchoolDeadlineSetting } from './actions';
 import { HomeWeatherForm } from './home-weather-form';
 import { HouseholdCalendarSharing } from './household-calendar-sharing';
+import { HouseholdHandoffPanel } from './household-handoff-panel';
 import { HouseholdMailSharing } from './household-mail-sharing';
 import { LeaveTripPanel } from './leave-trip-panel';
 import { McpConnectionsPanel } from './mcp-connections';
@@ -46,11 +49,13 @@ export default async function SettingsPage() {
   const [
     settings,
     homeWeather,
+    householdHandoff,
     savedPlaces,
     householdCalendarSharing,
     householdMailSharing,
     news,
     audit,
+    schoolDeadlines,
   ] = await Promise.all([
     getWorkspaceSettings(),
     homeWeatherSettingsPorts()
@@ -59,6 +64,7 @@ export default async function SettingsPage() {
         return choice ? { city: choice.city, enabled: choice.enabled } : null;
       })
       .catch(() => undefined),
+    householdHandoffSettingsView().catch(() => null),
     savedPlacesSettingsPorts()
       .then(({ repository, agentId }) => repository.list(agentId))
       .catch(() => undefined),
@@ -68,6 +74,7 @@ export default async function SettingsPage() {
       .then((service) => service.view())
       .catch(() => undefined),
     weeklyAuditSettings().catch(() => null),
+    getSchoolDeadlineSetting().catch(() => undefined),
   ]);
   const leaveTrip = leaveTripsEnabled(config)
     ? await leaveTripSettingsPorts()
@@ -159,6 +166,25 @@ export default async function SettingsPage() {
       {householdCalendarSharing}
       {householdMailSharing}
       <NewsPanel profile={news} writable={newsSettingsWritesAllowed()} />
+      {householdHandoff ? <HouseholdHandoffPanel initial={householdHandoff} /> : null}
+      {schoolDeadlines !== undefined ? (
+        <section className="grid gap-3">
+          <SectionHeading title="School form reminders" />
+          <p className="text-sm text-muted">
+            Show verified school form deadlines in the Daily Briefing two days before they’re due.
+          </p>
+          <form action={setSchoolDeadlineSetting}>
+            <button
+              className={btn.outline}
+              type="submit"
+              name="schoolDeadlines"
+              value={schoolDeadlines ? 'off' : 'on'}
+            >
+              {schoolDeadlines ? 'Turn off school form reminders' : 'Turn on school form reminders'}
+            </button>
+          </form>
+        </section>
+      ) : null}
       <StandingApprovals policies={standingPolicies} />
     </PageShell>
   );

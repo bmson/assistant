@@ -171,6 +171,7 @@ export interface ExecutionPersistence {
   readonly payrollSource?: (agentId: string) => PayrollSourceRepository;
   /** Present where producers record one-tap suggestions portably. */
   readonly suggestions?: SuggestionRepository;
+  readonly readAcceptedHouseholdSuggestion?: SuggestionRepository['acceptedForTask'];
   /** Present where the `briefing.compose` job has a portable adapter. */
   readonly briefing?: BriefingRepository;
   /** Present where the `pulse.check` job has a portable adapter. */

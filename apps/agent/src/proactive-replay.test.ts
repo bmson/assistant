@@ -21,6 +21,7 @@ import {
   messages,
   postgresDeliveryNotice,
   proactiveMoments,
+  readPostgresRenewalSource,
 } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
@@ -28,6 +29,7 @@ import {
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
   firestoreDeliveryNotice,
+  readFirestoreRenewalSource,
 } from '@assistant/firestore';
 import {
   admittedBillEmailEvidence,
@@ -41,6 +43,7 @@ import {
   matchesCommitmentDueOccurrence,
   notificationLeg,
   practiceChangeFromMail,
+  prepareRenewalSignal,
   type Records,
   type SavedMessageNotificationTarget,
   type ShipmentNotificationTarget,
@@ -61,7 +64,10 @@ import {
 } from '../../../packages/modules/src/google/email-sync.js';
 import { notifyOwnerByPush } from '../../../packages/modules/src/push/channel.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+import { replayAnniversary } from './proactive-replay-anniversary.fixture.js';
 import {
+  anniversaryCalendar,
+  anniversaryCheck,
   deliveryMail,
   replayCardGrounded,
   replayCases,
@@ -143,7 +149,11 @@ describe('frozen proactive replay', () => {
         const ticks = new Map<string, ReplayTick[]>();
         const scores = () =>
           Object.values(replayCases)
-            .filter(({ id }) => id !== replayCases.delivery.id || evidence[id])
+            .filter(
+              ({ id }) =>
+                (id !== replayCases.delivery.id && id !== replayCases.anniversary.id) ||
+                evidence[id],
+            )
             .map((definition) =>
               scoreReplayCase(
                 definition,
@@ -1161,6 +1171,7 @@ describe('frozen proactive replay', () => {
           const deliveryBriefing = (
             options: { taskId?: string; trigger?: unknown } = {},
             withPhoneNews = false,
+            rankedCalendar = false,
           ) =>
             runBriefing(
               {
@@ -1170,10 +1181,25 @@ describe('frozen proactive replay', () => {
                   ? {
                       calendarReader: async () => ({
                         complete: true,
-                        events: [
-                          { eventId: 'class', summary: 'Fictional ceramics class', offset: 120 },
-                          { eventId: 'visit', summary: 'Fictional library visit', offset: 150 },
-                        ].map(({ offset, ...event }) => ({
+                        events: (rankedCalendar
+                          ? Array.from({ length: 7 }, (_, index) => ({
+                              eventId: 'occupied-' + index,
+                              summary: 'Fictional on-site appointment ' + index,
+                              offset: 90 + index * 20,
+                              calendarId: 'fictional-calendar',
+                              status: 'confirmed' as const,
+                              location: 'Fictional civic center',
+                              organizerEmail: 'appointments@fictional-venue.example',
+                            }))
+                          : [
+                              {
+                                eventId: 'class',
+                                summary: 'Fictional ceramics class',
+                                offset: 120,
+                              },
+                              { eventId: 'visit', summary: 'Fictional library visit', offset: 150 },
+                            ]
+                        ).map(({ offset, ...event }) => ({
                           ...event,
                           start: new Date(clock.getTime() + offset * 60_000).toISOString(),
                           end: new Date(clock.getTime() + (offset + 60) * 60_000).toISOString(),
@@ -1301,6 +1327,7 @@ describe('frozen proactive replay', () => {
             outcome: { kind: 'delivered' },
             pinged: true,
             calendarConflicts: 1,
+            morningStackCount: 1,
           });
           expect((await deliveryBriefing(invocation, true)).outcome).toEqual(
             scheduledBriefing.outcome,
@@ -1896,6 +1923,71 @@ describe('frozen proactive replay', () => {
             );
           }
 
+          // A single source can survive in the briefing summary while its
+          // action card falls below the morning stack's seven visible slots.
+          const overflowMail = await admitDeliveryMail(
+            {
+              ...deliveryMail.original,
+              date: '2026-12-16',
+              receivedAt: '2026-12-16T15:00:00.000Z',
+              body: 'Store delivery SYN-DELIVERY-OVERFLOW is scheduled for 2026-12-16.',
+            },
+            'briefing-delivery-overflow',
+          );
+          clock = new Date('2026-12-16T15:45:00.000Z');
+          const overflowOccurrences = await runScheduleBatch(scheduler, owner.timezone, {
+            now: clock,
+          });
+          const overflowTasks = await Promise.all(
+            overflowOccurrences
+              .filter(({ schedule }) => schedule === DAILY_BRIEFING)
+              .map(({ taskId }) => persistence.tasks.getTask(taskId)),
+          );
+          const overflowTask = overflowTasks.find((task) => task?.agentId === agentId);
+          if (!overflowTask) throw new Error('Missing overflow briefing occurrence');
+          const overflowOptions = { taskId: overflowTask.id, trigger: overflowTask.trigger };
+          const beforeOverflow = shipmentPushes.length;
+          const overflow = await deliveryBriefing(overflowOptions, true, true);
+          expect(overflow).toMatchObject({ delivered: true, pinged: true, morningStackCount: 7 });
+          expect(overflow.calendarConflicts).toBeGreaterThan(0);
+          if (overflow.outcome?.kind !== 'delivered')
+            throw new Error('Missing overflow briefing receipt');
+          const overflowParts = await readMessageParts(overflow.outcome.messageId);
+          expect(JSON.stringify(overflowParts)).toContain('Other deliveries today');
+          expect(JSON.stringify(overflowParts)).toContain('SYN-DELIVERY-OVERFLOW');
+          expect(JSON.stringify(overflowParts)).not.toContain(
+            'delivery-today:' + overflowMail.channelMessageId,
+          );
+          expect(shipmentPushes).toHaveLength(beforeOverflow + 1);
+          const overflowPush = JSON.parse(shipmentPushes[beforeOverflow] ?? 'null');
+          expect(overflowPush).toMatchObject({
+            aps: {
+              category: 'ASSISTANT_UPDATE',
+              alert: { body: expect.stringContaining('calendar conflict') },
+            },
+            route: 'chat',
+            agentId,
+            messageId: overflow.outcome.messageId,
+            messageKind: 'briefing',
+          });
+          expect(overflowPush.shipmentCardId).toBeUndefined();
+          expect(overflowPush.snoozeOperationId).toBeUndefined();
+          expect(
+            await getChatConversationView(chat, overflowPush.conversationId, {
+              now: clock,
+              savedMessageTarget: {
+                kind: 'briefing',
+                agentId,
+                conversationId: overflowPush.conversationId,
+                messageId: overflow.outcome.messageId,
+              },
+            }),
+          ).toMatchObject({ notificationMessageId: overflow.outcome.messageId });
+          expect((await deliveryBriefing(overflowOptions, true, true)).outcome).toEqual(
+            overflow.outcome,
+          );
+          expect(shipmentPushes).toHaveLength(beforeOverflow + 1);
+
           const scored = scores();
           expect(scored.filter(({ passed, id }) => !passed && id !== billLeadCase)).toEqual([]);
           expect(scoreReplayKinds(scored.filter(({ id }) => id === cancellationId))).toMatchObject([
@@ -1929,6 +2021,237 @@ describe('frozen proactive replay', () => {
               ].map((tick) => ({ tick, observations: 1, violations: 0 })),
             },
           ]);
+          // Confirm the anniversary before the renewal control adds a second synthetic owner.
+          clock = new Date(anniversaryCalendar.now);
+          const noticesBeforeAnniversary = await countOwnerNotices();
+          const pushesBeforeAnniversary = notifyOwner.mock.calls.length;
+          const momentsBeforeAnniversary = (await readLedger()).length;
+          evidence[replayCases.anniversary.id] = {
+            ...(await replayAnniversary(db, store, agentId, clock)),
+            newMomentCount: (await readLedger()).length - momentsBeforeAnniversary,
+          };
+          ticks.set(replayCases.anniversary.id, [
+            {
+              name: anniversaryCheck,
+              elapsedMinutes: 0,
+              candidates: null,
+              selected: null,
+              reason: 'data check only',
+              moments: [],
+              ownerNotices: (await countOwnerNotices()) - noticesBeforeAnniversary,
+              pushSinkCalls: notifyOwner.mock.calls.length - pushesBeforeAnniversary,
+              pushAcknowledged: false,
+            },
+          ]);
+
+          clock = new Date('2026-12-02T13:00:00Z');
+          const renewalIssuer = 'subscriptions@example.test';
+          known.set(renewalIssuer, 'known');
+          const admitRenewal = async (body: string) => {
+            const id = randomUUID();
+            fixtureMail.set(id, {
+              threadId: `renewal-${id}`,
+              from: renewalIssuer,
+              subject: 'Subscription update',
+              body,
+              at: clock,
+            });
+            expect(await acceptMail(id)).toBe('triaged');
+            const row = await readIngest(`gmail:${id}`);
+            expect(emailIngestReadable(row)).toBe(true);
+            expect(row).toMatchObject({
+              authenticated: true,
+              ingestMode: 'direct',
+              fromEmail: renewalIssuer,
+              admittedSourceKind: 'message',
+              billEvidence: null,
+            });
+            if (!row.admittedSourceId) throw new Error('Missing renewal source');
+            return { id, sourceId: row.admittedSourceId };
+          };
+
+          const subscriptionLine = 'Subscription ID: SYN-DOMAIN-01.';
+          const statementLine = 'Statement dated Dec 1, 2026.';
+          const effectiveLine = 'The new price takes effect on\n1 January 2027.';
+          const renewalLine = 'Your subscription will renew on January 15, 2027.';
+          const changeLine =
+            'Your annual renewal price will increase\nfrom USD 12.00 to USD 15.00.';
+          const changeBody = [
+            `${subscriptionLine} ${statementLine}`,
+            effectiveLine,
+            renewalLine,
+            changeLine,
+          ].join('\n');
+          const changedPrice = await admitRenewal(changeBody);
+          expect(await acceptMail(changedPrice.id)).toBe('skipped');
+          const currentFixture = fixtureMail.get(changedPrice.id);
+          if (!currentFixture) throw new Error('Missing renewal mail fixture');
+          const changedBody = changeBody.replace('15.00', '95.00');
+          fixtureMail.set(changedPrice.id, { ...currentFixture, body: changedBody });
+          expect(await acceptMail(changedPrice.id)).toBe('skipped');
+          const renewalIngest = await readIngest(`gmail:${changedPrice.id}`);
+          expect(renewalIngest.admittedSourceId).toBe(changedPrice.sourceId);
+          expect(
+            prepareRenewalSignal(renewalIngest, changedBody, changedPrice.sourceId),
+          ).toBeNull();
+
+          const plainReference = 'Subscription reference: SYN-STORAGE-02';
+          const plainDate = 'Next renewal: 2027-01-16';
+          const plainRenewal = await admitRenewal(`${plainReference}\n${plainDate}`);
+          await admitRenewal(
+            'Subscription ID: SYN-STATEMENT-03.\nStatement date: 2026-12-01.\nBalance: USD 38.00.',
+          );
+          await admitRenewal(`Subscription ID: SYN-QUOTED-04.\n> ${renewalLine}`);
+          await admitRenewal(
+            'Subscription ID: SYN-CONFLICT-05.\nRenewal date: 2027-01-15.\nYour subscription renews on 2027-01-16.',
+          );
+          const incomparable = await admitRenewal(
+            'Subscription ID: SYN-PRICE-06.\nRenewal date: 2027-01-17.\nPrice changes from USD 9.00 to USD 10.50.',
+          );
+
+          const onlyPrice = await admitRenewal(
+            'Subscription ID: SYN-RATE-07.\nYour subscription renews on 18 Jan 2027.\nAnnual renewal price: US$18.00.',
+          );
+
+          // A fresh producer only knows the owner and the requested renewal window.
+          const renewalReader = store
+            ? createFirestoreSignalRepository(store)
+            : createPostgresSignalRepository(db);
+          const renewalScope = { agentId, kind: 'renewal' as const, asOf: clock };
+          const renewalWindow = {
+            from: new Date('2027-01-15T00:00:00Z'),
+            to: new Date('2027-01-16T00:00:00Z'),
+          };
+          const changed = await renewalReader.list({ ...renewalScope, ...renewalWindow });
+          expect(changed).toHaveLength(1);
+          const [firstRenewal] = changed;
+          if (firstRenewal?.kind !== 'renewal') throw new Error('Missing typed renewal');
+          expect(firstRenewal).toMatchObject({
+            agentId,
+            subjectPersonIds: [agentId],
+            kind: 'renewal',
+            issuer: renewalIssuer,
+            subscriptionReference: 'SYN-DOMAIN-01',
+            statementDate: '2026-12-01',
+            effectiveDate: '2027-01-01',
+            renewalDate: '2027-01-15',
+            at: renewalWindow.from.toISOString(),
+            previousAmountMinor: 1200,
+            newAmountMinor: 1500,
+            amountChangeMinor: 300,
+            currency: 'USD',
+            cadence: 'year',
+            sourceRefs: [{ kind: 'email', id: changedPrice.sourceId }],
+            evidence: {
+              subscriptionReference: subscriptionLine,
+              statementDate: statementLine,
+              effectiveDate: effectiveLine,
+              renewalDate: renewalLine,
+              priceChange: changeLine,
+              renewalPrice: null,
+              cadence: changeLine,
+            },
+          });
+          const savedRenewalSource = store
+            ? (await store.doc('messages', firstRenewal.sourceRefs[0].id).get()).data()
+            : (
+                await db
+                  .select()
+                  .from(messages)
+                  .where(eq(messages.id, firstRenewal.sourceRefs[0].id))
+              )[0];
+          expect(savedRenewalSource).toMatchObject({
+            channelMessageId: `gmail:${changedPrice.id}`,
+            parts: [{ type: 'text', text: changeBody }],
+          });
+          expect(
+            await renewalReader.list({
+              ...renewalScope,
+              from: new Date('2026-12-01T00:00:00Z'),
+              to: new Date('2026-12-02T00:00:00Z'),
+            }),
+          ).toEqual([]);
+          expect(await renewalReader.list(renewalScope)).toMatchObject([
+            { id: firstRenewal.id },
+            {
+              subscriptionReference: 'SYN-STORAGE-02',
+              sourceRefs: [{ kind: 'email', id: plainRenewal.sourceId }],
+              renewalDate: '2027-01-16',
+              statementDate: null,
+              effectiveDate: null,
+              previousAmountMinor: null,
+              newAmountMinor: null,
+              amountChangeMinor: null,
+              currency: null,
+              cadence: null,
+              evidence: {
+                subscriptionReference: plainReference,
+                renewalDate: plainDate,
+                statementDate: null,
+                effectiveDate: null,
+                priceChange: null,
+                renewalPrice: null,
+                cadence: null,
+              },
+            },
+            {
+              subscriptionReference: 'SYN-PRICE-06',
+              sourceRefs: [{ kind: 'email', id: incomparable.sourceId }],
+              renewalDate: '2027-01-17',
+              previousAmountMinor: 900,
+              newAmountMinor: 1050,
+              amountChangeMinor: null,
+              currency: 'USD',
+              cadence: null,
+            },
+            {
+              subscriptionReference: 'SYN-RATE-07',
+              sourceRefs: [{ kind: 'email', id: onlyPrice.sourceId }],
+              renewalDate: '2027-01-18',
+              previousAmountMinor: null,
+              newAmountMinor: 1800,
+              amountChangeMinor: null,
+              currency: 'USD',
+              cadence: 'year',
+              evidence: { renewalPrice: 'Annual renewal price: US$18.00.' },
+            },
+          ]);
+          const otherOwnerId = randomUUID();
+          const otherOwner = {
+            ...owner,
+            id: otherOwnerId,
+            email: `other-renewal-owner-${otherOwnerId}@example.test`,
+            workspacePrefix: `replay/${otherOwnerId}`,
+          };
+          if (store) await store.doc('agents', otherOwner.id).set(encodeRecord(otherOwner));
+          else await db.insert(agents).values(otherOwner);
+          expect(await renewalReader.list({ ...renewalScope, agentId: otherOwner.id })).toEqual([]);
+          expect(await renewalReader.get(otherOwner.id, firstRenewal.id)).toBeNull();
+          const sourceConversation = savedRenewalSource?.conversationId;
+          if (typeof sourceConversation !== 'string')
+            throw new Error('Missing source conversation');
+          const sourceRead = (id: string) =>
+            store
+              ? readFirestoreRenewalSource(store, id, changedPrice.sourceId)
+              : readPostgresRenewalSource(db, id, changedPrice.sourceId);
+          expect(await sourceRead(agentId)).toEqual({
+            agentId,
+            id: changedPrice.sourceId,
+            issuer: renewalIssuer,
+            providerMessageId: changedPrice.id,
+          });
+          expect(await sourceRead(otherOwner.id)).toBeNull();
+          // Simulate a trust correction on the canonical ingest, retaining the historical fact.
+          if (store) {
+            await store.doc('emailIngest', renewalIngest.id).update({ authenticated: false });
+          } else {
+            await db
+              .update(emailIngest)
+              .set({ authenticated: false })
+              .where(eq(emailIngest.id, renewalIngest.id));
+          }
+          expect(await sourceRead(agentId)).toBeNull();
+          expect(await renewalReader.get(agentId, firstRenewal.id)).toEqual(firstRenewal);
         } finally {
           try {
             writeReplayEvidence(driver, scores());

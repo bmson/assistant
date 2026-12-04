@@ -122,6 +122,60 @@ describe('notification chat read', () => {
     ).toBeNull();
   });
 
+  it('does not open a gift-only briefing after its private suggestion becomes unavailable', async () => {
+    const messageId = '00000000-0000-4000-8000-000000000041';
+    const agentId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const saved = row(
+      messageId,
+      '',
+      [
+        { type: 'data-card', data: { kind: 'briefing', id: 'fixture-briefing', sections: [] } },
+        {
+          type: 'data-birthday-gift-idea',
+          data: {
+            contactId: '00000000-0000-4000-8000-000000000043',
+            occasionId: '00000000-0000-4000-8000-000000000044',
+            memoryId: '00000000-0000-4000-8000-000000000045',
+            birthday: '2026-12-05',
+            due: '2026-12-01',
+            contentHash: 'a'.repeat(64),
+          },
+        },
+      ],
+      '2026-12-01T09:00:00Z',
+    );
+    const sibling = row(
+      '00000000-0000-4000-8000-000000000042',
+      'Unrelated newer row',
+      [],
+      '2026-12-02T09:00:00Z',
+    );
+    const { store } = hydrationStore();
+    Object.assign(store, {
+      getConversation: vi.fn().mockResolvedValue({ id: saved.conversationId, isPrimary: false }),
+      markConversationRead: vi.fn(),
+      listMessages: vi.fn().mockResolvedValue({ messages: [sibling], hasMore: true }),
+      listMessagesByIds: vi.fn().mockResolvedValue([saved]),
+      resolveBirthdayGift: vi
+        .fn()
+        .mockResolvedValueOnce({ name: 'Alex', idea: 'A red notebook', timeZone: 'UTC' })
+        .mockResolvedValueOnce(null),
+      countActiveTasks: vi.fn().mockResolvedValue(0),
+      listEnabledModels: vi.fn().mockResolvedValue([]),
+    });
+    const open = () =>
+      getChatConversationView(store, saved.conversationId, {
+        savedMessageTarget: {
+          kind: 'briefing',
+          messageId,
+          agentId,
+          conversationId: saved.conversationId,
+        },
+      });
+    expect((await open())?.notificationMessageId).toBe(messageId);
+    expect(await open()).toBeNull();
+  });
+
   it.each([
     { category: 'email', cardId: 'mail-action:fictional-library', commitmentKey: undefined },
     {

@@ -1,6 +1,7 @@
 import {
   DAILY_BRIEFING,
   type GoalOccurrenceGuard,
+  isBuiltInTomorrowCheck,
   isCareLeadSchedule,
   isWeeklyReviewSchedule,
   REPAIR_POLL_INTERVAL_MS,
@@ -8,6 +9,7 @@ import {
   type ScheduleRepository,
   scheduleBatch,
   scheduleCanRun,
+  TOMORROW_CHECK_SCHEDULE,
 } from '@assistant/persistence';
 import { InboundEventSchema } from '../events.js';
 import { isCodeJobEnabled } from '../memory/jobs.js';
@@ -151,6 +153,9 @@ export async function runScheduleBatch(
             ...(template.reminderKind ? { reminderKind: template.reminderKind } : {}),
             ...(template.reminderEventDependency
               ? { reminderEventDependency: template.reminderEventDependency }
+              : {}),
+            ...(row.name === TOMORROW_CHECK_SCHEDULE.name
+              ? { eveningCommitmentCheck: isBuiltInTomorrowCheck(row.name, row.taskTemplate) }
               : {}),
             scheduleId: row.id,
             occurrenceId: `schedule:${row.id}:${row.nextRunAt.toISOString()}`,

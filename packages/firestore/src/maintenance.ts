@@ -6,6 +6,7 @@ import {
   type ExpiredDataCounts,
   type MaintenanceRepository,
   PAYROLL_NOTICE_PART,
+  RENEWAL_DIGEST_MESSAGE_PART,
   type Records,
   snapshotEmbeddingSpace,
   toolCallReceiptKeysForReceipt,
@@ -286,7 +287,11 @@ export class FirestoreMaintenanceRepository implements MaintenanceRepository {
         (row.role === 'user' || row.role === 'assistant') &&
         typeof row.text === 'string' &&
         !(
-          Array.isArray(row.parts) && row.parts.some((part) => part?.type === PAYROLL_NOTICE_PART)
+          Array.isArray(row.parts) &&
+          row.parts.some(
+            (part) =>
+              part?.type === PAYROLL_NOTICE_PART || part?.type === RENEWAL_DIGEST_MESSAGE_PART,
+          )
         ) &&
         !(
           typeof row.channelMessageId === 'string' &&

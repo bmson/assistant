@@ -17,8 +17,8 @@ final class HouseholdCalendarUITests: XCTestCase {
         household.tap()
         let remaining = app.staticTexts["household-calendar-remaining"]
         func expectCount(_ label: String) {
-            let predicate = NSPredicate(format: "exists == true AND label == %@", label)
-            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: remaining)], timeout: 5), .completed)
+            XCTAssertTrue(remaining.wait(for: \.label, toEqual: label, timeout: 5),
+                          "Expected the calendar classification summary to show \(label).")
         }
         func reveal(_ element: XCUIElement, scrollingUp: Bool = true) {
             for _ in 0..<5 {

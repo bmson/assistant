@@ -7,7 +7,10 @@ import {
 import {
   CARE_LEAD_SCHEDULE,
   PROACTIVE_AWARENESS_SCHEDULE,
+  RENEWAL_DIGEST_SCHEDULE,
+  RENEWAL_DIGEST_TEMPLATE_KEY,
   type Records,
+  WEATHER_IMPACT_EVENING_SCHEDULE,
   WEEKLY_RECONNECT_SCHEDULE,
   WEEKLY_RECONNECT_TEMPLATE_KEY,
   WEEKLY_REVIEW_SCHEDULE,
@@ -24,6 +27,22 @@ export async function ensureAwarenessSchedule(
     enabled: true,
     key: `assistant.schedule.${PROACTIVE_AWARENESS_SCHEDULE.name}`,
     now,
+  });
+}
+
+export function ensureWeatherImpactSchedule(store: InstallationStore, agentId: string, now: Date) {
+  return ensureSeededSchedule(store, agentId, WEATHER_IMPACT_EVENING_SCHEDULE, {
+    enabled: true,
+    key: `assistant.schedule.${WEATHER_IMPACT_EVENING_SCHEDULE.name}`,
+    now,
+  });
+}
+
+export function ensureRenewalDigestSchedule(store: InstallationStore, agentId: string) {
+  return ensureSeededSchedule(store, agentId, RENEWAL_DIGEST_SCHEDULE, {
+    enabled: false,
+    key: RENEWAL_DIGEST_TEMPLATE_KEY,
+    now: store.now(),
   });
 }
 
@@ -67,7 +86,7 @@ async function ensureSeededSchedule(
     await assertPrivacyErasureInactiveInTransaction(tx, store, agentId);
     const owner = await tx.get(store.doc('agents', agentId));
     if (!owner.exists || owner.get('id') !== agentId)
-      throw new Error('Awareness schedule owner is missing');
+      throw new Error('Seeded schedule owner is missing');
     const previous = await tx.get(
       store
         .collection('schedules')

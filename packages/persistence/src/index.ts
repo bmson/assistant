@@ -12,6 +12,8 @@ export * from './assistant-health.js';
 export * from './audit-investigation.js';
 export * from './autonomy-grant.js';
 export * from './bill-email-evidence.js';
+export * from './birthday-age.js';
+export * from './birthday-gift-idea.js';
 export * from './briefing.js';
 export * from './budget-caps.js';
 export * from './builtin-tools.js';
@@ -43,6 +45,7 @@ export * from './commitment-maintenance.js';
 export * from './commitment-resolution.js';
 export * from './commitment-snooze.js';
 export * from './consolidation-temporal.js';
+export * from './contact-alias-chat.js';
 export * from './contact-names.js';
 export * from './contracts.js';
 export * from './conversation-memory-retention.js';
@@ -84,6 +87,7 @@ export * from './embedding.js';
 export * from './estimated-cost-approval.js';
 export * from './estimated-cost-baseline-provision.js';
 export * from './estimated-cost-card-identity.js';
+export * from './evening-look-ahead.js';
 export * from './exact-timestamp.js';
 export * from './execution.js';
 export * from './execution-context.js';
@@ -98,6 +102,7 @@ export * from './google-calendar-connection.js';
 export * from './graph-curiosity.js';
 export * from './graph-date-backfill.js';
 export * from './graph-recall.js';
+export * from './grounded-bill.js';
 export * from './history-recall.js';
 export * from './home-weather.js';
 export * from './household-calendar-consent.js';
@@ -105,6 +110,25 @@ export * from './household-handoff.js';
 export * from './household-mail-consent.js';
 export * from './import-jobs.js';
 export * from './import-overview.js';
+export {
+  extractInvitationEvidence,
+  type InvitationAdmission,
+  invitationMessageId,
+  invitationReplyStatus,
+  singleInvitationAddress,
+} from './invitation-email.js';
+export * from './invitation-reminder.js';
+export {
+  type InvitationResponseCheckpoint,
+  type InvitationResponseReadback,
+  type InvitationResponseReply,
+  type InvitationSignal,
+  invitationProviderSource,
+  isInvitationReplacement,
+  planInvitationAdmission,
+  planInvitationResponse,
+  prepareInvitationObservation,
+} from './invitation-signal.js';
 export * from './knowledge-assertions.js';
 export * from './knowledge-graph-curation.js';
 export * from './knowledge-graph-sync.js';
@@ -116,6 +140,7 @@ export * from './mcp-oauth.js';
 export * from './memory-consolidation.js';
 export * from './memory-embedding-refresh.js';
 export * from './memory-extraction.js';
+export * from './memory-forget-chat.js';
 export * from './memory-supersede.js';
 export * from './memory-tools.js';
 export * from './migration.js';
@@ -141,6 +166,7 @@ export * from './owner-call-grant-scope-fingerprint.js';
 export * from './owner-call-operation-receipt.js';
 export * from './owner-call-operations.js';
 export * from './owner-card-compilation.js';
+export * from './owner-chat-write.js';
 export * from './owner-context.js';
 export * from './owner-editor.js';
 export * from './owner-editor-identity.js';
@@ -176,15 +202,18 @@ export * from './profile-people-command.js';
 export * from './profile-people-read.js';
 export * from './pulse.js';
 export * from './pulse-card-rating.js';
+export * from './pulse-deliveries.js';
 export * from './pulse-kind-preferences.js';
 export * from './pulse-mail-feedback.js';
 export * from './pulse-mail-resolution.js';
+export * from './pulse-plan-review-dismissals.js';
 export * from './recall-feedback.js';
 export * from './recall-metrics.js';
 export * from './recall-surfacing.js';
 export * from './records.js';
 export * from './relationship-cadence.js';
 export * from './reminders.js';
+export * from './renewal-schedule.js';
 export { repairPathBlocked } from './repair-guard.js';
 export * from './repair-outcome.js';
 export * from './rescheduled-delivery.js';
@@ -193,6 +222,15 @@ export * from './research-assignment-repository.js';
 export * from './saved-places.js';
 export * from './schedule-retirement.js';
 export * from './schedules.js';
+export * from './school-deadline-reconciliation.js';
+export * from './school-deadline-reminder.js';
+export {
+  admittedSchoolDeadlineDate,
+  planSchoolDeadlineAdmission,
+  prepareSchoolDeadline,
+  type SchoolDeadlineSignal,
+} from './school-form-deadline.js';
+export { extractSchoolFormDeadline } from './school-form-extraction.js';
 export * from './school-rhythm.js';
 export * from './security-incidents.js';
 export * from './self-improvement.js';

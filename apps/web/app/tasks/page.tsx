@@ -14,6 +14,7 @@ import { requireOwner } from '@/auth';
 import { formatUsd, relativeTime, stripMarkdown, truncate } from '@/lib/format';
 import { getEmailObligationRepository } from '@/lib/server';
 import {
+  getActivityPlanReviewDismissals,
   getActivityPulseCardRatings,
   getActivityPulseDeliveries,
   getActivityPulsePhoneHolds,
@@ -96,14 +97,20 @@ export default async function TasksPage({
     ? (rawFilter as ActivityFilter)
     : 'all';
   const now = new Date();
-  const showPulseDeliveries = !archived && filter === 'all';
-  const [{ items: rows, archivedCount }, pulseDeliveries, pulsePhoneHolds, pulseCardRatings] =
-    await Promise.all([
-      listTaskActivity({ archived, filter }),
-      showPulseDeliveries ? getActivityPulseDeliveries(now) : null,
-      showPulseDeliveries ? getActivityPulsePhoneHolds(now) : null,
-      showPulseDeliveries ? getActivityPulseCardRatings(now) : null,
-    ]);
+  const showPulseActivity = !archived && filter === 'all';
+  const [
+    { items: rows, archivedCount },
+    planReview,
+    pulseDeliveries,
+    pulsePhoneHolds,
+    pulseCardRatings,
+  ] = await Promise.all([
+    listTaskActivity({ archived, filter }),
+    showPulseActivity ? getActivityPlanReviewDismissals(now) : null,
+    showPulseActivity ? getActivityPulseDeliveries(now) : null,
+    showPulseActivity ? getActivityPulsePhoneHolds(now) : null,
+    showPulseActivity ? getActivityPulseCardRatings(now) : null,
+  ]);
   const reviewOwnerId =
     !archived && (filter === 'all' || filter === 'needs-you')
       ? (await getEmailObligationRepository().mailbox()).agentId
@@ -161,34 +168,37 @@ export default async function TasksPage({
 
       {reviewOwnerId ? <SecurityNoticeReview key={reviewOwnerId} ownerId={reviewOwnerId} /> : null}
 
-      {showPulseDeliveries ? (
-        <section aria-labelledby="pulse-deliveries" className={`${cardShellClass} mt-6 p-4 sm:p-5`}>
-          <h2 id="pulse-deliveries" className="text-lg font-semibold text-strong">
-            Pulse deliveries
+      {showPulseActivity ? (
+        <section aria-labelledby="pulse-deliveries" className={`${cardShellClass} mt-6 p-4`}>
+          <h2 id="pulse-deliveries" className="text-base font-semibold text-strong">
+            Pulse in-app deliveries
           </h2>
-          {pulseDeliveries ? (
+          {pulseDeliveries === null ? (
+            <p className="mt-1 text-sm text-muted">Pulse delivery counts are unavailable.</p>
+          ) : (
             <>
               <p className="mt-1 text-sm text-muted">
-                {pulseDeliveries.total} recorded{' '}
-                {pulseDeliveries.total === 1 ? 'delivery' : 'deliveries'} in the last 24 hours.
+                {pulseDeliveries.delivered} {pulseDeliveries.delivered === 1 ? 'card' : 'cards'}{' '}
+                with a saved Chat notice in the last 24 hours.
               </p>
-              {pulseDeliveries.byKind.length > 0 ? (
-                <dl className="mt-3 grid gap-x-6 gap-y-1 sm:grid-cols-2">
-                  {pulseDeliveries.byKind.map(({ label, count }) => (
-                    <div key={label} className="flex justify-between gap-3 text-sm text-strong">
-                      <dt>{label}</dt>
-                      <dd className="tabular-nums">{count}</dd>
-                    </div>
-                  ))}
-                </dl>
+              {pulseDeliveries.recordOnly > 0 ? (
+                <p className="mt-1 text-sm text-muted">
+                  {pulseDeliveries.recordOnly} additional{' '}
+                  {pulseDeliveries.recordOnly === 1 ? 'record' : 'records'} without a verified Chat
+                  notice.
+                </p>
               ) : null}
-              <p className="mt-3 text-sm text-muted">
-                Each Pulse occurrence counts once. Historical records may lack a retained chat
-                message. Phone alerts are tracked separately.
-              </p>
+              {pulseDeliveries.byKind.length > 0 ? (
+                <ul className="mt-3 grid gap-1 text-sm text-strong sm:grid-cols-2">
+                  {pulseDeliveries.byKind.map(({ label, delivered, recordOnly }) => (
+                    <li key={label}>
+                      {label} · {delivered} delivered
+                      {recordOnly > 0 ? ` · ${recordOnly} record-only` : null}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
             </>
-          ) : (
-            <p className="mt-1 text-sm text-muted">Pulse delivery counts are unavailable.</p>
           )}
           <section aria-labelledby="pulse-phone-holds" className="mt-4 border-t border-edge pt-4">
             <h3 id="pulse-phone-holds" className="font-semibold text-strong">
@@ -224,7 +234,7 @@ export default async function TasksPage({
           </section>
         </section>
       ) : null}
-      {showPulseDeliveries ? (
+      {showPulseActivity ? (
         <section
           aria-labelledby="pulse-card-usefulness"
           className={`${cardShellClass} mt-6 p-4 sm:p-5`}
@@ -268,6 +278,21 @@ export default async function TasksPage({
           ) : (
             <p className="mt-1 text-sm text-muted">Pulse card ratings are unavailable.</p>
           )}
+        </section>
+      ) : null}
+
+      {showPulseActivity ? (
+        <section aria-labelledby="plan-review-suggestions" className={`${cardShellClass} mt-6 p-4`}>
+          <h2 id="plan-review-suggestions" className="text-base font-semibold text-strong">
+            Plan needs review suggestions
+          </h2>
+          <p className="mt-1 text-sm text-muted">
+            {planReview === null
+              ? 'Dismissal counts are unavailable.'
+              : planReview.eligible === 0
+                ? 'No linked suggestions in the last 24 hours.'
+                : `${planReview.dismissed} of ${planReview.eligible} dismissed among linked suggestions on cards delivered in the last 24 hours.`}
+          </p>
         </section>
       ) : null}
 

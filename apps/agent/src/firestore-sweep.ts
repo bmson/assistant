@@ -33,6 +33,8 @@ import {
 import {
   ensureAwarenessSchedule,
   ensureCareLeadSchedule,
+  ensureRenewalDigestSchedule,
+  ensureWeatherImpactSchedule,
   ensureWeeklyReconnectSchedule,
   ensureWeeklyReviewSchedule,
 } from './awareness-schedule.js';
@@ -152,7 +154,7 @@ export async function runFirestoreSweep(
     ),
     awarenessSchedulesCreated: timezone
       ? await step('ensureAwarenessSchedule', () =>
-          ensureAwarenessSchedule(store, deps.config.FIRESTORE_AGENT_ID, new Date()),
+          ensureAwarenessSchedule(store, deps.config.FIRESTORE_AGENT_ID, startedAt),
         )
       : 0,
     schedulesFired: await step('runDueSchedules', async () => {
@@ -166,6 +168,13 @@ export async function runFirestoreSweep(
       await step('ensureWeeklyReconnectSchedule', () =>
         ensureWeeklyReconnectSchedule(store, deps.config.FIRESTORE_AGENT_ID, startedAt),
       );
+      if (isCodeJobEnabled('weather-impact.evening'))
+        await step('ensureWeatherImpactSchedule', () =>
+          ensureWeatherImpactSchedule(store, deps.config.FIRESTORE_AGENT_ID, startedAt),
+        );
+      await step('ensureRenewalDigestSchedule', () =>
+        ensureRenewalDigestSchedule(store, deps.config.FIRESTORE_AGENT_ID),
+      );
       await step('ensureWeeklyReviewSchedule', () =>
         ensureWeeklyReviewSchedule(store, deps.config.FIRESTORE_AGENT_ID, startedAt),
       );
@@ -177,7 +186,7 @@ export async function runFirestoreSweep(
       await step('updateDefaultHealthMonitorCadence', async () => {
         await scheduleRepository.updateDefaultHealthMonitorCadence(
           deps.config.FIRESTORE_AGENT_ID,
-          nextRun(ASSISTANT_HEALTH_MONITOR_SCHEDULE.cron, timezone, new Date()),
+          nextRun(ASSISTANT_HEALTH_MONITOR_SCHEDULE.cron, timezone, startedAt),
         );
         return 0;
       });
@@ -193,6 +202,7 @@ export async function runFirestoreSweep(
       if (isCodeJobEnabled('briefing.compose') && !firestoreCodeJobUnavailable('briefing.compose'))
         await scheduleRepository.retireDefaultMorningBrief(deps.config.FIRESTORE_AGENT_ID);
       const fired = await runDueSchedules(scheduleRepository, timezone, {
+        now: startedAt,
         // SQL-only jobs advance their schedule without creating a task.
         isJobEnabled: (job) => isCodeJobEnabled(job) && !firestoreCodeJobUnavailable(job),
         // Goal sessions pass the same gate as PostgreSQL. A goal whose state

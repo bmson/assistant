@@ -8,11 +8,15 @@ import {
   householdHandoffAfterTransfer,
   INSTALLATION_RUNTIME_EXCLUSIONS_V2,
   INSTALLATION_RUNTIME_EXCLUSIONS_V3,
+  INSTALLATION_RUNTIME_EXCLUSIONS_V4,
   isOwnerEditorRuntimeCursorName,
+  LEAVE_TRIP_RUNTIME_TABLE,
+  leaveTripRecord,
   MIGRATION_TABLES,
   type MigrationBundle,
   type MigrationManifest,
   type MigrationRecord,
+  type MigrationRuntimeExclusions,
   type MigrationTable,
   type MigrationTarget,
   migrationBundleChecksum,
@@ -228,13 +232,35 @@ export async function exportWorkspaceSnapshot(
         if (row?.present)
           throw new Error('Unsupported portability: Calendar digest storage is not empty');
       }
-      const runtimeExclusions = ESTIMATED_COST_AUTHORITY_TABLES.every((table) =>
-        sourceTableNames.has(table),
-      )
-        ? digestTableExists
-          ? INSTALLATION_RUNTIME_EXCLUSIONS_V3
-          : INSTALLATION_RUNTIME_EXCLUSIONS_V2
-        : OWNER_EDITOR_RUNTIME_EXCLUSIONS_V1;
+      const leaveTripTableExists = sourceTableNames.has(LEAVE_TRIP_RUNTIME_TABLE);
+      if (completeRequested && leaveTripTableExists) {
+        // A portable restore cannot inherit route authority or resume the old wake.
+        const [row] = await connection<
+          { agent_id: string; revision: string; record: unknown }[]
+        >`select agent_id, revision, record from leave_trips where agent_id = ${options.agentId}`;
+        if (row) {
+          const trip = leaveTripRecord.safeParse(row.record);
+          if (
+            !trip.success ||
+            trip.data.agentId !== row.agent_id ||
+            trip.data.revision !== row.revision ||
+            trip.data.status !== 'revoked' ||
+            trip.data.nextWakeAt !== null
+          )
+            throw new Error(
+              'Unsupported portability: withdraw leave-trip route permission before a complete workspace export',
+            );
+        }
+      }
+      let runtimeExclusions: MigrationRuntimeExclusions = OWNER_EDITOR_RUNTIME_EXCLUSIONS_V1;
+      if (ESTIMATED_COST_AUTHORITY_TABLES.every((table) => sourceTableNames.has(table))) {
+        runtimeExclusions = INSTALLATION_RUNTIME_EXCLUSIONS_V2;
+        if (digestTableExists) {
+          runtimeExclusions = leaveTripTableExists
+            ? INSTALLATION_RUNTIME_EXCLUSIONS_V4
+            : INSTALLATION_RUNTIME_EXCLUSIONS_V3;
+        }
+      }
       const timestampRows = await connection<
         { table_name: MigrationTable; column_name: string }[]
       >`select table_name, column_name from information_schema.columns where table_schema = 'public' and data_type in ('timestamp with time zone', 'timestamp without time zone') order by table_name, ordinal_position`;
