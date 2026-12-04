@@ -24,6 +24,18 @@ it('adds D2 state over populated schema 153 and repeats without changing existin
     await Promise.all(
       entries.map(({ tag }) => symlink(join(directory, `${tag}.sql`), join(prefix, `${tag}.sql`))),
     );
+    const through154 = journal.entries.slice(0, 155);
+    const target = await mkdtemp(join(prefix, 'target-154-'));
+    await mkdir(join(target, 'meta'));
+    await writeFile(
+      join(target, 'meta/_journal.json'),
+      JSON.stringify({ ...journal, entries: through154 }),
+    );
+    await Promise.all(
+      through154.map(({ tag }) =>
+        symlink(join(directory, `${tag}.sql`), join(target, `${tag}.sql`)),
+      ),
+    );
     await withDisposableTestDatabase(
       async (client) => {
         const owner = randomUUID();
@@ -42,11 +54,11 @@ it('adds D2 state over populated schema 153 and repeats without changing existin
         join household_mail_consents m on m.agent_id = s.agent_id where s.id = ${scheduleId}`;
 
         const db = drizzle(client);
-        await migrate(db, { migrationsFolder: directory });
+        await migrate(db, { migrationsFolder: target });
         expect(await client`select agent_id from calendar_change_digests`).toEqual([]);
         await client`insert into calendar_change_digests (agent_id, authority, state, observed_at)
         values (${owner}, '{"fixture":"selected"}'::jsonb, '{"baseline":[],"changes":[]}'::jsonb, now())`;
-        await migrate(db, { migrationsFolder: directory });
+        await migrate(db, { migrationsFolder: target });
         expect(
           await client`select count(*)::int as size from drizzle.__drizzle_migrations`,
         ).toEqual([{ size: 155 }]);

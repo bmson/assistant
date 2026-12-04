@@ -1,10 +1,8 @@
-import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import { expect, it } from 'vitest';
@@ -19,7 +17,6 @@ import * as schema from './schema.js';
 import { createPostgresSchoolRhythmRepository } from './school-rhythms.js';
 import { createPostgresSignalRepository } from './signals.js';
 
-const run = promisify(execFile);
 const packageRoot = fileURLToPath(new URL('../', import.meta.url));
 const migrations = join(packageRoot, 'drizzle');
 const journal = JSON.parse(await readFile(join(migrations, 'meta/_journal.json'), 'utf8')) as {
@@ -44,7 +41,7 @@ it('applies the frozen tail through 154 on populated 150 and preserves earlier r
       entries.map(({ tag }) => symlink(join(migrations, `${tag}.sql`), join(prefix, `${tag}.sql`))),
     );
     await withDisposableTestDatabase(
-      async (client, databaseUrl) => {
+      async (client) => {
         const owner = randomUUID();
         const activeChild = randomUUID();
         const clearedChild = randomUUID();
@@ -237,12 +234,6 @@ it('applies the frozen tail through 154 on populated 150 and preserves earlier r
           (await client`select to_regclass('public.school_rhythms') as school`)[0]?.school,
         ).toBeNull();
 
-        const migrateLatest = async () =>
-          run('pnpm', ['exec', 'tsx', 'src/migrate.ts'], {
-            cwd: packageRoot,
-            timeout: 30_000,
-            env: { ...process.env, DATABASE_URL: databaseUrl, TEST_DATABASE_URL: databaseUrl },
-          });
         await symlink(
           join(migrations, '0150_school_rhythms.sql'),
           join(prefix, '0150_school_rhythms.sql'),
@@ -325,7 +316,19 @@ it('applies the frozen tail through 154 on populated 150 and preserves earlier r
             at: '1795755321865',
           },
         ];
-        await migrateLatest();
+        // Keep this historical fixture on the same four forward migrations on every later head.
+        const entriesThrough154 = journal.entries.slice(0, 155);
+        expect(entriesThrough154.at(-1)?.tag).toBe('0154_calendar_change_digests');
+        await Promise.all(
+          entriesThrough154
+            .slice(151)
+            .map(({ tag }) => symlink(join(migrations, `${tag}.sql`), join(prefix, `${tag}.sql`))),
+        );
+        await writeFile(
+          join(prefix, 'meta/_journal.json'),
+          JSON.stringify({ ...journal, entries: entriesThrough154 }),
+        );
+        await migrate(db, { migrationsFolder: prefix });
         expect(await ledger()).toEqual(upgraded);
         const receipt = {
           id: 'fixture-delivery-receipt',
@@ -336,7 +339,7 @@ it('applies the frozen tail through 154 on populated 150 and preserves earlier r
         };
         await db.insert(schema.commitmentDigestMentions).values(receipt);
 
-        await migrateLatest();
+        await migrate(db, { migrationsFolder: prefix });
         expect(await ledger()).toEqual(upgraded);
         expect(await db.select().from(schema.commitmentDigestMentions)).toEqual([receipt]);
         expect(await readPrior()).toEqual(prior);

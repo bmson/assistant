@@ -354,6 +354,39 @@ for (const driver of ['postgres', 'firestore'] as const) {
           'Avery Quinn — birthday',
           'Synthetic Owner — anniversary',
         ]);
+        const shipping = reloaded.rows.find(({ person }) => person.id === daughterId)?.shipping;
+        expect(shipping).toMatchObject({ occasionId: receipt.id, leadDays: null });
+        expect(
+          reloaded.rows.find(({ person }) => person.id === cousinId)?.shipping,
+        ).toBeUndefined();
+        const saveLead = (shippingLeadDays: number | null, expected = shipping?.expected) =>
+          post({
+            action: 'shipping-lead',
+            contactId: daughterId,
+            occasionId: receipt.id,
+            expected,
+            shippingLeadDays,
+          });
+        expect((await saveLead(0)).status).toBe(400);
+        const shipResponse = await saveLead(14);
+        expect(shipResponse.status, await shipResponse.clone().text()).toBe(200);
+        const shipReceipt = await shipResponse.json();
+        expect(shipReceipt).toMatchObject({ id: receipt.id, shippingLeadDays: 14 });
+        const fresh = await review();
+        expect(fresh.rows.find(({ person }) => person.id === daughterId)?.shipping).toEqual({
+          occasionId: receipt.id,
+          leadDays: 14,
+          expected: shipReceipt.expected,
+        });
+        expect((await saveLead(10)).status).toBe(409);
+        expect((await saveLead(null, shipReceipt.expected)).status).toBe(200);
+        expect(
+          (await review()).rows.find(({ person }) => person.id === daughterId)?.shipping,
+        ).toMatchObject({ occasionId: receipt.id, leadDays: null });
+        console.log(
+          'D6_SHIPPING_READBACK',
+          JSON.stringify({ driver, id: receipt.id, saved: 14, cleared: null }),
+        );
         console.log(
           `C5_EVIDENCE ${JSON.stringify({
             driver,

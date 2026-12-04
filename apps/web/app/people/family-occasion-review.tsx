@@ -27,6 +27,82 @@ async function request(body: unknown) {
 
 type AssignedDate = { contactId: string; month: number; day: number };
 
+function ShippingLead({
+  contactId,
+  shipping,
+}: {
+  contactId: string;
+  shipping: NonNullable<FamilyOccasionReviewRow['shipping']>;
+}) {
+  const [saved, setSaved] = useState(shipping);
+  const [days, setDays] = useState(shipping.leadDays?.toString() ?? '');
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+  const [error, setError] = useState('');
+  const save = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    setStatus('');
+    try {
+      const leadDays = days.trim() ? Number(days) : null;
+      const receipt = await request({
+        action: 'shipping-lead',
+        contactId,
+        occasionId: saved.occasionId,
+        expected: saved.expected,
+        shippingLeadDays: leadDays,
+      });
+      if (
+        receipt.id !== saved.occasionId ||
+        receipt.shippingLeadDays !== leadDays ||
+        typeof receipt.expected !== 'string'
+      )
+        throw new Error('Refresh to check the saved shipping lead.');
+      setSaved({ ...saved, leadDays, expected: receipt.expected });
+      setStatus(leadDays === null ? 'Shipping lead removed.' : 'Shipping lead saved.');
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : 'Refresh to check the saved shipping lead.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form onSubmit={save} className="space-y-2 border-t border-edge pt-3">
+      <label className="flex flex-col gap-1">
+        Gift shipping lead (calendar days, optional)
+        <input
+          className={`${inputClass} w-24`}
+          type="number"
+          min={1}
+          max={60}
+          value={days}
+          disabled={busy}
+          onChange={(event) => {
+            setDays(event.target.value);
+            setStatus('');
+          }}
+        />
+      </label>
+      <p className="text-muted">
+        Enter how many days ahead you plan to ship. Leave blank to remove the reminder.
+      </p>
+      <button
+        type="submit"
+        className={btn.outline}
+        disabled={busy || days === (saved.leadDays?.toString() ?? '')}
+      >
+        {busy ? 'Saving…' : 'Save shipping lead'}
+      </button>
+      {status ? <p role="status">{status}</p> : null}
+      {error ? <p role="alert">{error}</p> : null}
+    </form>
+  );
+}
+
 function ReviewRow({
   row,
   assigned,
@@ -120,6 +196,9 @@ function ReviewRow({
           )}
           {row.kind === 'anniversary' ? (
             <p className="text-muted">Check the annual date if the calendar shows a celebration.</p>
+          ) : null}
+          {row.shipping && !row.deceased ? (
+            <ShippingLead contactId={person.id} shipping={row.shipping} />
           ) : null}
           <form aria-label={`Confirm ${heading}`} onSubmit={submit} className="space-y-3">
             <div className="flex flex-wrap items-end gap-3">

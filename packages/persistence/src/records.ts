@@ -683,6 +683,9 @@ export interface Records {
     year: number | null;
     recurrence: string;
     leadDays: number;
+    shippingLeadDays?: number | null;
+    shipReminderOccurrence?: string | null;
+    wishReminderOccurrence?: string | null;
   };
   importSources: {
     id: string;
