@@ -586,6 +586,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
           'Gift from Robin Fixture arrived on 2031-12-19.',
           'relationships',
         );
+        // PostgreSQL stamps createdAt with its own clock, outside this fixture's clock.
+        if (!store)
+          await db.update(memories).set({ createdAt: now }).where(eq(memories.id, arrivalNote));
         const firstBird = await run(december);
         expect(firstBird.outcome?.kind, JSON.stringify(december.trigger)).toBe('delivered');
         const birds = await readback(december.id, {
