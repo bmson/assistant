@@ -1,6 +1,11 @@
 import SwiftUI
 
 struct MoreView: View {
+    private let phoneCalendarStore: PhoneCalendarStore?
+
+    init(phoneCalendarStore: PhoneCalendarStore? = nil) {
+        self.phoneCalendarStore = phoneCalendarStore
+    }
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -115,7 +120,7 @@ struct MoreView: View {
                     Label("Google Calendar", systemImage: "calendar.badge.plus")
                 }
                 NavigationLink {
-                    PhoneCalendarsView()
+                    PhoneCalendarsView(store: phoneCalendarStore)
                 } label: {
                     Label("iPhone calendars", systemImage: "calendar")
                 }

@@ -2241,7 +2241,9 @@ final class AppModel {
         Task.isCancelled || !phoneCalendarEventDebounceRevision.owns(eventRevision)
     }
 
-    func startPhoneCalendarSharing(with calendars: [SharedPhoneCalendar], replace: Bool = false) async {
+    func startPhoneCalendarSharing(
+        with calendars: [SharedPhoneCalendar], replacement: PhoneCalendarReplacementBaseline? = nil
+    ) async {
         guard let client, let ownerID = bootstrap?.identity.id else {
             phoneCalendarSharing.cancelInFlightBinding()
             return
@@ -2251,7 +2253,8 @@ final class AppModel {
         }
         await phoneCalendarSharing.enable(
             client: client, expectedOwnerID: ownerID,
-            command: replace ? "replace" : "enable", selectedCalendars: calendars
+            command: replacement == nil ? "enable" : "replace", selectedCalendars: calendars,
+            replacementBaseline: replacement
         )
     }
 
