@@ -326,8 +326,12 @@ async function exercise(fixture: Fixture) {
     const scheduledAt = new Date();
     expect(await fixture.health(scheduledAt)).toMatchObject({ ok: false, state: 'stale' });
     async function dispatch(offset: number, options = deps) {
-      const due = new Date(scheduledAt.getTime() - (4 - offset) * HOUR);
-      const clock = new Date(scheduledAt.getTime() + offset * 1000);
+      // Missed prior-day slots are intentionally skipped. Keep each watchdog case on its own
+      // distinct occurrence within today's UTC date even when the suite runs just after midnight.
+      const observedAt = Date.now();
+      const due = new Date(observedAt);
+      due.setUTCHours(0, 0, 0, offset);
+      const clock = new Date(Math.max(observedAt, due.getTime()));
       fixture.setClock(clock);
       await fixture.makeDue(scheduleId, due);
       const [occurrence] = await runScheduleBatch(repo, 'UTC', { now: clock });
