@@ -40,7 +40,9 @@ import {
   type CalendarOwnerParticipation,
   type CalendarPurpose,
   DAILY_BRIEFING,
+  deliveryDateWindow,
   deliveryMorning,
+  EVENING_DELIVERY_SCAN_LIMIT,
   type ExecutionPersistence,
   groundedBillMorning,
   type HouseholdHandoffPublication,
@@ -1134,8 +1136,21 @@ async function briefingInputsFromSql(
 
 async function briefingDeliveriesFromSql(db: Db, agentId: string, now: Date, timeZone: string) {
   const morning = deliveryMorning(now, timeZone);
-  if (!morning) return [];
-  const rows = await db
+  return morning ? readPostgresDeliveryCandidates(db, agentId, now, morning) : [];
+}
+
+export function readPostgresEveningDeliveries(db: Db, agentId: string, now: Date, date: string) {
+  return readPostgresDeliveryCandidates(db, agentId, now, deliveryDateWindow(date), true);
+}
+
+async function readPostgresDeliveryCandidates(
+  db: Db,
+  agentId: string,
+  now: Date,
+  window: ReturnType<typeof deliveryDateWindow>,
+  evening = false,
+) {
+  const query = db
     .select({
       signal: signals.record,
       source: emailIngest,
@@ -1157,6 +1172,7 @@ async function briefingDeliveriesFromSql(db: Db, agentId: string, now: Date, tim
         eq(emailIngest.admittedSourceKind, 'message'),
         eq(sql`${messages.id}::text`, emailIngest.admittedSourceId),
         eq(messages.channelMessageId, emailIngest.channelMessageId),
+        evening ? isNull(messages.hiddenAt) : undefined,
       ),
     )
     .leftJoin(conversations, eq(conversations.id, messages.conversationId))
@@ -1173,10 +1189,12 @@ async function briefingDeliveriesFromSql(db: Db, agentId: string, now: Date, tim
       and(
         eq(signals.agentId, agentId),
         eq(signals.kind, 'delivery'),
-        gte(signals.at, morning.from.toISOString()),
-        lt(signals.at, morning.to.toISOString()),
+        gte(signals.at, window.from.toISOString()),
+        lt(signals.at, window.to.toISOString()),
       ),
     );
+  const rows = await (evening ? query.limit(EVENING_DELIVERY_SCAN_LIMIT + 1) : query);
+  if (evening && rows.length > EVENING_DELIVERY_SCAN_LIMIT) return [];
   return rows
     .map(({ signal, source, messageText, messageOwner, observerBody }) => {
       const text =
@@ -1187,7 +1205,15 @@ async function briefingDeliveriesFromSql(db: Db, agentId: string, now: Date, tim
           : observerBody;
       return text === null
         ? null
-        : briefingDeliveryFromSource(parseSignal(signal), source, text, agentId, morning.date, now);
+        : briefingDeliveryFromSource(
+            parseSignal(signal),
+            source,
+            text,
+            agentId,
+            window.date,
+            now,
+            evening ? 'evening' : 'morning',
+          );
     })
     .filter((delivery) => delivery !== null);
 }

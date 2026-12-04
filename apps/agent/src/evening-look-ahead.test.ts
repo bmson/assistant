@@ -1,23 +1,34 @@
 import { randomUUID } from 'node:crypto';
-import { type ExecutorDeps, executeTask, runDueSchedules } from '@assistant/core';
+import { type ExecutorDeps, executeTask, runBriefing, runDueSchedules } from '@assistant/core';
 import {
   agents,
   commitments,
   conversations,
   createPostgresExecutionPersistence,
   type Db,
+  emailIngest,
   messages,
+  proactiveMoments,
   schedules,
+  signals,
   tasks,
 } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
-import { EVENING_LOOK_AHEAD_LABEL, TOMORROW_CHECK_SCHEDULE } from '@assistant/persistence';
+import {
+  type DeliverySignal,
+  EVENING_LOOK_AHEAD_LABEL,
+  emailTextHash,
+  planDeliveryAdmission,
+  prepareDeliverySignal,
+  TOMORROW_CHECK_SCHEDULE,
+} from '@assistant/persistence';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { postgresPulseRepository } from '../../../packages/core/src/proactive/pulse.js';
+import { readPostgresEveningDeliveries } from '../../../packages/core/src/workflow/briefing.js';
 import { encodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
@@ -45,7 +56,7 @@ function forbidden<T>(name: string): T {
 describe('Evening look-ahead through the ordinary scheduler', () => {
   for (const driver of ['postgres', 'firestore'] as const) {
     it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
-      `saves only a current actionable commitment on ${driver}`,
+      `saves verified evening findings through ${driver}`,
       async () => {
         vi.stubEnv('METADATA_SERVER_DETECTION', 'none');
         const postgres = driver === 'postgres' ? await createIsolatedTestDatabase() : undefined;
@@ -213,12 +224,15 @@ describe('Evening look-ahead through the ordinary scheduler', () => {
             expect(plan.mock.calls.some(([, options]) => options.taskId === taskId)).toBe(true);
             expect(step.mock.calls.some(([, options]) => options.taskId === taskId)).toBe(true);
           }
-          async function readCards() {
-            const history = await persistence.executionContext.seedHistory({
+          async function readHistory() {
+            return persistence.executionContext.seedHistory({
               agentId,
               conversationId,
               before: readbackHorizon,
             });
+          }
+          async function readCards() {
+            const history = await readHistory();
             return history.filter(
               (message) =>
                 message.role === 'assistant' && message.text === EVENING_LOOK_AHEAD_LABEL,
@@ -487,6 +501,213 @@ describe('Evening look-ahead through the ordinary scheduler', () => {
             }),
           });
           expect(notifyOwner).not.toHaveBeenCalled();
+
+          calendarList.mockResolvedValue({ events: [cancelledEvent], complete: false });
+          const briefingStore = persistence.briefing;
+          const readDelivery = store
+            ? briefingStore?.eveningDeliveries?.bind(briefingStore)
+            : readPostgresEveningDeliveries.bind(null, db);
+          if (!readDelivery) throw new Error('Missing real evening mail reader');
+          const readMail = vi.fn(readDelivery);
+          deps.eveningDeliveryReader = readMail;
+          const eveningMinute = 25 * 60;
+          const oldDate = '2026-11-04';
+          const revisedDate = '2026-11-02';
+          const shipment = 'SYNTHETIC-PACKAGE-PRIVATE';
+          async function insertMail(text: string, receivedAt: Date) {
+            const providerMessageId = randomUUID();
+            const sourceId = randomUUID();
+            const channelMessageId = `gmail:${providerMessageId}`;
+            const hash = emailTextHash(text);
+            const admitted = {
+              id: randomUUID(),
+              agentId,
+              conversationId,
+              channelMessageId,
+              providerMessageId,
+              providerReceivedAt: receivedAt,
+              fromEmail: 'dispatch@example.test',
+              contentTrust: 'known',
+              authenticated: true,
+              ingestMode: 'direct',
+              pipelineStage: 'message_persisted',
+              scoreStatus: 'prepared',
+              messagePersisted: true,
+              admittedSourceKind: 'message',
+              admittedSourceId: sourceId,
+              emailContentProvenance: {
+                version: 1 as const,
+                mode: 'direct' as const,
+                authenticated: true,
+                sourceLength: text.length,
+                storedLength: text.length,
+                sourceHash: hash,
+                bodyHash: hash,
+                messageHash: hash,
+                prefixLength: 0,
+                hasExternalOrUnknown: false,
+                spans: [{ start: 0, end: text.length, author: 'sender' as const }],
+                parts: [],
+              },
+              createdAt: receivedAt,
+              updatedAt: receivedAt,
+            };
+            const message = {
+              ...source,
+              id: sourceId,
+              channelMessageId,
+              text,
+              origin: 'known_contact',
+            };
+            const signal = prepareDeliverySignal(admitted, text, sourceId);
+            if (!signal) throw new Error('Missing fixture shipment signal');
+            if (store) {
+              await store.doc('messages', sourceId).set(encodeRecord(message));
+              await store.doc('emailIngest', admitted.id).set(encodeRecord(admitted));
+            } else {
+              await db.insert(messages).values(message);
+              await db.insert(emailIngest).values(admitted);
+            }
+            return { sourceId, signal, channelMessageId, ingestId: admitted.id };
+          }
+          async function saveSignal(signal: DeliverySignal) {
+            if (store) await store.doc('signals', signal.id).set(encodeRecord(signal));
+            else
+              await db
+                .insert(signals)
+                .values({ ...signal, record: signal })
+                .onConflictDoUpdate({ target: signals.id, set: { record: signal } });
+          }
+          async function hideMail(sourceId: string, hiddenAt: Date | null) {
+            if (store) await store.doc('messages', sourceId).update({ hiddenAt });
+            else await db.update(messages).set({ hiddenAt }).where(eq(messages.id, sourceId));
+          }
+          const original = await insertMail(
+            `Store delivery ${shipment} is scheduled for ${oldDate}.`,
+            new Date(+NIGHT - 120_000),
+          );
+          await saveSignal(original.signal);
+          const routine = await insertMail(
+            `Store delivery ROUTINE-PACKAGE is scheduled for ${revisedDate}.`,
+            new Date(+NIGHT - 120_000),
+          );
+          await saveSignal(routine.signal);
+          await executeLegacy(await takeOccurrence(eveningMinute + 1));
+          expect(await readCards()).toHaveLength(3);
+          if (store) await store.doc('signals', routine.signal.id).delete();
+          else await db.delete(signals).where(eq(signals.id, routine.signal.id));
+
+          const replacement = await insertMail(
+            `Store delivery ${shipment} was moved from ${oldDate}. The current delivery date is ${revisedDate}.`,
+            new Date(+NIGHT - 60_000),
+          );
+          const change = planDeliveryAdmission(replacement.signal, [original.signal]);
+          if (!change?.close) throw new Error('Missing superseded shipment evidence');
+          await saveSignal(change.close);
+          await saveSignal(change.next);
+          const editMailObligation = async (
+            obligationStatus: 'open' | 'resolved' | 'snoozed',
+            obligationSnoozedUntil: Date | null = null,
+          ) => {
+            const update = { obligationStatus, obligationSnoozedUntil };
+            if (store)
+              await store.doc('emailIngest', replacement.ingestId).update(encodeRecord(update));
+            else
+              await db
+                .update(emailIngest)
+                .set(update)
+                .where(eq(emailIngest.id, replacement.ingestId));
+          };
+
+          await editSchedule({ taskTemplate: CUSTOM_TEMPLATE });
+          const customMailId = await takeOccurrence(eveningMinute + 2);
+          const priorMailReads = readMail.mock.calls.length;
+          step.mockImplementationOnce(async () => ({
+            ok: true,
+            modelId: 'synthetic-legacy',
+            degraded: false,
+            text: 'Custom schedule response',
+            finishReason: 'stop',
+            toolCalls: [],
+          }));
+          await executeLegacy(customMailId);
+          expect(readMail).toHaveBeenCalledTimes(priorMailReads);
+          await editSchedule({ taskTemplate: LEGACY_TEMPLATE });
+
+          const assistantHistory = async () =>
+            (await readHistory()).filter(({ role }) => role === 'assistant');
+          const beforeQuietMail = await assistantHistory();
+          readMail.mockRejectedValueOnce(new Error('mail unavailable'));
+          await executeLegacy(await takeOccurrence(eveningMinute + 3));
+          expect(await assistantHistory()).toEqual(beforeQuietMail);
+          const withdraw = vi.fn(() => hideMail(replacement.sourceId, new Date()));
+          readMail.mockImplementationOnce(async (...args) => {
+            const observed = await readDelivery(...args);
+            if (observed.some(({ signalId }) => signalId === change.next.id)) await withdraw();
+            return observed;
+          });
+          await executeLegacy(await takeOccurrence(eveningMinute + 4));
+          expect(withdraw).toHaveBeenCalledTimes(1);
+          expect(await assistantHistory()).toEqual(beforeQuietMail);
+          await hideMail(replacement.sourceId, null);
+
+          await editMailObligation('snoozed', new Date(+NIGHT + 27 * 60 * 60_000));
+          await executeLegacy(await takeOccurrence(eveningMinute + 5));
+          expect(await assistantHistory()).toEqual(beforeQuietMail);
+          await editMailObligation('open');
+          const resolveAfterRead = vi.fn(() => editMailObligation('resolved'));
+          readMail.mockImplementationOnce(async (...args) => {
+            const observed = await readDelivery(...args);
+            if (observed.some(({ signalId }) => signalId === change.next.id))
+              await resolveAfterRead();
+            return observed;
+          });
+          await executeLegacy(await takeOccurrence(eveningMinute + 6));
+          expect(resolveAfterRead).toHaveBeenCalledTimes(1);
+          expect(await assistantHistory()).toEqual(beforeQuietMail);
+          await editMailObligation('open');
+
+          const mailId = await takeOccurrence(eveningMinute + 7);
+          const repeatMailId = await takeOccurrence(eveningMinute + 8);
+          const calendarReadsBeforeMail = calendarList.mock.calls.length;
+          await Promise.all([executeLegacy(mailId), executeLegacy(repeatMailId)]);
+          expect(calendarList.mock.calls.length).toBeGreaterThan(calendarReadsBeforeMail);
+          await executeLegacy(await takeOccurrence(eveningMinute + 9));
+          const withMail = await readCards();
+          expect(withMail).toHaveLength(4);
+          expect(withMail.flatMap((message) => message.parts)).toContainEqual({
+            type: 'data-card',
+            data: expect.objectContaining({
+              title: 'Delivery moved to tomorrow',
+              details: [
+                { label: 'Originally', value: oldDate },
+                { label: 'Now', value: revisedDate },
+              ],
+            }),
+          });
+          expect(JSON.stringify(withMail)).not.toContain(shipment);
+          expect(notifyOwner).not.toHaveBeenCalled();
+
+          const mailMoments = async () =>
+            store
+              ? (
+                  await store.collection('proactiveMoments').where('agentId', '==', agentId).get()
+                ).docs.map((doc) => doc.get('momentKey'))
+              : (
+                  await db
+                    .select()
+                    .from(proactiveMoments)
+                    .where(eq(proactiveMoments.agentId, agentId))
+                ).map(({ momentKey }) => momentKey);
+          expect(await mailMoments()).toEqual([]);
+          const morning = new Date('2026-11-02T16:05:00Z');
+          vi.setSystemTime(morning);
+          const briefing = await runBriefing(
+            { db, persistence, router: deps.router },
+            { agentId, now: morning },
+          );
+          expect(briefing.outcome?.kind).toBe('delivered');
+          expect(await mailMoments()).toEqual([`delivery-today:${replacement.channelMessageId}`]);
         } finally {
           vi.useRealTimers();
           if (postgres) await postgres.close();
