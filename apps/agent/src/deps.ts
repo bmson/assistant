@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { refreshOwnerMemoryRemoval } from '@assistant/application';
+import { createPostgresProfileMemoryCommandPersistence } from '@assistant/application/profile';
 import {
   type Config,
   estimatedCostApprovalEnabled,
@@ -31,6 +33,7 @@ import {
   createPostgresCostRepository,
   createPostgresExecutionPersistence,
   createPostgresMcpOAuthRepository,
+  createPostgresMemoryForgetChatRepository,
   createPostgresModelConnectionRepository,
   createPostgresOccasionCorrectionRepository,
   createPostgresOccasionToolReadRepository,
@@ -58,6 +61,8 @@ import {
   FirestoreModelConnectionRepository,
   FirestoreOccasionToolRepository,
   FirestoreOwnerNoticeRepository,
+  FirestoreProfileMemoryMaintenance,
+  FirestoreProfileMemoryManagementRepository,
   FirestoreProfileOccasionCommandRepository,
   FirestoreProfilePeopleCommandRepository,
   FirestoreReminderRepository,
@@ -116,6 +121,7 @@ import {
   registerPortableGoalProgressTool,
   registerPortableGoalTools,
   registerPortableGraphSnapshotTool,
+  registerPortableMemoryForgetTool,
   registerPortableMemoryTools,
   registerPortableOccasionCorrectionTool,
   registerPortableOccasionTools,
@@ -994,6 +1000,17 @@ export function composeFirestoreAgent(config: Config): AgentDeps {
   );
   registerAuditTools(registry, new FirestoreAuditInvestigationRepository(store));
   if (persistence.selfRepair) registerSelfRepairTools(registry, persistence.selfRepair);
+  const memoryMaintenance = new FirestoreProfileMemoryMaintenance(store);
+  registerPortableMemoryForgetTool(
+    registry,
+    new FirestoreProfileMemoryManagementRepository(store, embeddingSpace),
+    (agentId, memoryId) =>
+      refreshOwnerMemoryRemoval(
+        { maintenance: memoryMaintenance, ownerCards: persistence.ownerCardCompilation },
+        agentId,
+        memoryId,
+      ),
+  );
   const occasions = new FirestoreOccasionToolRepository(store, config.FIRESTORE_AGENT_ID);
   registerPortableOccasionTools(registry, occasions);
   registerPortableOccasionCorrectionTool(
@@ -1203,6 +1220,12 @@ export function composePostgresAgent(config: Config): AgentDeps {
       return owner.timezone;
     },
   });
+  const profileMemory = createPostgresProfileMemoryCommandPersistence(db);
+  registerPortableMemoryForgetTool(
+    registry,
+    createPostgresMemoryForgetChatRepository(db),
+    (agentId, memoryId) => refreshOwnerMemoryRemoval(profileMemory, agentId, memoryId),
+  );
   registerContactAliasChatTools(registry, createPostgresContactAliasChatRepository(db));
   registerPortableOccasionCorrectionTool(registry, createPostgresOccasionCorrectionRepository(db));
   registerConfiguredGitHubAppTools(registry, config, () => assertPostgresInstallationOwner(db));
