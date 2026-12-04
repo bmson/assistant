@@ -484,7 +484,7 @@ async function replayParty(driver: ReplayDriver) {
         'Please RSVP.',
         'We are still awaiting your RSVP.',
       ].join('\n');
-      const accepted = `RSVP for ${reference}: accepted.\n${guestLogistics}`;
+      const accepted = `RSVP for ${reference}: accepted.\n${guestLogistics}\n\n> ${invitation.split('\n')[0]}`;
       const gmailWrites: string[] = [];
       const gmailReads: string[] = [];
       let sentVisible = false;
