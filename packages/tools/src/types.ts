@@ -46,6 +46,8 @@ export interface ToolContext {
   /** Server-derived quote for the v2 grant; never populated from model arguments. */
   ownerCallGrantCostUsdMicros?: number;
   ownerCallRecipient?: string;
+  /** Dispatcher-derived opt-in from the confirmed owner email body envelope. */
+  emailBodyRewriteRequested?: boolean;
   /**
    * Email addresses and phone numbers the owner/thread actually provided (from
    * the seed conversation window + trigger payload). The dispatcher treats a

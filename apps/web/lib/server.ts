@@ -115,6 +115,7 @@ import {
   createPostgresSettingsPersistence,
   createSettingsFacade,
 } from '@assistant/application/settings';
+import type { todayWindow } from '@assistant/application/today';
 import { createWeeklyCarePlanService } from '@assistant/application/weekly-care-plan';
 import {
   estimatedCostApprovalEnabled,
@@ -176,6 +177,8 @@ import {
   createPostgresModelCatalogRepository,
   createPostgresModelConnectionRepository,
   createPostgresModelRoutingRepository,
+  createPostgresOccasionToolReadRepository,
+  createPostgresOwnerContextRepository,
   createPostgresProactiveCanaryRepository,
   createPostgresProfilePeopleReadRepository,
   createPostgresRecallSurfacingRepository,
@@ -233,6 +236,7 @@ import {
   FirestoreMcpConnectionReadRepository,
   FirestoreModelCatalogRepository,
   FirestoreModelConnectionRepository,
+  FirestoreOccasionToolRepository,
   FirestoreOwnerContextRepository,
   FirestoreOwnerKnowledgeGraphFactRepository,
   FirestoreProactiveHealthRepository,
@@ -546,6 +550,7 @@ export {
   createPostgresFamilyOccasionWriter,
   createPostgresOwnerEditorOperationRepository,
   createPostgresProfilePeopleReadRepository,
+  postgresPrivacyObservationFence,
 } from '@assistant/db';
 
 /** Use only the caller's already fenced leased read handle, including pool-max-one installations. */
@@ -834,9 +839,10 @@ export function getWorkspace(): WorkspaceStore {
   return globalCache.__assistantWorkspace;
 }
 
-export async function mobileQuietHours(ownerId: string, window?: QuietHoursWindow) {
-  const run = (settings: ReturnType<typeof createSettingsFacade>) =>
-    window ? settings.updateQuietHours(ownerId, window) : settings.getQuietHours(ownerId);
+async function withMobileNotificationSettings<T>(
+  ownerId: string,
+  run: (settings: ReturnType<typeof createSettingsFacade>) => Promise<T>,
+): Promise<T> {
   if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
     const store = getFirestoreInstallationStore();
     await assertFirestoreInstallationOwner(store, ownerId);
@@ -856,6 +862,20 @@ export async function mobileQuietHours(ownerId: string, window?: QuietHoursWindo
     await assertPostgresInstallationOwner(db, ownerId);
     return result;
   });
+}
+
+export async function mobileQuietHours(ownerId: string, window?: QuietHoursWindow) {
+  return withMobileNotificationSettings(ownerId, (settings) =>
+    window ? settings.updateQuietHours(ownerId, window) : settings.getQuietHours(ownerId),
+  );
+}
+
+export async function mobileDailyAlertLimit(ownerId: string, cap?: number | null) {
+  return withMobileNotificationSettings(ownerId, (settings) =>
+    cap === undefined
+      ? settings.getDailyAlertLimit(ownerId)
+      : settings.updateDailyAlertLimit(ownerId, cap),
+  );
 }
 
 export async function getMobileNoticingHealth(ownerId: string) {
@@ -878,6 +898,7 @@ export async function getMobileNoticingHealth(ownerId: string) {
     return {
       ...health,
       quietHoursHeld24h: held.quietHours,
+      dailyCapHeld24h: held.dailyCap,
       healthy: health.healthy && briefing.ok && !diagnostics.warnings.length,
       briefing,
       canaries: diagnostics.canaries,
@@ -894,6 +915,7 @@ export async function getMobileNoticingHealth(ownerId: string) {
     return {
       ...health,
       quietHoursHeld24h: held.quietHours,
+      dailyCapHeld24h: held.dailyCap,
       healthy: health.healthy && briefing.ok && !diagnostics.warnings.length,
       briefing,
       canaries: diagnostics.canaries,
@@ -2464,13 +2486,14 @@ export function getGoogleHouseholdCalendarService() {
       };
       return {
         roster: () => fetchHouseholdCalendarRoster(client),
-        details: async (source, window, includeAttendees) => {
+        details: async (source, window, includeAttendees, preserveCivilDates) => {
           await verifySources([source]);
           const preview = await fetchHouseholdCalendarDetails(
             client,
             source,
             window,
             includeAttendees,
+            preserveCivilDates,
           );
           await verifySources([source]);
           return preview;
@@ -2487,6 +2510,36 @@ export function getGoogleHouseholdCalendarService() {
     listOwnerHouseholdContacts,
     ownSourcesOnly,
   );
+}
+
+/** Today reads the current owner's existing local records and explicit Calendar selections. */
+export async function getTodayPorts(ownerId: string) {
+  const owner = await getPhoneCalendarPorts();
+  if (owner.agentId !== ownerId) throw new Error('Today owner is unavailable');
+  const config = loadConfig();
+  const store = config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreInstallationStore() : null;
+  const occasions = store
+    ? new FirestoreOccasionToolRepository(store, ownerId)
+    : createPostgresOccasionToolReadRepository(getDb());
+  const commitments = store
+    ? new FirestoreOwnerContextRepository(store)
+    : createPostgresOwnerContextRepository(getDb());
+  return {
+    timeZone: owner.timeZone,
+    occasions,
+    commitments,
+    sharing: owner.cache.phoneCalendarSharing,
+    googleCalendar: (window: ReturnType<typeof todayWindow>) => {
+      if (!googleCalendarOAuthConfig(config))
+        return Promise.resolve({ state: 'not_configured', rows: [] } as const);
+      return getGoogleHouseholdCalendarService().selectedDay(
+        ownerId,
+        { timeMin: window.timeMin, timeMax: window.timeMax },
+        googleHouseholdExtendedPurposesReady(config),
+        config.GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED,
+      );
+    },
+  };
 }
 
 /** B2's current personal connection and Household settings are the read authority. */

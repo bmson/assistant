@@ -377,6 +377,7 @@ export async function fetchHouseholdCalendarDetails(
   calendar: Pick<CalendarEntry, 'id' | 'name' | 'accessRole' | 'timeZone'>,
   window: { timeMin: string; timeMax: string },
   includeAttendees = false,
+  preserveCivilDates = false,
 ) {
   const params = new URLSearchParams({
     ...window,
@@ -391,8 +392,14 @@ export async function fetchHouseholdCalendarDetails(
   const events = (page.items ?? []).filter(({ status }) => status !== 'cancelled');
   const rows = events.flatMap((raw) => {
     const event = normalizeEvent(raw, { ...calendar, primary: false });
-    const start = dateFor(raw.start, event.start, event.startTimeZone);
-    const end = dateFor(raw.end, event.end, raw.end?.timeZone ?? event.startTimeZone);
+    const start =
+      preserveCivilDates && event.allDay
+        ? raw.start?.date
+        : dateFor(raw.start, event.start, event.startTimeZone);
+    const end =
+      preserveCivilDates && event.allDay
+        ? raw.end?.date
+        : dateFor(raw.end, event.end, raw.end?.timeZone ?? event.startTimeZone);
     if (!raw.id || !start || !end || start >= end) return [];
     return [
       {

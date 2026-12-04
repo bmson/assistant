@@ -11,6 +11,7 @@ The product plan itself (goals, priorities, decisions, the owner's real-data ben
 | [current-system.md](current-system.md) | Before touching any proactive code: schedules, sources, producers, delivery, costs, and every known defect with its root cause |
 | [target-design.md](target-design.md)   | Before adding a collection, a moment kind, a delivery rule or a device signal                                                  |
 | [phase-0-briefs.md](phase-0-briefs.md) | Working on a Phase 0 item (A1–A5, A7, A10, A11, A13, A15–A17, H4)                                                              |
+| [phase-2-briefs.md](phase-2-briefs.md) | Working on a promoted Phase 2 item                                                                                             |
 | [backlog.md](backlog.md)               | Working on any later item; promote it to a full brief first                                                                    |
 | [golden-signals.md](golden-signals.md) | Building or extending the benchmark (H1, H2), or writing fixtures                                                              |
 
@@ -70,6 +71,8 @@ The local H1 replay at `2dda415724793cb713f7489baabbcd8fea8fd400` covered six of
 
 The C2 renewal projection uses authenticated direct mail and retains the admitted owner-scoped source and sender-authored dates. A source that is no longer readable or trusted is ineligible for a renewal notice.
 
+E7’s Today view uses the owner's saved time zone and reads that civil day’s authorized calendars, confirmed occasions and due open commitments. Each source reports its own coverage.
+
 ## Status board
 
 The D7 monthly renewal schedule starts disabled. After owner opt-in it runs at 09:00 local time on the first of each month and saves one digest of eligible source-linked items in Notifications.
@@ -79,6 +82,10 @@ The monthly digest includes standalone price changes supported by a readable, au
 Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 2–4 days, L 1–2 weeks.
 
 A13 saved iPhone briefing fallback is in review. Both agenda layouts use the authenticated owner zone when a saved card has no valid zone.
+
+The person card opens confirmed occasions. Today uses the saved owner time zone and reports unavailable sources separately.
+
+The Scoreboard shows the saved or latest confirmed fetch in the owner’s time zone on web and iPhone.
 
 | ID  | Item                                                                   | Phase | Size | Depends on | Status                                                               |
 | --- | ---------------------------------------------------------------------- | ----- | ---- | ---------- | -------------------------------------------------------------------- |
@@ -101,14 +108,14 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | A17 | Texts only for urgent items                                            | 0     | S    | —          | in review (urgent SMS quota and retry checks)                        |
 | B1  | Calendar connection health and warning                                 | 1     | S    | —          | in progress (read-only reconnect merged, owner warning open)         |
 | B2  | Household calendar setup and classification                            | 1     | M    | B1         | Household, Work, School, Activity, Holidays and Ignore               |
-| B3  | Reliable iPhone calendar snapshots                                     | 1     | M    | —          | open                                                                 |
-| B4  | iPhone Contacts import (opt-in)                                        | 4     | M    | C4         | open                                                                 |
+| B3  | Reliable iPhone calendar snapshots                                     | 1     | M    | —          | Publisher recovery and controlled background refresh                 |
+| B4  | iPhone Contacts import (opt-in)                                        | 4     | M    | C4         | Selected iPhone contact birthday import                              |
 | B5  | Places and home-place weather fallback                                 | 1     | M    | —          | in progress (Home and Saved places local)                            |
 | B6  | Weather at each outdoor event's place and time                         | 1     | S    | B5         | in review (owner-selected calendars and saved venues)                |
 | B7  | News profile and feeds; public reads without approval                  | 4     | M    | —          | open                                                                 |
 | B8  | HealthKit sleep and activity (opt-in)                                  | 4     | L    | G2         | open                                                                 |
 | B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | open                                                                 |
-| C1  | Typed `signals` store                                                  | 2     | L    | —          | invoice/payment contract in review                                   |
+| C1  | Typed `signals` store                                                  | 2     | L    | —          | anniversary reader bridge and operator admission in review           |
 | C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (invitation admission and response evidence)               |
 | C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | open                                                                 |
 | C4  | People cleanup                                                         | 1     | M    | —          | in review (birthday bounds; identity safeguards #1000)               |
@@ -134,17 +141,17 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Evening look-ahead covers commitments, Calendar and rescheduled mail |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics and opt-in monthly renewal digest                   |
 | E4  | Card actions                                                           | 3     | M    | —          | open                                                                 |
-| E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | in progress (iPhone quiet hours, caps and kinds pending)             |
+| E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | Quiet hours and daily alert limit on iPhone                          |
 | E6  | Internal notices out of the owner's chats                              | 3     | S    | A4         | in progress (Activity diagnostics and Calendar owner notices)        |
-| E7  | Per-person and per-day views                                           | 4     | M    | C6         | in review (person agenda only)                                       |
+| E7  | Per-person and per-day views                                           | 4     | M    | C6         | Person agenda, confirmed occasions and iPhone Today view             |
 | E8  | Actionable push notifications                                          | 4     | M    | E4         | open                                                                 |
 | E9  | More shows only meaningful automations                                 | 3     | S    | A10        | in review (native Automations list)                                  |
 | F1  | Tools: `memory.forget`, `contacts.update`, `occasions.update`/`delete` | 2     | M    | —          | open (occasion and alias edits, confirmed saved-note forget)         |
 | F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in progress (digests and inbox topic watches)                        |
 | F3  | Reply integrity                                                        | 2     | M    | A4         | open                                                                 |
-| F4  | Dictated email bodies stay verbatim                                    | 2     | S    | —          | open                                                                 |
-| F5  | Follow-up context and spoken register                                  | 5     | M    | A15        | open                                                                 |
-| F6  | Model evaluation for proactive jobs                                    | 4     | M    | H1         | open                                                                 |
+| F4  | Dictated email bodies stay verbatim                                    | 2     | S    | —          | Dictated text and approval of wording changes                        |
+| F5  | Follow-up context and spoken register                                  | 5     | M    | A15        | Follow-up context and spoken source availability                     |
+| F6  | Model evaluation for proactive jobs                                    | 4     | M    | H1         | Offline role evaluations verified, live model comparison pending     |
 | F7  | Relative dates in every calendar and mail path                         | 2     | S    | —          | done (holiday dates and school searches on both stores)              |
 | G1  | Sensitive-topic filter                                                 | 4     | M    | —          | booking lookup and routine briefing privacy implemented              |
 | G2  | Health data minimization                                               | 4     | M    | —          | open                                                                 |

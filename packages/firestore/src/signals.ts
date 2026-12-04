@@ -1,4 +1,5 @@
 import {
+  admitsOwnerOccasionSignal,
   emailIngestReadable,
   INVITATION_REMINDER_LIMIT,
   type InvitationReminder,
@@ -6,14 +7,17 @@ import {
   invitationReminderFromSource,
   invitationReminderReceiptId,
   invitationReminderRootId,
+  type OwnerOccasionSignalRepository,
   ownerLocalDay,
   parseSignal,
+  planOwnerOccasionSignal,
   planSignalWrite,
   prepareBillSignal,
+  prepareOwnerOccasionSignal,
+  previewOwnerOccasionSignal,
   type Records,
   type Signal,
   type SignalQuery,
-  type SignalRepository,
   signalQueryTimes,
   signalsValidAt,
 } from '@assistant/persistence';
@@ -32,7 +36,41 @@ function readSignal(snapshot: DocumentSnapshot, agentId: string): Signal | null 
   return record;
 }
 
-export function createFirestoreSignalRepository(store: InstallationStore): SignalRepository {
+async function occurrenceSource(
+  store: InstallationStore,
+  agentId: string,
+  id: string,
+  tx?: Transaction,
+) {
+  const sourceRef = store.doc('occasions', id);
+  const snapshot = await (tx ? tx.get(sourceRef) : sourceRef.get());
+  const source = decodeRecord<Records['occasions'] | undefined>(snapshot.data());
+  if (!source || source.id !== id || source.agentId !== agentId) return null;
+  const contactRef = store.doc('contacts', source.contactId);
+  const contact = await (tx ? tx.get(contactRef) : contactRef.get());
+  const contactOwner = contact.get('agentId');
+  return contact.exists &&
+    contact.get('id') === source.contactId &&
+    contact.get('trust') === 'owner' &&
+    (contactOwner === undefined || contactOwner === agentId)
+    ? source
+    : null;
+}
+
+async function signalWithAuthority(
+  store: InstallationStore,
+  signal: Signal | null,
+  tx?: Transaction,
+) {
+  if (signal?.kind !== 'occasion') return signal;
+  const source = await occurrenceSource(store, signal.agentId, signal.sourceRefs[0].id, tx);
+  return admitsOwnerOccasionSignal(signal, source) ? signal : null;
+}
+
+export function createFirestoreSignalRepository(
+  store: InstallationStore,
+  { allowSignalV2Writes = false }: { allowSignalV2Writes?: boolean } = {},
+): OwnerOccasionSignalRepository {
   return {
     record: (input) =>
       store.db.runTransaction(async (tx) => {
@@ -57,9 +95,59 @@ export function createFirestoreSignalRepository(store: InstallationStore): Signa
           );
         return write.signal;
       }),
+    async previewOwnerOccasion(input) {
+      const fence = await readPrivacyErasureFence(store, input.agentId);
+      const source = await occurrenceSource(store, input.agentId, input.sourceId);
+      const candidate = previewOwnerOccasionSignal(input, source);
+      await assertPrivacyErasureFenceUnchanged(store, input.agentId, fence);
+      return candidate;
+    },
+    recordOwnerOccasion: async (input) => {
+      if (!allowSignalV2Writes) throw new Error('Signal v2 writes are disabled');
+      return store.db.runTransaction(async (tx) => {
+        await assertPrivacyErasureInactiveInTransaction(tx, store, input.agentId);
+        const migration = await tx.get(store.doc('coordination', 'migration'));
+        if (migration.exists && migration.get('status') !== 'active')
+          throw new Error('Workspace migration is not active');
+        const source = await occurrenceSource(store, input.agentId, input.sourceId, tx);
+        const candidate = prepareOwnerOccasionSignal(input, source);
+        const history = await tx.get(
+          store.collection('signals').where('dedupeKey', '==', candidate.dedupeKey),
+        );
+        const versions = history.docs.map((doc) => readSignal(doc, input.agentId));
+        const matching = versions.find((version) => version?.id === candidate.id);
+        const active = versions.filter((version) => version?.validTo === null);
+        if (
+          active.length > 1 ||
+          (matching && matching.kind !== 'occasion') ||
+          (active[0] && active[0].kind !== 'occasion')
+        )
+          throw new Error('Invalid anniversary signal lineage');
+        const write = planOwnerOccasionSignal(
+          input,
+          candidate,
+          matching ?? null,
+          active[0] ?? null,
+        );
+        if (write.insert)
+          tx.create(store.doc('signals', write.signal.id), encodeRecord(write.signal));
+        if (write.close)
+          tx.update(
+            store.doc('signals', write.close.id),
+            encodeRecord({
+              validTo: write.close.validTo,
+              supersededBy: write.close.supersededBy,
+            }),
+          );
+        return write.signal;
+      });
+    },
     async get(agentId, id) {
       const fence = await readPrivacyErasureFence(store, agentId);
-      const row = readSignal(await store.doc('signals', id).get(), agentId);
+      const row = await signalWithAuthority(
+        store,
+        readSignal(await store.doc('signals', id).get(), agentId),
+      );
       await assertPrivacyErasureFenceUnchanged(store, agentId, fence);
       return row;
     },
@@ -87,10 +175,12 @@ export async function listFirestoreSignals(
     scoped = scoped.where('at', '>=', from).where('at', '<', to);
   const ordered = scoped.orderBy('at');
   const rows = await (tx ? tx.get(ordered) : ordered.get());
-  return signalsValidAt(
+  const valid = signalsValidAt(
     rows.docs.flatMap((doc) => readSignal(doc, query.agentId) ?? []),
     asOf,
   );
+  const visible = await Promise.all(valid.map((signal) => signalWithAuthority(store, signal, tx)));
+  return visible.filter((signal) => signal !== null);
 }
 
 export async function readFirestoreRenewalSource(

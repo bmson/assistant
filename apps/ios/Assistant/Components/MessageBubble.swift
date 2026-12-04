@@ -269,7 +269,13 @@ struct MessageBubble: View {
                         .buttonStyle(AssistantTactileButtonStyle(reduceMotion: reduceMotion, pressedScale: 0.985))
                         // Approvals answer from the chat row itself; the card tap
                         // still opens the full review sheet for the payload.
+                        if let emailReview = part.emailReview {
+                            EmailApprovalContent(review: emailReview)
+                                .padding(.horizontal, 15)
+                                .padding(.bottom, 15)
+                        }
                         if part.type == "approval",
+                           part.emailReview?.requiresChoice != true,
                            let decideApproval,
                            let approvalId = part.approvalId,
                            !approvalId.isEmpty {
@@ -884,6 +890,9 @@ struct MessageBubble: View {
         return VStack(alignment: .leading, spacing: 8) {
             DecisionReceiptCard(title: presentation.title, summary: part.summary ?? presentation.detail,
                 detail: presentation.detail, code: part.shortCode, symbol: presentation.symbol, tint: presentation.tint)
+            if let emailReview = part.emailReview {
+                EmailApprovalContent(review: emailReview)
+            }
             if review.reviewInActivity, let openActivity {
                 Button("Review Activity", systemImage: "list.bullet", action: openActivity)
                     .buttonStyle(AssistantActionButtonStyle(kind: .secondary, compact: true))
@@ -3027,7 +3036,8 @@ struct RichResponseCards: View {
                     .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 22)
             case let .scoreboard(_, title, games, fetchedAt, pollSeconds, live):
                 ScoreboardCardView(title: title, initialGames: games, fetchedAt: fetchedAt,
-                                   pollSeconds: pollSeconds, live: live)
+                                   pollSeconds: pollSeconds, live: live,
+                                   ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone)
                     .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 20)
             case let .route(route):
                 RouteCardView(route: route)
