@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  commitmentSnoozeReceipts,
   commitments,
   conversations,
   createPostgresOwnerContextRepository,
@@ -14,6 +15,7 @@ import {
   type CommitmentMaintenanceResult,
   type CommitmentReminderDecision,
   commitmentReminderResolution,
+  commitmentReminderSnooze,
   isOwnerContextRepository,
   isOwnerTaskMemoryEphemeral,
   type OwnerCommitment,
@@ -646,6 +648,46 @@ export function resolveCommitmentReminder(
         .update(commitments)
         .set({ ...result.patch, notificationResolveReceipt: result.receipt })
         .where(and(eq(commitments.id, input.id), eq(commitments.agentId, agentId)));
+    }
+    return result?.receipt ?? null;
+  });
+}
+
+export function snoozeCommitmentReminder(
+  db: Db,
+  agentId: string,
+  input: CommitmentReminderDecision,
+  apply: boolean,
+  clock = () => new Date(),
+) {
+  return db.transaction(async (tx) => {
+    await lockPostgresPrivacyObservationFence(tx, agentId);
+    const [row] = await tx
+      .select()
+      .from(commitments)
+      .where(and(eq(commitments.id, input.id), eq(commitments.agentId, agentId)))
+      .for('update');
+    if (!row) return null;
+    const [prior] = await tx
+      .select()
+      .from(commitmentSnoozeReceipts)
+      .where(
+        and(
+          eq(commitmentSnoozeReceipts.commitmentId, input.id),
+          eq(commitmentSnoozeReceipts.operationId, input.operationId),
+        ),
+      );
+    const result = commitmentReminderSnooze(row, agentId, input, prior?.receipt, clock(), apply);
+    if (result?.patch) {
+      await tx
+        .update(commitments)
+        .set(result.patch)
+        .where(and(eq(commitments.id, input.id), eq(commitments.agentId, agentId)));
+      await tx.insert(commitmentSnoozeReceipts).values({
+        commitmentId: input.id,
+        operationId: input.operationId,
+        receipt: result.receipt,
+      });
     }
     return result?.receipt ?? null;
   });

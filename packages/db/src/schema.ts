@@ -1,5 +1,6 @@
 import type {
   CommitmentResolutionReceipt,
+  CommitmentSnoozeReceipt,
   DirectEmailRecoveryReason,
   DirectEmailRouting,
   DocumentExtractionMetadata,
@@ -515,6 +516,19 @@ export const commitments = pgTable(
     index('commitments_agent_status_idx').on(t.agentId, t.status, t.updatedAt),
     index('commitments_conversation_idx').on(t.conversationId, t.status, t.createdAt),
   ],
+);
+
+/** Operational receipts are retained only with their owning commitment. */
+export const commitmentSnoozeReceipts = pgTable(
+  'commitment_snooze_receipts',
+  {
+    commitmentId: uuid('commitment_id')
+      .notNull()
+      .references(() => commitments.id, { onDelete: 'cascade' }),
+    operationId: uuid('operation_id').notNull(),
+    receipt: jsonb('receipt').$type<CommitmentSnoozeReceipt>().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.commitmentId, table.operationId] })],
 );
 
 /**

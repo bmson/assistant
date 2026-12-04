@@ -20,17 +20,26 @@ import {
 
 export const dynamic = 'force-dynamic';
 
-const ACTIONS = 'resolve, resolve-reminder, snooze, dismiss, correct, or reopen';
+const ACTIONS = 'resolve, resolve-reminder, snooze, snooze-reminder, dismiss, correct, or reopen';
 /** Matches the web hub's snooze: one day, chosen by the action rather than the caller. */
 const SNOOZE_MS = 24 * 3600 * 1000;
 
-async function commitmentReminderResponse(input: unknown, apply: boolean): Promise<Response> {
+async function commitmentReminderResponse(
+  input: unknown,
+  apply: boolean,
+  action: 'resolve-reminder' | 'snooze-reminder',
+): Promise<Response> {
   const parsed = commitmentReminderDecision.safeParse(input);
   if (!parsed.success)
     return mobileJson({ error: 'Invalid commitment reminder decision' }, { status: 400 });
   const owner = await resolveAuthenticatedInstallationOwner();
   if (!owner.ok) return mobileJson({ error: 'Commitment unavailable' }, { status: 503 });
-  const receipt = await getCommitmentReminderService(owner.ownerId).resolve(parsed.data, apply);
+
+  const receipt = await getCommitmentReminderService(owner.ownerId).decide(
+    action,
+    parsed.data,
+    apply,
+  );
   return receipt
     ? mobileJson(receipt)
     : mobileJson({ error: 'Commitment reminder unavailable' }, { status: apply ? 409 : 404 });
@@ -45,7 +54,11 @@ export async function GET(request: Request): Promise<Response> {
   if (!(await isMobileAuthed(request))) return mobileUnauthorized();
   const { searchParams } = new URL(request.url);
   if (searchParams.has('operationId'))
-    return commitmentReminderResponse(Object.fromEntries(searchParams), false);
+    return commitmentReminderResponse(
+      Object.fromEntries(searchParams),
+      false,
+      searchParams.get('action') === 'snooze-reminder' ? 'snooze-reminder' : 'resolve-reminder',
+    );
   const config = loadConfig();
   const { commitments, closedCommitments } = await (async () => {
     if (config.PERSISTENCE_DRIVER !== 'firestore') {
@@ -91,8 +104,9 @@ export async function POST(request: Request): Promise<Response> {
     'title',
   ]);
   if (!mutationBody.ok) return mutationBody.response;
-  if (mutationBody.value.action === 'resolve-reminder')
-    return commitmentReminderResponse(mutationBody.value, true);
+  const action = mutationBody.value?.action;
+  if (action === 'resolve-reminder' || action === 'snooze-reminder')
+    return commitmentReminderResponse(mutationBody.value, true, action);
   const config = loadConfig();
   const body = mutationBody.value as {
     action?: unknown;

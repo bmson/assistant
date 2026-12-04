@@ -200,7 +200,11 @@ export async function exportWorkspaceSnapshot(
       const tables = requestedTables.filter(
         (table) =>
           options.tables ||
-          (table !== 'household_calendar_consents' && table !== 'household_mail_consents') ||
+          ![
+            'household_calendar_consents',
+            'household_mail_consents',
+            'commitment_snooze_receipts',
+          ].includes(table) ||
           sourceTableNames.has(table),
       );
       for (const table of ESTIMATED_COST_AUTHORITY_TABLES) {
@@ -245,7 +249,12 @@ export async function exportWorkspaceSnapshot(
         const definition = identifiers(table);
         const select = projection(table, timestampColumns);
         let rows: Record<string, unknown>[];
-        if (Number(agentCount) === 1) {
+        if (table === 'commitment_snooze_receipts') {
+          rows = await connection.unsafe(
+            `select ${select}, c.agent_id, x.commitment_id::text || ':' || x.operation_id::text as id from commitment_snooze_receipts x join commitments c on c.id = x.commitment_id where c.agent_id = $1 order by x.commitment_id, x.operation_id`,
+            [options.agentId],
+          );
+        } else if (Number(agentCount) === 1) {
           // A complete customer transfer is installation-scoped. The single-agent
           // assertion above is the ownership boundary and keeps indirect/global rows.
           rows = await connection.unsafe(

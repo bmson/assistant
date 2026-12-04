@@ -1379,6 +1379,32 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
     }
   }
 
+  private async eraseLegacyCommitmentSnoozeReceipts(
+    agentId: string,
+    generation: string,
+  ): Promise<void> {
+    let cursor: string | null = null;
+    for (;;) {
+      const next = await this.store.db.runTransaction(async (tx) => {
+        await this.activeJob(tx, agentId, generation);
+        let query = this.store
+          .collection('commitments')
+          .where('agentId', '==', agentId)
+          .orderBy(FieldPath.documentId())
+          .limit(PAGE_SIZE);
+        if (cursor) query = query.startAfter(cursor);
+        const page = await tx.get(query);
+        for (const doc of page.docs) {
+          if (doc.get('notificationSnoozeReceipts') !== undefined)
+            tx.update(doc.ref, { notificationSnoozeReceipts: FieldValue.delete() });
+        }
+        return page.docs.at(-1)?.id ?? null;
+      });
+      if (!next) return;
+      cursor = next;
+    }
+  }
+
   private async eraseMissionReportText(agentId: string, generation: string): Promise<void> {
     let cursor: string | null = null;
     for (;;) {
@@ -1512,6 +1538,8 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
     await this.eraseOrphanImportSnapshots(agentId, job.generation);
     await this.eraseImportSourceKeys(agentId, job.generation);
     await this.deleteOwned(agentId, job.generation, 'importSourceDeletionJobs');
+    await this.deleteOwned(agentId, job.generation, 'commitmentSnoozeReceipts');
+    await this.eraseLegacyCommitmentSnoozeReceipts(agentId, job.generation);
     await this.deleteOwned(agentId, job.generation, 'toolCallReceipts');
     await this.deleteOwned(agentId, job.generation, 'toolCallReceiptKeys');
     await this.erasePhoneCalendarSharing(agentId, job.generation);

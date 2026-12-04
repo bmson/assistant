@@ -21,6 +21,8 @@ import {
   agents,
   ambientSnapshots,
   calendarChangeDigests,
+  commitmentSnoozeReceipts,
+  commitments,
   conversations,
   documentChunks,
   documents,
@@ -785,6 +787,17 @@ export function createPostgresPrivacyErasureRepository(db: Db): PrivacyErasureRe
         await tx.delete(selfRepairIssues).where(eq(selfRepairIssues.agentId, agentId));
         await tx.delete(recallSurfaces).where(eq(recallSurfaces.agentId, agentId));
         await tx.delete(pulseCardRatings).where(eq(pulseCardRatings.agentId, agentId));
+        await tx
+          .delete(commitmentSnoozeReceipts)
+          .where(
+            inArray(
+              commitmentSnoozeReceipts.commitmentId,
+              tx
+                .select({ id: commitments.id })
+                .from(commitments)
+                .where(eq(commitments.agentId, agentId)),
+            ),
+          );
         await tx.delete(toolCallReceipts).where(eq(toolCallReceipts.agentId, agentId));
         await tx.delete(toolCallReceiptKeys).where(eq(toolCallReceiptKeys.agentId, agentId));
         // Drop resumable source-deletion progress with the owner source rows.

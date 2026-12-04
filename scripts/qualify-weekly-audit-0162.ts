@@ -38,6 +38,7 @@ const pinnedPredecessors = new Map([
   [167, 'fd764e4e05798b7de39988924d5a5d0106cff849'],
   [168, '84e1f93e0cc23f8f82a547e4a5d110dd5a172285'],
   [169, '02a164b4c029dafba73599d29e7dc19cdb985e86'],
+  [170, '8993f59aa2149495ccf4d738c91a9fc3fa23f66e'],
 ]);
 const publicPredecessor = pinnedPredecessors.get(candidateSchema);
 assert.ok(publicPredecessor);
@@ -618,6 +619,7 @@ try {
       [167, 'ad5c1f19be44eb5b16156ae181be4a4cdb6cd0cca3344b270105d00618ba2f3a'],
       [168, '4b2c0ac68eec288873da170ec8fea48ce94367823e4d03b16e8a3f4eaadccd15'],
       [169, 'b76ccf5ad4a077ebb41d656688be13ddf9341ec45da3d4980913eee723efe1ec'],
+      [170, '856ccb494da765438de3b8f9a79efad65ef6fb05657fb99414d51a8829d2074b'],
     ]).get(candidateSchema),
   );
   await superDb.$client.unsafe(`create database "${dbName}"`);
@@ -680,6 +682,11 @@ try {
       `select notification_resolve_receipt as receipt from commitments where id='${priorCommitmentId}'`,
     );
     assert.equal(saved?.receipt, null);
+    if (candidateSchema === 170)
+      assert.equal(
+        Number((await pgSql('select count(*) from commitment_snooze_receipts'))[0]?.count),
+        0,
+      );
   }
   const baseline = [...(await prior())];
   await output(`postgres-0${candidateSchema - 1}-populated.json`, {
