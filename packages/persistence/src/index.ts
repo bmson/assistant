@@ -73,6 +73,7 @@ export {
 } from './document-types.js';
 export * from './dream.js';
 export * from './email-attachment-custody.js';
+export * from './email-body-review.js';
 export * from './email-booking.js';
 export * from './email-extraction.js';
 export * from './email-ingest-readiness.js';

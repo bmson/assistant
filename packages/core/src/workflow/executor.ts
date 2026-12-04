@@ -1,7 +1,11 @@
 import { createHash } from 'node:crypto';
 import type { TaskRow } from '@assistant/db';
 import { createPostgresExecutionPersistence } from '@assistant/db';
-import { type ExecutionContextRepository, isActivityDiagnosticJob } from '@assistant/persistence';
+import {
+  type ExecutionContextRepository,
+  emailBodyFromChat,
+  isActivityDiagnosticJob,
+} from '@assistant/persistence';
 import type { ModelMessage } from 'ai';
 import { BudgetReservationError } from '../cost.js';
 import { isForwardedIngest } from '../email-provenance.js';
@@ -1442,7 +1446,11 @@ async function runSteps(deps: ExecutorDeps, task: TaskLease): Promise<ExecuteRes
       : undefined;
   const payload = (task.trigger as { payload?: { text?: unknown } } | null)?.payload;
   // Never promote an older conversation message into fresh authorization.
-  const originalRequest = typeof payload?.text === 'string' ? payload.text : '';
+  const triggerText = typeof payload?.text === 'string' ? payload.text : '';
+  const emailRequest =
+    task.type === 'chat_turn' ? emailBodyFromChat(triggerText, task.trigger) : null;
+  const originalRequest =
+    emailRequest && emailRequest !== 'ambiguous' ? emailRequest.instruction : triggerText;
   if (
     !state.requestChecklist &&
     task.trust === 'owner' &&

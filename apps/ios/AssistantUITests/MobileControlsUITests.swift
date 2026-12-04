@@ -14,6 +14,75 @@ final class MobileControlsUITests: XCTestCase {
     private let sourceFact = "The phone calendar was not checked. These synthetic facts are not evidence of live calendar coverage."
     private let actionSummary = "Read both original listings before deciding."
 
+    func testDictatedEmailWordingChoices() throws {
+        continueAfterFailure = false
+        executionTimeAllowance = 180
+        deadline = ContinuousClock.now.advanced(by: .seconds(180))
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        let runs = [
+            ("email-compose", "Send original", "approved"),
+            ("email-compose-rewrite", "Send original", "approved This is a test."),
+            ("email-talk-rewrite", "Send rewrite", "approved This is a quick check."),
+            ("email-talk", "Deny", "denied")
+        ]
+        for (scene, choice, outcome) in runs {
+            try launch(app, fixture: scene)
+            if scene.hasPrefix("email-compose") {
+                app.buttons["Send message"].tap()
+            }
+            try waitForEmailReceipt("pending", count: 1, in: app)
+            let entry = scene.hasPrefix("email-talk") ? "Review decision" : "Open approvals"
+            let open = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", entry)).firstMatch
+            XCTAssertTrue(open.waitForExistence(timeout: try waitBudget()))
+            open.tap()
+            let message = app.staticTexts["Message, This is a test."].firstMatch
+            XCTAssertTrue(message.waitForExistence(timeout: try waitBudget()))
+            if scene.hasSuffix("-rewrite") {
+                XCTAssertTrue(app.staticTexts["Proposed rewrite, This is a quick check."].firstMatch.exists)
+                XCTAssertTrue(app.staticTexts["Removed, test"].firstMatch.exists)
+                XCTAssertTrue(app.staticTexts["Added, quick·check"].firstMatch.exists)
+            }
+            XCTAssertFalse(app.buttons["Edit request"].exists)
+            XCTAssertFalse(app.staticTexts["_emailBodyReview"].exists)
+            try capture(app, scene + "-approval")
+            let action = app.buttons.matching(NSPredicate(format: "label == %@", choice)).firstMatch
+            try revealTogether([action], surface: app, app: app, fullyVisible: false)
+            action.tap()
+            let confirm = app.buttons.matching(NSPredicate(format: "label == %@", choice + "?")).firstMatch
+            XCTAssertTrue(confirm.waitForExistence(timeout: try waitBudget()))
+            XCTAssertEqual(app.staticTexts["fixture.email.receipt"].label, "Chat requests 1 · Email pending")
+            confirm.tap()
+            try waitForEmailReceipt(outcome, count: 1, in: app)
+            app.terminate()
+        }
+    }
+
+    func testDictatedEmailCancellationDoesNotSubmit() throws {
+        executionTimeAllowance = 60
+        deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        try launch(app, fixture: "email-ambiguous-rewrite")
+        let send = app.buttons["Send message"]
+        send.tap()
+        let cancel = app.buttons["Cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: try waitBudget()))
+        XCTAssertTrue(app.buttons["Review rewrite"].exists)
+        try capture(app, "email-before-cancel")
+        cancel.tap()
+        try waitForEmailReceipt("unsubmitted", count: 0, in: app)
+        XCTAssertFalse(app.buttons["Send original"].exists)
+    }
+
+    private func waitForEmailReceipt(_ state: String, count: Int, in app: XCUIApplication) throws {
+        let receipt = app.staticTexts["fixture.email.receipt"]
+        let predicate = NSPredicate(format: "label == %@", "Chat requests \(count) · Email \(state)")
+        let reached = XCTNSPredicateExpectation(predicate: predicate, object: receipt)
+        try require(XCTWaiter.wait(for: [reached], timeout: waitBudget()) == .completed,
+                    "Email fixture did not reach \(state)", app)
+    }
+
     func testNoticingShowsOverallHealthFromTheServer() throws {
         executionTimeAllowance = 120
         deadline = ContinuousClock.now.advanced(by: .seconds(120))

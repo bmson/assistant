@@ -19,6 +19,7 @@ import {
   composerChecklistCancellationRequestHash,
   EMAIL_REVIEW_CHAT_BUDGET_PROFILE,
   isChatAdmissionCancellationProjection,
+  isConfirmedEmailAddress,
   isOwnerTaskMemoryEphemeral,
   isPinnedOwnerChatRequestMessage,
   MAX_CHECKLIST_CORRECTION_LEDGER_ROWS,
@@ -30,6 +31,7 @@ import {
   ownerTurnReferencesEphemeralContext,
   ownerTurnRequestsEphemeralMemory,
   recallSurfaceRefs,
+  resolveConfirmedEmail,
   withChatAdmissionPhase,
 } from '@assistant/persistence';
 import {
@@ -63,6 +65,7 @@ import {
   agents,
   approvals,
   budgets,
+  contacts,
   conversations,
   goals,
   messages,
@@ -680,6 +683,7 @@ export function createPostgresApplicationChatPersistence(
                 summary: approvals.summary,
                 status: approvals.status,
                 payload: approvals.payload,
+                resolutionPayload: approvals.resolutionPayload,
                 toolName: toolCalls.toolName,
                 expiresAt: approvals.expiresAt,
               })
@@ -1147,6 +1151,19 @@ export function createPostgresApplicationChatPersistence(
         if (operationMessage)
           throw new Error('Chat operation ID was already used for a different request');
 
+        const confirmedEmail = input.confirmedEmail
+          ? resolveConfirmedEmail(
+              input.confirmedEmail,
+              isConfirmedEmailAddress(input.confirmedEmail.recipient)
+                ? []
+                : await tx
+                    .select({ name: contacts.name, emails: contacts.emails })
+                    .from(contacts)
+                    .where(
+                      sql`lower(btrim(${contacts.name})) = lower(${input.confirmedEmail.recipient})`,
+                    ),
+            )
+          : undefined;
         const [budget] = await tx.select().from(budgets).where(eq(budgets.scope, 'task_default'));
         const [clock] = await tx.execute<{ now: string }>(sql`select clock_timestamp() as now`);
         if (!clock) throw new Error('Missing database clock');
@@ -1190,6 +1207,7 @@ export function createPostgresApplicationChatPersistence(
           trust: 'owner',
           payload: {
             text: input.text,
+            ...(confirmedEmail ? { confirmedEmail } : {}),
             ...(ephemeralMemory ? { memoryRetention: OWNER_TASK_MEMORY_RETENTION } : {}),
             triggerMessageId: messageId,
             requestAt: now.toISOString(),
