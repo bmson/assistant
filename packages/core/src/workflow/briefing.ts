@@ -2798,7 +2798,7 @@ async function composeBriefing(
     result.pinged = await pingOwner(deps.notifyOwner, {
       conversationId,
       text: briefingHeadline({ ...result, personalOccasions: occasionItems(false).length }),
-      ...(shipmentCardId && messageId
+      ...(morningStack && shipmentCardId && messageId
         ? {
             shipmentTarget: {
               agentId: agent.id,
