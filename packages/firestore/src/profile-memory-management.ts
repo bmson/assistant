@@ -2,19 +2,25 @@ import { randomUUID } from 'node:crypto';
 import {
   type EmbeddingSpace,
   type ManagedMemory,
+  type MemoryForgetChatBinding,
+  type MemoryForgetChatRepository,
+  type MemoryForgetChatResult,
   type MemoryForgetReason,
   type MemoryMutation,
   type MemoryProminence,
   nextOwnerCorrection,
+  type OwnerChatWriteOperation,
   type PreparedOwnerMemoryCreation,
   type ProfileMemoryManagementRepository,
   type Records,
+  runConfirmedOwnerChatWrite,
   snapshotEmbeddingSpace,
   validateEmbedding,
 } from '@assistant/persistence';
 import { type DocumentSnapshot, FieldValue, type Transaction } from '@google-cloud/firestore';
 import { embeddingSpaceKey } from './memory.js';
 import { createFirestoreGenericMemoryWriteWitness } from './memory-write-witness.js';
+import { firestoreOwnerChatWrite } from './owner-chat-write.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
 
@@ -35,7 +41,7 @@ function validateCreate(input: Parameters<ProfileMemoryManagementRepository['cre
 
 /** Transactional Firestore implementation of owner-facing profile fact mutations. */
 export class FirestoreProfileMemoryManagementRepository
-  implements ProfileMemoryManagementRepository
+  implements ProfileMemoryManagementRepository, MemoryForgetChatRepository
 {
   readonly kind = 'profile-memory-management-repository' as const;
   readonly embeddingSpace: EmbeddingSpace;
@@ -255,61 +261,156 @@ export class FirestoreProfileMemoryManagementRepository
   async forget(memoryId: string, reason: MemoryForgetReason): Promise<MemoryMutation> {
     return this.store.db.runTransaction(async (tx) => {
       const agentId = await this.configuredAgent(tx);
-      const intentRef = this.store.doc('graphDeletionIntents', memoryId);
-      const [snapshot, existingIntent] = await tx.getAll(
-        this.store.doc('memories', memoryId),
-        intentRef,
-      );
-      if (!snapshot || !existingIntent) throw new Error('Memory deletion fence read is incomplete');
-      const row = this.owned(snapshot, agentId);
-      if (!row) {
-        if (
-          existingIntent.exists &&
-          existingIntent.get('memoryId') === memoryId &&
-          existingIntent.get('agentId') === agentId &&
-          typeof existingIntent.get('contentHash') === 'string'
-        )
-          return {
-            status: 'updated',
-            memory: { id: memoryId, agentId, contentHash: existingIntent.get('contentHash') },
-          };
-        return { status: 'not-found' };
-      }
-      const tombstoneRef = this.store.doc('memoryTombstones', row.contentHash);
-      const hashRef = this.store.doc('memoryContentHashes', row.contentHash);
-      const [tombstone, hash] = await tx.getAll(tombstoneRef, hashRef);
-      const now = this.store.now();
-      if (!tombstone?.exists)
-        tx.create(
-          tombstoneRef,
-          encodeRecord({
-            id: row.contentHash,
-            contentHash: row.contentHash,
-            reason,
-            createdAt: now,
-          }),
-        );
-      if (hash?.exists && hash.get('memoryId') === row.id) tx.delete(hashRef);
-      // This intent is the durable per-memory deletion fence. Every Firestore
-      // graph projection writer must read it in the same transaction and refuse
-      // writes while it exists; that writer port remains a cutover prerequisite.
-      tx.set(
-        intentRef,
+      return this.forgetInTransaction(tx, agentId, memoryId, reason);
+    });
+  }
+
+  private async forgetInTransaction(
+    tx: Transaction,
+    agentId: string,
+    memoryId: string,
+    reason: MemoryForgetReason,
+  ): Promise<MemoryMutation> {
+    const intentRef = this.store.doc('graphDeletionIntents', memoryId);
+    const [snapshot, existingIntent] = await tx.getAll(
+      this.store.doc('memories', memoryId),
+      intentRef,
+    );
+    if (!snapshot || !existingIntent) throw new Error('Memory deletion fence read is incomplete');
+    const row = this.owned(snapshot, agentId);
+    if (!row) {
+      if (
+        existingIntent.exists &&
+        existingIntent.get('memoryId') === memoryId &&
+        existingIntent.get('agentId') === agentId &&
+        typeof existingIntent.get('contentHash') === 'string'
+      )
+        return {
+          status: 'updated',
+          memory: { id: memoryId, agentId, contentHash: existingIntent.get('contentHash') },
+        };
+      return { status: 'not-found' };
+    }
+    const tombstoneRef = this.store.doc('memoryTombstones', row.contentHash);
+    const hashRef = this.store.doc('memoryContentHashes', row.contentHash);
+    const [tombstone, hash] = await tx.getAll(tombstoneRef, hashRef);
+    const now = this.store.now();
+    if (!tombstone?.exists)
+      tx.create(
+        tombstoneRef,
         encodeRecord({
-          memoryId: row.id,
-          agentId,
+          id: row.contentHash,
           contentHash: row.contentHash,
           reason,
           createdAt: now,
-          cleanupCompletedAt: null,
         }),
       );
-      tx.delete(snapshot.ref);
-      this.invalidateOwnerCard(tx, agentId, now);
-      return {
-        status: 'updated',
-        memory: { id: row.id, agentId: row.agentId, contentHash: row.contentHash },
-      };
+    if (hash?.exists && hash.get('memoryId') === row.id) tx.delete(hashRef);
+    // This intent is the durable per-memory deletion fence. Every Firestore
+    // graph projection writer must read it in the same transaction and refuse
+    // writes while it exists; that writer port remains a cutover prerequisite.
+    tx.set(
+      intentRef,
+      encodeRecord({
+        memoryId: row.id,
+        agentId,
+        contentHash: row.contentHash,
+        reason,
+        createdAt: now,
+        cleanupCompletedAt: null,
+      }),
+    );
+    tx.delete(snapshot.ref);
+    this.invalidateOwnerCard(tx, agentId, now);
+    return {
+      status: 'updated',
+      memory: { id: row.id, agentId: row.agentId, contentHash: row.contentHash },
+    };
+  }
+
+  private forgetCandidate(doc: DocumentSnapshot, agentId: string, selector: string) {
+    const row = this.owned(doc, agentId);
+    if (!row) return null;
+    const data = decodeRecord<Records['memories']>(doc.data());
+    if (
+      data.quarantined !== false ||
+      data.supersededById != null ||
+      (data.expiresAt != null && data.expiresAt.getTime() <= this.store.now().getTime()) ||
+      typeof data.content !== 'string' ||
+      !data.content.toLowerCase().includes(selector.toLowerCase())
+    )
+      return null;
+    const expectedVersion = doc.updateTime?.valueOf();
+    if (typeof expectedVersion !== 'string')
+      throw new Error('Canonical memory version unavailable');
+    return {
+      agentId,
+      memoryId: row.id,
+      contentHash: row.contentHash,
+      content: data.content,
+      expectedVersion,
+    };
+  }
+
+  async prepareForgetByChat(input: { agentId: string; selector: string }) {
+    const { agentId, selector } = input;
+    return this.store.db.runTransaction(async (tx) => {
+      if ((await this.configuredAgent(tx)) !== agentId)
+        throw new Error('Saved-note lookup has the wrong owner');
+      const limit = 5000;
+      const rows = await tx.get(
+        this.store
+          .collection('memories')
+          .where('agentId', '==', agentId)
+          .limit(limit + 1),
+      );
+      if (rows.size > limit) return { outcome: 'lookup_unavailable' } as const;
+      let match: MemoryForgetChatBinding | undefined;
+      for (const doc of rows.docs) {
+        const candidate = this.forgetCandidate(doc, agentId, selector);
+        if (!candidate) continue;
+        if ((await tx.get(this.store.doc('memoryTombstones', candidate.contentHash))).exists)
+          continue;
+        if (match) return { outcome: 'ambiguous_memory' } as const;
+        match = candidate;
+      }
+      return match ?? ({ outcome: 'memory_not_found' } as const);
+    });
+  }
+
+  async forgetByChat(
+    { agentId, selector, binding }: Parameters<MemoryForgetChatRepository['forgetByChat']>[0],
+    operation: OwnerChatWriteOperation,
+  ) {
+    if (binding.agentId !== agentId) throw new Error('Saved-note confirmation has the wrong owner');
+    return runConfirmedOwnerChatWrite(firestoreOwnerChatWrite(this.store, agentId), {
+      agentId,
+      operation,
+      args: { selector, _approvedNote: binding },
+      tool: 'memory.forget',
+      expectedTarget: binding.memoryId,
+      resultTarget: (result: MemoryForgetChatResult) =>
+        'memoryId' in result ? result.memoryId : undefined,
+      apply: async (tx): Promise<MemoryForgetChatResult> => {
+        const doc = await tx.get(this.store.doc('memories', binding.memoryId));
+        const current = this.forgetCandidate(doc, agentId, selector);
+        if (
+          !current ||
+          current.content !== binding.content ||
+          current.contentHash !== binding.contentHash ||
+          current.expectedVersion !== binding.expectedVersion ||
+          (await tx.get(this.store.doc('memoryTombstones', binding.contentHash))).exists
+        )
+          return { outcome: 'stale_target' };
+        const result = await this.forgetInTransaction(
+          tx,
+          agentId,
+          binding.memoryId,
+          'owner_forget',
+        );
+        if (result.status !== 'updated') throw new Error('Bound memory was lost during deletion');
+        return { outcome: 'forgotten', memoryId: result.memory.id };
+      },
     });
   }
 
