@@ -3004,7 +3004,8 @@ struct RichResponseCards: View {
                     .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 22)
             case let .scoreboard(_, title, games, fetchedAt, pollSeconds, live):
                 ScoreboardCardView(title: title, initialGames: games, fetchedAt: fetchedAt,
-                                   pollSeconds: pollSeconds, live: live)
+                                   pollSeconds: pollSeconds, live: live,
+                                   ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone)
                     .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 20)
             case let .route(route):
                 RouteCardView(route: route)
