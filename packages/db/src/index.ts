@@ -131,6 +131,7 @@ export { assertPostgresRestoreRehearsalReadOnly } from './restore-readonly.js';
 export { createPostgresSavedPlacesRepository } from './saved-places.js';
 export { createPostgresScheduleRepository } from './schedule-repository.js';
 export * from './schema.js';
+export * from './school-rhythms.js';
 export { createPostgresSecurityIncidentRepository } from './security-incident-repository.js';
 export { createPostgresSelfRepairRepository } from './self-repair-repository.js';
 export { createPostgresSettingsRepository } from './settings-repository.js';

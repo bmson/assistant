@@ -283,3 +283,67 @@ struct GoogleHouseholdCalendarPreview: Decodable, Sendable {
     let complete: Bool
     let rows: [Row]
 }
+
+struct SchoolRhythmSettings: Codable, Equatable, Sendable {
+    struct Adjustment: Codable, Equatable, Sendable {
+        enum Kind: String, Codable, CaseIterable, Sendable {
+            case closed
+            case earlyDismissal = "early-dismissal"
+
+            var label: String {
+                switch self {
+                case .closed: "Closed"
+                case .earlyDismissal: "Early dismissal"
+                }
+            }
+        }
+
+        var date: String
+        var kind: Kind
+        var dismissal: String?
+    }
+
+    var schoolName = ""
+    var calendarId = ""
+    var placeId: String?
+    var timeZone = TimeZone.current.identifier
+    var weekdays = [1, 2, 3, 4, 5]
+    var careStart = ""
+    var dismissal = ""
+    var careEnd = ""
+    var adjustments: [Adjustment] = []
+}
+
+struct SchoolRhythmSetup: Decodable, Sendable {
+    struct Choice: Decodable, Identifiable, Sendable {
+        let id: String
+        let name: String
+    }
+
+    let revision: String?
+    let authorityRevision: String?
+    let settings: SchoolRhythmSettings?
+    let eligible: Bool
+    let active: Bool
+    let sources: [Choice]
+    let places: [Choice]
+}
+
+struct SchoolRhythmSave: Encodable, Sendable {
+    let schoolChildId: String
+    let expectedRevision: String?
+    let expectedAuthority: String?
+    let settings: SchoolRhythmSettings?
+
+    private enum CodingKeys: String, CodingKey {
+        case schoolChildId, expectedRevision, expectedAuthority, settings
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(schoolChildId, forKey: .schoolChildId)
+        try values.encode(expectedRevision, forKey: .expectedRevision)
+        try values.encode(expectedAuthority, forKey: .expectedAuthority)
+        try values.encode(settings, forKey: .settings)
+    }
+}
