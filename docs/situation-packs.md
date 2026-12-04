@@ -25,6 +25,12 @@ Pulse can offer an in-app trip plan from seven owner-local calendar days before 
 
 The proposal shows the departure in the owner's time zone and suggests reviewing travel documents and airport transfer. One initial proposal is offered per booking identity. A reschedule or cancellation retires an open proposal through the existing booking lifecycle. A changed booking revision blocks stale acceptance and pack creation. Pulse can offer a replacement for a different confirmed departure when the earlier proposal is inactive, the owner has never dismissed a proposal for the booking, and no pack has been saved. The replacement keeps the same pack identity and normal approval flow. The owner can ask for the current itinerary and explicitly edit an existing pack. The producer does not update saved packs or send a push alert.
 
+## Birthday gift plans
+
+The private D6 gift card offers **Plan this birthday gift** when the confirmed birthday and current People preferences support a gift idea 21 owner-local days ahead. The card and suggestion save together in the owner's conversation. D6's same-year receipt keeps the proposal to one per person and birthday year. An opt-out or excluded gift idea leaves the slot unused.
+
+Accepting starts the ordinary pack approval flow. Approval rechecks the saved occasion and current preferences. If they still support the same idea, the pack stores the confirmed birthday, gift idea, and a checklist to verify budget and delivery. A retry returns the same pack. A late opt-out blocks creation, and the saved conversation hides the outdated suggestion when reopened. Purchases, messages, reminders, and bookings are outside the pack flow.
+
 ## Agent integration
 
 `situations.read`, `situations.sources`, `situations.decisions`, and `situations.change` share the same core use cases as the authenticated web/mobile endpoints. Explicit pack/what-if requests use the executor, with a bounded initial pack read rather than tool-less roleplay. Prompt version 39 tells the agent to consult decision reasons and distinguish review from execution.

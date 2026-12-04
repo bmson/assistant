@@ -109,7 +109,7 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | B8  | HealthKit sleep and activity (opt-in)                                  | 4     | L    | G2         | open                                                                 |
 | B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | open                                                                 |
 | C1  | Typed `signals` store                                                  | 2     | L    | —          | invoice/payment contract in review                                   |
-| C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (invitation admission and response evidence)               |
+| C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (including confirmed owner gift-arrival mail)              |
 | C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | open                                                                 |
 | C4  | People cleanup                                                         | 1     | M    | —          | in review (birthday bounds; identity safeguards #1000)               |
 | C5  | Rebuild occasions                                                      | 1     | M    | C4         | in progress (family date review merged, owner check open)            |
@@ -121,14 +121,14 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | in review (ordinary briefing and approved handoff)                   |
 | D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | open                                                                 |
 | D5  | Weather impact on outdoor events                                       | 3     | M    | B6, D1     | Forecasts for outdoor events in morning and evening briefs           |
-| D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | private T−21 gift card in review                                     |
+| D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | in review (private thank-you; T−21 gift card merged)                 |
 | D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | in progress (bill timing, paid bills, payroll contract)              |
 | D8  | School: early dismissal, closures, breaks, forms                       | 3     | M    | C2, C6, C7 | School-form reminders, confirmed closures and care gaps              |
 | D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | in progress (rescheduled store deliveries verified)                  |
 | D10 | Weekly reconnect suggestions                                           | 4     | S    | C8         | open                                                                 |
 | D11 | Personal news digest                                                   | 4     | M    | B7         | open                                                                 |
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8         | open                                                                 |
-| D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (Thanksgiving merged, trip in review)                      |
+| D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (birthday pack and trip reschedule)                        |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | Due invoices and source-backed owner promises in the morning stack   |
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked morning stack on first open and scheduled fallback            |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Evening look-ahead covers commitments, Calendar and rescheduled mail |
