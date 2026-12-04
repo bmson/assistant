@@ -10,6 +10,7 @@ import type {
   Records,
 } from '@assistant/persistence';
 import {
+  alreadyPublishedEveningFindings,
   birthdayGiftPart,
   birthdayGiftReceipt,
   briefingDeliveryFromSource,
@@ -21,6 +22,8 @@ import {
   eveningPublicationKey,
   eveningScheduleIsCurrent,
   eveningSourceIds,
+  eveningWeatherMomentKey,
+  eveningWeatherScheduleIsCurrent,
   giftLocalDay,
   groundedBillMorning,
   householdHandoffAction,
@@ -37,6 +40,7 @@ import {
   nextCivilDay,
   ownerLocalDay,
   parseSignal,
+  priorEveningPublicationKeys,
   sameBirthdayGift,
   sameBriefingDelivery,
   schoolDeadlineMomentKey,
@@ -549,6 +553,18 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           inactiveSecurityIncidents: [],
           inactiveDeliveryKeys: [],
         } satisfies OwnerNoticeDecisionFenceResult;
+        const priorKeys = priorEveningPublicationKeys(this.agentId, input.evening);
+        const keys = Object.values(priorKeys).filter((key) => key !== undefined);
+        if (keys.length) {
+          const published = await tx.getAll(...keys.map((key) => this.store.doc('messages', key)));
+          const seen = new Set(
+            keys.filter(
+              (key, index) => published[index]?.exists && published[index]?.get('id') === key,
+            ),
+          );
+          if (seen.size)
+            return { ...stale, ...alreadyPublishedEveningFindings(priorKeys, seen, input.evening) };
+        }
         if (!expected) {
           const schedule = await tx.get(this.store.doc('schedules', input.evening.scheduleId));
           if (
@@ -584,8 +600,41 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
                 .map((message) => decodeRecord<Records['messages']>(message.data())),
             })
           )
-            return stale;
+            return { ...stale, inactiveEveningCommitment: true };
         }
+      }
+      const weather = input.eveningWeather;
+      const weatherKeys =
+        weather?.occurrences.map((id) => eveningWeatherMomentKey(weather.tomorrow, id)) ?? [];
+      const weatherClaims = weatherKeys.map((key) => ({
+        key,
+        ref: this.store.doc('proactiveMoments', proactiveMomentDocumentId(this.agentId, key)),
+      }));
+      if (weather && weatherClaims.length) {
+        const [weatherSchedule, lookAhead, existing] = await Promise.all([
+          tx.get(this.store.doc('schedules', weather.weatherScheduleId)),
+          weather.scheduleId === weather.weatherScheduleId
+            ? null
+            : tx.get(this.store.doc('schedules', weather.scheduleId)),
+          tx.getAll(...weatherClaims.map(({ ref }) => ref)),
+        ]);
+        const inactiveWeatherOccurrences = eveningWeatherScheduleIsCurrent(
+          weather,
+          this.agentId,
+          owner.timezone,
+          this.store.now(),
+          decodeRecord<Records['schedules'] | undefined>(weatherSchedule?.data()),
+          decodeRecord<Records['schedules'] | undefined>(lookAhead?.data()),
+        )
+          ? weather.occurrences.filter((_, index) => existing[index]?.exists)
+          : [...weather.occurrences];
+        if (inactiveWeatherOccurrences.length)
+          return {
+            status: 'stale',
+            inactiveSuggestionSourceRefs: [],
+            inactiveSecurityIncidents: [],
+            inactiveWeatherOccurrences,
+          };
       }
       const inactiveSuggestionSourceRefs: string[] = [];
       const pendingSuggestionWindows: Array<{
@@ -761,7 +810,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             )
           : null;
       const schoolMoments = (school?.items ?? []).map((item) => {
-        const momentKey = schoolDeadlineMomentKey(item);
+        const momentKey = schoolDeadlineMomentKey(item, school?.slot);
         const id = proactiveMomentDocumentId(this.agentId, momentKey);
         return { item, momentKey, id, ref: this.store.doc('proactiveMoments', id) };
       });
@@ -890,6 +939,13 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       }
       // Recheck the clock after the last source and destination read, before any writes.
       const publicationNow = this.store.now();
+      const eveningWindow = input.evening?.combined ? input.evening : input.eveningWeather;
+      if (
+        eveningWindow &&
+        nextCivilDay(ownerLocalDay(eveningWindow.timeZone, publicationNow)) !==
+          eveningWindow.tomorrow
+      )
+        return { status: 'stale', inactiveSuggestionSourceRefs: [], inactiveSecurityIncidents: [] };
       const inactiveSchool =
         school && schoolEvidence
           ? inactiveSchoolDeadlineIds(school, schoolEvidence, owner.timezone, publicationNow)
@@ -1028,7 +1084,10 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             momentKey,
             agentId: this.agentId,
             kind: 'school-form-deadline',
-            summary: 'School form due in two days',
+            summary:
+              school?.slot === 'evening'
+                ? 'School form due tomorrow'
+                : 'School form due in two days',
             pinged: false,
             deliveredAt: publicationNow,
           }),
@@ -1062,6 +1121,20 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             pinged: false,
             deliveredAt: publicationNow,
           } satisfies Records['proactiveMoments']),
+        );
+      }
+      for (const { key: momentKey, ref } of weatherClaims) {
+        tx.create(
+          ref,
+          encodeRecord({
+            id: ref.id,
+            agentId: this.agentId,
+            kind: 'weather-impact',
+            momentKey,
+            summary: 'Evening weather impact',
+            pinged: false,
+            deliveredAt: publicationNow,
+          }),
         );
       }
       return {
