@@ -214,32 +214,7 @@ describe('calendar sources through provider normalization and persisted agenda',
                 ],
         });
       };
-      const densePageArgs: Record<string, unknown>[] = [];
-      let denseResult: Record<string, unknown> = {};
-      const denseEvents: unknown[] = [];
-      if (variant === 'dense') {
-        const tomorrow = new Date();
-        tomorrow.setUTCHours(0, 0, 0, 0);
-        tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
-        const base = {
-          timeMin: tomorrow.toISOString(),
-          timeMax: new Date(tomorrow.getTime() + 86400000).toISOString(),
-          maxResults: 50,
-        };
-        await prepareSnapshot(base);
-        let pageToken: string | undefined;
-        do {
-          const input = { ...base, ...(pageToken ? { pageToken } : {}) };
-          densePageArgs.push(input);
-          const page = (await tool.execute(tool.inputSchema.parse(input), {
-            agentId,
-          } as never)) as { nextPageToken?: string; events: unknown[] };
-          denseEvents.push(...page.events);
-          denseResult = { ...page, events: denseEvents };
-          pageToken = page.nextPageToken;
-        } while (pageToken && densePageArgs.length < 41);
-        expect(densePageArgs).toHaveLength(40);
-      }
+      let densePageCount = 0;
       const result = await runGoldenTask(db, agentId, {
         name: named ? 'real-calendar-named-phone-source' : 'real-calendar-default-union',
         event: {
@@ -261,13 +236,23 @@ describe('calendar sources through provider normalization and persisted agenda',
             schema: tool.inputSchema,
             execute: async (input) => {
               const args = tool.inputSchema.parse(input) as { timeMin: string; timeMax: string };
-              if (variant === 'dense') {
-                // Aggregate 40 genuine provider pages to stress finalization.
-                // Production reads keep their 50-row page and partial coverage.
-                return denseResult;
-              }
               await prepareSnapshot(args);
-              return tool.execute(args, { agentId } as never);
+              if (variant !== 'dense') return tool.execute(args, { agentId } as never);
+
+              // Page the window the owner actually requested, including around local midnight.
+              const events: unknown[] = [];
+              let pageToken: string | undefined;
+              for (let page = 0; page < 40; page += 1) {
+                const input = { ...args, maxResults: 50, ...(pageToken ? { pageToken } : {}) };
+                const result = (await tool.execute(tool.inputSchema.parse(input), {
+                  agentId,
+                } as never)) as { nextPageToken?: string; events: unknown[] };
+                densePageCount += 1;
+                events.push(...result.events);
+                if (!result.nextPageToken) return { ...result, events };
+                pageToken = result.nextPageToken;
+              }
+              throw new Error('Expected the 2,000-event fixture to end on page 40');
             },
           },
         },
@@ -297,6 +282,7 @@ describe('calendar sources through provider normalization and persisted agenda',
         await writeFile(path.join(fixtureDirectory, `${variant}.json`), JSON.stringify(cards));
       }
       if (variant === 'dense') {
+        expect(densePageCount).toBe(40);
         const metrics = {
           elapsedMs: performance.now() - startedAt,
           baselineRss,

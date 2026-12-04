@@ -3,8 +3,8 @@ import type { MorningCommitment } from './briefing.js';
 import type { BriefingDelivery } from './briefing-delivery.js';
 import type { GroundedBill, GroundedBillWindow } from './grounded-bill.js';
 import type { HouseholdHandoffPublication } from './household-handoff.js';
-import type { SchoolDeadlinePublication } from './school-deadline-reminder.js';
 import type { InvitationReminder, InvitationReminderSlot } from './invitation-reminder.js';
+import type { SchoolDeadlinePublication } from './school-deadline-reminder.js';
 /**
  * The owner's Notifications chat: where background work without a chat of its
  * own reports. It is created on first use, and concurrent first uses converge

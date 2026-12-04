@@ -40,7 +40,9 @@ import {
   type CalendarOwnerParticipation,
   type CalendarPurpose,
   DAILY_BRIEFING,
+  deliveryDateWindow,
   deliveryMorning,
+  EVENING_DELIVERY_SCAN_LIMIT,
   type ExecutionPersistence,
   groundedBillMorning,
   type HouseholdHandoffPublication,
@@ -124,12 +126,13 @@ import {
   outdoorForecastNotes,
 } from './outdoor-event-weather.js';
 import { weatherResponseCards } from './response-cards.js';
-import { nextRun, startOfZonedDay, zonedParts } from './schedule-time.js';
+import { startOfZonedDay, zonedParts } from './schedule-time.js';
 import {
   createSuggestion,
   inactiveSuggestionSourceRefs,
   listOpenSuggestions,
 } from './suggestions.js';
+import { currentWeatherImpact, weatherImpactEligible } from './weather-impact.js';
 
 /**
  * The standing briefing (anticipation layer, phase 2): one digest of what
@@ -1133,8 +1136,21 @@ async function briefingInputsFromSql(
 
 async function briefingDeliveriesFromSql(db: Db, agentId: string, now: Date, timeZone: string) {
   const morning = deliveryMorning(now, timeZone);
-  if (!morning) return [];
-  const rows = await db
+  return morning ? readPostgresDeliveryCandidates(db, agentId, now, morning) : [];
+}
+
+export function readPostgresEveningDeliveries(db: Db, agentId: string, now: Date, date: string) {
+  return readPostgresDeliveryCandidates(db, agentId, now, deliveryDateWindow(date), true);
+}
+
+async function readPostgresDeliveryCandidates(
+  db: Db,
+  agentId: string,
+  now: Date,
+  window: ReturnType<typeof deliveryDateWindow>,
+  evening = false,
+) {
+  const query = db
     .select({
       signal: signals.record,
       source: emailIngest,
@@ -1156,6 +1172,7 @@ async function briefingDeliveriesFromSql(db: Db, agentId: string, now: Date, tim
         eq(emailIngest.admittedSourceKind, 'message'),
         eq(sql`${messages.id}::text`, emailIngest.admittedSourceId),
         eq(messages.channelMessageId, emailIngest.channelMessageId),
+        evening ? isNull(messages.hiddenAt) : undefined,
       ),
     )
     .leftJoin(conversations, eq(conversations.id, messages.conversationId))
@@ -1172,10 +1189,12 @@ async function briefingDeliveriesFromSql(db: Db, agentId: string, now: Date, tim
       and(
         eq(signals.agentId, agentId),
         eq(signals.kind, 'delivery'),
-        gte(signals.at, morning.from.toISOString()),
-        lt(signals.at, morning.to.toISOString()),
+        gte(signals.at, window.from.toISOString()),
+        lt(signals.at, window.to.toISOString()),
       ),
     );
+  const rows = await (evening ? query.limit(EVENING_DELIVERY_SCAN_LIMIT + 1) : query);
+  if (evening && rows.length > EVENING_DELIVERY_SCAN_LIMIT) return [];
   return rows
     .map(({ signal, source, messageText, messageOwner, observerBody }) => {
       const text =
@@ -1186,7 +1205,15 @@ async function briefingDeliveriesFromSql(db: Db, agentId: string, now: Date, tim
           : observerBody;
       return text === null
         ? null
-        : briefingDeliveryFromSource(parseSignal(signal), source, text, agentId, morning.date, now);
+        : briefingDeliveryFromSource(
+            parseSignal(signal),
+            source,
+            text,
+            agentId,
+            window.date,
+            now,
+            evening ? 'evening' : 'morning',
+          );
     })
     .filter((delivery) => delivery !== null);
 }
@@ -1211,7 +1238,13 @@ function briefingOccurrence(
   const event = trigger as {
     source?: unknown;
     externalEventId?: unknown;
-    payload?: { schedule?: unknown; job?: unknown; scheduleId?: unknown; occurrenceId?: unknown };
+    payload?: {
+      schedule?: unknown;
+      job?: unknown;
+      scheduleId?: unknown;
+      occurrenceId?: unknown;
+      wakeDispatchedAt?: unknown;
+    };
   } | null;
   const payload = event?.payload;
   if (
@@ -1227,24 +1260,28 @@ function briefingOccurrence(
   if (!payload.occurrenceId.startsWith(prefix)) return;
   const occurrence = payload.occurrenceId.slice(prefix.length);
   const wake = /^wake:(\d{4}-\d{2}-\d{2})$/.exec(occurrence);
-  if (wake?.[1]) return { date: wake[1] };
+  if (wake?.[1]) {
+    const date = wake[1];
+    if (typeof payload.wakeDispatchedAt !== 'string') return { date };
+    const due = new Date(payload.wakeDispatchedAt);
+    if (
+      Number.isFinite(due.getTime()) &&
+      due.toISOString() === payload.wakeDispatchedAt &&
+      zonedParts(timeZone, due).date === date
+    )
+      return { date, due };
+    return { date };
+  }
   const due = new Date(occurrence);
   if (Number.isFinite(due.getTime()) && due.toISOString() === occurrence)
     return { date: zonedParts(timeZone, due).date, due };
 }
 
 function invitationReminderSlot(due: Date, timeZone: string): InvitationReminderSlot {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(due);
-  const hour = parts.find(({ type }) => type === 'hour')?.value;
-  const minute = parts.find(({ type }) => type === 'minute')?.value;
   const today = startOfZonedDay(timeZone, due);
-  const yesterday = startOfZonedDay(timeZone, new Date(+today - 1));
-  const previous = nextRun(`${minute} ${hour} * * *`, timeZone, new Date(+yesterday - 1));
+  // Wake can replace any part of yesterday's morning slot. Include the bounded
+  // overlap and let the saved receipt exclude invitations already delivered.
+  const previous = startOfZonedDay(timeZone, new Date(+today - 1));
   return { due, previous, timeZone };
 }
 
@@ -1263,7 +1300,13 @@ export async function runBriefing(
     heartbeat?: () => Promise<void>;
     persistence?: BriefingPersistence;
   },
-  opts: { taskId?: string; now?: Date; agentId?: string; trigger?: unknown } = {},
+  opts: {
+    taskId?: string;
+    now?: Date;
+    agentId?: string;
+    trigger?: unknown;
+    weatherImpact?: boolean;
+  } = {},
 ): Promise<BriefingResult> {
   return composeBriefing(deps, opts);
 }
@@ -1395,6 +1438,11 @@ async function composeBriefing(
           })
       : Promise.resolve(null);
 
+    const outdoorWindow = {
+      timeMin: now,
+      timeMax: new Date(now.getTime() + OUTDOOR_FORECAST_HOURS * 3600 * 1000),
+      agentId: agent.id,
+    };
     const householdAgendaPromise = deps
       .householdAgendaReader?.({
         timeMin: now,
@@ -1403,11 +1451,7 @@ async function composeBriefing(
       })
       .catch(() => null);
     const outdoorCalendarPromise = deps
-      .outdoorCalendarReader?.({
-        timeMin: now,
-        timeMax: new Date(now.getTime() + OUTDOOR_FORECAST_HOURS * 3600 * 1000),
-        agentId: agent.id,
-      })
+      .outdoorCalendarReader?.(outdoorWindow)
       .catch(() => ({ events: [], complete: false }));
 
     const [inputs, calendar, outdoorCalendar, openSuggestionRows, deliveryRows, householdAgenda] =
@@ -1750,14 +1794,37 @@ async function composeBriefing(
     );
     let outdoorEventCount = outdoorEvents.length;
     let outdoorCoverageIncomplete = outdoorCalendar?.complete === false;
+    const includeWeatherImpact = Boolean(
+      opts.weatherImpact && intendedDate && outdoorCalendar?.complete,
+    );
     const readOutdoorForecasts = outdoorEvents.length
-      ? await outdoorForecastNotes(outdoorEvents, agent.id, agent.timezone, deps.outdoorVenue)
+      ? await outdoorForecastNotes(
+          outdoorEvents,
+          agent.id,
+          agent.timezone,
+          deps.outdoorVenue,
+          includeWeatherImpact
+            ? { eligible: (event) => weatherImpactEligible(event, 'morning', now, agent.timezone) }
+            : undefined,
+        )
       : undefined;
-    async function outdoorSections() {
-      const checked = await readOutdoorForecasts?.();
+    async function outdoorSections(publishing: boolean) {
+      const weatherImpact =
+        publishing && includeWeatherImpact && deps.outdoorCalendarReader && readOutdoorForecasts
+          ? await currentWeatherImpact(
+              deps.outdoorCalendarReader,
+              readOutdoorForecasts,
+              outdoorWindow,
+              'morning',
+              () => opts.now ?? new Date(),
+              agent.timezone,
+            )
+          : undefined;
+      const checked = weatherImpact?.projection ?? (await readOutdoorForecasts?.());
       const visible = checked?.visible ?? [];
       outdoorEventCount = visible.length;
       outdoorCoverageIncomplete ||= checked?.revoked === true;
+      const impacts = weatherImpact?.items ?? [];
       const forecasts = new Map(visible.map(({ event, note }) => [event, note]));
       const early: BriefingCalendarEvent[] = [];
       const late: BriefingCalendarEvent[] = [];
@@ -1793,6 +1860,9 @@ async function composeBriefing(
           detail: 'Some selected outdoor events in the next 72 hours may be missing.',
         });
       return [
+        ...(impacts.length
+          ? [{ type: 'attention' as const, title: 'Weather impact today', items: impacts }]
+          : []),
         listSection('upcoming', 'Outdoor forecasts · next 36 hours', rows(early)),
         listSection('upcoming', 'Outdoor look-ahead · 36–72 hours', later),
       ];
@@ -2114,12 +2184,12 @@ async function composeBriefing(
     const ambient = await getAmbientBlock(portable?.ownerContext ?? db, agent.id, { now }).catch(
       () => undefined,
     );
-    const buildSections = async () =>
+    const buildSections = async (publishing = false) =>
       [
         briefingAgenda?.type === 'agenda' && briefingAgenda.items.length > 0
           ? briefingAgenda
           : undefined,
-        ...(await outdoorSections()),
+        ...(await outdoorSections(publishing)),
         morningStack && deps.calendarReader && !calendar
           ? listSection('attention', 'Calendar coverage', [
               {
@@ -2393,7 +2463,7 @@ async function composeBriefing(
       }
       if (outdoorCalendar || result.composedFallback) {
         // Authority can change while proposals are saved or between fenced publication attempts.
-        sections = await buildSections();
+        sections = await buildSections(true);
         if (occurrenceExpired()) {
           await settleSecurity('unknown');
           result.outcome = { kind: 'aborted' };

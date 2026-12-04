@@ -6,6 +6,7 @@ import {
   RENEWAL_DIGEST_SCHEDULE,
   RENEWAL_DIGEST_TEMPLATE_KEY,
   TOMORROW_CHECK_SCHEDULE,
+  WEATHER_IMPACT_EVENING_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
 } from '@assistant/persistence';
 import { and, eq, sql } from 'drizzle-orm';
@@ -276,6 +277,7 @@ const scheduleSeed = [
     taskTemplate: { type: 'scheduled', budgetUsdLimit: '0.02', job: 'pulse.check' },
   },
   TOMORROW_CHECK_SCHEDULE,
+  WEATHER_IMPACT_EVENING_SCHEDULE,
   {
     name: 'memory-consolidation',
     cron: '30 22 * * *',

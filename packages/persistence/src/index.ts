@@ -208,8 +208,8 @@ export {
   prepareSchoolDeadline,
   type SchoolDeadlineSignal,
 } from './school-form-deadline.js';
-export * from './school-rhythm.js';
 export { extractSchoolFormDeadline } from './school-form-extraction.js';
+export * from './school-rhythm.js';
 export * from './security-incidents.js';
 export * from './self-improvement.js';
 export * from './self-maintenance.js';
