@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { getChatConversationView } from '@assistant/application/chat';
 import {
   confirmReviewedFamilyOccasion,
@@ -22,6 +24,7 @@ import {
   occasions,
   readPostgresSavedBriefing,
   schedules,
+  setPostgresSchoolDeadlinePreference,
   tasks,
 } from '@assistant/db';
 import {
@@ -33,6 +36,7 @@ import {
   FirestoreProfilePeopleReadRepository,
   FirestoreScheduleRepository,
   readFirestoreSavedBriefing,
+  setFirestoreSchoolDeadlinePreference,
 } from '@assistant/firestore';
 import {
   birthdayGiftPartType,
@@ -47,8 +51,10 @@ import { expect, it, vi } from 'vitest';
 import { decodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+import { admitSchoolCutoff, SCHOOL_LINK, SCHOOL_SOURCE } from './school-form-email.fixture.js';
 
 const zone = 'America/Los_Angeles';
+const ownerEmail = 'owner@example.test';
 const space = { provider: 'synthetic', model: 'birthday-gift', revision: '1', dimensions: 1536 };
 const clockFor = (day: string) => `${day}T15:45:00.000Z`;
 
@@ -71,14 +77,17 @@ for (const driver of ['postgres', 'firestore'] as const) {
         if (store) {
           await store.doc('agents', ownerId).set({
             id: ownerId,
-            email: 'owner@example.test',
+            email: ownerEmail,
             name: 'Synthetic owner',
             timezone: zone,
             createdAt: now,
             updatedAt: now,
           });
         } else {
-          await db.update(agents).set({ timezone: zone }).where(eq(agents.id, ownerId));
+          await db
+            .update(agents)
+            .set({ timezone: zone, email: ownerEmail })
+            .where(eq(agents.id, ownerId));
           await db.update(schedules).set({ enabled: false });
         }
         const repo = store
@@ -301,7 +310,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           const message = view?.messages.find(({ id }) => id === publication.messageId);
           expect(JSON.stringify(message)).toContain(`${expected.idea} for ${expected.person}`);
           expect(JSON.stringify(message)).not.toContain(reference.contentHash);
-          return { publication, key, reference, message };
+          return { publication, key, reference, message, savedParts };
         };
         const quiet = async (day: string) =>
           expect((await run(await fire(day))).outcome?.kind).toBe('quiet');
@@ -396,6 +405,21 @@ for (const driver of ['postgres', 'firestore'] as const) {
             })
           ).outcome?.kind,
         ).toBe('quiet');
+        setClock(clockFor('2031-12-19'));
+        const cutoff = '2031-12-22';
+        const schoolSourceId = await admitSchoolCutoff({
+          db: sql?.db ?? null,
+          persistence: makeRuntime(),
+          agentId: ownerId,
+          ownerEmail,
+          now,
+          cutoff,
+          body: 'The school art show is December 27.\nPlease submit the art order form by 2031-12-22.',
+        });
+        const preference = store
+          ? await setFirestoreSchoolDeadlinePreference(store, ownerId, true)
+          : await setPostgresSchoolDeadlinePreference(db, ownerId, true);
+        expect(preference).toBe(true);
         const december = await fire('2031-12-20');
         const firstBird = await run(december);
         expect(firstBird.outcome?.kind, JSON.stringify(december.trigger)).toBe('delivered');
@@ -405,6 +429,51 @@ for (const driver of ['postgres', 'firestore'] as const) {
           noteId: birdNote,
           birthday: '2032-01-10',
         });
+        const schoolCard = birds.savedParts.find(({ type }) => type === 'data-card');
+        expect(schoolCard?.data).toMatchObject({
+          sections: expect.arrayContaining([
+            {
+              type: 'attention',
+              title: 'School deadlines',
+              items: [
+                {
+                  title: 'art order form',
+                  detail: 'Due December 22, 2031',
+                  date: cutoff,
+                  precision: 'date',
+                  source: {
+                    channelMessageId: `gmail:${SCHOOL_SOURCE}`,
+                    href: SCHOOL_LINK,
+                    messageId: schoolSourceId,
+                    providerMessageId: SCHOOL_SOURCE,
+                  },
+                },
+              ],
+            },
+          ]),
+        });
+        expect(JSON.stringify(birds.message)).toContain(SCHOOL_LINK);
+        expect(JSON.stringify(birds.message)).not.toMatch(/December 27|School arts newsletter/);
+        expect(await run(december)).toMatchObject({
+          outcome: { kind: 'delivered', messageId: birds.publication.messageId },
+        });
+        const output = process.env.D8_SCHOOL_GIFT_EVIDENCE;
+        if (output)
+          await writeFile(
+            join(output, `${driver}.json`),
+            JSON.stringify(
+              {
+                task: december,
+                schoolSourceId,
+                saved: birds,
+                decision: firstBird,
+                phone: phone.mock.calls.length,
+                model: draft.mock.calls.length,
+              },
+              null,
+              2,
+            ),
+          );
         const nextYear = await fire('2032-12-20');
         expect(phone).not.toHaveBeenCalled();
         expect(draft).not.toHaveBeenCalled();

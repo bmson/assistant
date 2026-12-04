@@ -109,13 +109,20 @@ interface Place {
   defaultTravelMode: 'drive' | 'walk' | 'transit';
 }
 
-interface SchoolCalendar {
-  agentId: string;
+interface SchoolRhythm {
+  childId: string;
   schoolId: string;
-  dismissal: { normal: string; early?: string; minimumDay?: string }; // owner-local "HH:mm"
-  breaks: Array<{ start: string; end: string; label: string }>;
-  closures: Array<{ date: string; label: string }>;
-  sourceCalendarId?: string | null;
+  schoolName: string;
+  calendarId: string;
+  placeId: string | null;
+  timeZone: string;
+  weekdays: number[]; // ISO 1=Monday through 7=Sunday
+  careStart: string;
+  dismissal: string;
+  careEnd: string;
+  adjustments: Array<
+    { date: string; kind: 'closed' } | { date: string; kind: 'early-dismissal'; dismissal: string }
+  >;
 }
 ```
 
@@ -123,7 +130,15 @@ interface SchoolCalendar {
 
 C6 stores household attribution separately from B2 OAuth and calendar choices. Settings bind the current owner, Calendar connection, selection revision, and eligible People IDs. A title prefix, a reviewed attendee identity, or an explicit calendar binding can support attribution. The agenda reports Unknown when evidence is insufficient and Conflicting evidence when current claims disagree. A usual driver is a preference for that subject and calendar. The driver for this event and any sharing grant are confirmed separately.
 
-C6 defaults off through `GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED`. Work stays free/busy-only with either flag setting. Restore preparation leaves C6 settings dormant until the owner reviews and reconfirms them. B2 School classifications remain part of the calendar picker. School-rhythm permissions belong to the later school settings feature.
+C6 defaults off through `GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED`. Work stays free/busy-only with either flag setting. Restore preparation leaves C6 settings dormant until the owner reviews and reconfirms them. B2 School classifications remain part of the calendar picker. The separate school settings flow records source permission.
+
+The iPhone School and care editor opens from the child's People record or from a saved School classification in Household Calendar. The owner selects the school calendar, names the school, and confirms the days and school-local hours that need care. The school link keeps its own ID across edits. An optional saved school place carries location only. A closure retains the full confirmed care window. Early dismissal supplies a shorter school day. An unscheduled weekday means no care is required. Clearing a saved record keeps a revision to reject stale edits.
+
+C7 consumes `createSchoolRhythmService(...).readDay(ownerId, childId, date, readSource?)` from `@assistant/application/school-rhythm`. The result is `missing`, `unverified`, `no-care`, or `configured`. A verified day carries the school ID, school-local date and time zone, record revision, and permission for one owner-selected Google school calendar. A configured day includes the normal or adjusted local times. The source permission binds the exact connection, B2 selection, and C6 attribution revision. A change to those revisions requires owner review of existing school settings. The callback receives an `assertCurrent` function to use at provider boundaries. The service rechecks after provider I/O and drops the evidence if the record, role, selection, or live source access changed.
+
+School settings use the existing C6 rollout flag. PostgreSQL 0150 adds the owner-scoped record after G4's 0149 checkpoint. Firestore uses the same record shape. The chosen source must still be classified as School and owned by the connected account. Changing the current Calendar selection or household roles can require reopening the school editor to confirm the source again.
+
+The C7 Google reader should use only that calendar and a bounded date window. C7's Phone Calendar rehearsal adapter uses a separate source and consent path. Weekly caregiver coverage, rota and driving each require their own permissions and evidence. Leave those inputs unverified until their own current permissions and evidence are available.
 
 ### 3.3 Occasions, gifts, relationships
 

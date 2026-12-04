@@ -19,6 +19,7 @@ import {
   chatReplyOrigin,
   finalChannelDelivery,
   finalChannelDeliveryReport,
+  WeeklyCarePlanChanged,
 } from '@assistant/persistence';
 import type { ModelMessage } from 'ai';
 import { z } from 'zod';
@@ -62,7 +63,7 @@ import {
   isBookingProjectionSafe,
   type VerifiedHotelTotal,
 } from '../booking-disclosure.js';
-import { calendarAgendaSummary } from '../calendar-agenda.js';
+import { calendarAgendaSummary, wantsCalendarAgenda } from '../calendar-agenda.js';
 import { CARD_NOT_BUILT, requestedCardIntent } from '../card-intent.js';
 import { responseCardSteps } from '../card-steps.js';
 import type { CompoundTripExtraction } from '../compound-trip-extraction.js';
@@ -231,6 +232,7 @@ async function persistFinalConversationOnce(
   contractNotice?: boolean,
   cues?: Cue[],
   responseCards?: Record<string, unknown>[],
+  weeklyCareFences?: PendingFinal['weeklyCareFences'],
 ): Promise<boolean | null> {
   let conversationId = task.conversationId;
   let body = text;
@@ -262,13 +264,17 @@ async function persistFinalConversationOnce(
       replyOrigin: chatReplyOrigin(task),
     }),
     text: body,
+    weeklyCareFences,
   };
   // Stop may have revoked the lease while the existence lookup was awaiting.
   // Recheck immediately before starting this write; an already-started append
   // cannot be undone, and this does not make the cross-service boundary atomic.
   if (!(await canAppend())) return null;
   if (messageRepository) await messageRepository.append(message);
-  else await persistMessage(db, message);
+  else {
+    if (weeklyCareFences?.length) throw new WeeklyCarePlanChanged();
+    await persistMessage(db, message);
+  }
   return true;
 }
 
@@ -339,19 +345,34 @@ export async function finalizePendingResponse(
     (checkpointState ?? taskState(task)).recall ?? undefined,
   );
   const evidence = executionEvidence(deps);
-  const conversationDelivered = await persistFinalConversationOnce(
-    evidence,
-    deps.persistence?.messages,
-    deps.persistence?.notifications ?? createPostgresNotificationsConversationRepository(deps.db),
-    deps.db,
-    task,
-    pending.text,
-    () => renewTaskLease(deps.persistence?.tasks ?? deps.db, task),
-    recallSources,
-    pending.contractNotice,
-    pending.cues,
-    pending.responseCards,
-  );
+  const appendFinal = () =>
+    persistFinalConversationOnce(
+      evidence,
+      deps.persistence?.messages,
+      deps.persistence?.notifications ?? createPostgresNotificationsConversationRepository(deps.db),
+      deps.db,
+      task,
+      pending.text,
+      () => renewTaskLease(deps.persistence?.tasks ?? deps.db, task),
+      recallSources,
+      pending.contractNotice,
+      pending.cues,
+      pending.responseCards,
+      pending.weeklyCareFences,
+    );
+  let conversationDelivered: boolean | null;
+  try {
+    conversationDelivered = await appendFinal();
+  } catch (error) {
+    if (!(error instanceof WeeklyCarePlanChanged)) throw error;
+    const state = checkpointState ?? taskState(task);
+    pending.text =
+      'Coverage unverified. The weekly care plan changed before this answer was saved.';
+    pending.weeklyCareFences = undefined;
+    state.pendingFinal = pending;
+    if (!(await checkpointTask(deps.persistence?.tasks ?? deps.db, task, state))) return LOST_LEASE;
+    conversationDelivered = await appendFinal();
+  }
   if (conversationDelivered === null) return LOST_LEASE;
 
   // Check cancellation/reclaim immediately before the external side effect.
@@ -780,9 +801,47 @@ export async function stageFinalResponse(
   }
   // Primary agenda clients suppress the prose body. Keep checked guidance,
   // skill receipts and unfinished-outcome notices inside the supported card.
-  const primaryAgenda = pending.responseCards?.find(
+  let primaryAgenda = pending.responseCards?.find(
     (card) => card.kind === 'briefing' && card.presentation === 'calendar-agenda',
   );
+  const trigger = task.trigger as { source?: string } | null;
+  if (
+    deps.householdCalendarLink &&
+    (primaryAgenda || !pending.responseCards?.length) &&
+    pending.text.trim() &&
+    task.type === 'chat_turn' &&
+    task.trust === 'owner' &&
+    task.conversationId &&
+    trigger?.source === 'chat'
+  ) {
+    const request = detectPersonalReadRequest(window, {
+      now: task.createdAt,
+      ...(state.requestTimeZone ? { timeZone: state.requestTimeZone } : {}),
+    });
+    if (request?.timeWindow && !request.calendarScope && wantsCalendarAgenda(request)) {
+      const link = await deps
+        .householdCalendarLink({
+          agentId: task.agentId,
+          use: 'agenda',
+          timeMin: request.timeWindow.timeMin,
+          timeMax: request.timeWindow.timeMax,
+        })
+        .catch(() => null);
+      if (link) {
+        if (!primaryAgenda) {
+          primaryAgenda = {
+            kind: 'briefing',
+            presentation: 'calendar-agenda',
+            id: `shared-calendar-reference-${task.id}`,
+            lead: pending.text,
+            sections: [],
+          };
+          pending.responseCards = [primaryAgenda];
+        }
+        primaryAgenda.householdCalendarLink = link;
+      }
+    }
+  }
   if (primaryAgenda) {
     const guidance = pending.text
       .split(/\n+/)

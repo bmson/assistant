@@ -2,12 +2,15 @@ import type {
   BriefingInputs,
   BriefingMail,
   BriefingRepository,
+  InvitationReminderSlot,
   Records,
 } from '@assistant/persistence';
 import {
   admittedBillEmailEvidence,
   briefingDeliveryFromSource,
+  deliveryDateWindow,
   deliveryMorning,
+  EVENING_DELIVERY_SCAN_LIMIT,
   emailIngestReadable,
   isHouseholdHandoffTask,
   practiceChangeFromMail,
@@ -16,7 +19,10 @@ import type { QueryDocumentSnapshot, Transaction } from '@google-cloud/firestore
 import { readFirestoreEmailBillStatus } from './bill-email-evidence.js';
 import { FirestoreOccasionToolRepository } from './occasion-tools.js';
 import { FirestoreOwnerContextRepository } from './owner-context.js';
-import { createFirestoreSignalRepository } from './signals.js';
+import { readFirestoreSchoolDeadlines } from './school-deadline-briefing.js';
+import { reconcileFirestoreSchoolDeadlines } from './school-deadline-reconciliation.js';
+import { readFirestoreSchoolDeadlinePreference } from './school-deadline-settings.js';
+import { createFirestoreSignalRepository, readFirestoreInvitationReminders } from './signals.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
 const PAGE = 200;
@@ -46,6 +52,7 @@ export async function readFirestoreDeliveryText(
   agentId: string,
   ingest: Records['emailIngest'],
   tx?: Transaction,
+  requireVisible = false,
 ): Promise<string | null> {
   const { admittedSourceId: sourceId, admittedSourceKind: sourceKind } = ingest;
   if (
@@ -64,6 +71,7 @@ export async function readFirestoreDeliveryText(
     const body = source.get('body');
     return source.get('agentId') === agentId && typeof body === 'string' ? body : null;
   }
+  if (requireVisible && source.get('hiddenAt') != null) return null;
   const conversationId = source.get('conversationId');
   const text = source.get('text');
   if (typeof conversationId !== 'string' || typeof text !== 'string') return null;
@@ -78,16 +86,49 @@ export class FirestoreBriefingRepository implements BriefingRepository {
 
   constructor(readonly store: InstallationStore) {}
 
+  reconcileSchoolDeadlines(agentId: string, now: Date) {
+    return reconcileFirestoreSchoolDeadlines(this.store, agentId, { now });
+  }
+
+  schoolDeadlinePreference(agentId: string) {
+    return readFirestoreSchoolDeadlinePreference(this.store, agentId);
+  }
+
+  schoolDeadlines(agentId: string, cutoffDate: string, now: Date, recentSince?: Date) {
+    return readFirestoreSchoolDeadlines(this.store, agentId, cutoffDate, now, recentSince);
+  }
+
+  invitationReminders(
+    owner: { id: string; email: string; timezone: string },
+    slot: InvitationReminderSlot,
+    now: Date,
+  ) {
+    return readFirestoreInvitationReminders(this.store, owner, slot, now);
+  }
+
   async deliveries(agentId: string, now: Date, timeZone: string) {
     const morning = deliveryMorning(now, timeZone);
-    if (!morning) return [];
+    return morning ? this.deliveryCandidates(agentId, now, morning) : [];
+  }
+
+  eveningDeliveries(agentId: string, now: Date, date: string) {
+    return this.deliveryCandidates(agentId, now, deliveryDateWindow(date), true);
+  }
+
+  private async deliveryCandidates(
+    agentId: string,
+    now: Date,
+    window: ReturnType<typeof deliveryDateWindow>,
+    evening = false,
+  ) {
     const signals = await createFirestoreSignalRepository(this.store).list({
       agentId,
       kind: 'delivery',
-      from: morning.from,
-      to: morning.to,
+      from: window.from,
+      to: window.to,
       asOf: now,
     });
+    if (evening && signals.length > EVENING_DELIVERY_SCAN_LIMIT) return [];
     const deliveries = await Promise.all(
       signals.map(async (signal) => {
         const rows = await this.store
@@ -99,10 +140,18 @@ export class FirestoreBriefingRepository implements BriefingRepository {
         const doc = rows.docs[0];
         const row = rows.size === 1 && doc ? owned<Records['emailIngest']>(doc, agentId) : null;
         if (!row) return null;
-        const text = await readFirestoreDeliveryText(this.store, agentId, row);
+        const text = await readFirestoreDeliveryText(this.store, agentId, row, undefined, evening);
         return text === null
           ? null
-          : briefingDeliveryFromSource(signal, row, text, agentId, morning.date, now);
+          : briefingDeliveryFromSource(
+              signal,
+              row,
+              text,
+              agentId,
+              window.date,
+              now,
+              evening ? 'evening' : 'morning',
+            );
       }),
     );
     return deliveries.filter((delivery) => delivery !== null);
