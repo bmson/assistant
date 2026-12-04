@@ -1,11 +1,16 @@
 import {
   deletePerson,
+  getConfirmedPersonOccasions,
   getPersonProfile,
   mergePeople,
   updatePersonIdentity,
 } from '@assistant/application/profile';
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
-import { FirestoreProfilePeopleReadRepository } from '@assistant/firestore';
+import {
+  assertPrivacyErasureFenceUnchanged,
+  FirestoreProfilePeopleReadRepository,
+  readPrivacyErasureFence,
+} from '@assistant/firestore';
 import {
   deleteFirestorePerson,
   getFirestoreProfileCommands,
@@ -14,7 +19,12 @@ import {
 } from '@/lib/firestore-profile-commands';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
 import { getDb, getFirestoreInstallationStore } from '@/lib/server';
-import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
+import {
+  authenticateMobileOwner,
+  isMobileAuthed,
+  mobileJson,
+  mobileUnauthorized,
+} from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -24,19 +34,32 @@ export async function GET(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ): Promise<Response> {
-  if (!(await isMobileAuthed(request))) return mobileUnauthorized();
+  const occasionsOnly = new URL(request.url).searchParams.get('view') === 'occasions';
+  const owner = occasionsOnly ? await authenticateMobileOwner(request) : null;
+  if (!(occasionsOnly ? owner : await isMobileAuthed(request))) return mobileUnauthorized();
   const { id } = await params;
   if (!UUID_RE.test(id)) return mobileJson({ error: 'invalid person id' }, { status: 400 });
   const config = loadConfig();
   let reads: Parameters<typeof getPersonProfile>[0];
+  let store: ReturnType<typeof getFirestoreInstallationStore> | null = null;
   if (config.PERSISTENCE_DRIVER === 'firestore') {
     const problems = validateAgentPersistenceConfig(config);
     if (problems.length) throw new Error(problems.join('; '));
-    reads = new FirestoreProfilePeopleReadRepository(
-      getFirestoreInstallationStore(),
-      config.FIRESTORE_AGENT_ID,
-    );
+    store = getFirestoreInstallationStore();
+    reads = new FirestoreProfilePeopleReadRepository(store, config.FIRESTORE_AGENT_ID);
   } else reads = getDb();
+  if (owner) {
+    try {
+      const fence = store ? await readPrivacyErasureFence(store, owner.ownerId) : null;
+      const result = await getConfirmedPersonOccasions(reads, owner.ownerId, id);
+      if (store) await assertPrivacyErasureFenceUnchanged(store, owner.ownerId, fence);
+      return result
+        ? mobileJson(result)
+        : mobileJson({ error: 'person not found' }, { status: 404 });
+    } catch {
+      return mobileJson({ error: 'Occasions unavailable' }, { status: 503 });
+    }
+  }
   const profile = await getPersonProfile(reads, id);
   return profile ? mobileJson(profile) : mobileJson({ error: 'person not found' }, { status: 404 });
 }

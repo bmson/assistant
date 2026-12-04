@@ -76,6 +76,7 @@ Handlers that were SQL, Gated, or Degraded in the 2026-09-23 snapshot, and what 
 | `improvements/[id]` POST                  | `FirestoreWorkspaceImprovementRepository.applyAction`; applying a `model_role` proposal swaps the role to enabled models in the same transaction, as PostgreSQL does |
 | `documents` POST, `documents/[id]` DELETE | `FirestoreDocumentCatalogRepository` and `FirestoreDocumentDeletionRepository`                                                                                       |
 | `live/scoreboard` GET                     | Now admitted by the proxy; reads only the agent timezone                                                                                                             |
+| `memory/people/[id]` GET (occasions)      | `view=occasions` returns confirmed saved dates for the selected person to the signed-in owner.                                                                       |
 
 `activity` POST and `activity/[id]` POST return 503 in Firestore mode only for an action name outside the supported set; PostgreSQL rejects the same input with 400.
 
