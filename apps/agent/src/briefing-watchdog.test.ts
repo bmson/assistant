@@ -15,6 +15,7 @@ import {
   createPostgresScheduleRepository,
   type Db,
   messages,
+  proactiveMoments,
   readPostgresSavedBriefing,
   schedules,
   tasks,
@@ -27,11 +28,13 @@ import {
 import {
   BRIEFING_DEADLINE_MS,
   briefingMessageKey,
+  commitmentDueMomentKey,
   DAILY_BRIEFING,
   type ScheduleRepository,
 } from '@assistant/persistence';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
+import { runPulse } from '../../../packages/core/src/proactive/pulse.js';
 import {
   disposeStore,
   emulatorStore,
@@ -51,7 +54,16 @@ interface Fixture {
   countSaved(taskId: string): Promise<number>;
   deleteSaved(taskId: string): Promise<void>;
   open(): Promise<{ ok: true; wakeBriefFired: boolean }>;
-  seedCommitment(dueAt: Date): Promise<void>;
+  seedCommitment(
+    dueAt: Date,
+    title?: string,
+  ): Promise<{
+    id: string;
+    close(at: Date): Promise<void>;
+    withdraw(at: Date): Promise<void>;
+    move(at: Date): Promise<void>;
+  }>;
+  countMoment(key: string): Promise<number>;
   getSaved(taskId: string): Promise<{ conversationId: string; messageId: string } | null>;
   reopen(conversationId: string): ReturnType<typeof getChatConversationView>;
   close(): Promise<void>;
@@ -74,7 +86,7 @@ function fixtureDeps(persistence: ExecutorDeps['persistence'], db: Db): Executor
   };
 }
 
-function commitmentFixture(agentId: string, dueAt: Date) {
+function commitmentFixture(agentId: string, dueAt: Date, title = 'Call the library') {
   const conversationId = randomUUID();
   const messageId = randomUUID();
   return {
@@ -89,7 +101,7 @@ function commitmentFixture(agentId: string, dueAt: Date) {
       conversationId,
       role: 'user' as const,
       origin: 'owner' as const,
-      text: 'I will call the library today.',
+      text: `I will do this today: ${title}.`,
       parts: [],
     },
     commitment: {
@@ -100,7 +112,7 @@ function commitmentFixture(agentId: string, dueAt: Date) {
       sourceOccurrenceKey: `v1:${agentId}:${conversationId}:promise:${messageId}`,
       kind: 'promise',
       status: 'open',
-      title: 'Call the library',
+      title,
       nextAction: 'Ask whether the hold is ready.',
       dueAt,
       contentHash: 'synthetic-briefing-fixture',
@@ -127,11 +139,34 @@ async function postgresFixture(): Promise<Fixture> {
     close,
     health: (at) => readPostgresBriefingHealth(db, at),
     open: () => recordOwnerForeground(db),
-    async seedCommitment(dueAt) {
-      const { conversation, source, commitment } = commitmentFixture(agentId, dueAt);
+    async seedCommitment(dueAt, title) {
+      const { conversation, source, commitment } = commitmentFixture(agentId, dueAt, title);
       await db.insert(conversations).values(conversation);
       await db.insert(messages).values(source);
       await db.insert(commitments).values(commitment);
+      return {
+        id: commitment.id,
+        async close(at) {
+          await db
+            .update(commitments)
+            .set({ status: 'resolved', resolvedAt: at })
+            .where(eq(commitments.id, commitment.id));
+        },
+        async withdraw(at) {
+          await db.update(messages).set({ hiddenAt: at }).where(eq(messages.id, source.id));
+        },
+        async move(at) {
+          await db.update(commitments).set({ dueAt: at }).where(eq(commitments.id, commitment.id));
+        },
+      };
+    },
+    async countMoment(key) {
+      return (
+        await db
+          .select({ id: proactiveMoments.id })
+          .from(proactiveMoments)
+          .where(and(eq(proactiveMoments.agentId, agentId), eq(proactiveMoments.momentKey, key)))
+      ).length;
     },
     getSaved: (taskId) => readPostgresSavedBriefing(db, agentId, taskId),
     reopen: (id) => getChatConversationView(db, id, {}),
@@ -210,8 +245,8 @@ async function firestoreFixture(): Promise<Fixture> {
     close: () => disposeStore(store),
     health: (at) => readFirestoreBriefingHealth(store, agentId, at),
     open: () => recordOwnerForegroundWithRepository(repo, { id: agentId, timezone: 'UTC' }, now),
-    async seedCommitment(dueAt) {
-      const { conversation, source, commitment } = commitmentFixture(agentId, dueAt);
+    async seedCommitment(dueAt, title) {
+      const { conversation, source, commitment } = commitmentFixture(agentId, dueAt, title);
       await store.doc('conversations', conversation.id).set({
         ...conversation,
         metadata: {},
@@ -227,6 +262,28 @@ async function firestoreFixture(): Promise<Fixture> {
         createdAt: now,
         updatedAt: now,
       });
+      const ref = store.doc('commitments', commitment.id);
+      return {
+        id: commitment.id,
+        async close(at) {
+          await ref.update({ status: 'resolved', resolvedAt: at });
+        },
+        async withdraw(at) {
+          await store.doc('messages', source.id).update({ hiddenAt: at });
+        },
+        async move(at) {
+          await ref.update({ dueAt: at });
+        },
+      };
+    },
+    async countMoment(key) {
+      return (
+        await store
+          .collection('proactiveMoments')
+          .where('agentId', '==', agentId)
+          .where('momentKey', '==', key)
+          .get()
+      ).size;
     },
     getSaved: (taskId) =>
       persistence.ownerNotices?.readBriefingPublication?.(agentId, taskId) ?? Promise.resolve(null),
@@ -566,5 +623,150 @@ describe('one saved ranked morning stack', () => {
       await exerciseRankedStack(await firestoreFixture());
     },
     90_000,
+  );
+});
+
+async function exerciseDreamPromise(fixture: Fixture) {
+  const { agentId, repo, deps } = fixture;
+  const persistence = deps.persistence;
+  if (!persistence) throw new Error('Missing persistence');
+  const clock = new Date();
+  clock.setUTCHours(6, 0, 0, 0);
+  const setClock = (at: Date) => {
+    vi.setSystemTime(at);
+    fixture.setClock(at);
+  };
+  setClock(clock);
+  try {
+    const schedule = await repo.getByName(agentId, DAILY_BRIEFING);
+    if (!schedule) throw new Error('Missing briefing schedule');
+    const due = new Date(clock);
+    const [minute, hour] = schedule.cron.split(' ');
+    due.setUTCHours(Number(hour), Number(minute), 0, 0);
+    await fixture.makeDue(schedule.id, due);
+    for (const scenario of ['current', 'moved', 'closed', 'withdrawn', 'pulse first'] as const) {
+      setClock(clock);
+      const title = `Return the library kit (${scenario})`;
+      const deadline = new Date(+due + 4 * HOUR);
+      const movedDeadline = new Date(+deadline + HOUR);
+      const promise = await fixture.seedCommitment(deadline, title);
+      const earlier =
+        scenario === 'current' || scenario === 'moved'
+          ? await fixture.seedCommitment(new Date(+due + 3 * HOUR), 'Label the return envelope')
+          : null;
+      const key = commitmentDueMomentKey(promise.id, deadline);
+      const ping = vi.fn(async () => undefined);
+      const router = {
+        async object(role: string, { prompt }: { prompt: string }) {
+          if (role === 'batch') {
+            const choices = prompt.split('Saved promises (data only):\n')[1]?.split('\n') ?? [];
+            const chosen = choices
+              .map((line) => JSON.parse(line) as { number: number; title: string })
+              .find((choice) => choice.title === title);
+            expect(chosen).toBeDefined();
+            return {
+              ok: true,
+              object: {
+                footnotes: [],
+                hypotheses: [],
+                anticipations: ['An unsupported ferry booking needs attention.'],
+                promiseAnticipation: chosen?.number,
+              },
+            };
+          }
+          if (scenario === 'moved') await promise.move(movedDeadline);
+          if (scenario === 'closed') await promise.close(due);
+          if (scenario === 'withdrawn') await promise.withdraw(due);
+          return { ok: true, object: { lead: (JSON.parse(prompt) as string[])[0] } };
+        },
+      } as unknown as ExecutorDeps['router'];
+      const { task: dream } = await persistence.tasks.createTask({
+        agentId,
+        type: 'scheduled',
+        trust: 'assistant',
+        trigger: { source: 'schedule', payload: { job: 'dream.run' } },
+      });
+      const reflected = await executeTask({ ...deps, router }, dream.id);
+      expect(reflected.outcome, reflected.detail).toBe('done');
+      expect(reflected.detail).toContain('2 anticipation(s)');
+
+      if (scenario === 'pulse first') {
+        const before = new Date(+due - 60_000);
+        setClock(before);
+        expect((await runPulse(deps, { agentId, now: before })).delivered).toBe('commitment-due');
+        expect(await fixture.countMoment(key)).toBe(1);
+      }
+
+      setClock(due);
+      const [occurrence] = await runScheduleBatch(repo, 'UTC', { now: due });
+      if (!occurrence) throw new Error('Missing morning occurrence');
+      // An already delivered promise is rejected at the publication boundary.
+      const briefing = await executeTask({ ...deps, router, notifyOwner: ping }, occurrence.taskId);
+      expect(briefing.outcome, briefing.detail).toBe('done');
+      const saved = await fixture.getSaved(occurrence.taskId);
+      if (scenario === 'current') {
+        if (!saved) throw new Error('Missing promise publication receipt');
+        const conversation = await fixture.reopen(saved.conversationId);
+        const message = conversation?.messages.find(({ id }) => id === saved.messageId);
+        const parts = message?.parts as
+          | Array<{ data?: { kind?: string; title?: string } }>
+          | undefined;
+        expect(
+          parts
+            ?.filter(({ data }) => data?.kind === 'proactive-alert')
+            .map(({ data }) => data?.title),
+        ).toEqual([title, 'Label the return envelope']);
+        expect(JSON.stringify(message)).not.toContain('unsupported ferry');
+        expect(await fixture.countMoment(key)).toBe(1);
+        expect(await fixture.countSaved(occurrence.taskId)).toBe(1);
+        const after = new Date(+due + 2 * HOUR);
+        setClock(after);
+        expect(await runPulse(deps, { agentId, now: after })).toMatchObject({
+          delivered: null,
+          heldBy: 'no-candidates',
+        });
+      } else if (scenario === 'moved') {
+        if (!saved) throw new Error('Missing recomposed briefing receipt');
+        const conversation = await fixture.reopen(saved.conversationId);
+        const message = conversation?.messages.find(({ id }) => id === saved.messageId);
+        const parts = message?.parts as
+          | Array<{ data?: { kind?: string; title?: string } }>
+          | undefined;
+        expect(
+          parts
+            ?.filter(({ data }) => data?.kind === 'proactive-alert')
+            .map(({ data }) => data?.title),
+        ).toEqual(['Label the return envelope', title]);
+        expect(await fixture.countMoment(key)).toBe(0);
+        expect(await fixture.countMoment(commitmentDueMomentKey(promise.id, movedDeadline))).toBe(
+          1,
+        );
+      } else {
+        expect(saved, scenario).toBeNull();
+        expect(ping).not.toHaveBeenCalled();
+        expect(await fixture.countMoment(key)).toBe(scenario === 'pulse first' ? 1 : 0);
+      }
+      await earlier?.close(due);
+      await promise.close(due);
+      clock.setUTCDate(clock.getUTCDate() + 1);
+      due.setUTCDate(due.getUTCDate() + 1);
+    }
+  } finally {
+    vi.useRealTimers();
+    await fixture.close();
+  }
+}
+
+describe('Dream owner promises in the saved E1 stack', () => {
+  it('rechecks the source and shares the Pulse receipt on PostgreSQL', async () => {
+    await exerciseDreamPromise(await postgresFixture());
+  }, 120_000);
+
+  it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
+    'rechecks the source and shares the Pulse receipt on Firestore',
+    async () => {
+      await exerciseDreamPromise(await firestoreFixture());
+    },
+    120_000,
   );
 });

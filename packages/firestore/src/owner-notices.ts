@@ -14,6 +14,7 @@ import {
   birthdayGiftReceipt,
   briefingDeliveryFromSource,
   briefingMessageKey,
+  commitmentDueMomentKey,
   eveningPublicationIsCurrent,
   eveningPublicationKey,
   eveningScheduleIsCurrent,
@@ -746,7 +747,24 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         ? await tx.getAll(...schoolMoments.map(({ ref }) => ref))
         : [];
       const inactiveMorningCommitmentIds: string[] = [];
+      const commitmentMomentKeys: string[] = [];
       for (const expected of input.morningCommitments ?? []) {
+        if (!expected.dueAt) {
+          inactiveMorningCommitmentIds.push(expected.id);
+          continue;
+        }
+        const momentKey = commitmentDueMomentKey(expected.id, expected.dueAt);
+        const prior = await tx.get(
+          this.store
+            .collection('proactiveMoments')
+            .where('agentId', '==', this.agentId)
+            .where('momentKey', '==', momentKey)
+            .limit(1),
+        );
+        if (!prior.empty) {
+          inactiveMorningCommitmentIds.push(expected.id);
+          continue;
+        }
         const [current, conversation, ...sources] = await tx.getAll(
           this.store.doc('commitments', expected.id),
           this.store.doc('conversations', expected.conversationId),
@@ -767,8 +785,11 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             agentId: this.agentId,
             now: this.store.now(),
           })
-        )
+        ) {
           inactiveMorningCommitmentIds.push(expected.id);
+        } else {
+          commitmentMomentKeys.push(momentKey);
+        }
       }
       const grounded = input.groundedBill;
       const groundedMoment = grounded
@@ -983,6 +1004,21 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             kind: 'bill-due',
             momentKey: grounded.bill.momentKey,
             summary: 'Invoice due this morning',
+            pinged: false,
+            deliveredAt: publicationNow,
+          } satisfies Records['proactiveMoments']),
+        );
+      }
+      for (const momentKey of commitmentMomentKeys) {
+        const id = proactiveMomentDocumentId(this.agentId, momentKey);
+        tx.create(
+          this.store.doc('proactiveMoments', id),
+          encodeRecord({
+            id,
+            agentId: this.agentId,
+            kind: 'commitment-due',
+            momentKey,
+            summary: 'Commitment due today',
             pinged: false,
             deliveredAt: publicationNow,
           } satisfies Records['proactiveMoments']),

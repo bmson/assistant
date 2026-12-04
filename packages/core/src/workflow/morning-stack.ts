@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import {
   type BriefingDelivery,
-  commitmentIsActive,
+  eligibleMorningPromise,
   type GroundedBill,
-  morningCommitmentSourceIds,
+  morningPromiseRevision,
   ownerLocalDay,
   type Records,
 } from '@assistant/persistence';
@@ -53,6 +53,7 @@ export function selectMorningStack(input: {
   timeZone: string;
   deliveries: readonly BriefingDelivery[];
   groundedBill: GroundedBill | null;
+  promiseNomination?: string | null;
   commitments: readonly Records['commitments'][];
   calendar: readonly EventSalience[];
   displayEvent: (event: BriefingCalendarEvent) => BriefingCalendarEvent;
@@ -89,25 +90,13 @@ export function selectMorningStack(input: {
     ),
   );
   const commitments = input.commitments.flatMap((row) => {
-    if (
-      row.kind !== 'promise' ||
-      row.status === 'stale' ||
-      !commitmentIsActive(row, now) ||
-      (row.snoozedUntil && row.snoozedUntil > now) ||
-      morningCommitmentSourceIds(row).length === 0 ||
-      !row.dueAt ||
-      !Number.isFinite(row.dueAt.getTime()) ||
-      ownerLocalDay(timeZone, row.dueAt) !== today ||
-      !row.title.trim() ||
-      !row.nextAction.trim()
-    )
-      return [];
+    if (!eligibleMorningPromise(row, now, timeZone)) return [];
     const due = row.dueAt.toISOString();
     return [
       moment(
         morningCommitmentKey(row),
         'commitment',
-        row.dueAt.getTime(),
+        input.promiseNomination === morningPromiseRevision(row) ? -1 : row.dueAt.getTime(),
         text(row.title),
         `An open commitment due ${ownerDateTime(due, timeZone, now)}.`,
         text(row.nextAction),
