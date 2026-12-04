@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import postgres from 'postgres';
@@ -61,7 +62,7 @@ async function dropOwnedDatabase(
 }
 
 it.skipIf(!imagesReceipt)(
-  'qualifies the schema 150 migration image, runtime readiness, and generic write compatibility',
+  'qualifies the schema 151 migration image, runtime readiness, and generic write compatibility',
   async () => {
     assertAllocatedTestTarget({
       databaseUrl: process.env.DATABASE_URL,
@@ -89,7 +90,7 @@ it.skipIf(!imagesReceipt)(
       | undefined;
     try {
       await admin`SET statement_timeout = '15s'`;
-      prefixDir = await mkdtemp(join(tmpdir(), 'assistant-memory-witness-role-150-'));
+      prefixDir = await mkdtemp(join(tmpdir(), 'assistant-memory-witness-role-151-'));
       await admin.unsafe(`CREATE DATABASE "${target.databaseName}"`);
       created = true;
       await admin.unsafe(
@@ -122,6 +123,7 @@ it.skipIf(!imagesReceipt)(
         '0148_google_household_attribution',
         '0149_household_calendar_consents',
         '0150_school_rhythms',
+        '0151_commitment_digest_mentions',
       ]);
       const expectedForwardLedger = await Promise.all(
         forwardEntries.map(async (entry: { tag: string; when: number }) => ({
@@ -283,7 +285,7 @@ it.skipIf(!imagesReceipt)(
         VALUES (${familyContactId},'Synthetic niece','known','niece')`;
       await client`INSERT INTO occasions (id,agent_id,contact_id,kind,month,day,owner_confirmed)
         VALUES (${occasionId},${owner},${familyContactId},'birthday',4,9,true)`;
-      const tail = expectedForwardLedger.slice(-5);
+      const tail = expectedForwardLedger.slice(-6);
       expect(tail).toEqual([
         {
           hash: '676b1049e2e167c5213fa062018282f261922be2b4d6261fdd55d40a4d831eb8',
@@ -305,13 +307,17 @@ it.skipIf(!imagesReceipt)(
           hash: '31b6db0a103729d278dc14fce48c66ebb4a0c98f43cb58946534eda5467d587b',
           createdAt: '1795720739402',
         },
+        {
+          hash: '6ae218468f39523cb9081d2e5d553a5d5a67e48e470897f9b7020e4ff5362ab4',
+          createdAt: '1795748687154',
+        },
       ]);
       const expectedLedger = [...b5Ledger, ...tail];
       const readLegacyOccasion = (connection: ReturnType<typeof postgres>) =>
         connection`SELECT owner_confirmed AS "ownerConfirmed", month, day, deceased
           FROM occasions WHERE id=${occasionId} AND agent_id=${owner}`;
-      const predecessorEntries = journal.entries.slice(0, 150);
-      expect(predecessorEntries.at(-1)?.tag).toBe('0149_household_calendar_consents');
+      const predecessorEntries = journal.entries.slice(0, 151);
+      expect(predecessorEntries.at(-1)?.tag).toBe('0150_school_rhythms');
       for (const entry of predecessorEntries.slice(b5Entries.length))
         await writeFile(
           join(prefixDir, `${entry.tag}.sql`),
@@ -322,7 +328,7 @@ it.skipIf(!imagesReceipt)(
         JSON.stringify({ ...journal, entries: predecessorEntries }),
       );
       await bounded(
-        'populated 0149 predecessor construction',
+        'populated 0150 predecessor construction',
         90_000,
         migrate(drizzle(client), { migrationsFolder: prefixDir }),
       );
@@ -332,9 +338,9 @@ it.skipIf(!imagesReceipt)(
       ]);
       await client`update occasions set deceased=true where id=${occasionId} and agent_id=${owner}`;
       const expectedLegacyOccasion = [{ ownerConfirmed: true, month: 4, day: 9, deceased: true }];
-      const [predecessorSchoolTable] =
-        await client`SELECT to_regclass('public.school_rhythms') AS "tableName"`;
-      expect(predecessorSchoolTable?.tableName).toBeNull();
+      const [predecessorReceiptTable] =
+        await client`SELECT to_regclass('public.commitment_digest_mentions') AS "tableName"`;
+      expect(predecessorReceiptTable?.tableName).toBeNull();
       const attribution = {
         version: 1,
         ownerId: owner,
@@ -355,13 +361,6 @@ it.skipIf(!imagesReceipt)(
       };
       await client`insert into household_calendar_consents (agent_id,state)
         values (${owner},${JSON.stringify(consent)}::text::jsonb)`;
-      await client.end({ timeout: 5 });
-      client = undefined;
-
-      await runMemoryWitnessMigrationImage(imagesReceipt as string, target.databaseUrl);
-      client = postgres(target.databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} });
-      await client`SET statement_timeout = '15s'`;
-      expect([...(await ledger(client))]).toEqual(expectedLedger);
       const schools = createPostgresSchoolRhythmRepository(drizzle(client, { schema }));
       const [legacySchools] =
         await client`SELECT count(*)::int AS count FROM school_rhythms WHERE agent_id=${owner}`;
@@ -413,6 +412,22 @@ it.skipIf(!imagesReceipt)(
       await runMemoryWitnessMigrationImage(imagesReceipt as string, target.databaseUrl);
       client = postgres(target.databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} });
       await client`SET statement_timeout = '15s'`;
+      expect([...(await ledger(client))]).toEqual(expectedLedger);
+      const receiptId = 'fixture-0151-delivery-receipt';
+      const receipt = {
+        id: receiptId,
+        agentId: owner,
+        momentKey: 'rsvp-pending:first:fictional-invitation',
+        messageId: 'fixture-0151-saved-message',
+        deliveredAt: observed,
+      };
+      await drizzle(client, { schema }).insert(schema.commitmentDigestMentions).values(receipt);
+      await client.end({ timeout: 5 });
+      client = undefined;
+
+      await runMemoryWitnessMigrationImage(imagesReceipt as string, target.databaseUrl);
+      client = postgres(target.databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} });
+      await client`SET statement_timeout = '15s'`;
       const [consentAfter] =
         await client`select state from household_calendar_consents where agent_id=${owner}`;
       expect(consentAfter?.state).toEqual(consent);
@@ -424,6 +439,11 @@ it.skipIf(!imagesReceipt)(
         await client`select settings from google_household_attribution where agent_id=${owner}`,
       ).toEqual([{ settings: attribution }]);
       const upgraded = drizzle(client, { schema });
+      const [receiptAfter] = await upgraded
+        .select()
+        .from(schema.commitmentDigestMentions)
+        .where(eq(schema.commitmentDigestMentions.id, receiptId));
+      expect(receiptAfter).toEqual(receipt);
       const reopenedSchools = createPostgresSchoolRhythmRepository(upgraded);
       const schoolAfter = await reopenedSchools.read(owner, school.childId);
       const clearedSchoolAfter = await reopenedSchools.read(owner, clearedSchool.childId);
@@ -518,7 +538,7 @@ it.skipIf(!imagesReceipt)(
       const proofDirectory = process.env.ASSISTANT_MEMORY_WITNESS_PROOF_DIR;
       if (proofDirectory) {
         await writeFile(
-          join(proofDirectory, 'schema-150-forward-upgrade.json'),
+          join(proofDirectory, 'schema-151-forward-upgrade.json'),
           `${JSON.stringify(
             {
               prefixLastMigration: prefixEntries.at(-1)?.tag,
@@ -537,6 +557,7 @@ it.skipIf(!imagesReceipt)(
               populatedB5RowsPreserved: true,
               legacyBirthdayReadback: expectedLegacyOccasion[0],
               repeatLedgerUnchanged: true,
+              deliveryReceiptReadback: receiptAfter,
               attributionRevisionPreserved: attribution.revision,
               legacySavedPlacesStartEmpty: legacySavedPlaces?.count === 0,
               legacyHomeWeatherStartsUnconfigured: legacyHome?.isSqlNull,

@@ -1224,6 +1224,13 @@ export interface Records {
     createdAt: Date;
     updatedAt: Date;
   };
+  commitmentDigestMentions: {
+    id: string;
+    agentId: string;
+    momentKey: string;
+    messageId: string;
+    deliveredAt: Date;
+  };
   proactiveMoments: {
     id: string;
     agentId: string;
