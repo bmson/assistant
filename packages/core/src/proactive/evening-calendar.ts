@@ -1,6 +1,8 @@
 import {
+  calendarOccurrenceKey,
   EVENING_LOOK_AHEAD_LABEL,
   type EveningScheduleFence,
+  nextCivilDay,
   ownerLocalDay,
 } from '@assistant/persistence';
 import { truncateAtBoundary } from '../owner-text.js';
@@ -9,6 +11,86 @@ import type {
   BriefingCalendarWindow,
   CalendarEventReader,
 } from '../workflow/briefing.js';
+import { calendarCivilBoundary } from '../workflow/calendar-read-window.js';
+
+export type EveningSchoolCalendarReader = (window: {
+  agentId: string;
+  timeMin: Date;
+  timeMax: Date;
+}) => Promise<BriefingCalendarWindow | null>;
+
+/** Both reads must come from the owner's currently selected School calendars. */
+export async function eveningSchoolClosureCard(
+  read: EveningSchoolCalendarReader,
+  { tomorrow, timeZone }: EveningScheduleFence,
+  agentId: string,
+) {
+  const start = calendarCivilBoundary(tomorrow, timeZone);
+  const end = calendarCivilBoundary(nextCivilDay(tomorrow), timeZone);
+  if (start === undefined || end === undefined || end <= start) return null;
+  const window = { agentId, timeMin: new Date(start), timeMax: new Date(end) };
+  const closures = (result: BriefingCalendarWindow | null) => {
+    const found = new Map<string, { facts: string; calendar: string }>();
+    if (!result?.complete) return found;
+    const counts = new Map<string, number>();
+    for (const event of result.events) {
+      if (!event.calendarId || event.calendarId.startsWith('iphone:') || !event.eventId) continue;
+      const identity = calendarOccurrenceKey(event);
+      if (!identity) continue;
+      counts.set(identity, (counts.get(identity) ?? 0) + 1);
+      const summary = event.summary.trim().replace(/\s+/g, ' ').toLowerCase();
+      if (
+        event.status === 'confirmed' &&
+        event.allDay &&
+        /^(?:no school|school closed|school closure)[.!]?$/.test(summary) &&
+        calendarCivilBoundary(event.start, timeZone) !== undefined &&
+        calendarCivilBoundary(event.end, timeZone) !== undefined &&
+        event.start <= tomorrow &&
+        tomorrow < event.end
+      )
+        found.set(identity, {
+          facts: JSON.stringify([event.start, event.end, summary]),
+          calendar: truncateAtBoundary(event.calendar, 120),
+        });
+    }
+    for (const id of found.keys()) if (counts.get(id) !== 1) found.delete(id);
+    return found;
+  };
+  const initial = closures(await read(window));
+  if (!initial.size) return null;
+  const current = closures(await read(window));
+  const checked = [...current].filter(
+    ([identity, entry]) => initial.get(identity)?.facts === entry.facts,
+  );
+  if (!checked.length) return null;
+  const calendars = [...new Set(checked.map(([, entry]) => entry.calendar).filter(Boolean))].sort();
+  return {
+    extraParts: [
+      {
+        type: 'data-card',
+        data: {
+          kind: 'proactive-alert',
+          id: `evening-school-closure:${tomorrow}`,
+          category: 'event',
+          urgencyLabel: 'Tomorrow',
+          title: 'School closure on a selected calendar',
+          summary: 'Check pickup or care arrangements for the day.',
+          details: [
+            { label: 'Date', value: displayDate(tomorrow, timeZone) },
+            ...(calendars.length
+              ? [
+                  {
+                    label: 'School calendars',
+                    value: truncateAtBoundary(calendars.join(', '), 240),
+                  },
+                ]
+              : []),
+          ],
+        },
+      },
+    ],
+  };
+}
 
 export interface EveningCalendarReader {
   list(input: {

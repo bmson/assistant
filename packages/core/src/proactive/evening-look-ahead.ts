@@ -14,7 +14,12 @@ import {
   TOMORROW_CHECK_SCHEDULE,
 } from '@assistant/persistence';
 import { ownerDateTime, truncateAtBoundary } from '../owner-text.js';
-import { type EveningCalendarReader, eveningCalendarCard } from './evening-calendar.js';
+import {
+  type EveningCalendarReader,
+  type EveningSchoolCalendarReader,
+  eveningCalendarCard,
+  eveningSchoolClosureCard,
+} from './evening-calendar.js';
 
 const COMMITMENT_READ_LIMIT = 60;
 
@@ -33,6 +38,7 @@ type EveningLookAheadDependencies = Pick<
   'executionContext' | 'ownerContext'
 > & {
   calendarReader?: EveningCalendarReader;
+  schoolCalendarReader?: EveningSchoolCalendarReader;
   deliveryReader?: EveningDeliveryReader;
   composed?: {
     readSchedule: (agentId: string, name: string) => Promise<Records['schedules'] | null>;
@@ -61,7 +67,10 @@ async function publishComposedEvening(
     const calendar = await (!skipCalendar && deps.calendarReader
       ? eveningCalendarCard(deps.calendarReader, schedule, startedAt, agentId).catch(() => null)
       : null);
-    const parts = [commitment, calendar, mail, rain].flatMap(
+    const school = await (deps.schoolCalendarReader
+      ? eveningSchoolClosureCard(deps.schoolCalendarReader, schedule, agentId).catch(() => null)
+      : null);
+    const parts = [commitment, calendar, school, mail, rain].flatMap(
       (finding) => finding?.extraParts ?? [],
     );
     if (!parts.length) return 'evening: no verified findings';
