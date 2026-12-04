@@ -83,6 +83,7 @@ import type { CardFormDraft, CardFormIdentity } from './card-form-operations';
 import { requestCardPolling } from './card-refresh-events';
 import { CardRefreshReceiptStorageError, submitCardRefresh } from './card-refresh-operations';
 import { CardSteps, cardStepsOf } from './card-steps';
+import { DeliveryNotice } from './delivery-notice';
 import { type CardRefreshAttempt, cardIsRefreshing } from './generated-card-state';
 import { NewsStoryFeedback } from './news-story-feedback';
 import { PulseCardRating } from './pulse-card-rating';
@@ -3189,8 +3190,8 @@ function ResponseCardView({
       return <KnowledgeGraphCard data={data} />;
     case 'calendar-conflicts':
       return <CalendarConflictsCard data={data} timeZone={timeZone} />;
-    case 'proactive-alert':
-      return (
+    case 'proactive-alert': {
+      const alert = (
         <ProactiveAlertCard
           data={data}
           timeZone={timeZone}
@@ -3198,6 +3199,21 @@ function ResponseCardView({
           messageId={messageId}
         />
       );
+      const id = str(data.id);
+      return conversationId && messageId && id.startsWith('delivery-today:gmail:') ? (
+        <DeliveryNotice
+          key={JSON.stringify([conversationId, messageId, id])}
+          conversationId={conversationId}
+          messageId={messageId}
+          cardId={id}
+          title={str(data.title)}
+        >
+          {alert}
+        </DeliveryNotice>
+      ) : (
+        alert
+      );
+    }
     case 'generated-card':
       return (
         <GeneratedCard

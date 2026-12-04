@@ -243,6 +243,7 @@ import {
   improvementProposals,
   mcpConnections,
   type PostgresAgentResolutionStageObserver,
+  postgresDeliveryNotice,
   readPostgresBriefingHealth,
   skills,
   withPostgresPrivacyObservationFence,
@@ -304,6 +305,7 @@ import {
   FirestoreWorkspaceAnomalyRepository,
   FirestoreWorkspaceFileLookup,
   FirestoreWorkspaceImprovementRepository,
+  firestoreDeliveryNotice,
   getFirestoreClosedCommitmentOverview,
   getFirestoreMobilePeopleDirectoryPage,
   readFirestoreBriefingHealth,
@@ -2353,6 +2355,14 @@ export async function hasCurrentCommitmentDueOccurrence(target: {
     .where(and(eq(commitments.id, target.id), eq(commitments.agentId, target.agentId)))
     .limit(1);
   return matchesCommitmentDueOccurrence(row, target);
+}
+
+export function readOrDecideDeliveryNotice(
+  target: import('@assistant/persistence').DeliveryNoticeTarget,
+) {
+  return loadConfig().PERSISTENCE_DRIVER === 'firestore'
+    ? firestoreDeliveryNotice(getFirestoreInstallationStore(), target)
+    : postgresDeliveryNotice(getDb(), target);
 }
 
 export function getChatApplication() {

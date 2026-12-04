@@ -331,7 +331,8 @@ struct MessageBubble: View {
                     onRefresh: refreshCard,
                     cardFormActions: cardFormActions,
                     cardFormTaskRevision: cardFormTaskRevision,
-                    pulseMailContext: pulseMailCardContext
+                    pulseMailContext: pulseMailCardContext,
+                    deliveryNotice: deliveryNoticeContext(for: responseCards)
                 )
             }
 
@@ -352,6 +353,16 @@ struct MessageBubble: View {
         return PulseMailCardContext(cardId: id, messageId: message.id) { choice, feedback in
             await model.pulseMailCard(conversationId: conversationId, messageId: message.id,
                 choice: choice, feedback: feedback)
+        }
+    }
+
+    private func deliveryNoticeContext(for responseCards: [MessageResponseCard]) -> DeliveryNoticeContext? {
+        guard let model, let conversationId = model.conversationId, message.isDurableLogRow,
+              responseCards.contains(where: { $0.id.hasPrefix("delivery-today:gmail:") }) else { return nil }
+        let messageId = message.id
+        return DeliveryNoticeContext(messageId: messageId) { cardId, choice in
+            try await model.deliveryNotice(conversationId: conversationId, messageId: messageId,
+                                           cardId: cardId, choice: choice)
         }
     }
 
@@ -2864,6 +2875,7 @@ struct RichResponseCards: View {
     let onRefresh: ((String, String?) async -> String?)?
     let cardFormActions: NativeCardFormActions?
     let cardFormTaskRevision: Int
+    let deliveryNotice: DeliveryNoticeContext?
 
     let pulseMailContext: PulseMailCardContext?
 
@@ -2871,13 +2883,15 @@ struct RichResponseCards: View {
          onRefresh: ((String, String?) async -> String?)? = nil,
          cardFormActions: NativeCardFormActions? = nil,
          cardFormTaskRevision: Int = 0,
-         pulseMailContext: PulseMailCardContext? = nil) {
+         pulseMailContext: PulseMailCardContext? = nil,
+         deliveryNotice: DeliveryNoticeContext? = nil) {
         self.cards = cards
         self.onSend = onSend
         self.onRefresh = onRefresh
         self.cardFormActions = cardFormActions
         self.cardFormTaskRevision = cardFormTaskRevision
         self.pulseMailContext = pulseMailContext
+        self.deliveryNotice = deliveryNotice
     }
 
     @Environment(AppModel.self) private var model: AppModel?
@@ -4357,12 +4371,22 @@ struct RichResponseCards: View {
         timeZone: TimeZone?,
         details: [MessageResponseCard.Detail]
     ) -> some View {
+        let alert = ProactiveAlertContent(category: category, urgency: urgency, title: title, summary: summary,
+            startsAt: startsAt, dueAt: dueAt, timeZone: timeZone, details: details)
+        return Group {
+            if let deliveryNotice, id.hasPrefix("delivery-today:gmail:") {
+                DeliveryNoticeCard(title: title, load: { try await deliveryNotice.load(id, $0) }) {
+                    alert
+                }
+                .id("\(deliveryNotice.messageId)/\(id)")
+            } else {
         VStack(alignment: .leading, spacing: 10) {
-            ProactiveAlertContent(category: category, urgency: urgency, title: title, summary: summary,
-                startsAt: startsAt, dueAt: dueAt, timeZone: timeZone, details: details)
+            alert
             if let context = pulseMailContext, context.cardId == id {
                 PulseMailCardActions(context: context, timeZone: timeZone ?? .current)
                     .id(context.messageId)
+            }
+        }
             }
         }
         .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 20)

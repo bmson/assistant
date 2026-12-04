@@ -872,6 +872,108 @@ final class APIClientRetryTests: XCTestCase {
         StubURLProtocol.beginTestCase(testCaseID)
     }
 
+    func testShipmentNoticeReadsTheSameSavedCardAfterSnoozeExpiryAndDone() async throws {
+        let conversationId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        let messageId = "briefing:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        let cardId = "delivery-today:gmail:synthetic-shipment"
+        let snooze = DeliveryNoticeChoice(decision: .snooze, expectedVersion: 0)
+        let done = DeliveryNoticeChoice(decision: .done, expectedVersion: 1)
+        let deadline = "2026-12-12T16:15:00.000Z"
+        func response(_ status: String, _ version: Int, _ operation: UUID?, _ until: String? = nil) throws -> StubURLProtocol.Outcome {
+            let body = try JSONSerialization.data(withJSONObject: [
+                "status": status, "version": version, "operationId": operation?.uuidString as Any? ?? NSNull(),
+                "snoozedUntil": until as Any? ?? NSNull(), "canSnooze": status == "active",
+                "timeZone": "America/Los_Angeles"
+            ])
+            return .success(status: 200, body: body)
+        }
+        let deferred = try response("snoozed", 1, snooze.operationId, deadline)
+        let settled = try response("done", 2, done.operationId)
+        StubURLProtocol.prime([
+            try response("active", 0, nil), deferred, deferred,
+            try response("active", 1, snooze.operationId, deadline), settled, settled
+        ])
+        let client = makeClient()
+        func load(_ choice: DeliveryNoticeChoice? = nil) async throws -> DeliveryNoticeState {
+            let state = try await client.deliveryNotice(
+                conversationId: conversationId, messageId: messageId, cardId: cardId, choice: choice
+            )
+            return try XCTUnwrap(state)
+        }
+
+        let initial = try await load()
+        let snoozed = try await load(snooze)
+        let reopened = try await load()
+        let expired = try await load()
+        let completed = try await load(done)
+        let readback = try await load()
+        XCTAssertEqual(initial.status, .active)
+        XCTAssertEqual(snoozed.status, .snoozed)
+        XCTAssertEqual(reopened.status, .snoozed)
+        XCTAssertEqual(reopened.operationId, snooze.operationId)
+        XCTAssertEqual(reopened.snoozedUntil, deadline)
+        XCTAssertEqual(expired.status, .active)
+        XCTAssertEqual(expired.version, 1)
+        XCTAssertEqual(expired.operationId, snooze.operationId)
+        XCTAssertEqual(expired.snoozedUntil, deadline)
+        XCTAssertEqual(completed.status, .done)
+        XCTAssertEqual(readback.status, .done)
+        XCTAssertEqual(readback.operationId, done.operationId)
+        XCTAssertEqual(readback.version, 2)
+
+        XCTAssertEqual(StubURLProtocol.attempts, ["GET", "POST", "GET", "GET", "POST", "GET"])
+        let scope = [
+            URLQueryItem(name: "conversationId", value: conversationId),
+            URLQueryItem(name: "messageId", value: messageId),
+            URLQueryItem(name: "cardId", value: cardId)
+        ]
+        for url in StubURLProtocol.urls {
+            XCTAssertEqual(url.path, "/api/mobile/v1/chat/delivery-notice")
+            XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems, scope)
+        }
+        for (index, choice) in [(1, snooze), (4, done)] {
+            let body = try XCTUnwrap(StubURLProtocol.bodies.dropFirst(index).first)
+            let request = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            XCTAssertEqual(request["decision"] as? String, choice.decision.rawValue)
+            XCTAssertEqual(request["expectedVersion"] as? Int, choice.expectedVersion)
+            XCTAssertEqual(request["operationId"] as? String, choice.operationId.uuidString)
+        }
+    }
+
+    func testPersonAgendaBindsTheSamePersonAndAnchorAcrossReads() async throws {
+        let id = "7a20b04c-c40f-4f4e-98fc-0130dedc4301"
+        let otherId = "7a20b04c-c40f-4f4e-98fc-0130dedc4302"
+        let zone = "America/Los_Angeles"
+        let instant = "2026-10-28T17:00:00Z"
+        let anchor = try XCTUnwrap(ISO8601DateFormatter().date(from: instant))
+        func agenda(personId: String) -> Data {
+            Data("""
+            {"personId":"\(personId)","name":"Alex Rivera","relationship":"Sibling",
+             "range":{"timeZone":"\(zone)","startDay":"2026-10-28","endDay":"2026-11-10"},
+             "calendar":{"state":"complete","unresolved":false,"events":[]},
+             "occasions":{"state":"complete","items":[]},"openItems":"unlinked"}
+            """.utf8)
+        }
+        StubURLProtocol.prime([
+            .success(status: 200, body: agenda(personId: id)),
+            .success(status: 200, body: agenda(personId: otherId)),
+        ])
+        let client = makeClient()
+        let original = try await client.personAgenda(id: id, anchor: anchor, timeZone: nil)
+        XCTAssertEqual(original.range.endDay, "2026-11-10")
+        do {
+            _ = try await client.personAgenda(id: id, anchor: anchor, timeZone: original.range.timeZone)
+            XCTFail("The client accepted a response for a different person")
+        } catch APIError.invalidResponse {}
+        XCTAssertEqual(StubURLProtocol.attempts, ["GET", "GET"])
+        XCTAssertEqual(StubURLProtocol.urls.map(\.path), Array(repeating: "/api/mobile/v1/people/\(id)", count: 2))
+        let query = StubURLProtocol.urls.map {
+            URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        }
+        XCTAssertEqual(query.map { $0.first(where: { $0.name == "anchor" })?.value }, [instant, instant])
+        XCTAssertEqual(query.last?.first(where: { $0.name == "timeZone" })?.value, zone)
+    }
+
     func testHealthPushOpensNoticingForItsOwner() throws {
         let destination = try XCTUnwrap(AssistantNotificationDestination(userInfo: [
             "route": "settings", "section": "noticing", "agentId": "owner"

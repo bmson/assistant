@@ -323,5 +323,123 @@ struct PulseMailCardActions: View {
         }
         state = result?.state
         unavailable = result != nil && result?.state == nil
+}
+
+struct DeliveryNoticeContext {
+    let messageId: String
+    let load: (String, DeliveryNoticeChoice?) async throws -> DeliveryNoticeState?
+}
+
+struct DeliveryNoticeCard<Content: View>: View {
+    let title: String
+    let load: (DeliveryNoticeChoice?) async throws -> DeliveryNoticeState?
+    @ViewBuilder let content: () -> Content
+
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var state: DeliveryNoticeState?
+    @State private var pending = false
+    @State private var revision = 0
+    @State private var failed = false
+    @State private var unconfirmed: DeliveryNoticeChoice?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let state, state.status == .done || state.status == .snoozed {
+                Text(title).font(.subheadline.weight(.semibold))
+                Text(receipt(state)).font(.subheadline)
+                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+            } else {
+                content()
+            }
+            if let state, state.status == .active {
+                if let choice = unconfirmed {
+                    actionButton(choice.decision == .done ? "Retry Done" : "Retry Snooze", choice)
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) { actions(state) }
+                        VStack(alignment: .leading, spacing: 4) { actions(state) }
+                    }
+                }
+            }
+            if failed {
+                Text("Couldn’t confirm the notice. Return to this chat to refresh.")
+                    .font(.caption)
+                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+            }
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await refresh() }
+        }
+        .task(id: state?.snoozedUntil) {
+            guard let state, state.status == .snoozed, let deadline = state.deadline else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow) + 0.25))
+                await refresh()
+            } catch { return }
+        }
+    }
+
+    @ViewBuilder private func actions(_ state: DeliveryNoticeState) -> some View {
+        if state.canSnooze {
+            actionButton("Snooze 30 min", DeliveryNoticeChoice(decision: .snooze, expectedVersion: state.version))
+        }
+        actionButton("Done", DeliveryNoticeChoice(decision: .done, expectedVersion: state.version))
+    }
+
+    private func actionButton(_ label: String, _ choice: DeliveryNoticeChoice) -> some View {
+        Button(label) {
+            guard !pending else { return }
+            pending = true
+            revision += 1
+            Task { await decide(choice) }
+        }
+        .buttonStyle(AssistantActionButtonStyle(kind: .neutral, compact: true))
+        .frame(minHeight: 44)
+        .disabled(pending)
+    }
+
+    private func receipt(_ state: DeliveryNoticeState) -> String {
+        if state.status == .done { return "Done" }
+        guard let deadline = state.deadline, let timeZone = TimeZone(identifier: state.timeZone) else { return "Snoozed" }
+        var format = Date.FormatStyle(date: .omitted, time: .shortened)
+        format.timeZone = timeZone
+        return "Snoozed until \(deadline.formatted(format))"
+    }
+
+    private func refresh() async {
+        guard !pending else { return }
+        revision += 1
+        let startedAt = revision
+        do {
+            let latest = try await load(nil)
+            guard !Task.isCancelled, startedAt == revision else { return }
+            state = latest
+            if latest?.version != unconfirmed?.expectedVersion { unconfirmed = nil }
+            failed = false
+        } catch is CancellationError {
+        } catch {
+            if startedAt == revision { failed = true }
+        }
+    }
+
+    private func decide(_ choice: DeliveryNoticeChoice) async {
+        defer { pending = false }
+        failed = false
+        do {
+            let latest: DeliveryNoticeState?
+            do {
+                latest = try await load(choice)
+            } catch {
+                latest = try await load(nil)
+                if latest?.version == choice.expectedVersion { throw error }
+            }
+            state = latest
+            unconfirmed = nil
+        } catch is CancellationError {
+        } catch {
+            unconfirmed = choice
+            failed = true
+        }
     }
 }
