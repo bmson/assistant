@@ -7,7 +7,11 @@ import {
 } from '@assistant/persistence';
 import { projectMobileCardCapabilities } from '@/lib/mobile-card-capabilities';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
-import { getChatApplication, hasCurrentCommitmentDueOccurrence } from '@/lib/server';
+import {
+  getChatApplication,
+  hasCurrentCommitmentDueOccurrence,
+  readOrDecideDeliveryNotice,
+} from '@/lib/server';
 import {
   isMobileAuthed,
   mobileJson,
@@ -30,8 +34,35 @@ export async function GET(
   const messageId = searchParams.get('messageId');
   const kind = searchParams.get('messageKind');
   const agentId = searchParams.get('agentId');
+  const commitmentId = searchParams.get('commitmentId')?.toLowerCase();
+  const dueAt = searchParams.get('commitmentDueAt');
+  const shipmentCardId = searchParams.get('shipmentCardId');
   const input: ChatConversationViewInput = {};
-  if (kind !== null || agentId !== null) {
+  if (shipmentCardId !== null) {
+    if (
+      kind !== null ||
+      agentId !== null ||
+      commitmentId !== undefined ||
+      dueAt !== null ||
+      !messageId ||
+      !UUID_RE.test(messageId.toLowerCase().replace(/^briefing:/, '')) ||
+      !/^delivery-today:gmail:[A-Za-z0-9_-]{1,180}$/.test(shipmentCardId)
+    ) {
+      return mobileJson({ error: 'invalid shipment target' }, { status: 400 });
+    }
+    const owner = await resolveAuthenticatedInstallationOwner();
+    if (!owner.ok) return mobileJson({ error: 'Delivery notice unavailable' }, { status: 503 });
+    const state = await readOrDecideDeliveryNotice({
+      agentId: owner.ownerId,
+      conversationId: id.toLowerCase(),
+      messageId: messageId.toLowerCase(),
+      cardId: shipmentCardId,
+    });
+    if (!state || state.status === 'past')
+      return mobileJson({ error: 'Delivery notice unavailable' }, { status: 404 });
+    input.messageId = messageId.toLowerCase();
+    input.shipmentCardId = shipmentCardId;
+  } else if (kind !== null || agentId !== null) {
     if (
       !isSavedNotificationMessageKind(kind) ||
       !agentId ||
@@ -51,8 +82,6 @@ export async function GET(
       return mobileJson({ error: 'invalid message id' }, { status: 400 });
     input.messageId = messageId.toLowerCase();
   }
-  const commitmentId = searchParams.get('commitmentId')?.toLowerCase();
-  const dueAt = searchParams.get('commitmentDueAt');
   let commitmentKey: string | undefined;
   if (commitmentId !== undefined || dueAt !== null) {
     if (
@@ -82,7 +111,14 @@ export async function GET(
   if (commitmentKey) input.commitmentKey = commitmentKey;
   const conversation = await getChatApplication().getChatConversation(id.toLowerCase(), input);
   return conversation
-    ? mobileJson(projectMobileCardCapabilities(conversation, request))
+    ? mobileJson(
+        projectMobileCardCapabilities(
+          shipmentCardId
+            ? { ...conversation, notificationShipmentCardId: shipmentCardId }
+            : conversation,
+          request,
+        ),
+      )
     : mobileJson({ error: 'chat not found' }, { status: 404 });
 }
 

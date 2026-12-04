@@ -748,7 +748,7 @@ struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         return ISO8601DateFormatter.assistant.date(from: raw)
     }
 
-    func matchesNotificationCard(commitmentKey: String?) -> Bool {
+    func matchesNotificationCard(commitmentKey: String? = nil, shipmentCardID: String? = nil) -> Bool {
         role == .assistant && parts.contains { part in
             guard part.type == "data-card", case let .object(data) = part.data,
                   data["kind"]?.string == "proactive-alert",
@@ -759,7 +759,7 @@ struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
                 return data["category"]?.string == "commitment" && cardID == commitmentKey
             }
             return data["category"]?.string == "email"
-                && (cardID.hasPrefix("mail-action:") || cardID.hasPrefix("security-incident:"))
+                && (shipmentCardID.map { $0 == cardID } ?? (cardID.hasPrefix("mail-action:") || cardID.hasPrefix("security-incident:")))
         }
     }
 
@@ -1244,6 +1244,7 @@ struct ConversationView: Codable, Sendable {
     var notificationMessageOutsideWindow: Bool? = nil
     var notificationCommitmentKey: String? = nil
     var notificationMessageId: String? = nil
+    var notificationShipmentCardId: String? = nil
 }
 
 struct BootstrapResponse: Codable, Sendable {
@@ -4470,7 +4471,13 @@ struct DeliveryNoticeChoice: Encodable {
     enum Decision: String, Encodable { case snooze, done }
     let decision: Decision
     let expectedVersion: Int
-    let operationId = UUID()
+    let operationId: UUID
+
+    init(decision: Decision, expectedVersion: Int, operationId: UUID = UUID()) {
+        self.decision = decision
+        self.expectedVersion = expectedVersion
+        self.operationId = operationId
+    }
 }
 
 struct DeliveryNoticeState: Decodable {

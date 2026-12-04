@@ -1007,6 +1007,7 @@ export function commitmentMoment(
     title: string;
     nextAction: string;
     dueAt: Date;
+    updatedAt?: Date;
   },
   timeZone: string,
   now: Date,

@@ -54,6 +54,13 @@ export function isSavedNotificationMessageId(
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 }
 
+/** A freshly published briefing card whose initial action version is zero. */
+export interface ShipmentNotificationTarget {
+  agentId: string;
+  messageId: string;
+  cardId: string;
+}
+
 export const HEALTH_CANARY_PUSH_TEXT = 'Assistant needs attention. Open the app to review.';
 
 export function healthCanaryDeliveryDay(key: string): string | null {

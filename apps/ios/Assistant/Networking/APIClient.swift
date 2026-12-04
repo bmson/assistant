@@ -931,7 +931,8 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         notificationMessageID: String? = nil,
         notificationMessageKind: SavedNotificationMessageKind? = nil,
         notificationOwnerID: String? = nil,
-        commitmentOccurrence: CommitmentNotificationOccurrence? = nil
+        commitmentOccurrence: CommitmentNotificationOccurrence? = nil,
+        shipmentCardID: String? = nil
     ) async throws -> ConversationView {
         let path = "api/mobile/v1/chats/\(id)"
         guard let notificationMessageID else { return try await get(path) }
@@ -942,6 +943,8 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         } else if let commitmentOccurrence {
             query.append(URLQueryItem(name: "commitmentId", value: commitmentOccurrence.id))
             query.append(URLQueryItem(name: "commitmentDueAt", value: commitmentOccurrence.dueAt))
+        } else if let shipmentCardID {
+            query.append(URLQueryItem(name: "shipmentCardId", value: shipmentCardID))
         }
         let url = configuration.baseURL.appending(path: path).appending(queryItems: query)
         return try await perform(makeRequest(url: url), as: ConversationView.self)

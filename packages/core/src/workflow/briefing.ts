@@ -2251,19 +2251,28 @@ export async function runBriefing(
     // than the composed prose: a push is one line, and a second model call to
     // shorten it would be a second chance to invent urgency. Passing the
     // conversation stops the dashboard notifier mirroring the notice twice.
+    const shipment = deliveries.length === 1 ? deliveries[0] : undefined;
     result.pinged = await pingOwner(deps.notifyOwner, {
       conversationId,
       text: briefingHeadline({ ...result, personalOccasions: occasionItems(false).length }),
-      ...(publicationReceipt.messageId
+      ...(shipment && publicationReceipt.messageId
         ? {
-            savedMessageTarget: {
-              kind: 'briefing',
+            shipmentTarget: {
               agentId: agent.id,
-              conversationId,
               messageId: publicationReceipt.messageId,
+              cardId: shipment.momentKey,
             },
           }
-        : {}),
+        : !shipment && publicationReceipt.messageId
+          ? {
+              savedMessageTarget: {
+                kind: 'briefing',
+                agentId: agent.id,
+                conversationId,
+                messageId: publicationReceipt.messageId,
+              },
+            }
+          : {}),
       ...(opts.taskId ? { taskId: opts.taskId } : {}),
     });
     return result;

@@ -13,6 +13,7 @@ import type {
   PulseCommitmentNotificationTarget,
   PulseMailNotificationTarget,
   SavedMessageNotificationTarget,
+  ShipmentNotificationTarget,
 } from '@assistant/persistence';
 import {
   commitmentCanSnoozeForOneHour,
@@ -96,6 +97,7 @@ const ATTENTION_CATEGORY = 'ASSISTANT_ATTENTION';
 const UPDATE_CATEGORY = 'ASSISTANT_UPDATE';
 const COMMITMENT_CATEGORY = 'ASSISTANT_COMMITMENT';
 const SNOOZABLE_COMMITMENT_CATEGORY = 'ASSISTANT_COMMITMENT_SNOOZABLE';
+const SHIPMENT_CATEGORY = 'ASSISTANT_SHIPMENT';
 const WATCHDOG_BODY = 'Scheduled checks need attention. Open Assistant for details.';
 const ANSWER_READY_TTL_MS = 15 * 60_000;
 const ANSWER_READY_MAX_ATTEMPTS = 3;
@@ -316,6 +318,7 @@ export async function notifyOwnerByPush(
     pulseMailTarget?: PulseMailNotificationTarget;
     pulseCommitmentTarget?: PulseCommitmentNotificationTarget;
     savedMessageTarget?: SavedMessageNotificationTarget;
+    shipmentTarget?: ShipmentNotificationTarget;
     text: string;
     deliveryKey?: string;
     applicationConfirmationNoticeFence?: import('@assistant/persistence').ApplicationConfirmationNoticeFence;
@@ -335,6 +338,27 @@ export async function notifyOwnerByPush(
     return notificationLeg('push', 'skipped', 'answer-ready-destination-invalid');
   const agent = await deps.owner();
   const pulseMailTarget = input.pulseMailTarget;
+  const shipment = input.shipmentTarget;
+  const shipmentData =
+    shipment &&
+    !pulseMailTarget &&
+    !input.pulseCommitmentTarget &&
+    !input.savedMessageTarget &&
+    !input.purpose &&
+    shipment.agentId === agent.id &&
+    typeof input.conversationId === 'string' &&
+    uuid(input.conversationId) &&
+    uuid(shipment.messageId.replace(/^briefing:/, '')) &&
+    /^delivery-today:gmail:[A-Za-z0-9_-]{1,180}$/.test(shipment.cardId)
+      ? {
+          shipmentMessageId: shipment.messageId,
+          shipmentCardId: shipment.cardId,
+          snoozeOperationId: shipmentOperationId(shipment, input.conversationId, 'snooze'),
+          doneOperationId: shipmentOperationId(shipment, input.conversationId, 'done'),
+        }
+      : undefined;
+  if (shipment && (input.pulseCommitmentTarget || input.savedMessageTarget || pulseMailTarget))
+    return notificationLeg('push', 'skipped', 'shipment-destination-invalid');
   if (
     pulseMailTarget &&
     (input.purpose ||
@@ -425,19 +449,22 @@ export async function notifyOwnerByPush(
           ? WATCHDOG_BODY
           : answerReady
             ? 'Your reply is ready.'
-            : plain(input.text),
+            : plain(shipmentData ? `Delivery today. ${input.text}` : input.text),
       ...(healthCanaryDay ? { purpose: 'health-canary' as const, healthCanaryDay } : {}),
       ...(watchdog ? { purpose: 'watchdog-outage' as const } : {}),
       ...(answerReady ? { purpose: 'answer-ready' as const } : {}),
-      category: snoozeOperationId
-        ? SNOOZABLE_COMMITMENT_CATEGORY
-        : resolutionData
-          ? COMMITMENT_CATEGORY
-          : resolutionVersion !== undefined
-            ? PULSE_MAIL_RESOLUTION_CATEGORY
-            : UPDATE_CATEGORY,
+      category: shipmentData
+        ? SHIPMENT_CATEGORY
+        : snoozeOperationId
+          ? SNOOZABLE_COMMITMENT_CATEGORY
+          : resolutionData
+            ? COMMITMENT_CATEGORY
+            : resolutionVersion !== undefined
+              ? PULSE_MAIL_RESOLUTION_CATEGORY
+              : UPDATE_CATEGORY,
       data: {
         ...privatePushRoute(agent.id, healthCanary),
+        ...shipmentData,
         ...(!privateNotice && uuid(conversationId)
           ? { conversationId: conversationId as string }
           : {}),
@@ -499,6 +526,24 @@ export async function notifyApprovalsByPush(
     category: ATTENTION_CATEGORY,
     data: { route: 'approvals', agentId: agent.id },
   });
+}
+
+function shipmentOperationId(
+  shipment: ShipmentNotificationTarget,
+  conversationId: string,
+  decision: 'snooze' | 'done',
+): string {
+  const key = notificationDeliveryKey(
+    'shipment-action',
+    shipment.agentId,
+    conversationId,
+    shipment.messageId,
+    shipment.cardId,
+    decision,
+  );
+  const digest = key.slice('shipment-action:'.length);
+  // An application-defined UUID v8 retains a stable identity across outbox retries.
+  return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-8${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
 }
 
 /** Destinations are identifiers, never paths or URLs supplied by notice text. */

@@ -14,6 +14,7 @@ import type {
   PulseCommitmentNotificationTarget,
   PulseMailNotificationTarget,
   SavedMessageNotificationTarget,
+  ShipmentNotificationTarget,
 } from '@assistant/persistence';
 import type { ToolDispatcher } from '@assistant/tools/dispatcher';
 import type { ToolRegistry } from '@assistant/tools/registry';
@@ -81,6 +82,7 @@ export interface OwnerNotifier {
     pulseMailTarget?: PulseMailNotificationTarget;
     pulseCommitmentTarget?: PulseCommitmentNotificationTarget;
     savedMessageTarget?: SavedMessageNotificationTarget;
+    shipmentTarget?: ShipmentNotificationTarget;
     urgency?: OwnerNoticeUrgency;
     /** Optional source fence propagated only by durable email-observer notices. */
     emailObserverEffectFence?: EmailObserverEffectFence;
