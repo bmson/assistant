@@ -18,6 +18,7 @@ import {
   activeAppointmentCommitmentId,
   admittedSchoolDeadlineDate,
   appointmentCommitmentObservation,
+  committedEmailImportance,
   emailBookingKey,
   emailBookingObservationIsNewer,
   emailBookingOccurrenceId,
@@ -1921,6 +1922,7 @@ export function createPostgresEmailSyncRepository(
           ingestMode: ingest.ingestMode as 'direct' | 'forwarded',
           sourceVerification:
             ingest.ingestMode === 'forwarded' ? 'forwarded_unverified' : 'authenticated',
+          committedImportance: committedEmailImportance(ingest),
           hasExternalOrUnknown: ingest.hasExternalOrUnknown,
         };
       });
