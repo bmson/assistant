@@ -88,7 +88,7 @@ const event = (calendarId: string, summary: string, start: string, end: string, 
 for (const driver of ['PostgreSQL', 'Firestore'] as const) {
   it
     .skipIf(driver === 'Firestore' && !process.env.FIRESTORE_EMULATOR_HOST)
-    .each(['timely', 'missed', 'unknown', 'lead-unknown', 'withdrawn'] as const)(
+    .each(['timely', 'missed', 'unknown', 'lead-unknown', 'withdrawn', 'plan-withdrawn'] as const)(
     `replays S05 and S11 through saved school care on ${driver} (%s lead)`,
     async (leadCase) => {
       if (!process.env.ASSISTANT_TEST_TARGET_TOKEN || process.env.NODE_ENV === 'production')
@@ -901,12 +901,22 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               ? { ...witness, days: result.days }
               : null;
           };
-          expect(
-            await weeklyReviewJob(weeklyRuntime, task, sundayClock, undefined, async (request) => {
+          const stalePlan = await weeklyReviewJob(
+            weeklyRuntime,
+            task,
+            sundayClock,
+            undefined,
+            async (request) => {
               const assessment = await readCurrentCare(request);
-              if (!assessment) return null;
+              if (!assessment) throw new Error('Expected current care evidence');
+              expect(assessment.carePlanFences?.map(({ childId }) => childId)).toEqual([childId]);
+              expect(assessment.schoolAuthorities?.map(({ childId }) => childId)).toEqual([
+                childId,
+              ]);
               return {
                 ...assessment,
+                // The care-only control supplies no independent authority to announce a closure.
+                ...(leadCase === 'missed' ? { schoolAuthorities: [] } : {}),
                 async isCurrent(at) {
                   const current = await assessment.isCurrent(at);
                   expect(current).toBe(true);
@@ -914,9 +924,74 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                   return current;
                 },
               };
-            }),
-          ).toMatchObject({ done: false, summary: 'Weekly review waiting for source coverage' });
+            },
+          );
           const afterStale = await readPublication();
+          expect(await readCursor(receipt)).toBeNull();
+          expect(await carePlans.read(ownerId, childId, weekStart)).toMatchObject({
+            revision,
+            days: null,
+          });
+          if (leadCase === 'plan-withdrawn') {
+            expect(stalePlan).toMatchObject({ done: true, summary: 'Weekly review saved' });
+            expect(afterStale.summaries).toHaveLength(1);
+            const [message] = afterStale.summaries;
+            if (!message) throw new Error('Missing saved weekly closure notice');
+            const closureDates = [
+              'Mon, Nov 23',
+              'Tue, Nov 24',
+              'Wed, Nov 25',
+              'Thu, Nov 26',
+              'Fri, Nov 27',
+            ];
+            expect(
+              message.text?.split('\n').filter((line) => line.includes('School closed.')),
+            ).toEqual(
+              closureDates.map((date) =>
+                expect.stringContaining(`School closed. ${date}. Care coverage is unverified.`),
+              ),
+            );
+            expect(message.text).not.toMatch(/Care coverage needed|Early pickup/u);
+            const keys = dates.map((date) =>
+              createHash('sha256')
+                .update(JSON.stringify(['school-closure', childId, date]))
+                .digest('hex'),
+            );
+            expect(afterStale.cursor).toEqual({
+              week: weekStart,
+              messageId: message.id,
+              delivered: keys,
+            });
+            const closures = await Promise.all(
+              keys.map((key) => readCursor(`school-care-delivery:${ownerId}:${key}`)),
+            );
+            expect(closures).toEqual(keys.map(() => message.id));
+            expect(await weeklyExecutor.weeklyReviewJob?.(task)).toMatchObject({
+              done: true,
+              summary: 'Weekly review saved',
+            });
+            expect(await readPublication()).toEqual(afterStale);
+            expect(await readCursor(receipt)).toBeNull();
+            expect(await readLead()).toEqual({ summaries: [], cursor: null });
+            if (proofDirectory)
+              await writeFile(
+                join(
+                  proofDirectory,
+                  `closure-care-withdrawn-${driver.toLowerCase()}-readback.json`,
+                ),
+                JSON.stringify(
+                  { review: afterStale, closures, occurrence: task.externalEventId },
+                  null,
+                  2,
+                ),
+                { mode: 0o600 },
+              );
+            return;
+          }
+          expect(stalePlan).toMatchObject({
+            done: false,
+            summary: 'Weekly review waiting for source coverage',
+          });
           expect(afterStale).toEqual(afterBlank);
           await savePlan(complete);
 
