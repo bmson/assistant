@@ -1,4 +1,5 @@
 import {
+  type SchoolCareAuthority,
   schoolRhythmKey,
   type WeeklyCarePlanFence,
   type WeeklyCarePlanRepository,
@@ -14,10 +15,10 @@ import { decodeRecord, encodeRecord, type InstallationStore } from './store.js';
 const key = ({ ownerId, childId, weekStart }: WeeklyCarePlanFence) =>
   weeklyCarePlanKey(ownerId, childId, weekStart);
 
-async function schoolCurrent(
+export async function firestoreSchoolCareCurrent(
   tx: Transaction,
   store: InstallationStore,
-  input: WeeklyCarePlanFence,
+  input: SchoolCareAuthority,
 ) {
   const school = await tx.get(
     store.doc('schoolRhythms', schoolRhythmKey(input.ownerId, input.childId)),
@@ -41,7 +42,8 @@ export async function firestoreWeeklyCareCurrent(
   input: WeeklyCarePlanFence,
   now: Date,
 ) {
-  if (+now >= Date.parse(input.expiresAt) || !(await schoolCurrent(tx, store, input))) return false;
+  if (+now >= Date.parse(input.expiresAt) || !(await firestoreSchoolCareCurrent(tx, store, input)))
+    return false;
   const row = await tx.get(store.doc('weeklyCarePlans', key(input)));
   const current = weeklyCarePlanRecord.safeParse(decodeRecord(row.get('record')));
   return (
@@ -90,7 +92,7 @@ export function createFirestoreWeeklyCarePlanRepository(
           owner.get('id') !== record.ownerId ||
           (prior.get('revision') ?? null) !== expected ||
           (prior.exists && prior.get('agentId') !== record.ownerId) ||
-          (record.days !== null && !(await schoolCurrent(tx, store, record)))
+          (record.days !== null && !(await firestoreSchoolCareCurrent(tx, store, record)))
         )
           return false;
         tx.set(

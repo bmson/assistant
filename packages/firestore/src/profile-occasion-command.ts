@@ -12,7 +12,9 @@ import type {
   Records,
 } from '@assistant/persistence';
 import {
+  assertValidOccasionBirthday,
   belongsToFamilyOccasion,
+  canConfirmOccasionBirthday,
   confirmedBirthday,
   FAMILY_OCCASION_SOURCE,
   type FamilyOccasionChoice,
@@ -27,6 +29,7 @@ import {
   profileContactIdentityRevision,
   sameOccasionContactName,
   shippingLeadRevision,
+  validBirthdayDate,
 } from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import { isEmulatorClosedTransaction } from './emulator-transaction.js';
@@ -184,6 +187,7 @@ export class FirestoreProfileOccasionCommandRepository implements ProfileOccasio
       const winner = sameDate.find((row) => !row.quarantined) ?? sameDate[0];
       const id = winner?.id ?? randomUUID();
       const now = this.store.now();
+      if (!canConfirmOccasionBirthday(input, winner, now)) return null;
       const accepted: Occasion = {
         ...winner,
         id,
@@ -253,6 +257,7 @@ export class FirestoreProfileOccasionCommandRepository implements ProfileOccasio
     input: ProfileOccasionCommandInput,
     provenance: Pick<Occasion, 'originTrust' | 'quarantined' | 'ownerConfirmed' | 'source'>,
   ): Promise<{ created: boolean }> {
+    assertValidOccasionBirthday(input, this.store.now());
     const id = randomUUID();
     const ownerQuery = this.store.collection('agents').limit(2);
     const contactRef = this.store.doc('contacts', input.contactId);
@@ -304,21 +309,26 @@ export class FirestoreProfileOccasionCommandRepository implements ProfileOccasio
               doc.get('kind') === input.kind &&
               (isFamilyOccasionSlot(input.kind, input.label) ||
                 (doc.get('month') === input.month && doc.get('day') === input.day)) &&
-              doc.get('source') === FAMILY_OCCASION_SOURCE &&
+              (input.kind === 'birthday' || doc.get('source') === FAMILY_OCCASION_SOURCE) &&
               doc.get('ownerConfirmed') === true &&
               doc.get('quarantined') === false,
           );
-          if (reviewed) {
-            if (provenance.source !== 'profile') return { created: false };
-            if (
-              !isFamilyOccasionSlot(input.kind, input.label) ||
-              reviewed.id !== identity.snapshot?.id
-            )
-              throw new OccasionDateCorrectionConflictError();
-          }
           if (identity.ambiguous) throw new Error('Matching occasion records are ambiguous');
           if (identity.superseded && provenance.source !== 'profile')
             throw new OccasionDateCorrectionConflictError();
+          if (reviewed) {
+            const sameDate = reviewed.id === identity.snapshot?.id;
+            if (
+              provenance.source === 'profile' &&
+              (!isFamilyOccasionSlot(input.kind, input.label) || !sameDate)
+            )
+              throw new OccasionDateCorrectionConflictError();
+            if (
+              provenance.source !== 'profile' &&
+              (!sameDate || reviewed.get('source') === FAMILY_OCCASION_SOURCE)
+            )
+              return { created: false };
+          }
 
           const now = this.store.now();
           const existing = identity.snapshot;
@@ -337,11 +347,13 @@ export class FirestoreProfileOccasionCommandRepository implements ProfileOccasio
                 : row.notes
                   ? `${row.notes}; ${input.notes}`
                   : input.notes;
-            tx.update(existing.ref, {
-              year: row.year ?? input.year,
-              notes,
-              updatedAt: now,
-            });
+            const confirmedBirthday = input.kind === 'birthday' && row.ownerConfirmed;
+            if (!confirmedBirthday || notes !== row.notes)
+              tx.update(existing.ref, {
+                year: confirmedBirthday ? row.year : (row.year ?? input.year),
+                notes,
+                updatedAt: now,
+              });
             if (!identity.markerExists)
               tx.create(identity.markerRef, occasionDateKey(this.configuredAgentId, input, row.id));
             return { created: false };
@@ -381,6 +393,7 @@ export class FirestoreProfileOccasionCommandRepository implements ProfileOccasio
     input: Omit<ProfileOccasionCommandInput, 'contactId'>,
     expectedContactId?: string,
   ): Promise<boolean> {
+    assertValidOccasionBirthday(input, this.store.now());
     const occasionRef = this.store.doc('occasions', occasionId);
     const rowQuery = this.store
       .collection('occasions')
@@ -636,6 +649,8 @@ export class FirestoreProfileOccasionCommandRepository implements ProfileOccasio
     if (!isOccasionCorrectionDate(date)) return { outcome: 'invalid_date' };
     if (old.month === date.month && old.day === date.day && old.year === date.year)
       return { outcome: 'unchanged', occasion: occasionCorrectionReadback(old, name) };
+    if (old.kind === 'birthday' && !validBirthdayDate(date, this.store.now()))
+      return { outcome: 'invalid_date' };
     const destination = {
       contactId: binding.contactId,
       kind: input.kind,
@@ -735,6 +750,7 @@ export class FirestoreProfileOccasionCommandRepository implements ProfileOccasio
         tx.delete(ref);
         if (marker.exists && marker.get('occasionId') === occasionId) tx.delete(marker.ref);
       } else {
+        if (!row.ownerConfirmed) assertValidOccasionBirthday(row as Occasion, this.store.now());
         if (isFamilyOccasionSlot(row.kind ?? '', row.label ?? '')) {
           const reviewed = await tx.get(
             this.store

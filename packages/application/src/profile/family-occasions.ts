@@ -11,6 +11,7 @@ import {
   type ProfileOccasion,
   type ProfilePeopleReadRepository,
   shippingLeadRevision,
+  validBirthdayDate,
 } from '@assistant/persistence';
 import { z } from 'zod';
 import { derivePersonGroup } from '../people-presentation.js';
@@ -320,18 +321,25 @@ export async function confirmReviewedFamilyOccasion(
     (row) =>
       !row.quarantined && row.month === Number(choice.month) && row.day === Number(choice.day),
   );
-  const normalized = normalizePersonOccasionInput({
-    kind: choice.kind,
-    month: choice.month,
-    day: choice.day,
-    year: matching?.year?.toString() ?? '',
-    label: matching?.label ?? '',
-    leadDays: matching?.leadDays.toString() ?? '',
-    notes: matching?.notes ?? '',
-  });
+  const now = new Date();
+  const legacyBirthday =
+    choice.kind === 'birthday' && matching && !validBirthdayDate(matching, now);
+  const normalized = normalizePersonOccasionInput(
+    {
+      kind: choice.kind,
+      month: choice.month,
+      day: choice.day,
+      year: legacyBirthday ? '' : (matching?.year?.toString() ?? ''),
+      label: matching?.label ?? '',
+      leadDays: matching?.leadDays.toString() ?? '',
+      notes: matching?.notes ?? '',
+    },
+    now,
+  );
   if ('error' in normalized) return null;
   const saved = await writer.confirmFamilyOccasion({
     ...normalized.value,
+    year: legacyBirthday && matching.ownerConfirmed ? matching.year : normalized.value.year,
     contactId: choice.contactId,
     kind: choice.kind,
     deceased: choice.deceased,

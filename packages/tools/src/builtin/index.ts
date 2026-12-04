@@ -825,5 +825,6 @@ export function registerBuiltinTools(registry: ToolRegistry, deps: BuiltinDeps):
 }
 
 export { registerAuditTools } from './audit.js';
-
+export { registerContactAliasChatTools } from './contact-alias-chat.js';
+export { registerPortableMemoryForgetTool } from './memory-forget.js';
 export { registerSelfRepairTools } from './self-repair.js';

@@ -14,6 +14,7 @@ import {
   isWeeklySignalSchedule,
   newTaskRecord,
   occurrenceIsCurrent,
+  RENEWAL_DIGEST_TEMPLATE_KEY,
   type Records,
   reactivatedBriefingTemplate,
   type ScheduleCommitResult,
@@ -372,7 +373,9 @@ export class FirestoreScheduleRepository implements DigestScheduleRepository {
           ? { seedReviewRequired: true }
           : {}),
         ...(enabled ? { nextRunAt: null } : {}),
-        ...(row.seedTemplateKey === WEEKLY_REVIEW_TEMPLATE_KEY && row.enabled !== enabled
+        ...((row.seedTemplateKey === RENEWAL_DIGEST_TEMPLATE_KEY ||
+          row.seedTemplateKey === WEEKLY_REVIEW_TEMPLATE_KEY) &&
+        row.enabled !== enabled
           ? { lastRunAt: null }
           : {}),
         updatedAt: now,

@@ -51,6 +51,10 @@ export const weeklyCarePlanRecord = weeklyCarePlanFence
     );
   });
 export type WeeklyCarePlanFence = z.infer<typeof weeklyCarePlanFence>;
+export type SchoolCareAuthority = Pick<
+  WeeklyCarePlanFence,
+  'ownerId' | 'childId' | 'schoolRevision'
+>;
 export type WeeklyCarePlanRecord = z.infer<typeof weeklyCarePlanRecord>;
 export type WeeklyCarePlanInput = z.infer<typeof weeklyCarePlanInput>;
 export interface WeeklyCarePlanRepository {
@@ -69,7 +73,7 @@ export const weeklyCarePlanKey = (ownerId: string, childId: string, weekStart: s
 
 /** The selected school and confirmed role must still authorize the saved C6 record. */
 export function weeklyCareSchoolPermissionCurrent(
-  input: WeeklyCarePlanFence,
+  input: SchoolCareAuthority,
   schoolValue: unknown,
   base: import('./google-calendar-connection.js').GoogleCalendarConnectionState | null,
   household: import('./google-calendar-connection.js').GoogleCalendarConnectionState | null,

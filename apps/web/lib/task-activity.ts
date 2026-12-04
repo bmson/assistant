@@ -1,9 +1,7 @@
 import {
   postgresPulseCardRatingsView,
-  postgresPulseDeliveriesView,
   postgresPulsePhoneHoldsView,
   pulseCardRatingsView,
-  pulseDeliveriesView,
   pulsePhoneHoldsView,
 } from '@assistant/application/proactive-health';
 import {
@@ -20,10 +18,13 @@ import {
   discoverActivityWithRepository,
   getActivityStatusWithRepository,
   getActivityStatus as getPostgresActivityStatus,
+  getPostgresPlanReviewDismissals,
+  getPostgresPulseDeliveries,
   getTaskDetail,
   getTaskDetailWithRepository,
   listActivity,
   listActivityWithRepository,
+  pulseDeliveriesView,
   raiseTaskBudget,
   raiseTaskBudgetWithRepository,
   restoreActivity,
@@ -42,9 +43,10 @@ import { loadConfig } from '@assistant/config';
 import {
   FirestoreTaskActivityCommandRepository,
   FirestoreTaskActivityRepository,
+  firestorePlanReviewDismissals,
   firestorePulseCardRatings,
-  firestorePulseDeliveryClaims,
   firestorePulsePhoneHoldClaims,
+  firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import type {
   ActivityArchiveScope,
@@ -208,13 +210,30 @@ export async function discoverTaskActivity(input: TaskDiscoveryInput) {
   return discoverActivityWithRepository(repository, agentId, input);
 }
 
+/** Counts only delivered Plan needs review notices with a verifiable attached suggestion. */
+export async function getActivityPlanReviewDismissals(asOf: Date) {
+  try {
+    if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
+      const { id } = await getAgentIdentity();
+      return await firestorePlanReviewDismissals(getFirestoreInstallationStore())(id, asOf);
+    }
+    return await getPostgresPlanReviewDismissals(getDb(), asOf);
+  } catch {
+    return null;
+  }
+}
+
 export async function getActivityPulseDeliveries(asOf: Date) {
   try {
-    const { id } = await getAgentIdentity();
-    if (!id) return null;
-    return loadConfig().PERSISTENCE_DRIVER === 'firestore'
-      ? pulseDeliveriesView(firestorePulseDeliveryClaims(getFirestoreInstallationStore()), id, asOf)
-      : postgresPulseDeliveriesView(getDb(), id, asOf);
+    if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
+      const { id } = await getAgentIdentity();
+      return await pulseDeliveriesView(
+        firestoreSavedPulseDeliveryClaims(getFirestoreInstallationStore()),
+        id,
+        asOf,
+      );
+    }
+    return await getPostgresPulseDeliveries(getDb(), asOf);
   } catch {
     return null;
   }

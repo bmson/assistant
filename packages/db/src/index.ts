@@ -8,7 +8,15 @@ export { createPostgresApplicationConfirmationRepository } from './application-c
 export { createPostgresApprovalPolicyRepository } from './approval-policy-repository.js';
 export { createPostgresApprovalRepository } from './approval-repository.js';
 export { createPostgresAuditInvestigationRepository } from './audit-investigation-repository.js';
-export { readPostgresEmailBillStatus } from './bill-email-evidence.js';
+export {
+  readPostgresEmailBillStatus,
+  readPostgresGroundedBill,
+  readPostgresGroundedBillNomination,
+} from './bill-email-evidence.js';
+export {
+  lockPostgresBirthdayGiftPreferences,
+  readPostgresBirthdayGift,
+} from './birthday-gift-idea.js';
 export { readPostgresBriefingHealth, readPostgresSavedBriefing } from './briefing-watchdog.js';
 export { resumePostgresBudgetWakes, updatePostgresBudgetCaps } from './budget-caps-repository.js';
 export { recordPostgresCalendarRecovery } from './calendar-recovery-repository.js';
@@ -17,6 +25,7 @@ export { createPostgresCardFormAdmissionRepository } from './card-form-admission
 export { createPostgresCardRefreshRepository } from './card-refresh-repository.js';
 export { notChatAdmissionCancellationSql } from './chat-admission-projection.js';
 export * from './client.js';
+export { createPostgresContactAliasChatRepository } from './contact-alias-chat.js';
 export { createPostgresConversationSearchRepository } from './conversation-search-repository.js';
 export {
   createPostgresCostRepository,
@@ -116,7 +125,10 @@ export { createPostgresProfileOverviewRepository } from './profile-full-overview
 export { createPostgresProfileLibraryRepository } from './profile-library-repository.js';
 export { createPostgresProfileMemoryHubRepository } from './profile-memory-hub-repository.js';
 export { createPostgresProfileMemoryMaintenance } from './profile-memory-maintenance-repository.js';
-export { createPostgresProfileMemoryManagementRepository } from './profile-memory-management-repository.js';
+export {
+  createPostgresMemoryForgetChatRepository,
+  createPostgresProfileMemoryManagementRepository,
+} from './profile-memory-management-repository.js';
 export { createPostgresProfileVoiceOverviewRepository } from './profile-overview-repository.js';
 export { createPostgresProfilePeopleReadRepository } from './profile-people-read-repository.js';
 export {
@@ -124,7 +136,9 @@ export {
   postgresPulseDeliveryClaims,
 } from './pulse-admission-repository.js';
 export * from './pulse-card-rating-repository.js';
+export * from './pulse-deliveries.js';
 export { createPostgresPulseMailFeedbackRepository } from './pulse-mail-feedback-repository.js';
+export * from './pulse-plan-review-dismissals.js';
 export { createPostgresRecallFeedbackRepository } from './recall-feedback-repository.js';
 export { createPostgresRecallMetricsRepository } from './recall-metrics-repository.js';
 export { createPostgresRecallSurfacingRepository } from './recall-surfacing-repository.js';
@@ -138,11 +152,20 @@ export {
   updatePostgresDefaultPulseCadence,
 } from './schedule-repository.js';
 export * from './schema.js';
+export * from './school-deadline-briefing.js';
+export * from './school-deadline-reconciliation.js';
+export * from './school-deadline-settings.js';
 export * from './school-rhythms.js';
 export { createPostgresSecurityIncidentRepository } from './security-incident-repository.js';
 export { createPostgresSelfRepairRepository } from './self-repair-repository.js';
 export { createPostgresSettingsRepository } from './settings-repository.js';
-export { createPostgresSignalRepository } from './signals.js';
+export {
+  createPostgresSignalRepository,
+  listPostgresSignals,
+  readPostgresInvitationReminder,
+  readPostgresInvitationReminders,
+  readPostgresRenewalSource,
+} from './signals.js';
 export { createPostgresSkillContextRepository } from './skill-context-repository.js';
 export { createPostgresSkillLibraryRepository } from './skill-library-repository.js';
 export { bumpSkillLibraryRevision, readSkillLibraryRevision } from './skill-library-revision.js';

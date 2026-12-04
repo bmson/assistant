@@ -41,6 +41,7 @@ import {
   renderCompoundTripReadResponse,
   upcomingFlightReadProjection,
 } from './compound-trip-read.js';
+import { contactAliasReply } from './contact-alias-chat.js';
 import { createdDocumentVerification } from './document-verification.js';
 import {
   type ExplicitSourceSelection,
@@ -54,6 +55,7 @@ import {
   namedWatchCancellation,
   normalizeWatchTopic,
 } from './future-watch-intent.js';
+import { memoryForgetReply } from './memory-forget.js';
 import {
   familyBirthdayReadProjection,
   type MemoryReadSelection,
@@ -5258,7 +5260,10 @@ export function enforceResponseContract(
 ): ResponseContractResult {
   const watchCancellation = namedWatchCancellationReply(opts?.admittedMutationText ?? '', evidence);
   if (watchCancellation) return watchCancellation;
-  const occasionCorrection = occasionCorrectionReply(opts?.admittedMutationText ?? '', evidence);
+  const occasionCorrection =
+    contactAliasReply(opts?.admittedMutationText ?? '', evidence) ??
+    memoryForgetReply(opts?.admittedMutationText ?? '', evidence) ??
+    occasionCorrectionReply(opts?.admittedMutationText ?? '', evidence);
   if (occasionCorrection)
     return {
       text: occasionCorrection.text,

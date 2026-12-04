@@ -245,6 +245,8 @@ import {
   type PostgresAgentResolutionStageObserver,
   postgresDeliveryNotice,
   readPostgresBriefingHealth,
+  readPostgresSchoolDeadlinePreference,
+  setPostgresSchoolDeadlinePreference,
   skills,
   withPostgresPrivacyObservationFence,
 } from '@assistant/db';
@@ -309,7 +311,9 @@ import {
   getFirestoreClosedCommitmentOverview,
   getFirestoreMobilePeopleDirectoryPage,
   readFirestoreBriefingHealth,
+  readFirestoreSchoolDeadlinePreference,
   readPrivacyErasureFence,
+  setFirestoreSchoolDeadlinePreference,
 } from '@assistant/firestore';
 import { FirestoreSkillLibraryRepository } from '@assistant/firestore/skill-library';
 import {
@@ -797,12 +801,23 @@ export function getEstimatedCostApprovalService() {
   });
 }
 
+export function getPostgresPersonAgendaPeople(ownerId: string) {
+  return createPostgresProfilePeopleReadRepository(getDb(), ownerId, undefined, {
+    browseOnly: true,
+  });
+}
+
 /**
  * The owner's timezone (from the agent row), for rendering local timestamps.
  * cache() dedupes it to one query per request across all server components.
  * Falls back to UTC if the agent can't be read.
  */
-export const getAgentTimezone = cache(async (): Promise<string> => {
+export const getAgentTimezone = cache(async (required = false): Promise<string> => {
+  if (required) {
+    return loadConfig().PERSISTENCE_DRIVER === 'firestore'
+      ? getFirestoreChatApplication().getAgentTimezone()
+      : (await getAgent(getDb())).timezone || 'UTC';
+  }
   if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
     try {
       return await getFirestoreChatApplication().getAgentTimezone();
@@ -1007,6 +1022,26 @@ export async function readScheduledNews(
     return null;
   const stories = selectNewsStories(result.items, profile, new Date(), previous);
   return stories.length ? { fence: after.fence, stories } : null;
+}
+
+/** Compose the school reminder setting against the configured installation owner. */
+export async function schoolDeadlineSettingsPorts() {
+  const config = loadConfig();
+  if (config.PERSISTENCE_DRIVER === 'firestore') {
+    const store = getFirestoreInstallationStore();
+    const ownerId = config.FIRESTORE_AGENT_ID;
+    await assertFirestoreInstallationOwner(store, ownerId);
+    return {
+      read: () => readFirestoreSchoolDeadlinePreference(store, ownerId),
+      set: (enabled: boolean) => setFirestoreSchoolDeadlinePreference(store, ownerId, enabled),
+    };
+  }
+  const db = getDb();
+  const ownerId = await assertPostgresInstallationOwner(db);
+  return {
+    read: () => readPostgresSchoolDeadlinePreference(db, ownerId),
+    set: (enabled: boolean) => setPostgresSchoolDeadlinePreference(db, ownerId, enabled),
+  };
 }
 
 /** Compose the private address book against the configured owner. */
@@ -3263,4 +3298,155 @@ export function weeklyAuditConfiguredAccountKey() {
         config.BOT_GOOGLE_REFRESH_TOKEN,
       )
     : null;
+}
+
+/** Shared composition for the authenticated Settings panel and the adult’s scoped invitation. */
+export async function householdHandoffSettingsPorts() {
+  const config = loadConfig();
+  const { repository: googleCalendarConnection, oauth } = googleCalendarConnectionRuntime();
+  if (!oauth) return null;
+  const [{ createHouseholdHandoffSettings }, { householdHandoffCalendar }, pg, fs] =
+    await Promise.all([
+      import('@assistant/application/household-handoff'),
+      import('@assistant/tools/modules/google'),
+      import('@assistant/db'),
+      import('@assistant/firestore'),
+    ]);
+  const store = config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreInstallationStore() : null;
+  const agentId = store
+    ? config.FIRESTORE_AGENT_ID
+    : await assertPostgresInstallationOwner(getDb());
+  const repository = store
+    ? fs.createFirestoreHouseholdHandoffRepository(store)
+    : pg.createPostgresHouseholdHandoffRepository(getDb());
+  const readCalendar = householdHandoffCalendar(config, {
+    googleCalendarConnection,
+    listHouseholdCalendarContacts: (ownerId) => {
+      if (ownerId !== agentId) return Promise.resolve([]);
+      return store
+        ? new fs.FirestoreProfilePeopleReadRepository(store, agentId).listContacts()
+        : pg.createPostgresProfilePeopleReadRepository(getDb(), agentId).listContacts();
+    },
+  });
+  return {
+    agentId,
+    repository,
+    readCalendar,
+    settings: createHouseholdHandoffSettings({
+      repository,
+      config: oauth,
+      sealKey: config.MCP_ENC_KEY,
+    }),
+  };
+}
+
+export async function householdHandoffSettingsView() {
+  const ports = await householdHandoffSettingsPorts();
+  if (!ports) return null;
+  const now = new Date();
+  const calendar = await ports
+    .readCalendar(ports.agentId, now, new Date(+now + 36 * 3600_000))
+    .catch(() => null);
+  const record = await ports.repository.read(ports.agentId);
+  return {
+    plan: record?.plan
+      ? {
+          revision: record.revision,
+          sharing: !!record.plan.sharing,
+          expired: Date.parse(record.plan.availabilityEnd) <= +now,
+          invitation: ports.settings.link(ports.agentId, record.plan.id),
+        }
+      : null,
+    appointments:
+      calendar?.appointments.map((item) => ({
+        id: JSON.stringify([item.calendarId, item.eventId]),
+        title: item.title,
+        start: item.start,
+      })) ?? [],
+    adults:
+      calendar?.adults.flatMap(({ id, name, emails, phones }) => {
+        const email = emails[0]?.toLowerCase();
+        return emails.length === 1 && email
+          ? phones
+              .filter((phone) => /^\+[1-9]\d{7,14}$/.test(phone))
+              .map((phone) => ({ id: JSON.stringify([id, phone]), name, phone }))
+          : [];
+      }) ?? [],
+    calendars: calendar?.calendars ?? [],
+    ready: !!calendar?.owner && !!calendar?.appointments.length,
+  };
+}
+
+export async function saveHouseholdHandoffFromSettings(form: FormData) {
+  const ports = await householdHandoffSettingsPorts();
+  if (!ports) throw new Error('Connect your personal Google Calendar first.');
+  const previous = await ports.repository.read(ports.agentId);
+  if (form.get('remove') === 'yes') {
+    if (!previous?.plan || form.get('revision') !== previous.revision)
+      throw new Error('The driving plan changed. Reopen Settings.');
+    await ports.settings.remove(ports.agentId, previous.revision);
+    return;
+  }
+  if (previous?.plan) throw new Error('Remove the current plan before choosing another.');
+  const now = new Date();
+  const calendar = await ports.readCalendar(ports.agentId, now, new Date(+now + 36 * 3600_000));
+  if (!calendar?.owner || !calendar.account.connectionId)
+    throw new Error('Confirm household roles in People and Calendar first.');
+  const kept = calendar.appointments.filter(
+    ({ calendarId, eventId }) => JSON.stringify([calendarId, eventId]) === form.get('keeps'),
+  );
+  const handed = calendar.appointments.filter(
+    ({ calendarId, eventId }) =>
+      JSON.stringify([calendarId, eventId]) === form.get('currentlyCovers'),
+  );
+  const adult = calendar.adults.find(({ id, phones }) =>
+    phones.some((phone) => JSON.stringify([id, phone]) === form.get('recipient')),
+  );
+  const recipientEmail = adult?.emails[0]?.toLowerCase();
+  const recipientPhone = adult?.phones.find(
+    (phone) => JSON.stringify([adult.id, phone]) === form.get('recipient'),
+  );
+  if (
+    kept.length !== 1 ||
+    handed.length !== 1 ||
+    !kept[0] ||
+    !handed[0] ||
+    !adult ||
+    adult.emails.length !== 1 ||
+    !recipientEmail ||
+    !recipientPhone ||
+    calendar.calendars.length === 0 ||
+    calendar.adults.some(
+      (other) =>
+        other.id !== adult.id &&
+        other.emails.some((email) => email.toLowerCase() === recipientEmail),
+    ) ||
+    calendar.account.email.toLowerCase() === recipientEmail ||
+    calendar.calendars.some((id) => id.toLowerCase() === recipientEmail) ||
+    form.get('confirmOwner') !== 'yes' ||
+    Date.parse(kept[0].start) >= Date.parse(handed[0].end) ||
+    Date.parse(handed[0].start) >= Date.parse(kept[0].end)
+  )
+    throw new Error(
+      'Choose overlapping appointments, your availability calendar, and one confirmed adult.',
+    );
+  const { title: _keptTitle, subjectLabel: _keptLabel, ...keeps } = kept[0];
+  const { title: _handedTitle, subjectLabel: _handedLabel, ...currentlyCovers } = handed[0];
+  await ports.settings.save(ports.agentId, previous?.revision ?? null, {
+    connectionId: calendar.account.connectionId,
+    ownerContactId: calendar.owner.id,
+    recipientId: adult.id,
+    recipientEmail,
+    recipientPhone,
+    ownerCalendarIds: calendar.calendars,
+    ownerOrigin: form.get('ownerOrigin'),
+    keeps,
+    currentlyCovers,
+    availabilityStart: new Date(
+      Math.min(Date.parse(keeps.start), Date.parse(currentlyCovers.start)) - 20 * 60_000,
+    ).toISOString(),
+    availabilityEnd: new Date(
+      Math.max(Date.parse(keeps.end), Date.parse(currentlyCovers.end)) + 30 * 60_000,
+    ).toISOString(),
+  });
 }

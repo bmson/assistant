@@ -38,7 +38,15 @@ export async function createIsolatedTestDatabase() {
   try {
     await run('pnpm', ['--filter', '@assistant/db', 'test:prepare'], { env });
     await assertAllocatedTestDatabaseOwnership(db, target);
-    return { db, databaseUrl: target.databaseUrl, token: target.token, close };
+    return {
+      db,
+      databaseUrl: target.databaseUrl,
+      token: target.token,
+      reseed: async () => {
+        await run('pnpm', ['--filter', '@assistant/db', 'seed'], { env });
+      },
+      close,
+    };
   } catch (error) {
     await close();
     throw error;

@@ -1,5 +1,6 @@
 import {
   belongsToFamilyOccasion,
+  canConfirmOccasionBirthday,
   confirmedBirthday,
   FAMILY_OCCASION_SOURCE,
   type FamilyOccasionWriter,
@@ -74,6 +75,8 @@ export function createPostgresFamilyOccasionWriter(db: Db, agentId: string): Fam
         if (familyOccasionRevision(familyRows, identityRevision) !== input.expected) return null;
 
         const winner = familyRows.find((row) => row.month === input.month && row.day === input.day);
+        const now = new Date();
+        if (!canConfirmOccasionBirthday(input, winner, now)) return null;
         const obsolete = active.filter((row) => row.id !== winner?.id);
         const accepted = {
           contactId: input.contactId,
@@ -90,7 +93,7 @@ export function createPostgresFamilyOccasionWriter(db: Db, agentId: string): Fam
           ownerConfirmed: true,
           originTrust: 'owner',
           quarantined: false,
-          updatedAt: new Date(),
+          updatedAt: now,
         };
         if (obsolete.length)
           await tx.delete(occasions).where(

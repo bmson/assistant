@@ -209,6 +209,7 @@ const ConfigSchema = z.object({
   GOOGLE_HOUSEHOLD_CONSENT_EPOCH: z.union([z.literal(''), z.uuid()]).default(''),
   GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_ENABLED: booleanString,
   GOOGLE_OUTDOOR_EVENT_FORECASTS_ENABLED: booleanString,
+  PROACTIVE_WEATHER_IMPACT_ENABLED: booleanString,
   GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_COMPATIBILITY_CONFIRMED: booleanString,
   GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED: booleanString,
   /** projects/<id>/topics/<name> — enables Gmail push; local dev polls instead. */
@@ -335,6 +336,17 @@ const ConfigSchema = z.object({
     .refine((days) => days === 0 || days >= 60, {
       message: 'COST_RETENTION_DAYS must be 0 (keep forever) or at least 60',
     }),
+  /** Active school issuers approved by the installation owner, as exact addresses. */
+  SCHOOL_FORM_ISSUERS: z
+    .string()
+    .default('')
+    .transform((value) =>
+      value
+        .split(',')
+        .map((address) => address.trim().toLowerCase())
+        .filter(Boolean),
+    )
+    .pipe(z.array(z.email()).max(32)),
   /**
    * Explicit true/false wins; otherwise Gmail sync runs only in production.
    * The google module is an additional hard gate.

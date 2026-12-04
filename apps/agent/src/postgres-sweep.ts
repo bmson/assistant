@@ -115,7 +115,7 @@ export async function runPostgresSweep(
   const fired = agent
     ? await step(
         'runDueSchedules',
-        () => runDueSchedules(deps.db, agent.timezone),
+        () => runDueSchedules(deps.db, agent.timezone, { now: startedAt }),
         [] as Awaited<ReturnType<typeof runDueSchedules>>,
       )
     : [];

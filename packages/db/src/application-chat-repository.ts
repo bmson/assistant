@@ -49,6 +49,7 @@ import {
   or,
   sql,
 } from 'drizzle-orm';
+import { resolvePostgresBirthdayGift } from './birthday-gift-idea.js';
 import type { Db } from './client.js';
 import { createPostgresExecutionEvidenceRepository } from './execution-evidence-repository.js';
 import { assertPostgresInstallationOwner } from './installation-owner.js';
@@ -193,6 +194,11 @@ export function createPostgresApplicationChatPersistence(
 
   return {
     kind: 'application-chat-persistence',
+
+    async resolveBirthdayGift(agentId, messageId, reference, now) {
+      if ((await assertPostgresInstallationOwner(db)) !== agentId) return null;
+      return resolvePostgresBirthdayGift(db, agentId, messageId, reference, now);
+    },
 
     async privacyObservationGeneration(agentId) {
       return postgresPrivacyObservationFence(db, agentId);

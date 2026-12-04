@@ -108,6 +108,8 @@ struct RootView: View {
                                     PersonCardScreen(personId: id)
                                 case .peopleConnections:
                                     PeopleConnectionsScreen()
+                                case .phoneCalendars:
+                                    PhoneCalendarsView()
                                 case let .estimatedCostApproval(operationID):
                                     EstimatedCostReviewScreen(operationID: operationID)
                                 }

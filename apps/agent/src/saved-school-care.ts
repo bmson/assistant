@@ -147,6 +147,7 @@ export function savedSchoolCareSources(deps: AgentDeps): OwnerCareSources | unde
             child: {
               ...child,
               ownerCarePlan,
+              schoolRevision: care.revision,
               school: calendarId(settings.calendarId),
               timeZone: settings.timeZone,
               days: careDays,

@@ -2,11 +2,11 @@
   "format": 1,
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
-    "packages/config/src/index.ts": "a659704931612d3cfa9cc417d5b662713e3b0aaae4bc43f1915b6374f782550a",
-    "apps/agent/src/deps.ts": "5d14a636193a3b96b371f4b33047357d1dbcad79aeef4ebe74e46b60f2a0592f",
+    "packages/config/src/index.ts": "916a41ab7bd4eee280e28d26bca416d64a25418faed3732036cd4fb71fc0771d",
+    "apps/agent/src/deps.ts": "0a4263f12b415b4e5d70d11305886d7c1fe6489f21e3f3d5525ed96a41db4873",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "3a20c1552b7e024944d53e05d8f2f40c902c2fbe5ab565a2aa799cc0923005b7",
-    "apps/web/proxy.ts": "5e6ba3ba17d72b2e66c5134611ba122797c358ba913de52b111289a7e386bb71",
+    "apps/web/lib/server.ts": "280b621e464cb1955e8f817ad76f3c4c1a3a9306c0d2b5080a8c5e69cb645f2b",
+    "apps/web/proxy.ts": "39c1b899bb57b5dede428055abda992b26eed52f214c550e85f513119e3c2f9c",
     "packages/db/drizzle/meta/_journal.json": "a1dc7f8d4120a475e22c7a9a1a9b9c48c57e223ff9f7c9fd53d2696f020660ae",
     "infra/gcp/release-contracts.json": "a6d18cffee3de2ec41627761d33eb0a8cd699279ae12e979ff1685e023254082"
   },
@@ -427,7 +427,7 @@
     },
     "apps/web/app/api/mobile/v1/people/[id]/route.ts": {
       "methods": ["GET"],
-      "sha256": "e107697b579dfecfec278670fccb703bea3810f5764f4943c3efa40e8a7809b6"
+      "sha256": "07de978816d85669b1cb7b8961501f6e3ed1b67f057ba2e9b963d89f8f27507d"
     },
     "apps/web/app/api/mobile/v1/people/route.ts": {
       "methods": ["GET"],
@@ -518,8 +518,8 @@
       "sha256": "505529d5a57e7cb906d1fceb30c68463374e687aa82a746e2b07d7c92f27f996"
     },
     "apps/web/app/api/oauth/google-calendar/callback/route.ts": {
-      "methods": ["GET"],
-      "sha256": "870c12104a64faa5899fdf03d0a052255b4ee8a27a571a5797e7e29819be0dcd"
+      "methods": ["GET", "POST"],
+      "sha256": "69194a482b30943e308477edf7cb28a044b1da99bda3350be7316614dab1dde2"
     },
     "apps/web/app/api/oauth/mcp/callback/route.ts": {
       "methods": ["GET"],

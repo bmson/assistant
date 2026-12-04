@@ -59,7 +59,7 @@
     "test": "tsx scripts/test.ts",
     "lint": "biome check . && pnpm check:boundaries && pnpm check:migrations && pnpm support:matrix:check && pnpm ios:generated-card-contract:check",
     "format": "biome format --write .",
-    "typecheck": "turbo typecheck && tsc --noEmit -p scripts/tsconfig.json",
+    "typecheck": "turbo typecheck && tsc --noEmit -p scripts/tsconfig.json && tsc --noEmit -p scripts/proactive-replay/tsconfig.json",
     "db:generate": "pnpm --filter @assistant/db generate",
     "db:migrate": "pnpm --filter @assistant/db migrate",
     "seed": "pnpm --filter @assistant/db seed",

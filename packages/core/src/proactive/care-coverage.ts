@@ -1,4 +1,8 @@
-import type { WeeklyCarePlanFence, WeeklyCarePlanRecord } from '@assistant/persistence';
+import type {
+  SchoolCareAuthority,
+  WeeklyCarePlanFence,
+  WeeklyCarePlanRecord,
+} from '@assistant/persistence';
 import {
   calendarCivilBoundary,
   calendarCivilTime,
@@ -42,6 +46,7 @@ export interface CareWeekPlan {
     id: string;
     label?: string;
     ownerCarePlan?: WeeklyCarePlanRecord;
+    schoolRevision?: SchoolCareAuthority['schoolRevision'];
     timeZone?: string;
     nonSchoolDays?: readonly string[];
     schoolOverrides?: Readonly<
@@ -219,6 +224,7 @@ export interface CareCoverageWitness {
   expiresAt: Date;
   isCurrent(now: Date): Promise<boolean>;
   carePlanFences?: WeeklyCarePlanFence[];
+  schoolAuthorities?: SchoolCareAuthority[];
 }
 
 export async function readWeeklyCareCoverage(
@@ -333,6 +339,11 @@ export async function readWeeklyCareCoverage(
     expiresAt: new Date(expiry),
     isCurrent,
     carePlanFences: Array.from(ownerPlans.values(), ({ days: _days, ...fence }) => fence),
+    schoolAuthorities: plan.children.flatMap((child) =>
+      child.schoolRevision && child.school && allowed(child.school, 'school')
+        ? [{ ownerId: request.ownerId, childId: child.id, schoolRevision: child.schoolRevision }]
+        : [],
+    ),
   });
   const events = (source: string | undefined, day: CareInterval) =>
     source && calendars.has(source) ? (calendar?.events(source, day) ?? null) : null;

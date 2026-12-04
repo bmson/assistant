@@ -22,6 +22,16 @@ The existing `GET` and `POST /settings` route serves the owner-only Leave times 
 
 `GET` and `POST /api/mobile/v1/chats/[id]/messages/[messageId]/mail-obligation` read and update the authenticated owner's saved mail card. Both stores verify the conversation, delivery and source message before accepting an obligation decision or private feedback.
 
+## Household driving
+
+The authenticated Settings panel saves occurrence assignments and the owner's
+chosen availability source. The existing Google Calendar callback handles a
+separate, scoped adult confirmation and revocation flow. Its public POST
+requires the installation's own origin and a signed invitation. Sharing changes
+require a matching verified Google account, a one-time browser challenge, and
+a current plan revision. Suggestion and approval decisions use their existing
+mobile routes.
+
 ## Later mobile additions
 
 `GET` and `PUT /api/mobile/v1/connections/google-calendar/household` use the authenticated owner's personal Google connection repository in either store. Setup exposes roster metadata and saved choices. A dated preview uses those choices to request household event details and work free/busy. An unavailable roster cannot establish completeness or accept edits.
@@ -83,6 +93,7 @@ Handlers that were SQL, Gated, or Degraded in the 2026-09-23 snapshot, and what 
 | `location` POST                           | `recordOwnerLocation` → `recordOwnerLocationPingWithRepository` (ping plus arrival hook on `persistence.tasks`)                                                      |
 | `memory` POST, `memory/[id]` PATCH/POST   | `getOwnerMemoryCommands()`: create, correct, confirm, approve, reject, forget, prominence                                                                            |
 | `memory/people/[id]` POST, DELETE         | `mergeFirestorePeople`, `deleteFirestorePerson` (`lib/firestore-profile-commands.ts`)                                                                                |
+| `people/[id]` GET with `view=agenda`      | Resolves the bearer owner and saved person ID. Uses the scoped People occasion reader and existing C6 personal Calendar consent and attribution.                     |
 | `memory/profile` POST                     | Every action, including `purge-voice` through `FirestoreVoiceSamplePurgeRepository`                                                                                  |
 | `improvements/[id]` POST                  | `FirestoreWorkspaceImprovementRepository.applyAction`; applying a `model_role` proposal swaps the role to enabled models in the same transaction, as PostgreSQL does |
 | `documents` POST, `documents/[id]` DELETE | `FirestoreDocumentCatalogRepository` and `FirestoreDocumentDeletionRepository`                                                                                       |

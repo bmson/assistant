@@ -16,7 +16,7 @@ import {
   emailIngest,
   messages,
   notificationPrefs,
-  postgresPulseDeliveryClaims,
+  postgresSavedPulseDeliveryClaims,
   proactiveMoments,
   proactivePings,
   pulseCardRatings,
@@ -26,7 +26,7 @@ import {
   FirestoreApplicationChatPersistence,
   FirestorePulseCardRatingRepository,
   FirestorePulseRepository,
-  firestorePulseDeliveryClaims,
+  firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
   extractBillEmailEvidence,
@@ -316,8 +316,8 @@ globalThis.Date = new Proxy(RealDate, {
           }
         }
         const readClaims = store
-          ? firestorePulseDeliveryClaims(store)
-          : postgresPulseDeliveryClaims(db);
+          ? firestoreSavedPulseDeliveryClaims(store)
+          : postgresSavedPulseDeliveryClaims(db);
         const claims = () => readClaims({ agentId, since: at(-24), until: at(0), limit: 100 });
         for (let check = 0; check < 150; check++) {
           try {

@@ -1226,14 +1226,16 @@ export function calendarAgendaCards(input: {
   const phoneGap = rows.some(
     (row) => record(record(row.result).phoneCalendarCoverage).complete === false,
   );
-  const compactCoverage =
-    complete && !groups.has('unverified') && !coverageSummary.startsWith('Coverage incomplete:')
-      ? 'Coverage complete for the checked sources.'
-      : phoneGap
-        ? 'Coverage is incomplete. On the sharing iPhone, open More → iPhone calendars → Sync now, then ask again.'
-        : groups.has('unverified') && complete
-          ? 'Some event dates could not be verified. Check the source details.'
-          : 'Coverage is incomplete. Check the source details and retry the calendar lookup.';
+  const coverageVerified =
+    complete && !groups.has('unverified') && !coverageSummary.startsWith('Coverage incomplete:');
+  const compactCoverage = coverageVerified
+    ? 'Coverage complete for the checked sources.'
+    : phoneGap
+      ? 'Coverage is incomplete. On the sharing iPhone, open More → iPhone calendars → Sync now, then ask again.'
+      : groups.has('unverified') && complete
+        ? 'Some event dates could not be verified. Check the source details.'
+        : 'Coverage is incomplete. Check the source details and retry the calendar lookup.';
+  const canSuggestPhoneSync = phoneGap && !coverageVerified;
   return [...groups.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([day, events], index) => {
@@ -1548,6 +1550,9 @@ export function calendarAgendaCards(input: {
         ...(zone ? { timeZone: zone } : {}),
         lead,
         compactCoverage: index === 0 ? compactCoverage : '',
+        ...(index === 0 && canSuggestPhoneSync
+          ? { compactCoverageAction: 'phone-calendar-sync' }
+          : {}),
         sections,
         complete: groupComplete,
         householdDay: {

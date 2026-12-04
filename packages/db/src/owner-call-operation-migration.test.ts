@@ -516,11 +516,44 @@ beforeAll(async () => {
     const expectedNewsFeedbackHash =
       '8abcb4ab072c94f51af8647dab95b6b1561608159dc4e2f7066f9f818634d7e9';
     const expectedNewsFeedbackTime = 1795810150899;
+    const notificationMigrationTail = [
+      [
+        166,
+        '0166_payroll_sources',
+        1796200181812,
+        '6719b0785e074c712847d9c04993a3551aa3f467b1405bb26b2c3ea3e42f274b',
+      ],
+      [
+        167,
+        '0167_relationship_cadence',
+        1796201431578,
+        'ad5c1f19be44eb5b16156ae181be4a4cdb6cd0cca3344b270105d00618ba2f3a',
+      ],
+      [
+        168,
+        '0168_weekly_reconnect',
+        1796203787494,
+        '4b2c0ac68eec288873da170ec8fea48ce94367823e4d03b16e8a3f4eaadccd15',
+      ],
+      [
+        169,
+        '0169_commitment_notification_resolution',
+        1796242571362,
+        'b76ccf5ad4a077ebb41d656688be13ddf9341ec45da3d4980913eee723efe1ec',
+      ],
+      [
+        170,
+        '0170_commitment_notification_snooze',
+        1796244034705,
+        '856ccb494da765438de3b8f9a79efad65ef6fb05657fb99414d51a8829d2074b',
+      ],
+    ] as const;
     for (const [idx, tag, when, hash] of [
       [162, '0162_weekly_signal_evidence', expectedAuditTime, expectedAuditHash],
       [163, '0163_pulse_card_ratings', expectedRatingTime, expectedRatingHash],
       [164, '0164_derived_health', expectedStructuralTime, expectedStructuralHash],
       [165, '0165_news_feedback', expectedNewsFeedbackTime, expectedNewsFeedbackHash],
+      ...notificationMigrationTail,
     ] as const) {
       expect(journal.entries[idx]).toMatchObject({ idx, tag, when });
       expect(
@@ -532,10 +565,8 @@ beforeAll(async () => {
     const [endpoint] = await client`
       SELECT hash, created_at::text AS "createdAt"
       FROM drizzle.__drizzle_migrations ORDER BY id DESC LIMIT 1`;
-    expect(endpoint).toEqual({
-      hash: expectedNewsFeedbackHash,
-      createdAt: String(expectedNewsFeedbackTime),
-    });
+    const [, , endpointTime, endpointHash] = notificationMigrationTail[4];
+    expect(endpoint).toEqual({ hash: endpointHash, createdAt: String(endpointTime) });
     const [ledgerCount] =
       await client`SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations`;
     expect(ledgerCount?.count).toBe(journal.entries.length);
@@ -543,7 +574,7 @@ beforeAll(async () => {
       SELECT hash,created_at::text AS "createdAt"
       FROM drizzle.__drizzle_migrations ORDER BY id`;
     expect(ledgerBeforeRerun).toHaveLength(journal.entries.length);
-    expect(ledgerBeforeRerun.slice(-18)).toEqual([
+    expect(ledgerBeforeRerun.slice(-23)).toEqual([
       { hash: expectedAttributionHash, createdAt: String(expectedAttributionTime) },
       { hash: expectedCalendarConsentHash, createdAt: String(expectedCalendarConsentTime) },
       { hash: expectedSchoolRhythmsHash, createdAt: String(expectedSchoolRhythmsTime) },
@@ -562,8 +593,9 @@ beforeAll(async () => {
       { hash: expectedRatingHash, createdAt: String(expectedRatingTime) },
       { hash: expectedStructuralHash, createdAt: String(expectedStructuralTime) },
       { hash: expectedNewsFeedbackHash, createdAt: String(expectedNewsFeedbackTime) },
+      ...notificationMigrationTail.map(([, , when, hash]) => ({ hash, createdAt: String(when) })),
     ]);
-    expect(ledgerBeforeRerun.slice(-32).map(({ hash }) => hash)).toEqual([
+    expect(ledgerBeforeRerun.slice(-37).map(({ hash }) => hash)).toEqual([
       expectedOwnerMemoryHash,
       expectedWitnessHash,
       expectedCalendarHash,
@@ -596,6 +628,7 @@ beforeAll(async () => {
       expectedRatingHash,
       expectedStructuralHash,
       expectedNewsFeedbackHash,
+      ...notificationMigrationTail.map(([, , , hash]) => hash),
     ]);
     await client.end();
     client = undefined;

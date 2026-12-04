@@ -7,6 +7,7 @@ import {
   createPostgresPulseAdmissionRepository,
   createPostgresSettingsRepository,
   type Db,
+  emailBookingOccurrences,
   emailIngest,
   emailIngestReadableSql,
   notificationPrefs,
@@ -19,6 +20,7 @@ import {
 import type { LeaveTripOccurrence } from '@assistant/persistence';
 import {
   admittedBillEmailEvidence,
+  billDueMomentKey,
   calendarRecoveryFact,
   calendarRecoveryHash,
   commitmentDueMomentKey,
@@ -29,6 +31,8 @@ import {
   notificationDeliveryKey,
   ownerLocalDay,
   PULSE_BILL_DISCOVERY_LIMIT,
+  PULSE_TRIP_BOOKING_SCAN_LIMIT,
+  type PulseBookingSourceFence,
   type PulseCalendarSnapshot,
   type PulseEmailSourceFence,
   type PulseMail,
@@ -72,6 +76,7 @@ import type {
   BriefingCalendarReader,
   CalendarEventReader,
 } from '../workflow/briefing.js';
+import { canonicalEventIdentity } from '../workflow/calendar-occurrence-identity.js';
 import { calendarSourceInstant } from '../workflow/calendar-read-window.js';
 import { canonicalOccurrenceGroups } from '../workflow/calendar-relationship.js';
 import type { ResponseCard } from '../workflow/response-cards.js';
@@ -86,6 +91,7 @@ import { type EventSalience, salientEvents } from './calendar-salience.js';
 import { isFlightLikeCalendarEvent } from './flight-calendar.js';
 import { type ProactiveNotifier, pingOwner } from './notify.js';
 import { type ThanksgivingPackSources, thanksgivingPackMoment } from './thanksgiving-pack.js';
+import { tripPackMoment } from './trip-pack.js';
 
 /**
  * The pulse: the assistant noticing things during the day.
@@ -166,7 +172,7 @@ const DECLINED_PRIORITY = 62;
 /** How far back a snapshot row may go untouched before it is pruned. */
 const SNAPSHOT_STALE_HOURS = 24;
 
-export type PulseMomentKind = RoutinePulseMomentKind | 'thanksgiving-pack';
+export type PulseMomentKind = RoutinePulseMomentKind | 'thanksgiving-pack' | 'trip-pack';
 
 export function situationChangeMoment(pack: SituationPackView): PulseMoment | null {
   if (pack.archived || !pack.changes.length) return null;
@@ -228,7 +234,8 @@ export interface PulseMoment {
   /** Grounded presentation for chat; text remains the push and compatibility fallback. */
   card: ResponseCard;
   /** An optional proposal to attach, promoted only if the owner accepts it. */
-  suggestion?: { summary: string; proposedAction: string; sourceRef: string };
+  suggestion?: { summary: string; proposedAction: string; sourceRef: string; expiresAt?: Date };
+  bookingSource?: PulseBookingSourceFence;
   securityIncident?: { id: string; revision: number };
   emailSource?: PulseEmailSourceFence;
   commitmentOccurrence?: { commitmentId: string; dueAt: string; expectedUpdatedAt?: string };
@@ -361,6 +368,7 @@ export async function persistNextPulseMoment(
       ...(input.fenceFixedLeaveLead && moment.kind === 'event-lead' && moment.eventLeadSource
         ? { fixedLeaveLead: moment.eventLeadSource }
         : {}),
+      ...(moment.bookingSource ? { bookingSource: moment.bookingSource } : {}),
       notice: {
         text: moment.text,
         extraParts: [
@@ -386,15 +394,16 @@ export async function persistNextPulseMoment(
               summary: moment.suggestion.summary.slice(0, 500),
               proposedAction: moment.suggestion.proposedAction.slice(0, 2000),
               sourceRef: moment.suggestion.sourceRef,
-              origin: 'pulse',
-              expiresAt: new Date(input.now.getTime() + 7 * 24 * 3600_000),
+              origin: moment.kind === 'trip-pack' ? 'trip-pack' : 'pulse',
+              expiresAt:
+                moment.suggestion.expiresAt ?? new Date(input.now.getTime() + 7 * 24 * 3600_000),
             },
           }
         : {}),
     });
     if (notice.status === 'persisted')
       return { moment, notice, alreadySaidKeys, disabledKeys, heldBy: null };
-    if (notice.status === 'stale-source') {
+    if (notice.status === 'stale-source' || notice.status === 'permission-revoked') {
       staleSource = true;
       continue;
     }
@@ -567,7 +576,7 @@ export function eventLeadMoments(
       scored.event.calendar ?? '',
     ]);
     const legacyKey = `event-lead:${scored.event.eventId ?? scored.event.summary}:${scored.event.start}`;
-    const providerIdentity = canonicalEventLeadIdentity(scored.event);
+    const providerIdentity = canonicalEventIdentity(scored.event);
     const key = providerIdentity
       ? `event-lead:v2:${createHash('sha256')
           .update(JSON.stringify([providerIdentity, eventLeadFacts(scored.event)]))
@@ -649,35 +658,6 @@ export function eventLeadMoments(
     .sort(comparePulseMoments);
 }
 
-/** Cross-calendar identity requires an exact provider UID and occurrence instance. */
-function canonicalEventLeadIdentity(event: BriefingCalendarEvent): string | undefined {
-  const valid = (value: string | undefined) => Boolean(value && Number.isFinite(Date.parse(value)));
-  const occurrence = (value: string) =>
-    /^\d{4}-\d{2}-\d{2}$/.test(value)
-      ? `date:${value}`
-      : `instant:${new Date(value).toISOString()}`;
-  const uid = event.iCalUID?.trim();
-  if (uid && event.originalStartTime && valid(event.originalStartTime)) {
-    return `ical:${uid}\0instance:${occurrence(event.originalStartTime)}`;
-  }
-  if (uid && !event.recurringEventId && valid(event.start) && valid(event.end)) {
-    return `ical:${uid}\0bounds:${occurrence(event.start)}\0${occurrence(event.end)}`;
-  }
-  // This identifies only this calendar's provider row, never a cross-calendar copy.
-  if (
-    event.calendarId &&
-    event.eventId &&
-    event.originalStartTime &&
-    valid(event.originalStartTime)
-  ) {
-    return `calendar:${event.calendarId}\0event:${event.eventId}\0instance:${occurrence(event.originalStartTime)}`;
-  }
-  if (event.calendarId && event.eventId && !event.recurringEventId) {
-    return `calendar:${event.calendarId}\0event:${event.eventId}`;
-  }
-  return undefined;
-}
-
 /** Bind earlier fixed leads when opting into live timing for the same revision. */
 export function existingFixedLeaveLeadKeys(event: LeaveTripOccurrence) {
   const source: BriefingCalendarEvent = {
@@ -693,7 +673,7 @@ export function existingFixedLeaveLeadKeys(event: LeaveTripOccurrence) {
     originalStartTime: event.originalStart ?? undefined,
     ownerParticipation: { identityVerified: true, basis: 'attendee-email', status: 'accepted' },
   };
-  const identity = canonicalEventLeadIdentity(source);
+  const identity = canonicalEventIdentity(source);
   const aliases = [`event-lead:${event.eventId}:${event.start}`];
   if (event.providerStart && event.providerStart !== event.start)
     aliases.push(`event-lead:${event.eventId}:${event.providerStart}`);
@@ -938,7 +918,7 @@ export function mailMoment(
       day: 'numeric',
       year: 'numeric',
     }).format(new Date(`${invoice.dueDate}T00:00:00Z`));
-    const invoiceKey = `bill-due:${invoice.identity}`;
+    const invoiceKey = billDueMomentKey(invoice.identity);
     return {
       kind: 'bill-due',
       key: invoiceKey,
@@ -1343,6 +1323,19 @@ export function postgresPulseRepository(db: Db): PulseRepository {
         .set({ pinged })
         .where(and(eq(proactiveMoments.id, momentId), eq(proactiveMoments.agentId, _agentId)));
     },
+    async tripBookings(agentId) {
+      const rows = await db
+        .select()
+        .from(emailBookingOccurrences)
+        .where(
+          and(
+            eq(emailBookingOccurrences.agentId, agentId),
+            eq(emailBookingOccurrences.sourceAuthenticated, true),
+          ),
+        )
+        .limit(PULSE_TRIP_BOOKING_SCAN_LIMIT + 1);
+      return rows.length > PULSE_TRIP_BOOKING_SCAN_LIMIT ? null : rows;
+    },
     situationPacks: (agentId) => listSituationPacks(db, agentId),
   };
 }
@@ -1664,8 +1657,17 @@ export async function runPulse(
         })
       : null);
     const selectedLeads = eventLeadMoments(salient, now, rankingDedupeV2, fenceFixedLeaveLead);
+    const bookings = await store.tripBookings?.(agent.id).catch(() => {
+      console.error('pulse: trip booking evidence unavailable');
+      return null;
+    });
+    const tripPacks = (bookings ?? []).flatMap((booking) => {
+      const moment = tripPackMoment(booking, agent.id, agent.timezone, now);
+      return moment ? [moment] : [];
+    });
     const candidates: PulseMoment[] = [
       ...packMoments,
+      ...tripPacks,
       ...(thanksgivingPack ? [thanksgivingPack] : []),
       ...selectedLeads,
       ...changedCalendarMoments,
@@ -1742,7 +1744,7 @@ export async function runPulse(
     acknowledgedCalendarKeys.add(moment.key);
     await saveCalendarSnapshot(disabledKeys);
     // A planning proposal belongs in the conversation without an interrupt.
-    if (moment.kind === 'thanksgiving-pack') return result;
+    if (moment.kind === 'thanksgiving-pack' || moment.kind === 'trip-pack') return result;
     result.pinged = await pingOwner(deps.notifyOwner, {
       deliveryKey: notificationDeliveryKey('pulse-notice', moment.key),
       pulseMomentId: notice.momentId,
