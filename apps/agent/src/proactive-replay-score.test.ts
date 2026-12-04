@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   anniversaryCheck,
+  careReplay,
+  careReplayCase,
   deliveryMail,
+  renewalReplay,
+  renewalReplayCase,
   replayCardGrounded,
   replayCases,
 } from './proactive-replay-cases.js';
@@ -381,4 +385,141 @@ describe('S23 anniversary data check', () => {
     expect(result.findings).toHaveLength(1);
     expect(scoreReplayKinds([result])).toEqual([]);
   });
+});
+describe('S05 weekly care delivery', () => {
+  it('counts a late durable weekly card as delivered while the T−14 expectation is missed', () => {
+    const definition = careReplayCase;
+    const quiet: ReplayTick = {
+      name: careReplay.earlyTick,
+      elapsedMinutes: 480,
+      candidates: null,
+      selected: null,
+      reason: 'Weekly review quiet',
+      moments: [],
+      ownerNotices: 0,
+      pushSinkCalls: 0,
+      pushAcknowledged: false,
+    };
+    const elapsedMinutes = 19800;
+    const late: ReplayTick = {
+      ...quiet,
+      name: careReplay.sundayTick,
+      elapsedMinutes,
+      selected: 'weekly-review',
+      ownerNotices: 1,
+      weeklyReview: {
+        channel: 'stack',
+        outcome: 'done',
+        detail: 'Weekly review saved',
+        occurrenceAt: careReplay.sundaySweep,
+        executedAt: careReplay.sundaySweep,
+        cursorWeek: '2026-11-23',
+        cards: [
+          {
+            kind: 'break-coverage',
+            exactSource: true,
+            elapsedMinutes,
+            durableCard: true,
+            groundedCard: true,
+          },
+        ],
+      },
+    };
+    const result = scoreReplayCase(definition, [quiet, late], definition.facts);
+    expect(result).toMatchObject({
+      passed: false,
+      expected: 1,
+      delivered: 1,
+      matched: 0,
+      quietViolations: 1,
+    });
+    expect(scoreReplayKinds([result])).toMatchObject([
+      {
+        kind: 'break-coverage',
+        recall: 0,
+        precision: 0,
+        misses: 1,
+        falsePositives: 1,
+        observedTiming: [{ elapsedMinutes, channel: 'stack' }],
+      },
+    ]);
+  });
+});
+
+it('can credit two source signals in the same saved monthly digest', () => {
+  const { domain, storage } = renewalReplay;
+  const definition: ReplayCase = {
+    id: renewalReplayCase.id,
+    ticks: {
+      [domain]: renewalReplayCase.ticks[domain],
+      [storage]: renewalReplayCase.ticks[storage],
+    },
+  };
+  const observe = (name: string): ReplayTick => ({
+    name,
+    elapsedMinutes: 0,
+    selected: 'renewal',
+    candidates: null,
+    reason: null,
+    moments: [],
+    monthlyDigest: {
+      messageIds: ['one-saved-digest'],
+      signals: [
+        {
+          kind: 'renewal',
+          exactSource: true,
+          elapsedMinutes: 0,
+          durableCard: true,
+          groundedCard: true,
+        },
+      ],
+    },
+    ownerNotices: 1,
+    pushSinkCalls: 0,
+    pushAcknowledged: false,
+  });
+  const score = scoreReplayCase(definition, [observe(domain), observe(storage)], {});
+  expect(score).toMatchObject({ passed: true, expected: 2, matched: 2, delivered: 2 });
+  expect(scoreReplayKinds([score])).toMatchObject([
+    { kind: 'renewal', expected: 2, matched: 2, delivered: 2 },
+  ]);
+});
+
+it('counts only a grounded, on-time saved Daily Briefing item toward stack recall', () => {
+  const card = {
+    kind: 'school-day-change',
+    exactSource: true,
+    elapsedMinutes: 0,
+    durableCard: true,
+    groundedCard: true,
+  };
+  const definition: ReplayCase = {
+    id: 'CONTROL-BRIEFING',
+    ticks: {
+      arrival: {
+        deliveries: 1,
+        kind: card.kind,
+        channel: 'stack',
+        earliestMinutes: 0,
+        latestMinutes: 74,
+      },
+    },
+  };
+  const score = (cards: Array<typeof card>) =>
+    scoreReplayCase(
+      definition,
+      [
+        {
+          ...retry,
+          name: 'arrival',
+          briefing: { outcome: 'delivered', messageIds: ['saved-briefing'], cards },
+          ownerNotices: Number(cards.length > 0),
+        },
+      ],
+      {},
+    );
+  expect(score([])).toMatchObject({ delivered: 0, expected: 1, matched: 0 });
+  expect(score([{ ...card, exactSource: false }])).toMatchObject({ delivered: 1, matched: 0 });
+  expect(score([{ ...card, elapsedMinutes: 75 }])).toMatchObject({ delivered: 1, matched: 0 });
+  expect(score([card])).toMatchObject({ passed: true, delivered: 1, expected: 1, matched: 1 });
 });

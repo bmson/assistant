@@ -2,12 +2,30 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { replayCases } from '../apps/agent/src/proactive-replay-cases.js';
+import { ambientReplayCases } from '../apps/agent/src/h1-ambient-replay-cases.js';
 import {
+  familyBirthdayReplay,
+  familyPartyReplay,
+} from '../apps/agent/src/h1-family-replay-cases.js';
+import { householdTimingReplays } from '../apps/agent/src/h1-household-replay-cases.js';
+import {
+  birthdayReplayCase,
+  careReplayCase,
+  dismissalReplayCase,
+  onCallReplayCase,
+  renewalReplayCase,
+  replayCases,
+  rsvpReplayCase,
+  schoolArtReplayCase,
+} from '../apps/agent/src/proactive-replay-cases.js';
+import {
+  deliveryObservations,
   type ScoredReplayCase,
   scoreReplayKinds,
 } from '../apps/agent/src/proactive-replay-score.js';
-
+import { householdConflictReplay } from '../apps/agent/src/s03-replay-case.js';
+import { giftThankYouReplay } from '../apps/agent/src/s20-replay-case.js';
+import { dentistReschedulingReplay } from '../apps/agent/src/s21-replay-case.js';
 import { meetingReminderReplay } from '../apps/agent/src/s26-replay-case.js';
 import { personalNewsReplay } from './proactive-replay/s28-replay.fixture.js';
 
@@ -34,7 +52,21 @@ const documentedScenarios = Array.from(
 const expectedReplayIds = [
   ...Object.values(replayCases),
   personalNewsReplay,
+  dentistReschedulingReplay,
   meetingReminderReplay,
+  giftThankYouReplay,
+  householdConflictReplay,
+  ...ambientReplayCases,
+  familyBirthdayReplay,
+  familyPartyReplay,
+  ...Object.values(householdTimingReplays),
+  birthdayReplayCase,
+  careReplayCase,
+  dismissalReplayCase,
+  onCallReplayCase,
+  renewalReplayCase,
+  rsvpReplayCase,
+  schoolArtReplayCase,
 ].map(({ id }) => id);
 const documentedIds = new Set(documentedScenarios.map(({ id }) => id));
 const implementedIds = new Set<string>(
@@ -43,6 +75,8 @@ const implementedIds = new Set<string>(
 if (
   documentedScenarios.length === 0 ||
   documentedIds.size !== documentedScenarios.length ||
+  new Set(expectedReplayIds).size !== expectedReplayIds.length ||
+  implementedIds.size !== documentedIds.size ||
   [...implementedIds].some((id) => !documentedIds.has(id))
 )
   throw new Error('The replay cases must match unique IDs in the golden-signal scenario table.');
@@ -51,7 +85,7 @@ const sourceAtStart = sourceSnapshot();
 const evidenceDir = mkdtempSync(join(tmpdir(), 'assistant-proactive-replay-'));
 const outputDir = '.artifacts/proactive-replay';
 const scope =
-  'Frozen synthetic slice, with disposable PostgreSQL and Firestore emulator and a fake push sink.';
+  'Frozen 28-case synthetic benchmark, with disposable PostgreSQL and Firestore emulator and a fake push sink.';
 try {
   const result = spawnSync(
     'pnpm',
@@ -61,14 +95,43 @@ try {
           'test',
           'apps/agent/src/proactive-replay.test.ts',
           'apps/agent/src/proactive-replay-score.test.ts',
+          'apps/agent/src/s03-replay.test.ts',
+          'apps/agent/src/h1-ambient-replay.test.ts',
+          'apps/agent/src/h1-family-replay.test.ts',
+          'apps/agent/src/h1-household-replay.test.ts',
+          'apps/agent/src/birthday-replay.test.ts',
+          'apps/agent/src/h1-care-replay.test.ts',
+          'apps/agent/src/weekly-on-call.test.ts',
+          'apps/agent/src/h1-renewal-replay.test.ts',
+          'apps/agent/src/rsvp-replay.test.ts',
+          'apps/agent/src/school-art-replay.test.ts',
           'apps/agent/src/s26-replay.test.ts',
+          'apps/agent/src/s20-replay.test.ts',
           'scripts/proactive-replay/s28-replay.test.ts',
+          'apps/agent/src/s21-replay.test.ts',
         ],
     { env: { ...process.env, ASSISTANT_REPLAY_SCORE_TEMP: evidenceDir }, stdio: 'inherit' },
   );
   if (result.error) throw result.error;
   const adapters = ['postgres', 'firestore'].map((adapter) => {
-    const cases = [adapter, `${adapter}-news`, `${adapter}-meeting-reminder`].flatMap((file) => {
+    const cases = [
+      adapter,
+      `${adapter}-news`,
+      `${adapter}-meeting-reminder`,
+      `${adapter}-dentist`,
+      `${adapter}-gift`,
+      `${adapter}-household-conflict`,
+      `${adapter}-ambient`,
+      `${adapter}-family`,
+      `${adapter}-household-timing`,
+      `${adapter}-birthday`,
+      `${adapter}-care`,
+      `${adapter}-school-dismissal`,
+      `${adapter}-on-call`,
+      `${adapter}-renewal`,
+      `${adapter}-rsvp`,
+      `${adapter}-school-art`,
+    ].flatMap((file) => {
       try {
         return JSON.parse(
           readFileSync(join(evidenceDir, `${file}.json`), 'utf8'),
@@ -105,6 +168,8 @@ try {
         delivered,
         recall: expected ? matched / expected : null,
         precision: delivered ? matched / delivered : null,
+        misses: expected - matched,
+        falsePositives: delivered - matched,
         quietViolations: sum('quietViolations'),
       },
       perKind: scoreReplayKinds(benchmark),
@@ -200,7 +265,7 @@ try {
     markdown.push(
       `## ${adapter.adapter === 'postgres' ? 'PostgreSQL' : 'Firestore'}`,
       '',
-      `On-time recall ${adapter.score.matched}/${adapter.score.expected} (${percent(adapter.score.recall)}) · Precision ${adapter.score.matched}/${adapter.score.delivered} (${percent(adapter.score.precision)}) · Quiet violations ${adapter.score.quietViolations}`,
+      `On-time recall ${adapter.score.matched}/${adapter.score.expected} (${percent(adapter.score.recall)}) · Precision ${adapter.score.matched}/${adapter.score.delivered} (${percent(adapter.score.precision)}) · Misses ${adapter.score.misses} · False positives ${adapter.score.falsePositives} · Quiet violations ${adapter.score.quietViolations}`,
       '',
       '| Kind | On-time recall | Precision | Misses | False positives |',
       '| --- | ---: | ---: | ---: | ---: |',
@@ -263,8 +328,8 @@ try {
       '| --- | --- | ---: | ---: | ---: | --- |',
     );
     for (const row of adapter.cases) {
-      const minutes = row.ticks.flatMap(({ moments }) =>
-        moments.map(({ elapsedMinutes }) => `${elapsedMinutes} min`),
+      const minutes = row.ticks.flatMap((tick) =>
+        deliveryObservations(tick).map(({ elapsedMinutes }) => `${elapsedMinutes} min`),
       );
       const calls = row.ticks.reduce((sum, tick) => sum + tick.pushSinkCalls, 0);
       markdown.push(
