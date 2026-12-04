@@ -859,7 +859,9 @@ export async function resumePendingApprovals(rc: RunContext): Promise<ExecuteRes
       });
       const missingOwner = notices.filter(
         ({ pending, approval }) =>
-          pending.toolName !== 'contacts.update' && !approval.notifiedChannels.includes('owner'),
+          pending.toolName !== 'contacts.update' &&
+          pending.toolName !== 'memory.forget' &&
+          !approval.notifiedChannels.includes('owner'),
       );
       if (deps.notifyApproval && missingOwner.length > 0) {
         try {

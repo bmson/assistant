@@ -109,10 +109,14 @@ export { createPostgresProfileOverviewRepository } from './profile-full-overview
 export { createPostgresProfileLibraryRepository } from './profile-library-repository.js';
 export { createPostgresProfileMemoryHubRepository } from './profile-memory-hub-repository.js';
 export { createPostgresProfileMemoryMaintenance } from './profile-memory-maintenance-repository.js';
-export { createPostgresProfileMemoryManagementRepository } from './profile-memory-management-repository.js';
+export {
+  createPostgresMemoryForgetChatRepository,
+  createPostgresProfileMemoryManagementRepository,
+} from './profile-memory-management-repository.js';
 export { createPostgresProfileVoiceOverviewRepository } from './profile-overview-repository.js';
 export { createPostgresProfilePeopleReadRepository } from './profile-people-read-repository.js';
 export { createPostgresPulseAdmissionRepository } from './pulse-admission-repository.js';
+export * from './pulse-deliveries.js';
 export * from './pulse-plan-review-dismissals.js';
 export { createPostgresRecallFeedbackRepository } from './recall-feedback-repository.js';
 export { createPostgresRecallMetricsRepository } from './recall-metrics-repository.js';
