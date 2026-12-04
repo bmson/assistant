@@ -1,5 +1,5 @@
 import type { WatchRow } from '@assistant/db';
-import type { TaskRepository } from '@assistant/persistence';
+import type { CommittedEmailImportance, TaskRepository } from '@assistant/persistence';
 import { emailWatchMatches } from '@assistant/tools';
 import type { InboundEmailEvent } from '../platform.js';
 import { drainWatchFireEffects, recordWatchFire, type WatchFireDeps } from './fire.js';
@@ -43,6 +43,7 @@ function noticeText(watch: WatchRow, input: EmailWatchInput): string {
 export async function matchEmailWatches(
   deps: WatchesDeps,
   input: EmailWatchInput,
+  committedImportance?: CommittedEmailImportance,
 ): Promise<EmailWatchResult> {
   const fired: string[] = [];
   const deliveries: EmailWatchResult['deliveries'] = [];
@@ -63,7 +64,10 @@ export async function matchEmailWatches(
 
   const triggerRef = `gmail:${input.messageId}`;
   for (const watch of candidates) {
-    if (!emailWatchMatches(watch.match, input)) continue;
+    const importance = (watch.match as { mode?: unknown } | null)?.mode === 'importance';
+    if (importance && (!committedImportance || committedImportance.receivedAt < watch.createdAt))
+      continue;
+    if (!emailWatchMatches(watch.match, { ...input, committedImportance })) continue;
     // The unique (watch_id, trigger_ref) index is the idempotency fence: a
     // message that already fired this watch returns false without re-notifying.
     const delivery = await recordWatchFire(

@@ -50,6 +50,7 @@ export const watchesModule = defineModule({
                   body: source.body,
                   authenticated: source.authenticated,
                 },
+                source.committedImportance,
               );
               return { kind: 'complete' };
             },
