@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import type { BriefingDelivery } from './briefing-delivery.js';
 import type { OccasionToolRow } from './builtin-tools.js';
 import { commitmentIsActive } from './commitment-maintenance.js';
+import { ownerLocalDay } from './nudge-policy.js';
 import {
   isOwnerContextFixtureConversationMetadata,
   isOwnerContextFixtureMessageSource,
@@ -111,6 +113,43 @@ export function morningCommitmentSourceIds(row: MorningCommitment): string[] {
     ids.every((id) => /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id))
     ? ids
     : [];
+}
+
+export function eligibleMorningPromise(
+  row: MorningCommitment,
+  now: Date,
+  timeZone: string,
+): row is MorningCommitment & { dueAt: Date } {
+  return (
+    row.kind === 'promise' &&
+    row.status !== 'stale' &&
+    commitmentIsActive(row, now) &&
+    (!row.snoozedUntil || row.snoozedUntil <= now) &&
+    row.dueAt instanceof Date &&
+    Number.isFinite(row.dueAt.getTime()) &&
+    ownerLocalDay(timeZone, row.dueAt) === ownerLocalDay(timeZone, now) &&
+    Boolean(row.title.trim()) &&
+    Boolean(row.nextAction.trim()) &&
+    morningCommitmentSourceIds(row).length > 0
+  );
+}
+
+/** A Dream nomination only ranks the same source and due time it observed. */
+export function morningPromiseRevision(row: MorningCommitment): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        row.id,
+        row.agentId,
+        row.conversationId,
+        row.sourceMessageId,
+        row.sourceOccurrenceKey,
+        row.dueAt,
+        row.title,
+        row.nextAction,
+      ]),
+    )
+    .digest('hex');
 }
 
 export function morningCommitmentIsCurrent(input: {

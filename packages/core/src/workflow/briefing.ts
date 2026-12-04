@@ -112,6 +112,7 @@ import {
   presentationOccurrenceGroups,
   verifiedOwnerParticipation,
 } from './calendar-relationship.js';
+import { postgresDream } from './dream.js';
 import { type HouseholdHandoffReader, householdAgendaEvents } from './household-conflict.js';
 import { MORNING_STACK_TARGET, morningCommitmentKey, selectMorningStack } from './morning-stack.js';
 import {
@@ -1367,6 +1368,16 @@ async function composeBriefing(
           })
         : null;
 
+    const promiseNomination =
+      billWindow && groundedBillMorning(billWindow)
+        ? await (portable ? deps.persistence?.dream : postgresDream(db))
+            ?.promiseNomination(agent.id, billWindow.day, now)
+            .catch(() => {
+              console.error('briefing: saved promise nomination unavailable');
+              return null;
+            })
+        : null;
+
     // The calendar read is the one input that can fail noisily (an expired
     // grant, a provider outage): it degrades to no section rather than
     // costing the owner the whole briefing.
@@ -1696,6 +1707,7 @@ async function composeBriefing(
             timeZone: agent.timezone,
             deliveries,
             groundedBill,
+            promiseNomination,
             commitments: stackCommitments,
             calendar: calendar?.complete ? salient : [],
             displayEvent: displayCalendarEvent,
