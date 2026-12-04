@@ -6,12 +6,12 @@
     "apps/agent/src/deps.ts": "5d14a636193a3b96b371f4b33047357d1dbcad79aeef4ebe74e46b60f2a0592f",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
     "apps/web/lib/server.ts": "3cf91d3251c0a1dae39b10832e428c2354bd602b0104cd87b7ad204890d8d130",
-    "apps/web/proxy.ts": "8682b5fdbbc1577eb86eb42885c00581c421a0283f768e16d8a1eb15c419e10c",
-    "packages/db/drizzle/meta/_journal.json": "61ed329710a48b6f8cb0a423a7bf4ffb2dd8091a533c41ffc097f1df2d4fcfc5",
-    "infra/gcp/release-contracts.json": "6f916b5624d603f89bd75e2583b60e221728d897f9bdcac2836be51d7d9881e8"
+    "apps/web/proxy.ts": "4746cdd4655878e71e653135023d9f46c2e9def8e07cfff4d84ec7ebc9bce9fb",
+    "packages/db/drizzle/meta/_journal.json": "0069162995a13dd0bcbb81047925b4aa43bc82adf7506c0cc7e614dcafa93d9c",
+    "infra/gcp/release-contracts.json": "6a8e57cd5946ffd71b774d94b87582eee18aef8c75602028b6ea954a619d49bb"
   },
-  "latestPostgresMigration": "0167_relationship_cadence",
-  "postgresSchemaVersion": 167,
+  "latestPostgresMigration": "0168_weekly_reconnect",
+  "postgresSchemaVersion": 168,
   "releaseContracts": {
     "agent": {
       "apiContract": 3,
@@ -20,8 +20,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 167,
-        "max": 167
+        "min": 168,
+        "max": 168
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -32,8 +32,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 167,
-        "max": 167
+        "min": 168,
+        "max": 168
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -44,8 +44,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 167,
-        "max": 167
+        "min": 168,
+        "max": 168
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -56,8 +56,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 167,
-        "max": 167
+        "min": 168,
+        "max": 168
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -68,14 +68,14 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 167,
-        "max": 167
+        "min": 168,
+        "max": 168
       },
       "currentPostgresSchemaCompatible": true
     }
   },
   "agentWebSchemaCompatible": true,
-  "webApiRouteCount": 131,
+  "webApiRouteCount": 132,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {
       "methods": ["GET"],
@@ -572,6 +572,10 @@
     "apps/web/app/api/people/reconnect-cadence/route.ts": {
       "methods": ["POST"],
       "sha256": "7c7226e4d568e9d35f370c5be7fc8d9cb054c9f39cbbecfacc3f52cddbf360c1"
+    },
+    "apps/web/app/api/people/weekly-reconnect/route.ts": {
+      "methods": ["POST"],
+      "sha256": "058f234396afb279f9ae090671259b30edc651cda8eee987564bd990fe68fc78"
     },
     "apps/web/app/api/profile/knowledge/family/route.ts": {
       "methods": ["GET", "POST"],

@@ -245,7 +245,8 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
         });
       }
       const owner = ownerQuery.docs[0];
-      if (owner?.get('homeWeather') != null) tx.update(owner.ref, { homeWeather: null });
+      if (owner && (owner.get('homeWeather') != null || owner.get('weeklyReconnect') != null))
+        tx.update(owner.ref, { homeWeather: null, weeklyReconnect: null });
       if (ambient?.get('agentId') === agentId && ambient.get('sources.home')) tx.delete(ambientRef);
       tx.delete(this.store.doc('calendarChangeDigests', agentId));
       const reset = erasedHouseholdCalendarConsent(currentConsent?.get('state.recoveryEpoch'));

@@ -36,6 +36,7 @@ const pinnedPredecessors = new Map([
   [165, '7d83a66a4d59f7cb66b8be48ecb301d7bd8f9ed6'],
   [166, '665cf0e2dee304bb5e66a536093cc665e96d490b'],
   [167, 'fd764e4e05798b7de39988924d5a5d0106cff849'],
+  [168, '84e1f93e0cc23f8f82a547e4a5d110dd5a172285'],
 ]);
 const publicPredecessor = pinnedPredecessors.get(candidateSchema);
 assert.ok(publicPredecessor);
@@ -614,6 +615,7 @@ try {
       [165, '8abcb4ab072c94f51af8647dab95b6b1561608159dc4e2f7066f9f818634d7e9'],
       [166, '6719b0785e074c712847d9c04993a3551aa3f467b1405bb26b2c3ea3e42f274b'],
       [167, 'ad5c1f19be44eb5b16156ae181be4a4cdb6cd0cca3344b270105d00618ba2f3a'],
+      [168, '4b2c0ac68eec288873da170ec8fea48ce94367823e4d03b16e8a3f4eaadccd15'],
     ]).get(candidateSchema),
   );
   await superDb.$client.unsafe(`create database "${dbName}"`);

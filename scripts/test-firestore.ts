@@ -70,6 +70,8 @@ const files = [
   'apps/agent/src/household-handoff-foundation.integration.test.ts',
   'apps/agent/src/firestore-schedule.test.ts',
   'apps/agent/src/weekly-review-scheduler.test.ts',
+  'apps/agent/src/weekly-reconnect.test.ts',
+  'apps/web/app/people/weekly-reconnect.integration.test.tsx',
   'apps/agent/src/care-coverage.test.ts',
   'apps/agent/src/firestore-repair-schedule.test.ts',
   'apps/agent/src/firestore-awareness-schedule.test.ts',

@@ -1,4 +1,5 @@
 import {
+  buildReconnectBatch,
   CADENCE_MAIL_LIMIT,
   CADENCE_PERSON_LIMIT,
   type CadenceContact,
@@ -8,10 +9,18 @@ import {
   cadencePreference,
   cadenceSenderIsConfirmed,
   personCadenceSettings,
+  type Records,
   type RelationshipCadenceRepository,
   readRelationshipCadence,
+  readWeeklyReconnectState,
+  reconnectOccurrenceIsCurrent,
+  reconnectWeek,
   relationshipCadencePreference,
   sameCadencePreference,
+  updateWeeklyReconnect,
+  type WeeklyReconnectRepository,
+  weeklyReconnectNeedsEvidence,
+  weeklyReconnectView,
 } from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
@@ -21,7 +30,7 @@ export function createFirestoreRelationshipCadenceRepository(
   store: InstallationStore,
   agentId: string,
   directMailEnabled: boolean,
-): RelationshipCadenceRepository {
+): RelationshipCadenceRepository & WeeklyReconnectRepository {
   async function loadOwner(tx: Transaction) {
     const rows = await tx.get(store.collection('agents').limit(2));
     const owner = rows.docs[0];
@@ -37,6 +46,8 @@ export function createFirestoreRelationshipCadenceRepository(
     return {
       mailbox: directMailEnabled ? (owner.get('email') as string).trim().toLowerCase() : null,
       timeZone: owner.get('timezone') as string,
+      weeklyReconnect: owner.get('weeklyReconnect'),
+      ref: owner.ref,
     };
   }
 
@@ -78,6 +89,48 @@ export function createFirestoreRelationshipCadenceRepository(
     });
   }
 
+  async function readCadence(
+    tx: Transaction,
+    owner: Awaited<ReturnType<typeof loadOwner>>,
+    asOf: Date,
+  ) {
+    const contacts = await loadContacts(tx);
+    const senders = [...cadenceAuthorizedSenders(contacts, owner.mailbox).keys()];
+    let mail: CadenceMail[] | null = [];
+    if (owner.mailbox && senders.length) {
+      // Equality-only filters use existing Firestore indexes. Scan bounded
+      // batches and fail closed if the active subset cannot be read fully.
+      for (let start = 0; start < senders.length; start += 30) {
+        const rows = await tx.get(
+          store
+            .collection('emailIngest')
+            .where('fromEmail', 'in', senders.slice(start, start + 30))
+            .where('agentId', '==', agentId)
+            .where('mailbox', '==', owner.mailbox)
+            .where('ingestMode', '==', 'direct')
+            .select(...cadenceMailFields)
+            .limit(CADENCE_MAIL_LIMIT - mail.length + 1),
+        );
+        if (rows.size + mail.length > CADENCE_MAIL_LIMIT) {
+          mail = null;
+          break;
+        }
+        for (const snapshot of rows.docs) {
+          const row = decodeRecord<CadenceMail>(snapshot.data());
+          if (row.id && snapshot.id === documentKey(row.id)) mail.push(row);
+        }
+      }
+    }
+    return readRelationshipCadence({
+      agentId,
+      mailbox: owner.mailbox,
+      timeZone: owner.timeZone,
+      contacts,
+      mail,
+      asOf,
+    });
+  }
+
   return {
     async getPersonSettings(personId) {
       return store.db.runTransaction(async (tx) => {
@@ -85,37 +138,74 @@ export function createFirestoreRelationshipCadenceRepository(
         return personCadenceSettings(personId, owner.mailbox, await loadContacts(tx));
       });
     },
-    async read(asOf) {
+    read(asOf) {
+      return store.db.runTransaction(async (tx) => readCadence(tx, await loadOwner(tx), asOf));
+    },
+    readWeekly(now) {
       return store.db.runTransaction(async (tx) => {
         const owner = await loadOwner(tx);
-        const contacts = await loadContacts(tx);
-        const senders = [...cadenceAuthorizedSenders(contacts, owner.mailbox).keys()];
-        let mail: CadenceMail[] | null = [];
-        if (owner.mailbox && senders.length) {
-          // Equality-only filters use existing Firestore indexes. Scan bounded
-          // batches and fail closed if the active subset cannot be read fully.
-          for (let start = 0; start < senders.length; start += 30) {
-            const rows = await tx.get(
-              store
-                .collection('emailIngest')
-                .where('fromEmail', 'in', senders.slice(start, start + 30))
-                .where('agentId', '==', agentId)
-                .where('mailbox', '==', owner.mailbox)
-                .where('ingestMode', '==', 'direct')
-                .select(...cadenceMailFields)
-                .limit(CADENCE_MAIL_LIMIT - mail.length + 1),
-            );
-            if (rows.size + mail.length > CADENCE_MAIL_LIMIT) {
-              mail = null;
-              break;
-            }
-            for (const snapshot of rows.docs) {
-              const row = decodeRecord<CadenceMail>(snapshot.data());
-              if (row.id && snapshot.id === documentKey(row.id)) mail.push(row);
-            }
-          }
-        }
-        return readRelationshipCadence({ agentId, ...owner, contacts, mail, asOf });
+        const state = readWeeklyReconnectState(owner.weeklyReconnect);
+        const available = owner.mailbox !== null;
+        const cadence =
+          available && weeklyReconnectNeedsEvidence(state, owner.timeZone, now)
+            ? await readCadence(tx, owner, now)
+            : null;
+        return weeklyReconnectView(state, owner.timeZone, available, now, cadence);
+      });
+    },
+    updateWeekly(command, now) {
+      return store.db.runTransaction(async (tx) => {
+        const owner = await loadOwner(tx);
+        const state = readWeeklyReconnectState(owner.weeklyReconnect);
+        const available = owner.mailbox !== null;
+        const cadence =
+          available &&
+          !(command.kind === 'consent' && !command.enabled) &&
+          weeklyReconnectNeedsEvidence(state, owner.timeZone, now)
+            ? await readCadence(tx, owner, now)
+            : null;
+        const result = updateWeeklyReconnect(
+          state,
+          command,
+          owner.timeZone,
+          available,
+          now,
+          cadence,
+        );
+        if (result.state !== state) tx.update(owner.ref, { weeklyReconnect: result.state });
+        return {
+          ok: result.ok,
+          view: weeklyReconnectView(result.state, owner.timeZone, available, now, cadence),
+        };
+      });
+    },
+    produce(occurrence, now) {
+      return store.db.runTransaction(async (tx) => {
+        const owner = await loadOwner(tx);
+        const state = readWeeklyReconnectState(owner.weeklyReconnect);
+        if (
+          !state.enabledSince ||
+          state.enabledSince > occurrence.dueAt.toISOString() ||
+          !owner.mailbox
+        )
+          return 'skipped';
+        const snapshot = await tx.get(store.doc('schedules', occurrence.scheduleId));
+        const schedule = decodeRecord<Records['schedules'] | undefined>(snapshot.data());
+        if (
+          schedule?.agentId !== agentId ||
+          !reconnectOccurrenceIsCurrent(schedule, occurrence, owner.timeZone, now)
+        )
+          return 'skipped';
+        const week = reconnectWeek(owner.timeZone, now);
+        if (state.batch && state.batch.week >= week)
+          return state.batch.week === week && state.batch.suggestions.length ? 'saved' : 'quiet';
+        const batch = buildReconnectBatch(
+          state,
+          await readCadence(tx, owner, now),
+          occurrence.occurrenceId,
+        );
+        tx.update(owner.ref, { weeklyReconnect: { ...state, batch } });
+        return batch.suggestions.length ? 'saved' : 'quiet';
       });
     },
     async savePreference(personId, input, previous) {

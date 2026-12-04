@@ -219,6 +219,7 @@ export * from './voice-profile.js';
 export * from './voice-purge.js';
 export * from './watches.js';
 export * from './weekly-care-plan.js';
+export * from './weekly-reconnect.js';
 export * from './weekly-review.js';
 export * from './weekly-signal-audit.js';
 export * from './workspace-anomalies.js';

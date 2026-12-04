@@ -9,7 +9,10 @@ import {
 
 export const cadenceFixtureMailbox = 'assistant@example.test';
 
-export async function createCadenceFixture(driver: 'postgres' | 'firestore') {
+export async function createCadenceFixture(
+  driver: 'postgres' | 'firestore',
+  targetEnv: NodeJS.ProcessEnv = process.env,
+) {
   const now = new Date();
   const installationId = `c8-${randomUUID()}`;
   let db: ReturnType<typeof createDb> | null = null;
@@ -59,9 +62,9 @@ export async function createCadenceFixture(driver: 'postgres' | 'firestore') {
   try {
     if (driver === 'postgres') {
       const target = assertAllocatedTestTargetMarker({
-        databaseUrl: process.env.DATABASE_URL,
-        testDatabaseUrl: process.env.TEST_DATABASE_URL,
-        token: process.env.ASSISTANT_TEST_TARGET_TOKEN,
+        databaseUrl: targetEnv.DATABASE_URL,
+        testDatabaseUrl: targetEnv.TEST_DATABASE_URL,
+        token: targetEnv.ASSISTANT_TEST_TARGET_TOKEN,
       });
       const connection = createDb(target.databaseUrl);
       try {
@@ -97,6 +100,8 @@ export async function createCadenceFixture(driver: 'postgres' | 'firestore') {
 
   return {
     agentId,
+    db,
+    store,
     installationId,
     people,
     now,

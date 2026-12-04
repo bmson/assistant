@@ -111,7 +111,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | C5  | Rebuild occasions                                                      | 1     | M    | C4         | in progress (family date review merged, owner check open)     |
 | C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | in review (household attribution and school settings)         |
 | C7  | Time-off and coverage model                                            | 2     | M    | C6         | local schema 152 review for saved school care and Sunday gaps |
-| C8  | Relationship cadence                                                   | 4     | M    | C4         | in review (People opt-in and direct-mail preview)             |
+| C8  | Relationship cadence                                                   | 4     | M    | C4         | in review (People opt-in and direct-mail evidence)            |
 | D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1         | open                                                          |
 | D2  | 14-day change detection and change digest                              | 3     | M    | D1         | [local preview](d2-calendar-change-digest.md)                 |
 | D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | dormant schema-146 foundation in local review                 |
@@ -121,7 +121,7 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 | D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | in progress (bill timing, paid bills, payroll contract)       |
 | D8  | School: early dismissal, closures, breaks, forms                       | 3     | M    | C6, C7     | open                                                          |
 | D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | in progress (rescheduled store deliveries verified)           |
-| D10 | Weekly reconnect suggestions                                           | 4     | S    | C8         | open                                                          |
+| D10 | Weekly reconnect suggestions                                           | 4     | S    | C8         | in review (weekly delivery and saved owner decisions)         |
 | D11 | Personal news digest                                                   | 4     | M    | B7         | scheduled section in review, story feedback separate          |
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8         | open                                                          |
 | D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (Thanksgiving proposal only)                        |

@@ -8,6 +8,8 @@ import {
   CARE_LEAD_SCHEDULE,
   PROACTIVE_AWARENESS_SCHEDULE,
   type Records,
+  WEEKLY_RECONNECT_SCHEDULE,
+  WEEKLY_RECONNECT_TEMPLATE_KEY,
   WEEKLY_REVIEW_SCHEDULE,
   WEEKLY_REVIEW_TEMPLATE_KEY,
 } from '@assistant/persistence';
@@ -37,6 +39,18 @@ export function ensureWeeklyReviewSchedule(store: InstallationStore, agentId: st
   return ensureSeededSchedule(store, agentId, WEEKLY_REVIEW_SCHEDULE, {
     enabled: WEEKLY_REVIEW_SCHEDULE.enabled,
     key: WEEKLY_REVIEW_TEMPLATE_KEY,
+    now,
+  });
+}
+
+export function ensureWeeklyReconnectSchedule(
+  store: InstallationStore,
+  agentId: string,
+  now: Date,
+) {
+  return ensureSeededSchedule(store, agentId, WEEKLY_RECONNECT_SCHEDULE, {
+    enabled: true,
+    key: WEEKLY_RECONNECT_TEMPLATE_KEY,
     now,
   });
 }

@@ -5,6 +5,7 @@ import {
   CALENDAR_DIGEST_PULSE_SCHEDULE,
   CARE_LEAD_SCHEDULE,
   PROACTIVE_AWARENESS_SCHEDULE,
+  WEEKLY_RECONNECT_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
 } from '@assistant/persistence';
 import { and, eq, sql } from 'drizzle-orm';
@@ -223,6 +224,7 @@ const scheduleSeed = [
   // unverifiable free text that also narrated internal task-failure telemetry
   // and a dead-end list of pending suggestions at the owner. daily-briefing is
   // the deterministic code job that replaces it in full; do not re-add this.
+  WEEKLY_RECONNECT_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
   // Phase 8: extraction and consolidation are code jobs, not model-prompted
   // tasks — the executor dispatches on taskTemplate.job. Extraction reviews

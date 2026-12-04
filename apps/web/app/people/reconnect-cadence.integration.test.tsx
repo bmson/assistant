@@ -1,5 +1,8 @@
 import { resetConfigForTest } from '@assistant/config';
-import type { RelationshipCadencePreference } from '@assistant/persistence/relationship-cadence';
+import {
+  type RelationshipCadencePreference,
+  selectWeeklyReconnects,
+} from '@assistant/persistence/relationship-cadence';
 import { NextRequest } from 'next/server';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
@@ -11,7 +14,6 @@ import {
   cadenceFixtureMailbox as mailbox,
 } from '../../../../packages/tools/test-fixtures/c8-relationship-cadence.js';
 import PersonPage from './[id]/page';
-import PeoplePage from './page';
 
 const session = vi.hoisted(() => vi.fn());
 vi.mock('@/auth', () => ({ isAuthed: session, requireOwner: session }));
@@ -36,7 +38,7 @@ function post(personId: string, choice: unknown, expected: unknown, source = ori
 
 for (const driver of ['postgres', 'firestore'] as const) {
   it.skipIf(driver === 'firestore' && !/^(localhost|127\.0\.0\.1):\d+$/.test(host))(
-    `saves via People and renders the bounded mail-only preview on ${driver}`,
+    `saves via People and reads the bounded mail-only evidence on ${driver}`,
     async () => {
       const fixture = await createCadenceFixture(driver);
       const { now, people, installationId, agentId, admitMail } = fixture;
@@ -55,10 +57,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
         reconnectEveryDays: 30,
       });
       const read = async () => (await getRelationshipCadence()).read(now);
-      const markup = async () =>
-        renderToStaticMarkup(await PeoplePage({ searchParams: Promise.resolve({}) }));
-      const preview = async () =>
-        (await markup()).split('This week’s reconnects')[1]?.split('</section>')[0];
+      const candidateNames = async () =>
+        selectWeeklyReconnects(await read()).map(({ name }) => name);
       try {
         vi.stubEnv('PERSISTENCE_DRIVER', driver);
         vi.stubEnv('AUTH_URL', origin);
@@ -107,7 +107,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(detail).toContain('value="close" selected=""');
         expect(detail).toContain('value="30"');
         expect(detail).toContain(avery.emails[0]);
-        expect(await preview()).toContain('no grounded suggestion');
+        expect(await candidateNames()).toEqual([]);
         await fixture.saveUndatedExperience(robin.id, day(85));
 
         const averyMail = await admitMail(avery, day(60));
@@ -121,15 +121,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         await admitMail(jules, day(1), { classificationStatus: 'unknown' });
         await admitMail(robin, day(6), { category: 'bulk' });
 
-        let listing = await preview();
-        expect(listing).toContain(avery.name);
-        expect(listing).toContain(casey.name);
-        expect(listing).toContain(ellis.name);
-        expect(listing).not.toContain(jules.name);
-        expect(listing).not.toContain(robin.name);
-        expect(listing).not.toContain('Fixture subject');
-        expect(listing).not.toContain('@example.test');
-        expect(listing?.match(/Your reconnect interval is 30 days/g)).toHaveLength(3);
+        expect(await candidateNames()).toEqual([avery.name, casey.name, ellis.name]);
         const observed = await read();
         expect(observed.coverage).toEqual({
           email: 'observed_only',
@@ -145,21 +137,19 @@ for (const driver of ['postgres', 'firestore'] as const) {
         });
 
         await admitMail(avery, day(1));
-        listing = await preview();
-        expect(listing).not.toContain(avery.name);
-        expect(listing).toContain(jules.name);
+        expect(await candidateNames()).toEqual([casey.name, ellis.name, jules.name]);
         await fixture.updateEmails(robin.id, [...robin.emails, ...casey.emails]);
-        expect(await preview()).not.toContain(casey.name);
+        expect(await candidateNames()).not.toContain(casey.name);
 
         expect((await post(ellis.id, null, choice(ellis))).status).toBe(200);
         expect(
           (await post(ellis.id, { ...choice(ellis), reconnectEveryDays: 5 }, choice(ellis))).status,
         ).toBe(409);
-        expect(await preview()).not.toContain(ellis.name);
+        expect(await candidateNames()).not.toContain(ellis.name);
         vi.stubEnv('EMAIL_INGEST_MODE', 'forwarded');
         resetConfigForTest();
         expect((await read()).coverage.email).toBe('outside_permission');
-        expect(await preview()).toContain('no grounded suggestion');
+        expect(await candidateNames()).toEqual([]);
       } finally {
         vi.unstubAllEnvs();
         resetConfigForTest();
