@@ -7,10 +7,14 @@ import {
   createPostgresScheduleRepository,
   createPostgresTaskRepository,
   postgresPrivacyObservationFence,
+  readPostgresSchoolDeadlinePreference,
+  readPostgresSchoolDeadlines,
 } from '@assistant/db';
 import {
   type CostRepository,
+  currentSchoolDeadlineCandidates,
   hasEveningCommitmentCheck,
+  ownerLocalDay,
   type ToolCallEffectOutcome,
 } from '@assistant/persistence';
 import type { ModelMessage } from 'ai';
@@ -20,11 +24,7 @@ import { isJobPending } from '../../code-exec.js';
 import { loadConfig } from '../../config.js';
 import { getRate, reconcileReservation } from '../../cost.js';
 import { type Plan, PlanSchema, type TaskState, type Trust } from '../../events.js';
-import {
-  codeJobName,
-  prepareLookAheadWeather,
-  runCodeJob,
-} from '../../memory/jobs.js';
+import { codeJobName, prepareLookAheadWeather, runCodeJob } from '../../memory/jobs.js';
 import { retrieveOwnerContext } from '../../memory/recall-context.js';
 import { recordRecallMetric } from '../../memory/recall-metrics.js';
 import {
@@ -459,6 +459,32 @@ export async function runCodeJobPhase(
               ? {
                   readSchedule: scheduleReader.getByName.bind(scheduleReader),
                   prepareWeather: () => prepareLookAheadWeather(deps, task),
+                  readCalendar: deps.calendarReader,
+                  readCare: deps.weeklyCareReader,
+                  readSchoolDeadlines: async ({ tomorrow, timeZone }, now) => {
+                    const preference = firestore
+                      ? await briefing?.schoolDeadlinePreference?.(task.agentId)
+                      : await readPostgresSchoolDeadlinePreference(db, task.agentId);
+                    if (!preference?.scheduleEnabled) return null;
+                    const evidence = firestore
+                      ? await briefing?.schoolDeadlines?.(task.agentId, tomorrow, now)
+                      : await readPostgresSchoolDeadlines(db, task.agentId, tomorrow, now);
+                    if (!evidence) return null;
+                    const items = currentSchoolDeadlineCandidates(evidence, now)
+                      .filter(({ cutoff }) => cutoff.iso === tomorrow)
+                      .sort((a, b) => a.ingestId.localeCompare(b.ingestId))
+                      .slice(0, 4);
+                    return items.length
+                      ? {
+                          preference,
+                          cutoffDate: tomorrow,
+                          slot: 'evening',
+                          ownerTimeZone: timeZone,
+                          ownerDay: ownerLocalDay(timeZone, now),
+                          items,
+                        }
+                      : null;
+                  },
                 }
               : undefined,
           executionContext:
@@ -486,6 +512,7 @@ export async function runCodeJobPhase(
       {
         db,
         router,
+        builtInEveningLookAhead: deps.builtInEveningLookAhead,
         workspace: deps.workspace,
         documentProcessor: deps.documentProcessor,
         documentExtractionRepository: deps.documentExtractionRepository,

@@ -7,7 +7,7 @@ import {
 } from './owner-context.js';
 import type { Records } from './records.js';
 
-import { TOMORROW_CHECK_SCHEDULE } from './schedules.js';
+import { TOMORROW_CHECK_SCHEDULE, WEATHER_IMPACT_EVENING_SCHEDULE } from './schedules.js';
 
 export const EVENING_LOOK_AHEAD_LABEL = 'Evening look-ahead';
 
@@ -119,6 +119,61 @@ export interface EveningScheduleFence {
   cron?: string;
   timeZone: string;
   tomorrow: string;
+}
+
+export interface EveningWeatherFence extends EveningScheduleFence {
+  weatherScheduleId: string;
+  weatherCron: string;
+  occurrences: readonly string[];
+}
+
+export function eveningWeatherMomentKey(date: string, occurrence: string): string {
+  return `weather-impact:evening:${date}:${occurrence}`;
+}
+
+export function enabledWeatherSchedule(
+  schedule: Records['schedules'] | null | undefined,
+): schedule is Records['schedules'] {
+  const template = schedule?.taskTemplate as Record<string, unknown> | null | undefined;
+  const definition = WEATHER_IMPACT_EVENING_SCHEDULE;
+  return (
+    schedule?.enabled === true &&
+    schedule.name === definition.name &&
+    template?.type === definition.taskTemplate.type &&
+    template?.job === definition.taskTemplate.job
+  );
+}
+
+export function defaultWeatherSchedule(schedule: Records['schedules']): boolean {
+  const definition = WEATHER_IMPACT_EVENING_SCHEDULE;
+  const template = schedule.taskTemplate as Record<string, unknown> | null;
+  return (
+    schedule.cron === definition.cron &&
+    template !== null &&
+    Object.keys(template).length === Object.keys(definition.taskTemplate).length &&
+    template.budgetUsdLimit === definition.taskTemplate.budgetUsdLimit
+  );
+}
+
+export function eveningWeatherScheduleIsCurrent(
+  fence: EveningWeatherFence,
+  agentId: string,
+  timeZone: string,
+  now: Date,
+  weather: Records['schedules'] | undefined,
+  lookAhead?: Records['schedules'],
+): boolean {
+  return (
+    timeZone === fence.timeZone &&
+    nextCivilDay(ownerLocalDay(timeZone, now)) === fence.tomorrow &&
+    enabledWeatherSchedule(weather) &&
+    weather.id === fence.weatherScheduleId &&
+    weather.agentId === agentId &&
+    weather.cron === fence.weatherCron &&
+    (fence.scheduleId === weather.id ||
+      (defaultWeatherSchedule(weather) &&
+        eveningScheduleIsCurrent(fence, agentId, timeZone, now, lookAhead)))
+  );
 }
 
 export type EveningPublicationFence = EveningScheduleFence &

@@ -3,6 +3,7 @@ import {
   defaultWeatherSchedule,
   type ExecutionContextRepository,
   enabledWeatherSchedule,
+  isBuiltInTomorrowCheck,
   type OwnerNoticeRepository,
   type ScheduleRepository,
   TOMORROW_CHECK_SCHEDULE,
@@ -158,6 +159,7 @@ export async function prepareEveningWeather(
   deps: EveningWeatherDependencies,
   task: WeatherTask,
   origin: 'd5' | 'look-ahead',
+  handOffDefault = false,
   now = () => new Date(),
 ) {
   const { agentId, id: taskId } = task;
@@ -168,7 +170,13 @@ export async function prepareEveningWeather(
   const trigger = task.trigger as {
     source?: unknown;
     externalEventId?: unknown;
-    payload?: { schedule?: unknown; job?: unknown; scheduleId?: unknown; occurrenceId?: unknown };
+    payload?: {
+      schedule?: unknown;
+      job?: unknown;
+      scheduleId?: unknown;
+      occurrenceId?: unknown;
+      eveningCron?: string;
+    };
   } | null;
   const payload = trigger?.payload;
   const dedicated = origin === 'd5';
@@ -196,9 +204,21 @@ export async function prepareEveningWeather(
   const activeWeather = await deps.schedules.getByName(agentId, schedule.name);
   if (
     !enabledWeatherSchedule(activeWeather) ||
-    (dedicated ? activeWeather.id !== payload.scheduleId : !defaultWeatherSchedule(activeWeather))
+    (dedicated
+      ? activeWeather.id !== payload.scheduleId
+      : !defaultWeatherSchedule(activeWeather) ||
+        (payload.eveningCron ?? TOMORROW_CHECK_SCHEDULE.cron) !== activeWeather.cron)
   )
     return 'Weather impact: evening schedule unavailable';
+  if (dedicated && handOffDefault && defaultWeatherSchedule(activeWeather)) {
+    const lookAhead = await deps.schedules.getByName(agentId, TOMORROW_CHECK_SCHEDULE.name);
+    if (
+      lookAhead?.enabled &&
+      lookAhead.cron === activeWeather.cron &&
+      isBuiltInTomorrowCheck(lookAhead.name, lookAhead.taskTemplate)
+    )
+      return 'Weather impact: covered by the Evening look-ahead schedule';
+  }
   const observationFence = await deps.notices.observationFence(agentId);
   const window = { agentId, timeMin: time, timeMax: new Date(+time + 72 * 3600_000) };
   const source = await reader(window).catch(() => null);
@@ -269,11 +289,11 @@ export async function prepareEveningWeather(
 export async function runWeatherImpactEvening(
   deps: EveningWeatherDependencies,
   task: WeatherTask,
-  origin: 'd5' | 'look-ahead' = 'd5',
+  handOffDefault = false,
 ): Promise<string> {
   const saved = await deps.notices.readBriefingPublication(task.agentId, task.id);
   if (saved) return 'Weather impact: evening heads-up already saved';
-  const prepare = await prepareEveningWeather(deps, task, origin);
+  const prepare = await prepareEveningWeather(deps, task, 'd5', handOffDefault);
   if (typeof prepare === 'string') return prepare;
   const skipped = new Set<string>();
   while (true) {

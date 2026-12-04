@@ -5,11 +5,13 @@ import {
   nextCivilDay,
   ownerLocalDay,
 } from '@assistant/persistence';
-import { truncateAtBoundary } from '../owner-text.js';
-import type {
-  BriefingCalendarEvent,
-  BriefingCalendarWindow,
-  CalendarEventReader,
+import { ownerDateTime, truncateAtBoundary } from '../owner-text.js';
+import {
+  type BriefingCalendarEvent,
+  type BriefingCalendarReader,
+  type BriefingCalendarWindow,
+  type CalendarEventReader,
+  findConflicts,
 } from '../workflow/briefing.js';
 import { calendarCivilBoundary } from '../workflow/calendar-read-window.js';
 
@@ -234,4 +236,71 @@ export async function eveningCalendarCard(
     };
   }
   return null;
+}
+
+/** An overlap requires two distinct, explicitly busy and confirmed commitments. */
+export async function eveningConflictCards(
+  read: BriefingCalendarReader,
+  { tomorrow, timeZone }: EveningScheduleFence,
+  agentId: string,
+) {
+  const start = calendarCivilBoundary(tomorrow, timeZone);
+  const end = calendarCivilBoundary(nextCivilDay(tomorrow), timeZone);
+  if (start === undefined || end === undefined || end <= start) return [];
+  const window = { agentId, timeMin: new Date(start), timeMax: new Date(end) };
+  const conflicts = (result: BriefingCalendarWindow) => {
+    if (!result.complete) return [];
+    const events = result.events.filter(
+      (event) =>
+        event.calendarId &&
+        !event.calendarId.startsWith('iphone:') &&
+        event.eventId &&
+        event.status === 'confirmed' &&
+        event.blocksTime === true &&
+        /(?:Z|[+-]\d{2}:\d{2})$/i.test(event.start) &&
+        /(?:Z|[+-]\d{2}:\d{2})$/i.test(event.end),
+    );
+    return findConflicts(events, timeZone).flatMap((conflict) => {
+      if (
+        conflict.classification !== 'personal_commitment_conflict' ||
+        conflict.a.length !== 1 ||
+        conflict.b.length !== 1 ||
+        Date.parse(conflict.overlapStart) >= end ||
+        Date.parse(conflict.overlapEnd) <= start
+      )
+        return [];
+      const sides = [...conflict.a, ...conflict.b].map((event) =>
+        JSON.stringify([calendarOccurrenceKey(event), event.start, event.end]),
+      );
+      return [
+        {
+          key: sides.sort().join(':'),
+          start: conflict.overlapStart,
+          end: conflict.overlapEnd,
+        },
+      ];
+    });
+  };
+  const first = conflicts(await read(window));
+  if (!first.length) return [];
+  const expected = new Set(first.map(({ key }) => key));
+  const verified = conflicts(await read(window)).filter(({ key }) => expected.has(key));
+  if (!verified.length) return [];
+  return [
+    {
+      type: 'data-card',
+      data: {
+        kind: 'proactive-alert',
+        id: `evening-calendar-conflict:${tomorrow}`,
+        category: 'event',
+        urgencyLabel: 'Tomorrow',
+        title: 'Confirmed calendar commitments overlap',
+        summary: 'Check which commitment you can attend.',
+        details: verified.slice(0, 4).map(({ start, end }) => ({
+          label: 'Overlap',
+          value: `${ownerDateTime(start, timeZone)} to ${ownerDateTime(end, timeZone)}`,
+        })),
+      },
+    },
+  ];
 }

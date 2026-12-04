@@ -2,6 +2,7 @@ import {
   createPostgresAuditInvestigationRepository,
   createPostgresExecutionContextRepository,
   createPostgresMessageRepository,
+  createPostgresScheduleRepository,
   createPostgresSelfRepairRepository,
   createPostgresTaskRepository,
   type Db,
@@ -309,9 +310,9 @@ function scheduledWeatherSources(
 export async function runScheduledEveningWeather(
   deps: ScheduledWeatherDependencies,
   task: { id: string; agentId: string; trigger: unknown },
-  origin: 'd5' | 'look-ahead' = 'd5',
+  handOffDefault = false,
 ): Promise<string> {
-  return runWeatherImpactEvening(scheduledWeatherSources(deps), task, origin);
+  return runWeatherImpactEvening(scheduledWeatherSources(deps), task, handOffDefault);
 }
 
 export async function prepareLookAheadWeather(
@@ -326,6 +327,7 @@ export async function prepareLookAheadWeather(
 export async function runCodeJob(
   deps: {
     db: Db;
+    builtInEveningLookAhead?: boolean;
     router: ModelRouter;
     workspace?: WorkspaceReader;
     documentProcessor?: DocumentProcessorConfig;
@@ -709,7 +711,7 @@ export async function runCodeJob(
     case 'weather-impact.evening': {
       if (!isCodeJobEnabled(job)) return { done: true, summary: 'Weather impact: disabled' };
       await deps.heartbeat?.();
-      const summary = await runScheduledEveningWeather(deps, task);
+      const summary = await runScheduledEveningWeather(deps, task, deps.builtInEveningLookAhead);
       return { done: true, summary };
     }
     case 'renewal.digest': {

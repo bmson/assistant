@@ -31,6 +31,7 @@ import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { postgresPulseRepository } from '../../../packages/core/src/proactive/pulse.js';
 import { readPostgresEveningDeliveries } from '../../../packages/core/src/workflow/briefing.js';
+import { nextRun } from '../../../packages/core/src/workflow/schedule-time.js';
 import { encodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
@@ -745,14 +746,21 @@ describe('Evening look-ahead through the ordinary scheduler', () => {
           const mondayEvening = eveningMinute + 24 * 60;
           const quietAt = new Date(+NIGHT + mondayEvening * 60_000);
           vi.setSystemTime(new Date(+quietAt - 60_000));
-          await editSchedule({ enabled: true, nextRunAt: quietAt });
+          const cron = TOMORROW_CHECK_SCHEDULE.cron;
+          expect(nextRun(cron, TIMEZONE, new Date())).toEqual(quietAt);
+          await editSchedule({ enabled: true, cron, nextRunAt: nextRun(cron, TIMEZONE) });
           const beforeReplacement = await assistantHistory();
           expect(await foreground()).toEqual({ ok: true, wakeBriefFired: false });
           expect((await foregroundSchedules.getByName(agentId, schedule.name))?.nextRunAt).toEqual(
             quietAt,
           );
           expect(await fire()).toEqual([]);
-          const quiet = await takeOccurrence(mondayEvening);
+          vi.setSystemTime(quietAt);
+          const [defaultRun] = await fire();
+          expect(defaultRun?.schedule).toBe(TOMORROW_CHECK_SCHEDULE.name);
+          if (!defaultRun) throw new Error('No default 19:30 evening occurrence');
+          const quiet = defaultRun.taskId;
+          expect(await fire()).toEqual([]);
           await executeBuiltIn(quiet);
           expect(await persistence.executionContext.getTask(agentId, quiet)).toMatchObject({
             status: 'done',
@@ -907,12 +915,73 @@ describe('Evening look-ahead through the ordinary scheduler', () => {
             timeMax: new Date('2026-11-06T08:00:00Z'),
           });
           readSchool.mockResolvedValue({ complete: true, events: [closure] });
+          const commitmentEvent = {
+            calendarId: 'synthetic-owner',
+            calendar: 'Calendar Fixture',
+            allDay: false,
+            blocksTime: true,
+            status: 'confirmed',
+            ownerParticipation: {
+              status: 'accepted',
+              identityVerified: true,
+              basis: 'attendee-email',
+            },
+            start: '2026-11-05T18:00:00Z',
+            end: '2026-11-05T19:00:00Z',
+          } as const;
+          deps.calendarReader = async () => ({
+            complete: true,
+            events: [
+              { ...commitmentEvent, eventId: 'appt-1', summary: 'Private adjustment' },
+              {
+                ...commitmentEvent,
+                eventId: 'appt-2',
+                summary: 'Private reservation',
+                end: '2026-11-05T18:30:00Z',
+              },
+            ],
+          });
+          deps.weeklyCareReader = async (request, report) => {
+            expect(request.weekStart).toBe('2026-11-02');
+            report?.({
+              revision: 'care-revision',
+              expiresAt: new Date(+request.now + 3600_000),
+              isCurrent: async () => true,
+            });
+            return {
+              status: 'assessed',
+              days: [
+                {
+                  date: '2026-11-05',
+                  childId: 'synthetic-child',
+                  timeZone: TIMEZONE,
+                  school: 'early-dismissal',
+                  pickupAt: '2026-11-05T20:00:00Z',
+                  holidays: [],
+                  camp: 'none',
+                  coverage: 'uncovered',
+                  gaps: [{ start: '2026-11-05T20:00:00Z', end: '2026-11-05T21:00:00Z' }],
+                },
+              ],
+            };
+          };
           await executeBuiltIn(await takeOccurrence(wednesdayEvening + 3));
           await executeBuiltIn(await takeOccurrence(wednesdayEvening + 4));
           const schoolReadback = (await readCards()).slice(7);
           expect(schoolReadback).toHaveLength(1);
+          expect(JSON.stringify(schoolReadback)).not.toContain('Private reservation');
           expect(schoolReadback[0]?.parts).toEqual(
             expect.arrayContaining([
+              expect.objectContaining({
+                data: expect.objectContaining({
+                  title: 'Confirmed calendar commitments overlap',
+                }),
+              }),
+              expect.objectContaining({
+                data: expect.objectContaining({
+                  title: 'Care coverage gap tomorrow',
+                }),
+              }),
               expect.objectContaining({
                 data: expect.objectContaining({
                   title: 'School closure on a selected calendar',
