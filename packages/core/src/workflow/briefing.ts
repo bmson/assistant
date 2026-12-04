@@ -2109,7 +2109,8 @@ export async function runBriefing(
     }
 
     let conversationId: string | null = null;
-    let publicationReceipt: { messageId?: string; replayed?: boolean } | null = null;
+    let publicationReceipt: Extract<OwnerNoticeDecisionFenceResult, { status: 'posted' }> | null =
+      null;
     for (let publishAttempt = 0; publishAttempt < 3; publishAttempt += 1) {
       if (occurrenceExpired()) {
         await settleSecurity('unknown');
@@ -2251,25 +2252,25 @@ export async function runBriefing(
     // than the composed prose: a push is one line, and a second model call to
     // shorten it would be a second chance to invent urgency. Passing the
     // conversation stops the dashboard notifier mirroring the notice twice.
-    const shipment = deliveries.length === 1 ? deliveries[0] : undefined;
+    const { messageId, shipmentCardId } = publicationReceipt;
     result.pinged = await pingOwner(deps.notifyOwner, {
       conversationId,
       text: briefingHeadline({ ...result, personalOccasions: occasionItems(false).length }),
-      ...(shipment && publicationReceipt.messageId
+      ...(shipmentCardId && messageId
         ? {
             shipmentTarget: {
               agentId: agent.id,
-              messageId: publicationReceipt.messageId,
-              cardId: shipment.momentKey,
+              messageId,
+              cardId: shipmentCardId,
             },
           }
-        : !shipment && publicationReceipt.messageId
+        : messageId
           ? {
               savedMessageTarget: {
                 kind: 'briefing',
                 agentId: agent.id,
                 conversationId,
-                messageId: publicationReceipt.messageId,
+                messageId,
               },
             }
           : {}),
