@@ -12,6 +12,7 @@ import {
   isHistoricalMorningBriefDefault,
   newTaskRecord,
   occurrenceIsCurrent,
+  RENEWAL_DIGEST_TEMPLATE_KEY,
   type Records,
   reactivatedBriefingTemplate,
   type ScheduleCommitResult,
@@ -24,6 +25,7 @@ import {
   scheduleTime,
   type TaskCreateResult,
   validateScheduleCreate,
+  WEEKLY_REVIEW_TEMPLATE_KEY,
 } from '@assistant/persistence';
 import { createWakeIntent } from './outbox.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
@@ -335,6 +337,11 @@ export class FirestoreScheduleRepository implements DigestScheduleRepository {
           ? { seedReviewRequired: true }
           : {}),
         ...(enabled ? { nextRunAt: null } : {}),
+        ...((row.seedTemplateKey === RENEWAL_DIGEST_TEMPLATE_KEY ||
+          row.seedTemplateKey === WEEKLY_REVIEW_TEMPLATE_KEY) &&
+        row.enabled !== enabled
+          ? { lastRunAt: null }
+          : {}),
         updatedAt: now,
       });
       return true;
@@ -532,7 +539,7 @@ export class FirestoreScheduleRepository implements DigestScheduleRepository {
         ...current,
         enabled: input.enabled,
         nextRunAt: input.nextRunAt,
-        lastRunAt: input.mode === 'rebase-missed-briefing' ? current.lastRunAt : input.now,
+        lastRunAt: input.mode === 'due' || input.mode === 'early' ? input.now : current.lastRunAt,
         updatedAt: input.now,
       };
       tx.update(

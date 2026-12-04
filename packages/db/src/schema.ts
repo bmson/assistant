@@ -3168,6 +3168,21 @@ export const notificationOutbox = pgTable(
   ],
 );
 
+/** A briefing mention is committed with its message and does not consume Pulse capacity. */
+export const commitmentDigestMentions = pgTable(
+  'commitment_digest_mentions',
+  {
+    id: text('id').primaryKey(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    momentKey: text('moment_key').notNull(),
+    messageId: text('message_id').notNull(),
+    deliveredAt: timestamp('delivered_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [uniqueIndex('commitment_digest_mentions_owner_key_idx').on(t.agentId, t.momentKey)],
+);
+
 /**
  * One row per proactive "moment" the pulse actually delivered.
  *
@@ -3817,6 +3832,13 @@ export const googleHouseholdCalendarChoices = pgTable('google_household_calendar
   settings: jsonb('settings').notNull(),
 });
 
+export const googleHouseholdAttribution = pgTable('google_household_attribution', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => googleCalendarConnections.agentId, { onDelete: 'cascade' }),
+  settings: jsonb('settings').notNull(),
+});
+
 export const savedPlaces = pgTable(
   'saved_places',
   {
@@ -3837,3 +3859,36 @@ export const householdHandoffs = pgTable('household_handoffs', {
   revision: uuid('revision').notNull(),
   plan: jsonb('plan'),
 });
+
+export const householdCalendarConsents = pgTable('household_calendar_consents', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => agents.id, { onDelete: 'cascade' }),
+  state: jsonb('state').notNull(),
+});
+
+export const schoolRhythms = pgTable(
+  'school_rhythms',
+  {
+    id: text('id').primaryKey(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    revision: uuid('revision').notNull(),
+    record: jsonb('record').notNull(),
+  },
+  (t) => [index('school_rhythms_agent_idx').on(t.agentId)],
+);
+
+export const weeklyCarePlans = pgTable(
+  'weekly_care_plans',
+  {
+    id: text('id').primaryKey(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    revision: uuid('revision').notNull(),
+    record: jsonb('record').notNull(),
+  },
+  (t) => [index('weekly_care_plans_agent_idx').on(t.agentId)],
+);

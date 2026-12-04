@@ -647,6 +647,17 @@ vi.mock('@assistant/application/tasks', () => ({
 }));
 vi.mock('@/lib/task-activity', () => ({
   listTaskActivity: async () => data().activity,
+  getActivityPulseDeliveries: vi.fn(async () =>
+    state.empty
+      ? { delivered: 0, recordOnly: 0, byKind: [] }
+      : {
+          delivered: 1,
+          recordOnly: 0,
+          byKind: [{ label: 'Commitments due', delivered: 1, recordOnly: 0 }],
+        },
+  ),
+  getActivityPlanReviewDismissals: async () =>
+    state.empty ? { eligible: 0, dismissed: 0 } : { eligible: 2, dismissed: 1 },
   getTaskActivityDetail: async () => data().task,
 }));
 vi.mock('@/lib/workspace-reviews', () => ({
@@ -1020,6 +1031,16 @@ it.each(fixtureStates)(
       searchParams: Promise.resolve(page.query ?? {}),
     });
     const html = renderToString(await fixtureLayout(child));
+    if (page.productName === 'activity') {
+      expect(html).toContain('Plan needs review suggestions');
+      expect(html).toContain('Pulse in-app deliveries');
+      expect(html).toContain(
+        page.empty ? 'saved Chat notice in the last 24 hours.' : 'Commitments due',
+      );
+      expect(html).toContain(
+        page.empty ? 'No linked suggestions in the last 24 hours.' : '1 of 2 dismissed',
+      );
+    }
     if (page.productName === 'spending-request') {
       expect(html).toContain('Review spending request');
       expect(html).toContain('href="/costs"');
@@ -1191,3 +1212,14 @@ it('accounts for all 36 source routes and asserts the legacy person redirect', a
       )}\n`,
     );
 }, 30_000);
+
+it('keeps unavailable Pulse delivery data separate from zero in Activity', async () => {
+  state.path = '/tasks';
+  state.empty = true;
+  const { getActivityPulseDeliveries } = await import('@/lib/task-activity');
+  vi.mocked(getActivityPulseDeliveries).mockResolvedValueOnce(null);
+  const { default: Page } = await import('./tasks/page');
+  const html = renderToString(await Page({ searchParams: Promise.resolve({}) }));
+  expect(html).toContain('Pulse delivery counts are unavailable.');
+  expect(html).not.toContain('0 cards');
+});

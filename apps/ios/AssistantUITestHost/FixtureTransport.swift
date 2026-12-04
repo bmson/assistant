@@ -12,6 +12,11 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
         private var householdCalendar = false
         private var choices: [String: String] = [:]
         private var revision: String?
+        private var schoolScenario = false
+        private var schoolRevision: String?
+        private var schoolSettings: [String: Any]?
+        private let schoolAuthority = "fixture-school-authorization"
+        private let schoolChildId = "fixture-child"
         private let calendarRoot = "/api/mobile/v1/connections/google-calendar"
         private let connectionId = "12345678-1234-4123-8123-123456789012"
 
@@ -22,11 +27,24 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
             (id: "holidays", name: "Holiday calendar", purpose: "holidays", title: "Local holiday")
         ]
 
-        func install(_ value: Data, householdCalendar: Bool, noticing: Data?) {
+        func install(_ value: Data, householdCalendar: Bool, schoolRhythm: Bool, noticing: Data?) {
             lock.withLock {
                 data = value
                 self.householdCalendar = householdCalendar
                 self.noticing = noticing
+                schoolScenario = schoolRhythm
+                if schoolRhythm {
+                    choices = ["family": "household", "school": "school", "work": "work_free_busy",
+                               "activity": "ignore", "holidays": "ignore", "other": "ignore"]
+                    revision = UUID().uuidString.lowercased()
+                    schoolRevision = UUID().uuidString.lowercased()
+                    schoolSettings = [
+                        "schoolName": "Oak School", "calendarId": "school", "placeId": NSNull(),
+                        "timeZone": "America/Los_Angeles", "weekdays": [1, 2, 3, 4, 5],
+                        "careStart": "08:00", "dismissal": "15:00", "careEnd": "17:00",
+                        "adjustments": [["date": "2026-11-24", "kind": "early-dismissal", "dismissal": "12:30"]]
+                    ]
+                }
             }
         }
 
@@ -57,7 +75,7 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
 
         private func householdResponse(for request: URLRequest, url: URL) -> Data? {
             if url.path == calendarRoot + "/household",
-               request.value(forHTTPHeaderField: "x-assistant-household-calendar-version") != "2" { return nil }
+               !["2", "4"].contains(request.value(forHTTPHeaderField: "x-assistant-household-calendar-version") ?? "") { return nil }
             switch (request.httpMethod, url.path) {
             case ("GET", "/api/mobile/v1/bootstrap"):
                 return Data("""
@@ -76,6 +94,12 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
             case ("GET", calendarRoot + "/household") where url.query == nil:
                 return householdSetup()
             case ("GET", calendarRoot + "/household"):
+                if schoolScenario,
+                   URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(
+                    .init(name: "schoolChildId", value: schoolChildId)
+                   ) == true {
+                    return schoolSetup()
+                }
                 guard choices["family"] == "household", choices["work"] == "work_free_busy" else { return nil }
                 let details = detailSources.filter { choices[$0.id] == $0.purpose }.map { source in
                     ["id": source.id, "title": source.title, "calendar": source.name, "allDay": false,
@@ -88,8 +112,25 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
                 return try? JSONSerialization.data(withJSONObject: ["complete": true, "rows": details + [busy]])
             case ("PUT", calendarRoot + "/household"):
                 guard let body = request.httpBody ?? request.httpBodyStream.map(readBody),
-                      let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-                      object["connectionId"] as? String == connectionId,
+                      let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return nil }
+                if schoolScenario, object["schoolChildId"] as? String == schoolChildId {
+                    guard object["expectedRevision"] as? String == schoolRevision,
+                          object["expectedAuthority"] as? String == schoolAuthority else { return nil }
+                    if object["settings"] is NSNull {
+                        schoolSettings = nil
+                    } else {
+                        guard let values = object["settings"] as? [String: Any],
+                              values["schoolName"] as? String == "Oak School Annex",
+                              values["calendarId"] as? String == "school",
+                              values["dismissal"] as? String == "15:00",
+                              values["timeZone"] as? String == "America/Los_Angeles",
+                              (values["adjustments"] as? [[String: String]])?.first?["dismissal"] == "12:30" else { return nil }
+                        schoolSettings = values
+                    }
+                    schoolRevision = UUID().uuidString.lowercased()
+                    return schoolSetup()
+                }
+                guard object["connectionId"] as? String == connectionId,
                       object["revision"] as? String == revision,
                       let rows = object["choices"] as? [[String: String]] else { return nil }
                 var next: [String: String] = [:]
@@ -134,9 +175,20 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
             return try? JSONSerialization.data(withJSONObject: [
                 "state": "ready", "connectionId": connectionId, "revision": revision as Any? ?? NSNull(),
                 "remaining": sources.count - choices.count, "calendars": calendars,
-                "extendedPurposesAvailable": true
+                "extendedPurposesAvailable": true,
+                "householdRoles": schoolScenario ? [["contactId": schoolChildId, "name": "Fixture Child", "role": "child"]] : []
             ])
         }
+        private func schoolSetup() -> Data? {
+            try? JSONSerialization.data(withJSONObject: [
+                "revision": schoolRevision as Any? ?? NSNull(),
+                "authorityRevision": schoolAuthority,
+                "settings": schoolSettings as Any? ?? NSNull(),
+                "eligible": true, "active": schoolSettings != nil,
+                "places": [], "sources": [["id": "school", "name": "Oak School"]]
+            ])
+        }
+
         var violations: Int { lock.lock(); defer { lock.unlock() }; return count }
     }
     static let state = State()

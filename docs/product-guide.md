@@ -179,7 +179,7 @@ Important distinctions: message history is the record of a conversation; a segme
 
 **Retained web implementation (currently redirected):** `/profile/knowledge?view=library`; legacy library links through `/profile/memories` redirect as appropriate. **iOS:** See all / memory library.
 
-The library provides the fuller list of saved facts, search and filters, review state, subject, and graph projection status. The owner can inspect a fact and its origins, correct it, confirm or reject held information, pin or unpin it, and forget it. Source-impact controls explain the graph connections removed when a source memory is forgotten.
+The library provides the fuller list of saved facts, search and filters, review state, subject, and graph projection status. The owner can inspect a fact and its origins, correct it, confirm or reject held information, pin or unpin it, and forget it. Source-impact controls explain the graph connections removed when a source memory is forgotten. In owner chat, say “Forget my saved memory about” followed by a distinctive phrase in quotation marks. If the phrase identifies a single active saved item, the assistant shows the matching note for confirmation. Approving in the signed-in chat removes that revision of the note from saved Memory. Your original conversation remains in chat history.
 
 “In use” means usable by the memory system under its context and trust rules. It does not mean that every fact is inserted into every model prompt. Quarantined information stays out until its review is resolved.
 
@@ -275,6 +275,8 @@ Sources: [Situation Packs contract](situation-packs.md), [pack use cases](../pac
 People is a person-centered view of contacts, remembered facts, relationships, recent interactions, and important dates. It overlaps the graph by design but adds communication identity and contact management. Search and grouping help find a person; upcoming occasions provide timely context.
 
 A person detail shows identity, relationship to the owner, saved facts, direct and related connections, events, and occasions. Applicable controls edit contact details or relationship, manage known status, merge duplicates, and add or review birthdays and anniversaries. The legacy `/profile/people/[id]` route redirects here.
+
+In owner chat, ask to replace saved aliases for the person's full saved name with a comma-separated list, or ask to clear their saved aliases. Review the proposed list before confirming. Ask for the saved aliases in a new chat to read the current list.
 
 Being listed does not establish that every statement from that person is trusted or that the assistant may contact them without a decision. Known-contact status participates in trust and recipient checks; it is not unrestricted authority. Dates extracted from sources may require review before becoming dependable personal context.
 

@@ -64,6 +64,9 @@ describe('executor calendar overview presentation', () => {
       if (!conversation) throw new Error('Missing conversation');
       conversationIds.push(conversation.id);
       let gmailSearches = 0;
+      const reference =
+        'https://assistant.example.test/api/household-calendar-sharing?view=agenda&ref=synthetic';
+      const requests: string[] = [];
       const fixture: GoldenFixture = {
         name: 'natural-calendar-overview-defaults-to-compact-ledger',
         event: {
@@ -73,6 +76,12 @@ describe('executor calendar overview presentation', () => {
           payload: { text: 'What does my calendar look like tomorrow?' },
         },
         taskType: 'chat_turn',
+        householdCalendarLink: async ({ agentId: audience, use, timeMin, timeMax }) => {
+          expect(audience).toBe(agentId);
+          expect(Date.parse(timeMax)).toBeGreaterThan(Date.parse(timeMin));
+          requests.push(use);
+          return reference;
+        },
         plan: {
           action: 'workflow',
           reasoning: 'inspect the owner calendar for the requested day',
@@ -185,6 +194,9 @@ describe('executor calendar overview presentation', () => {
           },
         ) ?? [];
       expect(persistedCards).toHaveLength(1);
+      expect(requests).toEqual(['agenda']);
+      expect(persistedCards[0]?.householdCalendarLink).toBe(reference);
+      expect(result.finalText).not.toContain(reference);
       expect(result.finalText).toBe(calendarAgendaSummary(persistedCards));
       const payload = JSON.stringify(assistant?.parts);
       expect(payload).toContain('calendar-agenda');

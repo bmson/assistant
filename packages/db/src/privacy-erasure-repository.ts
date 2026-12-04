@@ -7,9 +7,11 @@ import type {
 import {
   emailAttachmentCustodyCleanupIntentId,
   notificationDashboardMessageId,
+  schoolDeadlineReconciliationKey,
 } from '@assistant/persistence';
 import { and, asc, eq, gt, inArray, like, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
+import { resetPostgresHouseholdCalendarConsent } from './household-calendar-consent.js';
 import {
   erasePostgresEditorReceiptPage,
   rotateExistingPostgresEditorForErasure,
@@ -26,6 +28,7 @@ import {
   emailObserverSources,
   emailObserverWork,
   files,
+  googleHouseholdAttribution,
   householdHandoffs,
   importSources,
   knowledgeGraphAssertionEvidence,
@@ -43,6 +46,7 @@ import {
   ownerCard,
   recallSurfaces,
   savedPlaces,
+  schoolRhythms,
   securityIncidentAttention,
   securityIncidentSources,
   securityIncidents,
@@ -56,6 +60,7 @@ import {
   voiceProfile,
   watchFireEffects,
   watchFires,
+  weeklyCarePlans,
   writingSamples,
 } from './schema.js';
 
@@ -289,11 +294,17 @@ async function ensureActiveErasure(db: Db, agentId: string): Promise<void> {
       .limit(1);
     if (current) {
       parseActiveErasure(current.cursor);
+      await resetPostgresHouseholdCalendarConsent(tx, agentId);
       return;
     }
     await tx.update(agents).set({ homeWeather: null }).where(eq(agents.id, agentId));
+    await tx
+      .delete(googleHouseholdAttribution)
+      .where(eq(googleHouseholdAttribution.agentId, agentId));
     await tx.delete(householdHandoffs).where(eq(householdHandoffs.agentId, agentId));
     await tx.delete(savedPlaces).where(eq(savedPlaces.agentId, agentId));
+    await tx.delete(weeklyCarePlans).where(eq(weeklyCarePlans.agentId, agentId));
+    await tx.delete(schoolRhythms).where(eq(schoolRhythms.agentId, agentId));
     await tx
       .delete(ambientSnapshots)
       .where(and(eq(ambientSnapshots.agentId, agentId), sql`${ambientSnapshots.sources} ? 'home'`));
@@ -306,6 +317,7 @@ async function ensureActiveErasure(db: Db, agentId: string): Promise<void> {
     // Invalidate all issued editor handles before any private receipt is scrubbed.
     // The active erasure fence prevents both new claims and late worker commits.
     await rotateExistingPostgresEditorForErasure(tx, agentId);
+    await resetPostgresHouseholdCalendarConsent(tx, agentId);
     await tx.insert(maintenanceCursors).values({
       name: activeName(agentId),
       cursor: JSON.stringify(state),
@@ -781,6 +793,9 @@ export function createPostgresPrivacyErasureRepository(db: Db): PrivacyErasureRe
         await tx
           .delete(maintenanceCursors)
           .where(like(maintenanceCursors.name, `memory-embedding-refresh:${agentId}:%`));
+        await tx
+          .delete(maintenanceCursors)
+          .where(eq(maintenanceCursors.name, schoolDeadlineReconciliationKey(agentId)));
         // Retain report identities and settled receipts so maintenance cannot rebuild
         // an erased report or replay an already accepted/ambiguous delivery.
         await tx

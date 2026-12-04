@@ -1,0 +1,39 @@
+import type { Records } from './records.js';
+
+export const WEEKLY_REVIEW_SCHEDULE = {
+  name: 'weekly-review',
+  cron: '0 18 * * 0',
+  enabled: true,
+  taskTemplate: { type: 'scheduled', budgetUsdLimit: '0.00', job: 'weekly-review.compose' },
+} as const;
+
+export const WEEKLY_REVIEW_TEMPLATE_KEY = `assistant.schedule.${WEEKLY_REVIEW_SCHEDULE.name}`;
+
+export const CARE_LEAD_SCHEDULE = {
+  ...WEEKLY_REVIEW_SCHEDULE,
+  name: 'school-care-lead',
+  cron: '0 8 * * *',
+} as const;
+
+export function isCareLeadSchedule(row: Records['schedules']): boolean {
+  return matchesReviewSchedule(row, CARE_LEAD_SCHEDULE);
+}
+
+export function isWeeklyReviewSchedule(row: Records['schedules']): boolean {
+  return matchesReviewSchedule(row, WEEKLY_REVIEW_SCHEDULE);
+}
+
+function matchesReviewSchedule(
+  row: Records['schedules'],
+  definition: typeof WEEKLY_REVIEW_SCHEDULE | typeof CARE_LEAD_SCHEDULE,
+): boolean {
+  const template = row.taskTemplate as { job?: string; conversationId?: string } | null;
+  return (
+    row.name === definition.name &&
+    row.cron === definition.cron &&
+    row.seedTemplateKey === `assistant.schedule.${definition.name}` &&
+    !row.seedReviewRequired &&
+    template?.job === WEEKLY_REVIEW_SCHEDULE.taskTemplate.job &&
+    !template.conversationId
+  );
+}

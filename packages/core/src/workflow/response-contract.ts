@@ -41,6 +41,7 @@ import {
   renderCompoundTripReadResponse,
   upcomingFlightReadProjection,
 } from './compound-trip-read.js';
+import { contactAliasReply } from './contact-alias-chat.js';
 import { createdDocumentVerification } from './document-verification.js';
 import {
   type ExplicitSourceSelection,
@@ -48,7 +49,13 @@ import {
   explicitSourceResponse,
 } from './explicit-source-read.js';
 import { correctFlightWriteClaims } from './flight-write-contract.js';
-import { detectFutureWatchIntent, type FutureWatchIntent } from './future-watch-intent.js';
+import {
+  detectFutureWatchIntent,
+  type FutureWatchIntent,
+  namedWatchCancellation,
+  normalizeWatchTopic,
+} from './future-watch-intent.js';
+import { memoryForgetReply } from './memory-forget.js';
 import {
   familyBirthdayReadProjection,
   type MemoryReadSelection,
@@ -379,6 +386,7 @@ export type ActiveWatchReceipt =
       expiresAt: string;
       expectedSenderEmails: string[];
       keywords: string[];
+      topic?: string;
     }
   | {
       channel: 'web';
@@ -413,6 +421,17 @@ export function activeWatchReceipt(
   const expiry = Date.parse(result.expiresAt);
   if (!Number.isFinite(expiry) || expiry <= nowMs) return undefined;
   if (evidence.toolName === 'watch.create') {
+    if (result.mode === 'topic') {
+      if (typeof result.topic !== 'string' || !normalizeWatchTopic(result.topic)) return undefined;
+      return {
+        channel: 'email',
+        watchId: result.watchId,
+        expiresAt: new Date(expiry).toISOString(),
+        expectedSenderEmails: [],
+        keywords: [],
+        topic: result.topic,
+      };
+    }
     const senders = result.expectedSenderEmails;
     if (
       !Array.isArray(senders) ||
@@ -475,6 +494,13 @@ function watchMatchesRequest(
         return false;
       }
     });
+  }
+  if (intent.topic || receipt.topic) {
+    return Boolean(
+      intent.topic &&
+        receipt.topic &&
+        normalizeWatchTopic(intent.topic) === normalizeWatchTopic(receipt.topic),
+    );
   }
   if (intent.explicitEmails.length > 0) {
     return intent.explicitEmails.some((email) => receipt.expectedSenderEmails.includes(email));
@@ -5177,12 +5203,67 @@ function publicActivityStatusText(
   }
 }
 
+function namedWatchCancellationReply(
+  admittedText: string,
+  evidence: ActionEvidence[],
+): ResponseContractResult | undefined {
+  const requested = namedWatchCancellation(admittedText);
+  if (
+    !requested ||
+    evidence.some((row) => row.fromCurrentTask !== false && row.toolName !== 'watch.cancel')
+  )
+    return;
+  const receipt = evidence.findLast((row) => {
+    const value = record(row.result);
+    return (
+      row.fromCurrentTask !== false &&
+      row.toolName === 'watch.cancel' &&
+      row.status === 'succeeded' &&
+      typeof value?.query === 'string' &&
+      normalizeWatchTopic(value.query) === normalizeWatchTopic(requested)
+    );
+  });
+  const value = record(receipt?.result);
+  const plainName = (name: string) => name.replace(/[\r\n]+/g, ' ').replace(/[`*_[\]<>]/g, '\\$&');
+  if (!value) return;
+  if (
+    value.cancelled === true &&
+    value.status === 'cancelled' &&
+    typeof value.watchId === 'string' &&
+    typeof value.name === 'string'
+  ) {
+    return {
+      text: `I cancelled the “${plainName(value.name)}” watch. Watch ID ${value.watchId}.`,
+      blocked: false,
+      unsupported: [],
+    };
+  }
+  if (value.cancelled === false && value.reason === 'ambiguous' && Array.isArray(value.matches)) {
+    const choices = value.matches.slice(0, 5).flatMap((option) => {
+      const match = record(option);
+      return typeof match?.name === 'string' && typeof match.watchId === 'string'
+        ? [`- ${plainName(match.name)} (${match.watchId})`]
+        : [];
+    });
+    return {
+      text: ['Which watch should I cancel?', ...choices].join('\n'),
+      blocked: false,
+      unsupported: [],
+    };
+  }
+}
+
 export function enforceResponseContract(
   text: string,
   evidence: ActionEvidence[],
   opts?: ResponseContractOptions,
 ): ResponseContractResult {
-  const occasionCorrection = occasionCorrectionReply(opts?.admittedMutationText ?? '', evidence);
+  const watchCancellation = namedWatchCancellationReply(opts?.admittedMutationText ?? '', evidence);
+  if (watchCancellation) return watchCancellation;
+  const occasionCorrection =
+    contactAliasReply(opts?.admittedMutationText ?? '', evidence) ??
+    memoryForgetReply(opts?.admittedMutationText ?? '', evidence) ??
+    occasionCorrectionReply(opts?.admittedMutationText ?? '', evidence);
   if (occasionCorrection)
     return {
       text: occasionCorrection.text,

@@ -2358,6 +2358,32 @@ final class APIModelsTests: XCTestCase {
         XCTAssertEqual(items.first?.title, "Design review")
     }
 
+    func testWeeklyReviewUsesBriefingPresentation() throws {
+        let data: [String: JSONValue] = [
+            "kind": .string("briefing"),
+            "id": .string("weekly-demo"),
+            "review": .string("weekly"),
+            "date": .string("2026-03-30 to 2026-04-05"),
+            "lead": .string("Some care coverage could not be verified."),
+            "sections": .array([.object([
+                "type": .string("attention"),
+                "title": .string("Week-ahead logistics"),
+                "items": .array([.object([
+                    "title": .string("Child A · Early pickup"),
+                    "detail": .string("Tue, Mar 31, 12:30 PM."),
+                ])]),
+            ])]),
+        ]
+        let part = MessagePart(type: "data-card", data: .object(data))
+        guard case let .briefing(card)? = MessageResponseCard(part: part) else {
+            return XCTFail("Expected a weekly briefing card")
+        }
+        XCTAssertTrue(card.isWeeklyReview)
+        XCTAssertEqual(card.date, "2026-03-30 to 2026-04-05")
+        XCTAssertEqual(card.sections.count, 1)
+        XCTAssertTrue(MessageResponseCard.replacesProse([.briefing(card)]))
+    }
+
     func testExactServerCalendarAgendaFixtureAndLegacyBriefingContract() throws {
         let fixture = #"""
         [{"kind":"briefing","id":"calendar-agenda-0d260f9f2b24cdc75ebdcdd3","presentation":"calendar-agenda","title":"Agenda","date":"Friday, Oct 23, 2026 · PDT","timeZone":"America/Los_Angeles","lead":"13 events from Work.","sections":[{"type":"agenda","title":"Friday, Oct 23, 2026 · PDT","complete":true,"items":[{"id":"calendar-work:event-0","day":"All day","time":"All day · through Saturday, Oct 24, 2026","title":"Project review 1","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-0"}]},{"id":"calendar-work:event-1","day":"Timed","time":"8:25 AM – 9:25 AM","title":"A long project planning title with details that must wrap cleanly on narrow screens","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-1"}]},{"id":"calendar-work:event-2","day":"Timed","time":"8:50 AM – 9:50 AM","title":"Project review 3","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-2"}]},{"id":"calendar-work:event-3","day":"Timed","time":"9:15 AM – 10:15 AM","title":"Project review 4","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-3"}]},{"id":"calendar-work:event-4","day":"Timed","time":"9:40 AM – 10:40 AM","title":"Project review 5","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-4"}]},{"id":"calendar-work:event-5","day":"Timed","time":"10:05 AM – 11:05 AM","title":"Project review 6","note":"Needs response","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-5"}]},{"id":"calendar-work:event-6","day":"Timed","time":"10:30 AM – 11:30 AM","title":"Project review 7","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-6"}]},{"id":"calendar-work:event-7","day":"Timed","time":"10:55 AM – 11:55 AM","title":"Project review 8","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-7"}]},{"id":"calendar-work:event-8","day":"Timed","time":"11:20 AM – 12:20 PM","title":"Project review 9","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-8"}]},{"id":"calendar-work:event-9","day":"Timed","time":"11:45 AM – 12:45 PM","title":"Project review 10","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-9"}]},{"id":"calendar-work:event-10","day":"Timed","time":"12:10 PM – 1:10 PM","title":"Project review 11","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-10"}]},{"id":"calendar-work:event-11","day":"Timed","time":"12:35 PM – 1:35 PM","title":"Project review 12","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-11"}]},{"id":"calendar-work:event-12","day":"Timed","time":"1:00 PM – 2:00 PM","title":"Project review 13","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-12"}]}]},{"type":"attention","title":"21 possible overlaps","items":[{"title":"21 possible overlaps","detail":"Calendar overlap does not confirm attendance."}],"overlaps":[{"title":"Possible overlap: 8:50 AM – 9:25 AM","detail":"A long project planning title with details that must wrap cleanly on narrow screens · Project review 3. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 9:15 AM – 9:25 AM","detail":"A long project planning title with details that must wrap cleanly on narrow screens · Project review 4. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 9:15 AM – 9:50 AM","detail":"Project review 3 · Project review 4. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 9:40 AM – 9:50 AM","detail":"Project review 3 · Project review 5. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 9:40 AM – 10:15 AM","detail":"Project review 4 · Project review 5. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 10:05 AM – 10:15 AM","detail":"Project review 4 · Project review 6. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 10:05 AM – 10:40 AM","detail":"Project review 5 · Project review 6. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 10:30 AM – 10:40 AM","detail":"Project review 5 · Project review 7. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 10:30 AM – 11:05 AM","detail":"Project review 6 · Project review 7. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 10:55 AM – 11:05 AM","detail":"Project review 6 · Project review 8. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 10:55 AM – 11:30 AM","detail":"Project review 7 · Project review 8. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 11:20 AM – 11:30 AM","detail":"Project review 7 · Project review 9. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 11:20 AM – 11:55 AM","detail":"Project review 8 · Project review 9. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 11:45 AM – 11:55 AM","detail":"Project review 8 · Project review 10. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 11:45 AM – 12:20 PM","detail":"Project review 9 · Project review 10. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 12:10 PM – 12:20 PM","detail":"Project review 9 · Project review 11. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 12:10 PM – 12:45 PM","detail":"Project review 10 · Project review 11. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 12:35 PM – 12:45 PM","detail":"Project review 10 · Project review 12. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 12:35 PM – 1:10 PM","detail":"Project review 11 · Project review 12. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 1:00 PM – 1:10 PM","detail":"Project review 11 · Project review 13. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 1:00 PM – 1:35 PM","detail":"Project review 12 · Project review 13. Calendar overlap does not confirm attendance."}]}],"complete":true,"accompaniesProse":false}]
@@ -2468,6 +2494,39 @@ final class APIModelsTests: XCTestCase {
         XCTAssertEqual(items[0].meetingLink?.url, "http://meet.example/meeting")
     }
 
+    func testAgendaDecodesPhoneSyncAndScopedHouseholdSharingIndependently() throws {
+        func decode(link: String, action: String = "phone-calendar-sync") throws -> MessageResponseCard.BriefingCard {
+            try XCTUnwrap(MessageResponseCard.BriefingCard(data: [
+                "id": .string("synthetic-agenda"),
+                "presentation": .string("calendar-agenda"),
+                "lead": .string("Calendar coverage is incomplete."),
+                "compactCoverageAction": .string(action),
+                "householdCalendarLink": .string(link),
+            ]))
+        }
+
+        let endpoint = "https://assistant.example.test/api/household-calendar-sharing"
+        let agendaLink = endpoint + "?view=agenda&ref=fixture-reference"
+        let combined = try decode(link: agendaLink)
+        XCTAssertTrue(combined.offersPhoneCalendarSync)
+        XCTAssertEqual(combined.householdCalendarLink?.absoluteString, agendaLink)
+
+        for invalid in [
+            endpoint + "?view=briefing&ref=fixture-reference",
+            endpoint + "?view=agenda&ref=",
+            "http://assistant.example.test/api/household-calendar-sharing?view=agenda&ref=fixture-reference",
+            "https://assistant.example.test/settings?view=agenda&ref=fixture-reference",
+        ] {
+            let card = try decode(link: invalid)
+            XCTAssertTrue(card.offersPhoneCalendarSync, invalid)
+            XCTAssertNil(card.householdCalendarLink, invalid)
+        }
+
+        let householdOnly = try decode(link: agendaLink, action: "unrecognized")
+        XCTAssertFalse(householdOnly.offersPhoneCalendarSync)
+        XCTAssertEqual(householdOnly.householdCalendarLink?.absoluteString, agendaLink)
+    }
+
     func testBriefingAgendaFormatsInstantsInCardTimeZoneAndPreservesLegacyLabels() throws {
         let json = #"""
         {
@@ -2496,6 +2555,64 @@ final class APIModelsTests: XCTestCase {
         XCTAssertEqual(labels, ["10:30 AM – 11:45 AM", "11:30 AM", "9:00 AM", "All day · through November 19"])
         XCTAssertEqual(items.map(\.timeCategory), [.timed, .timed, .timed, .allDay])
         XCTAssertEqual(items[0].localTimeLabel(timeZone: nil), "18:30–19:45 UTC")
+    }
+
+    func testBriefingAgendaUsesTrustedOwnerZoneWhenSavedCardZoneIsMissing() throws {
+        let json = #"""
+        {
+          "id":"boundary-agenda","sections":[{"type":"agenda","title":"Agenda","items":[
+            {"day":"Timed","title":"Overnight fixture","time":"07:45–08:15 UTC",
+             "start":"2026-11-19T07:45:00Z","end":"2026-11-19T08:15:00Z"},
+            {"day":"Timed","title":"Fall-back fixture","time":"07:45–09:15 UTC",
+             "start":"2026-11-01T07:45:00Z","end":"2026-11-01T09:15:00Z"},
+            {"day":"Timed","title":"Spring-forward fixture","time":"09:45–10:15 UTC",
+             "start":"2026-03-08T09:45:00Z","end":"2026-03-08T10:15:00Z"},
+            {"day":"All day","title":"All-day fixture","time":"All day · through November 19",
+             "start":"2026-11-19T07:45:00Z"},
+            {"day":"Timed","title":"Label-only fixture","time":"9:00 AM"}
+          ]}]
+        }
+        """#
+        let locale = Locale(identifier: "en_US_POSIX")
+        let data = try JSONDecoder().decode([String: JSONValue].self, from: Data(json.utf8))
+        let ownerZone = "America/Los_Angeles"
+        let ownerLabels = [
+            "Nov 18, 2026 at 11:45 PM – Nov 19, 2026 at 12:15 AM",
+            "12:45 AM – 1:15 AM",
+            "1:45 AM – 3:15 AM",
+            "All day · through November 19",
+            "9:00 AM",
+        ]
+        let storedLabels = ["07:45–08:15 UTC", "07:45–09:15 UTC", "09:45–10:15 UTC",
+                            "All day · through November 19", "9:00 AM"]
+
+        for presentation in [nil, MessageResponseCard.BriefingCard.Presentation.calendarAgenda] {
+            var payload = data
+            payload["presentation"] = presentation.map { .string($0.rawValue) }
+            func labels(cardZone: String?, ownerZone: String?) throws -> [String] {
+                var fixture = payload
+                fixture["timeZone"] = cardZone.map { .string($0) }
+                let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: fixture))
+                XCTAssertEqual(card.presentation, presentation)
+                guard case let .agenda(_, _, _, items)? = card.sections.first else {
+                    XCTFail("Expected briefing agenda items")
+                    return []
+                }
+                return items.map {
+                    card.agendaTimeLabel(for: $0, ownerTimeZoneID: ownerZone, locale: locale)
+                        .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+                }
+            }
+
+            XCTAssertEqual(try labels(cardZone: nil, ownerZone: ownerZone), ownerLabels)
+            XCTAssertEqual(try labels(cardZone: "Not/AZone", ownerZone: ownerZone), ownerLabels)
+            XCTAssertEqual(try labels(cardZone: ownerZone, ownerZone: nil), ownerLabels)
+            XCTAssertEqual(try labels(cardZone: "Asia/Tokyo", ownerZone: ownerZone),
+                           ["4:45 PM – 5:15 PM", "4:45 PM – 6:15 PM", "6:45 PM – 7:15 PM",
+                            "All day · through November 19", "9:00 AM"])
+            XCTAssertEqual(try labels(cardZone: nil, ownerZone: nil), storedLabels)
+            XCTAssertEqual(try labels(cardZone: nil, ownerZone: "Not/AZone"), storedLabels)
+        }
     }
 
     func testCalendarAgendaUnknownDayMarkerNeverMasqueradesAsTimed() throws {

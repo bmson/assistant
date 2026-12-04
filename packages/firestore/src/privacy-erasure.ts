@@ -7,9 +7,11 @@ import type {
 } from '@assistant/persistence';
 import {
   emailAttachmentCustodyCleanupIntentId,
+  erasedHouseholdCalendarConsent,
   notificationDashboardMessageId,
   ownerEditorPrivacyDigest,
   parseOwnerEditorEpochCursor,
+  schoolDeadlineReconciliationKey,
 } from '@assistant/persistence';
 import {
   type DocumentSnapshot,
@@ -198,7 +200,15 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
       )
         throw new Error('Privacy erasure owner changed');
       const ambientRef = this.store.doc('ambientSnapshots', agentId);
-      const [jobSnapshot, card, ambient] = await tx.getAll(jobRef, cardRef, ambientRef);
+      const consentPreviewRef = this.store.doc('householdCalendarConsents', agentId);
+      const consentPreview = await tx.get(consentPreviewRef);
+      const consent = this.store.doc('householdCalendarConsentRecords', agentId);
+      const [jobSnapshot, card, ambient, currentConsent] = await tx.getAll(
+        jobRef,
+        cardRef,
+        ambientRef,
+        consent,
+      );
       const epochRef = this.store.doc('maintenanceCursors', `owner-editor-epoch:${agentId}`);
       const epochSnapshot = await tx.get(epochRef);
       if (card?.exists && card.get('agentId') !== agentId)
@@ -234,6 +244,9 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
       const owner = ownerQuery.docs[0];
       if (owner?.get('homeWeather') != null) tx.update(owner.ref, { homeWeather: null });
       if (ambient?.get('agentId') === agentId && ambient.get('sources.home')) tx.delete(ambientRef);
+      const reset = erasedHouseholdCalendarConsent(currentConsent?.get('state.recoveryEpoch'));
+      tx.set(consent, encodeRecord({ agentId, state: reset }));
+      if (consentPreview.exists) tx.set(consentPreviewRef, encodeRecord(reset));
       tx.set(jobRef, encodeRecord({ ...job, updatedAt: now }));
       tx.set(cardRef, encodeRecord({ agentId, content: '', compiledAt: now, invalidatedAt: now }));
       return job;
@@ -1450,6 +1463,13 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
     await this.deleteOwned(agentId, job.generation, 'watchFireEffects');
     await this.deleteOwned(agentId, job.generation, 'watchFires');
     await this.deleteOwned(agentId, job.generation, 'signals');
+    await this.deleteOwned(agentId, job.generation, 'googleHouseholdAttribution');
+    await this.deleteOwned(agentId, job.generation, 'schoolRhythms');
+    await this.deleteOwned(agentId, job.generation, 'weeklyCarePlans');
+    await this.store.db.runTransaction(async (tx) => {
+      await this.activeJob(tx, agentId, job.generation);
+      tx.delete(this.store.doc('maintenanceCursors', schoolDeadlineReconciliationKey(agentId)));
+    });
     await this.store.db.runTransaction(async (tx) => {
       await this.activeJob(tx, agentId, job.generation);
       const handoff = await tx.get(this.store.doc('householdHandoffs', agentId));

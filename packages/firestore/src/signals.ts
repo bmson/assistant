@@ -1,14 +1,23 @@
 import {
+  emailIngestReadable,
+  INVITATION_REMINDER_LIMIT,
+  type InvitationReminder,
+  type InvitationReminderSlot,
+  invitationReminderFromSource,
+  invitationReminderReceiptId,
+  invitationReminderRootId,
+  ownerLocalDay,
   parseSignal,
   planSignalWrite,
   prepareBillSignal,
   type Records,
   type Signal,
+  type SignalQuery,
   type SignalRepository,
   signalQueryTimes,
   signalsValidAt,
 } from '@assistant/persistence';
-import type { DocumentSnapshot } from '@google-cloud/firestore';
+import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import {
   assertPrivacyErasureFenceUnchanged,
   assertPrivacyErasureInactiveInTransaction,
@@ -55,20 +64,170 @@ export function createFirestoreSignalRepository(store: InstallationStore): Signa
       return row;
     },
     async list(query) {
-      const { from, to, asOf } = signalQueryTimes(query);
       const fence = await readPrivacyErasureFence(store, query.agentId);
-      let scoped = store.collection('signals').where('agentId', '==', query.agentId);
-      if (query.kind !== undefined) scoped = scoped.where('kind', '==', query.kind);
-      if (query.personId !== undefined)
-        scoped = scoped.where('subjectPersonIds', 'array-contains', query.personId);
-      if (from !== undefined && to !== undefined)
-        scoped = scoped.where('at', '>=', from).where('at', '<', to);
-      const rows = await scoped.orderBy('at').get();
+      const rows = await listFirestoreSignals(store, query);
       await assertPrivacyErasureFenceUnchanged(store, query.agentId, fence);
-      return signalsValidAt(
-        rows.docs.flatMap((doc) => readSignal(doc, query.agentId) ?? []),
-        asOf,
-      );
+      return rows;
     },
   };
+}
+
+/** Use the admission transaction when rechecking the matched revision. */
+export async function listFirestoreSignals(
+  store: InstallationStore,
+  query: SignalQuery,
+  tx?: Transaction,
+) {
+  const { from, to, asOf } = signalQueryTimes(query);
+  let scoped = store.collection('signals').where('agentId', '==', query.agentId);
+  if (query.kind !== undefined) scoped = scoped.where('kind', '==', query.kind);
+  if (query.personId !== undefined)
+    scoped = scoped.where('subjectPersonIds', 'array-contains', query.personId);
+  if (from !== undefined && to !== undefined)
+    scoped = scoped.where('at', '>=', from).where('at', '<', to);
+  const ordered = scoped.orderBy('at');
+  const rows = await (tx ? tx.get(ordered) : ordered.get());
+  return signalsValidAt(
+    rows.docs.flatMap((doc) => readSignal(doc, query.agentId) ?? []),
+    asOf,
+  );
+}
+
+export async function readFirestoreRenewalSource(
+  store: InstallationStore,
+  agentId: string,
+  id: string,
+  tx?: Transaction,
+) {
+  const ref = store.doc('messages', id);
+  const message = await (tx ? tx.get(ref) : ref.get());
+  const conversationId = message.get('conversationId');
+  const channelMessageId = message.get('channelMessageId');
+  if (
+    message.get('id') !== id ||
+    message.get('hiddenAt') != null ||
+    typeof conversationId !== 'string' ||
+    typeof channelMessageId !== 'string'
+  )
+    return null;
+  const conversationRef = store.doc('conversations', conversationId);
+  const ingestQuery = store
+    .collection('emailIngest')
+    .where('agentId', '==', agentId)
+    .where('channelMessageId', '==', channelMessageId)
+    .limit(2);
+  const [conversation, ingests] = await Promise.all([
+    tx ? tx.get(conversationRef) : conversationRef.get(),
+    tx ? tx.get(ingestQuery) : ingestQuery.get(),
+  ]);
+  if (conversation.get('agentId') !== agentId || ingests.size !== 1) return null;
+  const source = decodeRecord<Records['emailIngest']>(ingests.docs[0]?.data());
+  return source.admittedSourceId === id &&
+    source.admittedSourceKind === 'message' &&
+    source.ingestMode === 'direct' &&
+    source.authenticated &&
+    (source.contentTrust === 'owner' || source.contentTrust === 'known') &&
+    emailIngestReadable(source) &&
+    source.providerMessageId &&
+    channelMessageId === `gmail:${source.providerMessageId}`
+    ? {
+        agentId,
+        id,
+        issuer: source.fromEmail.toLowerCase(),
+        providerMessageId: source.providerMessageId,
+      }
+    : null;
+}
+
+export async function readFirestoreInvitationReminder(
+  tx: Transaction,
+  store: InstallationStore,
+  owner: { id: string; email: string; timezone: string },
+  slot: InvitationReminderSlot,
+  now: Date,
+  signalId: string,
+): Promise<InvitationReminder | null> {
+  const signal = readSignal(await tx.get(store.doc('signals', signalId)), owner.id);
+  if (
+    signal?.kind !== 'invitation' ||
+    signal.validTo !== null ||
+    signal.responseStatus !== 'awaiting'
+  )
+    return null;
+  const [rootDoc, sources] = await Promise.all([
+    tx.get(store.doc('signals', invitationReminderRootId(signal))),
+    tx.get(
+      store
+        .collection('emailIngest')
+        .where('agentId', '==', owner.id)
+        .where('admittedSourceId', '==', signal.sourceRefs[0].id)
+        .limit(2),
+    ),
+  ]);
+  const root = readSignal(rootDoc, owner.id);
+  const source =
+    sources.size === 1 ? decodeRecord<Records['emailIngest']>(sources.docs[0]?.data()) : null;
+  if (root?.kind !== 'invitation' || !source) return null;
+  const candidate = invitationReminderFromSource(signal, root, source, owner, slot, now);
+  if (!candidate) return null;
+  const visible = source.admittedSourceKind === 'message';
+  const canonical = await tx.get(
+    store.doc(visible ? 'messages' : 'emailObserverSources', signal.sourceRefs[0].id),
+  );
+  if (
+    !canonical.exists ||
+    canonical.get('channelMessageId') !== source.channelMessageId ||
+    (visible && canonical.get('hiddenAt') != null)
+  )
+    return null;
+  const conversationId = canonical.get('conversationId');
+  const sourceOwner = visible
+    ? typeof conversationId === 'string' &&
+      (await tx.get(store.doc('conversations', conversationId))).get('agentId')
+    : canonical.get('agentId');
+  if (sourceOwner !== owner.id) return null;
+  const prior = await tx.get(
+    store.doc(
+      'commitmentDigestMentions',
+      invitationReminderReceiptId(owner.id, candidate.momentKey),
+    ),
+  );
+  return prior.exists ? null : candidate;
+}
+
+export async function readFirestoreInvitationReminders(
+  store: InstallationStore,
+  owner: { id: string; email: string; timezone: string },
+  slot: InvitationReminderSlot,
+  now: Date,
+): Promise<InvitationReminder[]> {
+  return store.db.runTransaction(async (tx) => {
+    await assertPrivacyErasureInactiveInTransaction(tx, store, owner.id);
+    const signalsToCheck = await tx.get(
+      store
+        .collection('signals')
+        .where('agentId', '==', owner.id)
+        .where('kind', '==', 'invitation')
+        .where('at', '>=', `${ownerLocalDay(owner.timezone, now)}T00:00:00.000Z`)
+        .orderBy('at')
+        .limit(101),
+    );
+    if (signalsToCheck.size > 100) return [];
+    const reminders: InvitationReminder[] = [];
+    for (const doc of signalsToCheck.docs) {
+      const signal = readSignal(doc, owner.id);
+      if (!signal) continue;
+      const candidate = await readFirestoreInvitationReminder(
+        tx,
+        store,
+        owner,
+        slot,
+        now,
+        signal.id,
+      );
+      if (candidate) reminders.push(candidate);
+      if (reminders.length === INVITATION_REMINDER_LIMIT) break;
+    }
+    return reminders;
+  });
 }

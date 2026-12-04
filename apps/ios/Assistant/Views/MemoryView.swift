@@ -1361,6 +1361,11 @@ struct PersonEditor: View {
     @State private var isSaving = false
     @State private var saveError: String?
     @State private var requiresFreshReview = false
+    @State private var householdSetup: GoogleHouseholdRolesSetup?
+    @State private var householdRoleDraft: GoogleHouseholdRole?
+    @State private var householdRoleSaving = false
+    @State private var householdRoleStatus: String?
+    @State private var hasSchoolRhythm = false
 
     init(person: WorkspacePerson?) {
         personId = person?.id
@@ -1406,7 +1411,50 @@ struct PersonEditor: View {
                         .lineLimit(2...5)
                 }
             }
+            if let personId, let householdSetup {
+                let saved = householdSetup.roles.first { $0.contactId == personId }?.role
+                let eligible = householdSetup.eligible.first { $0.id == personId }
+                if saved != nil || eligible != nil {
+                    Section("Household role") {
+                        Text(householdSetup.accountEmail)
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        Picker("Role in household planning", selection: $householdRoleDraft) {
+                            Text("None").tag(nil as GoogleHouseholdRole?)
+                            if let eligible {
+                                ForEach(GoogleHouseholdRole.allCases.filter { ($0 == .owner) == eligible.isOwner }, id: \.self) { role in
+                                    Text(role.label).tag(Optional(role))
+                                }
+                            } else if let saved {
+                                Text(saved.label).tag(Optional(saved))
+                            }
+                        }
+                        .disabled(householdRoleSaving || isSaving)
+                        Text("This role applies to household planning for this Calendar connection. Driving and calendar sharing have separate settings.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        Button(householdRoleDraft == nil ? "Remove household role" : "Save household role") {
+                            Task { await saveHouseholdRole(personId, setup: householdSetup) }
+                        }
+                        .disabled(householdRoleSaving || isSaving || householdRoleDraft == saved)
+                    }
+                } else {
+                    Section("Household role") {
+                        Text("Save this person’s identity in People before confirming a household role.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let personId, hasSchoolRhythm || householdSetup?.roles.contains(
+                where: { $0.contactId == personId && $0.role == .child }
+            ) == true {
+                Section {
+                    NavigationLink("School and care") { SchoolRhythmEditor(childId: personId) }
+                }
+            }
+            if let householdRoleStatus {
+                Section { Text(householdRoleStatus).font(.subheadline) }
+            }
         }
+        .task(id: model.activityConnectionVersion) { await loadHouseholdRole() }
         .navigationTitle(personId == nil ? "Add person" : "Edit person")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -1421,6 +1469,44 @@ struct PersonEditor: View {
                             (personId != nil && (!hasDisplayedIdentityRevision || requiresFreshReview))
                     )
             }
+        }
+    }
+
+    private func loadHouseholdRole() async {
+        householdSetup = nil
+        hasSchoolRhythm = false
+        guard let personId, let context = model.googleCalendarRequestContext() else { return }
+        let setup = try? await context.client.googleHouseholdRoles()
+        guard !Task.isCancelled, model.googleCalendarConnectionIsCurrent(context) else { return }
+        householdSetup = setup
+        householdRoleDraft = setup?.roles.first { $0.contactId == personId }?.role
+        if householdRoleDraft == .child {
+            hasSchoolRhythm = true
+        } else if let school = try? await context.client.schoolRhythm(childId: personId),
+                  !Task.isCancelled, model.googleCalendarConnectionIsCurrent(context) {
+            hasSchoolRhythm = school.settings != nil
+        }
+    }
+
+    private func saveHouseholdRole(_ personId: String, setup: GoogleHouseholdRolesSetup) async {
+        guard !householdRoleSaving, let context = model.googleCalendarRequestContext() else { return }
+        householdRoleSaving = true
+        householdRoleStatus = nil
+        defer { householdRoleSaving = false }
+        let role = householdRoleDraft
+        do {
+            let saved = try await context.client.saveGoogleHouseholdRole(.init(
+                connectionId: setup.connectionId, revision: setup.revision, contactId: personId, role: role
+            ))
+            guard !Task.isCancelled, model.googleCalendarConnectionIsCurrent(context) else { return }
+            householdSetup = saved
+            householdRoleDraft = saved.roles.first { $0.contactId == personId }?.role
+            if householdRoleDraft == .child { hasSchoolRhythm = true }
+            householdRoleStatus = role == nil ? "Household role removed." : "Household role saved."
+        } catch {
+            guard !Task.isCancelled, model.googleCalendarConnectionIsCurrent(context) else { return }
+            await loadHouseholdRole()
+            householdRoleStatus = "The change couldn’t be confirmed. Review the saved role before trying again."
         }
     }
 

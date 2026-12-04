@@ -3,6 +3,7 @@ import type { GoalSessionState } from './goals.js';
 import type { Records } from './records.js';
 import { reminderScheduleTemplate } from './reminders.js';
 import type { TaskCreateInput, TaskCreateResult } from './task-creation.js';
+import { isCareLeadSchedule, isWeeklyReviewSchedule } from './weekly-review.js';
 
 export type ScheduleRecord = Records['schedules'];
 export interface ScheduleCreateInput {
@@ -24,7 +25,12 @@ export interface ScheduleOccurrence {
   goalGuard?: GoalOccurrenceGuard;
   now: Date;
   /** Early wake briefs must supply an unchanged snapshot just like ordinary firings. */
-  mode: 'due' | 'early' | 'rebase-missed-briefing';
+  mode:
+    | 'due'
+    | 'early'
+    | 'rebase-missed-briefing'
+    | 'rebase-missed-weekly-review'
+    | 'rebase-missed-care-lead';
   nextRunAt: Date | null;
   enabled: boolean;
   /** Null advances a skipped/disabled job without creating work. */
@@ -142,17 +148,22 @@ export function validateScheduleCreate(input: ScheduleCreateInput): void {
 export function occurrenceIsCurrent(current: ScheduleRecord, input: ScheduleOccurrence): boolean {
   scheduleTime(input.now);
   if (input.nextRunAt !== null) scheduleTime(input.nextRunAt);
-  if (input.mode === 'rebase-missed-briefing') {
+  if (
+    input.mode === 'rebase-missed-briefing' ||
+    input.mode === 'rebase-missed-weekly-review' ||
+    input.mode === 'rebase-missed-care-lead'
+  ) {
     const job = (current.taskTemplate as { job?: unknown } | null)?.job;
-    if (
-      current.name !== DAILY_BRIEFING ||
-      job !== 'briefing.compose' ||
-      input.task ||
-      input.goalGuard ||
-      !input.enabled ||
-      !input.nextRunAt
-    )
-      throw new Error('Only an unfired daily briefing can advance its missed slot');
+    const eligible =
+      input.mode === 'rebase-missed-weekly-review'
+        ? isWeeklyReviewSchedule(current) &&
+          input.nextRunAt !== null &&
+          input.nextRunAt <= input.now
+        : input.mode === 'rebase-missed-care-lead'
+          ? isCareLeadSchedule(current) && input.nextRunAt !== null && input.nextRunAt <= input.now
+          : current.name === DAILY_BRIEFING && job === 'briefing.compose';
+    if (!eligible || input.task || input.goalGuard || !input.enabled || !input.nextRunAt)
+      throw new Error('Schedule does not support this missed-slot rebase');
     return (
       scheduleMatches(current, input.expected) &&
       scheduleCanRun(current) &&
@@ -240,3 +251,20 @@ export function goalOccurrenceIsCurrent(
     throw new Error('Invalid stalled task supersession');
   return true;
 }
+
+export const TOMORROW_CHECK_SCHEDULE = {
+  name: 'tomorrow-check',
+  cron: '30 19 * * *',
+  taskTemplate: {
+    type: 'scheduled',
+    budgetUsdLimit: '0.10',
+    instruction:
+      "Do a short look-ahead at TOMORROW for the owner while there is still time to react tonight. Check: (1) tomorrow's events across every calendar you can read (calendar.list_events) — flag anything unexpected for the day of week: a school day with no school, a holiday or closure, a cancelled recurring event, an unusual gap or a conflict; (2) recent email (gmail.search newer_than:2d) for anything that names tomorrow or the next few days — a deadline, a form due, a pickup, a booking — that is NOT already on the calendar; (3) the ambient weather block when tomorrow involves outdoor plans. If something is genuinely worth knowing tonight, send ONE concise heads-up via owner.notify with ping=true: what it is, which day it concerns, and the sensible next step. Most evenings tomorrow is routine — then send nothing and finish with an empty reply; no message is the right answer when there is nothing to say.",
+  },
+} as const;
+
+export const WEATHER_IMPACT_EVENING_SCHEDULE = {
+  name: 'weather-impact-evening',
+  cron: '30 19 * * *',
+  taskTemplate: { type: 'scheduled', budgetUsdLimit: '0.00', job: 'weather-impact.evening' },
+} as const;

@@ -1,9 +1,11 @@
 import {
   createPostgresAuditInvestigationRepository,
+  createPostgresExecutionContextRepository,
   createPostgresMessageRepository,
   createPostgresSelfRepairRepository,
   createPostgresTaskRepository,
   type Db,
+  readPostgresSavedBriefing,
   type ScheduleRow,
   schedules,
   type TaskRow,
@@ -12,12 +14,18 @@ import type {
   DocumentExtractionRepository,
   EmailThreadHeadReader,
   ExecutionPersistence,
+  HouseholdCalendarConsumerLink,
   ImportJobRepository,
   ReminderEventDependency,
 } from '@assistant/persistence';
 import { repairNoticeNeedsOwner } from '@assistant/persistence';
 import { and, eq, sql } from 'drizzle-orm';
-import { getOrCreateNotificationsConversation, persistMessage } from '../chat.js';
+import {
+  getOrCreateNotificationsConversation,
+  ownerNoticeObservationFence,
+  persistMessage,
+  postOwnerNoticeWithDecisionFence,
+} from '../chat.js';
 import { loadConfig } from '../config.js';
 import type { ModelRouter } from '../model-router/router.js';
 import { curiositySummary, runCuriosity } from '../proactive/curiosity.js';
@@ -34,12 +42,14 @@ import { fetchScoreboard, leagueByKey, type ScoreboardGame } from '../sports/ind
 import { runAnomalyScan } from '../workflow/anomaly.js';
 import {
   type BriefingCalendarReader,
+  type BriefingHouseholdAgendaReader,
   briefingSummary,
   type CalendarEventReader,
   runBriefing,
 } from '../workflow/briefing.js';
 import { runDream } from '../workflow/dream.js';
 import { runAssistantHealthMonitor } from '../workflow/health-monitor.js';
+import type { HouseholdHandoffReader } from '../workflow/household-conflict.js';
 import { runSelfImprove } from '../workflow/improve.js';
 import type {
   OutdoorCalendarReader,
@@ -51,6 +61,7 @@ import { createRepairPatchReviewer } from '../workflow/repair-review.js';
 import { runSelfMaintenance } from '../workflow/self-maintenance.js';
 import { type RepairRepositoryReader, runRepairCycle } from '../workflow/self-repair.js';
 import { runWatchSuggest } from '../workflow/watch-suggest.js';
+import { runWeatherImpactEvening } from '../workflow/weather-impact.js';
 import { refreshAmbientSnapshot } from './ambient.js';
 import { extractCommitments, maintainCommitments } from './commitments.js';
 import { runMemoryConsolidation } from './consolidation.js';
@@ -105,6 +116,9 @@ export type CodeJobName =
   | 'email.extract'
   | 'reminder.notify'
   | 'briefing.compose'
+  | 'weather-impact.evening'
+  | 'renewal.digest'
+  | 'weekly-review.compose'
   | 'memory.consolidate'
   | 'memory.sweep_loops'
   | 'memory.graph_sync'
@@ -131,6 +145,9 @@ const CODE_JOBS: ReadonlySet<string> = new Set([
   'email.extract',
   'reminder.notify',
   'briefing.compose',
+  'weather-impact.evening',
+  'renewal.digest',
+  'weekly-review.compose',
   'memory.consolidate',
   'memory.sweep_loops',
   'memory.graph_sync',
@@ -159,6 +176,10 @@ const CODE_JOBS: ReadonlySet<string> = new Set([
  * task rows, and a manually queued job completes without provider work.
  */
 export function isCodeJobEnabled(job: string): boolean {
+  if (job === 'weather-impact.evening') {
+    const config = loadConfig();
+    return config.PROACTIVE_WEATHER_IMPACT_ENABLED && config.GOOGLE_OUTDOOR_EVENT_FORECASTS_ENABLED;
+  }
   if (job === 'self.repair') return loadConfig().SELF_REPAIR_ENABLED;
   // Everything that reads or writes the knowledge graph rides the same switch —
   // curiosity included, since a graph that is turned off has no gaps to ask
@@ -182,6 +203,9 @@ const FIRESTORE_PORTABLE_CODE_JOBS: ReadonlySet<string> = new Set([
   'memory.consolidate',
   'memory.graph_sync',
   'briefing.compose',
+  'weather-impact.evening',
+  'renewal.digest',
+  'weekly-review.compose',
   'chat.segment',
   'ambient.refresh',
   'health.monitor',
@@ -263,6 +287,9 @@ export async function runCodeJob(
     thanksgivingPackSources?: ThanksgivingPackSources;
     outdoorCalendarReader?: OutdoorCalendarReader;
     outdoorVenue?: OutdoorVenueDependencies;
+    householdCalendarLink?: HouseholdCalendarConsumerLink;
+    householdAgendaReader?: BriefingHouseholdAgendaReader;
+    householdHandoffReader?: HouseholdHandoffReader;
     calendarEventReader?: CalendarEventReader;
     emailThreadReader?: EmailThreadHeadReader;
     calendarCancellationEnabled?: boolean;
@@ -280,6 +307,8 @@ export async function runCodeJob(
     importJobRepository?: ImportJobRepository;
     heartbeat?: () => Promise<void>;
     repairRepositoryReader?: RepairRepositoryReader;
+    renewalDigestJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
+    weeklyReviewJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
     /**
      * Supplied by the composition root: returns a completion summary when the
      * module owning this job is not installed. A job queued before its module
@@ -627,12 +656,52 @@ export async function runCodeJob(
         pulseCompleted: true,
       };
     }
+    case 'weather-impact.evening': {
+      if (!isCodeJobEnabled(job)) return { done: true, summary: 'Weather impact: disabled' };
+      await deps.heartbeat?.();
+      const notices = deps.persistence?.ownerNotices;
+      if (deps.persistence?.driver === 'firestore' && !notices)
+        throw new Error('Weather impact owner notice storage is unavailable');
+      const noticeStore = notices ?? deps.db;
+      const summary = await runWeatherImpactEvening(
+        {
+          executionContext:
+            deps.persistence?.executionContext ?? createPostgresExecutionContextRepository(deps.db),
+          outdoorCalendarReader: deps.outdoorCalendarReader,
+          outdoorVenue: deps.outdoorVenue,
+          notices: {
+            observationFence: (agentId) => ownerNoticeObservationFence(noticeStore, agentId),
+            readBriefingPublication: (agentId, taskId) => {
+              if (!notices) return readPostgresSavedBriefing(deps.db, agentId, taskId);
+              if (!notices.readBriefingPublication)
+                throw new Error('Weather impact readback is unavailable');
+              return notices.readBriefingPublication(agentId, taskId);
+            },
+            postWithDecisionFence: (input) => postOwnerNoticeWithDecisionFence(noticeStore, input),
+          },
+        },
+        task,
+      );
+      return { done: true, summary };
+    }
+    case 'renewal.digest': {
+      await deps.heartbeat?.();
+      return deps.renewalDigestJob
+        ? deps.renewalDigestJob(task)
+        : { done: true, summary: 'Renewal digest unavailable' };
+    }
+    case 'weekly-review.compose': {
+      await deps.heartbeat?.();
+      if (!deps.weeklyReviewJob) throw new Error('Weekly review job is unavailable');
+      return deps.weeklyReviewJob(task);
+    }
     case 'briefing.compose': {
       await deps.heartbeat?.();
       const result = await runBriefing(deps, {
         taskId: task.id,
         agentId: task.agentId,
         trigger: task.trigger,
+        weatherImpact: isCodeJobEnabled('weather-impact.evening'),
       });
       return { done: true, summary: briefingSummary(result), briefingOutcome: result.outcome };
     }
