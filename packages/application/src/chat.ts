@@ -469,9 +469,8 @@ async function projectPrivateGiftCards(
             ? { ...part, data: { ...part.data, sections: [...part.data.sections, ...sections] } }
             : part,
         );
-      } else {
-        parts = parts.filter((part) => part?.birthdayGiftPlan !== true);
       }
+      if (!idea) parts = parts.filter((part) => part?.birthdayGiftPlan !== true);
       if (!idea && !row.text.trim()) {
         parts = parts.filter(
           (part) =>
