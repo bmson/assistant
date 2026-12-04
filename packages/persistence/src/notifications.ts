@@ -1,4 +1,5 @@
 import type { BirthdayGiftReference, BirthdayGiftTarget } from './birthday-gift-idea.js';
+import type { MorningCommitment } from './briefing.js';
 import type { BriefingDelivery } from './briefing-delivery.js';
 import type { GroundedBill, GroundedBillWindow } from './grounded-bill.js';
 import type { HouseholdHandoffPublication } from './household-handoff.js';
@@ -29,7 +30,7 @@ export interface OwnerNoticeRepository {
   readBriefingPublication?(
     agentId: string,
     taskId: string,
-  ): Promise<{ conversationId: string; messageId: string } | null>;
+  ): Promise<{ conversationId: string; messageId: string; morningStackCount?: number } | null>;
   readBirthdayGift?(
     agentId: string,
     target: BirthdayGiftTarget,
@@ -66,6 +67,7 @@ export interface OwnerNoticeDecisionFenceInput {
   requiredSuggestionSourceRefs: readonly string[];
   schoolDeadlines?: SchoolDeadlinePublication;
   deliveries?: readonly BriefingDelivery[];
+  morningCommitments?: readonly MorningCommitment[];
   birthdayGift?: BirthdayGiftReference;
   groundedBill?: { bill: GroundedBill; window: GroundedBillWindow };
   invitationReminders?: { slot: InvitationReminderSlot; items: readonly InvitationReminder[] };
@@ -79,6 +81,7 @@ export type OwnerNoticeDecisionFenceResult =
       conversationId: string;
       messageId?: string;
       replayed?: boolean;
+      morningStackCount?: number;
       householdHandoffPublished?: boolean;
     }
   | {
@@ -88,6 +91,7 @@ export type OwnerNoticeDecisionFenceResult =
       inactiveSuggestionSourceRefs: string[];
       inactiveSchoolDeadlineIds?: string[];
       inactiveDeliveryKeys?: string[];
+      inactiveMorningCommitmentIds?: string[];
       inactiveGroundedBill?: true;
       inactiveSecurityIncidents: Array<{ incidentId: string; revision: number }>;
     };

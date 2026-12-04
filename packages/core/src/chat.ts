@@ -61,6 +61,8 @@ import {
   INVITATION_REMINDER_LIMIT,
   invitationReminderReceiptId,
   invitationReminderWindowOpen,
+  morningCommitmentIsCurrent,
+  morningCommitmentSourceIds,
   parseSignal,
   sameBirthdayGift,
   sameBriefingDelivery,
@@ -1075,6 +1077,47 @@ export async function postOwnerNoticeWithDecisionFence(
             ),
           )
       : [];
+    const inactiveMorningCommitmentIds: string[] = [];
+    for (const expected of input.morningCommitments ?? []) {
+      const [current] = await tx
+        .select()
+        .from(commitments)
+        .where(and(eq(commitments.id, expected.id), eq(commitments.agentId, input.agentId)))
+        .for('share');
+      const [conversation] = await tx
+        .select()
+        .from(conversations)
+        .where(
+          and(
+            eq(conversations.id, expected.conversationId),
+            eq(conversations.agentId, input.agentId),
+          ),
+        )
+        .for('share');
+      const sourceIds = morningCommitmentSourceIds(expected);
+      const source =
+        conversation && sourceIds.length
+          ? await tx
+              .select()
+              .from(messages)
+              .where(
+                and(inArray(messages.id, sourceIds), eq(messages.conversationId, conversation.id)),
+              )
+              .for('share')
+          : [];
+      if (
+        !morningCommitmentIsCurrent({
+          expected,
+          current,
+          conversation,
+          messages: source,
+          agentId: input.agentId,
+          now: new Date(),
+        })
+      ) {
+        inactiveMorningCommitmentIds.push(expected.id);
+      }
+    }
     const grounded = input.groundedBill;
     let inactiveGroundedBill = false;
     if (grounded) {
@@ -1129,6 +1172,7 @@ export async function postOwnerNoticeWithDecisionFence(
       inactiveSecurityIncidents.length ||
       inactiveDeliveryKeys.length ||
       inactiveSchool.length ||
+      inactiveMorningCommitmentIds.length ||
       inactiveBirthdayGift ||
       inactiveGroundedBill ||
       inactiveInvitationReminderKeys.length
@@ -1141,6 +1185,7 @@ export async function postOwnerNoticeWithDecisionFence(
         inactiveSchoolDeadlineIds: inactiveSchool,
         inactiveSecurityIncidents,
         ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
+        ...(inactiveMorningCommitmentIds.length ? { inactiveMorningCommitmentIds } : {}),
         ...(inactiveGroundedBill ? { inactiveGroundedBill: true } : {}),
       } as const;
 

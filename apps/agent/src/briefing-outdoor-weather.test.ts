@@ -357,7 +357,16 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(removed).toHaveProperty('snapshot');
       }
       const privateKey = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
-      const early = { ...timed('early', EARLY, 4), iCalUID: 'fixture-harbor', location: HARBOR };
+      const early = {
+        ...timed('early', EARLY, 4),
+        iCalUID: 'fixture-harbor',
+        location: HARBOR,
+        // Give the lead a legitimate selected card only in the scenario that withdraws
+        // forecast authority during drafting. Routine briefing context stays out of the model.
+        ...(scenario === 'permission-in-model'
+          ? { status: 'confirmed', organizer: { email: 'organizer@market.example.test' } }
+          : {}),
+      };
       const late = {
         ...timed('late', LATE, 51.25),
         description: '<p>Meet in the open-air courtyard.</p>',
@@ -762,7 +771,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
           scenario === 'same-task-replay' ||
           scenario === 'removed';
         const points = forecasts.map(({ point }) => point).sort();
-        expect(ordinaryDetails.sort()).toEqual(['main', 'mirror']);
+        const draftsLead = scenario === 'permission-in-model';
+        expect(ordinaryDetails.sort()).toEqual(
+          draftsLead ? ['main', 'main', 'mirror', 'mirror'] : ['main', 'mirror'],
+        );
         expect(bookingDetails.sort()).toEqual(
           scenario === 'protected-booking' ? ['main', 'mirror'] : [],
         );
@@ -799,7 +811,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
           expect([...new Set(sourceChecks)].sort()).toEqual(
             [OWNER_SOURCE, 'adult-titles-and-times', 'assistant-calendar'].sort(),
           );
-        expect(modelInputs.length).toBeGreaterThan(0);
+        expect(modelInputs).toHaveLength(draftsLead ? 1 : 0);
+        if (draftsLead) expect(modelInputs[0]).toContain(EARLY);
         for (const marker of [
           DENIED,
           RAW_ADDRESS,

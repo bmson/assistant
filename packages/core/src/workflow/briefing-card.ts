@@ -83,6 +83,7 @@ export interface BriefingCard {
   date: string;
   timeZone: string;
   lead: string;
+  morningStackCount?: number;
   sections: BriefingSection[];
 }
 
