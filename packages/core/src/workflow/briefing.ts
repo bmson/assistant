@@ -126,7 +126,7 @@ import {
   outdoorForecastNotes,
 } from './outdoor-event-weather.js';
 import { weatherResponseCards } from './response-cards.js';
-import { nextRun, startOfZonedDay, zonedParts } from './schedule-time.js';
+import { startOfZonedDay, zonedParts } from './schedule-time.js';
 import {
   createSuggestion,
   inactiveSuggestionSourceRefs,
@@ -1238,7 +1238,13 @@ function briefingOccurrence(
   const event = trigger as {
     source?: unknown;
     externalEventId?: unknown;
-    payload?: { schedule?: unknown; job?: unknown; scheduleId?: unknown; occurrenceId?: unknown };
+    payload?: {
+      schedule?: unknown;
+      job?: unknown;
+      scheduleId?: unknown;
+      occurrenceId?: unknown;
+      wakeDispatchedAt?: unknown;
+    };
   } | null;
   const payload = event?.payload;
   if (
@@ -1254,24 +1260,28 @@ function briefingOccurrence(
   if (!payload.occurrenceId.startsWith(prefix)) return;
   const occurrence = payload.occurrenceId.slice(prefix.length);
   const wake = /^wake:(\d{4}-\d{2}-\d{2})$/.exec(occurrence);
-  if (wake?.[1]) return { date: wake[1] };
+  if (wake?.[1]) {
+    const date = wake[1];
+    if (typeof payload.wakeDispatchedAt !== 'string') return { date };
+    const due = new Date(payload.wakeDispatchedAt);
+    if (
+      Number.isFinite(due.getTime()) &&
+      due.toISOString() === payload.wakeDispatchedAt &&
+      zonedParts(timeZone, due).date === date
+    )
+      return { date, due };
+    return { date };
+  }
   const due = new Date(occurrence);
   if (Number.isFinite(due.getTime()) && due.toISOString() === occurrence)
     return { date: zonedParts(timeZone, due).date, due };
 }
 
 function invitationReminderSlot(due: Date, timeZone: string): InvitationReminderSlot {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(due);
-  const hour = parts.find(({ type }) => type === 'hour')?.value;
-  const minute = parts.find(({ type }) => type === 'minute')?.value;
   const today = startOfZonedDay(timeZone, due);
-  const yesterday = startOfZonedDay(timeZone, new Date(+today - 1));
-  const previous = nextRun(`${minute} ${hour} * * *`, timeZone, new Date(+yesterday - 1));
+  // Wake can replace any part of yesterday's morning slot. Include the bounded
+  // overlap and let the saved receipt exclude invitations already delivered.
+  const previous = startOfZonedDay(timeZone, new Date(+today - 1));
   return { due, previous, timeZone };
 }
 
