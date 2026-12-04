@@ -278,6 +278,7 @@ export async function weeklyReviewJob(
   ) {
     const seen = new Set(previous?.delivered ?? []);
     const expiredCare = Boolean(care && (!boundCurrent || care.expiresAt <= at));
+    rejectedCareWrite ||= expiredCare;
     const fresh = [...calendarFindings, ...(expiredCare ? [] : careFindings)];
     const items = [...new Map(fresh.map((finding) => [finding.key, finding])).values()].filter(
       ({ key }) => !seen.has(key) && !received.has(key),
@@ -368,7 +369,6 @@ export async function weeklyReviewJob(
             ),
           )
         ).every(Boolean);
-        rejectedCareWrite ||= !boundCurrent;
         const refs = gapKeys.map((key) =>
           store.doc('maintenanceCursors', careReceiptName(agentId, key)),
         );
@@ -377,10 +377,8 @@ export async function weeklyReviewJob(
         const received = new Set(
           gapKeys.filter((key) => receivedNames.has(careReceiptName(agentId, key))),
         );
-        if (lead) {
-          at = clock();
-          if (windowFor(timeZone, at)?.scope !== scope) return null;
-        }
+        at = clock();
+        if (windowFor(timeZone, at)?.scope !== scope) return null;
         const draft = prepare(previous, at, boundCurrent, received);
         const { decision: next, text, parts } = draft;
         if (!next.messageId && !draft.complete) return null;
@@ -436,7 +434,6 @@ export async function weeklyReviewJob(
             break;
           }
         }
-        rejectedCareWrite ||= !boundCurrent;
         const priorReceipts = gapKeys.length
           ? await tx
               .select({ name: maintenanceCursors.name })
@@ -452,10 +449,8 @@ export async function weeklyReviewJob(
         const received = new Set(
           gapKeys.filter((key) => receivedNames.has(careReceiptName(agentId, key))),
         );
-        if (lead) {
-          at = clock();
-          if (windowFor(timeZone, at)?.scope !== scope) return null;
-        }
+        at = clock();
+        if (windowFor(timeZone, at)?.scope !== scope) return null;
         const draft = prepare(previous, at, boundCurrent, received);
         const { decision: next, text, parts } = draft;
         if (!next.messageId && !draft.complete) return null;

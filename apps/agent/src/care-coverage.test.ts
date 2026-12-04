@@ -11,8 +11,10 @@ import type {
   CareAvailabilityEvidence,
   CareCoverageGrants,
   CareCoverageReaders,
+  CareCoverageWitness,
   CareInterval,
   CareWeekPlan,
+  CareWeekRequest,
 } from '@assistant/core/proactive/care-coverage';
 import {
   agents,
@@ -680,7 +682,8 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
           const task = await persistence.executionContext.getTask(ownerId, weeklyTaskId);
           if (!task) throw new Error('Missing scheduled task');
 
-          const sundayClock = () => sunday;
+          let publicationClock = sunday;
+          const sundayClock = () => publicationClock;
           const weeklyExecutor = executorDeps(weeklyRuntime, sundayClock);
           expect(await weeklyExecutor.weeklyReviewJob?.(task)).toMatchObject({
             done: false,
@@ -692,26 +695,28 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
 
           const realSources = savedSchoolCareSources(weeklyRuntime);
           if (!realSources) throw new Error('Missing ordinary C7 source');
+          const readCurrentCare = async (request: CareWeekRequest) => {
+            let witness: CareCoverageWitness | undefined;
+            const result = await readOwnerWeeklyCareCoverage(
+              request,
+              realSources,
+              cache,
+              (value) => {
+                witness = value;
+              },
+            );
+            return witness && result.status === 'assessed'
+              ? { ...witness, days: result.days }
+              : null;
+          };
           expect(
             await weeklyReviewJob(weeklyRuntime, task, sundayClock, undefined, async (request) => {
-              let witness:
-                | import('@assistant/core/proactive/care-coverage').CareCoverageWitness
-                | undefined;
-              const result = await readOwnerWeeklyCareCoverage(
-                request,
-                realSources,
-                cache,
-                (value) => {
-                  witness = value;
-                },
-              );
-              if (!witness || result.status !== 'assessed') return null;
-              const original = witness.isCurrent;
+              const assessment = await readCurrentCare(request);
+              if (!assessment) return null;
               return {
-                ...witness,
-                days: result.days,
+                ...assessment,
                 async isCurrent(at) {
-                  const current = await original(at);
+                  const current = await assessment.isCurrent(at);
                   expect(current).toBe(true);
                   await savePlan(null);
                   return current;
@@ -722,6 +727,38 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
           const afterStale = await readPublication();
           expect(afterStale).toEqual(afterBlank);
           await savePlan(complete);
+
+          const expired = await weeklyReviewJob(
+            weeklyRuntime,
+            task,
+            sundayClock,
+            undefined,
+            async (request) => {
+              const assessment = await readCurrentCare(request);
+              if (!assessment) throw new Error('Expected current care evidence');
+              const { carePlanFences, expiresAt } = assessment;
+              expect(carePlanFences).toHaveLength(1);
+              return {
+                ...assessment,
+                get carePlanFences() {
+                  // Cross the evidence deadline when the transaction starts checking the plan.
+                  publicationClock = expiresAt;
+                  return carePlanFences;
+                },
+              };
+            },
+          );
+          const retryAt = new Date(+publicationClock + 15 * 60_000);
+          expect(expired).toMatchObject({
+            done: false,
+            summary: 'Weekly review waiting for source coverage',
+            runAfter: retryAt,
+          });
+          const afterExpiry = await readPublication();
+          expect(afterExpiry).toEqual(afterBlank);
+
+          publicationClock = retryAt;
+          clockAt(retryAt);
           const savedPlan = await carePlans.read(ownerId, childId, weekStart);
           expect(savedPlan).toMatchObject({ revision, days: complete });
           const failure = 'Synthetic weekly commit failure';
@@ -792,6 +829,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             review.split('\n').filter((line) => line.includes('Care coverage needed')),
           ).toEqual([expect.stringMatching(/Fri, Nov 27.*9:00 AM.*5:00 PM/)]);
           const weeklyMessage = summaries[0];
+          expect(weeklyMessage?.createdAt).toEqual(retryAt);
           expect(weeklyMessage?.parts).toContainEqual(
             expect.objectContaining({
               type: 'data-card',
@@ -817,6 +855,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                   chatRace,
                   afterBlank,
                   afterStale,
+                  afterExpiry,
                   afterRollback,
                   savedPlan,
                   receipt,
