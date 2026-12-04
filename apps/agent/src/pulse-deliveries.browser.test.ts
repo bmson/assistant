@@ -34,7 +34,7 @@ import {
   notificationLeg,
   type Records,
 } from '@assistant/persistence';
-import { eq } from 'drizzle-orm';
+import { eq, or } from 'drizzle-orm';
 import { chromium, type Page } from 'playwright';
 import { expect, it, vi } from 'vitest';
 import { decodeRecord, encodeRecord } from '../../../packages/firestore/src/store.js';
@@ -861,6 +861,28 @@ globalThis.Date = new Proxy(RealDate, {
           await seedPing(new Date(at(-24).getTime() - 1), upper.id);
           await seedPing(at(0), upper.id);
           await seedPing(at(-24), early.id);
+          if (!store) {
+            // PostgreSQL installations fail closed when more than one owner
+            // exists. Keep this negative separate from the valid owner's view.
+            expect((await claims()).some(({ momentKey }) => momentKey === foreign.momentKey)).toBe(
+              false,
+            );
+            await page.goto(`${url}/tasks`, { timeout: 240_000, waitUntil: 'domcontentloaded' });
+            await page.getByText('Pulse delivery counts are unavailable.').waitFor();
+            await expectPhoneHolds(page, { ...categorized, 'Commitments due': 'Quiet hours' });
+            await db.transaction(async (tx) => {
+              await tx
+                .delete(proactivePings)
+                .where(
+                  or(
+                    eq(proactivePings.agentId, foreignId),
+                    eq(proactivePings.pulseMomentId, foreign.id),
+                  ),
+                );
+              await tx.delete(proactiveMoments).where(eq(proactiveMoments.id, foreign.id));
+              await tx.delete(agents).where(eq(agents.id, foreignId));
+            });
+          }
           await expectTotals(
             page,
             url,
