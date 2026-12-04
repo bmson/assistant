@@ -68,6 +68,7 @@ import {
   contacts,
   conversations,
   goals,
+  mcpConnections,
   messages,
   models,
   recallSurfaces,
@@ -205,6 +206,15 @@ export function createPostgresApplicationChatPersistence(
 
     async privacyObservationGeneration(agentId) {
       return postgresPrivacyObservationFence(db, agentId);
+    },
+
+    async hasEnabledMcpConnection(agentId) {
+      const [connection] = await db
+        .select({ id: mcpConnections.id })
+        .from(mcpConnections)
+        .where(and(eq(mcpConnections.agentId, agentId), eq(mcpConnections.enabled, true)))
+        .limit(1);
+      return Boolean(connection);
     },
 
     async resolveAgent() {

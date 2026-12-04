@@ -63,6 +63,7 @@ const files = [
   'apps/agent/src/a6-chat-replay.e2e.test.ts',
   'apps/agent/src/firestore-chat-stop.e2e.test.ts',
   'apps/agent/src/firestore-chat-operation-isolation.e2e.test.ts',
+  'apps/agent/src/f5-health-source-gap.e2e.test.ts',
   'apps/agent/src/occasion-chat-correction.e2e.test.ts',
   'apps/agent/src/contact-alias-chat.e2e.test.ts',
   'apps/agent/src/relative-date-search.e2e.test.ts',

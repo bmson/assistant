@@ -8661,6 +8661,67 @@ extension APIClientRetryTests {
     }
 
     @MainActor
+    func testTalkHealthFollowUpSpeaksEachDurableAnswerOnce() async throws {
+        var passages: [[String]] = []
+        let model = try await notificationModel { message in
+            passages.append(SpeakableText.passages(for: message))
+        }
+        model.speechAlwaysOn = true
+        let scope = try XCTUnwrap(model.composerDraftScope)
+        let chatPath = "/api/mobile/v1/chat"
+        let statusPath = "/api/mobile/v1/chat/status"
+        let turns = [
+            ("How many steps did I take yesterday, and how was my heart rate?",
+             "I don’t have access to yesterday’s step count or heart-rate data. This assistant doesn’t connect directly to Apple Health. If you have a compatible MCP server for these readings, you can add it under Connected tools in web Settings or iPhone More.",
+             "33333333-3333-4333-8333-333333333333"),
+            ("And today?",
+             "I don’t have access to today’s step count or heart-rate data. This assistant doesn’t connect directly to Apple Health. If you have a compatible MCP server for these readings, you can add it under Connected tools in web Settings or iPhone More.",
+             "44444444-4444-4444-8444-444444444444"),
+        ]
+        StubURLProtocol.prime([], paths: [
+            chatPath: turns.map { _, _, taskID in
+                .taskStream(body: Data("data: [DONE]\n\n".utf8), taskId: taskID)
+            },
+            statusPath: try turns.map { _, answer, taskID in
+                let reply = ChatMessage(id: "final-\(taskID)", role: .assistant,
+                    parts: [.init(type: "text", text: answer)], metadata: ["taskId": .string(taskID)])
+                let updates = ChatUpdates(taskStatus: "done", messages: [reply], refreshed: [],
+                    superseded: nil, nextCursor: nil, hasMore: false, activity: [])
+                return .success(status: 200, body: try JSONEncoder().encode(updates))
+            },
+        ])
+
+        for (index, turn) in turns.enumerated() {
+            let (transcript, answer, taskID) = turn
+            let snapshot = try XCTUnwrap(model.composerDraftSnapshot(in: scope))
+            XCTAssertTrue(model.holdTalkUtterance(transcript, in: scope))
+            model.send(transcript, spoken: true,
+                composerDraftContext: .init(origin: snapshot, localDraft: snapshot.text))
+            XCTAssertTrue(model.talkTurnWasAdmitted(transcript, in: scope))
+
+            let settled = try await waitForReplyPollFixture {
+                model.canAdmitOrdinarySend && passages.count >= index + 1
+            }
+            XCTAssertTrue(settled)
+            XCTAssertEqual(model.messages.filter { $0.id == "final-\(taskID)" }.map(\.text), [answer])
+            XCTAssertEqual(passages, turns.prefix(index + 1).map { [$0.1] })
+        }
+
+        let requests = StubURLProtocol.requests.filter { $0.1.path == chatPath }
+        XCTAssertEqual(requests.count, turns.count)
+        var operationIDs: Set<String> = []
+        for (request, turn) in zip(requests, turns) {
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: request.3) as? [String: Any])
+            XCTAssertEqual(payload["spoken"] as? Bool, true)
+            let messages = try XCTUnwrap(payload["messages"] as? [[String: Any]])
+            let parts = try XCTUnwrap(messages.first?["parts"] as? [[String: Any]])
+            XCTAssertEqual(parts.first?["text"] as? String, turn.0)
+            operationIDs.insert(try XCTUnwrap(payload["clientOperationId"] as? String))
+        }
+        XCTAssertEqual(operationIDs.count, turns.count)
+    }
+
+    @MainActor
     func testAutomaticSpeechWaitsForDurableApprovalClassification() async throws {
         var spoken: [[String]] = []
         let model = try await notificationModel { message in
