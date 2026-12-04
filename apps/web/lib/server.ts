@@ -115,6 +115,7 @@ import {
   createPostgresSettingsPersistence,
   createSettingsFacade,
 } from '@assistant/application/settings';
+import { createWeeklyCarePlanService } from '@assistant/application/weekly-care-plan';
 import {
   estimatedCostApprovalEnabled,
   loadConfig,
@@ -184,6 +185,7 @@ import {
   createPostgresSelfRepairRepository,
   createPostgresTaskDiscoveryRepository,
   createPostgresToolExecutionRepository,
+  createPostgresWeeklyCarePlanRepository,
   type Db,
   documents,
   files,
@@ -210,6 +212,7 @@ import {
   createFirestoreSavedPlacesRepository,
   createFirestoreSchoolRhythmRepository,
   createFirestoreSettingsPersistence,
+  createFirestoreWeeklyCarePlanRepository,
   createInstallationStore,
   FirestoreActiveJobLookup,
   FirestoreApplicationChatPersistence,
@@ -2526,6 +2529,18 @@ export function getSchoolRhythmService() {
       (await places.list(ownerId)).places
         .filter(({ details }) => details.category === 'school')
         .map(({ id, details }) => ({ id, name: details.label })),
+  });
+}
+
+export function getWeeklyCarePlanService() {
+  const school = getSchoolRhythmService();
+  const repository =
+    loadConfig().PERSISTENCE_DRIVER === 'firestore'
+      ? createFirestoreWeeklyCarePlanRepository(getFirestoreInstallationStore())
+      : createPostgresWeeklyCarePlanRepository(getDb());
+  return createWeeklyCarePlanService({
+    repository,
+    readSchool: async (...args) => (await school.readDay(...args)).care,
   });
 }
 

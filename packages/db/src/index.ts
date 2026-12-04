@@ -151,5 +151,6 @@ export { lockPostgresToolCallReceiptKeys } from './tool-call-receipt-lock.js';
 export { createPostgresToolExecutionRepository } from './tool-execution-repository.js';
 export { createPostgresVoiceContextRepository } from './voice-context-repository.js';
 export { createPostgresWatchRepository } from './watch-repository.js';
+export * from './weekly-care-plans.js';
 export { createPostgresWorkspaceFileLookup } from './workspace-file-lookup.js';
 export * from './write-fence.js';

@@ -24,7 +24,12 @@ import {
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
 import { ASSISTANT_HEALTH_MONITOR_SCHEDULE, type TaskQueue } from '@assistant/persistence';
-import { ensureAwarenessSchedule, ensureRenewalDigestSchedule } from './awareness-schedule.js';
+import {
+  ensureAwarenessSchedule,
+  ensureCareLeadSchedule,
+  ensureRenewalDigestSchedule,
+  ensureWeeklyReviewSchedule,
+} from './awareness-schedule.js';
 import {
   type AgentDeps,
   agentServices,
@@ -152,6 +157,13 @@ export async function runFirestoreSweep(
       await step('ensureRenewalDigestSchedule', () =>
         ensureRenewalDigestSchedule(store, deps.config.FIRESTORE_AGENT_ID),
       );
+      await step('ensureWeeklyReviewSchedule', () =>
+        ensureWeeklyReviewSchedule(store, deps.config.FIRESTORE_AGENT_ID, startedAt),
+      );
+      if (deps.config.GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED)
+        await step('ensureCareLeadSchedule', () =>
+          ensureCareLeadSchedule(store, deps.config.FIRESTORE_AGENT_ID, startedAt),
+        );
       const scheduleRepository = new FirestoreScheduleRepository(store);
       await step('updateDefaultHealthMonitorCadence', async () => {
         await scheduleRepository.updateDefaultHealthMonitorCadence(

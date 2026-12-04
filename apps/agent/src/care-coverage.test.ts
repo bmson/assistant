@@ -1,0 +1,1196 @@
+import { randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { handleChatTurn } from '@assistant/application';
+import { createSchoolRhythmService } from '@assistant/application/school-rhythm';
+import { createWeeklyCarePlanService } from '@assistant/application/weekly-care-plan';
+import { loadConfig, resetConfigForTest } from '@assistant/config';
+import { executeTask, runDueSchedules } from '@assistant/core';
+import { encryptStoredCredential } from '@assistant/core/mcp-secrets';
+import type {
+  CareAvailabilityEvidence,
+  CareCoverageGrants,
+  CareCoverageReaders,
+  CareInterval,
+  CareWeekPlan,
+} from '@assistant/core/proactive/care-coverage';
+import {
+  agents,
+  contacts,
+  createPostgresApplicationChatPersistence,
+  createPostgresExecutionPersistence,
+  createPostgresScheduleRepository,
+  createPostgresSchoolRhythmRepository,
+  createPostgresWeeklyCarePlanRepository,
+  maintenanceCursors,
+  schedules,
+  tasks,
+} from '@assistant/db';
+import {
+  createFirestoreSchoolRhythmRepository,
+  createFirestoreWeeklyCarePlanRepository,
+  FirestoreApplicationChatPersistence,
+  FirestoreScheduleRepository,
+} from '@assistant/firestore';
+import {
+  CARE_LEAD_SCHEDULE,
+  GOOGLE_CALENDAR_READ_SCOPE,
+  type PhoneCalendarSnapshotInput,
+  WEEKLY_REVIEW_SCHEDULE,
+  type WeeklyCarePlanInput,
+} from '@assistant/persistence';
+import { GoogleClient } from '@assistant/tools/modules/google';
+import { eq, inArray, sql as statement } from 'drizzle-orm';
+import { expect, it, vi } from 'vitest';
+import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import { ensureCareLeadSchedule, ensureWeeklyReviewSchedule } from './awareness-schedule.js';
+import { type OwnerCareSources, readOwnerWeeklyCareCoverage } from './care-coverage.js';
+import { buildDeps, composeFirestoreAgent } from './deps.js';
+import { executorDeps } from './executor-deps.js';
+import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+import { savedSchoolCareSources } from './saved-school-care.js';
+import { weeklyReviewJob } from './weekly-review-job.js';
+
+const timeZone = 'America/Los_Angeles';
+const weekStart = '2026-11-23';
+const now = new Date('2026-11-18T17:00:00Z');
+const expiresAt = new Date('2026-11-19T00:00:00Z');
+const thursday = '2026-11-26';
+const friday = '2026-11-27';
+const care = (date: string, start = '09', end = '17'): CareInterval => ({
+  start: `${date}T${start}:00:00-08:00`,
+  end: `${date}T${end}:00:00-08:00`,
+});
+const gap = (start: string, end: string) => ({
+  start: new Date(start).toISOString(),
+  end: new Date(end).toISOString(),
+});
+const calendars = ['school', 'camp', 'holiday', 'ignored'].map((id) => ({
+  id,
+  name: id,
+  purpose: 'reference' as const,
+  timeZone,
+}));
+const event = (calendarId: string, summary: string, start: string, end: string, allDay = true) => ({
+  calendarId,
+  summary,
+  eventId: `${calendarId}:${start}`,
+  start,
+  end,
+  allDay,
+  status: 'confirmed' as const,
+  blocksTime: false,
+  location: '',
+});
+
+for (const driver of ['PostgreSQL', 'Firestore'] as const) {
+  it
+    .skipIf(driver === 'Firestore' && !process.env.FIRESTORE_EMULATOR_HOST)
+    .each(['timely', 'missed'] as const)(
+    `replays S05 and S11 through saved school care on ${driver} (%s lead)`,
+    async (leadCase) => {
+      if (!process.env.ASSISTANT_TEST_TARGET_TOKEN || process.env.NODE_ENV === 'production')
+        throw new Error('Use pnpm test with isolated targets');
+      let fixtureTime = now;
+      const store = driver === 'Firestore' ? emulatorStore(() => fixtureTime) : null;
+      const sql = store ? null : await createIsolatedTestDatabase();
+      const ownerId =
+        (sql && (await sql.db.select({ id: agents.id }).from(agents).limit(1))[0]?.id) ||
+        randomUUID();
+      const owner = {
+        id: ownerId,
+        name: 'Synthetic Owner',
+        email: 'synthetic@example.test',
+        timezone: timeZone,
+        workspacePrefix: `care/${ownerId}`,
+      };
+      try {
+        vi.stubEnv('ASSISTANT_MODULES', 'calendar');
+        vi.stubEnv('GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED', 'true');
+        vi.stubEnv('GOOGLE_OAUTH_CLIENT_ID', 'synthetic');
+        vi.stubEnv('GOOGLE_OAUTH_CLIENT_SECRET', 'synthetic');
+        vi.stubEnv(
+          'GOOGLE_CALENDAR_OAUTH_CALLBACK_URL',
+          'https://assistant.example.test/api/oauth/google-calendar/callback',
+        );
+        vi.stubEnv('MCP_ENC_KEY', 'a'.repeat(64));
+        resetConfigForTest();
+        if (store) await store.doc('agents', ownerId).set(owner);
+        if (sql) await sql.db.update(agents).set({ timezone: timeZone });
+        const agent = store
+          ? composeFirestoreAgent(
+              loadConfig({
+                ...process.env,
+                PERSISTENCE_DRIVER: 'firestore',
+                ASSISTANT_WORKSPACE_ID: store.installationId,
+                FIRESTORE_AGENT_ID: ownerId,
+                FIRESTORE_EMBEDDING_SPACE:
+                  '{"provider":"openai","model":"text-embedding-3-small","dimensions":1536,"revision":"1"}',
+                GCP_PROJECT: 'demo-assistant-test',
+                QUEUE_DRIVER: 'local',
+              }),
+            )
+          : buildDeps();
+        const persistence = sql ? createPostgresExecutionPersistence(sql.db) : agent.persistence;
+        const chat = sql
+          ? createPostgresApplicationChatPersistence(sql.db)
+          : store && new FirestoreApplicationChatPersistence(store, ownerId);
+        if (!persistence || !chat) throw new Error('Missing product test adapters');
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(now);
+        const cache = persistence?.toolExecution;
+        const sharing = cache?.phoneCalendarSharing;
+        if (!sharing || !cache) throw new Error('Consent-aware calendar persistence unavailable');
+        const publisherId = 'synthetic-phone';
+        expect(
+          await sharing.apply(
+            ownerId,
+            {
+              command: 'enable',
+              publisherId,
+              expectedGeneration: 0,
+              mutationId: 'enable',
+              consentVersion: 1,
+              calendars,
+            },
+            now,
+          ),
+        ).toMatchObject({ ok: true });
+
+        const snapshot: PhoneCalendarSnapshotInput = {
+          timeZone,
+          calendars,
+          complete: true,
+          truncated: false,
+          selectionRevision: 1,
+          capturedAt: now.toISOString(),
+          timeMin: '2026-11-23T08:00:00.000Z',
+          timeMax: '2026-11-30T08:00:00.000Z',
+          sourceAvailability: calendars.map(({ id }) => ({
+            calendarId: id,
+            status: 'available',
+            complete: true,
+          })),
+          events: [
+            event('school', 'Break', weekStart, '2026-11-28'),
+            ...['2026-11-23', '2026-11-24', '2026-11-25'].map((date) => {
+              const { start, end } = care(date);
+              return event('camp', 'Confirmed enrollment', start, end, false);
+            }),
+            event('holiday', 'Thanksgiving', thursday, friday),
+            event('ignored', 'PRIVATE WORK EVENT', friday, '2026-11-28'),
+          ],
+        };
+        let generation = 1;
+        const publish = async (value: PhoneCalendarSnapshotInput, at = now) =>
+          expect(
+            await sharing.apply(
+              ownerId,
+              {
+                command: 'snapshot',
+                publisherId,
+                expectedGeneration: generation,
+                snapshot: { ...value, selectionRevision: generation },
+              },
+              at,
+            ),
+          ).toMatchObject({ ok: true });
+        await publish(snapshot);
+
+        const child = {
+          id: 'childB',
+          school: 'iphone:school',
+          camp: 'iphone:camp',
+          days: Object.fromEntries(
+            ['23', '24', '25', '26', '27'].map((date) => [
+              `2026-11-${date}`,
+              care(`2026-11-${date}`),
+            ]),
+          ),
+          caregivers: [
+            { availability: 'owner-care', work: 'google:owner-work', onCall: 'owner-rota' },
+          ],
+        };
+        let plan: CareWeekPlan = {
+          revision: 'plan-1',
+          expiresAt,
+          holiday: 'iphone:holiday',
+          children: [child],
+        };
+        const allGrants: CareCoverageGrants = {
+          revision: 'grant-1',
+          sources: {
+            'iphone:school': 'school',
+            'iphone:camp': 'camp',
+            'iphone:holiday': 'holiday',
+            'owner-care': 'caregiver',
+            'google:owner-work': 'work',
+            'owner-rota': 'on-call',
+          },
+        };
+        let grants = allGrants;
+        type Availability = Record<string, CareAvailabilityEvidence | null>;
+        const validity = {
+          observedAt: now,
+          expiresAt,
+          complete: true,
+          window: {
+            start: snapshot.timeMin,
+            end: snapshot.timeMax,
+          },
+        };
+        const evidence: Availability = {
+          'owner-care': {
+            ...validity,
+            kind: 'caregiver',
+            intervals: [care(thursday), care(friday)],
+          },
+          'owner-rota': { ...validity, kind: 'on-call', intervals: [] },
+        };
+        const initialCare = evidence['owner-care'] ?? null;
+        let busy: Array<CareInterval & { summary: string }> | null = [
+          { ...care(friday), summary: 'PRIVATE WORK EVENT' },
+        ];
+        const initialWork = busy;
+        const workApi = vi.fn(async (_path: string, _options?: RequestInit) => ({
+          calendars: busy ? { 'owner-work': { busy } } : {},
+        }));
+        const readAvailability = vi.fn<CareCoverageReaders['readAvailability']>(
+          async (_request, source) => evidence[source] ?? null,
+        );
+        const readers: OwnerCareSources = {
+          readPlan: async () => plan,
+          readGrants: async () => grants,
+          readAvailability,
+          workClient: async (owner, source) => {
+            expect(owner).toBe(ownerId);
+            expect(source).toBe('google:owner-work');
+            const api: GoogleClient['api'] = async <T>(path: string, options?: RequestInit) =>
+              (await workApi(path, options)) as T;
+            return { api };
+          },
+        };
+        const read = (at = now) =>
+          readOwnerWeeklyCareCoverage({ ownerId, weekStart, timeZone, now: at }, readers, cache);
+        const days = async (at = now) => {
+          const result = await read(at);
+          expect(result.status).toBe('assessed');
+          if (result.status !== 'assessed') throw new Error('Expected assessed week');
+          expect(JSON.stringify(result)).not.toMatch(/PRIVATE WORK EVENT|owner-work|owner-rota/);
+          return Object.fromEntries(result.days.map((day) => [day.date, day]));
+        };
+
+        const readInChat = async (
+          text = 'Show me school and care next week',
+          askedAt = now,
+          source: 'fixture' | 'durable' = 'fixture',
+          beforeMessage?: () => Promise<unknown>,
+        ) => {
+          fixtureTime = askedAt;
+          const router = new Proxy(agent.router, {
+            get() {
+              throw new Error('A deterministic care read must not call the model');
+            },
+          });
+          const response = await handleChatTurn(
+            new Request('http://localhost/api/chat', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                messages: [{ id: randomUUID(), role: 'user', parts: [{ type: 'text', text }] }],
+              }),
+            }),
+            { config: agent.config, router, chat, persistence },
+          );
+          const taskId = response.headers.get('x-async-task');
+          const conversationId = response.headers.get('x-conversation-id');
+          if (response.status !== 200) throw new Error(await response.text());
+          if (!taskId || !conversationId) throw new Error('Expected ordinary chat admission');
+          // PostgreSQL task admission takes its timestamp from the database clock.
+          // Bind the admitted fixture to D0 before executing its relative request.
+          if (sql)
+            await sql.db.update(tasks).set({ createdAt: askedAt }).where(eq(tasks.id, taskId));
+          const reply = await executeTask(
+            executorDeps({
+              ...agent,
+              router,
+              persistence: beforeMessage
+                ? {
+                    ...persistence,
+                    messages: {
+                      ...persistence.messages,
+                      async append(input) {
+                        if (input.weeklyCareFences?.length) await beforeMessage();
+                        return persistence.messages.append(input);
+                      },
+                    },
+                  }
+                : persistence,
+              ...(sql ? { db: sql.db } : {}),
+              careCoverageSources: source === 'fixture' ? readers : undefined,
+            }),
+            taskId,
+          );
+          expect(reply).toMatchObject({ outcome: 'done' });
+          const history = await chat.listMessages(ownerId, conversationId);
+          const answer = history?.messages.findLast(
+            (message) => message.taskId === taskId && message.role === 'assistant',
+          )?.text;
+          if (!answer) throw new Error('Expected a persisted chat answer');
+          return answer;
+        };
+
+        // Save school authority and the weekly plan before the morning lead slot.
+        const leadAt = new Date('2026-11-09T16:00:00Z');
+        const earlyPrep = new Date(+leadAt - 60_000);
+        vi.setSystemTime(earlyPrep);
+        fixtureTime = earlyPrep;
+        // Use the persisted C6/B2 settings path with only the provider emulated.
+        const selected = 'fixture-school@example.test';
+        const childId = randomUUID();
+        const durableChild = {
+          id: childId,
+          name: 'Fixture Child',
+          relationship: 'child',
+          identityAuthority: 'owner' as const,
+          trust: 'known' as const,
+          emails: [],
+          phones: [],
+          aliases: [],
+          notes: '',
+        };
+        if (sql) await sql.db.insert(contacts).values(durableChild);
+        else await store?.doc('contacts', childId).set({ ...durableChild, agentId: ownerId });
+        const connection = persistence.googleCalendarConnection;
+        const schoolRhythm = sql
+          ? createPostgresSchoolRhythmRepository(sql.db)
+          : agent.firestoreStore && createFirestoreSchoolRhythmRepository(agent.firestoreStore);
+        if (!connection?.getHousehold || !schoolRhythm) throw new Error('Missing C6 composition');
+        const connectionId = randomUUID();
+        const hash = 'a'.repeat(64);
+        await connection.begin(ownerId, {
+          id: connectionId,
+          nonce: 'fixture',
+          verifierEncrypted: 'fixture',
+          stateHash: hash,
+          expiresAt: new Date(+leadAt + 60_000).toISOString(),
+          outcome: 'pending',
+        });
+        const consent = await connection.consume(ownerId, connectionId, hash, earlyPrep);
+        if (!consent) throw new Error('Expected synthetic owner connection');
+        expect(
+          await connection.finish(
+            ownerId,
+            connectionId,
+            consent.revision,
+            'connected',
+            {
+              id: connectionId,
+              credentialVersion: 0,
+              refreshLease: null,
+              status: 'connected',
+              account: { subject: 'fixture-owner', email: 'synthetic@example.test' },
+              refreshTokenEncrypted: encryptStoredCredential('fixture-refresh'),
+              accessTokenEncrypted: encryptStoredCredential('fixture-access'),
+              scopes: ['openid', 'email', GOOGLE_CALENDAR_READ_SCOPE],
+              connectedAt: earlyPrep.toISOString(),
+              accessTokenExpiresAt: new Date(+now + 3_600_000).toISOString(),
+            },
+            earlyPrep,
+          ),
+        ).toBe(true);
+        const selectionRevision = randomUUID();
+        expect(
+          await connection.saveHousehold(ownerId, connectionId, null, {
+            revision: selectionRevision,
+            choices: [{ id: selected, purpose: 'school' }],
+          }),
+        ).toBe(true);
+        const attributionRevision = randomUUID();
+        expect(
+          await connection.saveHouseholdRole?.(
+            ownerId,
+            connectionId,
+            selectionRevision,
+            attributionRevision,
+            childId,
+            'child',
+          ),
+        ).toBe(true);
+        expect(await readInChat(undefined, now, 'durable')).toContain('School status unverified');
+        const readContacts = persistence.listHouseholdCalendarContacts;
+        if (!readContacts) throw new Error('Missing owner-scoped contacts reader');
+        const schoolSettings = createSchoolRhythmService({
+          repository: schoolRhythm,
+          connections: connection,
+          contacts: readContacts,
+          schoolSources: async () => [{ id: selected, name: 'Fixture School' }],
+        });
+        const before = await schoolSettings.setup(ownerId, childId);
+        const saved = await schoolSettings.save(
+          ownerId,
+          childId,
+          before.revision,
+          before.authorityRevision,
+          {
+            schoolName: 'Fixture School',
+            calendarId: selected,
+            placeId: null,
+            timeZone,
+            weekdays: [1, 2, 3, 4, 5],
+            careStart: '09:00',
+            dismissal: '15:00',
+            careEnd: '17:00',
+            adjustments: [
+              { date: '2026-11-24', kind: 'early-dismissal', dismissal: '13:10' },
+              { date: friday, kind: 'closed' },
+            ],
+          },
+        );
+        expect(saved.active).toBe(true);
+        let providerReads = 0;
+        let revokeOnRead = false;
+        const provider = vi
+          .spyOn(GoogleClient.prototype, 'api')
+          .mockImplementation(async (path) => {
+            if (!path.startsWith('https://www.googleapis.com/calendar/v3/users/me/calendarList?'))
+              throw new Error('Only the current Calendar roster is read for saved school settings');
+            providerReads++;
+            if (revokeOnRead && providerReads === 2) {
+              expect(
+                await connection.saveHousehold(ownerId, connectionId, selectionRevision, {
+                  revision: randomUUID(),
+                  choices: [{ id: selected, purpose: 'ignore' }],
+                }),
+              ).toBe(true);
+            }
+            return {
+              items: [
+                {
+                  id: selected,
+                  summary: 'Fixture School',
+                  accessRole: 'owner',
+                  dataOwner: 'synthetic@example.test',
+                },
+              ],
+            };
+          });
+        try {
+          const durable = await readInChat(undefined, now, 'durable');
+          expect(durable).toContain(
+            '2026-11-24 · Fixture Child · Early dismissal · Pick up at 1:10 PM',
+          );
+          expect(durable).toContain('Coverage unverified for 1:10 PM–5:00 PM');
+          expect(durable).toContain('2026-11-27 · Fixture Child · School closed');
+          expect(durable).not.toMatch(/Uncovered|No camp during care hours/);
+          expect(providerReads).toBe(2);
+          if (!saved.settings) throw new Error('The synthetic school settings were not saved');
+          const dates = ['2026-11-23', '2026-11-24', '2026-11-25', thursday, friday];
+          const full = await schoolSettings.save(
+            ownerId,
+            childId,
+            saved.revision,
+            saved.authorityRevision,
+            {
+              ...saved.settings,
+              adjustments: dates.map((date) => ({ date, kind: 'closed' })),
+            },
+          );
+          const actualStore = agent.firestoreStore;
+          const carePlans = sql
+            ? createPostgresWeeklyCarePlanRepository(sql.db)
+            : actualStore && createFirestoreWeeklyCarePlanRepository(actualStore);
+          if (!carePlans || !full.revision) throw new Error('Weekly care repository unavailable');
+          const settings = createWeeklyCarePlanService({
+            repository: carePlans,
+            readSchool: async (...args) => (await schoolSettings.readDay(...args)).care,
+          });
+          let revision: string | null = null;
+          const savePlan = async (days: WeeklyCarePlanInput | null) => {
+            const result = await settings.save(
+              ownerId,
+              childId,
+              weekStart,
+              revision,
+              full.revision,
+              days,
+            );
+            revision = result.revision;
+            return result;
+          };
+          const hours = { start: '09:00', end: '17:00' };
+          const partial: WeeklyCarePlanInput = [
+            ...dates
+              .slice(0, 3)
+              .map((date) => ({ date, kind: 'confirmed' as const, camp: hours, ownerCare: null })),
+            { date: thursday, kind: 'confirmed', camp: null, ownerCare: hours },
+          ];
+          const complete: WeeklyCarePlanInput = [
+            ...partial,
+            { date: friday, kind: 'confirmed', camp: null, ownerCare: null },
+          ];
+          await savePlan(partial);
+          const blank = await readInChat(undefined, now, 'durable');
+          expect(blank).toMatch(/2026-11-27[^\n]*Coverage unverified/);
+          expect(blank).not.toContain('Uncovered');
+          await savePlan(complete);
+          const withFriday = await readInChat(undefined, now, 'durable');
+          expect(withFriday.split('\n').filter((line) => line.includes('Uncovered'))).toEqual([
+            expect.stringMatching(/2026-11-27.*9:00 AM–5:00 PM/),
+          ]);
+          for (const date of dates.slice(0, 4)) {
+            expect(withFriday.split('\n').find((line) => line.startsWith(`- ${date}`))).toContain(
+              'Covered 9:00 AM–5:00 PM',
+            );
+          }
+
+          const chatRace = await readInChat(undefined, now, 'durable', () => savePlan(null));
+          expect(chatRace).toContain('Coverage unverified');
+          expect(chatRace).not.toContain('Uncovered');
+          await savePlan(partial);
+
+          const weeklyRuntime = { ...agent, persistence, ...(sql ? { db: sql.db } : {}) };
+          const scheduleRepository = sql
+            ? createPostgresScheduleRepository(sql.db)
+            : actualStore && new FirestoreScheduleRepository(actualStore);
+          if (!scheduleRepository) throw new Error('Weekly schedule repository unavailable');
+          if (sql) {
+            await sql.db.update(schedules).set({ enabled: false });
+            await sql.db
+              .update(schedules)
+              .set({ enabled: true, nextRunAt: null })
+              .where(
+                inArray(schedules.name, [WEEKLY_REVIEW_SCHEDULE.name, CARE_LEAD_SCHEDULE.name]),
+              );
+          } else if (actualStore) {
+            await ensureCareLeadSchedule(actualStore, ownerId, earlyPrep);
+            await ensureWeeklyReviewSchedule(actualStore, ownerId, earlyPrep);
+          }
+          const clockAt = (date: Date) => {
+            vi.setSystemTime(date);
+            fixtureTime = date;
+          };
+          clockAt(earlyPrep);
+          expect(await runDueSchedules(scheduleRepository, timeZone, { now: earlyPrep })).toEqual(
+            [],
+          );
+          const readCursor = async (name: string): Promise<string | null> =>
+            (sql
+              ? (
+                  await sql.db
+                    .select()
+                    .from(maintenanceCursors)
+                    .where(eq(maintenanceCursors.name, name))
+                )[0]?.cursor
+              : (await actualStore?.doc('maintenanceCursors', name).get())?.get('cursor')) ?? null;
+          const readPublication = async (
+            prefix = 'Weekly review',
+            cursorName = `weekly-review-v1:${ownerId}`,
+          ) => {
+            const reviewChats = await chat.listConversations(ownerId, { archived: false });
+            const summaries = (
+              await Promise.all(
+                reviewChats.conversations.map(({ id }) => chat.listMessages(ownerId, id)),
+              )
+            )
+              .flatMap((page) => page?.messages ?? [])
+              .filter(({ text }) => text?.startsWith(`${prefix} ·`));
+            const rawCursor = await readCursor(cursorName);
+            return { summaries, cursor: JSON.parse(rawCursor ?? 'null') };
+          };
+
+          const proofDirectory = process.env.ASSISTANT_SCHEMA152_PRODUCT_PROOF_DIR;
+          const earlyCursor = `school-care-lead-v1:${ownerId}`;
+          const readLead = () => readPublication('School break coverage', earlyCursor);
+          const sunday = new Date('2026-11-23T02:00:00Z');
+          if (leadCase === 'timely') {
+            clockAt(leadAt);
+            const runs = await runDueSchedules(scheduleRepository, timeZone, { now: leadAt });
+            expect(runs).toHaveLength(1);
+            const leadRun = runs.find(({ schedule }) => schedule === CARE_LEAD_SCHEDULE.name);
+            if (!leadRun) throw new Error('Expected the morning lead to fire');
+            const leadTask = await persistence.executionContext.getTask(ownerId, leadRun.taskId);
+            if (!leadTask) throw new Error('Expected the morning task to reopen');
+            expect(leadTask.externalEventId).toMatch(/:2026-11-09T16:00:00.000Z$/);
+            const earlyExecutor = executorDeps(weeklyRuntime, () => leadAt);
+            expect(await earlyExecutor.weeklyReviewJob?.(leadTask)).toMatchObject({ done: false });
+            expect(await readLead()).toEqual({ summaries: [], cursor: null });
+            const confirmed = await savePlan(complete);
+            expect(await executeTask(earlyExecutor, leadTask.id)).toMatchObject({
+              outcome: 'done',
+              detail: 'Weekly review saved',
+            });
+            const lead = await readLead();
+            expect(lead.summaries).toHaveLength(1);
+            const message = lead.summaries[0];
+            expect(message?.text).toMatch(/Fri, Nov 27.*9:00 AM.*5:00 PM/);
+            expect(message?.createdAt.toISOString()).toBe(leadAt.toISOString());
+            expect(lead.cursor).toMatchObject({
+              messageId: message?.id,
+              delivered: [expect.any(String)],
+            });
+            expect(await earlyExecutor.weeklyReviewJob?.(leadTask)).toMatchObject({ done: true });
+            expect(await readLead()).toEqual(lead);
+            const receipt = `school-care-delivery:${ownerId}:${lead.cursor.delivered[0]}`;
+            expect(await readCursor(receipt)).toBe(message?.id);
+
+            clockAt(sunday);
+            const due = await runDueSchedules(scheduleRepository, timeZone, { now: sunday });
+            const sundayRun = due.find(({ schedule }) => schedule === WEEKLY_REVIEW_SCHEDULE.name);
+            if (!sundayRun) throw new Error('Expected the Sunday schedule to fire');
+            const sundayExecutor = executorDeps(weeklyRuntime, () => sunday);
+            expect(await executeTask(sundayExecutor, sundayRun.taskId)).toMatchObject({
+              outcome: 'done',
+              detail: 'Weekly review quiet',
+            });
+            const sundayReadback = await readPublication();
+            expect(sundayReadback.summaries).toEqual([]);
+            expect(sundayReadback.cursor).toMatchObject({ week: weekStart, messageId: null });
+            expect(await readLead()).toEqual(lead);
+            expect(await readCursor(receipt)).toBe(message?.id);
+            expect(await carePlans.read(ownerId, childId, weekStart)).toMatchObject({
+              revision: confirmed.revision,
+              days: complete,
+            });
+            if (proofDirectory) {
+              await writeFile(
+                join(proofDirectory, `lead-${driver.toLowerCase()}-readback.json`),
+                JSON.stringify(
+                  { lead, sunday: sundayReadback, receipt, receiptValue: message?.id },
+                  null,
+                  2,
+                ),
+                { mode: 0o600 },
+              );
+            }
+            return;
+          }
+          const afterMissedLead = new Date('2026-11-10T15:59:00Z');
+          clockAt(afterMissedLead);
+          expect(
+            await runDueSchedules(scheduleRepository, timeZone, { now: afterMissedLead }),
+          ).toEqual([]);
+          expect(await readLead()).toEqual({ summaries: [], cursor: null });
+          clockAt(sunday);
+          const runs = await runDueSchedules(scheduleRepository, timeZone, { now: sunday });
+          const weeklyTaskId = runs.find(
+            ({ schedule }) => schedule === WEEKLY_REVIEW_SCHEDULE.name,
+          )?.taskId;
+          if (!weeklyTaskId) throw new Error('Expected the Sunday schedule to fire');
+          const task = await persistence.executionContext.getTask(ownerId, weeklyTaskId);
+          if (!task) throw new Error('Missing scheduled task');
+
+          const sundayClock = () => sunday;
+          const weeklyExecutor = executorDeps(weeklyRuntime, sundayClock);
+          expect(await weeklyExecutor.weeklyReviewJob?.(task)).toMatchObject({
+            done: false,
+            summary: 'Weekly review waiting for source coverage',
+          });
+          const afterBlank = await readPublication();
+          expect(afterBlank).toEqual({ summaries: [], cursor: null });
+          await savePlan(complete);
+
+          const realSources = savedSchoolCareSources(weeklyRuntime);
+          if (!realSources) throw new Error('Missing ordinary C7 source');
+          expect(
+            await weeklyReviewJob(weeklyRuntime, task, sundayClock, undefined, async (request) => {
+              let witness:
+                | import('@assistant/core/proactive/care-coverage').CareCoverageWitness
+                | undefined;
+              const result = await readOwnerWeeklyCareCoverage(
+                request,
+                realSources,
+                cache,
+                (value) => {
+                  witness = value;
+                },
+              );
+              if (!witness || result.status !== 'assessed') return null;
+              const original = witness.isCurrent;
+              return {
+                ...witness,
+                days: result.days,
+                async isCurrent(at) {
+                  const current = await original(at);
+                  expect(current).toBe(true);
+                  await savePlan(null);
+                  return current;
+                },
+              };
+            }),
+          ).toMatchObject({ done: false, summary: 'Weekly review waiting for source coverage' });
+          const afterStale = await readPublication();
+          expect(afterStale).toEqual(afterBlank);
+          await savePlan(complete);
+          const savedPlan = await carePlans.read(ownerId, childId, weekStart);
+          expect(savedPlan).toMatchObject({ revision, days: complete });
+          const failure = 'Synthetic weekly commit failure';
+          if (sql) {
+            // Fail the cursor write after the message has been staged.
+            await sql.db.execute(
+              statement.raw(`
+              CREATE FUNCTION reject_weekly_cursor() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'Synthetic weekly commit failure'; END; $$;
+            `),
+            );
+            await sql.db.execute(
+              statement.raw(`
+              CREATE TRIGGER reject_weekly_cursor BEFORE INSERT ON maintenance_cursors
+                FOR EACH ROW WHEN (NEW.name LIKE 'weekly-review-v1:%')
+                EXECUTE FUNCTION reject_weekly_cursor();
+            `),
+            );
+            try {
+              await expect(weeklyExecutor.weeklyReviewJob?.(task)).rejects.toThrow();
+            } finally {
+              await sql.db.execute(
+                statement.raw('DROP TRIGGER reject_weekly_cursor ON maintenance_cursors'),
+              );
+            }
+          } else if (actualStore) {
+            const runTransaction = actualStore.db.runTransaction.bind(actualStore.db);
+            const failCommit = vi
+              .spyOn(actualStore.db, 'runTransaction')
+              .mockImplementation((operation, options) =>
+                runTransaction(async (tx) => {
+                  const result = await operation(tx);
+                  if (
+                    result &&
+                    typeof result === 'object' &&
+                    'week' in result &&
+                    result.week === weekStart &&
+                    'messageId' in result &&
+                    result.messageId
+                  )
+                    throw new Error(failure);
+                  return result;
+                }, options),
+              );
+            try {
+              await expect(weeklyExecutor.weeklyReviewJob?.(task)).rejects.toThrow(failure);
+            } finally {
+              failCommit.mockRestore();
+            }
+          }
+          const afterRollback = await readPublication();
+          expect(afterRollback).toEqual(afterBlank);
+          expect(await executeTask(weeklyExecutor, weeklyTaskId)).toMatchObject({
+            outcome: 'done',
+            detail: 'Weekly review saved',
+          });
+          const firstPublication = await readPublication();
+          expect(await weeklyExecutor.weeklyReviewJob?.(task)).toMatchObject({
+            summary: 'Weekly review saved',
+          });
+          const repeatedPublication = await readPublication();
+          expect(repeatedPublication).toEqual(firstPublication);
+          expect(await carePlans.read(ownerId, childId, weekStart)).toEqual(savedPlan);
+          const { summaries, cursor } = repeatedPublication;
+          expect(summaries).toHaveLength(1);
+          const review = summaries[0]?.text ?? '';
+          expect(
+            review.split('\n').filter((line) => line.includes('Care coverage needed')),
+          ).toEqual([expect.stringMatching(/Fri, Nov 27.*9:00 AM.*5:00 PM/)]);
+          const weeklyMessage = summaries[0];
+          expect(weeklyMessage?.parts).toContainEqual(
+            expect.objectContaining({
+              type: 'data-card',
+              data: expect.objectContaining({
+                review: 'weekly',
+                date: '2026-11-23 to 2026-11-29',
+                timeZone,
+                lead: '',
+              }),
+            }),
+          );
+          expect(cursor).toMatchObject({ week: weekStart, messageId: weeklyMessage?.id });
+          const receipt = `school-care-delivery:${ownerId}:${cursor.delivered[0]}`;
+          expect(await readCursor(receipt)).toBe(weeklyMessage?.id);
+          expect(await readLead()).toEqual({ summaries: [], cursor: null });
+          if (proofDirectory) {
+            await writeFile(
+              join(proofDirectory, `scheduled-${driver.toLowerCase()}-readback.json`),
+              JSON.stringify(
+                {
+                  blank,
+                  withFriday,
+                  chatRace,
+                  afterBlank,
+                  afterStale,
+                  afterRollback,
+                  savedPlan,
+                  receipt,
+                  receiptValue: weeklyMessage?.id,
+                  occurrenceId: task.externalEventId,
+                  weeklyMessage,
+                  cursor,
+                  repeated: { messageId: repeatedPublication.summaries[0]?.id, cursor },
+                },
+                null,
+                2,
+              ),
+              { mode: 0o600 },
+            );
+          }
+          vi.setSystemTime(new Date('2026-11-30T08:00:00Z'));
+          expect(await readInChat(undefined, now, 'durable')).not.toContain('Uncovered');
+          vi.setSystemTime(now);
+          providerReads = 0;
+          revokeOnRead = true;
+          const withdrawn = await readInChat(undefined, now, 'durable');
+          expect(withdrawn).toContain('Coverage unverified');
+          expect(withdrawn).not.toMatch(/Pick up|School closed|Uncovered/);
+          expect(providerReads).toBe(2);
+        } finally {
+          provider.mockRestore();
+        }
+
+        const normal = await readInChat();
+        expect(normal).toContain('Week of 2026-11-23');
+        expect(normal).toContain(
+          '2026-11-26 · School closed · Thanksgiving · No camp during care hours · Covered 9:00 AM–5:00 PM',
+        );
+        expect(normal).toContain(
+          '2026-11-27 · School closed · No camp during care hours · Uncovered 9:00 AM–5:00 PM',
+        );
+        expect(normal).not.toMatch(/PRIVATE WORK EVENT|owner-work|owner-rota/);
+
+        const earlyDate = '2026-11-24';
+        const earlyPickup = `${earlyDate}T13:10:00-08:00`;
+        const openEarly: PhoneCalendarSnapshotInput = {
+          ...snapshot,
+          events: snapshot.events.filter(
+            ({ calendarId }) => calendarId !== 'school' && calendarId !== 'camp',
+          ),
+        };
+        await publish(openEarly);
+        plan = {
+          ...plan,
+          revision: 'early-plan',
+          children: [
+            {
+              ...child,
+              schoolOverrides: {
+                [earlyDate]: { kind: 'early-dismissal', pickupAt: earlyPickup },
+              },
+            },
+          ],
+        };
+        const early = await readInChat();
+        expect(early).toContain(
+          '2026-11-24 · Early dismissal · Pick up at 1:10 PM · No camp during care hours · Uncovered 1:10 PM–5:00 PM',
+        );
+        expect(early).not.toContain('Uncovered 9:00 AM–5:00 PM');
+        const savedPlan = plan;
+        plan = { ...plan, revision: 'no-mapping', children: [{ ...child, school: undefined }] };
+        expect(await readInChat()).toContain('School status unverified');
+        plan = savedPlan;
+        const recheck = readers.readGrants;
+        let grantReads = 0;
+        readers.readGrants = async () => {
+          if (++grantReads === 2) {
+            expect(
+              await sharing.apply(
+                ownerId,
+                {
+                  command: 'select',
+                  publisherId,
+                  expectedGeneration: 1,
+                  mutationId: 'switched-during-read',
+                  consentVersion: 1,
+                  calendars: calendars.filter(({ id }) => id !== 'school'),
+                },
+                now,
+              ),
+            ).toMatchObject({ ok: true });
+          }
+          return grants;
+        };
+        expect(await readInChat()).toContain('Coverage unverified. Current school and care');
+        readers.readGrants = recheck;
+        // Restore the synthetic source selection for the existing calculator controls.
+        expect(
+          await sharing.apply(
+            ownerId,
+            {
+              command: 'select',
+              publisherId,
+              expectedGeneration: 2,
+              mutationId: 'restore-after-replacement',
+              consentVersion: 1,
+              calendars,
+            },
+            now,
+          ),
+        ).toMatchObject({ ok: true });
+        generation = 3;
+        await publish(snapshot);
+        plan = { ...plan, revision: 'plan-1', children: [child] };
+
+        workApi.mockClear();
+        const week = await days();
+        expect(workApi).toHaveBeenCalledTimes(1);
+        expect(workApi).toHaveBeenCalledWith(expect.stringMatching(/\/freeBusy$/), {
+          method: 'POST',
+          body: JSON.stringify({
+            timeMin: snapshot.timeMin,
+            timeMax: snapshot.timeMax,
+            items: [{ id: 'owner-work' }],
+          }),
+        });
+        expect(
+          Object.values(week)
+            .filter(({ school }) => school === 'closed')
+            .map(({ date }) => date),
+        ).toEqual(['2026-11-23', '2026-11-24', '2026-11-25', thursday, friday]);
+        expect(
+          Object.values(week)
+            .filter(({ coverage }) => coverage === 'uncovered')
+            .map(({ date }) => date),
+        ).toEqual([friday]);
+        expect(week[thursday]).toMatchObject({ holidays: ['Thanksgiving'], coverage: 'covered' });
+        expect(week[friday]).toMatchObject({
+          camp: 'none',
+          coverage: 'uncovered',
+          gaps: [gap(care(friday).start, care(friday).end)],
+        });
+
+        // A holiday leaves the care requirement in place without explicit cover.
+        evidence['owner-care'] = { ...validity, kind: 'caregiver', intervals: [care(friday)] };
+        expect((await days())[thursday]).toMatchObject({ coverage: 'uncovered' });
+        plan = { ...plan, children: [{ ...child, days: { ...child.days, [thursday]: 'exempt' } }] };
+        expect((await days())[thursday]).toMatchObject({ coverage: 'exempt', gaps: [] });
+        plan = {
+          ...plan,
+          children: [{ ...child, days: { ...child.days, [friday]: care(friday, '08', '12') } }],
+        };
+        expect((await days())[friday]).toMatchObject({
+          coverage: 'uncovered',
+          gaps: [gap(care(friday, '08', '12').start, care(friday, '08', '12').end)],
+        });
+        plan = { ...plan, children: [child] };
+
+        // S11 distinguishes explicitly shared duty slots and applies only an explicit care restriction.
+        evidence['owner-care'] = initialCare;
+        busy = [];
+        evidence['owner-rota'] = {
+          ...validity,
+          kind: 'on-call',
+          intervals: [
+            { ...care(friday, '10', '11'), duty: 'secondary', blocksCare: false },
+            { ...care(friday, '12', '14'), duty: 'primary', blocksCare: true },
+            { ...care('2026-11-29'), duty: 'secondary', blocksCare: true },
+            { ...care('2026-12-03'), duty: 'primary', blocksCare: true },
+          ],
+        };
+        expect((await days())[friday]).toMatchObject({
+          coverage: 'uncovered',
+          gaps: [gap(care(friday, '12', '14').start, care(friday, '12', '14').end)],
+        });
+        grants = {
+          revision: 'rota-withdrawn',
+          sources: { ...allGrants.sources, 'owner-rota': 'work' },
+        };
+        readAvailability.mockClear();
+        expect((await days())[friday]).toMatchObject({ coverage: 'unverified', gaps: [] });
+        expect(readAvailability.mock.calls.some(([, source]) => source === 'owner-rota')).toBe(
+          false,
+        );
+        grants = allGrants;
+        evidence['owner-rota'] = { ...validity, kind: 'on-call', intervals: [] };
+        busy = null;
+        expect((await days())[friday]).toMatchObject({ coverage: 'unverified', gaps: [] });
+        busy = [
+          { start: `${friday}T09:00:00`, end: `${friday}T17:00:00`, summary: 'PRIVATE WORK EVENT' },
+        ];
+        expect((await days())[friday]).toMatchObject({ coverage: 'unverified', gaps: [] });
+        busy = initialWork;
+        grants = {
+          revision: 'work-withdrawn',
+          sources: { ...allGrants.sources, 'google:owner-work': 'caregiver' },
+        };
+        workApi.mockClear();
+        expect((await days())[friday]).toMatchObject({ coverage: 'unverified', gaps: [] });
+        expect(workApi).not.toHaveBeenCalled();
+        grants = allGrants;
+
+        // Free/busy silence adds no caregiver cover. Explicit split shifts can cover the full window.
+        busy = [];
+        evidence['owner-care'] = {
+          ...validity,
+          kind: 'caregiver',
+          intervals: [care(friday, '09', '12')],
+        };
+        plan = {
+          ...plan,
+          children: [
+            {
+              ...child,
+              caregivers: [...child.caregivers, { availability: 'second-caregiver' }],
+            },
+          ],
+        };
+        grants = {
+          revision: 'second-caregiver',
+          sources: { ...allGrants.sources, 'second-caregiver': 'caregiver' },
+        };
+        evidence['second-caregiver'] = {
+          ...validity,
+          kind: 'caregiver',
+          intervals: [care(friday, '12', '17')],
+        };
+        expect((await days())[friday]).toMatchObject({
+          camp: 'none',
+          coverage: 'covered',
+          gaps: [],
+        });
+        evidence['second-caregiver'] = { ...validity, kind: 'caregiver', intervals: [] };
+        expect((await days())[friday]).toMatchObject({
+          coverage: 'uncovered',
+          gaps: [gap(care(friday, '12', '17').start, care(friday, '12', '17').end)],
+        });
+        plan = { ...plan, children: [child] };
+        grants = allGrants;
+        busy = initialWork;
+
+        // An incomplete, stale, or missing caregiver read cannot establish a negative claim.
+        for (const unavailable of [
+          null,
+          { ...validity, kind: 'caregiver' as const, intervals: [], complete: false },
+          { ...validity, kind: 'caregiver' as const, intervals: [], expiresAt: now },
+        ]) {
+          evidence['owner-care'] = unavailable;
+          expect((await days())[friday]).toMatchObject({ coverage: 'unverified', gaps: [] });
+        }
+        evidence['owner-care'] = initialCare;
+        grants = {
+          revision: 'no-school',
+          sources: { ...allGrants.sources, 'iphone:school': 'camp' },
+        };
+        expect((await days())[friday]).toMatchObject({
+          school: 'unverified',
+          coverage: 'unverified',
+        });
+        grants = allGrants;
+        readAvailability.mockImplementationOnce(async () => {
+          grants = { ...allGrants, revision: 'changed-during-read' };
+          return initialCare;
+        });
+        await expect(read()).resolves.toEqual({ status: 'unverified' });
+        grants = allGrants;
+
+        expect((await days(new Date(now.getTime() + 31 * 60_000)))[friday]).toMatchObject({
+          camp: 'unverified',
+          coverage: 'unverified',
+          gaps: [],
+        });
+        const next = new Date(now.getTime() + 60_000);
+        await publish(
+          {
+            ...snapshot,
+            capturedAt: next.toISOString(),
+            complete: false,
+            events: snapshot.events.filter(({ calendarId }) => calendarId !== 'camp'),
+            sourceAvailability: snapshot.sourceAvailability?.map((source) =>
+              source.calendarId === 'camp'
+                ? { ...source, status: 'missing' as const, complete: false }
+                : source,
+            ),
+          },
+          next,
+        );
+        expect((await days(next))[friday]).toMatchObject({
+          school: 'closed',
+          camp: 'unverified',
+          coverage: 'unverified',
+          gaps: [],
+        });
+        // S11 stays anchored to D0 = Nov 18. The two independent,
+        // authorized synthetic duties are evaluated in their own local weeks.
+        const secondaryDay = '2026-11-29';
+        const primaryDay = '2026-12-03';
+        const rotaReadAt = new Date('2026-11-25T17:00:00Z');
+        const rotaWindow = { start: snapshot.timeMin, end: '2026-12-07T08:00:00.000Z' };
+        const rotaSnapshot: PhoneCalendarSnapshotInput = {
+          ...snapshot,
+          timeMin: rotaWindow.start,
+          timeMax: rotaWindow.end,
+          capturedAt: rotaReadAt.toISOString(),
+          events: [
+            event('school', 'Synthetic closed day', secondaryDay, '2026-11-30'),
+            event('school', 'Synthetic closed day', primaryDay, '2026-12-04'),
+          ],
+        };
+        await publish(rotaSnapshot, rotaReadAt);
+        const rotaValidity = {
+          ...validity,
+          observedAt: rotaReadAt,
+          expiresAt: new Date(+rotaReadAt + 60 * 60_000),
+          window: rotaWindow,
+        };
+        plan = {
+          ...plan,
+          revision: 's11-frozen',
+          expiresAt: rotaValidity.expiresAt,
+          children: [
+            {
+              ...child,
+              days: { [secondaryDay]: care(secondaryDay), [primaryDay]: care(primaryDay) },
+              caregivers: [{ availability: 'owner-care', onCall: 'owner-rota' }],
+            },
+          ],
+        };
+        evidence['owner-care'] = {
+          ...rotaValidity,
+          kind: 'caregiver',
+          intervals: [care(secondaryDay), care(primaryDay)],
+        };
+        evidence['owner-rota'] = {
+          ...rotaValidity,
+          kind: 'on-call',
+          intervals: [
+            { ...care(secondaryDay, '10', '11'), duty: 'secondary', blocksCare: false },
+            { ...care(primaryDay, '12', '14'), duty: 'primary', blocksCare: true },
+          ],
+        };
+        vi.setSystemTime(rotaReadAt);
+        expect(await readInChat('School and care this week', rotaReadAt)).toContain(
+          '2026-11-29 · School closed · No camp during care hours · Covered 9:00 AM–5:00 PM',
+        );
+        expect(await readInChat('School and care next week', rotaReadAt)).toContain(
+          '2026-12-03 · School closed · No camp during care hours · Uncovered 12:00 PM–2:00 PM',
+        );
+        grants = {
+          revision: 's11-private',
+          sources: { ...allGrants.sources, 'owner-rota': 'work' },
+        };
+        readAvailability.mockClear();
+        const privateDuty = await readInChat('School and care next week', rotaReadAt);
+        expect(privateDuty).toContain('Coverage unverified for 9:00 AM–5:00 PM');
+        expect(privateDuty).not.toMatch(/Uncovered|owner-rota|Primary/);
+        expect(readAvailability.mock.calls.some(([, source]) => source === 'owner-rota')).toBe(
+          false,
+        );
+        grants = allGrants;
+
+        expect(
+          await sharing.apply(
+            ownerId,
+            { command: 'revoke', publisherId, expectedGeneration: generation },
+            rotaReadAt,
+          ),
+        ).toMatchObject({ ok: true });
+        const revoked = await readInChat('School and care next week', rotaReadAt);
+        expect(revoked).toContain('2026-12-03 · School status unverified');
+        expect(revoked).not.toContain('Uncovered');
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+        resetConfigForTest();
+        if (sql) await sql.close();
+        if (store) await disposeStore(store);
+      }
+    },
+    120_000,
+  );
+}

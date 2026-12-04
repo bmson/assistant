@@ -47,6 +47,7 @@
     "./otel": "./src/otel.ts",
     "./owner-text": "./src/owner-text.ts",
     "./proactive/arrival": "./src/proactive/arrival.ts",
+    "./proactive/care-coverage": "./src/proactive/care-coverage.ts",
     "./proactive/nudge-policy": "./src/proactive/nudge-policy.ts",
     "./proactive/pipeline-health": "./src/proactive/pipeline-health.ts",
     "./public-web": "./src/public-web.ts",

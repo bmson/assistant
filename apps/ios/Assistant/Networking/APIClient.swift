@@ -1508,6 +1508,21 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         return try await perform(request, as: SchoolRhythmSetup.self)
     }
 
+    func weeklyCare(childId: String, week: String) async throws -> WeeklyCareSetup {
+        let url = googleHouseholdCalendarURL.appending(queryItems: [
+            .init(name: "schoolChildId", value: childId), .init(name: "careWeek", value: week)
+        ])
+        return try await perform(googleHouseholdCalendarRequest(url: url), as: WeeklyCareSetup.self)
+    }
+
+    func saveWeeklyCare(_ input: WeeklyCareSave) async throws -> WeeklyCareSetup {
+        var request = googleHouseholdCalendarRequest(url: googleHouseholdCalendarURL)
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(input)
+        return try await perform(request, as: WeeklyCareSetup.self)
+    }
+
     func googleHouseholdCalendar() async throws -> GoogleHouseholdCalendarSetup {
         try await perform(googleHouseholdCalendarRequest(url: googleHouseholdCalendarURL), as: GoogleHouseholdCalendarSetup.self)
     }

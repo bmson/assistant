@@ -35,10 +35,13 @@ import {
   readCalendarEvent,
   selectedHouseholdAgendaReader,
 } from '@assistant/tools/modules/google';
+import { readOwnerWeeklyCareCoverage } from './care-coverage.js';
 import { type AgentDeps, agentServices } from './deps.js';
 import { outdoorCalendarReader } from './outdoor-calendar-reader.js';
 import { renewalDigestJob } from './renewal-digest-job.js';
 import { repairRepositoryReader } from './repair-repository.js';
+import { savedSchoolCareSources } from './saved-school-care.js';
+import { type WeeklyCareCoverage, weeklyReviewJob } from './weekly-review-job.js';
 
 /**
  * The in-thread version of the parked-approval notice. It deliberately does NOT
@@ -66,6 +69,7 @@ export function approvalNoticeEmail(
  * from the hardcoded era. This file names no provider.
  */
 export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date()): ExecutorDeps {
+  const careSources = deps.careCoverageSources ?? savedSchoolCareSources(deps);
   const services = agentServices(deps);
   const channels = deps.modules.channels;
   const verifiedOwnedOnly = householdCalendarProtectionEnabled(deps.config);
@@ -86,6 +90,58 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
     (deps.firestoreStore
       ? createFirestoreHouseholdCalendarConsentRepository(deps.firestoreStore, epoch)
       : createPostgresHouseholdCalendarConsentRepository(deps.db, epoch));
+  const calendarReader: NonNullable<ExecutorDeps['calendarReader']> = async ({
+    timeMin,
+    timeMax,
+    agentId,
+  }) => {
+    const client = calendarReadClient();
+    if (!client.configured()) return { events: [], complete: false };
+    const phoneCache = deps.persistence?.toolExecution;
+    const phoneCalendars =
+      agentId && phoneCache
+        ? (ownerAgentId: string) => readPhoneCalendars(phoneCache, ownerAgentId)
+        : undefined;
+    const res = await listEventsInWindow(
+      client,
+      { timeMin, timeMax, maxResults: 50 },
+      {
+        ownerEmail: deps.config.OWNER_EMAIL,
+        botEmail: deps.config.ASSISTANT_EMAIL,
+        agentId,
+        phoneCalendars,
+        verifiedOwnedOnly,
+      },
+    );
+    return {
+      // Carry the fields salience is judged from. `normalizeEvent` has
+      // produced all of these all along; the port used to drop them, which is
+      // why the briefing could only ever notice an overlap.
+      events: res.events.map((event) => ({
+        summary: event.summary,
+        start: event.start,
+        end: event.end,
+        calendar: event.calendar,
+        allDay: event.allDay,
+        eventId: event.eventId,
+        calendarId: event.calendarId,
+        iCalUID: event.iCalUID,
+        recurringEventId: event.recurringEventId,
+        originalStartTime: event.originalStartTime,
+        status: event.status,
+        blocksTime: event.blocksTime,
+        ownerParticipation: event.ownerParticipation,
+        calendarPurpose: event.calendarPurpose,
+        calendarTimeZone: event.calendarTimeZone,
+        ownerResponse: event.ownerResponse,
+        location: event.location,
+        description: event.description,
+        organizer: event.organizer,
+        attendees: event.attendees,
+      })),
+      complete: res.complete,
+    };
+  };
   const householdCalendarPersistence =
     deps.config.GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED &&
     deps.config.ASSISTANT_MODULES?.some((module) => module === 'calendar' || module === 'google')
@@ -102,6 +158,15 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
   };
   return {
     db: deps.db,
+    weeklyCareReader: careSources
+      ? (request, onAssessment) =>
+          readOwnerWeeklyCareCoverage(
+            request,
+            careSources,
+            deps.persistence?.toolExecution,
+            onAssessment,
+          )
+      : undefined,
     persistence: deps.persistence,
     documentExtractionRepository: deps.documentExtractionRepository,
     importJobRepository: deps.importJobRepository,
@@ -116,6 +181,28 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
       : undefined,
     repairRepositoryReader: repairRepositoryReader(deps),
     renewalDigestJob: (task) => renewalDigestJob(deps, task, clock()),
+    weeklyReviewJob: (task) =>
+      weeklyReviewJob(
+        deps,
+        task,
+        clock,
+        calendarReadClient().configured() ? calendarReader : undefined,
+        careSources &&
+          (async (request) => {
+            let witness: Omit<WeeklyCareCoverage, 'days'> | undefined;
+            const coverage = await readOwnerWeeklyCareCoverage(
+              request,
+              careSources,
+              deps.persistence?.toolExecution,
+              (value) => {
+                witness = value;
+              },
+            );
+            return witness && coverage.status === 'assessed'
+              ? { ...witness, days: coverage.days }
+              : null;
+          }),
+      ),
     dispatcher: deps.dispatcher,
     workspace: deps.workspace,
     documentProcessor: deps.documentProcessor,
@@ -175,54 +262,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
         return { events: result.events, complete: result.complete };
       },
     },
-    calendarReader: async ({ timeMin, timeMax, agentId }) => {
-      const client = calendarReadClient();
-      if (!client.configured()) return { events: [], complete: false };
-      const phoneCache = deps.persistence?.toolExecution;
-      const phoneCalendars =
-        agentId && phoneCache
-          ? (ownerAgentId: string) => readPhoneCalendars(phoneCache, ownerAgentId)
-          : undefined;
-      const res = await listEventsInWindow(
-        client,
-        { timeMin, timeMax, maxResults: 50 },
-        {
-          ownerEmail: deps.config.OWNER_EMAIL,
-          botEmail: deps.config.ASSISTANT_EMAIL,
-          agentId,
-          phoneCalendars,
-          verifiedOwnedOnly,
-        },
-      );
-      return {
-        // Carry the fields salience is judged from. `normalizeEvent` has
-        // produced all of these all along; the port used to drop them, which is
-        // why the briefing could only ever notice an overlap.
-        events: res.events.map((event) => ({
-          summary: event.summary,
-          start: event.start,
-          end: event.end,
-          calendar: event.calendar,
-          allDay: event.allDay,
-          eventId: event.eventId,
-          calendarId: event.calendarId,
-          iCalUID: event.iCalUID,
-          recurringEventId: event.recurringEventId,
-          originalStartTime: event.originalStartTime,
-          status: event.status,
-          blocksTime: event.blocksTime,
-          ownerParticipation: event.ownerParticipation,
-          calendarPurpose: event.calendarPurpose,
-          calendarTimeZone: event.calendarTimeZone,
-          ownerResponse: event.ownerResponse,
-          location: event.location,
-          description: event.description,
-          organizer: event.organizer,
-          attendees: event.attendees,
-        })),
-        complete: res.complete,
-      };
-    },
+    calendarReader,
     emailThreadReader: async (input) => {
       const client = deps.modules.requireExports(googleModule);
       return gmailThreadHeadReader(client)(input);

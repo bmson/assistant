@@ -114,7 +114,7 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | C4  | People cleanup                                                         | 1     | M    | —          | in review (birthday bounds; identity safeguards #1000)        |
 | C5  | Rebuild occasions                                                      | 1     | M    | C4         | in progress (family date review merged, owner check open)     |
 | C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | in review (household attribution and school settings)         |
-| C7  | Time-off and coverage model                                            | 2     | M    | C6         | open                                                          |
+| C7  | Time-off and coverage model                                            | 2     | M    | C6         | local schema 152 review for saved school care and Sunday gaps |
 | C8  | Relationship cadence                                                   | 4     | M    | C4         | open                                                          |
 | D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1         | open                                                          |
 | D2  | 14-day change detection and change digest                              | 3     | M    | D1         | open                                                          |
