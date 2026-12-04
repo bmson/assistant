@@ -5,13 +5,13 @@
     "packages/config/src/index.ts": "a659704931612d3cfa9cc417d5b662713e3b0aaae4bc43f1915b6374f782550a",
     "apps/agent/src/deps.ts": "5d14a636193a3b96b371f4b33047357d1dbcad79aeef4ebe74e46b60f2a0592f",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "3cf91d3251c0a1dae39b10832e428c2354bd602b0104cd87b7ad204890d8d130",
+    "apps/web/lib/server.ts": "ddf6e440ffeceb403db6c9fcf89b99282d1aa20ba72ee4fca40daf56ef0fede8",
     "apps/web/proxy.ts": "4746cdd4655878e71e653135023d9f46c2e9def8e07cfff4d84ec7ebc9bce9fb",
-    "packages/db/drizzle/meta/_journal.json": "0069162995a13dd0bcbb81047925b4aa43bc82adf7506c0cc7e614dcafa93d9c",
-    "infra/gcp/release-contracts.json": "6a8e57cd5946ffd71b774d94b87582eee18aef8c75602028b6ea954a619d49bb"
+    "packages/db/drizzle/meta/_journal.json": "47f033a4f1d409983228de75c2438850520459324ae5958d9cbb5f34d8230737",
+    "infra/gcp/release-contracts.json": "8f8152c0e8515f6ecac8c4066c78308e2797a104aebf1e9e8b66d0f8764c43f7"
   },
-  "latestPostgresMigration": "0168_weekly_reconnect",
-  "postgresSchemaVersion": 168,
+  "latestPostgresMigration": "0169_commitment_notification_resolution",
+  "postgresSchemaVersion": 169,
   "releaseContracts": {
     "agent": {
       "apiContract": 3,
@@ -20,8 +20,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 168,
-        "max": 168
+        "min": 169,
+        "max": 169
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -32,8 +32,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 168,
-        "max": 168
+        "min": 169,
+        "max": 169
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -44,8 +44,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 168,
-        "max": 168
+        "min": 169,
+        "max": 169
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -56,8 +56,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 168,
-        "max": 168
+        "min": 169,
+        "max": 169
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -68,8 +68,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 168,
-        "max": 168
+        "min": 169,
+        "max": 169
       },
       "currentPostgresSchemaCompatible": true
     }
@@ -375,7 +375,7 @@
     },
     "apps/web/app/api/mobile/v1/memory/commitments/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "4085626a7715b104b83ef0b2ccfa4c26e6337f59b82763e64f2404577deb42eb"
+      "sha256": "7016eb57394afaae22446d44218b76d5a560cfca0455b79a1e0d72d6b853a68f"
     },
     "apps/web/app/api/mobile/v1/memory/export/route.ts": {
       "methods": ["GET"],

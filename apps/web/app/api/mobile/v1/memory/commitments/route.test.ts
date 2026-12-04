@@ -9,8 +9,12 @@ const mocks = vi.hoisted(() => ({
   dismiss: vi.fn(),
   correct: vi.fn(),
   reopen: vi.fn(),
+  reminder: vi.fn(),
 }));
 vi.mock('@/lib/server', () => ({
+  getCommitmentReminderService: (owner: string) => ({
+    resolve: (input: unknown, apply: boolean) => mocks.reminder(owner, input, apply),
+  }),
   getApplication: () => ({
     listCommitments: mocks.list,
     listClosedCommitments: mocks.listClosed,
@@ -23,6 +27,8 @@ vi.mock('@/lib/server', () => ({
 }));
 vi.mock('@/mobile-auth', () => ({
   isMobileAuthed: mocks.auth,
+  resolveAuthenticatedInstallationOwner: () =>
+    Promise.resolve({ ok: true, ownerId: 'fixture-owner' }),
   mobileJson: (body: unknown, init?: ResponseInit) => Response.json(body, init),
   mobileUnauthorized: () => Response.json({ error: 'unauthorized' }, { status: 401 }),
 }));
@@ -53,6 +59,30 @@ beforeEach(() => {
 });
 
 describe('native open loops', () => {
+  it('authenticates and distinguishes resolve admission from same-operation readback', async () => {
+    const target = {
+      id: '00000000-0000-4000-8000-000000000001',
+      dueAt: '2026-12-20T20:30:00.000Z',
+      expectedUpdatedAt: '2026-12-20T19:00:00.000Z',
+      operationId: '00000000-0000-8000-8000-000000000002',
+    };
+    const receipt = { ...target, status: 'resolved', resolvedAt: '2026-12-20T19:01:00.000Z' };
+    const query = new Request(`${url}?${new URLSearchParams(target)}`);
+    mocks.reminder
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(receipt)
+      .mockResolvedValueOnce(receipt);
+    expect((await GET(query)).status).toBe(404);
+    expect(await (await post({ action: 'resolve-reminder', ...target })).json()).toEqual(receipt);
+    expect(await (await GET(query)).json()).toEqual(receipt);
+    expect(mocks.reminder.mock.calls).toEqual([
+      ['fixture-owner', target, false],
+      ['fixture-owner', target, true],
+      ['fixture-owner', target, false],
+    ]);
+    expect(mocks.resolve).not.toHaveBeenCalled();
+  });
+
   it('requires authentication to read or change anything', async () => {
     mocks.auth.mockResolvedValue(false);
     expect((await GET(new Request(url))).status).toBe(401);

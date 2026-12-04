@@ -10,6 +10,7 @@ case "$schema" in
   166) predecessor_source=665cf0e2dee304bb5e66a536093cc665e96d490b ;;
   167) predecessor_source=fd764e4e05798b7de39988924d5a5d0106cff849 ;;
   168) predecessor_source=84e1f93e0cc23f8f82a547e4a5d110dd5a172285 ;;
+  169) predecessor_source=02a164b4c029dafba73599d29e7dc19cdb985e86 ;;
   *) printf 'Unsupported audit qualification schema: %s\n' "$schema" >&2; exit 1 ;;
 esac
 predecessor_schema=$((schema - 1))

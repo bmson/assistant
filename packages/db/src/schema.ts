@@ -1,4 +1,5 @@
 import type {
+  CommitmentResolutionReceipt,
   DirectEmailRecoveryReason,
   DirectEmailRouting,
   DocumentExtractionMetadata,
@@ -476,6 +477,9 @@ export const commitments = pgTable(
     /** Owner-authored reopen creates a new occurrence while preserving the closed source row. */
     reopenedFromId: uuid('reopened_from_id'),
     reopenOperationId: uuid('reopen_operation_id'),
+    notificationResolveReceipt: jsonb(
+      'notification_resolve_receipt',
+    ).$type<CommitmentResolutionReceipt>(),
     kind: text('kind').notNull(),
     title: text('title').notNull(),
     details: text('details').notNull().default(''),

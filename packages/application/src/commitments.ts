@@ -6,9 +6,37 @@ import {
   listRecentlyClosedCommitments,
   reopenCommitment,
   resolveCommitment,
+  resolveCommitmentReminder,
   snoozeCommitment,
 } from '@assistant/core/memory/commitments';
 import type { Db } from '@assistant/db';
+
+import type {
+  CommitmentReminderDecision,
+  CommitmentResolutionReceipt,
+} from '@assistant/persistence';
+
+export { commitmentReminderDecision } from '@assistant/persistence';
+
+interface CommitmentReminderActions {
+  resolveReminder(
+    input: CommitmentReminderDecision,
+    apply: boolean,
+  ): Promise<CommitmentResolutionReceipt | null>;
+}
+
+export function createCommitmentReminderService(actions: CommitmentReminderActions) {
+  return {
+    resolve: (input: CommitmentReminderDecision, apply: boolean) =>
+      actions.resolveReminder(input, apply),
+  };
+}
+
+export function createPostgresCommitmentReminderService(db: Db, ownerId: string) {
+  return createCommitmentReminderService({
+    resolveReminder: (input, apply) => resolveCommitmentReminder(db, ownerId, input, apply),
+  });
+}
 
 export type CommitmentView = Pick<
   import('@assistant/db').CommitmentRow,

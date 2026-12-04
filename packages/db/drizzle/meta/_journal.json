@@ -1184,6 +1184,13 @@
       "when": 1796203787494,
       "tag": "0168_weekly_reconnect",
       "breakpoints": true
+    },
+    {
+      "idx": 169,
+      "version": "7",
+      "when": 1796242571362,
+      "tag": "0169_commitment_notification_resolution",
+      "breakpoints": true
     }
   ]
 }

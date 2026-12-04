@@ -37,6 +37,7 @@ const pinnedPredecessors = new Map([
   [166, '665cf0e2dee304bb5e66a536093cc665e96d490b'],
   [167, 'fd764e4e05798b7de39988924d5a5d0106cff849'],
   [168, '84e1f93e0cc23f8f82a547e4a5d110dd5a172285'],
+  [169, '02a164b4c029dafba73599d29e7dc19cdb985e86'],
 ]);
 const publicPredecessor = pinnedPredecessors.get(candidateSchema);
 assert.ok(publicPredecessor);
@@ -616,6 +617,7 @@ try {
       [166, '6719b0785e074c712847d9c04993a3551aa3f467b1405bb26b2c3ea3e42f274b'],
       [167, 'ad5c1f19be44eb5b16156ae181be4a4cdb6cd0cca3344b270105d00618ba2f3a'],
       [168, '4b2c0ac68eec288873da170ec8fea48ce94367823e4d03b16e8a3f4eaadccd15'],
+      [169, 'b76ccf5ad4a077ebb41d656688be13ddf9341ec45da3d4980913eee723efe1ec'],
     ]).get(candidateSchema),
   );
   await superDb.$client.unsafe(`create database "${dbName}"`);
@@ -654,6 +656,31 @@ try {
       insert into news_feedback(agent_id,rules) values('${ownerId}','[]');
     `);
   }
+  const priorCommitmentId = randomUUID();
+  const priorCommitmentChat = randomUUID();
+  const priorCommitment = () =>
+    pgSql(
+      `select id,title,status,due_at::text,updated_at::text from commitments where id='${priorCommitmentId}'`,
+    );
+  if (candidateSchema >= 169) {
+    await pgSql(`
+      insert into conversations(id,agent_id,channel,trust)
+        values('${priorCommitmentChat}','${ownerId}','chat','owner');
+      insert into commitments(id,agent_id,conversation_id,kind,title,confidence,content_hash,status,due_at,updated_at)
+        values('${priorCommitmentId}','${ownerId}','${priorCommitmentChat}','promise','Synthetic commitment',1,
+          'commitment-upgrade-fixture','open','${monday}','${priorAt}');
+    `);
+  }
+  const commitmentBefore = candidateSchema >= 169 ? [...(await priorCommitment())] : undefined;
+  async function assertCommitmentUpgrade() {
+    if (!commitmentBefore) return;
+    assert.equal(commitmentBefore.length, 1);
+    assert.deepEqual([...(await priorCommitment())], commitmentBefore);
+    const [saved] = await pgSql(
+      `select notification_resolve_receipt as receipt from commitments where id='${priorCommitmentId}'`,
+    );
+    assert.equal(saved?.receipt, null);
+  }
   const baseline = [...(await prior())];
   await output(`postgres-0${candidateSchema - 1}-populated.json`, {
     ledger: expected.slice(0, candidateSchema),
@@ -662,6 +689,7 @@ try {
   });
   await migrate('upgrade', images.images.migration, images.sourceSha);
   assert.deepEqual([...(await ledger())], expected);
+  await assertCommitmentUpgrade();
   assert.deepEqual([...(await prior())], baseline);
   assert.equal(Number((await pgSql('select count(*) from weekly_signal_evidence'))[0]?.count), 0);
   if (candidateSchema === 165) {
@@ -686,6 +714,7 @@ try {
   await runWeek('postgres', async () => {
     await migrate('repeat', images.images.migration, images.sourceSha);
     assert.deepEqual([...(await ledger())], expected);
+    await assertCommitmentUpgrade();
     assert.deepEqual([...(await prior())], baseline);
     if (payrollBaseline) assert.deepEqual([...(await payrollRows())], [...payrollBaseline]);
     await output('postgres-ledger-repeat.json', {

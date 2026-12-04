@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import {
+  createCommitmentReminderService,
+  createPostgresCommitmentReminderService,
+} from '@assistant/application/commitments';
+import {
   createNewsProfileService,
   type NewsProfileEdit,
 } from '@assistant/application/news-profile';
@@ -1403,6 +1407,14 @@ function createApplication(options: { profileMemory?: ProfileMemoryCommandPersis
       }),
     checkReadiness: () => checkReadiness(db),
   };
+}
+
+export function getCommitmentReminderService(ownerId: string) {
+  if (loadConfig().PERSISTENCE_DRIVER !== 'firestore')
+    return createPostgresCommitmentReminderService(getDb(), ownerId);
+  return createCommitmentReminderService(
+    new FirestoreCommitmentMutationRepository(getFirestoreInstallationStore(), ownerId),
+  );
 }
 
 export function getApplication(): ReturnType<typeof createApplication> {
