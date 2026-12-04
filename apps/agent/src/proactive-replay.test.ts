@@ -1975,17 +1975,20 @@ describe('frozen proactive replay', () => {
           expect(overflowPush.shipmentCardId).toBeUndefined();
           expect(overflowPush.snoozeOperationId).toBeUndefined();
           const overflowOpen = await getChatConversationView(chat, overflowPush.conversationId, {
-              now: clock,
-              savedMessageTarget: {
-                kind: 'briefing',
-                agentId,
-                conversationId: overflowPush.conversationId,
-                messageId: overflow.outcome.messageId,
-              },
-            }),;
+            now: clock,
+            savedMessageTarget: {
+              kind: 'briefing',
+              agentId,
+              conversationId: overflowPush.conversationId,
+              messageId: overflow.outcome.messageId,
+            },
+          });
           expect(overflowOpen).toMatchObject({ notificationMessageId: overflow.outcome.messageId });
           if (briefingEvidence) {
-            writeFileSync(join(briefingEvidence, `${driver}-overflow-briefing.apns`), overflowBytes);
+            writeFileSync(
+              join(briefingEvidence, `${driver}-overflow-briefing.apns`),
+              overflowBytes,
+            );
             writeFileSync(
               join(briefingEvidence, `${driver}-overflow-briefing.json`),
               JSON.stringify({ owner, saved: overflow.outcome, open: overflowOpen }),
