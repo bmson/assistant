@@ -122,6 +122,7 @@ export type CodeJobName =
   | 'reminder.notify'
   | 'briefing.compose'
   | 'weekly-review.compose'
+  | 'reconnect.weekly'
   | 'memory.consolidate'
   | 'memory.sweep_loops'
   | 'memory.graph_sync'
@@ -151,6 +152,7 @@ const CODE_JOBS: ReadonlySet<string> = new Set([
   'reminder.notify',
   'briefing.compose',
   'weekly-review.compose',
+  'reconnect.weekly',
   'memory.consolidate',
   'memory.sweep_loops',
   'memory.graph_sync',
@@ -205,6 +207,7 @@ const FIRESTORE_PORTABLE_CODE_JOBS: ReadonlySet<string> = new Set([
   'memory.graph_sync',
   'briefing.compose',
   'weekly-review.compose',
+  'reconnect.weekly',
   'chat.segment',
   'ambient.refresh',
   'health.monitor',
@@ -310,6 +313,7 @@ export async function runCodeJob(
     importJobRepository?: ImportJobRepository;
     heartbeat?: () => Promise<void>;
     repairRepositoryReader?: RepairRepositoryReader;
+    weeklyReconnectJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
     weeklyReviewJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
     /**
      * Supplied by the composition root: returns a completion summary when the
@@ -678,6 +682,11 @@ export async function runCodeJob(
         ),
         pulseCompleted: true,
       };
+    }
+    case 'reconnect.weekly': {
+      await deps.heartbeat?.();
+      if (!deps.weeklyReconnectJob) throw new Error('Weekly reconnect job is unavailable');
+      return deps.weeklyReconnectJob(task);
     }
     case 'weekly-review.compose': {
       await deps.heartbeat?.();

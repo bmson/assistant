@@ -2,8 +2,6 @@ import type { BillEmailEvidence } from './bill-email-evidence.js';
 import type { CalendarAccount } from './calendar-accounts.js';
 import type { CalendarDigestAuthority, CalendarDigestState } from './calendar-change-digest.js';
 import type { DocumentExtractionMetadata } from './document-extraction-metadata.js';
-/** Portable record shapes. PostgreSQL compatibility is checked by records.test.ts.
- * These types are owned by persistence: change them intentionally, not on every SQL migration. */
 import type { HomeWeatherSettings } from './home-weather.js';
 import type { HouseholdHandoffRecord } from './household-handoff.js';
 import type { KnowledgeGraphAssertion } from './knowledge-graph-sync.js';
@@ -22,8 +20,10 @@ import type { RelationshipCadencePreference } from './relationship-cadence.js';
 import type { SavedPlaceRecord } from './saved-places.js';
 import type { SchoolRhythmRecord } from './school-rhythm.js';
 import type { Signal } from './signals.js';
-
 import type { WeeklyCarePlanRecord } from './weekly-care-plan.js';
+/** Portable record shapes. PostgreSQL compatibility is checked by records.test.ts.
+ * These types are owned by persistence: change them intentionally, not on every SQL migration. */
+import type { WeeklyReconnectState } from './weekly-reconnect.js';
 
 export interface Records {
   newsProfiles: NewsProfile;
@@ -109,6 +109,7 @@ export interface Records {
     browserProfilePath: string | null;
     credentialRefs: unknown;
     homeWeather: HomeWeatherSettings | null;
+    weeklyReconnect: WeeklyReconnectState | null;
     createdAt: Date;
     updatedAt: Date;
   };

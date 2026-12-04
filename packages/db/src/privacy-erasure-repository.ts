@@ -309,7 +309,10 @@ async function ensureActiveErasure(db: Db, agentId: string): Promise<void> {
     );
     if (digestTable?.present)
       await tx.delete(calendarChangeDigests).where(eq(calendarChangeDigests.agentId, agentId));
-    await tx.update(agents).set({ homeWeather: null }).where(eq(agents.id, agentId));
+    await tx
+      .update(agents)
+      .set({ homeWeather: null, weeklyReconnect: null })
+      .where(eq(agents.id, agentId));
     await tx
       .delete(googleHouseholdAttribution)
       .where(eq(googleHouseholdAttribution.agentId, agentId));

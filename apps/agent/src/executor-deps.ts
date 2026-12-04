@@ -43,6 +43,7 @@ import { type AgentDeps, agentServices } from './deps.js';
 import { outdoorCalendarReader } from './outdoor-calendar-reader.js';
 import { repairRepositoryReader } from './repair-repository.js';
 import { savedSchoolCareSources } from './saved-school-care.js';
+import { weeklyReconnectJob } from './weekly-reconnect-job.js';
 import { type WeeklyCareCoverage, weeklyReviewJob } from './weekly-review-job.js';
 
 /**
@@ -205,6 +206,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
       : undefined,
     repairRepositoryReader: repairRepositoryReader(deps),
     newsBriefingReader: scheduledNewsReader(deps),
+    weeklyReconnectJob: (task) => weeklyReconnectJob(deps, task, clock()),
     weeklyReviewJob: (task) =>
       weeklyReviewJob(
         deps,

@@ -24,7 +24,7 @@ import {
   type OwnerEditorControlsProps,
 } from '@/app/people/owner-editor-controls';
 import { PersonAvatar } from '@/app/people/person-avatar';
-import { ReconnectPreview } from '@/app/people/reconnect-preview';
+import { WeeklyReconnect } from '@/app/people/weekly-reconnect';
 import { MemoryNavigation } from '@/app/profile/memory-navigation';
 import { requireOwner } from '@/auth';
 import { listFirestorePeopleDirectory } from '@/lib/firestore-people';
@@ -165,7 +165,7 @@ export default async function PeoplePage({
       ? null
       : await Promise.resolve()
           .then(() => getRelationshipCadence())
-          .then((repo) => repo.read(now))
+          .then((repo) => repo.readWeekly(now))
           .catch(() => null);
   const people = everyone.filter((person) => matchesPersonSearch(person, query));
 
@@ -191,7 +191,7 @@ export default async function PeoplePage({
         intro="Find a person to edit their details and manage their connections."
       />
       <MemoryNavigation current="people" />
-      {!addingPersonNote && !query ? <ReconnectPreview read={reconnect ?? null} /> : null}
+      {!addingPersonNote && !query ? <WeeklyReconnect initial={reconnect} /> : null}
       {!addingPersonNote ? <FamilyOccasionReview /> : null}
 
       {addingPersonNote ? (

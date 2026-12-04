@@ -18,6 +18,7 @@ import type {
   Records,
   SavedPlaceDetails,
   Signal,
+  WeeklyReconnectState,
 } from '@assistant/persistence';
 import { sql } from 'drizzle-orm';
 import {
@@ -153,6 +154,7 @@ export const agents = pgTable('agents', {
   /** Secret Manager secret NAMES (never raw secrets): { googleRefreshToken, twilioFrom, ... } */
   credentialRefs: jsonb('credential_refs').notNull().default({}),
   homeWeather: jsonb('home_weather').$type<HomeWeatherSettings>(),
+  weeklyReconnect: jsonb('weekly_reconnect').$type<WeeklyReconnectState>(),
   ...timestamps,
 });
 
