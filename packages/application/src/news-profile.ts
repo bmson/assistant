@@ -80,7 +80,7 @@ function normalizeChoices(choices: string[]): string[] {
 function storyRule(
   command: NewsStoryCommand,
   story: NewsBriefingStory,
-  profile: NewsProfile,
+  profile: NewsProfile | null,
 ): NewsFeedbackRule | undefined {
   if (command === 'mute-story')
     return {
@@ -89,9 +89,11 @@ function storyRule(
       label: story.title,
     };
   const { kind: interest, value } = story.reason;
-  const choices = interest === 'topic' ? profile.topics : profile.places;
+  const choices = interest === 'topic' ? profile?.topics : profile?.places;
   const term = normalizeNewsTerm(value);
-  const label = choices.find((choice) => normalizeNewsTerm(choice) === term);
+  const label =
+    choices?.find((choice) => normalizeNewsTerm(choice) === term) ??
+    (story.source === 'query' ? value : undefined);
   if (!label) return;
   if (command === 'mute-topic')
     return interest === 'topic'
@@ -139,15 +141,15 @@ export function createNewsProfileService(deps: NewsProfileDependencies) {
         readProfile(),
         repository.readStory?.(agentId, target),
       ]);
-      if (!profile || !story) return null;
+      if (!story || (!profile && story.source !== 'query')) return null;
       const choices = (['mute-story', 'mute-topic', 'prefer'] as const).flatMap((command) => {
         const rule = storyRule(command, story, profile);
         return rule
-          ? [{ command, active: (profile.feedback ?? []).some(({ key }) => key === rule.key) }]
+          ? [{ command, active: (profile?.feedback ?? []).some(({ key }) => key === rule.key) }]
           : [];
       });
       return {
-        revision: profile.revision,
+        revision: profile?.revision ?? null,
         choices,
         headlineOnly: !story.url,
         interest: story.reason.value,
@@ -167,11 +169,11 @@ export function createNewsProfileService(deps: NewsProfileDependencies) {
       };
       let feedback: Parameters<NewsProfileRepository['save']>[2];
       if (change.kind === 'story-feedback') {
-        if (!current) return false;
         const story = await repository.readStory?.(agentId, change.target);
+        if (!current && story?.source !== 'query') return false;
         const rule = story && storyRule(change.command, story, current);
         if (!story || !rule) return false;
-        const rules = current.feedback ?? [];
+        const rules = current?.feedback ?? [];
         if (rules.some(({ key }) => key === rule.key)) return true;
         feedback = {
           rules: newsFeedbackRules.parse([...rules, rule]),
