@@ -11,7 +11,8 @@ import {
   type ContactFieldImport,
   type ContactFieldImportReceipt,
   type ContactFieldImportResult,
-  contactAliasCollision,
+  contactEditFields,
+  contactEditProjection,
   contactFieldOperationReadback,
   isContactIdentityRevision,
   normalizeContactAliases,
@@ -283,21 +284,23 @@ export class FirestoreProfilePeopleCommandRepository
           id: row.id,
           name: row.name,
           aliases: row.aliases,
+          relationship: row.relationship,
           revision: this.editorContactRevision(snapshot),
         },
       };
     });
   }
 
-  async applyAliases(
-    { agentId, subject, binding }: Parameters<ContactAliasChatRepository['applyAliases']>[0],
-    operation: Parameters<ContactAliasChatRepository['applyAliases']>[1],
+  async applyEdit(
+    { agentId, subject, binding }: Parameters<ContactAliasChatRepository['applyEdit']>[0],
+    operation: Parameters<ContactAliasChatRepository['applyEdit']>[1],
   ) {
+    const fields = contactEditFields(binding);
     if (binding.agentId !== agentId) throw new Error('Alias confirmation has the wrong owner');
     return runConfirmedOwnerChatWrite(firestoreOwnerChatWrite(this.store, this.configuredAgentId), {
       agentId,
       operation,
-      args: { subject, aliases: binding.aliases, _approvedContact: binding },
+      args: { subject, ...fields, _approvedContact: binding },
       tool: 'contacts.update',
       expectedTarget: binding.contactId,
       resultTarget: (result: ContactAliasEditResult) =>
@@ -318,17 +321,22 @@ export class FirestoreProfilePeopleCommandRepository
           .map(({ row }) => row);
         if (others.some(({ name }) => sameContactAliasName(name, subject)))
           return { outcome: 'ambiguous_contact' };
-        if (contactAliasCollision(binding.aliases, others)) return { outcome: 'alias_collision' };
-
-        const contact = { id: target.row.id, name: target.row.name, aliases: binding.aliases };
-        if (JSON.stringify(target.row.aliases) === JSON.stringify(binding.aliases))
-          return { outcome: 'unchanged', contact };
-        tx.update(target.snapshot.ref, {
-          aliases: binding.aliases,
-          identityAuthority: 'owner',
-          updatedAt: this.store.now(),
-        });
-        return { outcome: 'updated', contact };
+        const { patch, ...result } = contactEditProjection(target.row, fields, others);
+        if (patch) {
+          const now = this.store.now();
+          tx.update(target.snapshot.ref, { ...patch, updatedAt: now });
+          if (!('aliases' in fields))
+            tx.set(
+              this.store.doc('ownerCards', agentId),
+              encodeRecord({
+                agentId,
+                content: '',
+                compiledAt: now,
+                invalidatedAt: now,
+              }),
+            );
+        }
+        return result;
       },
     });
   }
