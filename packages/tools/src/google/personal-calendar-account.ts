@@ -143,6 +143,7 @@ export function selectedHouseholdAgendaReader(
     ExecutionPersistence,
     'googleCalendarConnection' | 'listHouseholdCalendarContacts'
   >,
+  scope: 'household' | 'school' = 'household',
 ) {
   const resolve = personalCalendarAccountResolver(config, persistence);
   return async ({
@@ -157,12 +158,16 @@ export function selectedHouseholdAgendaReader(
     const personal = await resolve?.(agentId);
     if (!personal?.household || !personal.assertCalendarSettingsCurrent) return null;
     const calendarIds = personal.household.settings.choices
-      .filter(({ purpose }) => ['household', 'school', 'activity', 'holidays'].includes(purpose))
+      .filter(({ purpose }) =>
+        scope === 'school'
+          ? purpose === 'school'
+          : ['household', 'school', 'activity', 'holidays'].includes(purpose),
+      )
       .map(({ id }) => id);
     if (!calendarIds.length) return null;
     const agenda = await listEventsInWindow(
       personal.client,
-      { timeMin, timeMax, maxResults: 50 },
+      { timeMin, timeMax, maxResults: 50, ...(scope === 'school' ? { calendarIds } : {}) },
       { ownerEmail: personal.email, agentId, household: personal.household, calendarIds },
     );
     await personal.assertCalendarSettingsCurrent();

@@ -45,6 +45,7 @@ import type {
   OwnerNoticeRepository,
 } from '@assistant/persistence';
 import {
+  alreadyPublishedEveningFindings,
   birthdayGiftPart,
   birthdayGiftReceipt,
   briefingDeliveryFromSource,
@@ -56,6 +57,8 @@ import {
   eveningPublicationKey,
   eveningScheduleIsCurrent,
   eveningSourceIds,
+  eveningWeatherMomentKey,
+  eveningWeatherScheduleIsCurrent,
   giftLocalDay,
   groundedBillMorning,
   householdHandoffAction,
@@ -70,6 +73,7 @@ import {
   nextCivilDay,
   ownerLocalDay,
   parseSignal,
+  priorEveningPublicationKeys,
   sameBirthdayGift,
   sameBriefingDelivery,
   schoolDeadlineMomentKey,
@@ -818,6 +822,26 @@ export async function postOwnerNoticeWithDecisionFence(
         inactiveSecurityIncidents: [],
         inactiveDeliveryKeys: [],
       } satisfies OwnerNoticeDecisionFenceResult;
+      const priorKeys = priorEveningPublicationKeys(input.agentId, input.evening);
+      const keys = Object.values(priorKeys).filter((key) => key !== undefined);
+      if (keys.length) {
+        const published = await tx
+          .select({ key: messages.channelMessageId })
+          .from(messages)
+          .innerJoin(conversations, eq(messages.conversationId, conversations.id))
+          .where(
+            and(eq(conversations.agentId, input.agentId), inArray(messages.channelMessageId, keys)),
+          );
+        if (published.length)
+          return {
+            ...stale,
+            ...alreadyPublishedEveningFindings(
+              priorKeys,
+              new Set(published.flatMap(({ key }) => key ?? [])),
+              input.evening,
+            ),
+          };
+      }
       const expected = input.evening.commitment;
       if (!expected) {
         if (
@@ -868,8 +892,60 @@ export async function postOwnerNoticeWithDecisionFence(
             messages: sourceMessages,
           })
         )
-          return stale;
+          return { ...stale, inactiveEveningCommitment: true };
       }
+    }
+    const weather = input.eveningWeather;
+    const weatherKeys =
+      weather?.occurrences.map((id) => eveningWeatherMomentKey(weather.tomorrow, id)) ?? [];
+    if (weather && weatherKeys.length) {
+      const [owner] = await tx
+        .select({ timezone: agents.timezone })
+        .from(agents)
+        .where(eq(agents.id, input.agentId));
+      const current = await tx
+        .select()
+        .from(schedules)
+        .where(
+          and(
+            eq(schedules.agentId, input.agentId),
+            inArray(schedules.id, [weather.scheduleId, weather.weatherScheduleId]),
+          ),
+        )
+        .for('share');
+      const currentWeather = current.find(({ id }) => id === weather.weatherScheduleId);
+      const currentLookAhead = current.find(({ id }) => id === weather.scheduleId);
+      const existing = await tx
+        .select({ key: proactiveMoments.momentKey })
+        .from(proactiveMoments)
+        .where(
+          and(
+            eq(proactiveMoments.agentId, input.agentId),
+            inArray(proactiveMoments.momentKey, weatherKeys),
+          ),
+        );
+      const seen = new Set(existing.map(({ key }) => key));
+      const inactiveWeatherOccurrences =
+        owner &&
+        eveningWeatherScheduleIsCurrent(
+          weather,
+          input.agentId,
+          owner.timezone,
+          new Date(),
+          currentWeather,
+          currentLookAhead,
+        )
+          ? weather.occurrences.filter((id) =>
+              seen.has(eveningWeatherMomentKey(weather.tomorrow, id)),
+            )
+          : [...weather.occurrences];
+      if (inactiveWeatherOccurrences.length)
+        return {
+          status: 'stale',
+          inactiveSuggestionSourceRefs: [],
+          inactiveSecurityIncidents: [],
+          inactiveWeatherOccurrences,
+        };
     }
     const inactiveSuggestionSourceRefs: string[] = [];
     const pendingSuggestionWindows: Array<{
@@ -1088,7 +1164,8 @@ export async function postOwnerNoticeWithDecisionFence(
             school.since,
           )
         : null;
-    const schoolKeys = school?.items.map(schoolDeadlineMomentKey) ?? [];
+    const schoolKeys =
+      school?.items.map((item) => schoolDeadlineMomentKey(item, school.slot)) ?? [];
     const deliveredSchool = schoolKeys.length
       ? await tx
           .select({ key: proactiveMoments.momentKey })
@@ -1199,7 +1276,7 @@ export async function postOwnerNoticeWithDecisionFence(
         ? inactiveSchoolDeadlineIds(school, schoolEvidence, schoolOwner?.zone, publicationNow)
         : (school?.items.map(({ ingestId }) => ingestId) ?? []);
     for (const item of school?.items ?? []) {
-      if (deliveredSchool.some(({ key }) => key === schoolDeadlineMomentKey(item)))
+      if (deliveredSchool.some(({ key }) => key === schoolDeadlineMomentKey(item, school?.slot)))
         inactiveSchool.push(item.ingestId);
     }
     const inactiveBirthdayGift =
@@ -1267,6 +1344,16 @@ export async function postOwnerNoticeWithDecisionFence(
     const expiredSchoolIds = schoolPickups
       .filter((source) => !briefingSchoolPickupIsCurrent(source, schoolOwner?.zone, writeAt))
       .map(({ childId }) => childId);
+    const eveningWindow = input.evening?.combined ? input.evening : input.eveningWeather;
+    if (
+      eveningWindow &&
+      nextCivilDay(ownerLocalDay(eveningWindow.timeZone, writeAt)) !== eveningWindow.tomorrow
+    )
+      throw new BriefingPublicationExpired({
+        status: 'stale',
+        inactiveSuggestionSourceRefs: [],
+        inactiveSecurityIncidents: [],
+      });
     const giftExpired =
       gift && verifiedGift && giftLocalDay(writeAt, verifiedGift.timeZone) !== gift.due;
     const expiredInvitationKeys = invitations
@@ -1367,8 +1454,9 @@ export async function postOwnerNoticeWithDecisionFence(
         school.items.map((item) => ({
           agentId: input.agentId,
           kind: 'school-form-deadline',
-          momentKey: schoolDeadlineMomentKey(item),
-          summary: 'School form due in two days',
+          momentKey: schoolDeadlineMomentKey(item, school?.slot),
+          summary:
+            school?.slot === 'evening' ? 'School form due tomorrow' : 'School form due in two days',
           pinged: false,
           deliveredAt: publicationNow,
         })),
@@ -1390,6 +1478,18 @@ export async function postOwnerNoticeWithDecisionFence(
           kind: 'commitment-due',
           momentKey,
           summary: 'Commitment due today',
+          pinged: false,
+          deliveredAt: publicationNow,
+        })),
+      );
+    }
+    if (weatherKeys.length) {
+      await tx.insert(proactiveMoments).values(
+        weatherKeys.map((momentKey) => ({
+          agentId: input.agentId,
+          kind: 'weather-impact',
+          momentKey,
+          summary: 'Evening weather impact',
           pinged: false,
           deliveredAt: publicationNow,
         })),
