@@ -80,6 +80,26 @@ const expected: MigrationTailMetadata[] = [
     folderMillis: 1795713930481,
     hash: '56010d0978ec64d15d54f6ef70ce3fd1e18932c95376c933a082265837f9e4f7',
   },
+  {
+    folderMillis: 1795717725181,
+    hash: '3de6874868e0c2ccd2f6f699b65dec63d15c00205a9eed3460ed7e74e35e17d5',
+  },
+  {
+    folderMillis: 1795719075266,
+    hash: 'da4c673462cd000abfc387a60774870e91c1d8adb21a2c5149ca14ac2fb0749d',
+  },
+  {
+    folderMillis: 1795720739402,
+    hash: '31b6db0a103729d278dc14fce48c66ebb4a0c98f43cb58946534eda5467d587b',
+  },
+  {
+    folderMillis: 1795748687154,
+    hash: '6ae218468f39523cb9081d2e5d553a5d5a67e48e470897f9b7020e4ff5362ab4',
+  },
+  {
+    folderMillis: 1795749565065,
+    hash: 'd39f313f6fd29ab38138a23d0cfe71a545dff6d86343fd08f22cc6e57a4094ad',
+  },
 ];
 const applied = (count: number): AppliedMigrationTailRow[] =>
   expected.slice(0, count).map((migration) => ({
@@ -97,7 +117,7 @@ describe('owner-editor migration tail guard', () => {
     expect(shipped).toEqual(expected);
   });
 
-  it.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18])(
+  it.each(Array.from({ length: expected.length + 1 }, (_, count) => count))(
     'accepts canonical strict prefix length %i',
     (count) => {
       expect(() =>

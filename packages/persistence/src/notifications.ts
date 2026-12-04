@@ -1,5 +1,10 @@
+import type { BirthdayGiftReference, BirthdayGiftTarget } from './birthday-gift-idea.js';
+import type { MorningCommitment } from './briefing.js';
 import type { BriefingDelivery } from './briefing-delivery.js';
 import type { GroundedBill, GroundedBillWindow } from './grounded-bill.js';
+import type { HouseholdHandoffPublication } from './household-handoff.js';
+import type { InvitationReminder, InvitationReminderSlot } from './invitation-reminder.js';
+import type { SchoolDeadlinePublication } from './school-deadline-reminder.js';
 /**
  * The owner's Notifications chat: where background work without a chat of its
  * own reports. It is created on first use, and concurrent first uses converge
@@ -25,7 +30,12 @@ export interface OwnerNoticeRepository {
   readBriefingPublication?(
     agentId: string,
     taskId: string,
-  ): Promise<{ conversationId: string; messageId: string } | null>;
+  ): Promise<{ conversationId: string; messageId: string; morningStackCount?: number } | null>;
+  readBirthdayGift?(
+    agentId: string,
+    target: BirthdayGiftTarget,
+    now: Date,
+  ): Promise<BirthdayGiftReference | null>;
   post(input: {
     agentId: string;
     text: string;
@@ -48,23 +58,40 @@ export interface OwnerNoticeDecisionFenceInput {
   taskId?: string;
   /** Bind one dashboard publication to this briefing task across retries. */
   deduplicateBriefing?: boolean;
+  evening?: import('./evening-look-ahead.js').EveningPublicationFence;
   extraParts?: readonly unknown[];
   now: Date;
   observationFence: string | null;
   suggestionSourceRefs: readonly string[];
   /** Missing rows are stale only for sources known to have an existing card. */
   requiredSuggestionSourceRefs: readonly string[];
+  schoolDeadlines?: SchoolDeadlinePublication;
   deliveries?: readonly BriefingDelivery[];
+  morningCommitments?: readonly MorningCommitment[];
+  birthdayGift?: BirthdayGiftReference;
   groundedBill?: { bill: GroundedBill; window: GroundedBillWindow };
+  invitationReminders?: { slot: InvitationReminderSlot; items: readonly InvitationReminder[] };
   securityIncidents: readonly { incidentId: string; revision: number }[];
+  householdHandoff?: HouseholdHandoffPublication;
 }
 
 export type OwnerNoticeDecisionFenceResult =
-  | { status: 'posted'; conversationId: string; messageId?: string; replayed?: boolean }
+  | {
+      status: 'posted';
+      conversationId: string;
+      messageId?: string;
+      replayed?: boolean;
+      morningStackCount?: number;
+      householdHandoffPublished?: boolean;
+    }
   | {
       status: 'stale';
+      inactiveBirthdayGift?: true;
+      inactiveInvitationReminderKeys?: string[];
       inactiveSuggestionSourceRefs: string[];
+      inactiveSchoolDeadlineIds?: string[];
       inactiveDeliveryKeys?: string[];
+      inactiveMorningCommitmentIds?: string[];
       inactiveGroundedBill?: true;
       inactiveSecurityIncidents: Array<{ incidentId: string; revision: number }>;
     };

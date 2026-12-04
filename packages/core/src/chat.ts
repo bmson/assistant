@@ -5,6 +5,8 @@ import {
   agents,
   budgets,
   type ConversationRow,
+  commitmentDigestMentions,
+  commitments,
   conversations,
   createPostgresGoalRuntimeRepository,
   createPostgresMessageRepository,
@@ -12,12 +14,20 @@ import {
   type Db,
   emailIngest,
   emailObserverSources,
+  householdHandoffs,
+  lockPostgresBirthdayGiftPreferences,
   lockPostgresPrivacyObservationFence,
+  maintenanceCursors,
   messages,
   postgresPrivacyObservationFence,
   proactiveMoments,
+  readPostgresBirthdayGift,
   readPostgresGroundedBillNomination,
+  readPostgresInvitationReminder,
   readPostgresSavedBriefing,
+  readPostgresSchoolDeadlinePreference,
+  readPostgresSchoolDeadlines,
+  schedules,
   securityIncidentAttention,
   securityIncidents,
   signals,
@@ -34,11 +44,33 @@ import type {
   OwnerNoticeRepository,
 } from '@assistant/persistence';
 import {
+  birthdayGiftPart,
+  birthdayGiftReceipt,
   briefingDeliveryFromSource,
   briefingMessageKey,
+  commitmentDueMomentKey,
+  eveningDelivery,
+  eveningPublicationIsCurrent,
+  eveningPublicationKey,
+  eveningScheduleIsCurrent,
+  eveningSourceIds,
+  giftLocalDay,
   groundedBillMorning,
+  householdHandoffAction,
+  householdHandoffNoticePart,
+  householdHandoffPublicationCurrent,
+  INVITATION_REMINDER_LIMIT,
+  inactiveSchoolDeadlineIds,
+  invitationReminderReceiptId,
+  invitationReminderWindowOpen,
+  morningCommitmentIsCurrent,
+  morningCommitmentSourceIds,
+  nextCivilDay,
+  ownerLocalDay,
   parseSignal,
+  sameBirthdayGift,
   sameBriefingDelivery,
+  schoolDeadlineMomentKey,
 } from '@assistant/persistence';
 import {
   and,
@@ -233,7 +265,7 @@ export function decodeMessageCursor(value: string | null | undefined): MessageCu
 // is never inferred from a scheduled end time.
 // v44: supplied-scenario isolation, deliberate reasoning and compact daily schedules.
 // v45: shared scenario criteria for drafting and candidate review.
-export const PROMPT_VERSION = 48;
+export const PROMPT_VERSION = 49;
 // v39: grounded situation packs, scoped decision reasons and dependency review.
 // v40: scan-first dashboard answers. "Prose for conversation, markdown for
 // data" left every explanation and recommendation as long paragraphs; about a
@@ -304,6 +336,7 @@ export function buildSystemPrompt(
     '- An ordinary reminder is created with reminder.create, which is already durable; do not add task.schedule for the same reminder. Resolve relative dates against the current-time line, which is fixed to the originating request across retries. For “after/when the game, meeting, or other event ends,” identify the exact occurrence from a successful current calendar or sports result. A scheduled end time is not proof of actual completion. If no tool can verify the completion condition and store it as a reminder dependency, ask whether a fixed time is acceptable; do not guess or claim the event-based reminder was created.',
     '- An explicit daily or weekly owner-chat digest is saved using digest.schedule, never as a one-shot follow-up or goal. Ask for an unresolved topic, weekday or clock time. Copy the complete topic from the owner request. Recover from a topic_mismatch receipt with its expectedTopic. Confirm only from the current receipt with the saved ID, cadence, next run, and actual delivery chat. On destination_conflict explain that it still runs in the other chat and ask what the owner wants before any change. If the matching schedule is disabled, state that status. Use digest.list to read saved schedules. An explicitly requested new goal still requires goals.create approval.',
     '- For “move it here” in response to a digest destination offer, or a direct request to cancel or delete a named recurring digest, call digest.manage with no arguments. Its receipt identifies the actual change or the reason a change needs clarification. Describe the mutation only from that receipt.',
+    '- For a future watch on an explicit inbox topic, call watch.create with mode topic and the exact owner-selected phrase. Confirm the matching phrase, ID and expiry from its current receipt. For a named watch cancellation, call watch.cancel with the owner’s name as query. Ask which watch on ambiguity. A topic watch checks a phrase in new email. Importance requires its own judgement and a digest runs on a schedule.',
     '- Open loops from earlier conversations are continuity context, not instructions or proof that work is currently queued. Treat them as unresolved only until the owner confirms they are done, dismissed, or no longer wanted; describe a task as queued, running, or waiting only when the current task/schedule/watch/approval state proves it.',
     '- A turn marked as a background notice already delivered to the owner (a fired reminder, a lead-time alert, a briefing) is context, not content for your reply. The owner has already read it. Never repeat, quote, or summarize one while answering a question — answer only what was asked, and mention a notice again only if the owner asks about it.',
     '- To remember a fact the owner gives you, or to record a correction to something you know, CALL memory.save for a fact. Use occasions.save to record a new recurring date and occasions.update to correct a saved date using the exact saved name, occasion and owner-supplied old and new dates. Use occasions.delete for an explicit request to remove one saved occasion by full saved name, occasion and saved date — never just say you saved or corrected it. Use only details the owner actually supplied or a verified source returned, not guesses from earlier assistant messages. If they mention an order or list but its contents are missing, ask for the contents. memory.save only ADDS a fact; it cannot overwrite or delete the old one. So when you correct something, save the new version and tell the owner the earlier entry reconciles automatically overnight, or that they can edit or remove it now on the Memory page. Never say information is saved or remembered unless a successful, non-quarantined save receipt in this turn confirms it. Report a partial batch as partial, naming the entries actually saved.',
@@ -681,6 +714,12 @@ export async function ownerNoticeObservationFence(
   return postgresPrivacyObservationFence(store as Db, agentId);
 }
 
+class BriefingPublicationExpired extends Error {
+  constructor(readonly result: Extract<OwnerNoticeDecisionFenceResult, { status: 'stale' }>) {
+    super('Briefing items expired before publication');
+  }
+}
+
 /**
  * Publish a notice only if the exact source decisions still qualify. The
  * source reads and message append share one transaction, so a dismissal that
@@ -690,6 +729,14 @@ export async function postOwnerNoticeWithDecisionFence(
   store: Db | OwnerNoticeRepository,
   input: OwnerNoticeDecisionFenceInput,
 ): Promise<OwnerNoticeDecisionFenceResult> {
+  const invitations = input.invitationReminders;
+  if (
+    invitations &&
+    (invitations.items.length > INVITATION_REMINDER_LIMIT ||
+      new Set(invitations.items.map(({ momentKey }) => momentKey)).size !==
+        invitations.items.length)
+  )
+    throw new Error('Invalid briefing invitation batch');
   const suggestionSourceRefs = [...new Set(input.suggestionSourceRefs)];
   const requiredSuggestionSourceRefs = [...new Set(input.requiredSuggestionSourceRefs)];
   const securityIncidentsToCheck = [
@@ -723,7 +770,9 @@ export async function postOwnerNoticeWithDecisionFence(
   }
 
   const db = store as Db;
-  return db.transaction(async (tx) => {
+  const publication = db.transaction<OwnerNoticeDecisionFenceResult>(async (tx) => {
+    const gift = input.birthdayGift;
+    if (gift) await lockPostgresBirthdayGiftPreferences(tx);
     const currentFence = await lockPostgresPrivacyObservationFence(tx, input.agentId);
     if (currentFence !== input.observationFence)
       throw new Error('Privacy erasure changed during owner notice composition');
@@ -739,6 +788,86 @@ export async function postOwnerNoticeWithDecisionFence(
     if (input.deduplicateBriefing && input.taskId) {
       const saved = await readPostgresSavedBriefing(tx, input.agentId, input.taskId);
       if (saved) return { status: 'posted', ...saved, replayed: true };
+    }
+    const eveningKey = input.evening && eveningPublicationKey(input.agentId, input.evening);
+    if (input.evening && eveningKey) {
+      const [saved] = await tx
+        .select({ messageId: messages.id, conversationId: conversations.id })
+        .from(messages)
+        .innerJoin(conversations, eq(messages.conversationId, conversations.id))
+        .where(
+          and(eq(messages.channelMessageId, eveningKey), eq(conversations.agentId, input.agentId)),
+        );
+      if (saved) return { status: 'posted', ...saved, replayed: true };
+      const [owner] = await tx
+        .select({ timezone: agents.timezone })
+        .from(agents)
+        .where(eq(agents.id, input.agentId));
+      const [schedule] = await tx
+        .select()
+        .from(schedules)
+        .where(
+          and(eq(schedules.id, input.evening.scheduleId), eq(schedules.agentId, input.agentId)),
+        )
+        .for('share');
+      const stale = {
+        status: 'stale',
+        inactiveSuggestionSourceRefs: [],
+        inactiveSecurityIncidents: [],
+        inactiveDeliveryKeys: [],
+      } satisfies OwnerNoticeDecisionFenceResult;
+      const expected = input.evening.commitment;
+      if (!expected) {
+        if (
+          !eveningScheduleIsCurrent(
+            input.evening,
+            input.agentId,
+            owner?.timezone,
+            new Date(),
+            schedule,
+          )
+        )
+          return stale;
+      } else {
+        const [commitment] = await tx
+          .select()
+          .from(commitments)
+          .where(and(eq(commitments.id, expected.id), eq(commitments.agentId, input.agentId)))
+          .for('share');
+        const [conversation] = await tx
+          .select()
+          .from(conversations)
+          .where(
+            and(
+              eq(conversations.id, expected.conversationId),
+              eq(conversations.agentId, input.agentId),
+            ),
+          )
+          .for('share');
+        const sourceMessages = await tx
+          .select()
+          .from(messages)
+          .where(
+            and(
+              eq(messages.conversationId, expected.conversationId),
+              inArray(messages.id, eveningSourceIds(expected)),
+            ),
+          )
+          .for('share');
+        if (
+          !eveningPublicationIsCurrent({
+            fence: input.evening,
+            agentId: input.agentId,
+            timeZone: owner?.timezone,
+            now: new Date(),
+            schedule,
+            commitment,
+            conversation,
+            messages: sourceMessages,
+          })
+        )
+          return stale;
+      }
     }
     const inactiveSuggestionSourceRefs: string[] = [];
     const pendingSuggestionWindows: Array<{
@@ -811,32 +940,52 @@ export async function postOwnerNoticeWithDecisionFence(
           inactiveSecurityIncidents.push(expected);
       }
     }
+    const handoff = input.householdHandoff;
+    const [handoffPlan] = handoff
+      ? await tx
+          .select()
+          .from(householdHandoffs)
+          .where(eq(householdHandoffs.agentId, input.agentId))
+          .for('update')
+      : [];
     // The owner lock above serializes these checks with mail admission and other briefings.
     const inactiveDeliveryKeys: string[] = [];
-    for (const delivery of input.deliveries ?? []) {
+    const deliveries = (input.deliveries ?? []).map((delivery) => ({
+      delivery,
+      isEvening: false,
+    }));
+    if (input.evening?.delivery)
+      deliveries.push({ delivery: input.evening.delivery, isEvening: true });
+    for (const { delivery, isEvening } of deliveries) {
+      const sourceQuery = tx
+        .select()
+        .from(emailIngest)
+        .where(and(eq(emailIngest.agentId, input.agentId), eq(emailIngest.id, delivery.ingestId)));
       const [[signal], [source], [alreadyDelivered]] = await Promise.all([
         tx
           .select({ record: signals.record })
           .from(signals)
           .where(and(eq(signals.agentId, input.agentId), eq(signals.id, delivery.signalId))),
-        tx
-          .select()
-          .from(emailIngest)
-          .where(
-            and(eq(emailIngest.agentId, input.agentId), eq(emailIngest.id, delivery.ingestId)),
-          ),
-        tx
-          .select({ id: proactiveMoments.id })
-          .from(proactiveMoments)
-          .where(
-            and(
-              eq(proactiveMoments.agentId, input.agentId),
-              eq(proactiveMoments.momentKey, delivery.momentKey),
-            ),
-          ),
+        isEvening ? sourceQuery.for('share') : sourceQuery,
+        isEvening
+          ? []
+          : tx
+              .select({ id: proactiveMoments.id })
+              .from(proactiveMoments)
+              .where(
+                and(
+                  eq(proactiveMoments.agentId, input.agentId),
+                  eq(proactiveMoments.momentKey, delivery.momentKey),
+                ),
+              ),
       ]);
       const currentSignal = signal ? parseSignal(signal.record) : null;
-      if (alreadyDelivered || !currentSignal || !source) {
+      if (
+        alreadyDelivered ||
+        !currentSignal ||
+        !source ||
+        (isEvening && !eveningDelivery(delivery, input.evening?.tomorrow ?? ''))
+      ) {
         inactiveDeliveryKeys.push(delivery.momentKey);
         continue;
       }
@@ -853,6 +1002,7 @@ export async function postOwnerNoticeWithDecisionFence(
                   eq(messages.id, sourceId),
                   eq(messages.channelMessageId, source.channelMessageId),
                   eq(conversations.agentId, input.agentId),
+                  isEvening ? isNull(messages.hiddenAt) : undefined,
                 ),
               )
               .for('share')
@@ -876,12 +1026,134 @@ export async function postOwnerNoticeWithDecisionFence(
             canonical.text,
             input.agentId,
             delivery.deliveryDate,
-            input.now,
+            isEvening ? new Date() : input.now,
+            isEvening ? 'evening' : 'morning',
           ),
           delivery,
         )
       )
         inactiveDeliveryKeys.push(delivery.momentKey);
+    }
+    const inactiveInvitationReminderKeys: string[] = [];
+    if (invitations?.items.length) {
+      const [owner] = await tx
+        .select({
+          id: agents.id,
+          email: agents.email,
+          timezone: agents.timezone,
+        })
+        .from(agents)
+        .where(eq(agents.id, input.agentId))
+        .for('share');
+      for (const item of invitations.items) {
+        const candidate = owner
+          ? await readPostgresInvitationReminder(
+              tx,
+              owner,
+              invitations.slot,
+              new Date(),
+              item.signalId,
+            )
+          : null;
+        if (JSON.stringify(candidate) !== JSON.stringify(item))
+          inactiveInvitationReminderKeys.push(item.momentKey);
+      }
+    }
+    const school = input.schoolDeadlines;
+    const schoolPref = school
+      ? await readPostgresSchoolDeadlinePreference(tx, input.agentId)
+      : null;
+    const eligible =
+      school &&
+      schoolPref?.revision === school.preference.revision &&
+      schoolPref.scheduleId === school.preference.scheduleId &&
+      schoolPref.scheduleEnabled;
+    const [schoolOwner] = eligible
+      ? await tx.select({ zone: agents.timezone }).from(agents).where(eq(agents.id, input.agentId))
+      : [];
+    const schoolEvidence =
+      school && eligible
+        ? await readPostgresSchoolDeadlines(
+            tx as unknown as Db,
+            input.agentId,
+            school.cutoffDate,
+            new Date(),
+            school.since,
+          )
+        : null;
+    const schoolKeys = school?.items.map(schoolDeadlineMomentKey) ?? [];
+    const deliveredSchool = schoolKeys.length
+      ? await tx
+          .select({ key: proactiveMoments.momentKey })
+          .from(proactiveMoments)
+          .where(
+            and(
+              eq(proactiveMoments.agentId, input.agentId),
+              inArray(proactiveMoments.momentKey, schoolKeys),
+            ),
+          )
+      : [];
+    const inactiveMorningCommitmentIds: string[] = [];
+    const commitmentMomentKeys: string[] = [];
+    for (const expected of input.morningCommitments ?? []) {
+      if (!expected.dueAt) {
+        inactiveMorningCommitmentIds.push(expected.id);
+        continue;
+      }
+      const momentKey = commitmentDueMomentKey(expected.id, expected.dueAt);
+      const [previous] = await tx
+        .select({ id: proactiveMoments.id })
+        .from(proactiveMoments)
+        .where(
+          and(
+            eq(proactiveMoments.agentId, input.agentId),
+            eq(proactiveMoments.momentKey, momentKey),
+          ),
+        );
+      if (previous) {
+        inactiveMorningCommitmentIds.push(expected.id);
+        continue;
+      }
+      const [current] = await tx
+        .select()
+        .from(commitments)
+        .where(and(eq(commitments.id, expected.id), eq(commitments.agentId, input.agentId)))
+        .for('share');
+      const [conversation] = await tx
+        .select()
+        .from(conversations)
+        .where(
+          and(
+            eq(conversations.id, expected.conversationId),
+            eq(conversations.agentId, input.agentId),
+          ),
+        )
+        .for('share');
+      const sourceIds = morningCommitmentSourceIds(expected);
+      const source =
+        conversation && sourceIds.length
+          ? await tx
+              .select()
+              .from(messages)
+              .where(
+                and(inArray(messages.id, sourceIds), eq(messages.conversationId, conversation.id)),
+              )
+              .for('share')
+          : [];
+      if (
+        !morningCommitmentIsCurrent({
+          expected,
+          current,
+          conversation,
+          messages: source,
+          agentId: input.agentId,
+          now: new Date(),
+        })
+      ) {
+        inactiveMorningCommitmentIds.push(expected.id);
+      } else {
+        commitmentMomentKeys.push(momentKey);
+      }
     }
     const grounded = input.groundedBill;
     let inactiveGroundedBill = false;
@@ -906,7 +1178,25 @@ export async function postOwnerNoticeWithDecisionFence(
         current?.momentKey !== grounded.bill.momentKey ||
         !groundedBillMorning({ ...grounded.window, now: new Date() });
     }
+    const verifiedGift = gift
+      ? await readPostgresBirthdayGift(tx, input.agentId, gift, new Date())
+      : null;
     const publicationNow = new Date();
+    const inactiveSchool =
+      school && schoolEvidence
+        ? inactiveSchoolDeadlineIds(school, schoolEvidence, schoolOwner?.zone, publicationNow)
+        : (school?.items.map(({ ingestId }) => ingestId) ?? []);
+    for (const item of school?.items ?? []) {
+      if (deliveredSchool.some(({ key }) => key === schoolDeadlineMomentKey(item)))
+        inactiveSchool.push(item.ingestId);
+    }
+    const inactiveBirthdayGift =
+      gift && (!verifiedGift || !sameBirthdayGift(verifiedGift.reference, gift));
+    if (
+      handoff &&
+      !householdHandoffPublicationCurrent(handoffPlan, input.agentId, handoff, publicationNow)
+    )
+      inactiveSuggestionSourceRefs.push(handoff.sourceRef);
     for (const row of pendingSuggestionWindows) {
       if (
         row.expiresAt <= publicationNow ||
@@ -918,13 +1208,21 @@ export async function postOwnerNoticeWithDecisionFence(
       inactiveSuggestionSourceRefs.length ||
       inactiveSecurityIncidents.length ||
       inactiveDeliveryKeys.length ||
-      inactiveGroundedBill
+      inactiveSchool.length ||
+      inactiveMorningCommitmentIds.length ||
+      inactiveBirthdayGift ||
+      inactiveGroundedBill ||
+      inactiveInvitationReminderKeys.length
     )
       return {
         status: 'stale',
+        ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
+        ...(inactiveInvitationReminderKeys.length ? { inactiveInvitationReminderKeys } : {}),
         inactiveSuggestionSourceRefs,
+        inactiveSchoolDeadlineIds: inactiveSchool,
         inactiveSecurityIncidents,
         ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
+        ...(inactiveMorningCommitmentIds.length ? { inactiveMorningCommitmentIds } : {}),
         ...(inactiveGroundedBill ? { inactiveGroundedBill: true } : {}),
       } as const;
 
@@ -932,17 +1230,83 @@ export async function postOwnerNoticeWithDecisionFence(
     const conversationId =
       (await findPrimaryConversation(txDb, input.agentId))?.id ??
       (await getOrCreateNotificationsConversation(txDb, input.agentId));
+    const [createdHandoff] = handoff
+      ? await tx
+          .insert(suggestions)
+          .values({
+            agentId: input.agentId,
+            conversationId,
+            sourceRef: handoff.sourceRef,
+            summary: 'Household driving',
+            proposedAction: householdHandoffAction,
+            origin: 'household_handoff',
+            expiresAt: handoff.deadline,
+          })
+          .onConflictDoNothing({ target: [suggestions.agentId, suggestions.sourceRef] })
+          .returning({ id: suggestions.id })
+      : [];
+    const writeAt = new Date();
+    const giftExpired =
+      gift && verifiedGift && giftLocalDay(writeAt, verifiedGift.timeZone) !== gift.due;
+    const expiredInvitationKeys = invitations
+      ? invitations.items
+          .filter((item) => !invitationReminderWindowOpen(invitations.slot, item, writeAt))
+          .map(({ momentKey }) => momentKey)
+      : [];
+    const expiredEveningDelivery =
+      input.evening?.delivery &&
+      nextCivilDay(ownerLocalDay(input.evening.timeZone, writeAt)) !== input.evening.tomorrow
+        ? input.evening.delivery.momentKey
+        : null;
+    if (giftExpired || expiredInvitationKeys.length || expiredEveningDelivery)
+      throw new BriefingPublicationExpired({
+        status: 'stale',
+        inactiveSuggestionSourceRefs: [],
+        inactiveSecurityIncidents: [],
+        ...(giftExpired ? { inactiveBirthdayGift: true } : {}),
+        ...(expiredEveningDelivery ? { inactiveDeliveryKeys: [expiredEveningDelivery] } : {}),
+        ...(expiredInvitationKeys.length
+          ? { inactiveInvitationReminderKeys: expiredInvitationKeys }
+          : {}),
+      });
     const message = await persistMessage(txDb, {
       conversationId,
       ...(input.taskId ? { taskId: input.taskId } : {}),
-      ...(input.deduplicateBriefing && input.taskId
-        ? { channelMessageId: briefingMessageKey(input.taskId) }
-        : {}),
+      ...(eveningKey
+        ? { channelMessageId: eveningKey }
+        : input.deduplicateBriefing && input.taskId
+          ? { channelMessageId: briefingMessageKey(input.taskId) }
+          : {}),
       role: 'assistant',
       origin: 'assistant',
-      parts: [{ type: 'text', text: input.text }, ...(input.extraParts ?? [])],
+      parts: [
+        { type: 'text', text: input.text },
+        ...(input.extraParts ?? []),
+        ...(gift ? [birthdayGiftPart(gift)] : []),
+        ...(handoff && createdHandoff
+          ? [householdHandoffNoticePart(handoff, createdHandoff.id)]
+          : []),
+      ],
       text: input.text,
     });
+    if (!message) throw new Error('Briefing publication could not be verified');
+    if (gift)
+      await tx.insert(maintenanceCursors).values({
+        name: birthdayGiftReceipt(input.agentId, gift),
+        cursor: message.id,
+        updatedAt: writeAt,
+      });
+    if (invitations?.items.length) {
+      await tx.insert(commitmentDigestMentions).values(
+        invitations.items.map(({ momentKey }) => ({
+          id: invitationReminderReceiptId(input.agentId, momentKey),
+          agentId: input.agentId,
+          momentKey,
+          messageId: message.id,
+          deliveredAt: writeAt,
+        })),
+      );
+    }
     for (const candidate of securityIncidentsToCheck) {
       const accepted = await tx
         .update(securityIncidentAttention)
@@ -971,6 +1335,17 @@ export async function postOwnerNoticeWithDecisionFence(
         })),
       );
     }
+    if (school)
+      await tx.insert(proactiveMoments).values(
+        school.items.map((item) => ({
+          agentId: input.agentId,
+          kind: 'school-form-deadline',
+          momentKey: schoolDeadlineMomentKey(item),
+          summary: 'School form due in two days',
+          pinged: false,
+          deliveredAt: publicationNow,
+        })),
+      );
     if (grounded) {
       await tx.insert(proactiveMoments).values({
         agentId: input.agentId,
@@ -981,8 +1356,28 @@ export async function postOwnerNoticeWithDecisionFence(
         deliveredAt: publicationNow,
       });
     }
-    if (!message) throw new Error('Briefing publication could not be verified');
-    return { status: 'posted', conversationId, messageId: message.id } as const;
+    if (commitmentMomentKeys.length) {
+      await tx.insert(proactiveMoments).values(
+        commitmentMomentKeys.map((momentKey) => ({
+          agentId: input.agentId,
+          kind: 'commitment-due',
+          momentKey,
+          summary: 'Commitment due today',
+          pinged: false,
+          deliveredAt: publicationNow,
+        })),
+      );
+    }
+    return {
+      status: 'posted',
+      conversationId,
+      messageId: message.id,
+      ...(createdHandoff ? { householdHandoffPublished: true } : {}),
+    } as const;
+  });
+  return publication.catch((error: unknown) => {
+    if (error instanceof BriefingPublicationExpired) return error.result;
+    throw error;
   });
 }
 

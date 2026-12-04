@@ -1,3 +1,4 @@
+import { householdCalendarProtectionEnabled } from '@assistant/config/google-calendar';
 import { appendSignature, loadVoiceContext, rewriteInVoice } from '@assistant/core';
 import type {
   ApplicationConfirmationRepository,
@@ -28,6 +29,7 @@ import { sweepEmailAttachmentCustodyCleanup } from './email-attachment-cleanup.j
 import { cardFromEmail } from './email-cards.js';
 import { deliverEmailFinal } from './email-channel.js';
 import {
+  checkCurrentInvitationResponse,
   type EmailSyncDeps,
   MailboxSyncCoordinator,
   renewWatch,
@@ -282,6 +284,7 @@ export const googleModule = defineModule<GoogleClient>({
           botEmail: config.ASSISTANT_EMAIL,
           ownerEmail: config.OWNER_EMAIL,
           googleAvailable: client.configured(),
+          verifiedOwnedOnly: householdCalendarProtectionEnabled(config),
           phoneCalendars: (agentId) => readPhoneCalendars(persistence.toolExecution, agentId),
           personalAccount,
           creationExecution: persistence.toolExecution,
@@ -310,12 +313,15 @@ export const googleModule = defineModule<GoogleClient>({
       botName: config.ASSISTANT_NAME,
       workspace,
       prepareOutbound,
+      invitationResponse: (input) =>
+        checkCurrentInvitationResponse({ config, persistence, googleClient: client }, input),
     });
     if (!personalAccount)
       registerCalendarTools(registry, {
         client,
         botEmail: config.ASSISTANT_EMAIL,
         ownerEmail: config.OWNER_EMAIL,
+        verifiedOwnedOnly: householdCalendarProtectionEnabled(config),
         phoneCalendars: (agentId) => readPhoneCalendars(persistence.toolExecution, agentId),
       });
     registerDocsTools(registry, {

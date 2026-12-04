@@ -6,6 +6,7 @@ import {
   evaluateBriefingWatchdog,
   readBriefingWatchdogRecord,
   savedBriefingMatches,
+  savedMorningStackCount,
   shouldReplaceBriefingWatchdog,
 } from '@assistant/persistence';
 import { and, eq, sql } from 'drizzle-orm';
@@ -43,7 +44,12 @@ export async function readPostgresSavedBriefing(
   agentId: string,
   taskId: string,
   expectedMessageId?: string,
-): Promise<{ messageId: string; conversationId: string; createdAt: Date } | null> {
+): Promise<{
+  messageId: string;
+  conversationId: string;
+  createdAt: Date;
+  morningStackCount?: number;
+} | null> {
   const rows = await db
     .select({ message: messages })
     .from(messages)
@@ -65,6 +71,7 @@ export async function readPostgresSavedBriefing(
         messageId: message.id,
         conversationId: message.conversationId,
         createdAt: message.createdAt,
+        morningStackCount: savedMorningStackCount(message.parts),
       }
     : null;
 }

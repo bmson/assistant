@@ -12,10 +12,13 @@ import {
   discoverActivityWithRepository,
   getActivityStatusWithRepository,
   getActivityStatus as getPostgresActivityStatus,
+  getPostgresPlanReviewDismissals,
+  getPostgresPulseDeliveries,
   getTaskDetail,
   getTaskDetailWithRepository,
   listActivity,
   listActivityWithRepository,
+  pulseDeliveriesView,
   raiseTaskBudget,
   raiseTaskBudgetWithRepository,
   restoreActivity,
@@ -34,6 +37,8 @@ import { loadConfig } from '@assistant/config';
 import {
   FirestoreTaskActivityCommandRepository,
   FirestoreTaskActivityRepository,
+  firestorePlanReviewDismissals,
+  firestorePulseDeliveryClaims,
 } from '@assistant/firestore';
 import type {
   ActivityArchiveScope,
@@ -195,4 +200,33 @@ export async function reviseTaskActivityChecklistItem(
 export async function discoverTaskActivity(input: TaskDiscoveryInput) {
   const { repository, agentId } = await getTaskDiscoveryPorts();
   return discoverActivityWithRepository(repository, agentId, input);
+}
+
+/** Counts only delivered Plan needs review notices with a verifiable attached suggestion. */
+export async function getActivityPlanReviewDismissals(asOf: Date) {
+  try {
+    if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
+      const { id } = await getAgentIdentity();
+      return await firestorePlanReviewDismissals(getFirestoreInstallationStore())(id, asOf);
+    }
+    return await getPostgresPlanReviewDismissals(getDb(), asOf);
+  } catch {
+    return null;
+  }
+}
+
+export async function getActivityPulseDeliveries(asOf: Date) {
+  try {
+    if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
+      const { id } = await getAgentIdentity();
+      return await pulseDeliveriesView(
+        firestorePulseDeliveryClaims(getFirestoreInstallationStore()),
+        id,
+        asOf,
+      );
+    }
+    return await getPostgresPulseDeliveries(getDb(), asOf);
+  } catch {
+    return null;
+  }
 }

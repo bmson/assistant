@@ -1,4 +1,4 @@
-import type { Records } from '@assistant/persistence';
+import { hasEveningCommitmentCheck, type Records } from '@assistant/persistence';
 
 type TaskRow = Records['tasks'];
 
@@ -53,9 +53,9 @@ export function hasQuietGoalEvidence(evidence: GoalToolEvidence[]): boolean {
   );
 }
 
-/** Server-created arrival observations and recurring goal checks may finish quietly. */
+/** Server-created arrival observations, goal checks and the built-in evening check may finish quietly. */
 export function authorizesSilentCompletion(task: TaskRow): boolean {
-  if (isScheduledGoalCheck(task)) return true;
+  if (isScheduledGoalCheck(task) || hasEveningCommitmentCheck(task)) return true;
   const trigger = object(task.trigger);
   const payload = object(trigger.payload);
   const policy = object(payload.completionPolicy);

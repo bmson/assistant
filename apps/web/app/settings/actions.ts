@@ -22,6 +22,7 @@ import {
   encryptMcpConnectionBearerToken,
   getApplication,
   getFirestoreInstallationStore,
+  schoolDeadlineSettingsPorts,
 } from '@/lib/server';
 
 function revalidateSettings(): void {
@@ -303,4 +304,18 @@ export async function rotateMobileToken(): Promise<{ token?: string; error?: str
   clearMobileAccessTokenCache();
   revalidateSettings();
   return { token };
+}
+
+export async function getSchoolDeadlineSetting(): Promise<boolean> {
+  await requireOwner();
+  return Boolean(await (await schoolDeadlineSettingsPorts()).read());
+}
+
+export async function setSchoolDeadlineSetting(form: FormData): Promise<void> {
+  await requireOwner();
+  const value = form.get('schoolDeadlines');
+  if (value !== 'on' && value !== 'off') throw new Error('Invalid school deadline setting');
+  const saved = await (await schoolDeadlineSettingsPorts()).set(value === 'on');
+  if (!saved) throw new Error('Daily Briefing settings are unavailable');
+  revalidateSettings();
 }

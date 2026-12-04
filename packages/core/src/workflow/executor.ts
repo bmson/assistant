@@ -25,9 +25,11 @@ import {
   projectChecklistCorrectionResume,
   taskBoundCorrectionReadRequest,
 } from './checklist-correction-resume.js';
+import { renderWeeklyCare, weeklyCareRequest } from './executor/care-read.js';
 import { isKnownSenderReplyTask } from './executor/context-helpers.js';
 import { refreshResumedConversationSearch } from './executor/conversation-search-refresh.js';
 import { finalizePendingResponse, stageFinalResponse } from './executor/finalize.js';
+import { executeHouseholdHandoff } from './executor/household-handoff.js';
 import { unreadSharedDocumentIntent } from './executor/intent.js';
 import {
   isBackgroundTask,
@@ -501,6 +503,12 @@ async function runSteps(deps: ExecutorDeps, task: TaskLease): Promise<ExecuteRes
     externalEventId?: unknown;
     payload?: Record<string, unknown>;
   } | null;
+  if (
+    trigger?.source === 'internal' &&
+    trigger.payload &&
+    Object.hasOwn(trigger.payload, 'householdHandoffRef')
+  )
+    return executeHouseholdHandoff(deps, persistence, task, trigger.payload);
   if (trigger?.payload?.kind === 'arrival') {
     const observationId = trigger.payload.arrivalObservationId;
     const validTask =
@@ -1450,6 +1458,63 @@ async function runSteps(deps: ExecutorDeps, task: TaskLease): Promise<ExecuteRes
     !(await checkpointTask(persistence.tasks, lease, state, { preserveFailureCounters: true }))
   )
     return LOST_LEASE;
+
+  // Weekly care is a bounded, read-only owner request. Bind it to the admitted
+  // message so quoted history, resumed checklists and scheduled tasks cannot run it.
+  const careWeek =
+    !correction &&
+    !cancellation &&
+    !isKnownReply &&
+    task.type === 'chat_turn' &&
+    task.trust === 'owner' &&
+    task.conversationId &&
+    trigger?.source === 'chat' &&
+    typeof trigger.payload?.triggerMessageId === 'string' &&
+    !isForwardedIngest(task) &&
+    !state.untrustedContext &&
+    !rc.ctx.tainted &&
+    state.step === 0 &&
+    originalRequest === resumedOwnerIntent.ownerAuthoredText
+      ? weeklyCareRequest(originalRequest, state.requestTimeZone, task.createdAt)
+      : undefined;
+  if (careWeek && task.conversationId && typeof trigger?.payload?.triggerMessageId === 'string') {
+    const request = await persistence.executionContext
+      .getOwnerMessage({
+        agentId: task.agentId,
+        conversationId: task.conversationId,
+        messageId: trigger.payload.triggerMessageId,
+      })
+      .catch(() => null);
+    const current =
+      request?.role === 'user' &&
+      request.origin === 'owner' &&
+      request.taskId === task.id &&
+      request.text === originalRequest;
+    let careFences: import('@assistant/persistence').WeeklyCarePlanFence[] | undefined;
+    const result =
+      current &&
+      (await deps
+        .weeklyCareReader?.(
+          {
+            ownerId: task.agentId,
+            timeZone: state.requestTimeZone,
+            weekStart: careWeek,
+            now: new Date(),
+          },
+          (witness) => {
+            careFences = witness.carePlanFences;
+          },
+        )
+        .catch(() => undefined));
+    const text = renderWeeklyCare(result || { status: 'unverified' }, careWeek);
+    return stageFinalResponse(deps, lease, state, rc.window, {
+      text,
+      progress: 'Weekly school and care read finished.',
+      weeklyCareFences: careFences?.length ? careFences : undefined,
+      terminalStatus: 'done',
+      outcome: 'done',
+    });
+  }
 
   // Save-status questions are read-only receipt checks, not new work for a
   // planner to invent or clarify. Resolve them before any model call.

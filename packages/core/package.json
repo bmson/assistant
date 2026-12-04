@@ -47,6 +47,7 @@
     "./otel": "./src/otel.ts",
     "./owner-text": "./src/owner-text.ts",
     "./proactive/arrival": "./src/proactive/arrival.ts",
+    "./proactive/care-coverage": "./src/proactive/care-coverage.ts",
     "./proactive/nudge-policy": "./src/proactive/nudge-policy.ts",
     "./proactive/pipeline-health": "./src/proactive/pipeline-health.ts",
     "./public-web": "./src/public-web.ts",
@@ -83,7 +84,8 @@
     "./decisions/jev": "./src/decisions/jev.ts",
     "./memory/owner-family-fact": "./src/memory/owner-family-fact.ts",
     "./memory/owner-family-presentation": "./src/memory/owner-family-presentation.ts",
-    "./google-calendar-oauth": "./src/google-calendar-oauth.ts"
+    "./google-calendar-oauth": "./src/google-calendar-oauth.ts",
+    "./household-conflict": "./src/workflow/household-conflict.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"
