@@ -24,7 +24,6 @@ import {
   getTaskDetailWithRepository,
   listActivity,
   listActivityWithRepository,
-  pulseDeliveriesView,
   raiseTaskBudget,
   raiseTaskBudgetWithRepository,
   restoreActivity,
@@ -35,6 +34,7 @@ import {
   revisePendingChecklistWithRepository,
   revokeTaskAutonomy,
   revokeTaskAutonomyWithRepository,
+  savedPulseDeliveriesView,
   type TaskDetail,
   taskActivityChecklistCancellationPolicy,
   taskActivityChecklistCorrectionPolicy,
@@ -227,7 +227,7 @@ export async function getActivityPulseDeliveries(asOf: Date) {
   try {
     if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
       const { id } = await getAgentIdentity();
-      return await pulseDeliveriesView(
+      return await savedPulseDeliveriesView(
         firestoreSavedPulseDeliveryClaims(getFirestoreInstallationStore()),
         id,
         asOf,

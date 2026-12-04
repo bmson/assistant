@@ -23,7 +23,7 @@ const labels = {
   other: 'Other Pulse kinds',
 } as const;
 
-export async function pulseDeliveriesView(
+export async function savedPulseDeliveriesView(
   read: ReadSavedPulseDeliveryClaims,
   agentId: string,
   asOf: Date,

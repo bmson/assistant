@@ -318,7 +318,7 @@ globalThis.Date = new Proxy(RealDate, {
         const readClaims = store
           ? firestoreSavedPulseDeliveryClaims(store)
           : postgresSavedPulseDeliveryClaims(db);
-        const claims = () => readClaims({ agentId, since: at(-24), until: at(0), limit: 100 });
+        const claims = () => readClaims(agentId, at(0));
         for (let check = 0; check < 150; check++) {
           try {
             await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(1000) });
@@ -413,6 +413,7 @@ globalThis.Date = new Proxy(RealDate, {
 
           const delivered = await claims();
           expect(delivered).toHaveLength(4);
+          expect(delivered.every(({ hasSavedNotice }) => hasSavedNotice)).toBe(true);
           const persisted = store
             ? (
                 await store.collection('messages').where('conversationId', '==', primary.id).get()
