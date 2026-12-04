@@ -337,6 +337,7 @@ export async function weeklyReviewJob(
     const seen = new Set(previous?.delivered ?? []);
     const expiredCare = Boolean(care && care.expiresAt <= at);
     const expiredSources = expiredCare || staleCare.size > 0 || staleSchools.size > 0;
+    rejectedCareWrite ||= expiredSources;
     const currentCare = expiredCare
       ? []
       : careFindings.flatMap((finding) => {
@@ -447,7 +448,6 @@ export async function weeklyReviewJob(
               : Promise.resolve(false),
           ),
         ]);
-        rejectedCareWrite ||= staleCare.size > 0 || staleSchools.size > 0;
         const refs = receiptKeys.map((key) =>
           store.doc('maintenanceCursors', careReceiptName(agentId, key)),
         );
@@ -456,10 +456,8 @@ export async function weeklyReviewJob(
         const received = new Set(
           receiptKeys.filter((key) => receivedNames.has(careReceiptName(agentId, key))),
         );
-        if (lead) {
-          at = clock();
-          if (windowFor(timeZone, at)?.scope !== scope) return null;
-        }
+        at = clock();
+        if (windowFor(timeZone, at)?.scope !== scope) return null;
         const draft = prepare(previous, at, staleCare, staleSchools, received);
         const { decision: next, text, parts } = draft;
         if (!next.messageId && !draft.complete) return null;
@@ -514,7 +512,6 @@ export async function weeklyReviewJob(
             ? postgresSchoolCareCurrent(tx as unknown as Db, binding)
             : Promise.resolve(false),
         );
-        rejectedCareWrite ||= staleCare.size > 0 || staleSchools.size > 0;
         const priorReceipts = receiptKeys.length
           ? await tx
               .select({ name: maintenanceCursors.name })
@@ -530,10 +527,8 @@ export async function weeklyReviewJob(
         const received = new Set(
           receiptKeys.filter((key) => receivedNames.has(careReceiptName(agentId, key))),
         );
-        if (lead) {
-          at = clock();
-          if (windowFor(timeZone, at)?.scope !== scope) return null;
-        }
+        at = clock();
+        if (windowFor(timeZone, at)?.scope !== scope) return null;
         const draft = prepare(previous, at, staleCare, staleSchools, received);
         const { decision: next, text, parts } = draft;
         if (!next.messageId && !draft.complete) return null;
