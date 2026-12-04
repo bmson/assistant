@@ -5,6 +5,7 @@ import {
   agents,
   budgets,
   type ConversationRow,
+  commitmentDigestMentions,
   commitments,
   conversations,
   createPostgresGoalRuntimeRepository,
@@ -22,6 +23,7 @@ import {
   proactiveMoments,
   readPostgresBirthdayGift,
   readPostgresGroundedBillNomination,
+  readPostgresInvitationReminder,
   readPostgresSavedBriefing,
   readPostgresSchoolDeadlinePreference,
   readPostgresSchoolDeadlines,
@@ -56,6 +58,9 @@ import {
   householdHandoffNoticePart,
   householdHandoffPublicationCurrent,
   inactiveSchoolDeadlineIds,
+  INVITATION_REMINDER_LIMIT,
+  invitationReminderReceiptId,
+  invitationReminderWindowOpen,
   parseSignal,
   sameBirthdayGift,
   sameBriefingDelivery,
@@ -703,7 +708,11 @@ export async function ownerNoticeObservationFence(
   return postgresPrivacyObservationFence(store as Db, agentId);
 }
 
-class BriefingBirthdayGiftExpired extends Error {}
+class BriefingPublicationExpired extends Error {
+  constructor(readonly result: Extract<OwnerNoticeDecisionFenceResult, { status: 'stale' }>) {
+    super('Briefing items expired before publication');
+  }
+}
 
 /**
  * Publish a notice only if the exact source decisions still qualify. The
@@ -714,6 +723,14 @@ export async function postOwnerNoticeWithDecisionFence(
   store: Db | OwnerNoticeRepository,
   input: OwnerNoticeDecisionFenceInput,
 ): Promise<OwnerNoticeDecisionFenceResult> {
+  const invitations = input.invitationReminders;
+  if (
+    invitations &&
+    (invitations.items.length > INVITATION_REMINDER_LIMIT ||
+      new Set(invitations.items.map(({ momentKey }) => momentKey)).size !==
+        invitations.items.length)
+  )
+    throw new Error('Invalid briefing invitation batch');
   const suggestionSourceRefs = [...new Set(input.suggestionSourceRefs)];
   const requiredSuggestionSourceRefs = [...new Set(input.requiredSuggestionSourceRefs)];
   const securityIncidentsToCheck = [
@@ -999,6 +1016,31 @@ export async function postOwnerNoticeWithDecisionFence(
       )
         inactiveDeliveryKeys.push(delivery.momentKey);
     }
+    const inactiveInvitationReminderKeys: string[] = [];
+    if (invitations?.items.length) {
+      const [owner] = await tx
+        .select({
+          id: agents.id,
+          email: agents.email,
+          timezone: agents.timezone,
+        })
+        .from(agents)
+        .where(eq(agents.id, input.agentId))
+        .for('share');
+      for (const item of invitations.items) {
+        const candidate = owner
+          ? await readPostgresInvitationReminder(
+              tx,
+              owner,
+              invitations.slot,
+              new Date(),
+              item.signalId,
+            )
+          : null;
+        if (JSON.stringify(candidate) !== JSON.stringify(item))
+          inactiveInvitationReminderKeys.push(item.momentKey);
+      }
+    }
     const school = input.schoolDeadlines;
     const schoolPref = school
       ? await readPostgresSchoolDeadlinePreference(tx, input.agentId)
@@ -1088,11 +1130,13 @@ export async function postOwnerNoticeWithDecisionFence(
       inactiveDeliveryKeys.length ||
       inactiveSchool.length ||
       inactiveBirthdayGift ||
-      inactiveGroundedBill
+      inactiveGroundedBill ||
+      inactiveInvitationReminderKeys.length
     )
       return {
         status: 'stale',
         ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
+        ...(inactiveInvitationReminderKeys.length ? { inactiveInvitationReminderKeys } : {}),
         inactiveSuggestionSourceRefs,
         inactiveSchoolDeadlineIds: inactiveSchool,
         inactiveSecurityIncidents,
@@ -1120,8 +1164,23 @@ export async function postOwnerNoticeWithDecisionFence(
           .returning({ id: suggestions.id })
       : [];
     const writeAt = new Date();
-    if (gift && verifiedGift && giftLocalDay(writeAt, verifiedGift.timeZone) !== gift.due)
-      throw new BriefingBirthdayGiftExpired();
+    const giftExpired =
+      gift && verifiedGift && giftLocalDay(writeAt, verifiedGift.timeZone) !== gift.due;
+    const expiredInvitationKeys = invitations
+      ? invitations.items
+          .filter((item) => !invitationReminderWindowOpen(invitations.slot, item, writeAt))
+          .map(({ momentKey }) => momentKey)
+      : [];
+    if (giftExpired || expiredInvitationKeys.length)
+      throw new BriefingPublicationExpired({
+        status: 'stale',
+        inactiveSuggestionSourceRefs: [],
+        inactiveSecurityIncidents: [],
+        ...(giftExpired ? { inactiveBirthdayGift: true } : {}),
+        ...(expiredInvitationKeys.length
+          ? { inactiveInvitationReminderKeys: expiredInvitationKeys }
+          : {}),
+      });
     const message = await persistMessage(txDb, {
       conversationId,
       ...(input.taskId ? { taskId: input.taskId } : {}),
@@ -1142,12 +1201,24 @@ export async function postOwnerNoticeWithDecisionFence(
       ],
       text: input.text,
     });
-    if (gift && message)
+    if (!message) throw new Error('Briefing publication could not be verified');
+    if (gift)
       await tx.insert(maintenanceCursors).values({
         name: birthdayGiftReceipt(input.agentId, gift),
         cursor: message.id,
         updatedAt: writeAt,
       });
+    if (invitations?.items.length) {
+      await tx.insert(commitmentDigestMentions).values(
+        invitations.items.map(({ momentKey }) => ({
+          id: invitationReminderReceiptId(input.agentId, momentKey),
+          agentId: input.agentId,
+          momentKey,
+          messageId: message.id,
+          deliveredAt: writeAt,
+        })),
+      );
+    }
     for (const candidate of securityIncidentsToCheck) {
       const accepted = await tx
         .update(securityIncidentAttention)
@@ -1197,7 +1268,6 @@ export async function postOwnerNoticeWithDecisionFence(
         deliveredAt: publicationNow,
       });
     }
-    if (!message) throw new Error('Briefing publication could not be verified');
     return {
       status: 'posted',
       conversationId,
@@ -1206,13 +1276,8 @@ export async function postOwnerNoticeWithDecisionFence(
     } as const;
   });
   return publication.catch((error: unknown) => {
-    if (!(error instanceof BriefingBirthdayGiftExpired)) throw error;
-    return {
-      status: 'stale',
-      inactiveBirthdayGift: true,
-      inactiveSuggestionSourceRefs: [],
-      inactiveSecurityIncidents: [],
-    } as const;
+    if (error instanceof BriefingPublicationExpired) return error.result;
+    throw error;
   });
 }
 
