@@ -23,6 +23,8 @@ import {
   readPostgresBirthdayGift,
   readPostgresGroundedBillNomination,
   readPostgresSavedBriefing,
+  readPostgresSchoolDeadlinePreference,
+  readPostgresSchoolDeadlines,
   schedules,
   securityIncidentAttention,
   securityIncidents,
@@ -53,9 +55,11 @@ import {
   householdHandoffAction,
   householdHandoffNoticePart,
   householdHandoffPublicationCurrent,
+  inactiveSchoolDeadlineIds,
   parseSignal,
   sameBirthdayGift,
   sameBriefingDelivery,
+  schoolDeadlineMomentKey,
 } from '@assistant/persistence';
 import {
   and,
@@ -995,6 +999,40 @@ export async function postOwnerNoticeWithDecisionFence(
       )
         inactiveDeliveryKeys.push(delivery.momentKey);
     }
+    const school = input.schoolDeadlines;
+    const schoolPref = school
+      ? await readPostgresSchoolDeadlinePreference(tx, input.agentId)
+      : null;
+    const eligible =
+      school &&
+      schoolPref?.revision === school.preference.revision &&
+      schoolPref.scheduleId === school.preference.scheduleId &&
+      schoolPref.scheduleEnabled;
+    const [schoolOwner] = eligible
+      ? await tx.select({ zone: agents.timezone }).from(agents).where(eq(agents.id, input.agentId))
+      : [];
+    const schoolEvidence =
+      school && eligible
+        ? await readPostgresSchoolDeadlines(
+            tx as unknown as Db,
+            input.agentId,
+            school.cutoffDate,
+            new Date(),
+            school.since,
+          )
+        : null;
+    const schoolKeys = school?.items.map(schoolDeadlineMomentKey) ?? [];
+    const deliveredSchool = schoolKeys.length
+      ? await tx
+          .select({ key: proactiveMoments.momentKey })
+          .from(proactiveMoments)
+          .where(
+            and(
+              eq(proactiveMoments.agentId, input.agentId),
+              inArray(proactiveMoments.momentKey, schoolKeys),
+            ),
+          )
+      : [];
     const grounded = input.groundedBill;
     let inactiveGroundedBill = false;
     if (grounded) {
@@ -1022,6 +1060,14 @@ export async function postOwnerNoticeWithDecisionFence(
       ? await readPostgresBirthdayGift(tx, input.agentId, gift, new Date())
       : null;
     const publicationNow = new Date();
+    const inactiveSchool =
+      school && schoolEvidence
+        ? inactiveSchoolDeadlineIds(school, schoolEvidence, schoolOwner?.zone, publicationNow)
+        : (school?.items.map(({ ingestId }) => ingestId) ?? []);
+    for (const item of school?.items ?? []) {
+      if (deliveredSchool.some(({ key }) => key === schoolDeadlineMomentKey(item)))
+        inactiveSchool.push(item.ingestId);
+    }
     const inactiveBirthdayGift =
       gift && (!verifiedGift || !sameBirthdayGift(verifiedGift.reference, gift));
     if (
@@ -1040,6 +1086,7 @@ export async function postOwnerNoticeWithDecisionFence(
       inactiveSuggestionSourceRefs.length ||
       inactiveSecurityIncidents.length ||
       inactiveDeliveryKeys.length ||
+      inactiveSchool.length ||
       inactiveBirthdayGift ||
       inactiveGroundedBill
     )
@@ -1047,6 +1094,7 @@ export async function postOwnerNoticeWithDecisionFence(
         status: 'stale',
         ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
         inactiveSuggestionSourceRefs,
+        inactiveSchoolDeadlineIds: inactiveSchool,
         inactiveSecurityIncidents,
         ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
         ...(inactiveGroundedBill ? { inactiveGroundedBill: true } : {}),
@@ -1128,6 +1176,17 @@ export async function postOwnerNoticeWithDecisionFence(
         })),
       );
     }
+    if (school)
+      await tx.insert(proactiveMoments).values(
+        school.items.map((item) => ({
+          agentId: input.agentId,
+          kind: 'school-form-deadline',
+          momentKey: schoolDeadlineMomentKey(item),
+          summary: 'School form due in two days',
+          pinged: false,
+          deliveredAt: publicationNow,
+        })),
+      );
     if (grounded) {
       await tx.insert(proactiveMoments).values({
         agentId: input.agentId,

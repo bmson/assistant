@@ -17,6 +17,7 @@ import {
   messages,
   readPostgresSavedBriefing,
   schedules,
+  setPostgresSchoolDeadlinePreference,
   suggestions,
 } from '@assistant/db';
 import {
@@ -25,6 +26,7 @@ import {
   FirestoreOwnerContextRepository,
   FirestoreScheduleRepository,
   readFirestoreSavedBriefing,
+  setFirestoreSchoolDeadlinePreference,
 } from '@assistant/firestore';
 import {
   DAILY_BRIEFING,
@@ -46,6 +48,7 @@ import { disposeStore, emulatorStore } from '../../../packages/firestore/src/tes
 import type { AgentDeps } from './deps.js';
 import { executorDeps } from './executor-deps.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+import { admitSchoolCutoff, SCHOOL_LINK, SCHOOL_SOURCE } from './school-form-email.fixture.js';
 
 vi.mock('../../../packages/core/src/chat.js', async (original) => {
   const chat = await original<typeof import('../../../packages/core/src/chat.js')>();
@@ -174,7 +177,7 @@ interface Fixture {
   persistence: ExecutionPersistence;
   places: SavedPlacesRepository;
   setHome(choice: HomeWeatherSettings): Promise<boolean>;
-  scheduleBriefing(): Promise<string>;
+  scheduleBriefing(includeSchool: boolean): Promise<string>;
   readFresh(taskId: string): Promise<SavedBriefing | undefined>;
   addBooking(row: typeof emailBookingOccurrences.$inferInsert): Promise<void>;
   dismissSuggestion(id: string): Promise<void>;
@@ -201,7 +204,7 @@ async function fixture(driver: 'postgres' | 'firestore'): Promise<Fixture> {
       persistence: createPostgresExecutionPersistence(db),
       places: createPostgresSavedPlacesRepository(db),
       setHome: (choice) => createPostgresHomeWeatherRepository(db).setHomeWeather(agentId, choice),
-      async scheduleBriefing() {
+      async scheduleBriefing(includeSchool) {
         await db.update(schedules).set({ enabled: false });
         const repository = createPostgresScheduleRepository(db);
         const schedule = await repository.getByName(agentId, DAILY_BRIEFING);
@@ -214,6 +217,8 @@ async function fixture(driver: 'postgres' | 'firestore'): Promise<Fixture> {
             nextRunAt: new Date(NOW.getTime()),
           })
           .where(eq(schedules.id, schedule.id));
+        if (includeSchool)
+          expect(await setPostgresSchoolDeadlinePreference(db, agentId, true)).toBe(true);
         return dueBriefing(await runDueSchedules(repository, DISPLAY_ZONE));
       },
       async readFresh(taskId) {
@@ -262,7 +267,7 @@ async function fixture(driver: 'postgres' | 'firestore'): Promise<Fixture> {
     persistence: createFirestoreExecutionPersistence(store, agentId, SPACE),
     places: createFirestoreSavedPlacesRepository(store),
     setHome: (choice) => new FirestoreOwnerContextRepository(store).setHomeWeather(agentId, choice),
-    async scheduleBriefing() {
+    async scheduleBriefing(includeSchool) {
       const repository = new FirestoreScheduleRepository(store);
       await repository.ensure({
         agentId,
@@ -272,6 +277,8 @@ async function fixture(driver: 'postgres' | 'firestore'): Promise<Fixture> {
         nextRunAt: new Date(NOW.getTime()),
         taskTemplate: { type: 'scheduled', job: 'briefing.compose' },
       });
+      if (includeSchool)
+        expect(await setFirestoreSchoolDeadlinePreference(store, agentId, true)).toBe(true);
       return dueBriefing(await runDueSchedules(repository, DISPLAY_ZONE));
     },
     async readFresh(taskId) {
@@ -305,6 +312,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
     .skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)
     .each([
       'complete',
+      'school-and-forecast',
       'partial',
       'removed',
       'selection-before-detail',
@@ -693,7 +701,19 @@ for (const driver of ['postgres', 'firestore'] as const) {
           outcome: 'done',
           detail: 'ambient: refreshed (saved home + weather)',
         });
-        const taskId = await state.scheduleBriefing();
+        const schoolSourceId =
+          scenario === 'school-and-forecast'
+            ? await admitSchoolCutoff({
+                db: state.store ? null : state.db,
+                persistence: state.persistence,
+                agentId,
+                ownerEmail: OWNER_EMAIL,
+                now: NOW,
+                cutoff: '2026-11-21',
+                body: 'The school art show is November 26.\nPlease submit the art order form by 2026-11-21.',
+              })
+            : null;
+        const taskId = await state.scheduleBriefing(Boolean(schoolSourceId));
         const result = await executeTask(syntheticDeps, taskId);
         expect(result.outcome, result.detail).toBe('done');
         vi.useRealTimers();
@@ -710,7 +730,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           publication.mock.calls.length,
         ];
         let replay: unknown;
-        if (scenario === 'same-task-replay') {
+        if (scenario === 'same-task-replay' || schoolSourceId) {
           allowed = false;
           const before = counts();
           const outcome = await runBriefing(syntheticDeps, { agentId, taskId, now: NOW });
@@ -731,7 +751,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const lookAhead = card?.sections.find(
           (section) => section.title === 'Outdoor look-ahead · 36–72 hours',
         );
-        const full = scenario === 'complete' || scenario === 'partial';
+        const full = scenario === 'complete' || scenario === 'partial' || Boolean(schoolSourceId);
         const denied = scenario === 'default-off' || scenario === 'different-owner';
         const geography =
           scenario === 'selection-in-geocode' ||
@@ -876,11 +896,31 @@ for (const driver of ['postgres', 'firestore'] as const) {
           expect(saved?.text).toContain('Outdoor calendar coverage is incomplete');
           expect(saved?.text).not.toContain('Outdoor exhibition');
         }
+        if (schoolSourceId) {
+          expect(card?.sections.find(({ title }) => title === 'School deadlines')).toMatchObject({
+            items: [
+              {
+                title: 'art order form',
+                detail: 'Due November 21, 2026',
+                date: '2026-11-21',
+                precision: 'date',
+                source: {
+                  href: SCHOOL_LINK,
+                  messageId: schoolSourceId,
+                  providerMessageId: SCHOOL_SOURCE,
+                },
+              },
+            ],
+          });
+          expect(saved?.text).toContain(SCHOOL_LINK);
+          expect(saved?.text).not.toContain('November 26');
+          expect(saved?.text).not.toContain('School arts newsletter');
+        }
         const output = process.env.ASSISTANT_B6_EVIDENCE_DIR;
         if (output)
           await writeFile(
             join(output, `${driver}-${scenario}.json`),
-            `${JSON.stringify({ driver, scenario, ordinaryDetails, bookingDetails, outdoorDetails, sourceChecks, geocodeQueries, forecasts, modelCalls: modelInputs.length, publicationAttempts: publication.mock.calls.length, publicationResults, saved, replay }, null, 2)}\n`,
+            `${JSON.stringify({ driver, scenario, ordinaryDetails, bookingDetails, outdoorDetails, sourceChecks, geocodeQueries, forecasts, modelCalls: modelInputs.length, publicationAttempts: publication.mock.calls.length, publicationResults, taskId, schoolSourceId, saved, replay }, null, 2)}\n`,
           );
       } finally {
         clearMapsTokenCache();

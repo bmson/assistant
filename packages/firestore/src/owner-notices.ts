@@ -23,11 +23,13 @@ import {
   householdHandoffAction,
   householdHandoffNoticePart,
   householdHandoffPublicationCurrent,
+  inactiveSchoolDeadlineIds,
   matchesApplicationConfirmationNoticeLineage,
   matchesPreparedEmailObserverClaim,
   parseSignal,
   sameBirthdayGift,
   sameBriefingDelivery,
+  schoolDeadlineMomentKey,
   securityIncidentId,
 } from '@assistant/persistence';
 import { type DocumentSnapshot, Timestamp, type Transaction } from '@google-cloud/firestore';
@@ -42,6 +44,8 @@ import {
   privacyErasureIsActive,
   readPrivacyErasureFence,
 } from './privacy-erasure.js';
+import { readFirestoreSchoolDeadlines } from './school-deadline-briefing.js';
+import { readFirestoreSchoolDeadlinePreference } from './school-deadline-settings.js';
 import {
   decodeRecord,
   documentKey,
@@ -711,6 +715,34 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
         };
 
+      const school = input.schoolDeadlines;
+      const schoolPref = school
+        ? await readFirestoreSchoolDeadlinePreference(this.store, this.agentId, tx)
+        : null;
+      const eligible =
+        school &&
+        schoolPref?.revision === school.preference.revision &&
+        schoolPref.scheduleId === school.preference.scheduleId &&
+        schoolPref.scheduleEnabled;
+      const schoolEvidence =
+        school && eligible
+          ? await readFirestoreSchoolDeadlines(
+              this.store,
+              this.agentId,
+              school.cutoffDate,
+              this.store.now(),
+              school.since,
+              tx,
+            )
+          : null;
+      const schoolMoments = (school?.items ?? []).map((item) => {
+        const momentKey = schoolDeadlineMomentKey(item);
+        const id = proactiveMomentDocumentId(this.agentId, momentKey);
+        return { item, momentKey, id, ref: this.store.doc('proactiveMoments', id) };
+      });
+      const already = schoolMoments.length
+        ? await tx.getAll(...schoolMoments.map(({ ref }) => ref))
+        : [];
       const grounded = input.groundedBill;
       const groundedMoment = grounded
         ? this.store.doc(
@@ -768,6 +800,13 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         ? await readFirestoreBirthdayGift(this.store, tx, this.agentId, gift, this.store.now())
         : null;
       const publicationNow = this.store.now();
+      const inactiveSchool =
+        school && schoolEvidence
+          ? inactiveSchoolDeadlineIds(school, schoolEvidence, owner.timezone, publicationNow)
+          : (school?.items.map(({ ingestId }) => ingestId) ?? []);
+      for (const [index, moment] of schoolMoments.entries()) {
+        if (already[index]?.exists) inactiveSchool.push(moment.item.ingestId);
+      }
       const inactiveBirthdayGift =
         gift &&
         (!verifiedGift ||
@@ -795,12 +834,18 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         (currentBill?.revision !== grounded.bill.revision ||
           currentBill?.momentKey !== grounded.bill.momentKey ||
           !groundedBillMorning({ ...grounded.window, now: publicationNow }));
-      if (inactiveSuggestionSourceRefs.length || inactiveGroundedBill || inactiveBirthdayGift)
+      if (
+        inactiveSuggestionSourceRefs.length ||
+        inactiveSchool.length ||
+        inactiveGroundedBill ||
+        inactiveBirthdayGift
+      )
         return {
           ...(inactiveGroundedBill ? { inactiveGroundedBill: true } : {}),
           status: 'stale',
           ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
           inactiveSuggestionSourceRefs,
+          inactiveSchoolDeadlineIds: inactiveSchool,
           inactiveSecurityIncidents,
         };
       const conversationId = destination.row.id;
@@ -849,6 +894,19 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       }
       for (const attention of attentionToAccept)
         tx.update(attention.ref, { deliveryStatus: 'accepted', updatedAt: publicationNow });
+      for (const { ref, id, momentKey } of schoolMoments)
+        tx.create(
+          ref,
+          encodeRecord({
+            id,
+            momentKey,
+            agentId: this.agentId,
+            kind: 'school-form-deadline',
+            summary: 'School form due in two days',
+            pinged: false,
+            deliveredAt: publicationNow,
+          }),
+        );
       for (const moment of deliveryMoments)
         tx.create(this.store.doc('proactiveMoments', moment.id), encodeRecord(moment));
       if (grounded && groundedMoment) {

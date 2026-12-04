@@ -193,6 +193,8 @@ import {
   mcpConnections,
   type PostgresAgentResolutionStageObserver,
   readPostgresBriefingHealth,
+  readPostgresSchoolDeadlinePreference,
+  setPostgresSchoolDeadlinePreference,
   skills,
   withPostgresPrivacyObservationFence,
 } from '@assistant/db';
@@ -248,7 +250,9 @@ import {
   getFirestoreClosedCommitmentOverview,
   getFirestoreMobilePeopleDirectoryPage,
   readFirestoreBriefingHealth,
+  readFirestoreSchoolDeadlinePreference,
   readPrivacyErasureFence,
+  setFirestoreSchoolDeadlinePreference,
 } from '@assistant/firestore';
 import { FirestoreSkillLibraryRepository } from '@assistant/firestore/skill-library';
 import {
@@ -747,6 +751,26 @@ export async function homeWeatherSettingsPorts() {
   return {
     agentId: await assertPostgresInstallationOwner(db),
     repository: createPostgresHomeWeatherRepository(db),
+  };
+}
+
+/** Compose the school reminder setting against the configured installation owner. */
+export async function schoolDeadlineSettingsPorts() {
+  const config = loadConfig();
+  if (config.PERSISTENCE_DRIVER === 'firestore') {
+    const store = getFirestoreInstallationStore();
+    const ownerId = config.FIRESTORE_AGENT_ID;
+    await assertFirestoreInstallationOwner(store, ownerId);
+    return {
+      read: () => readFirestoreSchoolDeadlinePreference(store, ownerId),
+      set: (enabled: boolean) => setFirestoreSchoolDeadlinePreference(store, ownerId, enabled),
+    };
+  }
+  const db = getDb();
+  const ownerId = await assertPostgresInstallationOwner(db);
+  return {
+    read: () => readPostgresSchoolDeadlinePreference(db, ownerId),
+    set: (enabled: boolean) => setPostgresSchoolDeadlinePreference(db, ownerId, enabled),
   };
 }
 

@@ -2,6 +2,7 @@ import type { BirthdayGiftReference, BirthdayGiftTarget } from './birthday-gift-
 import type { BriefingDelivery } from './briefing-delivery.js';
 import type { GroundedBill, GroundedBillWindow } from './grounded-bill.js';
 import type { HouseholdHandoffPublication } from './household-handoff.js';
+import type { SchoolDeadlinePublication } from './school-deadline-reminder.js';
 /**
  * The owner's Notifications chat: where background work without a chat of its
  * own reports. It is created on first use, and concurrent first uses converge
@@ -62,6 +63,7 @@ export interface OwnerNoticeDecisionFenceInput {
   suggestionSourceRefs: readonly string[];
   /** Missing rows are stale only for sources known to have an existing card. */
   requiredSuggestionSourceRefs: readonly string[];
+  schoolDeadlines?: SchoolDeadlinePublication;
   deliveries?: readonly BriefingDelivery[];
   birthdayGift?: BirthdayGiftReference;
   groundedBill?: { bill: GroundedBill; window: GroundedBillWindow };
@@ -81,6 +83,7 @@ export type OwnerNoticeDecisionFenceResult =
       status: 'stale';
       inactiveBirthdayGift?: true;
       inactiveSuggestionSourceRefs: string[];
+      inactiveSchoolDeadlineIds?: string[];
       inactiveDeliveryKeys?: string[];
       inactiveGroundedBill?: true;
       inactiveSecurityIncidents: Array<{ incidentId: string; revision: number }>;

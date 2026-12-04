@@ -1555,6 +1555,7 @@ enum MessageResponseCard: Identifiable {
             let title: String
             let detail: String
             let meta: String
+            var sourceURL: URL? = nil
         }
         struct Overlap: Hashable {
             let title: String
@@ -1642,7 +1643,14 @@ enum MessageResponseCard: Identifiable {
                                                  temperature: text(section, "temperature"), condition: text(section, "condition"),
                                                  symbol: text(section, "symbol"), detail: detail))
                     case let kind where !kind.isEmpty:
-                        let rows = items.map { ListItem(title: text($0, "title"), detail: text($0, "detail"), meta: text($0, "meta")) }
+                        let rows = items.map { item -> ListItem in
+                            let href = item["source"]?.objectValue?["href"]?.string ?? ""
+                            let sourceURL = href.range(
+                                of: #"^https://mail\.google\.com/mail/u/0/#all/[\w%-]+$"#,
+                                options: .regularExpression
+                            ) != nil ? URL(string: href) : nil
+                            return ListItem(title: text(item, "title"), detail: text(item, "detail"), meta: text(item, "meta"), sourceURL: sourceURL)
+                        }
                             .filter { !$0.title.isEmpty }
                         let overlaps: [Overlap] = {
                             guard case let .array(values)? = section["overlaps"] else { return [] }

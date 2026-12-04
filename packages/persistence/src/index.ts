@@ -199,6 +199,8 @@ export * from './research-assignment-repository.js';
 export * from './saved-places.js';
 export * from './schedule-retirement.js';
 export * from './schedules.js';
+export * from './school-deadline-reconciliation.js';
+export * from './school-deadline-reminder.js';
 export {
   admittedSchoolDeadlineDate,
   planSchoolDeadlineAdmission,
@@ -206,6 +208,7 @@ export {
   type SchoolDeadlineSignal,
 } from './school-form-deadline.js';
 export * from './school-rhythm.js';
+export { extractSchoolFormDeadline } from './school-form-extraction.js';
 export * from './security-incidents.js';
 export * from './self-improvement.js';
 export * from './self-maintenance.js';
