@@ -84,6 +84,8 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 
 E7’s confirmed person occasions are in review. The consolidated day and person-linked open items remain open.
 
+A13 Scoreboard freshness is in review. Web and iPhone show the saved or latest confirmed fetch in the owner zone.
+
 | ID  | Item                                                                   | Phase | Size | Depends on | Status                                                        |
 | --- | ---------------------------------------------------------------------- | ----- | ---- | ---------- | ------------------------------------------------------------- |
 | A1  | Reconcile cost holds; holds scoped to their period                     | 0     | L    | —          | in review (settlement and period-specific Costs warning)      |
