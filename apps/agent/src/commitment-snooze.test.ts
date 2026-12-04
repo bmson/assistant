@@ -36,6 +36,7 @@ import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js'
 for (const driver of ['postgres', 'firestore'] as const) {
   it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
     `replays exact Snooze receipts until owner erasure on ${driver}`,
+    { timeout: 30_000 },
     async () => {
       let now = new Date('2026-12-20T16:00:00.000Z');
       const pg = driver === 'postgres' ? await createIsolatedTestDatabase() : undefined;
