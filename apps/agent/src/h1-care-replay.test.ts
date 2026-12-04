@@ -1173,7 +1173,6 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
           const fridayKey = createHash('sha256')
             .update(JSON.stringify(['care', childId, fridayGap.start, fridayGap.end]))
             .digest('hex');
-          const receiptKey = `break-coverage:${fridayKey}`;
           const receiptPrefix = `school-care-delivery:${ownerId}:`;
           const readReceipts = async () =>
             actualStore
@@ -1228,7 +1227,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             notices: Awaited<ReturnType<typeof readWeeklyCards>>,
             cursor: Awaited<ReturnType<typeof readCursor>>,
             pushSinkCalls: number,
-            receiptMatches = false,
+            leadReceipt?: Awaited<ReturnType<typeof readReceipts>>[number],
           ): ReplayTick => ({
             name,
             elapsedMinutes: elapsed(at),
@@ -1252,10 +1251,12 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                   kind: 'break-coverage',
                   exactSource:
                     cursor?.messageId === message.id &&
-                    cursor.week === (receiptMatches ? careReplay.earlySweep : weekStart) &&
-                    cursor.delivered.length === 1 &&
-                    cursor.delivered[0] === fridayKey &&
-                    weekly[0]?.id === (receiptMatches ? receiptKey : `${key}:${weekStart}`) &&
+                    cursor.week ===
+                      (name === careReplay.earlyTick ? careReplay.earlySweep : weekStart) &&
+                    cursor.delivered.includes(fridayKey) &&
+                    (name === careReplay.earlyTick
+                      ? leadReceipt?.cursor === message.id
+                      : weekly[0]?.id === `${key}:${weekStart}`) &&
                     weekly[0]?.date === `${weekStart} to 2026-11-29`,
                   elapsedMinutes: elapsed(message.createdAt),
                   durableCard: weekly.length === 1,
@@ -1293,7 +1294,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               notices,
               earlyCursor,
               push.mock.calls.length - beforeEarlyPush,
-              true,
+              (await readReceipts()).find(({ name }) => name === `${receiptPrefix}${fridayKey}`),
             );
           }
           setClock(now);

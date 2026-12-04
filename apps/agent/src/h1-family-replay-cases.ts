@@ -28,13 +28,8 @@ export const familyPartyReplay = {
   },
   ticks: {
     'unsettled party thread': { deliveries: 0, phase: 'pending', reason: 'thread unsettled' },
-    [settledParty]: {
-      deliveries: 1,
-      kind: 'party-logistics',
-      channel: 'stack',
-      earliestMinutes: 0,
-      latestMinutes: 0,
-    },
+    // S19 scores the calendar/logistics action and restraint as facts.
+    [settledParty]: { deliveries: null },
     'repeat settled party': { deliveries: 0, phase: 'suppressed', reason: 'same occurrence' },
   },
 } satisfies ReplayCase;

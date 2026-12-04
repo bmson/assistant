@@ -85,7 +85,7 @@ const sourceAtStart = sourceSnapshot();
 const evidenceDir = mkdtempSync(join(tmpdir(), 'assistant-proactive-replay-'));
 const outputDir = '.artifacts/proactive-replay';
 const scope =
-  'Frozen synthetic slice, with disposable PostgreSQL and Firestore emulator and a fake push sink.';
+  'Frozen 28-case synthetic benchmark, with disposable PostgreSQL and Firestore emulator and a fake push sink.';
 try {
   const result = spawnSync(
     'pnpm',

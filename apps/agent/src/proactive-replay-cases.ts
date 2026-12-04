@@ -140,7 +140,7 @@ export const renewalReplayCase = {
   facts: {
     domainAdmitted: true,
     domainReceiptBound: true,
-    resumedSameTask: true,
+    retryPreservedIfSleeping: true,
     storageAdmitted: true,
     storageSignalBound: true,
     storageReceiptBound: true,
