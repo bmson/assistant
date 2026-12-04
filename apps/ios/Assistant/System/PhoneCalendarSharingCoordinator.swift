@@ -74,7 +74,7 @@ final class PhoneCalendarSharingCoordinator {
     @ObservationIgnored private let nowProvider: () -> Date
     @ObservationIgnored private var requestRevision = 0
     @ObservationIgnored private var activeWorkCount = 0
-    @ObservationIgnored private var completedSnapshotPublicationRevision = 0
+    @ObservationIgnored private(set) var completedSnapshotPublicationRevision = 0
     @ObservationIgnored private var activeRefreshID: UUID?
     @ObservationIgnored private var activeRefreshTask: Task<PhoneCalendarSharingRead, Error>?
     @ObservationIgnored private var activeScope: String?

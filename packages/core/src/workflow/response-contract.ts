@@ -55,6 +55,7 @@ import {
   namedWatchCancellation,
   normalizeWatchTopic,
 } from './future-watch-intent.js';
+import { memoryForgetReply } from './memory-forget.js';
 import {
   familyBirthdayReadProjection,
   type MemoryReadSelection,
@@ -5287,6 +5288,7 @@ export function enforceResponseContract(
   if (watchCancellation) return watchCancellation;
   const occasionCorrection =
     contactAliasReply(opts?.admittedMutationText ?? '', evidence) ??
+    memoryForgetReply(opts?.admittedMutationText ?? '', evidence) ??
     occasionCorrectionReply(opts?.admittedMutationText ?? '', evidence);
   if (occasionCorrection)
     return {
