@@ -1005,7 +1005,15 @@ describe('C2 invitation mail admission', () => {
                 agentId,
                 databaseUrl,
                 target,
-                tables: ['agents', 'conversations', 'email_ingest', 'messages', 'signals'],
+                tables: [
+                  'agents',
+                  'conversations',
+                  'tasks',
+                  'email_ingest',
+                  'messages',
+                  'signals',
+                  'commitment_digest_mentions',
+                ],
               });
               expect(
                 bundle.records.some(
@@ -1018,6 +1026,18 @@ describe('C2 invitation mail admission', () => {
                 mode: 'write',
               });
               expect(imported.verified).toBe(true);
+              const delivered = await destination
+                .collection('commitmentDigestMentions')
+                .where('agentId', '==', agentId)
+                .get();
+              expect(delivered.size).toBe(1);
+              const restoredNotice = await destination
+                .doc('messages', delivered.docs[0]!.get('messageId'))
+                .get();
+              expect(restoredNotice.exists).toBe(true);
+              expect(
+                (await destination.doc('tasks', restoredNotice.get('taskId')).get()).exists,
+              ).toBe(true);
               const restored = createFirestoreSignalRepository(destination);
               expect(await restored.get(agentId, mixedInvitation.id)).toEqual(mixedInvitation);
               expect(await restored.get(agentId, pending.id)).toEqual(

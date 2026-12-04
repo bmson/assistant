@@ -2091,15 +2091,34 @@ async function composeBriefing(
         ),
       );
     };
-    const leadOptions = selected.map(({ data }) =>
-      truncateAtBoundary(`${data.title}. ${data.summary}`, 240),
+    const hasRankedLead = selected.some(
+      ({ data }) => data.category === 'calendar' || data.category === 'commitment',
     );
+    const leadOptions = hasRankedLead
+      ? selected.map(({ data }) => truncateAtBoundary(`${data.title}. ${data.summary}`, 240))
+      : [];
+    if (
+      morningStack &&
+      !hasRankedLead &&
+      highlights.some(
+        (row) =>
+          row.authenticated &&
+          row.category !== 'financial' &&
+          !hasSchoolFormDeadline(row.dates) &&
+          row.channelMessageId !== groundedBill?.channelMessageId &&
+          !deliveries.some(
+            ({ momentKey }) => momentKey === `delivery-today:${row.channelMessageId}`,
+          ) &&
+          !invitationReminders.some(
+            ({ providerMessageId }) => row.channelMessageId === `gmail:${providerMessageId}`,
+          ),
+      )
+    ) {
+      // Ordinary mail can lead a scheduled briefing without exposing subjects or reminder details.
+      leadOptions.push(briefingHeadline(result));
+    }
     const shouldDraft = morningStack
-      ? selected.some(
-          ({ data }) => data.category === 'calendar' || data.category === 'commitment',
-        ) &&
-        !hasPrivateBooking &&
-        !priorClaims
+      ? leadOptions.length > 0 && !hasPrivateBooking && !priorClaims
       : hasOtherNews(claimedSecurity.length);
     let composed: ObjectOutcome<z.infer<typeof BriefingSchema>> | null;
     try {
@@ -2150,7 +2169,8 @@ async function composeBriefing(
 
     // A model failure must not lose the briefing: the sections below are the
     // substance, so a missing lead falls back to the deterministic headline.
-    const proposedLead = composed?.ok ? composed.object.lead.trim() : undefined;
+    const parsedLead = composed?.ok ? BriefingSchema.safeParse(composed.object) : undefined;
+    const proposedLead = parsedLead?.success ? parsedLead.data.lead.trim() : undefined;
     const draft =
       morningStack && !leadOptions.includes(proposedLead ?? '') ? undefined : proposedLead;
     // Booking briefings use a deterministic lead so model phrasing cannot
