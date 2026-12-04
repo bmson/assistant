@@ -13,6 +13,7 @@ import type {
   OwnerNoticePurpose,
   PulseCommitmentNotificationTarget,
   PulseMailNotificationTarget,
+  SavedMessageNotificationTarget,
 } from '@assistant/persistence';
 import type { ToolDispatcher } from '@assistant/tools/dispatcher';
 import type { ToolRegistry } from '@assistant/tools/registry';
@@ -79,6 +80,7 @@ export interface OwnerNotifier {
     conversationId?: string | null;
     pulseMailTarget?: PulseMailNotificationTarget;
     pulseCommitmentTarget?: PulseCommitmentNotificationTarget;
+    savedMessageTarget?: SavedMessageNotificationTarget;
     urgency?: OwnerNoticeUrgency;
     /** Optional source fence propagated only by durable email-observer notices. */
     emailObserverEffectFence?: EmailObserverEffectFence;

@@ -11,6 +11,12 @@ struct CommitmentNotificationOccurrence: Equatable, Sendable {
     var cardKey: String { "commitment-due:\(id):\(dueAt)" }
 }
 
+enum SavedNotificationMessageKind: String, Sendable {
+    case briefing
+    case reminder
+    case topicWatch = "topic-watch"
+}
+
 struct AssistantNotificationDestination: Equatable, Sendable {
     let route: AssistantRoute
     let agentID: String?
@@ -18,6 +24,7 @@ struct AssistantNotificationDestination: Equatable, Sendable {
     let messageID: String?
     let commitmentOccurrence: CommitmentNotificationOccurrence?
     let commitmentDecision: CommitmentReminderDecision?
+    let messageKind: SavedNotificationMessageKind?
 
     init?(userInfo: [AnyHashable: Any], commitmentAction: CommitmentReminderDecision.Action? = nil) {
         guard let rawRoute = userInfo["route"] as? String,
@@ -30,9 +37,16 @@ struct AssistantNotificationDestination: Equatable, Sendable {
             agentID = nil
         }
         conversationID = Self.uuid(userInfo["conversationId"])
+        if let value = userInfo["messageKind"] {
+            guard let rawKind = value as? String,
+                  let kind = SavedNotificationMessageKind(rawValue: rawKind) else { return nil }
+            messageKind = kind
+        } else {
+            messageKind = nil
+        }
         if userInfo["commitmentMessageId"] != nil || userInfo["commitmentId"] != nil
             || userInfo["commitmentDueAt"] != nil {
-            guard route == .chat, agentID != nil, conversationID != nil, userInfo["messageId"] == nil,
+            guard messageKind == nil, route == .chat, agentID != nil, conversationID != nil, userInfo["messageId"] == nil,
                   let message = Self.uuid(userInfo["commitmentMessageId"]),
                   let commitment = Self.uuid(userInfo["commitmentId"]),
                   let dueAt = userInfo["commitmentDueAt"] as? String,
@@ -56,10 +70,17 @@ struct AssistantNotificationDestination: Equatable, Sendable {
         commitmentOccurrence = nil
         commitmentDecision = nil
         if let value = userInfo["messageId"] {
-            guard route == .chat, agentID != nil, conversationID != nil,
-                  let id = Self.uuid(value) else { return nil }
-            messageID = id
+            guard route == .chat, agentID != nil, conversationID != nil else { return nil }
+            if messageKind == .briefing, let raw = value as? String,
+               raw.lowercased().hasPrefix("briefing:"),
+               let id = Self.uuid(String(raw.dropFirst("briefing:".count))) {
+                messageID = "briefing:\(id)"
+            } else {
+                guard let id = Self.uuid(value) else { return nil }
+                messageID = id
+            }
         } else {
+            guard messageKind == nil else { return nil }
             messageID = nil
         }
     }

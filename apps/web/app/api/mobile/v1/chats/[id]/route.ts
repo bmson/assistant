@@ -1,4 +1,10 @@
-import { commitmentDueMomentKey, isCanonicalNotificationDueAt } from '@assistant/persistence';
+import type { ChatConversationViewInput } from '@assistant/application';
+import {
+  commitmentDueMomentKey,
+  isCanonicalNotificationDueAt,
+  isSavedNotificationMessageId,
+  isSavedNotificationMessageKind,
+} from '@assistant/persistence';
 import { projectMobileCardCapabilities } from '@/lib/mobile-card-capabilities';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
 import { getChatApplication, hasCurrentCommitmentDueOccurrence } from '@/lib/server';
@@ -21,16 +27,38 @@ export async function GET(
   const { id } = await params;
   if (!UUID_RE.test(id)) return mobileJson({ error: 'invalid chat id' }, { status: 400 });
   const { searchParams } = new URL(request.url);
-  const requestedMessage = searchParams.get('messageId');
-  if (requestedMessage !== null && !UUID_RE.test(requestedMessage))
-    return mobileJson({ error: 'invalid message id' }, { status: 400 });
-
+  const messageId = searchParams.get('messageId');
+  const kind = searchParams.get('messageKind');
+  const agentId = searchParams.get('agentId');
+  const input: ChatConversationViewInput = {};
+  if (kind !== null || agentId !== null) {
+    if (
+      !isSavedNotificationMessageKind(kind) ||
+      !agentId ||
+      agentId.length > 128 ||
+      !messageId ||
+      !isSavedNotificationMessageId(kind, messageId)
+    )
+      return mobileJson({ error: 'invalid saved message target' }, { status: 400 });
+    input.savedMessageTarget = {
+      kind,
+      agentId,
+      conversationId: id.toLowerCase(),
+      messageId: messageId.toLowerCase(),
+    };
+  } else if (messageId !== null) {
+    if (!UUID_RE.test(messageId))
+      return mobileJson({ error: 'invalid message id' }, { status: 400 });
+    input.messageId = messageId.toLowerCase();
+  }
   const commitmentId = searchParams.get('commitmentId')?.toLowerCase();
   const dueAt = searchParams.get('commitmentDueAt');
   let commitmentKey: string | undefined;
   if (commitmentId !== undefined || dueAt !== null) {
     if (
-      !requestedMessage ||
+      !messageId ||
+      !UUID_RE.test(messageId) ||
+      input.savedMessageTarget !== undefined ||
       !commitmentId ||
       !UUID_RE.test(commitmentId) ||
       !dueAt ||
@@ -51,10 +79,8 @@ export async function GET(
     commitmentKey = commitmentDueMomentKey(commitmentId, new Date(dueAt));
   }
 
-  const conversation = await getChatApplication().getChatConversation(id, {
-    ...(requestedMessage ? { messageId: requestedMessage.toLowerCase() } : {}),
-    ...(commitmentKey ? { commitmentKey } : {}),
-  });
+  if (commitmentKey) input.commitmentKey = commitmentKey;
+  const conversation = await getChatApplication().getChatConversation(id.toLowerCase(), input);
   return conversation
     ? mobileJson(projectMobileCardCapabilities(conversation, request))
     : mobileJson({ error: 'chat not found' }, { status: 404 });

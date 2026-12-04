@@ -926,12 +926,20 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         try await postCollectionAction(path: "chats", action: "archive-inactive")
     }
 
-    func conversation(id: String, notificationMessageID: String? = nil,
-                      commitmentOccurrence: CommitmentNotificationOccurrence? = nil) async throws -> ConversationView {
+    func conversation(
+        id: String,
+        notificationMessageID: String? = nil,
+        notificationMessageKind: SavedNotificationMessageKind? = nil,
+        notificationOwnerID: String? = nil,
+        commitmentOccurrence: CommitmentNotificationOccurrence? = nil
+    ) async throws -> ConversationView {
         let path = "api/mobile/v1/chats/\(id)"
         guard let notificationMessageID else { return try await get(path) }
         var query = [URLQueryItem(name: "messageId", value: notificationMessageID)]
-        if let commitmentOccurrence {
+        if let notificationMessageKind {
+            query.append(URLQueryItem(name: "messageKind", value: notificationMessageKind.rawValue))
+            query.append(URLQueryItem(name: "agentId", value: notificationOwnerID))
+        } else if let commitmentOccurrence {
             query.append(URLQueryItem(name: "commitmentId", value: commitmentOccurrence.id))
             query.append(URLQueryItem(name: "commitmentDueAt", value: commitmentOccurrence.dueAt))
         }

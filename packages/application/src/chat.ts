@@ -22,8 +22,15 @@ import type {
   PulseCardRatingTarget,
   PulseMailFeedbackChoice,
   PulseMailFeedbackRepository,
+  SavedMessageNotificationTarget,
 } from '@assistant/persistence';
-import { isPulseCardVerdict, pulseMailSource } from '@assistant/persistence';
+import {
+  isPulseCardVerdict,
+  isSavedNotificationMessageId,
+  isSavedNotificationMessageKind,
+  pulseMailSource,
+  watchDashboardMessageText,
+} from '@assistant/persistence';
 import type { UIMessage } from 'ai';
 import { listSavedCards } from './cards.js';
 import { decideOwnerEmailObligation } from './email-obligations.js';
@@ -968,21 +975,78 @@ export function isValidChatCursor(value: string): boolean {
   return decodeMessageCursor(value) !== undefined;
 }
 
+export interface ChatConversationViewInput {
+  taskId?: string;
+  cursor?: string;
+  now?: Date;
+  messageId?: string;
+  savedMessageTarget?: SavedMessageNotificationTarget;
+  commitmentKey?: string;
+}
+
+async function readSavedNotificationMessage(
+  persistence: ApplicationChatPersistence,
+  agentId: string,
+  conversationId: string,
+  target: SavedMessageNotificationTarget,
+): Promise<PersistedMessage | undefined> {
+  if (
+    target.agentId !== agentId ||
+    target.conversationId !== conversationId ||
+    !isSavedNotificationMessageKind(target.kind) ||
+    !isSavedNotificationMessageId(target.kind, target.messageId)
+  )
+    return;
+  const [row] =
+    (await persistence.listMessagesByIds(agentId, conversationId, [target.messageId])) ?? [];
+  if (
+    row?.id !== target.messageId ||
+    row.conversationId !== conversationId ||
+    row.role !== 'assistant' ||
+    row.origin !== 'assistant'
+  )
+    return;
+  if (target.kind === 'topic-watch') {
+    const text = watchDashboardMessageText(row.channelMessageId, row.parts);
+    return text !== null && text === row.text ? row : undefined;
+  }
+  return persistedParts(row).some((part) => {
+    if (!part || typeof part !== 'object') return false;
+    const { type, data } = part as {
+      type?: unknown;
+      data?: { kind?: unknown; id?: unknown; category?: unknown };
+    };
+    if (type !== 'data-card' || typeof data?.id !== 'string') return false;
+    if (target.kind === 'briefing') return data.kind === 'briefing';
+    return (
+      data.kind === 'proactive-alert' &&
+      data.category === 'commitment' &&
+      typeof row.taskId === 'string' &&
+      data.id === `reminder-fired:${row.taskId}`
+    );
+  })
+    ? row
+    : undefined;
+}
+
 export async function getChatConversationView(
   store: ChatStore,
   conversationId: string,
-  input: {
-    taskId?: string;
-    cursor?: string;
-    now?: Date;
-    messageId?: string;
-    commitmentKey?: string;
-  },
+  input: ChatConversationViewInput,
 ) {
   const persistence = chatPersistence(store);
   const agent = await persistence.resolveAgent();
   const conversation = await persistence.getConversation(agent.id, conversationId);
   if (!conversation) return null;
+  const savedNotificationMessage = input.savedMessageTarget
+    ? await readSavedNotificationMessage(
+        persistence,
+        agent.id,
+        conversation.id,
+        input.savedMessageTarget,
+      )
+    : undefined;
+  if (input.savedMessageTarget && !savedNotificationMessage) return null;
   // Every load of this view is the owner opening the thread — the dashboard
   // page and both mobile reads funnel here — so it doubles as the read
   // cursor. The chat list marks a thread unread when activity lands after
@@ -1038,8 +1102,11 @@ export async function getChatConversationView(
         : data.category === 'email' &&
             (data.id.startsWith('mail-action:') || data.id.startsWith('security-incident:'));
     });
-  let notificationMessage: PersistedMessage | undefined;
-  if (input.messageId && UUID_RE.test(input.messageId)) {
+  let notificationMessage =
+    savedNotificationMessage && !visibleRows.some((row) => row.id === savedNotificationMessage.id)
+      ? savedNotificationMessage
+      : undefined;
+  if (!input.savedMessageTarget && input.messageId && UUID_RE.test(input.messageId)) {
     const latest = visibleRows.find((row) => row.id === input.messageId);
     if (!latest) {
       const [saved] =
@@ -1084,6 +1151,7 @@ export async function getChatConversationView(
     cursor: advanceCursor(messageRows, undefined),
     ...(notificationMessage ? { notificationMessageOutsideWindow: true } : {}),
     ...(input.commitmentKey ? { notificationCommitmentKey: input.commitmentKey } : {}),
+    ...(savedNotificationMessage ? { notificationMessageId: savedNotificationMessage.id } : {}),
     asyncTurn:
       requestedTaskStatus && requestedTaskId && requestedCursor && input.cursor
         ? { taskId: requestedTaskId, cursor: input.cursor }

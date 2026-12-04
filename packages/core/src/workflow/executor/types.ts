@@ -15,6 +15,7 @@ import type {
   PulseCommitmentNotificationTarget,
   PulseMailNotificationTarget,
   ReminderEventDependency,
+  SavedMessageNotificationTarget,
 } from '@assistant/persistence';
 import type { ZodType } from 'zod';
 import type { StagedJobPending } from '../../code-exec.js';
@@ -236,6 +237,7 @@ export interface ExecutorDeps {
     text: string;
     pulseMailTarget?: PulseMailNotificationTarget;
     pulseCommitmentTarget?: PulseCommitmentNotificationTarget;
+    savedMessageTarget?: SavedMessageNotificationTarget;
     urgency?: 'ambient' | 'interrupt';
     applicationConfirmationNoticeFence?: ApplicationConfirmationNoticeFence;
   }) => Promise<NotificationDeliveryResult | void>;
