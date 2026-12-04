@@ -16,7 +16,7 @@ import {
   messages,
   postgresPlanReviewDismissals,
   postgresPrivacyObservationFence,
-  postgresPulseDeliveryClaims,
+  postgresSavedPulseDeliveryClaims,
   proactiveMoments,
   suggestions,
 } from '@assistant/db';
@@ -26,7 +26,7 @@ import {
   FirestorePulseRepository,
   FirestoreSuggestionDecisionRepository,
   firestorePlanReviewDismissals,
-  firestorePulseDeliveryClaims,
+  firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import { eq } from 'drizzle-orm';
 import { chromium } from 'playwright';
@@ -300,8 +300,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
       ? postgresPlanReviewDismissals(db)
       : firestorePlanReviewDismissals(required(store));
     const readDeliveries = db
-      ? postgresPulseDeliveryClaims(db)
-      : firestorePulseDeliveryClaims(required(store));
+      ? postgresSavedPulseDeliveryClaims(db)
+      : firestoreSavedPulseDeliveryClaims(required(store));
     const deliveryView = (asOf: Date) => savedPulseDeliveriesView(readDeliveries, owner, asOf);
     const issued = {
       moments: [] as string[],
