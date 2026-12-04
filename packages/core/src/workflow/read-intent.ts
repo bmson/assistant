@@ -2874,6 +2874,20 @@ function detectPersonalReadRequestInternal(
       answerFocus: 'lodging',
     };
   }
+  if (
+    !emailReadProhibited &&
+    /^\s*(?:is there\s+)?anything important in (?:my|the) inbox(?: right now)?[.!?]?\s*$/i.test(
+      latest,
+    )
+  ) {
+    return {
+      kind: 'email',
+      queryTerms: [],
+      firstToolName: 'gmail.search',
+      requiresThreadRead: false,
+      mailQuery: 'in:inbox {is:starred is:important}',
+    };
+  }
   if (!emailReadProhibited && directLatestUnansweredEmailIntent(latest)) {
     const request: PersonalReadRequest = {
       kind: 'email',

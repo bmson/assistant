@@ -26,6 +26,7 @@ import type {
 } from '@assistant/persistence';
 import {
   admittedSchoolDeadlineDate,
+  committedEmailImportance,
   emailBookingKey,
   emailBookingObservationIsNewer,
   emailBookingOccurrenceId,
@@ -2265,6 +2266,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
         ingestMode: ingest.ingestMode,
         sourceVerification:
           ingest.ingestMode === 'forwarded' ? 'forwarded_unverified' : 'authenticated',
+        committedImportance: committedEmailImportance(ingest),
         hasExternalOrUnknown: ingest.hasExternalOrUnknown,
       };
     });

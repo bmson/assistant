@@ -4,7 +4,7 @@ import {
   normalizeWatchTopic,
 } from '@assistant/core/workflow/owner-intent';
 import { createPostgresWatchRepository } from '@assistant/db';
-import type { WatchRepository } from '@assistant/persistence';
+import type { CommittedEmailImportance, WatchRepository } from '@assistant/persistence';
 import { z } from 'zod';
 import { validateWebUrl } from './builtin/index.js';
 import type { ToolRegistry } from './registry.js';
@@ -50,10 +50,20 @@ const topicWatchMatchSchema = z.object({
   topic: z.string().trim().min(3).max(100),
 });
 
+const importanceRule = { mode: 'importance', minImportance: 4, actionableOnly: true } as const;
+const importanceWatchMatchSchema = z.object({
+  mode: z.literal(importanceRule.mode),
+  minImportance: z.literal(importanceRule.minImportance),
+  actionableOnly: z.literal(importanceRule.actionableOnly),
+});
+const importanceSummary = 'Authenticated email that needs your action soon or today';
+const importanceName = 'important inbox';
+
 export interface EmailWatchCandidate {
   from: string;
   subject: string;
   body: string;
+  committedImportance?: CommittedEmailImportance;
 }
 
 /**
@@ -61,7 +71,16 @@ export interface EmailWatchCandidate {
  * Topic and sender matching use the subject/body as plain text.
  */
 export function emailWatchMatches(match: unknown, input: EmailWatchCandidate): boolean {
-  if ((match as { mode?: unknown } | null)?.mode === 'topic') {
+  const mode = (match as { mode?: unknown } | null)?.mode;
+  if (mode === 'importance') {
+    const triage = input.committedImportance;
+    return (
+      importanceWatchMatchSchema.safeParse(match).success &&
+      triage?.actionable === true &&
+      (triage.score === 4 || triage.score === 5)
+    );
+  }
+  if (mode === 'topic') {
     const parsed = topicWatchMatchSchema.safeParse(match);
     if (!parsed.success) return false;
     const phrase = normalizeWatchTopic(parsed.data.topic).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -82,7 +101,7 @@ export function emailWatchMatches(match: unknown, input: EmailWatchCandidate): b
 
 const createSchema = z
   .object({
-    mode: z.enum(['sender', 'topic']).optional(),
+    mode: z.enum(['sender', 'topic', 'importance']).optional(),
     topic: topicWatchMatchSchema.shape.topic.optional(),
     name: z.string().trim().min(1).max(120),
     expectedSenderEmails: z
@@ -108,7 +127,14 @@ const createSchema = z
     maxFires: z.number().int().min(1).max(MAX_FIRES_CAP).optional(),
   })
   .superRefine((value, ctx) => {
-    if (value.mode === 'topic') {
+    if (value.mode === 'importance') {
+      if (value.topic || value.expectedSenderEmails || value.keywords || value.tier === 'suggest') {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Importance mode uses the saved triage rule and the notify tier.',
+        });
+      }
+    } else if (value.mode === 'topic') {
       if (
         !value.topic ||
         value.expectedSenderEmails ||
@@ -199,15 +225,29 @@ export function registerWatchTools(
     {
       name: 'watch.create',
       description:
-        'For an explicit owner-selected inbox topic, use mode topic with the exact topic phrase, no sender or keyword arguments, and tier notify. Authenticated email matches the phrase in the subject or body. Otherwise watch the bot inbox for future email from specific senders and notify the owner when it arrives ("tell me if X emails me"). Only authenticated mail from the named senders fires it; optional keywords further narrow it to messages mentioning any of them. tier "notify" (default) pings the owner; tier "suggest" also drafts a one-tap next step from the message for the owner to accept or dismiss. Neither tier sends, replies, or takes any outward action by itself. Autonomous; no approval needed.',
+        'For an explicit request to watch for important incoming inbox mail, use mode importance with no topic, senders, or keywords. It uses the committed actionable score (4 or 5). For an explicit owner-selected inbox topic, use mode topic with the exact topic phrase, no sender or keyword arguments, and tier notify. Authenticated email matches the phrase in the subject or body. Otherwise watch the bot inbox for future email from specific senders and notify the owner when it arrives ("tell me if X emails me"). Only authenticated mail from the named senders fires it; optional keywords further narrow it to messages mentioning any of them. tier "notify" (default) pings the owner; tier "suggest" also drafts a one-tap next step from the message for the owner to accept or dismiss. Neither tier sends, replies, or takes any outward action by itself. Autonomous; no approval needed.',
       inputSchema: createSchema,
       risk: 'autonomous',
       acceptsUntrustedInput: false,
       execute: async (args, ctx) => {
         const expiresAt = new Date(ctx.now().getTime() + args.expiresInDays * 24 * 60 * 60_000);
-        const ownerTopic =
-          ctx.ownerIntent && detectFutureWatchIntent(ctx.ownerIntent.ownerAuthoredText)?.topic;
+        const intent =
+          ctx.ownerIntent && detectFutureWatchIntent(ctx.ownerIntent.ownerAuthoredText);
+        const ownerTopic = intent?.topic;
         const topicMode = args.mode === 'topic';
+        const important = args.mode === 'importance';
+        if (
+          (important || intent?.importance) &&
+          (!important ||
+            !intent?.importance ||
+            ctx.trust !== 'owner' ||
+            ctx.tainted ||
+            !ctx.conversationId ||
+            !ctx.ownerIntent?.authorizedScopes.includes('watch_create'))
+        )
+          throw new Error(
+            'Importance mode requires an explicit owner request for future inbox alerts',
+          );
         if (ownerTopic && !topicMode)
           throw new Error('Use topic mode for this owner-selected inbox topic');
         if (
@@ -226,14 +266,18 @@ export function registerWatchTools(
           keywords: args.keywords,
         };
         const topic = topicMode ? ownerTopic : undefined;
-        const match = topic ? { mode: 'topic' as const, topic } : senderMatch;
+        const match = important
+          ? importanceRule
+          : topic
+            ? { mode: 'topic' as const, topic }
+            : senderMatch;
 
         const record = await watchesFor(ctx).create({
           agentId: ctx.agentId,
           conversationId: ctx.conversationId,
           kind: 'email',
           tier: args.tier,
-          name: topic ?? args.name,
+          name: important ? importanceName : (topic ?? args.name),
           match,
           maxFires: args.maxFires ?? null,
           expiresAt,
@@ -242,8 +286,13 @@ export function registerWatchTools(
           watchId: record.id,
           name: record.name,
           tier: record.tier,
-          matching: topic ? `Email containing “${topic}”` : matchSummary(senderMatch),
-          ...(topic ? { mode: 'topic', topic } : {}),
+          matching: important
+            ? importanceSummary
+            : topic
+              ? `Email containing “${topic}”`
+              : matchSummary(senderMatch),
+          ...(important ? importanceRule : topic ? { mode: 'topic', topic } : {}),
+
           expectedSenderEmails: senderMatch.expectedSenderEmails,
           keywords: senderMatch.keywords ?? [],
 
@@ -267,8 +316,10 @@ export function registerWatchTools(
       risk: 'autonomous',
       acceptsUntrustedInput: false,
       execute: async (args, ctx) => {
-        if (ctx.ownerIntent && detectFutureWatchIntent(ctx.ownerIntent.ownerAuthoredText)?.topic)
-          throw new Error('The current owner requested an inbox topic watch');
+        const intent =
+          ctx.ownerIntent && detectFutureWatchIntent(ctx.ownerIntent.ownerAuthoredText);
+        if (intent?.topic || intent?.importance)
+          throw new Error('The current owner requested an inbox watch');
         // Fail fast on a credentialed / non-http(s) / odd-port URL; the full
         // private-address guard re-runs on every poll inside fetchPublicWebPage.
         validateWebUrl(new URL(args.url));
@@ -313,7 +364,7 @@ export function registerWatchTools(
     {
       name: 'watch.list',
       description:
-        "List the owner's watches — inbox watches (owner topic or senders/keywords) and web watches (url/mode/pattern), with their fire count, last fire, expiry, and status. Use this before cancelling or explaining a watch.",
+        "List the owner's watches — inbox watches (importance, owner topic or senders/keywords) and web watches (url/mode/pattern), with their fire count, last fire, expiry, and status. Use this before cancelling or explaining a watch.",
       inputSchema: listSchema,
       risk: 'autonomous',
       acceptsUntrustedInput: false,
@@ -324,13 +375,17 @@ export function registerWatchTools(
             const email = row.kind === 'email' ? emailWatchMatchSchema.safeParse(row.match) : null;
             const topic = row.kind === 'email' ? topicWatchMatchSchema.safeParse(row.match) : null;
             const web = row.kind === 'web' ? parseWebWatchMatch(row.match) : null;
-            const matching = topic?.success
-              ? `Email containing “${topic.data.topic}”`
-              : email?.success
-                ? matchSummary(email.data)
-                : web
-                  ? describeWebWatch(web)
-                  : '(unreadable match)';
+            const important =
+              row.kind === 'email' && importanceWatchMatchSchema.safeParse(row.match).success;
+            const matching = important
+              ? importanceSummary
+              : topic?.success
+                ? `Email containing “${topic.data.topic}”`
+                : email?.success
+                  ? matchSummary(email.data)
+                  : web
+                    ? describeWebWatch(web)
+                    : '(unreadable match)';
             return {
               watchId: row.id,
               name: row.name,
@@ -341,8 +396,16 @@ export function registerWatchTools(
               expectedSenderEmails: email?.success ? email.data.expectedSenderEmails : [],
               keywords: email?.success ? (email.data.keywords ?? []) : [],
               url: web?.url ?? null,
-              mode: topic?.success ? 'topic' : (web?.mode ?? null),
-              ...(topic?.success ? { topic: topic.data.topic } : {}),
+              mode: important ? 'importance' : topic?.success ? 'topic' : (web?.mode ?? null),
+              ...(important
+                ? {
+                    minImportance: importanceRule.minImportance,
+                    actionableOnly: importanceRule.actionableOnly,
+                  }
+                : topic?.success
+                  ? { topic: topic.data.topic }
+                  : {}),
+
               conversationId: row.conversationId,
               pattern: web?.pattern ?? null,
               fireCount: row.fireCount,
