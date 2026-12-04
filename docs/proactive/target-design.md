@@ -87,6 +87,24 @@ Indexes: `(agentId, status, dueAt)`, `(agentId, kind, at)`, `(agentId, dedupeKey
 
 The first C1 producer contract covers invoices and paid-in-full receipts. It reads admitted email evidence by ingest row ID and retains the canonical email source ID without copying the message body. Its deterministic signal ID uses agent, kind, and bill identity. Equivalent evidence retains the first committed source reference and validity start. An explicit matching payment atomically records the new fact and closes the selected bill. Producers can filter by kind, person, or a half-open event-time interval, individually or in combination. Each query is scoped to one agent and returns facts valid at the caller's as-of instant. Historical results include canonical replacement metadata. C3 owns automatic matching and integration with producers.
 
+The owner-origin anniversary slice introduces a version 2 signal from an explicitly confirmed family anniversary. Admission checks the exact saved source revision and derives its subject and civil date. The query index uses UTC midnight only to sort civil days. Reads recheck current authority, even for an earlier as-of instant. A corrected, withdrawn, or removed source hides its old signal data. Portable export omits inaccessible versions and drops predecessor links to those versions. The bill, payment and other existing email row formats and IDs retain their version 1 shape.
+
+**C1 anniversary reader rollout.** The email-only reader on main at `a2a562bc34d8be5d12ccf7a3fd9438146c713c13` rejects `kind: 'occasion'` during decoding. A person-only or time-only query on either store can select that row and fail the whole read. The same constraint applies to older recovery or portability tooling that decodes all signals.
+
+The reader bridge installs v2-capable readers with writes disabled by default. The normal runtime keeps this default. Preview and verification can read v2. The maintenance commands below require a per-invocation operator confirmation before admitting a v2 signal or importing a v2 bundle.
+
+Before opening either write path, pin and qualify the exact images of every serving reader and rollback or recovery target on the installed driver with a mixed v1/v2 fixture. Include broad person and time queries and portable export and recovery in the checks. No installed or rollback image has been qualified here. After the first v2 write, roll back only to a v2-capable reader with compatible storage and recovery tooling. Closing the write gate leaves existing v2 rows readable, so it does not make an email-only rollback safe.
+
+**Self-hosted anniversary admission.** Use the upgraded checkout and the installed driver's credentials. For PostgreSQL set `PERSISTENCE_DRIVER=postgres` and `DATABASE_URL`. For Firestore set `PERSISTENCE_DRIVER=firestore`, add `--project-id`, `--database-id` and `--installation-id`, and use Application Default Credentials with `--allow-cloud` for a non-emulator project. Supply the installation's single owner agent ID, the saved occasion ID and the civil year to materialize:
+
+```sh
+pnpm workspace:anniversary-signal --agent-id "$AGENT_ID" --occasion-id "$OCCASION_ID" --year 2028
+```
+
+Review the civil date and the reported `sourceRevision`. After the reader and recovery qualification above, repeat the command with `--apply --confirm-v2-signal-readers --source-revision "$REVIEWED_REVISION"`. The command revalidates source consent and the revision before writing and reopens the saved signal for its receipt. Repeating the same authorized revision and year returns the same signal identity. If the source changed after preview, review a fresh preview before applying. The command refuses PostgreSQL source-write-fenced apply and Firestore apply during an incomplete workspace import. The operator must leave admission closed while restoring or moving a workspace.
+
+A portable PostgreSQL export can carry v2 facts whose source remains authorized. On a qualified Firestore recovery target, use the normal `workspace:import` preview, then `--write --confirm-v2-signal-readers` with the usual explicit target arguments, followed by `--verify`. The existing activation procedure still applies to an imported installation. Physical backup restore preserves the stored format, so restore only into isolated targets with v2 readers and validate the saved fact and its source before promoting the restored installation.
+
 ### 3.2 Household and places
 
 ```ts

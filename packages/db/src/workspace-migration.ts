@@ -23,6 +23,7 @@ import {
   migrationCoverageIsComplete,
   migrationCoverageOmittedTables,
   OWNER_EDITOR_RUNTIME_EXCLUSIONS_V1,
+  portableAnniversaryReadback,
   portableHouseholdCalendarConsent,
   portableHouseholdMailConsent,
   serializeMigrationTimestamp,
@@ -270,7 +271,7 @@ export async function exportWorkspaceSnapshot(
         list.push(row.column_name);
         timestampColumns.set(row.table_name, list);
       }
-      const records: MigrationRecord[] = [];
+      const storedRecords: MigrationRecord[] = [];
       for (const table of tables) {
         const definition = identifiers(table);
         const select = projection(table, timestampColumns);
@@ -415,7 +416,7 @@ export async function exportWorkspaceSnapshot(
           // exports have already proved there is exactly one source owner, so
           // persist that provenance in Firestore for owner-scoped reads/erasure.
           if (table === 'writing_samples') data.agentId = options.agentId;
-          records.push({
+          storedRecords.push({
             table,
             collection: definition.collection,
             id: migratedId,
@@ -424,6 +425,12 @@ export async function exportWorkspaceSnapshot(
           });
         }
       }
+      if (
+        storedRecords.some(({ table, data }) => table === 'signals' && data.kind === 'occasion') &&
+        (!tables.includes('contacts') || !tables.includes('occasions'))
+      )
+        throw new Error('Anniversary signal export requires contacts and occasions');
+      const records = portableAnniversaryReadback(storedRecords);
       records.sort((a, b) =>
         deterministicMigrationCompare(`${a.table}:${a.id}`, `${b.table}:${b.id}`),
       );
