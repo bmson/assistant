@@ -26,6 +26,7 @@ export interface PulseCommitmentNotificationTarget {
   messageId: string;
   commitmentId: string;
   dueAt: string;
+  expectedUpdatedAt?: string;
 }
 
 export const HEALTH_CANARY_PUSH_TEXT = 'Assistant needs attention. Open the app to review.';

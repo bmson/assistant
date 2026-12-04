@@ -17,8 +17,9 @@ struct AssistantNotificationDestination: Equatable, Sendable {
     let conversationID: String?
     let messageID: String?
     let commitmentOccurrence: CommitmentNotificationOccurrence?
+    let commitmentDecision: CommitmentReminderDecision?
 
-    init?(userInfo: [AnyHashable: Any]) {
+    init?(userInfo: [AnyHashable: Any], commitmentAction: CommitmentReminderDecision.Action? = nil) {
         guard let rawRoute = userInfo["route"] as? String,
               let route = AssistantRoute(rawValue: rawRoute) else { return nil }
         self.route = route == .settings && userInfo["section"] as? String == "noticing" ? .noticing : route
@@ -35,13 +36,25 @@ struct AssistantNotificationDestination: Equatable, Sendable {
                   let message = Self.uuid(userInfo["commitmentMessageId"]),
                   let commitment = Self.uuid(userInfo["commitmentId"]),
                   let dueAt = userInfo["commitmentDueAt"] as? String,
-                  dueAt.range(of: #"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z\z"#,
-                              options: .regularExpression) != nil else { return nil }
+                  Self.isTimestamp(dueAt) else { return nil }
             messageID = message
             commitmentOccurrence = CommitmentNotificationOccurrence(id: commitment, dueAt: dueAt)
+            if let commitmentAction {
+                guard let expectedUpdatedAt = userInfo["commitmentExpectedUpdatedAt"] as? String,
+                      Self.isTimestamp(expectedUpdatedAt),
+                      let operationId = Self.uuid(userInfo[commitmentAction.operationKey]) else { return nil }
+                commitmentDecision = CommitmentReminderDecision(
+                    action: commitmentAction, id: commitment, dueAt: dueAt,
+                    expectedUpdatedAt: expectedUpdatedAt, operationId: operationId
+                )
+            } else {
+                commitmentDecision = nil
+            }
             return
         }
+        guard commitmentAction == nil else { return nil }
         commitmentOccurrence = nil
+        commitmentDecision = nil
         if let value = userInfo["messageId"] {
             guard route == .chat, agentID != nil, conversationID != nil,
                   let id = Self.uuid(value) else { return nil }
@@ -49,6 +62,13 @@ struct AssistantNotificationDestination: Equatable, Sendable {
         } else {
             messageID = nil
         }
+    }
+
+    private static func isTimestamp(_ value: String) -> Bool {
+        value.range(
+            of: #"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z\z"#,
+            options: .regularExpression
+        ) != nil
     }
 
     private static func uuid(_ value: Any?) -> String? {
@@ -89,6 +109,10 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     // without crossing the main actor (a Swift 6 error otherwise).
     nonisolated static let attentionCategory = "ASSISTANT_ATTENTION"
     nonisolated static let updateCategory = "ASSISTANT_UPDATE"
+    nonisolated static let commitmentCategory = "ASSISTANT_COMMITMENT"
+    nonisolated static let snoozableCommitmentCategory = "ASSISTANT_COMMITMENT_SNOOZABLE"
+    nonisolated static let snoozeCommitmentAction = "ASSISTANT_COMMITMENT_SNOOZE"
+    nonisolated static let resolveCommitmentAction = "ASSISTANT_COMMITMENT_RESOLVE"
     nonisolated static let approveAction = "ASSISTANT_APPROVE"
     nonisolated static let denyAction = "ASSISTANT_DENY"
 
@@ -279,8 +303,9 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         let actionIdentifier = response.actionIdentifier
-        let userInfo = response.notification.request.content.userInfo
-        let destination = AssistantNotificationDestination(userInfo: userInfo)
+        let content = response.notification.request.content
+        let userInfo = content.userInfo
+        let destination = Self.responseDestination(actionIdentifier, category: content.categoryIdentifier, userInfo: userInfo)
         let approvalID = userInfo["approvalId"] as? String
         // UIKit may save its scene snapshot as part of completing a cold Open.
         // Complete on the main actor, including when the payload is rejected.
@@ -290,10 +315,27 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         }
     }
 
+    nonisolated static func responseDestination(
+        _ actionIdentifier: String, category: String, userInfo: [AnyHashable: Any]
+    ) -> AssistantNotificationDestination? {
+        if actionIdentifier == snoozeCommitmentAction {
+            guard category == snoozableCommitmentCategory else { return nil }
+            return AssistantNotificationDestination(userInfo: userInfo, commitmentAction: .snooze)
+        }
+        if actionIdentifier == resolveCommitmentAction {
+            guard category == commitmentCategory || category == snoozableCommitmentCategory else { return nil }
+            return AssistantNotificationDestination(userInfo: userInfo, commitmentAction: .resolve)
+        }
+        if category == commitmentCategory || category == snoozableCommitmentCategory {
+            guard actionIdentifier == UNNotificationDefaultActionIdentifier else { return nil }
+        }
+        return AssistantNotificationDestination(userInfo: userInfo)
+    }
+
     func handleResponse(actionIdentifier: String, userInfo: [AnyHashable: Any]) async {
         await handleResponse(
             actionIdentifier: actionIdentifier,
-            destination: AssistantNotificationDestination(userInfo: userInfo),
+            destination: Self.responseDestination(actionIdentifier, category: "", userInfo: userInfo),
             approvalID: userInfo["approvalId"] as? String
         )
     }
@@ -304,7 +346,8 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         approvalID: String?
     ) async {
         guard let destination else { return }
-        if destination.messageID != nil, actionIdentifier != UNNotificationDefaultActionIdentifier {
+        if destination.messageID != nil, destination.commitmentDecision == nil,
+           actionIdentifier != UNNotificationDefaultActionIdentifier {
             return
         }
 
@@ -336,7 +379,31 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
             title: "Deny",
             options: [.authenticationRequired, .destructive]
         )
+        let resolveCommitment = UNNotificationAction(
+            identifier: Self.resolveCommitmentAction,
+            title: "Mark commitment resolved",
+            options: [.authenticationRequired, .foreground]
+        )
+        let snoozeCommitment = UNNotificationAction(
+            identifier: Self.snoozeCommitmentAction,
+            title: "Snooze for 1 hour",
+            options: [.authenticationRequired, .foreground]
+        )
         center.setNotificationCategories([
+            UNNotificationCategory(
+                identifier: Self.snoozableCommitmentCategory,
+                actions: [snoozeCommitment, resolveCommitment],
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: "Commitment reminder",
+                options: []
+            ),
+            UNNotificationCategory(
+                identifier: Self.commitmentCategory,
+                actions: [resolveCommitment],
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: "Commitment reminder",
+                options: []
+            ),
             UNNotificationCategory(
                 identifier: Self.attentionCategory,
                 actions: [approve, deny],

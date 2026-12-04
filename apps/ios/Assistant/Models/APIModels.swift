@@ -2850,6 +2850,45 @@ struct CommitmentsResponse: Codable, Sendable {
     let commitments: [Commitment]
 }
 
+struct CommitmentReminderDecision: Equatable, Sendable {
+    enum Action: String, Sendable {
+        case resolve = "resolve-reminder"
+        case snooze = "snooze-reminder"
+
+        var operationKey: String {
+            self == .snooze ? "commitmentSnoozeOperationId" : "commitmentOperationId"
+        }
+    }
+
+    let action: Action
+    let id: String
+    let dueAt: String
+    let expectedUpdatedAt: String
+    let operationId: String
+
+    var fields: [String: String] {
+        ["id": id, "dueAt": dueAt, "expectedUpdatedAt": expectedUpdatedAt, "operationId": operationId]
+    }
+}
+
+struct CommitmentReminderReceipt: Decodable, Sendable {
+    let id: String
+    let dueAt: String
+    let expectedUpdatedAt: String
+    let operationId: String
+    let status: String
+    let resolvedAt: String?
+    let snoozedUntil: String?
+
+    func matches(_ decision: CommitmentReminderDecision) -> Bool {
+        id == decision.id && dueAt == decision.dueAt && expectedUpdatedAt == decision.expectedUpdatedAt
+            && operationId == decision.operationId
+            && (decision.action == .snooze
+                ? status == "snoozed" && snoozedUntil != nil
+                : status == "resolved" && resolvedAt != nil)
+    }
+}
+
 struct CommitmentMutation: Encodable, Sendable {
     let action: String
     let id: String

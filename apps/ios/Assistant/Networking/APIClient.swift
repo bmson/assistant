@@ -1795,6 +1795,30 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         try await get("api/mobile/v1/memory/commitments")
     }
 
+    func commitmentReminderDecision(
+        _ decision: CommitmentReminderDecision, apply: Bool
+    ) async throws -> CommitmentReminderReceipt? {
+        let endpoint = configuration.baseURL.appending(path: "api/mobile/v1/memory/commitments")
+        let fields = decision.action == .snooze
+            ? decision.fields.merging(["action": decision.action.rawValue]) { _, new in new } : decision.fields
+        let url = apply ? endpoint : endpoint.appending(queryItems: fields.map {
+            URLQueryItem(name: $0.key, value: $0.value)
+        })
+        var request = makeRequest(url: url)
+        if apply {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            request.httpBody = try JSONEncoder().encode(decision.fields.merging(["action": decision.action.rawValue]) { _, new in new })
+        }
+        do {
+            let receipt = try await perform(request, as: CommitmentReminderReceipt.self)
+            guard receipt.matches(decision) else { throw APIError.invalidResponse }
+            return receipt
+        } catch APIError.server(let status, _) where status == (apply ? 409 : 404) {
+            return nil
+        }
+    }
+
     func updateCommitment(_ mutation: CommitmentMutation) async throws {
         var request = makeRequest(
             url: configuration.baseURL.appending(path: "api/mobile/v1/memory/commitments")

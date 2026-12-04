@@ -14,6 +14,9 @@ import type {
   PulseMailNotificationTarget,
 } from '@assistant/persistence';
 import {
+  commitmentCanSnoozeForOneHour,
+  commitmentReminderOperationId,
+  commitmentSnoozeOperationId,
   drainNotificationOutbox,
   HEALTH_CANARY_PUSH_TEXT,
   healthCanaryDeliveryDay,
@@ -86,6 +89,8 @@ function plain(text: string, max = 220): string {
 /** The app's UNNotificationCategory identifiers (NotificationManager.swift). */
 const ATTENTION_CATEGORY = 'ASSISTANT_ATTENTION';
 const UPDATE_CATEGORY = 'ASSISTANT_UPDATE';
+const COMMITMENT_CATEGORY = 'ASSISTANT_COMMITMENT';
+const SNOOZABLE_COMMITMENT_CATEGORY = 'ASSISTANT_COMMITMENT_SNOOZABLE';
 const WATCHDOG_BODY = 'Scheduled checks need attention. Open Assistant for details.';
 const ANSWER_READY_TTL_MS = 15 * 60_000;
 const ANSWER_READY_MAX_ATTEMPTS = 3;
@@ -222,6 +227,15 @@ async function sendPushOutboxLeg(
     if (!decision.deliver)
       return { status: 'skipped', reason: decision.reason ?? 'answer-ready-held' };
   }
+  const omitSnooze =
+    alert.category === SNOOZABLE_COMMITMENT_CATEGORY &&
+    (typeof data?.commitmentDueAt !== 'string' ||
+      !commitmentCanSnoozeForOneHour(data.commitmentDueAt, now));
+  const pushData = omitSnooze
+    ? Object.fromEntries(
+        Object.entries(data ?? {}).filter(([key]) => key !== 'commitmentSnoozeOperationId'),
+      )
+    : data;
   const attemptsRemain = !answerReady || row.attempts < ANSWER_READY_MAX_ATTEMPTS;
   try {
     const result = await deps.apns.send({
@@ -229,13 +243,13 @@ async function sendPushOutboxLeg(
       environment: device.environment,
       title: privateNotice ? 'Assistant' : alert.title,
       body: healthCanary ? HEALTH_CANARY_PUSH_TEXT : watchdog ? WATCHDOG_BODY : alert.body,
-      category: privateNotice ? UPDATE_CATEGORY : alert.category,
+      category: privateNotice ? UPDATE_CATEGORY : omitSnooze ? COMMITMENT_CATEGORY : alert.category,
       // The outbox owns retries so each attempt uses a fresh policy decision.
       ...(privateNotice ? { expiresAt: 0 } : expiresAt !== undefined ? { expiresAt } : {}),
       ...(privateNotice
         ? { data: privatePushRoute(row.agentId, healthCanary) }
-        : alert.data && typeof alert.data === 'object'
-          ? { data: alert.data as Record<string, string> }
+        : pushData && typeof pushData === 'object'
+          ? { data: pushData as Record<string, string> }
           : {}),
     });
     if (result.ok) return { status: 'delivered', providerMessageId: result.apnsId };
@@ -337,6 +351,29 @@ export async function notifyOwnerByPush(
   ) {
     return notificationLeg('push', 'skipped', 'commitment-destination-invalid');
   }
+  const revision = commitment?.expectedUpdatedAt;
+  const resolutionData =
+    commitment && revision && isCanonicalNotificationDueAt(revision)
+      ? {
+          commitmentExpectedUpdatedAt: revision,
+          commitmentOperationId: commitmentReminderOperationId(agent.id, {
+            id: commitment.commitmentId,
+            dueAt: commitment.dueAt,
+            expectedUpdatedAt: revision,
+          }),
+        }
+      : undefined;
+  const snoozeOperationId =
+    commitment &&
+    revision &&
+    resolutionData &&
+    commitmentCanSnoozeForOneHour(commitment.dueAt, new Date())
+      ? commitmentSnoozeOperationId(agent.id, {
+          id: commitment.commitmentId,
+          dueAt: commitment.dueAt,
+          expectedUpdatedAt: revision,
+        })
+      : undefined;
   return deliver(
     deps,
     agent.id,
@@ -359,7 +396,11 @@ export async function notifyOwnerByPush(
       ...(healthCanaryDay ? { purpose: 'health-canary' as const, healthCanaryDay } : {}),
       ...(watchdog ? { purpose: 'watchdog-outage' as const } : {}),
       ...(answerReady ? { purpose: 'answer-ready' as const } : {}),
-      category: UPDATE_CATEGORY,
+      category: snoozeOperationId
+        ? SNOOZABLE_COMMITMENT_CATEGORY
+        : resolutionData
+          ? COMMITMENT_CATEGORY
+          : UPDATE_CATEGORY,
       data: {
         ...privatePushRoute(agent.id, healthCanary),
         ...(!privateNotice && uuid(input.conversationId)
@@ -371,6 +412,8 @@ export async function notifyOwnerByPush(
               commitmentMessageId: commitment.messageId,
               commitmentId: commitment.commitmentId,
               commitmentDueAt: commitment.dueAt,
+              ...resolutionData,
+              ...(snoozeOperationId ? { commitmentSnoozeOperationId: snoozeOperationId } : {}),
             }
           : {}),
         ...(!privateNotice && !answerReady && uuid(input.taskId)

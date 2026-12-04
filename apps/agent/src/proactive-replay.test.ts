@@ -1337,13 +1337,16 @@ describe('frozen proactive replay', () => {
           if (!serialized) throw new Error('Missing commitment push');
           const push = JSON.parse(serialized);
           expect(push).toMatchObject({
-            aps: { category: 'ASSISTANT_UPDATE' },
+            aps: { category: 'ASSISTANT_COMMITMENT_SNOOZABLE' },
             route: 'chat',
             agentId,
             conversationId: expect.any(String),
             commitmentMessageId: expect.any(String),
             commitmentId: commitment.id,
             commitmentDueAt: dueAt.toISOString(),
+            commitmentExpectedUpdatedAt: clock.toISOString(),
+            commitmentOperationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+            commitmentSnoozeOperationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
           });
           expect(push.messageId).toBeUndefined();
           const commitmentParts = await readMessageParts(push.commitmentMessageId);

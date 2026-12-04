@@ -135,6 +135,78 @@ describe('push navigation identity', () => {
     );
   });
 
+  it('offers Resolve only for a revision-bound commitment target and emits a stable operation', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-20T18:00:00.000Z'));
+    try {
+      const { deps, send } = channel();
+      const target = {
+        agentId: 'owner',
+        messageId,
+        commitmentId: taskId,
+        dueAt: '2026-12-20T20:30:00.000Z',
+        expectedUpdatedAt: '2026-12-20T19:00:00.000Z',
+      };
+      const input = { conversationId, text: 'Return library books', pulseCommitmentTarget: target };
+      await notifyOwnerByPush(deps, input);
+      await notifyOwnerByPush(deps, { ...input, deliveryKey: 'fixture-reconstruction' });
+      const first = send.mock.calls[0]?.[0];
+      expect(first).toMatchObject({
+        category: 'ASSISTANT_COMMITMENT_SNOOZABLE',
+        data: {
+          agentId: target.agentId,
+          conversationId,
+          commitmentMessageId: messageId,
+          commitmentId: taskId,
+          commitmentDueAt: target.dueAt,
+          commitmentExpectedUpdatedAt: target.expectedUpdatedAt,
+          commitmentOperationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+          commitmentSnoozeOperationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        },
+      });
+      expect(send.mock.calls[1]?.[0].data).toEqual(first?.data);
+      await notifyOwnerByPush(deps, {
+        ...input,
+        deliveryKey: 'legacy-open',
+        pulseCommitmentTarget: { ...target, expectedUpdatedAt: undefined },
+      });
+      expect(send.mock.lastCall?.[0]).toMatchObject({
+        category: 'ASSISTANT_UPDATE',
+        data: { commitmentMessageId: messageId },
+      });
+      expect(send.mock.lastCall?.[0].data?.commitmentOperationId).toBeUndefined();
+      await notifyOwnerByPush(deps, {
+        ...input,
+        deliveryKey: 'foreign',
+        pulseCommitmentTarget: { ...target, agentId: 'foreign' },
+      });
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(first?.data?.commitmentSnoozeOperationId).not.toBe(first?.data?.commitmentOperationId);
+
+      // A retry after the safe window closes keeps ordinary Open and Resolve.
+      send.mockResolvedValueOnce({
+        ok: false,
+        unregistered: false,
+        status: 503,
+        reason: 'fixture',
+      });
+      await notifyOwnerByPush(deps, { ...input, deliveryKey: 'retry-across-snooze-cutoff' });
+      expect(send.mock.lastCall?.[0].category).toBe('ASSISTANT_COMMITMENT_SNOOZABLE');
+      vi.setSystemTime(new Date('2026-12-20T19:30:00.000Z'));
+      await drainPushNotificationOutbox(deps);
+      expect(send.mock.lastCall?.[0]).toMatchObject({
+        category: 'ASSISTANT_COMMITMENT',
+        data: { commitmentMessageId: messageId },
+      });
+      expect(send.mock.lastCall?.[0].data?.commitmentSnoozeOperationId).toBeUndefined();
+      await notifyOwnerByPush(deps, { ...input, deliveryKey: 'exact-cutoff' });
+      expect(send.mock.lastCall?.[0].category).toBe('ASSISTANT_COMMITMENT');
+      expect(send.mock.lastCall?.[0].data?.commitmentSnoozeOperationId).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('preserves the exact Pulse mail destination through a push outbox retry', async () => {
     const { deps, send, rows } = channel();
     send.mockResolvedValueOnce({
