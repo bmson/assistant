@@ -59,18 +59,16 @@ export async function ambientFixture(driver: ReplayDriver) {
     : createPostgresScheduleRepository(db);
   const email = 'owner@home.example.test';
   if (store) {
-    await store
-      .doc('agents', ownerId)
-      .set(
-        encodeRecord({
-          ...owner,
-          email: mailbox,
-          name: 'Synthetic owner',
-          workspacePrefix: 'h1',
-          createdAt: now,
-          updatedAt: now,
-        }),
-      );
+    await store.doc('agents', ownerId).set(
+      encodeRecord({
+        ...owner,
+        email: mailbox,
+        name: 'Synthetic owner',
+        workspacePrefix: 'h1',
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
   } else {
     await db.update(agents).set({ email: mailbox, timezone: zone }).where(eq(agents.id, ownerId));
     await db.update(schedules).set({ enabled: false, nextRunAt: null, lastRunAt: null });
