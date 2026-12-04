@@ -264,7 +264,7 @@ describe('first invitation reminder', () => {
             return { taskId: task.id, trigger };
           };
           const briefing = (
-            task: Awaited<ReturnType<typeof makeTask>>,
+            task: { taskId: string; trigger: unknown },
             calendarReader?: BriefingCalendarReader,
           ) =>
             runBriefing(
