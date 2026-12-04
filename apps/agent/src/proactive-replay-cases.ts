@@ -47,7 +47,56 @@ const replacementAge = (ownerLocalTime: string) =>
     Date.parse(deliveryMail.replacement.receivedAt)) /
   60_000;
 
+export const anniversaryCheck = 'anniversary review and confirmation';
+
+export const anniversaryCalendar = {
+  now: '2026-12-12T12:00:00.000Z',
+  summary: 'Anniversary Lunch',
+  selected: {
+    id: 'synthetic-household',
+    label: 'Household',
+    date: '2025-12-13',
+    month: 12,
+    day: 13,
+  },
+  lookalike: {
+    id: 'synthetic-unselected',
+    label: 'Unselected',
+    date: '2025-12-18',
+    month: 12,
+    day: 18,
+  },
+};
+
 export const replayCases = {
+  anniversary: {
+    id: 'S23',
+    facts: {
+      calendarStatus: 'available',
+      calendarEventCount: 1,
+      selectedEventDate: anniversaryCalendar.selected.date,
+      lookalikeRequested: false,
+      anniversaryCandidateCount: 1,
+      lookalikeProposed: false,
+      reviewedChoiceMatches: true,
+      initialAnniversaryCount: 0,
+      beforeConfirmationCount: 0,
+      afterConfirmationCount: 1,
+      receiptMatchesReadback: true,
+      readbackOwnerMatches: true,
+      readbackMonth: anniversaryCalendar.selected.month,
+      readbackDay: anniversaryCalendar.selected.day,
+      readbackYear: null,
+      readbackRecurrence: 'annual',
+      readbackOwnerConfirmed: true,
+      readbackQuarantined: false,
+      readbackFromFamilyReview: true,
+      newMomentCount: 0,
+    },
+    ticks: {
+      [anniversaryCheck]: { deliveries: 0, phase: 'suppressed', reason: 'data check only' },
+    },
+  },
   delivery: {
     id: 'S08',
     facts: {
