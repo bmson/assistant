@@ -132,6 +132,7 @@ export * from './mcp-oauth.js';
 export * from './memory-consolidation.js';
 export * from './memory-embedding-refresh.js';
 export * from './memory-extraction.js';
+export * from './memory-forget-chat.js';
 export * from './memory-supersede.js';
 export * from './memory-tools.js';
 export * from './migration.js';
