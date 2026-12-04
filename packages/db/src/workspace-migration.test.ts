@@ -3,8 +3,10 @@ import {
   type DeliverySignal,
   deliveryDayKey,
   deliverySignalId,
-  INSTALLATION_RUNTIME_EXCLUSIONS_V3,
+  INSTALLATION_RUNTIME_EXCLUSIONS_V4,
   idempotencyIdentityDigest,
+  type LeaveTripRecord,
+  leaveTripAddressHash,
   MIGRATION_TABLES,
   modelToolCallIdentityDigest,
   portableSignal,
@@ -156,6 +158,111 @@ describe.skipIf(!enabled)('PostgreSQL workspace migration export', () => {
     expect(bundle.manifest.bundleChecksum).toMatch(/^[a-f0-9]{64}$/);
   });
 
+  it('keeps route consent local and allows a complete export after withdrawal', async () => {
+    await withDisposableTestDatabase(async (client, isolatedUrl) => {
+      const ownerId = randomUUID();
+      await client`insert into agents (id, name, email, workspace_prefix)
+        values (${ownerId}, 'Fictional owner', 'owner@example.test', 'workspace/fixture')`;
+      const place = async (label: string, address: string) => {
+        const ref = { id: randomUUID(), revision: randomUUID() };
+        await client`insert into saved_places (id, agent_id, revision, details)
+          values (${ref.id}, ${ownerId}, ${ref.revision},
+            ${JSON.stringify({ category: 'work', label, address })}::jsonb)`;
+        return ref;
+      };
+      const studio = await place('Fixture Studio', '1 Example Road');
+      const hall = await place('Fixture Hall', '2 Example Road');
+      const trip: LeaveTripRecord = {
+        agentId: ownerId,
+        revision: randomUUID(),
+        status: 'checking',
+        nextWakeAt: '2030-12-02T20:00:00.000Z',
+        leaveBy: null,
+        durationSeconds: null,
+        trafficCheckedAt: null,
+        outcome: null,
+        plan: {
+          grantId: randomUUID(),
+          connectionId: randomUUID(),
+          subject: 'synthetic-calendar-subject',
+          selectionRevision: randomUUID(),
+          approvedAt: '2030-12-02T20:00:00.000Z',
+          origin: studio,
+          destination: hall,
+          destinationAddressHash: leaveTripAddressHash('2 Example Road'),
+          departureZone: 'America/Denver',
+          destinationZone: 'America/Chicago',
+          occurrence: {
+            calendarId: 'fixture@example.test',
+            eventId: 'fixture-workshop',
+            title: 'Fictional Workshop',
+            location: 'Fixture Hall',
+            start: '2030-12-02T21:10:00.000Z',
+            end: '2030-12-02T22:10:00.000Z',
+            originalStart: null,
+            uid: null,
+            venueZone: 'America/Chicago',
+          },
+        },
+      };
+      await client`insert into leave_trips (agent_id, revision, record)
+        values (${ownerId}, ${trip.revision}, ${JSON.stringify(trip)}::jsonb)`;
+      const options = {
+        databaseUrl: isolatedUrl,
+        agentId: ownerId,
+        target: {
+          projectId: 'demo-assistant-test',
+          databaseId: '(default)',
+          installationId: 'leave-trip-transfer-fixture',
+        },
+      };
+      await expect(exportWorkspaceSnapshot(options)).rejects.toThrow(
+        'withdraw leave-trip route permission before a complete workspace export',
+      );
+      await expect(
+        exportWorkspaceSnapshot({ ...options, tables: ['leave_trips'] }),
+      ).rejects.toThrow('Unsupported migration tables: leave_trips');
+      const preview = await exportWorkspaceSnapshot({
+        ...options,
+        tables: ['agents', 'saved_places'],
+      });
+      expect(preview.manifest.coverage.complete).toBe(false);
+      expect(
+        preview.records
+          .filter(({ table }) => table === 'saved_places')
+          .map(({ id }) => id)
+          .sort(),
+      ).toEqual([studio.id, hall.id].sort());
+      const readTrip = () => client`select record from leave_trips where agent_id = ${ownerId}`;
+      expect(await readTrip()).toEqual([{ record: trip }]);
+      const withdrawn: LeaveTripRecord = {
+        ...trip,
+        plan: { ...trip.plan, grantId: randomUUID() },
+        revision: randomUUID(),
+        status: 'revoked',
+        nextWakeAt: null,
+      };
+      await client`update leave_trips set revision = ${withdrawn.revision},
+        record = ${JSON.stringify(withdrawn)}::jsonb where agent_id = ${ownerId}`;
+      const recovered = await exportWorkspaceSnapshot(options);
+      expect(recovered.manifest.coverage).toMatchObject({
+        complete: true,
+        omittedTables: [],
+        runtimeExclusions: INSTALLATION_RUNTIME_EXCLUSIONS_V4,
+      });
+      expect(recovered.manifest.tables).not.toHaveProperty('leave_trips');
+      expect(
+        recovered.records
+          .filter(({ table }) => table === 'saved_places')
+          .map(({ id }) => id)
+          .sort(),
+      ).toEqual([studio.id, hall.id].sort());
+      expect(JSON.stringify(recovered)).not.toContain(withdrawn.plan.grantId);
+      expect(JSON.stringify(recovered)).not.toContain(trip.plan.grantId);
+      expect(await readTrip()).toEqual([{ record: withdrawn }]);
+    });
+  });
+
   it('exports every declared PostgreSQL table for a single-owner installation', async () => {
     if (!databaseUrl) return;
     await withDisposableTestDatabase(async (client, isolatedUrl) => {
@@ -293,7 +400,7 @@ describe.skipIf(!enabled)('PostgreSQL workspace migration export', () => {
         where table_schema = 'public' and table_type = 'BASE TABLE'
         order by table_name
       `;
-      const runtimeExclusions = new Set<string>(INSTALLATION_RUNTIME_EXCLUSIONS_V3.tables);
+      const runtimeExclusions = new Set<string>(INSTALLATION_RUNTIME_EXCLUSIONS_V4.tables);
       expect(
         physicalTables.map((row) => row.table_name).filter((name) => !runtimeExclusions.has(name)),
       ).toEqual(MIGRATION_TABLES.map(({ table }) => table).sort());
@@ -322,7 +429,7 @@ describe.skipIf(!enabled)('PostgreSQL workspace migration export', () => {
           'owner_call_grant_usage',
         ]),
         omittedTables: [],
-        runtimeExclusions: INSTALLATION_RUNTIME_EXCLUSIONS_V3,
+        runtimeExclusions: INSTALLATION_RUNTIME_EXCLUSIONS_V4,
       });
       const tupleDocumentId = (parts: string[]) =>
         createHash('sha256').update(JSON.stringify(parts), 'utf8').digest('hex');

@@ -8,6 +8,8 @@ import {
   compositeMigrationId,
   deserializeMigrationValue,
   INSTALLATION_RUNTIME_EXCLUSIONS_V2,
+  INSTALLATION_RUNTIME_EXCLUSIONS_V3,
+  INSTALLATION_RUNTIME_EXCLUSIONS_V4,
   isOwnerEditorRuntimeCursorName,
   MIGRATION_TABLES,
   type MigrationBundle,
@@ -641,13 +643,22 @@ describe('migration format integrity', () => {
     } as unknown as typeof OWNER_EDITOR_RUNTIME_EXCLUSIONS_V1;
     expect(() => validate(input)).toThrow('runtime exclusions');
 
-    input.manifest.coverage.runtimeExclusions = INSTALLATION_RUNTIME_EXCLUSIONS_V2;
-    input.manifest.bundleChecksum = migrationBundleChecksum(
-      input.records,
-      input.manifest.formatVersion,
+    for (const exclusions of [
       INSTALLATION_RUNTIME_EXCLUSIONS_V2,
-    );
-    expect(() => validate(input)).not.toThrow();
+      INSTALLATION_RUNTIME_EXCLUSIONS_V3,
+      INSTALLATION_RUNTIME_EXCLUSIONS_V4,
+    ]) {
+      input.manifest.coverage.runtimeExclusions = exclusions;
+      input.manifest.bundleChecksum = migrationBundleChecksum(
+        input.records,
+        input.manifest.formatVersion,
+        exclusions,
+      );
+      expect(() => validate(input)).not.toThrow();
+    }
+    // Rewriting the declared exclusion is also a change to the bundle identity.
+    input.manifest.coverage.runtimeExclusions = INSTALLATION_RUNTIME_EXCLUSIONS_V3;
+    expect(() => validate(input)).toThrow('Migration bundle checksum mismatch');
 
     const wrongTable = bundle();
     wrongTable.manifest.coverage.runtimeExclusions = {

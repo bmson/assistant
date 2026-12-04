@@ -420,10 +420,19 @@ export type MigrationRuntimeExclusionsV3 = {
   maintenanceCursorPrefixes: ['owner-editor-epoch:'];
 };
 
+export const LEAVE_TRIP_RUNTIME_TABLE = 'leave_trips';
+
+export type MigrationRuntimeExclusionsV4 = {
+  version: 4;
+  tables: [...MigrationRuntimeExclusionsV3['tables'], typeof LEAVE_TRIP_RUNTIME_TABLE];
+  maintenanceCursorPrefixes: ['owner-editor-epoch:'];
+};
+
 export type MigrationRuntimeExclusions =
   | MigrationRuntimeExclusionsV1
   | MigrationRuntimeExclusionsV2
-  | MigrationRuntimeExclusionsV3;
+  | MigrationRuntimeExclusionsV3
+  | MigrationRuntimeExclusionsV4;
 
 export const INSTALLATION_RUNTIME_EXCLUSIONS_V2: MigrationRuntimeExclusionsV2 = {
   version: 2,
@@ -434,6 +443,12 @@ export const INSTALLATION_RUNTIME_EXCLUSIONS_V2: MigrationRuntimeExclusionsV2 = 
 export const INSTALLATION_RUNTIME_EXCLUSIONS_V3: MigrationRuntimeExclusionsV3 = {
   version: 3,
   tables: [...INSTALLATION_RUNTIME_EXCLUSIONS_V2.tables, CALENDAR_DIGEST_RUNTIME_TABLE],
+  maintenanceCursorPrefixes: ['owner-editor-epoch:'],
+};
+
+export const INSTALLATION_RUNTIME_EXCLUSIONS_V4: MigrationRuntimeExclusionsV4 = {
+  version: 4,
+  tables: [...INSTALLATION_RUNTIME_EXCLUSIONS_V3.tables, LEAVE_TRIP_RUNTIME_TABLE],
   maintenanceCursorPrefixes: ['owner-editor-epoch:'],
 };
 
@@ -536,7 +551,10 @@ function validateRuntimeExclusions(value: unknown): value is MigrationRuntimeExc
           JSON.stringify(INSTALLATION_RUNTIME_EXCLUSIONS_V2.tables)) ||
       (exclusion.version === 3 &&
         JSON.stringify(exclusion.tables) ===
-          JSON.stringify(INSTALLATION_RUNTIME_EXCLUSIONS_V3.tables))) &&
+          JSON.stringify(INSTALLATION_RUNTIME_EXCLUSIONS_V3.tables)) ||
+      (exclusion.version === 4 &&
+        JSON.stringify(exclusion.tables) ===
+          JSON.stringify(INSTALLATION_RUNTIME_EXCLUSIONS_V4.tables))) &&
     Array.isArray(exclusion.maintenanceCursorPrefixes) &&
     exclusion.maintenanceCursorPrefixes.length === 1 &&
     exclusion.maintenanceCursorPrefixes[0] === 'owner-editor-epoch:'
