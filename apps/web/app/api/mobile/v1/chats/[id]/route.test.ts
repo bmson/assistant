@@ -75,3 +75,77 @@ it('requires authentication and leaves ordinary chat and Pulse mail routes alone
   ]);
   expect(mocks.occurrence).not.toHaveBeenCalled();
 });
+
+const message = '44444444-4444-4444-8444-444444444444';
+
+function openSaved(parameters: Record<string, string>) {
+  const url = new URL(`https://example.test/api/mobile/v1/chats/${chat}`);
+  url.search = new URLSearchParams(parameters).toString();
+  return GET(new Request(url), { params: Promise.resolve({ id: chat }) });
+}
+
+describe('opening a saved morning briefing', () => {
+  it.each([message, `briefing:${message}`])(
+    'passes the exact authenticated tuple %s',
+    async (messageId) => {
+      mocks.conversation.mockResolvedValue({ notificationMessageId: messageId });
+      const response = await openSaved({ agentId: owner, messageId, messageKind: 'briefing' });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ notificationMessageId: messageId });
+      expect(mocks.conversation).toHaveBeenCalledWith(chat, {
+        savedMessageTarget: { kind: 'briefing', agentId: owner, conversationId: chat, messageId },
+      });
+    },
+  );
+
+  it('accepts UUID reminder targets and reserves the briefing prefix for briefings', async () => {
+    mocks.conversation.mockResolvedValue({ notificationMessageId: message });
+    expect(
+      (await openSaved({ agentId: owner, messageId: message, messageKind: 'reminder' })).status,
+    ).toBe(200);
+    expect(mocks.conversation).toHaveBeenCalledWith(chat, {
+      savedMessageTarget: {
+        kind: 'reminder',
+        agentId: owner,
+        conversationId: chat,
+        messageId: message,
+      },
+    });
+    expect(
+      (
+        await openSaved({
+          agentId: owner,
+          messageId: `briefing:${message}`,
+          messageKind: 'reminder',
+        })
+      ).status,
+    ).toBe(400);
+    expect(mocks.conversation).toHaveBeenCalledOnce();
+  });
+
+  it('rejects unauthenticated and incomplete exact requests', async () => {
+    mocks.authed.mockResolvedValueOnce(false);
+    expect(
+      (await openSaved({ messageKind: 'briefing', messageId: message, agentId: owner })).status,
+    ).toBe(401);
+    expect((await openSaved({ messageId: message, messageKind: 'briefing' })).status).toBe(400);
+    expect((await openSaved({ messageId: `briefing:${message}` })).status).toBe(400);
+    expect(
+      (await openSaved({ agentId: owner, messageKind: 'briefing', messageId: '../briefing' }))
+        .status,
+    ).toBe(400);
+    expect(mocks.conversation).not.toHaveBeenCalled();
+  });
+
+  it('returns unavailable for an exact miss and preserves older destinations', async () => {
+    mocks.conversation.mockResolvedValueOnce(null).mockResolvedValue({ messages: [] });
+    expect(
+      (await openSaved({ messageKind: 'briefing', messageId: message, agentId: owner })).status,
+    ).toBe(404);
+    expect(mocks.conversation).toHaveBeenCalledTimes(1);
+    expect((await openSaved({ messageId: message })).status).toBe(200);
+    expect(mocks.conversation).toHaveBeenLastCalledWith(chat, { messageId: message });
+    expect((await openSaved({})).status).toBe(200);
+    expect(mocks.conversation).toHaveBeenLastCalledWith(chat, {});
+  });
+});

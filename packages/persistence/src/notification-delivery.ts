@@ -29,6 +29,30 @@ export interface PulseCommitmentNotificationTarget {
   expectedUpdatedAt?: string;
 }
 
+export type SavedNotificationMessageKind = 'briefing' | 'reminder' | 'topic-watch';
+
+export function isSavedNotificationMessageKind(
+  value: unknown,
+): value is SavedNotificationMessageKind {
+  return value === 'briefing' || value === 'reminder' || value === 'topic-watch';
+}
+
+/** Navigation identity returned by a committed proactive chat publication. */
+export interface SavedMessageNotificationTarget {
+  kind: SavedNotificationMessageKind;
+  agentId: string;
+  conversationId: string;
+  messageId: string;
+}
+
+export function isSavedNotificationMessageId(
+  kind: SavedNotificationMessageKind,
+  value: string,
+): boolean {
+  const id = kind === 'briefing' ? value.replace(/^briefing:/i, '') : value;
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+}
+
 export const HEALTH_CANARY_PUSH_TEXT = 'Assistant needs attention. Open the app to review.';
 
 export function healthCanaryDeliveryDay(key: string): string | null {

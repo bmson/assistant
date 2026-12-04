@@ -1,4 +1,5 @@
 import {
+  conversations,
   createPostgresAuditInvestigationRepository,
   createPostgresMessageRepository,
   createPostgresSelfRepairRepository,
@@ -448,6 +449,20 @@ export async function runCodeJob(
       // one-time delivered stamp in one fenced write. Every reminder they fire
       // carries its schedule occurrence, so a missing one is refused rather
       // than delivered without the cancellation and duplicate fences.
+      const notifyCommittedReminder = async (conversationId: string, messageId: string) => {
+        const pinged = await pingOwner(deps.notifyOwner, {
+          taskId: task.id,
+          conversationId,
+          text: reminderText,
+          savedMessageTarget: {
+            kind: 'reminder',
+            agentId: task.agentId,
+            conversationId,
+            messageId,
+          },
+        });
+        return { done: true, summary: `reminder: delivered${pinged ? ' and pinged' : ''}` };
+      };
       const reminderDelivery = deps.persistence?.reminderDelivery;
       if (reminderDelivery) {
         const occurrenceId =
@@ -469,12 +484,7 @@ export async function runCodeJob(
             done: true,
             summary: 'reminder: not delivered (cancelled, already delivered, or lease lost)',
           };
-        const pinged = await pingOwner(deps.notifyOwner, {
-          taskId: task.id,
-          conversationId: outcome.conversationId,
-          text: reminderText,
-        });
-        return { done: true, summary: `reminder: delivered${pinged ? ' and pinged' : ''}` };
+        return notifyCommittedReminder(outcome.conversationId, outcome.messageId);
       }
 
       const managedSchedule = Boolean(scheduleId || scheduleName?.startsWith('reminder:'));
@@ -496,7 +506,7 @@ export async function runCodeJob(
         return { done: true, summary: 'reminder: cancelled before delivery' };
       }
 
-      const deliver = async (database: Db, schedule?: ScheduleRow): Promise<CodeJobOutcome> => {
+      const deliver = async (database: Db, schedule?: ScheduleRow) => {
         const template = (schedule?.taskTemplate ?? {}) as {
           reminderKind?: 'once' | 'recurring' | 'event_completion';
           reminderCancelledAt?: string;
@@ -507,24 +517,27 @@ export async function runCodeJob(
           template.reminderDeliveredAt ||
           (schedule && template.reminderKind !== 'once' && !schedule.enabled)
         ) {
-          return { done: true, summary: 'reminder: cancelled before delivery' };
+          return null;
         }
         const conversationId =
           task.conversationId ??
           (await getOrCreateNotificationsConversation(database, task.agentId));
-        await persistMessage(database, {
+        const [ownedChat] = await database
+          .select({ id: conversations.id })
+          .from(conversations)
+          .where(and(eq(conversations.id, conversationId), eq(conversations.agentId, task.agentId)))
+          .limit(1);
+        if (!ownedChat) return null;
+        const saved = await persistMessage(database, {
           conversationId,
           taskId: task.id,
+          ...(schedule ? { channelMessageId: `scheduled-reminder:${task.id}` } : {}),
           role: 'assistant',
           origin: 'assistant',
           parts: reminderMessageParts(task.id, reminderText),
           text: reminderText,
         });
-        const pinged = await pingOwner(deps.notifyOwner, {
-          taskId: task.id,
-          conversationId,
-          text: reminderText,
-        });
+        if (!saved) return null;
         if (schedule && template.reminderKind === 'event_completion') {
           await database
             .update(schedules)
@@ -544,25 +557,24 @@ export async function runCodeJob(
             })
             .where(eq(schedules.id, schedule.id));
         }
-        return {
-          done: true,
-          summary: `reminder: delivered${pinged ? ' and pinged' : ''}`,
-        };
+        return { conversationId: saved.conversationId, messageId: saved.id };
       };
 
-      if (!initialSchedule) return deliver(deps.db);
-      return deps.db.transaction(async (tx) => {
-        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${initialSchedule.id}))`);
-        const [lockedSchedule] = await tx
-          .select()
-          .from(schedules)
-          .where(eq(schedules.id, initialSchedule.id))
-          .limit(1);
-        if (!lockedSchedule) {
-          return { done: true, summary: 'reminder: cancelled before delivery' };
-        }
-        return deliver(tx as unknown as Db, lockedSchedule);
-      });
+      // The phone worker may read immediately on another connection.
+      const saved = !initialSchedule
+        ? await deliver(deps.db)
+        : await deps.db.transaction(async (tx) => {
+            await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${initialSchedule.id}))`);
+            const [lockedSchedule] = await tx
+              .select()
+              .from(schedules)
+              .where(eq(schedules.id, initialSchedule.id))
+              .limit(1);
+            return lockedSchedule ? deliver(tx as unknown as Db, lockedSchedule) : null;
+          });
+      if (!saved)
+        return { done: true, summary: 'reminder: not delivered (cancelled or already delivered)' };
+      return notifyCommittedReminder(saved.conversationId, saved.messageId);
     }
     case 'memory.extract': {
       await deps.heartbeat?.();

@@ -12,6 +12,7 @@ import type {
   ProactiveCanaryRepository,
   PulseCommitmentNotificationTarget,
   PulseMailNotificationTarget,
+  SavedMessageNotificationTarget,
 } from '@assistant/persistence';
 import {
   commitmentCanSnoozeForOneHour,
@@ -21,6 +22,8 @@ import {
   HEALTH_CANARY_PUSH_TEXT,
   healthCanaryDeliveryDay,
   isCanonicalNotificationDueAt,
+  isSavedNotificationMessageId,
+  isSavedNotificationMessageKind,
   isWatchdogOutageDeliveryKey,
   type NotificationDeliveryResult,
   type NotificationLegResult,
@@ -310,6 +313,7 @@ export async function notifyOwnerByPush(
     conversationId?: string | null;
     pulseMailTarget?: PulseMailNotificationTarget;
     pulseCommitmentTarget?: PulseCommitmentNotificationTarget;
+    savedMessageTarget?: SavedMessageNotificationTarget;
     text: string;
     deliveryKey?: string;
     applicationConfirmationNoticeFence?: import('@assistant/persistence').ApplicationConfirmationNoticeFence;
@@ -341,7 +345,8 @@ export async function notifyOwnerByPush(
   const commitment = input.pulseCommitmentTarget;
   if (
     commitment &&
-    (pulseMailTarget ||
+    (input.savedMessageTarget ||
+      pulseMailTarget ||
       input.purpose ||
       commitment.agentId !== agent.id ||
       !uuid(input.conversationId) ||
@@ -374,6 +379,21 @@ export async function notifyOwnerByPush(
           expectedUpdatedAt: revision,
         })
       : undefined;
+  const savedMessage = input.savedMessageTarget;
+  if (
+    savedMessage &&
+    (input.purpose ||
+      pulseMailTarget ||
+      savedMessage.agentId !== agent.id ||
+      (savedMessage.conversationId !== input.conversationId &&
+        !(savedMessage.kind === 'topic-watch' && input.conversationId == null)) ||
+      !uuid(savedMessage.conversationId) ||
+      !isSavedNotificationMessageKind(savedMessage.kind) ||
+      !isSavedNotificationMessageId(savedMessage.kind, savedMessage.messageId))
+  ) {
+    return notificationLeg('push', 'skipped', 'saved-message-destination-invalid');
+  }
+  const conversationId = savedMessage?.conversationId ?? input.conversationId;
   return deliver(
     deps,
     agent.id,
@@ -403,8 +423,8 @@ export async function notifyOwnerByPush(
           : UPDATE_CATEGORY,
       data: {
         ...privatePushRoute(agent.id, healthCanary),
-        ...(!privateNotice && uuid(input.conversationId)
-          ? { conversationId: input.conversationId as string }
+        ...(!privateNotice && uuid(conversationId)
+          ? { conversationId: conversationId as string }
           : {}),
         ...(pulseMailTarget ? { messageId: pulseMailTarget.messageId } : {}),
         ...(commitment
@@ -415,6 +435,9 @@ export async function notifyOwnerByPush(
               ...resolutionData,
               ...(snoozeOperationId ? { commitmentSnoozeOperationId: snoozeOperationId } : {}),
             }
+          : {}),
+        ...(savedMessage
+          ? { messageId: savedMessage.messageId, messageKind: savedMessage.kind }
           : {}),
         ...(!privateNotice && !answerReady && uuid(input.taskId)
           ? { taskId: input.taskId as string }

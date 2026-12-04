@@ -260,6 +260,7 @@ struct HeldTalkUtterance: Equatable {
 
 struct NotificationMessageFocus: Equatable {
     let messageID: String
+    let startsAtTop: Bool
     // A second tap on the same saved card still requests a new scroll.
     private let requestID = UUID()
 }
@@ -975,6 +976,8 @@ final class AppModel {
                 let conversation = try await client.conversation(
                     id: target,
                     notificationMessageID: destination.messageID,
+                    notificationMessageKind: destination.messageKind,
+                    notificationOwnerID: destination.agentID,
                     commitmentOccurrence: destination.commitmentOccurrence
                 )
                 guard version == notificationNavigationVersion,
@@ -989,10 +992,8 @@ final class AppModel {
                 }
                 let notificationMessage: ChatMessage?
                 if let messageID = destination.messageID {
-                    let key = destination.commitmentOccurrence?.cardKey
-                    guard key == nil || conversation.notificationCommitmentKey == key,
-                          let message = conversation.messages.first(where: { $0.id.lowercased() == messageID }),
-                          message.matchesNotificationCard(commitmentKey: key) else {
+                    guard let message = conversation.messages.first(where: { $0.id.lowercased() == messageID }),
+                          matchesNotificationMessage(message, destination: destination, view: conversation) else {
                         errorMessage = "This notification’s card is no longer available."
                         errorSource = .notification
                         continue
@@ -1009,7 +1010,10 @@ final class AppModel {
                     if conversation.notificationMessageOutsideWindow == true {
                         notificationMessageOutsideWindowID = notificationMessage.id
                     }
-                    notificationMessageFocus = NotificationMessageFocus(messageID: notificationMessage.id)
+                    notificationMessageFocus = NotificationMessageFocus(
+                        messageID: notificationMessage.id,
+                        startsAtTop: destination.messageKind == .briefing
+                    )
                 }
             } catch {
                 guard version == notificationNavigationVersion,
@@ -1098,6 +1102,37 @@ final class AppModel {
         } catch {
             guard isCurrent(), !isRequestCancellation(error) else { return }
             commitmentNotificationFeedback = "The commitment change couldn’t be confirmed."
+        }
+    }
+
+    private func matchesNotificationMessage(
+        _ message: ChatMessage,
+        destination: AssistantNotificationDestination,
+        view: ConversationView
+    ) -> Bool {
+        switch destination.messageKind {
+        case .briefing:
+            return view.notificationMessageId == message.id && message.role == .assistant &&
+                message.parts.contains { part in
+                    if case .briefing? = MessageResponseCard(part: part) { return true }
+                    return false
+                }
+        case .reminder:
+            return view.notificationMessageId == message.id && message.role == .assistant &&
+                message.parts.contains { part in
+                    guard part.type == "data-card", case let .object(data) = part.data,
+                          data["kind"]?.string == "proactive-alert",
+                          data["category"]?.string == "commitment",
+                          let id = data["id"]?.string else { return false }
+                    return id.hasPrefix("reminder-fired:") && data["title"]?.string?.isEmpty == false
+                }
+        case .topicWatch:
+            return view.notificationMessageId == message.id && message.role == .assistant &&
+                !message.textBubbles.isEmpty
+        case nil:
+            let key = destination.commitmentOccurrence?.cardKey
+            return (key == nil || view.notificationCommitmentKey == key) &&
+                message.matchesNotificationCard(commitmentKey: key)
         }
     }
 
