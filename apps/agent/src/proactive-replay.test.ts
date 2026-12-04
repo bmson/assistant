@@ -187,7 +187,7 @@ describe('frozen proactive replay', () => {
                   { name: 'Subject', value: subject },
                   {
                     name: 'Authentication-Results',
-                    value: 'mx.google.com; dmarc=pass header.from=example.test',
+                    value: `mx.google.com; dmarc=pass header.from=${from.split('@')[1]}`,
                   },
                 ],
                 mimeType: 'text/plain',

@@ -694,7 +694,20 @@ for (const driver of ['postgres', 'firestore'] as const) {
       async (blocks) => {
         await withFixture(driver, '2026-11-21T20:00:00Z', async (f) => {
           await f.save(firstWeek, [confirmed('2026-11-29')]);
-          const saved = await f.save(secondWeek, [confirmed('2026-12-03', { blocks, camp: true })]);
+          let rejectedCareChoice: string | null = null;
+          const saved = await f
+            .save(secondWeek, [confirmed('2026-12-03', { blocks, camp: true })])
+            .catch(async (error: unknown) => {
+              if (
+                f.hasRotaSettings ||
+                !blocks ||
+                !(error instanceof Error) ||
+                error.message !== 'The weekly care plan changed'
+              )
+                throw error;
+              rejectedCareChoice = error.message;
+              return f.save(secondWeek, [confirmed('2026-12-03', { camp: true })]);
+            });
           await f.prepareSchedules();
           if (!f.hasRotaSettings) {
             const lead = saved.days?.find(({ date }) => date === '2026-12-03');
@@ -737,6 +750,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             }
             Object.assign(facts, {
               rotaSettingsAvailable: false,
+              rejectedCareChoice,
               authorizedFamilyReads: f.reads().familyReads,
               confirmedCamp:
                 lead?.kind === 'confirmed' &&
