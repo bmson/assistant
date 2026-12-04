@@ -253,6 +253,10 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         try await get("api/mobile/v1/proactive-health")
     }
 
+    func today() async throws -> TodayResponse {
+        try await get("api/mobile/v1/today")
+    }
+
     func overview() async throws -> OverviewResponse {
         try await get("api/mobile/v1/overview")
     }

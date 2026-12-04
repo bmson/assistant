@@ -113,6 +113,7 @@ import {
   createPostgresSettingsPersistence,
   createSettingsFacade,
 } from '@assistant/application/settings';
+import type { todayWindow } from '@assistant/application/today';
 import {
   estimatedCostApprovalEnabled,
   loadConfig,
@@ -168,6 +169,8 @@ import {
   createPostgresModelCatalogRepository,
   createPostgresModelConnectionRepository,
   createPostgresModelRoutingRepository,
+  createPostgresOccasionToolReadRepository,
+  createPostgresOwnerContextRepository,
   createPostgresProactiveCanaryRepository,
   createPostgresProfilePeopleReadRepository,
   createPostgresRecallSurfacingRepository,
@@ -218,6 +221,7 @@ import {
   FirestoreMcpConnectionReadRepository,
   FirestoreModelCatalogRepository,
   FirestoreModelConnectionRepository,
+  FirestoreOccasionToolRepository,
   FirestoreOwnerContextRepository,
   FirestoreOwnerKnowledgeGraphFactRepository,
   FirestoreProactiveHealthRepository,
@@ -528,6 +532,7 @@ export {
   createPostgresFamilyOccasionWriter,
   createPostgresOwnerEditorOperationRepository,
   createPostgresProfilePeopleReadRepository,
+  postgresPrivacyObservationFence,
 } from '@assistant/db';
 
 /** Use only the caller's already fenced leased read handle, including pool-max-one installations. */
@@ -2371,8 +2376,14 @@ export function getGoogleHouseholdCalendarService() {
       });
       return {
         roster: () => fetchHouseholdCalendarRoster(client),
-        details: (source, window, includeAttendees) =>
-          fetchHouseholdCalendarDetails(client, source, window, includeAttendees),
+        details: (source, window, includeAttendees, preserveCivilDates) =>
+          fetchHouseholdCalendarDetails(
+            client,
+            source,
+            window,
+            includeAttendees,
+            preserveCivilDates,
+          ),
         busy: (sources, window) => fetchHouseholdCalendarBusy(client, sources, window),
       };
     },
@@ -2392,6 +2403,36 @@ export function getGoogleHouseholdCalendarService() {
       return createPostgresProfilePeopleReadRepository(db, ownerId).listContacts();
     },
   );
+}
+
+/** Today reads the current owner's existing local records and explicit Calendar selections. */
+export async function getTodayPorts(ownerId: string) {
+  const owner = await getPhoneCalendarPorts();
+  if (owner.agentId !== ownerId) throw new Error('Today owner is unavailable');
+  const config = loadConfig();
+  const store = config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreInstallationStore() : null;
+  const occasions = store
+    ? new FirestoreOccasionToolRepository(store, ownerId)
+    : createPostgresOccasionToolReadRepository(getDb());
+  const commitments = store
+    ? new FirestoreOwnerContextRepository(store)
+    : createPostgresOwnerContextRepository(getDb());
+  return {
+    timeZone: owner.timeZone,
+    occasions,
+    commitments,
+    sharing: owner.cache.phoneCalendarSharing,
+    googleCalendar: (window: ReturnType<typeof todayWindow>) => {
+      if (!googleCalendarOAuthConfig(config))
+        return Promise.resolve({ state: 'not_configured', rows: [] } as const);
+      return getGoogleHouseholdCalendarService().selectedDay(
+        ownerId,
+        { timeMin: window.timeMin, timeMax: window.timeMax },
+        googleHouseholdExtendedPurposesReady(config),
+        config.GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED,
+      );
+    },
+  };
 }
 
 /** B2's current personal connection and Household settings are the read authority. */

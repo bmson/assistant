@@ -128,6 +128,7 @@ struct ComposerDraftSaveObservation {
 enum AssistantRoute: String, Hashable, Identifiable, CaseIterable, Sendable {
     case chat
     case chats
+    case today
     case activity
     case goals
     case approvals
@@ -2383,6 +2384,14 @@ final class AppModel {
     }
 
     @discardableResult
+    func loadToday() async throws -> TodayResponse {
+        guard let client else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        let day = try await client.today()
+        guard connectionIsCurrent(client, version: version) else { throw CancellationError() }
+        return day
+    }
+
     func refreshOverview(reportFailure: Bool = true) async -> Bool {
         guard let client else { return false }
         let version = connectionVersion

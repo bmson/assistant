@@ -27,6 +27,10 @@ mobile routes.
 
 The [mobile route test](../apps/web/proxy.ios-routes.test.ts) resolves the URLs in the native client against the route handlers and exercises the Firestore proxy. Handler tests cover authentication, ownership and data access separately.
 
+iOS Today uses `GET /api/mobile/v1/today` for the signed-in owner's civil day.
+It reads selected Google Calendar coverage and explicitly shared iPhone snapshots,
+confirmed occasions, and dated open commitments. Each source reports its coverage.
+
 ## September 26 snapshot
 
 Reflects `apps/web` on the `claude/firestore-final-docs` branch (2026-09-26), which contains every port. It answers one question for every page, route handler, and Server Action: with `PERSISTENCE_DRIVER=firestore` and no `DATABASE_URL`, does it work without SQL? Production still runs on PostgreSQL; nothing here changes that composition.

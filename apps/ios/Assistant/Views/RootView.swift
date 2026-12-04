@@ -275,6 +275,7 @@ struct RootView: View {
                     safeAreaTrailingInset: safeAreaTrailingInset
                 )
             case .chats: WorkspaceView(area: .chats)
+            case .today: TodayView().id(model.activityConnectionVersion)
             case .activity: ActivityView()
             case .goals: GoalsView()
             case .approvals: ApprovalsView()
