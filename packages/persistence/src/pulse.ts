@@ -171,6 +171,7 @@ export interface PulseEmailSourceFence {
 }
 
 export interface PulseCommitment {
+  updatedAt?: Date;
   id: string;
   title: string;
   nextAction: string;

@@ -486,6 +486,7 @@ final class AppModel {
     @ObservationIgnored private var suggestionsBeingAnswered: Set<String> = []
     @ObservationIgnored private var pendingNotificationDestination: AssistantNotificationDestination?
     private(set) var notificationMessageFocus: NotificationMessageFocus?
+    var commitmentNotificationFeedback: String?
     private(set) var notificationMessageOutsideWindowID: String?
     @ObservationIgnored private var notificationNavigationVersion = 0
     @ObservationIgnored private var conversationIntentGeneration = 0
@@ -957,6 +958,11 @@ final class AppModel {
             let version = notificationNavigationVersion
             pendingNotificationDestination = nil
             guard destination.belongsTo(ownerID: bootstrap.identity.id) else { continue }
+            if let decision = destination.commitmentDecision {
+                await applyCommitmentNotification(decision, client: client, ownerID: bootstrap.identity.id,
+                                                    navigationVersion: version)
+                continue
+            }
             if destination.messageID != nil { notificationMessageFocus = nil }
             guard destination.route == .chat else {
                 present(destination.route)
@@ -1031,6 +1037,67 @@ final class AppModel {
                 returnToChat()
                 errorMessage = "Couldn’t open that conversation. Showing your main conversation."
             }
+        }
+    }
+
+    private func applyCommitmentNotification(
+        _ decision: CommitmentReminderDecision, client: APIClient, ownerID: String, navigationVersion: Int
+    ) async {
+        let connection = connectionVersion
+        func isCurrent() -> Bool {
+            connectionIsCurrent(client, version: connection)
+                && bootstrap?.identity.id == ownerID
+                && notificationNavigationVersion == navigationVersion
+        }
+        func show(_ receipt: CommitmentReminderReceipt) {
+            let parser = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+            if decision.action == .snooze {
+                guard let until = receipt.snoozedUntil, let wake = try? parser.parse(until) else {
+                    commitmentNotificationFeedback = "The commitment change couldn’t be confirmed."
+                    return
+                }
+                let time = wake.formatted(date: .abbreviated, time: .shortened)
+                commitmentNotificationFeedback = wake > Date()
+                    ? "Snoozed until \(time). It returns to your active commitments then. The original due time stays the same."
+                    : "This snooze ended on \(time). The original due time stayed the same."
+                return
+            }
+            let time = receipt.resolvedAt.flatMap { try? parser.parse($0) }?
+                .formatted(date: .abbreviated, time: .shortened)
+            commitmentNotificationFeedback = time.map { "Commitment resolved on \($0)." } ?? "Commitment resolved."
+        }
+        do {
+            let saved = try await client.commitmentReminderDecision(decision, apply: false)
+            guard isCurrent() else { return }
+            if let saved {
+                show(saved)
+                return
+            }
+            let rejected: Bool
+            do {
+                rejected = try await client.commitmentReminderDecision(decision, apply: true) == nil
+            } catch {
+                guard !isRequestCancellation(error) else { return }
+                // The write may have committed before its response was lost.
+                rejected = false
+            }
+            guard isCurrent() else { return }
+            if let saved = try await client.commitmentReminderDecision(decision, apply: false) {
+                guard isCurrent() else { return }
+                show(saved)
+            } else if isCurrent() {
+                if rejected && decision.action == .snooze {
+                    commitmentNotificationFeedback =
+                        "This commitment changed or no longer has an hour before it’s due. Open it to review."
+                } else {
+                    commitmentNotificationFeedback = rejected
+                        ? "This commitment reminder is no longer available."
+                        : "The commitment change couldn’t be confirmed."
+                }
+            }
+        } catch {
+            guard isCurrent(), !isRequestCancellation(error) else { return }
+            commitmentNotificationFeedback = "The commitment change couldn’t be confirmed."
         }
     }
 
@@ -1992,6 +2059,7 @@ final class AppModel {
         cancelRequestedWithoutTaskID = false
         pendingNotificationDestination = nil
         notificationMessageFocus = nil
+        commitmentNotificationFeedback = nil
         notificationMessageOutsideWindowID = nil
         notificationNavigationVersion += 1
         notificationTurnSettlements = NotificationTurnSettlements()

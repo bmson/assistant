@@ -486,7 +486,13 @@ export class FirestorePulseRepository implements PulseRepository {
           continue;
         if (await this.momentAlreadyAdmitted(agentId, commitmentDueMomentKey(row.id, row.dueAt)))
           continue;
-        rows.push({ id: row.id, title: row.title, nextAction: row.nextAction, dueAt: row.dueAt });
+        rows.push({
+          id: row.id,
+          title: row.title,
+          nextAction: row.nextAction,
+          dueAt: row.dueAt,
+          updatedAt: row.updatedAt,
+        });
         if (rows.length >= input.limit) return rows;
       }
       scanned += page.size;

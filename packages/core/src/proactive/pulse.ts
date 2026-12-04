@@ -231,7 +231,7 @@ export interface PulseMoment {
   suggestion?: { summary: string; proposedAction: string; sourceRef: string };
   securityIncident?: { id: string; revision: number };
   emailSource?: PulseEmailSourceFence;
-  commitmentOccurrence?: { commitmentId: string; dueAt: string };
+  commitmentOccurrence?: { commitmentId: string; dueAt: string; expectedUpdatedAt?: string };
 }
 
 export interface PulseResult {
@@ -1021,7 +1021,13 @@ export function commitmentMoment(
   const nextAction = collapseWhitespace(row.nextAction);
   return {
     kind: 'commitment-due',
-    commitmentOccurrence: { commitmentId: row.id, dueAt: row.dueAt.toISOString() },
+    commitmentOccurrence: {
+      commitmentId: row.id,
+      dueAt: row.dueAt.toISOString(),
+      ...(row.updatedAt instanceof Date && Number.isFinite(row.updatedAt.getTime())
+        ? { expectedUpdatedAt: row.updatedAt.toISOString() }
+        : {}),
+    },
     key: commitmentDueMomentKey(row.id, row.dueAt),
     text: `"${title}" is due ${when}${nextAction ? ` — next: ${nextAction.replace(/[.\s]+$/u, '')}` : ''}.`,
     card: {
@@ -1310,6 +1316,7 @@ export function postgresPulseRepository(db: Db): PulseRepository {
           title: commitments.title,
           nextAction: commitments.nextAction,
           dueAt: commitments.dueAt,
+          updatedAt: commitments.updatedAt,
         })
         .from(commitments)
         .where(
