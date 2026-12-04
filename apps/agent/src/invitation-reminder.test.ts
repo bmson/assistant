@@ -24,7 +24,10 @@ import {
   ownerNoticeObservationFence,
   postOwnerNoticeWithDecisionFence,
 } from '../../../packages/core/src/chat.js';
-import { runBriefing } from '../../../packages/core/src/workflow/briefing.js';
+import {
+  type BriefingCalendarReader,
+  runBriefing,
+} from '../../../packages/core/src/workflow/briefing.js';
 import { exportWorkspaceSnapshot } from '../../../packages/db/src/workspace-migration.js';
 import {
   decodeRecord,
@@ -113,6 +116,7 @@ describe('first invitation reminder', () => {
             options: {
               deadline?: string;
               eventDate?: string;
+              providerMessageId?: string;
               received?: Date;
               prior?: InvitationSignal;
               cancelled?: boolean;
@@ -120,7 +124,7 @@ describe('first invitation reminder', () => {
             } = {},
           ) => {
             const sourceId = randomUUID();
-            const providerMessageId = randomUUID();
+            const providerMessageId = options.providerMessageId ?? randomUUID();
             const rfc = `<${providerMessageId}@example.test>`;
             const received = options.received ?? RECEIVED;
             const prior = options.prior;
@@ -220,9 +224,11 @@ describe('first invitation reminder', () => {
             else await db.update(messages).set({ hiddenAt: now }).where(eq(messages.id, id));
           };
           const notifyOwner = vi.fn(async () => undefined);
-          const model = vi.fn(() => {
-            throw new Error('Reminder alone must not call a model');
-          });
+          const model = vi.fn<(_role: string, input: { prompt: string }) => Promise<unknown>>(
+            () => {
+              throw new Error('Reminder alone must not call a model');
+            },
+          );
           const makeTask = async (date: Date) => {
             const scheduleId = 'daily-rsvp-fixture';
             const occurrenceId = `schedule:${scheduleId}:${date.toISOString()}`;
@@ -248,11 +254,15 @@ describe('first invitation reminder', () => {
             if (!task) throw new Error('Missing scheduled task');
             return { taskId: task.id, trigger };
           };
-          const briefing = (task: Awaited<ReturnType<typeof makeTask>>) =>
+          const briefing = (
+            task: Awaited<ReturnType<typeof makeTask>>,
+            calendarReader?: BriefingCalendarReader,
+          ) =>
             runBriefing(
               {
                 db,
                 persistence,
+                calendarReader,
                 router: { object: model } as unknown as Parameters<typeof runBriefing>[0]['router'],
                 notifyOwner,
               },
@@ -267,6 +277,10 @@ describe('first invitation reminder', () => {
                   .select()
                   .from(commitmentDigestMentions)
                   .where(eq(commitmentDigestMentions.agentId, agentId));
+          const readMessage = async (id: string) =>
+            store
+              ? decodeRecord<Records['messages']>((await store.doc('messages', id).get()).data())
+              : (await db.select().from(messages).where(eq(messages.id, id)))[0];
 
           await seed('TOO-EARLY', { received: new Date(+RECEIVED + 1) });
           await seed('EXPIRED', { deadline: '2030-11-18' });
@@ -317,11 +331,7 @@ describe('first invitation reminder', () => {
             deliveredAt: DUE,
           });
           expect(result.outcome).toEqual({ kind: 'delivered', messageId: receipt.messageId });
-          const message = store
-            ? decodeRecord<Records['messages']>(
-                (await store.doc('messages', receipt.messageId).get()).data(),
-              )
-            : (await db.select().from(messages).where(eq(messages.id, receipt.messageId)))[0];
+          const message = await readMessage(receipt.messageId);
           expect(message?.text).toContain('RSVP requested');
           const parts = JSON.stringify(message?.parts);
           expect(parts).toContain(current.sourceMessageId.slice(1).split('@')[0]);
@@ -414,6 +424,83 @@ describe('first invitation reminder', () => {
           expect((await briefing(await makeTask(now))).outcome).toEqual({ kind: 'quiet' });
           expect(notifyOwner).not.toHaveBeenCalled();
           expect(model).not.toHaveBeenCalled();
+
+          now = new Date('2030-11-22T07:45:00-08:00');
+          vi.setSystemTime(now);
+          const providerMessageId = 'fixture-club-rsvp';
+          const sourceHref = `https://mail.google.com/mail/u/0/#all/${providerMessageId}`;
+          const invitation = await seed('CLUB-RSVP', {
+            received: new Date(+now - 2 * DAY),
+            providerMessageId,
+          });
+          const eventTitle = 'Library workshop setup';
+          const calendarReader: BriefingCalendarReader = async () => ({
+            complete: true,
+            events: [
+              {
+                calendarId: 'fixture-commitments',
+                eventId: 'fixture-library-workshop',
+                calendar: 'Commitments',
+                calendarPurpose: 'commitments',
+                summary: eventTitle,
+                status: 'confirmed',
+                blocksTime: true,
+                allDay: false,
+                location: 'Example Library',
+                start: '2030-11-22T09:00:00-08:00',
+                end: '2030-11-22T12:00:00-08:00',
+              },
+            ],
+          });
+          model.mockImplementationOnce(async (_role, { prompt }) => ({
+            ok: true,
+            modelId: SPACE.model,
+            degraded: false,
+            object: { lead: (JSON.parse(prompt) as string[])[0] },
+          }));
+          const mixedTask = await makeTask(now);
+          const mixed = await briefing(mixedTask, calendarReader);
+          if (mixed.outcome?.kind !== 'delivered') throw new Error('Mixed briefing was not saved');
+          const saved = await readMessage(mixed.outcome.messageId);
+          expect(saved?.parts).toContainEqual({
+            type: 'data-card',
+            data: expect.objectContaining({
+              kind: 'proactive-alert',
+              category: 'calendar',
+              title: eventTitle,
+            }),
+          });
+          expect(saved?.parts).toContainEqual({
+            type: 'data-card',
+            data: expect.objectContaining({
+              kind: 'briefing',
+              sections: expect.arrayContaining([
+                expect.objectContaining({
+                  title: 'RSVP reminders',
+                  items: [
+                    expect.objectContaining({
+                      title: invitation.title,
+                      source: { href: sourceHref },
+                    }),
+                  ],
+                }),
+              ]),
+            }),
+          });
+          const invitationKey = `rsvp-pending:first:${invitation.invitationIdentity}`;
+          const newReceipts = async () => (await receipts()).filter(({ id }) => id !== receipt.id);
+          const firstReceipts = await newReceipts();
+          expect(firstReceipts).toMatchObject([
+            {
+              id: invitationReminderReceiptId(agentId, invitationKey),
+              agentId,
+              momentKey: invitationKey,
+              messageId: mixed.outcome.messageId,
+              deliveredAt: now,
+            },
+          ]);
+          expect((await briefing(mixedTask, calendarReader)).outcome).toEqual(mixed.outcome);
+          expect(await newReceipts()).toEqual(firstReceipts);
         } finally {
           vi.useRealTimers();
           if (store) await disposeStore(store);
