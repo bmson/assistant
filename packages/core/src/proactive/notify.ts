@@ -5,6 +5,7 @@ import {
   type PulseCommitmentNotificationTarget,
   type PulseMailNotificationTarget,
   type SavedMessageNotificationTarget,
+  type ShipmentNotificationTarget,
 } from '@assistant/persistence';
 
 /**
@@ -31,6 +32,7 @@ type ProactiveNotice = {
   pulseMailTarget?: PulseMailNotificationTarget;
   pulseCommitmentTarget?: PulseCommitmentNotificationTarget;
   savedMessageTarget?: SavedMessageNotificationTarget;
+  shipmentTarget?: ShipmentNotificationTarget;
 };
 
 export type ProactiveNotifier = (

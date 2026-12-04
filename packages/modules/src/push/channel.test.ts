@@ -207,6 +207,49 @@ describe('push navigation identity', () => {
     }
   });
 
+  it('binds shipment actions to the saved briefing with separate stable operation identities', async () => {
+    const { deps, send } = channel();
+    const shipmentTarget = {
+      agentId: 'owner',
+      messageId: `briefing:${messageId}`,
+      cardId: 'delivery-today:gmail:synthetic',
+    };
+    const input = { text: 'Briefing: 1 calendar conflict.', conversationId, shipmentTarget };
+    await notifyOwnerByPush(deps, input);
+    await notifyOwnerByPush(deps, { ...input, deliveryKey: 'reconstructed-fixture-key' });
+    const [first, second] = send.mock.calls.map(([request]) => request);
+    expect(first).toMatchObject({
+      title: 'Ada',
+      body: 'Delivery today. Briefing: 1 calendar conflict.',
+      category: 'ASSISTANT_SHIPMENT',
+      data: {
+        route: 'chat',
+        agentId: 'owner',
+        conversationId,
+        shipmentMessageId: shipmentTarget.messageId,
+        shipmentCardId: shipmentTarget.cardId,
+      },
+    });
+    expect(first?.data).toEqual(second?.data);
+    const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-8[a-f0-9]{3}-[a-f0-9]{12}$/;
+    expect(first?.data?.snoozeOperationId).toMatch(uuid);
+    expect(first?.data?.doneOperationId).toMatch(uuid);
+    expect(first?.data?.snoozeOperationId).not.toBe(first?.data?.doneOperationId);
+
+    await notifyOwnerByPush(deps, {
+      ...input,
+      deliveryKey: 'wrong-owner-fixture-key',
+      shipmentTarget: { ...shipmentTarget, agentId: 'foreign' },
+    });
+    expect(send).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        category: 'ASSISTANT_UPDATE',
+        body: 'Briefing: 1 calendar conflict.',
+        data: { route: 'chat', agentId: 'owner', conversationId },
+      }),
+    );
+  });
+
   it('preserves the exact Pulse mail destination through a push outbox retry', async () => {
     const { deps, send, rows } = channel();
     send.mockResolvedValueOnce({

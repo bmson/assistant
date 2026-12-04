@@ -17,6 +17,37 @@ enum SavedNotificationMessageKind: String, Sendable {
     case topicWatch = "topic-watch"
 }
 
+struct ShipmentNotificationTarget: Equatable, Sendable {
+    let messageID: String
+    let cardID: String
+
+    init?(userInfo: [AnyHashable: Any]) {
+        guard let id = userInfo["shipmentMessageId"] as? String,
+              id.range(of: #"\A(?:briefing:)?[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}\z"#,
+                       options: .regularExpression) != nil,
+              let card = userInfo["shipmentCardId"] as? String,
+              card.range(of: #"\Adelivery-today:gmail:[A-Za-z0-9_-]{1,180}\z"#, options: .regularExpression) != nil else { return nil }
+        messageID = id.lowercased()
+        cardID = card
+    }
+}
+
+struct ShipmentNotificationChoice: Equatable, Sendable {
+    let target: ShipmentNotificationTarget
+    let operationID: UUID
+    let action: DeliveryNoticeChoice.Decision
+
+    init?(action: DeliveryNoticeChoice.Decision, userInfo: [AnyHashable: Any]) {
+        let operationKey = action == .snooze ? "snoozeOperationId" : "doneOperationId"
+        guard let target = ShipmentNotificationTarget(userInfo: userInfo),
+              let operation = userInfo[operationKey] as? String,
+              let operationID = UUID(uuidString: operation) else { return nil }
+        self.target = target
+        self.operationID = operationID
+        self.action = action
+    }
+}
+
 struct AssistantNotificationDestination: Equatable, Sendable {
     let route: AssistantRoute
     let agentID: String?
@@ -28,7 +59,11 @@ struct AssistantNotificationDestination: Equatable, Sendable {
 
     let mailResolutionVersion: Int?
 
-    init?(userInfo: [AnyHashable: Any], commitmentAction: CommitmentReminderDecision.Action? = nil, resolveMail: Bool = false) {
+    let shipmentChoice: ShipmentNotificationChoice?
+    let shipmentCardID: String?
+
+    init?(userInfo: [AnyHashable: Any], commitmentAction: CommitmentReminderDecision.Action? = nil, resolveMail: Bool = false,
+          shipmentChoice: ShipmentNotificationChoice? = nil, shipmentOpen: ShipmentNotificationTarget? = nil) {
         guard let rawRoute = userInfo["route"] as? String,
               let route = AssistantRoute(rawValue: rawRoute) else { return nil }
         self.route = route == .settings && userInfo["section"] as? String == "noticing" ? .noticing : route
@@ -45,6 +80,19 @@ struct AssistantNotificationDestination: Equatable, Sendable {
             messageKind = kind
         } else {
             messageKind = nil
+        }
+        self.shipmentChoice = shipmentChoice
+        shipmentCardID = shipmentOpen?.cardID
+        if shipmentChoice != nil || shipmentOpen != nil {
+            guard route == .chat, agentID != nil, conversationID != nil,
+                  messageKind == nil, userInfo["messageId"] == nil,
+                  userInfo["commitmentMessageId"] == nil, userInfo["commitmentId"] == nil,
+                  userInfo["commitmentDueAt"] == nil, !resolveMail, commitmentAction == nil else { return nil }
+            commitmentOccurrence = nil
+            commitmentDecision = nil
+            mailResolutionVersion = nil
+            messageID = shipmentOpen?.messageID
+            return
         }
         if userInfo["commitmentMessageId"] != nil || userInfo["commitmentId"] != nil
             || userInfo["commitmentDueAt"] != nil {
@@ -148,6 +196,9 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     nonisolated static let resolveCommitmentAction = "ASSISTANT_COMMITMENT_RESOLVE"
     nonisolated static let mailObligationCategory = "ASSISTANT_MAIL_OBLIGATION"
     nonisolated static let resolveMailAction = "ASSISTANT_RESOLVE_MAIL_OBLIGATION"
+    nonisolated static let shipmentCategory = "ASSISTANT_SHIPMENT"
+    nonisolated static let shipmentSnoozeAction = "ASSISTANT_SHIPMENT_SNOOZE"
+    nonisolated static let shipmentDoneAction = "ASSISTANT_SHIPMENT_DONE"
     nonisolated static let approveAction = "ASSISTANT_APPROVE"
     nonisolated static let denyAction = "ASSISTANT_DENY"
 
@@ -353,6 +404,20 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     nonisolated static func responseDestination(
         _ actionIdentifier: String, category: String, userInfo: [AnyHashable: Any]
     ) -> AssistantNotificationDestination? {
+        switch actionIdentifier {
+        case shipmentSnoozeAction, shipmentDoneAction:
+            guard category == shipmentCategory,
+                  let choice = ShipmentNotificationChoice(
+                    action: actionIdentifier == shipmentSnoozeAction ? .snooze : .done, userInfo: userInfo
+                  ) else { return nil }
+            return AssistantNotificationDestination(userInfo: userInfo, shipmentChoice: choice)
+        case UNNotificationDefaultActionIdentifier where category == shipmentCategory:
+            guard let target = ShipmentNotificationTarget(userInfo: userInfo) else { return nil }
+            return AssistantNotificationDestination(userInfo: userInfo, shipmentOpen: target)
+        default:
+            guard category != shipmentCategory else { return nil }
+            break
+        }
         if actionIdentifier == resolveMailAction {
             guard category == mailObligationCategory else { return nil }
             return AssistantNotificationDestination(userInfo: userInfo, resolveMail: true)
@@ -372,10 +437,10 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         return AssistantNotificationDestination(userInfo: userInfo)
     }
 
-    func handleResponse(actionIdentifier: String, userInfo: [AnyHashable: Any]) async {
+    func handleResponse(actionIdentifier: String, userInfo: [AnyHashable: Any], category: String = "") async {
         await handleResponse(
             actionIdentifier: actionIdentifier,
-            destination: Self.responseDestination(actionIdentifier, category: "", userInfo: userInfo),
+            destination: Self.responseDestination(actionIdentifier, category: category, userInfo: userInfo),
             approvalID: userInfo["approvalId"] as? String
         )
     }
@@ -424,6 +489,12 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
             title: "Deny",
             options: [.authenticationRequired, .destructive]
         )
+        let shipmentSnooze = UNNotificationAction(
+            identifier: Self.shipmentSnoozeAction, title: "Snooze delivery", options: [.authenticationRequired, .foreground]
+        )
+        let shipmentDone = UNNotificationAction(
+            identifier: Self.shipmentDoneAction, title: "Mark delivery done", options: [.authenticationRequired, .foreground]
+        )
         let resolveCommitment = UNNotificationAction(
             identifier: Self.resolveCommitmentAction,
             title: "Mark commitment resolved",
@@ -459,6 +530,13 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
                 actions: [resolveMail],
                 intentIdentifiers: [],
                 hiddenPreviewsBodyPlaceholder: "Mail obligation",
+                options: []
+            ),
+            UNNotificationCategory(
+                identifier: Self.shipmentCategory,
+                actions: [shipmentSnooze, shipmentDone],
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: "Delivery notice",
                 options: []
             ),
             UNNotificationCategory(

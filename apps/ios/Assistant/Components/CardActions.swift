@@ -323,6 +323,7 @@ struct PulseMailCardActions: View {
         }
         state = result?.state
         unavailable = result != nil && result?.state == nil
+    }
 }
 
 struct DeliveryNoticeContext {

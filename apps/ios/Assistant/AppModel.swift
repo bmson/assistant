@@ -261,6 +261,7 @@ struct HeldTalkUtterance: Equatable {
 struct NotificationMessageFocus: Equatable {
     let messageID: String
     let startsAtTop: Bool
+    var shipmentCardID: String? = nil
     // A second tap on the same saved card still requests a new scroll.
     private let requestID = UUID()
 }
@@ -491,6 +492,7 @@ final class AppModel {
     private(set) var notificationMessageFocus: NotificationMessageFocus?
     var commitmentNotificationFeedback: String?
     private(set) var notificationMessageOutsideWindowID: String?
+    var notificationDeliveryFeedback: String?
     @ObservationIgnored private var notificationNavigationVersion = 0
     @ObservationIgnored private var conversationIntentGeneration = 0
     @ObservationIgnored private var isResolvingNotification = false
@@ -964,6 +966,13 @@ final class AppModel {
             if let decision = destination.commitmentDecision {
                 await applyCommitmentNotification(decision, client: client, ownerID: bootstrap.identity.id,
                                                     navigationVersion: version)
+                return
+            }
+            if let choice = destination.shipmentChoice, let conversationID = destination.conversationID {
+                await applyShipmentNotification(
+                    choice, conversationID: conversationID, ownerID: bootstrap.identity.id, client: client,
+                    navigationVersion: version
+                )
                 continue
             }
             if destination.messageID != nil { notificationMessageFocus = nil }
@@ -994,7 +1003,8 @@ final class AppModel {
                     notificationMessageID: destination.messageID,
                     notificationMessageKind: destination.messageKind,
                     notificationOwnerID: destination.agentID,
-                    commitmentOccurrence: destination.commitmentOccurrence
+                    commitmentOccurrence: destination.commitmentOccurrence,
+                    shipmentCardID: destination.shipmentCardID
                 )
                 guard version == notificationNavigationVersion,
                       self.client?.configuration == client.configuration,
@@ -1029,7 +1039,8 @@ final class AppModel {
                     }
                     notificationMessageFocus = NotificationMessageFocus(
                         messageID: notificationMessage.id,
-                        startsAtTop: destination.messageKind == .briefing
+                        startsAtTop: destination.messageKind == .briefing,
+                        shipmentCardID: destination.shipmentCardID
                     )
                 }
             } catch {
@@ -1047,6 +1058,8 @@ final class AppModel {
                         errorMessage = "Couldn’t confirm that the mail obligation was resolved."
                     } else if case APIError.server(status: 404, message: _) = error, destination.commitmentOccurrence != nil {
                         errorMessage = "This commitment reminder is no longer available."
+                    } else if case APIError.server(status: 404, message: _) = error, destination.shipmentCardID != nil {
+                        errorMessage = "This notification’s card is no longer available."
                     } else {
                         if recordedMailResolution { showMailResolutionReceipt = true }
                         errorMessage = "Couldn’t open that notification’s card."
@@ -1150,9 +1163,73 @@ final class AppModel {
             return view.notificationMessageId == message.id && message.role == .assistant &&
                 !message.textBubbles.isEmpty
         case nil:
+            if let cardID = destination.shipmentCardID {
+                return view.notificationShipmentCardId == cardID && message.matchesNotificationCard(shipmentCardID: cardID)
+            }
             let key = destination.commitmentOccurrence?.cardKey
             return (key == nil || view.notificationCommitmentKey == key) &&
                 message.matchesNotificationCard(commitmentKey: key)
+        }
+    }
+
+    private func applyShipmentNotification(
+        _ selection: ShipmentNotificationChoice, conversationID: String, ownerID: String,
+        client: APIClient, navigationVersion: Int
+    ) async {
+        let target = selection.target
+        let connection = connectionVersion
+        func isCurrent() -> Bool {
+            connectionIsCurrent(client, version: connection)
+                && bootstrap?.identity.id == ownerID
+                && notificationNavigationVersion == navigationVersion
+        }
+        func read() async throws -> DeliveryNoticeState? {
+            try await client.deliveryNotice(conversationId: conversationID, messageId: target.messageID,
+                                            cardId: target.cardID, choice: nil)
+        }
+        func report(_ state: DeliveryNoticeState) {
+            switch (selection.action, state.status) {
+            case (.snooze, .snoozed): notificationDeliveryFeedback = "Delivery snoozed for 30 minutes."
+            case (.snooze, _): notificationDeliveryFeedback = "This delivery’s snooze has ended."
+            case (.done, .done): notificationDeliveryFeedback = "Delivery marked Done."
+            case (.done, _): notificationDeliveryFeedback = "The delivery change couldn’t be confirmed."
+            }
+        }
+
+        do {
+            let current = try await read()
+            guard isCurrent() else { return }
+            guard let current else {
+                notificationDeliveryFeedback = "This delivery notice is no longer available."
+                return
+            }
+            if current.operationId == selection.operationID, current.version == 1 {
+                report(current)
+                return
+            }
+            // This category is emitted only for a newly published card. An old
+            // notification must never adopt a later version read from the card.
+            guard current.version == 0, current.status == .active,
+                  selection.action != .snooze || current.canSnooze else {
+                notificationDeliveryFeedback = "This delivery notice has changed. Open the saved card to see its state."
+                return
+            }
+            let choice = DeliveryNoticeChoice(decision: selection.action, expectedVersion: 0, operationId: selection.operationID)
+            // A lost mutation response may still mean the server saved it.
+            // Reconcile once through the authenticated read for this target.
+            _ = try? await client.deliveryNotice(conversationId: conversationID, messageId: target.messageID,
+                                                cardId: target.cardID, choice: choice)
+            guard isCurrent() else { return }
+            let saved = try await read()
+            guard isCurrent() else { return }
+            if let saved, saved.operationId == selection.operationID, saved.version == 1 {
+                report(saved)
+            } else {
+                notificationDeliveryFeedback = "The delivery change couldn’t be confirmed."
+            }
+        } catch {
+            guard isCurrent(), !isRequestCancellation(error) else { return }
+            notificationDeliveryFeedback = "The delivery change couldn’t be confirmed."
         }
     }
 
@@ -2116,6 +2193,7 @@ final class AppModel {
         notificationMessageFocus = nil
         commitmentNotificationFeedback = nil
         notificationMessageOutsideWindowID = nil
+        notificationDeliveryFeedback = nil
         notificationNavigationVersion += 1
         notificationTurnSettlements = NotificationTurnSettlements()
         approvalReconciliation?.cancel()

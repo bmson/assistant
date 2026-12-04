@@ -986,6 +986,7 @@ export interface ChatConversationViewInput {
   messageId?: string;
   savedMessageTarget?: SavedMessageNotificationTarget;
   commitmentKey?: string;
+  shipmentCardId?: string;
 }
 
 async function readSavedNotificationMessage(
@@ -1104,13 +1105,19 @@ export async function getChatConversationView(
       return input.commitmentKey
         ? data.category === 'commitment' && data.id === input.commitmentKey
         : data.category === 'email' &&
-            (data.id.startsWith('mail-action:') || data.id.startsWith('security-incident:'));
+            (input.shipmentCardId
+              ? data.id === input.shipmentCardId
+              : data.id.startsWith('mail-action:') || data.id.startsWith('security-incident:'));
     });
   let notificationMessage =
     savedNotificationMessage && !visibleRows.some((row) => row.id === savedNotificationMessage.id)
       ? savedNotificationMessage
       : undefined;
-  if (!input.savedMessageTarget && input.messageId && UUID_RE.test(input.messageId)) {
+  if (
+    !input.savedMessageTarget &&
+    input.messageId &&
+    UUID_RE.test(input.shipmentCardId ? input.messageId.replace(/^briefing:/, '') : input.messageId)
+  ) {
     const latest = visibleRows.find((row) => row.id === input.messageId);
     if (!latest) {
       const [saved] =
@@ -1120,11 +1127,11 @@ export async function getChatConversationView(
         notificationMessage = saved;
     }
     if (
-      input.commitmentKey &&
+      (input.commitmentKey || input.shipmentCardId) &&
       !(notificationMessage || (latest && matchesNotificationCard(latest)))
     )
       return null;
-  } else if (input.commitmentKey) {
+  } else if (input.commitmentKey || input.shipmentCardId) {
     return null;
   }
   const messages = await hydrateChatApprovals(

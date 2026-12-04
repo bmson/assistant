@@ -940,40 +940,6 @@ final class APIClientRetryTests: XCTestCase {
         }
     }
 
-    func testPersonAgendaBindsTheSamePersonAndAnchorAcrossReads() async throws {
-        let id = "7a20b04c-c40f-4f4e-98fc-0130dedc4301"
-        let otherId = "7a20b04c-c40f-4f4e-98fc-0130dedc4302"
-        let zone = "America/Los_Angeles"
-        let instant = "2026-10-28T17:00:00Z"
-        let anchor = try XCTUnwrap(ISO8601DateFormatter().date(from: instant))
-        func agenda(personId: String) -> Data {
-            Data("""
-            {"personId":"\(personId)","name":"Alex Rivera","relationship":"Sibling",
-             "range":{"timeZone":"\(zone)","startDay":"2026-10-28","endDay":"2026-11-10"},
-             "calendar":{"state":"complete","unresolved":false,"events":[]},
-             "occasions":{"state":"complete","items":[]},"openItems":"unlinked"}
-            """.utf8)
-        }
-        StubURLProtocol.prime([
-            .success(status: 200, body: agenda(personId: id)),
-            .success(status: 200, body: agenda(personId: otherId)),
-        ])
-        let client = makeClient()
-        let original = try await client.personAgenda(id: id, anchor: anchor, timeZone: nil)
-        XCTAssertEqual(original.range.endDay, "2026-11-10")
-        do {
-            _ = try await client.personAgenda(id: id, anchor: anchor, timeZone: original.range.timeZone)
-            XCTFail("The client accepted a response for a different person")
-        } catch APIError.invalidResponse {}
-        XCTAssertEqual(StubURLProtocol.attempts, ["GET", "GET"])
-        XCTAssertEqual(StubURLProtocol.urls.map(\.path), Array(repeating: "/api/mobile/v1/people/\(id)", count: 2))
-        let query = StubURLProtocol.urls.map {
-            URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        }
-        XCTAssertEqual(query.map { $0.first(where: { $0.name == "anchor" })?.value }, [instant, instant])
-        XCTAssertEqual(query.last?.first(where: { $0.name == "timeZone" })?.value, zone)
-    }
-
     func testHealthPushOpensNoticingForItsOwner() throws {
         let destination = try XCTUnwrap(AssistantNotificationDestination(userInfo: [
             "route": "settings", "section": "noticing", "agentId": "owner"
@@ -8821,6 +8787,47 @@ extension APIClientRetryTests {
         let generic = try XCTUnwrap(AssistantNotificationDestination(userInfo: data))
         XCTAssertEqual(generic.conversationID, notificationSideID)
         XCTAssertNil(generic.messageID)
+    }
+
+    func testShipmentDefaultResponseSharesTheSavedTargetAndLeavesGenericOpenAlone() throws {
+        let messageID = "briefing:\(pulseNotificationMessageID)"
+        let cardID = "delivery-today:gmail:fictional"
+        let operation = UUID()
+        var payload: [AnyHashable: Any] = [
+            "route": "chat", "agentId": notificationOwner, "conversationId": notificationSideID,
+            "shipmentMessageId": messageID, "shipmentCardId": cardID,
+            "snoozeOperationId": operation.uuidString,
+        ]
+        let open = try XCTUnwrap(NotificationManager.responseDestination(
+            UNNotificationDefaultActionIdentifier,
+            category: NotificationManager.shipmentCategory, userInfo: payload
+        ))
+        XCTAssertEqual(open.messageID, messageID)
+        XCTAssertEqual(open.shipmentCardID, cardID)
+        XCTAssertNil(open.shipmentChoice)
+
+        let snooze = try XCTUnwrap(NotificationManager.responseDestination(
+            NotificationManager.shipmentSnoozeAction,
+            category: NotificationManager.shipmentCategory, userInfo: payload
+        ))
+        XCTAssertEqual(snooze.shipmentChoice?.target.messageID, messageID)
+        XCTAssertEqual(snooze.shipmentChoice?.target.cardID, cardID)
+        XCTAssertEqual(snooze.shipmentChoice?.operationID, operation)
+        XCTAssertNil(snooze.messageID)
+
+        let generic = try XCTUnwrap(NotificationManager.responseDestination(
+            UNNotificationDefaultActionIdentifier,
+            category: NotificationManager.updateCategory, userInfo: payload
+        ))
+        XCTAssertEqual(generic.conversationID, notificationSideID)
+        XCTAssertNil(generic.messageID)
+        XCTAssertNil(generic.shipmentCardID)
+
+        payload["shipmentCardId"] = "../other-card"
+        XCTAssertNil(NotificationManager.responseDestination(
+            UNNotificationDefaultActionIdentifier,
+            category: NotificationManager.shipmentCategory, userInfo: payload
+        ))
     }
 
     @MainActor

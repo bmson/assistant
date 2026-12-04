@@ -129,10 +129,16 @@ describe('notification chat read', () => {
       cardId: 'commitment-due:fixture',
       commitmentKey: 'commitment-due:fixture',
     },
+    {
+      category: 'email',
+      cardId: 'delivery-today:gmail:fixture',
+      commitmentKey: undefined,
+      shipmentCardId: 'delivery-today:gmail:fixture',
+    },
   ])(
     'opens a saved $category card beyond the latest page with the normal cursor',
-    async ({ category, cardId, commitmentKey }) => {
-      const targetId = '00000000-0000-4000-8000-000000000041';
+    async ({ category, cardId, commitmentKey, shipmentCardId }) => {
+      const targetId = (shipmentCardId ? 'briefing:' : '') + '00000000-0000-4000-8000-000000000041';
       const siblingId = '00000000-0000-4000-8000-000000000042';
       const conversationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
       const target = row(
@@ -169,10 +175,12 @@ describe('notification chat read', () => {
       const anchored = await getChatConversationView(store, conversationId, {
         messageId: targetId,
         commitmentKey,
+        shipmentCardId,
       });
       const stale = await getChatConversationView(store, conversationId, {
         messageId: targetId,
         commitmentKey,
+        shipmentCardId,
       });
       expect(listMessagesByIds.mock.calls).toEqual([
         [agentId, conversationId, [targetId]],
@@ -184,6 +192,8 @@ describe('notification chat read', () => {
       if (commitmentKey) {
         expect(stale).toBeNull();
         expect(anchored?.notificationCommitmentKey).toBe(commitmentKey);
+      } else if (shipmentCardId) {
+        expect(stale).toBeNull();
       } else {
         expect(stale?.messages.map((message) => message.id)).toEqual([siblingId]);
       }

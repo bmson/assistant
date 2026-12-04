@@ -2894,6 +2894,7 @@ struct RichResponseCards: View {
         self.deliveryNotice = deliveryNotice
     }
 
+    @Environment(\.shipmentNotificationScroll) private var shipmentNotificationScroll
     @Environment(AppModel.self) private var model: AppModel?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -4390,6 +4391,19 @@ struct RichResponseCards: View {
             }
         }
         .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 20)
+        .background {
+            if let focus = model?.notificationMessageFocus, focus.shipmentCardID == id,
+               focus.messageID == deliveryNotice?.messageId, let shipmentNotificationScroll {
+                Color.clear.onGeometryChange(for: CGFloat?.self) { proxy in
+                    guard proxy.size.height > 0,
+                          let viewport = proxy.bounds(of: .scrollView(axis: .vertical)),
+                          viewport.height > 0 else { return nil }
+                    return proxy.frame(in: .named("assistantTranscriptContent")).midY - viewport.height / 2
+                } action: { position in
+                    if let position { shipmentNotificationScroll(focus, position) }
+                }
+            }
+        }
     }
 
     private func generatedCard(_ card: MessageResponseCard.GeneratedCard) -> some View {
