@@ -1,9 +1,14 @@
-import { randomUUID } from 'node:crypto';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { writeFileSync } from 'node:fs';
+import type { ClientHttp2Session } from 'node:http2';
+import { join } from 'node:path';
 import { loadConfig } from '@assistant/config';
 import { runBriefing } from '@assistant/core';
 import { runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
   agents,
+  commitments,
   conversations,
   createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
@@ -22,13 +27,16 @@ import {
 import {
   admittedBillEmailEvidence,
   type BriefingRunOutcome,
+  commitmentDueMomentKey,
   DAILY_BRIEFING,
   type ExecutionPersistence,
   emailIngestReadable,
+  matchesCommitmentDueOccurrence,
   notificationLeg,
   practiceChangeFromMail,
   type Records,
 } from '@assistant/persistence';
+import { ApnsClient } from '@assistant/tools/modules/push';
 import { and, eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { postgresPulseRepository, runPulse } from '../../../packages/core/src/proactive/pulse.js';
@@ -42,6 +50,7 @@ import {
   type EmailSyncDeps,
   processMessage,
 } from '../../../packages/modules/src/google/email-sync.js';
+import { notifyOwnerByPush } from '../../../packages/modules/src/push/channel.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 import {
   deliveryMail,
@@ -73,6 +82,31 @@ function forbidden<T>(name: string): T {
       },
     },
   ) as T;
+}
+
+function capturePush(payloads: string[]): ApnsClient {
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const key = Buffer.from(privateKey.export({ type: 'pkcs8', format: 'pem' })).toString('base64');
+  const session = Object.assign(new EventEmitter(), {
+    closed: false,
+    destroyed: false,
+    unref() {},
+    request() {
+      const stream = new EventEmitter();
+      return Object.assign(stream, {
+        end(payload: string) {
+          payloads.push(payload);
+          queueMicrotask(() => {
+            stream.emit('response', { ':status': 200, 'apns-id': 'fictional-briefing' });
+            stream.emit('end');
+          });
+        },
+      });
+    },
+  }) as unknown as ClientHttp2Session;
+  return new ApnsClient('fixture', 'fixture', key, 'com.baldvinsmarason.assistant', {
+    connect: () => session,
+  });
 }
 
 describe('frozen proactive replay', () => {
@@ -1245,6 +1279,123 @@ describe('frozen proactive replay', () => {
           expect(await countOwnerNotices()).toBe(noticesAfterRevisedDate + 1);
           expect(await deliveryMoments()).toHaveLength(2);
           expect(notifyOwner).toHaveBeenCalledTimes(pushesAfterRevisedDate);
+
+          // Replay a normal Pulse publication into the real push channel.
+          clock = new Date('2026-12-20T16:00:00.000Z');
+          const dueAt = new Date('2026-12-20T19:30:00.000Z');
+          const commitmentConversation = {
+            id: randomUUID(),
+            agentId,
+            channel: 'chat' as const,
+            trust: 'owner' as const,
+          };
+          if (store)
+            await store
+              .doc('conversations', commitmentConversation.id)
+              .set(encodeRecord(commitmentConversation));
+          else await db.insert(conversations).values(commitmentConversation);
+          const commitment = {
+            id: randomUUID(),
+            agentId,
+            conversationId: commitmentConversation.id,
+            title: 'Return the fictional library books',
+            kind: 'promise' as const,
+            nextAction: 'Walk to the library',
+            contentHash: randomUUID(),
+            status: 'open' as const,
+            dueAt,
+            resolvedAt: null,
+          };
+          if (store) await store.doc('commitments', commitment.id).set(encodeRecord(commitment));
+          else await db.insert(commitments).values(commitment);
+          const payloads: string[] = [];
+          const apns = capturePush(payloads);
+          const deliveredCommitment = await runPulse(
+            {
+              ...pulseDeps,
+              notifyOwner: (input) =>
+                notifyOwnerByPush(
+                  {
+                    apns,
+                    owner: async () => owner,
+                    devices: {
+                      listActive: async () => [
+                        { token: 'fictional-device', environment: 'sandbox' },
+                      ],
+                      invalidate: async () => {},
+                    },
+                    notificationOutbox: persistence.notificationOutbox,
+                  },
+                  input,
+                ),
+            },
+            { agentId, now: clock },
+          );
+          expect(deliveredCommitment).toMatchObject({ delivered: 'commitment-due', pinged: true });
+          expect(payloads).toHaveLength(1);
+          const [serialized] = payloads;
+          if (!serialized) throw new Error('Missing commitment push');
+          const push = JSON.parse(serialized);
+          expect(push).toMatchObject({
+            aps: { category: 'ASSISTANT_UPDATE' },
+            route: 'chat',
+            agentId,
+            conversationId: expect.any(String),
+            commitmentMessageId: expect.any(String),
+            commitmentId: commitment.id,
+            commitmentDueAt: dueAt.toISOString(),
+          });
+          expect(push.messageId).toBeUndefined();
+          const commitmentParts = await readMessageParts(push.commitmentMessageId);
+          expect(commitmentParts).toContainEqual(
+            expect.objectContaining({
+              type: 'data-card',
+              data: expect.objectContaining({
+                id: commitmentDueMomentKey(commitment.id, dueAt),
+                title: commitment.title,
+              }),
+            }),
+          );
+
+          const target = { agentId, id: commitment.id, dueAt: dueAt.toISOString() };
+          const readCommitment = async () => {
+            if (store) {
+              const saved = (await store.doc('commitments', commitment.id).get()).data();
+              return saved ? decodeRecord<Records['commitments']>(saved) : undefined;
+            }
+            return (
+              await db.select().from(commitments).where(eq(commitments.id, commitment.id))
+            )[0];
+          };
+          expect(matchesCommitmentDueOccurrence(await readCommitment(), target)).toBe(true);
+          expect(
+            matchesCommitmentDueOccurrence(await readCommitment(), {
+              ...target,
+              agentId: randomUUID(),
+            }),
+          ).toBe(false);
+          const changedDueAt = new Date('2026-12-20T20:30:00.000Z');
+          if (store) await store.doc('commitments', commitment.id).update({ dueAt: changedDueAt });
+          else
+            await db
+              .update(commitments)
+              .set({ dueAt: changedDueAt })
+              .where(eq(commitments.id, commitment.id));
+          expect(matchesCommitmentDueOccurrence(await readCommitment(), target)).toBe(false);
+          const closed = { dueAt, status: 'resolved' as const, resolvedAt: clock };
+          if (store) await store.doc('commitments', commitment.id).update(closed);
+          else await db.update(commitments).set(closed).where(eq(commitments.id, commitment.id));
+          expect(matchesCommitmentDueOccurrence(await readCommitment(), target)).toBe(false);
+          expect(await readMessageParts(push.commitmentMessageId)).toEqual(commitmentParts);
+
+          const evidenceDirectory = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+          if (evidenceDirectory) {
+            writeFileSync(join(evidenceDirectory, `${driver}-commitment.apns`), serialized);
+            writeFileSync(
+              join(evidenceDirectory, `${driver}-commitment-parts.json`),
+              JSON.stringify(commitmentParts),
+            );
+          }
 
           const scored = scores();
           expect(scored.filter(({ passed, id }) => !passed && id !== billLeadCase)).toEqual([]);

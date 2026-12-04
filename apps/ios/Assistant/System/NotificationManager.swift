@@ -4,11 +4,19 @@ import UIKit
 
 /// A notification is navigation intent, never authority to access a thread.
 /// The model verifies the owner and loads its destination through the server.
+struct CommitmentNotificationOccurrence: Equatable, Sendable {
+    let id: String
+    let dueAt: String
+
+    var cardKey: String { "commitment-due:\(id):\(dueAt)" }
+}
+
 struct AssistantNotificationDestination: Equatable, Sendable {
     let route: AssistantRoute
     let agentID: String?
     let conversationID: String?
     let messageID: String?
+    let commitmentOccurrence: CommitmentNotificationOccurrence?
 
     init?(userInfo: [AnyHashable: Any]) {
         guard let rawRoute = userInfo["route"] as? String,
@@ -21,6 +29,19 @@ struct AssistantNotificationDestination: Equatable, Sendable {
             agentID = nil
         }
         conversationID = Self.uuid(userInfo["conversationId"])
+        if userInfo["commitmentMessageId"] != nil || userInfo["commitmentId"] != nil
+            || userInfo["commitmentDueAt"] != nil {
+            guard route == .chat, agentID != nil, conversationID != nil, userInfo["messageId"] == nil,
+                  let message = Self.uuid(userInfo["commitmentMessageId"]),
+                  let commitment = Self.uuid(userInfo["commitmentId"]),
+                  let dueAt = userInfo["commitmentDueAt"] as? String,
+                  dueAt.range(of: #"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z\z"#,
+                              options: .regularExpression) != nil else { return nil }
+            messageID = message
+            commitmentOccurrence = CommitmentNotificationOccurrence(id: commitment, dueAt: dueAt)
+            return
+        }
+        commitmentOccurrence = nil
         if let value = userInfo["messageId"] {
             guard route == .chat, agentID != nil, conversationID != nil,
                   let id = Self.uuid(value) else { return nil }

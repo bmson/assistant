@@ -199,6 +199,7 @@ import {
   anomalies,
   assertPostgresInstallationOwner,
   assertPostgresRestoreRehearsalReadOnly,
+  commitments,
   createDb,
   createPostgresApplicationChatPersistence,
   createPostgresAuditInvestigationRepository,
@@ -266,6 +267,7 @@ import {
   createFirestoreWeeklyCarePlanRepository,
   createFirestoreWeeklySignalCollection,
   createInstallationStore,
+  decodeRecord,
   FirestoreActiveJobLookup,
   FirestoreApplicationChatPersistence,
   FirestoreAuditInvestigationRepository,
@@ -310,10 +312,12 @@ import { FirestoreSkillLibraryRepository } from '@assistant/firestore/skill-libr
 import {
   allowsManualMcpCredential,
   embeddingSpaceIdentityKey,
+  matchesCommitmentDueOccurrence,
   POSTGRES_EMBEDDING_DIMENSIONS,
   type PulseKindChanges,
   type QuietHoursWindow,
   type RecallSurfacingRepository,
+  type Records,
   type SelfRepairRepository,
   validateEmbedding,
 } from '@assistant/persistence';
@@ -1365,7 +1369,7 @@ function createApplication(options: { profileMemory?: ProfileMemoryCommandPersis
     ) => listChatHistory(db, archived, observeStage, observePostgresAgentResolutionStage),
     getChatConversation: (
       conversationId: string,
-      input: { taskId?: string; cursor?: string; messageId?: string },
+      input: Parameters<typeof getChatConversationView>[2],
     ) => getChatConversationView(db, conversationId, input),
     getChatUpdates: (input: {
       conversationId: string;
@@ -2267,7 +2271,7 @@ function createFirestoreChatApplication() {
     ) => listChatHistory(chat, archived, observeStage),
     getChatConversation: (
       conversationId: string,
-      input: { taskId?: string; cursor?: string; messageId?: string },
+      input: Parameters<typeof getChatConversationView>[2],
     ) => getChatConversationView(chatReads, conversationId, input),
     cancelChatTurn: (input: { conversationId: string; clientOperationId: string }) =>
       cancelChatTurn(chat, input),
@@ -2324,6 +2328,34 @@ function getFirestoreChatApplication() {
 
 export function embedFirestoreSkillText(text: string): Promise<number[]> {
   return getFirestoreChatApplication().embedSkillText(text);
+}
+
+/** Owner and saved due occurrence are checked independently of the notification. */
+export async function hasCurrentCommitmentDueOccurrence(target: {
+  agentId: string;
+  id: string;
+  dueAt: string;
+}): Promise<boolean> {
+  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
+    const saved = await getFirestoreInstallationStore().doc('commitments', target.id).get();
+    const row = saved.data();
+    return matchesCommitmentDueOccurrence(
+      row ? decodeRecord<Records['commitments']>(row) : undefined,
+      target,
+    );
+  }
+  const [row] = await getDb()
+    .select({
+      id: commitments.id,
+      agentId: commitments.agentId,
+      dueAt: commitments.dueAt,
+      resolvedAt: commitments.resolvedAt,
+      status: commitments.status,
+    })
+    .from(commitments)
+    .where(and(eq(commitments.id, target.id), eq(commitments.agentId, target.agentId)))
+    .limit(1);
+  return matchesCommitmentDueOccurrence(row, target);
 }
 
 export function getChatApplication() {
