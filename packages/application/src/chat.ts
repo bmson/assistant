@@ -407,6 +407,7 @@ async function projectPrivateGiftCards(
       const existing = persistedParts(row) as Array<{
         type?: unknown;
         data?: Record<string, unknown>;
+        birthdayGiftPlan?: boolean;
       } | null>;
       const ideas = existing.filter((part) => part?.type === birthdayGiftPartType);
       const arrivals = existing.filter((part) => part?.type === giftThankYouPartType);
@@ -468,7 +469,10 @@ async function projectPrivateGiftCards(
             ? { ...part, data: { ...part.data, sections: [...part.data.sections, ...sections] } }
             : part,
         );
-      } else if (!row.text.trim()) {
+      } else {
+        parts = parts.filter((part) => part?.birthdayGiftPlan !== true);
+      }
+      if (!idea && !row.text.trim()) {
         parts = parts.filter(
           (part) =>
             part?.type !== 'text' &&

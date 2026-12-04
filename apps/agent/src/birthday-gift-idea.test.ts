@@ -8,6 +8,7 @@ import {
   reviewFamilyOccasions,
 } from '@assistant/application/profile';
 import { runBriefing } from '@assistant/core';
+import { listSituationPacks } from '@assistant/core/situations';
 import { maybeFireWakeBrief, runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
   agents,
@@ -25,6 +26,7 @@ import {
   readPostgresSavedBriefing,
   schedules,
   setPostgresSchoolDeadlinePreference,
+  suggestions,
   tasks,
 } from '@assistant/db';
 import {
@@ -35,6 +37,9 @@ import {
   FirestoreProfileOccasionCommandRepository,
   FirestoreProfilePeopleReadRepository,
   FirestoreScheduleRepository,
+  FirestoreSituationPackReadRepository,
+  FirestoreSituationToolRepository,
+  FirestoreSuggestionDecisionRepository,
   readFirestoreSavedBriefing,
   setFirestoreSchoolDeadlinePreference,
 } from '@assistant/firestore';
@@ -46,8 +51,11 @@ import {
   parseBirthdayGiftReference,
   type Records,
 } from '@assistant/persistence';
+import { registerSituationTools, ToolDispatcher, ToolRegistry } from '@assistant/tools';
 import { and, eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
+import { acceptedBirthdayGiftPlanKey } from '../../../packages/core/src/workflow/accepted-suggestion-intent.js';
+import { acceptSuggestion } from '../../../packages/core/src/workflow/suggestions.js';
 import { decodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
@@ -310,7 +318,133 @@ for (const driver of ['postgres', 'firestore'] as const) {
           const message = view?.messages.find(({ id }) => id === publication.messageId);
           expect(JSON.stringify(message)).toContain(`${expected.idea} for ${expected.person}`);
           expect(JSON.stringify(message)).not.toContain(reference.contentHash);
-          return { publication, key, reference, message, savedParts };
+          const proposals = savedParts.filter(
+            (part) => part.type === 'suggestion' && part.birthdayGiftPlan === true,
+          );
+          expect(proposals).toHaveLength(1);
+          expect(proposals[0]).toMatchObject({ summary: 'Plan this birthday gift' });
+          expect(JSON.stringify(message)).toContain('Plan this birthday gift');
+          expect(await chat.getConversation(randomUUID(), publication.conversationId)).toBeNull();
+          return { publication, key, reference, message, savedParts, proposal: proposals[0] };
+        };
+        const packs = () =>
+          store
+            ? new FirestoreSituationPackReadRepository(store).list(ownerId)
+            : listSituationPacks(db, ownerId);
+        const parkPack = async (
+          proposal: { suggestionId?: unknown; proposedAction?: unknown } | undefined,
+        ) => {
+          const runtime = makeRuntime();
+          if (
+            typeof proposal?.suggestionId !== 'string' ||
+            typeof proposal.proposedAction !== 'string'
+          )
+            throw new Error('Saved gift planning proposal missing');
+          const json = /with exactly these arguments: (\{.*\})\. Create only/u.exec(
+            proposal.proposedAction,
+          )?.[1];
+          if (!json) throw new Error('Exact proposal arguments missing');
+          const accepted = store
+            ? await new FirestoreSuggestionDecisionRepository(store, ownerId).decide(
+                proposal.suggestionId,
+                'accepted',
+                now,
+              )
+            : await acceptSuggestion(db, proposal.suggestionId, { now });
+          expect(accepted).toMatchObject({ ok: true, taskId: expect.any(String) });
+          if (!accepted.ok || !accepted.taskId) throw new Error('Proposal was not accepted');
+          const queued = await runtime.tasks.getTask(accepted.taskId);
+          if (!queued) throw new Error('No accepted proposal task');
+          const task = await runtime.tasks.claim(queued.id, queued.queueGeneration);
+          if (!task) throw new Error('No active accepted proposal task');
+          const registry = registerSituationTools(
+            new ToolRegistry(),
+            store ? new FirestoreSituationToolRepository(store, ownerId) : undefined,
+          );
+          const dispatcher = new ToolDispatcher(
+            db,
+            registry,
+            runtime.toolExecution,
+            runtime.costs,
+            runtime.approvals,
+            runtime.approvalPolicies,
+          );
+          const context = {
+            taskId: task.id,
+            agentId: ownerId,
+            trust: 'owner' as const,
+            tainted: true,
+            conversationId: task.conversationId ?? undefined,
+            db,
+            now: () => now,
+            signal: new AbortController().signal,
+            log: async () => {},
+          };
+          const suggestionId = proposal.suggestionId;
+          const savedProposal = runtime.suggestions
+            ? await runtime.suggestions.acceptedForTask({
+                agentId: ownerId,
+                suggestionId,
+                taskId: task.id,
+              })
+            : ((
+                await db
+                  .select()
+                  .from(suggestions)
+                  .where(and(eq(suggestions.id, suggestionId), eq(suggestions.agentId, ownerId)))
+              )[0] ?? null);
+          const acceptedBirthdayGiftPlan = acceptedBirthdayGiftPlanKey({
+            task,
+            proposal: savedProposal,
+          });
+          if (!acceptedBirthdayGiftPlan) throw new Error('No canonical birthday plan authority');
+          const forged = await dispatcher.dispatch({
+            task,
+            step: 1,
+            toolName: 'situations.change',
+            modelToolCallId: randomUUID(),
+            args: { action: 'create', title: 'Unrelated pack', creationKey: 'unrelated-pack' },
+            ctx: { ...context, acceptedBirthdayGiftPlan },
+            provenance: { plannerVersion: 1, promptVersion: 1, model: 'synthetic/no-provider' },
+          });
+          expect(forged).toMatchObject({ kind: 'rejected' });
+          const modelToolCallId = randomUUID();
+          const parked = await dispatcher.dispatch({
+            task,
+            step: 1,
+            toolName: 'situations.change',
+            modelToolCallId,
+            args: JSON.parse(json),
+            ctx: { ...context, acceptedBirthdayGiftPlan },
+            provenance: { plannerVersion: 1, promptVersion: 1, model: 'synthetic/no-provider' },
+          });
+          if (parked.kind !== 'awaiting_approval')
+            throw new Error(`Expected owner approval: ${JSON.stringify(parked)}`);
+          expect(
+            await runtime.tasks.parkForApproval(task, {}, [
+              {
+                approvalId: parked.approvalId,
+                dbToolCallId: parked.toolCallId,
+                toolCallId: modelToolCallId,
+                toolName: 'situations.change',
+              },
+            ]),
+          ).toBe(true);
+          const approve = async () => {
+            expect(
+              await runtime.approvals.resolve({
+                approvalId: parked.approvalId,
+                decision: 'approved',
+                via: 'web',
+                expectedAgentId: ownerId,
+              }),
+            ).toMatchObject({ ok: true });
+            const woke = await runtime.tasks.getTask(task.id);
+            if (!woke || !(await runtime.tasks.claim(task.id, woke.queueGeneration)))
+              throw new Error('Approved proposal was not reclaimed');
+            return dispatcher.executeApproved(parked.toolCallId, context);
+          };
+          return { approve, retry: () => dispatcher.executeApproved(parked.toolCallId, context) };
         };
         const quiet = async (day: string) =>
           expect((await run(await fire(day))).outcome?.kind).toBe('quiet');
@@ -374,6 +508,26 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(await runScheduleBatch(repo, zone, { now })).toEqual([]);
         expect(phone).not.toHaveBeenCalled();
         expect(draft).not.toHaveBeenCalled();
+        const artPlan = await parkPack(artSaved.proposal);
+        expect(await packs()).toEqual([]);
+        const approved = await artPlan.approve();
+        expect(approved).toMatchObject({
+          kind: 'executed',
+          result: { ok: true, packId: expect.any(String) },
+        });
+        expect(await artPlan.retry()).toEqual(approved);
+        expect(await packs()).toEqual([
+          expect.objectContaining({
+            title: 'Birthday gift plan · Avery Fixture',
+            data: expect.objectContaining({
+              items: [
+                expect.objectContaining({ title: 'Confirmed birthday', details: '2031-12-15' }),
+                expect.objectContaining({ title: 'Gift idea', details: 'A small watercolor set' }),
+                expect.objectContaining({ title: 'Check budget and delivery' }),
+              ],
+            }),
+          }),
+        ]);
         await setBirthday(art.id, { day: 16 });
         await quiet('2031-11-25');
         await setBirthday(art.id, { day: 15 });
@@ -474,6 +628,20 @@ for (const driver of ['postgres', 'firestore'] as const) {
               2,
             ),
           );
+        const birdPlan = await parkPack(birds.proposal);
+        expect(await packs()).toHaveLength(1);
+        const lateOptOut = await note(bird.contactId, 'For 2032, no gifts.');
+        const withdrawn = await getChatConversationView(chat, birds.publication.conversationId, {
+          now,
+        });
+        expect(
+          JSON.stringify(
+            withdrawn?.messages.find(({ id }) => id === birds.publication.messageId) ?? {},
+          ),
+        ).not.toContain('Plan this birthday gift');
+        expect(await birdPlan.approve()).toMatchObject({ kind: 'executed', result: { ok: false } });
+        expect(await packs()).toHaveLength(1);
+        await editor.forgetMemory(lateOptOut);
         const nextYear = await fire('2032-12-20');
         expect(phone).not.toHaveBeenCalled();
         expect(draft).not.toHaveBeenCalled();

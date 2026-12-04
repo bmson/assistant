@@ -16,6 +16,7 @@ export {
 export {
   lockPostgresBirthdayGiftPreferences,
   readPostgresBirthdayGift,
+  readPostgresBirthdayGiftForPlan,
 } from './birthday-gift-idea.js';
 export { readPostgresBriefingHealth, readPostgresSavedBriefing } from './briefing-watchdog.js';
 export { resumePostgresBudgetWakes, updatePostgresBudgetCaps } from './budget-caps-repository.js';
