@@ -14,6 +14,7 @@ struct MobileScreenState {
     var modelProviders: ModelProviderSettings?
     var savedCards: [SavedCardRecord] = []
     var commitments: [Commitment]?
+    var closedCommitments: [Commitment] = []
     var memoryLibraries: [MemoryLibraryQuery: MemoryLibraryResponse] = [:]
     var voiceProfile: VoiceProfileResponse?
 }
@@ -30,6 +31,7 @@ final class MobileScreenProjection {
     var modelProviders: ModelProviderSettings?
     var savedCards: [SavedCardRecord] = []
     var commitments: [Commitment]?
+    var closedCommitments: [Commitment] = []
     var memoryLibraries: [MemoryLibraryQuery: MemoryLibraryResponse] = [:]
     var voiceProfile: VoiceProfileResponse?
 }
@@ -253,7 +255,10 @@ final class OptimisticEditStore {
         if resources == nil || resources!.contains(.people) { visible.people = state.people }
         if resources == nil || resources!.contains(.providers) { visible.modelProviders = state.modelProviders }
         if resources == nil || resources!.contains(.cards) { visible.savedCards = state.savedCards }
-        if resources == nil || resources!.contains(.commitments) { visible.commitments = state.commitments }
+        if resources == nil || resources!.contains(.commitments) {
+            visible.commitments = state.commitments
+            visible.closedCommitments = state.closedCommitments
+        }
         if resources == nil || resources!.contains(.voiceProfile) { visible.voiceProfile = state.voiceProfile }
         if resources == nil || resources!.contains(.personCaches) || resources!.contains(where: { if case .person = $0 { return true }; return false }) {
             visible.personProfiles = state.personProfiles
