@@ -106,6 +106,8 @@ export interface ToolContextLike {
   };
   taskId: string;
   taskLeaseToken?: string | null;
+  /** Server-derived creation key for one accepted, saved birthday proposal. */
+  acceptedBirthdayGiftPlan?: string;
   agentId: string;
   conversationId?: string;
   /** Text from the persisted admission of a direct owner dashboard chat turn. */

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   admittedBillEmailEvidence,
   emailIngestReadable,
+  PULSE_TRIP_PROPOSAL_HISTORY_LIMIT,
   type PulseRenewalRecheck,
   type PulseRepository,
   practiceChangeFromMail,
@@ -9,6 +10,8 @@ import {
   pulseBillDueThrough,
   pulseDailyCap,
   RENEWAL_LEDGER_LIMIT,
+  tripPackMayPublish,
+  tripPackMomentKey,
   validatePulseNotice,
 } from '@assistant/persistence';
 import { and, count, eq, gte, isNull, sql } from 'drizzle-orm';
@@ -25,6 +28,7 @@ import {
   proactiveMoments,
   securityIncidentAttention,
   securityIncidents,
+  situationPacks,
   suggestions,
   tasks,
 } from './schema.js';
@@ -126,6 +130,45 @@ export function createPostgresPulseAdmissionRepository(
             !['confirmed', 'rescheduled'].includes(current.lifecycle)
           )
             return { status: 'stale-source' as const };
+          const proposal = input.suggestion;
+          if (!proposal) throw new Error('Missing trip proposal');
+          const [saved] = await tx
+            .select({ id: situationPacks.id })
+            .from(situationPacks)
+            .where(
+              and(
+                eq(situationPacks.agentId, input.agentId),
+                eq(situationPacks.creationKey, tripPackMomentKey(source.bookingKey)),
+              ),
+            )
+            .limit(1);
+          const history = await tx
+            .select({
+              status: suggestions.status,
+              bookingVersion: suggestions.bookingVersion,
+              expiresAt: suggestions.expiresAt,
+            })
+            .from(suggestions)
+            .where(
+              and(
+                eq(suggestions.agentId, input.agentId),
+                eq(suggestions.bookingKey, source.bookingKey),
+                eq(suggestions.origin, 'trip-pack'),
+              ),
+            )
+            .limit(PULSE_TRIP_PROPOSAL_HISTORY_LIMIT + 1);
+          if (
+            saved ||
+            !tripPackMayPublish(
+              {
+                lifecycle: current.lifecycle,
+                version: source.version,
+                departure: proposal.expiresAt,
+              },
+              history,
+            )
+          )
+            return { status: 'already-said' as const };
         }
         if (input.emailSource) {
           const source = input.emailSource;
