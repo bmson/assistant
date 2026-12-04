@@ -16,6 +16,7 @@ import type {
 } from '@assistant/persistence';
 import {
   admittedSchoolDeadlineDate,
+  bindGiftArrivalContact,
   emailBookingKey,
   emailBookingObservationIsNewer,
   emailBookingOccurrenceId,
@@ -33,6 +34,7 @@ import {
   planInvitationResponse,
   planSchoolDeadlineAdmission,
   prepareDeliverySignal,
+  prepareGiftArrivalEvidence,
   prepareInvitationObservation,
   prepareRenewalSignal,
   prepareSchoolDeadline,
@@ -42,6 +44,7 @@ import {
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, not, or, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { emailIngestReadableSql } from './email-ingest-readiness.js';
+import { findPostgresGiftContact } from './gift-arrival-source.js';
 import {
   lockPostgresPrivacyObservationFence,
   postgresPrivacyObservationFence,
@@ -2557,6 +2560,28 @@ export function createPostgresEmailSyncRepository(
                 .set({ record: change.close })
                 .where(and(eq(signals.agentId, input.agentId), eq(signals.id, change.close.id)));
           }
+        }
+        const giftEvidence =
+          sourceKind === 'message'
+            ? prepareGiftArrivalEvidence(
+                signalSource,
+                sourceText,
+                sourceId,
+                input.giftArrivalOwnerEmail,
+              )
+            : null;
+        if (giftEvidence) {
+          const [owner] = await txDb
+            .select({ email: agents.email })
+            .from(agents)
+            .where(eq(agents.id, input.agentId))
+            .for('share');
+          const contact =
+            owner?.email.toLowerCase() === giftEvidence.mailbox
+              ? await findPostgresGiftContact(txDb, giftEvidence.contactEmail)
+              : null;
+          const gift = contact && bindGiftArrivalContact(giftEvidence, contact.id);
+          if (gift) await txDb.insert(signals).values({ ...gift, record: gift });
         }
         const renewal =
           sourceKind === 'message'

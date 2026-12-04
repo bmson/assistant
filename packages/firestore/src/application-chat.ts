@@ -6,6 +6,7 @@ import type {
   ApplicationChatMessage,
   ApplicationChatPersistence,
   BirthdayGiftReference,
+  GiftThankYouReference,
   Records,
   TaskLease,
 } from '@assistant/persistence';
@@ -39,6 +40,7 @@ import { type Query, type QueryDocumentSnapshot, Timestamp } from '@google-cloud
 import { resolveFirestoreBirthdayGift } from './birthday-gift-idea.js';
 import { conversationDocument } from './conversation-document.js';
 import { FirestoreExecutionEvidenceRepository } from './execution-evidence.js';
+import { resolveFirestoreGiftThankYou } from './gift-thank-you.js';
 import { assertFirestoreInstallationOwner } from './installation-owner.js';
 import { createWakeIntent } from './outbox.js';
 import {
@@ -212,6 +214,17 @@ export class FirestoreApplicationChatPersistence implements ApplicationChatPersi
     readonly store: InstallationStore,
     private readonly configuredAgentId?: string,
   ) {}
+
+  async resolveGiftThankYou(
+    agentId: string,
+    messageId: string,
+    reference: GiftThankYouReference,
+    now: Date,
+  ) {
+    if ((await assertFirestoreInstallationOwner(this.store, this.configuredAgentId)) !== agentId)
+      return null;
+    return resolveFirestoreGiftThankYou(this.store, agentId, messageId, reference, now);
+  }
 
   async resolveBirthdayGift(
     agentId: string,

@@ -22,6 +22,7 @@ import {
   postgresPrivacyObservationFence,
   proactiveMoments,
   readPostgresBirthdayGift,
+  readPostgresGiftThankYou,
   readPostgresGroundedBillNomination,
   readPostgresInvitationReminder,
   readPostgresSavedBriefing,
@@ -55,6 +56,9 @@ import {
   eveningScheduleIsCurrent,
   eveningSourceIds,
   giftLocalDay,
+  giftThankYouIsDue,
+  giftThankYouPart,
+  giftThankYouReceiptKeys,
   groundedBillMorning,
   householdHandoffAction,
   householdHandoffNoticePart,
@@ -772,7 +776,8 @@ export async function postOwnerNoticeWithDecisionFence(
   const db = store as Db;
   const publication = db.transaction<OwnerNoticeDecisionFenceResult>(async (tx) => {
     const gift = input.birthdayGift;
-    if (gift) await lockPostgresBirthdayGiftPreferences(tx);
+    const thanks = input.giftThankYou;
+    if (gift || thanks) await lockPostgresBirthdayGiftPreferences(tx);
     const currentFence = await lockPostgresPrivacyObservationFence(tx, input.agentId);
     if (currentFence !== input.observationFence)
       throw new Error('Privacy erasure changed during owner notice composition');
@@ -1181,6 +1186,9 @@ export async function postOwnerNoticeWithDecisionFence(
     const verifiedGift = gift
       ? await readPostgresBirthdayGift(tx, input.agentId, gift, new Date())
       : null;
+    const verifiedThanks = thanks
+      ? await readPostgresGiftThankYou(tx, input.agentId, new Date(), thanks)
+      : null;
     const publicationNow = new Date();
     const inactiveSchool =
       school && schoolEvidence
@@ -1190,6 +1198,9 @@ export async function postOwnerNoticeWithDecisionFence(
       if (deliveredSchool.some(({ key }) => key === schoolDeadlineMomentKey(item)))
         inactiveSchool.push(item.ingestId);
     }
+    const inactiveGiftThankYou =
+      thanks &&
+      (!verifiedThanks || !giftThankYouIsDue(thanks, publicationNow, verifiedThanks.timeZone));
     const inactiveBirthdayGift =
       gift && (!verifiedGift || !sameBirthdayGift(verifiedGift.reference, gift));
     if (
@@ -1212,12 +1223,14 @@ export async function postOwnerNoticeWithDecisionFence(
       inactiveMorningCommitmentIds.length ||
       inactiveBirthdayGift ||
       inactiveGroundedBill ||
-      inactiveInvitationReminderKeys.length
+      inactiveInvitationReminderKeys.length ||
+      inactiveGiftThankYou
     )
       return {
         status: 'stale',
         ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
         ...(inactiveInvitationReminderKeys.length ? { inactiveInvitationReminderKeys } : {}),
+        ...(inactiveGiftThankYou ? { inactiveGiftThankYou: true } : {}),
         inactiveSuggestionSourceRefs,
         inactiveSchoolDeadlineIds: inactiveSchool,
         inactiveSecurityIncidents,
@@ -1258,11 +1271,14 @@ export async function postOwnerNoticeWithDecisionFence(
       nextCivilDay(ownerLocalDay(input.evening.timeZone, writeAt)) !== input.evening.tomorrow
         ? input.evening.delivery.momentKey
         : null;
-    if (giftExpired || expiredInvitationKeys.length || expiredEveningDelivery)
+    const thanksExpired =
+      thanks && verifiedThanks && !giftThankYouIsDue(thanks, writeAt, verifiedThanks.timeZone);
+    if (giftExpired || thanksExpired || expiredInvitationKeys.length || expiredEveningDelivery)
       throw new BriefingPublicationExpired({
         status: 'stale',
         inactiveSuggestionSourceRefs: [],
         inactiveSecurityIncidents: [],
+        ...(thanksExpired ? { inactiveGiftThankYou: true } : {}),
         ...(giftExpired ? { inactiveBirthdayGift: true } : {}),
         ...(expiredEveningDelivery ? { inactiveDeliveryKeys: [expiredEveningDelivery] } : {}),
         ...(expiredInvitationKeys.length
@@ -1283,6 +1299,7 @@ export async function postOwnerNoticeWithDecisionFence(
         { type: 'text', text: input.text },
         ...(input.extraParts ?? []),
         ...(gift ? [birthdayGiftPart(gift)] : []),
+        ...(thanks ? [giftThankYouPart(thanks)] : []),
         ...(handoff && createdHandoff
           ? [householdHandoffNoticePart(handoff, createdHandoff.id)]
           : []),
@@ -1307,6 +1324,14 @@ export async function postOwnerNoticeWithDecisionFence(
         })),
       );
     }
+    if (thanks)
+      await tx.insert(maintenanceCursors).values(
+        giftThankYouReceiptKeys(input.agentId, thanks).map((name) => ({
+          name,
+          cursor: message.id,
+          updatedAt: writeAt,
+        })),
+      );
     for (const candidate of securityIncidentsToCheck) {
       const accepted = await tx
         .update(securityIncidentAttention)

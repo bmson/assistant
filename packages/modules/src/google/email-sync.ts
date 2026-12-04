@@ -1509,7 +1509,7 @@ interface DirectIngestInput {
   lease?: EmailSyncLease;
 }
 
-function soleInvitationHeader(message: GmailMessage, header: string): string {
+function soleGmailHeader(message: GmailMessage, header: string): string {
   const matches = message.payload?.headers?.filter(({ name }) => name.toLowerCase() === header);
   return matches?.length === 1 ? (matches[0]?.value ?? '') : '';
 }
@@ -1584,13 +1584,12 @@ export async function checkCurrentInvitationResponse(
     )
       return unknown;
     const from = (message: GmailMessage) =>
-      singleInvitationAddress(soleInvitationHeader(message, 'from'));
-    const to = (message: GmailMessage) =>
-      singleInvitationAddress(soleInvitationHeader(message, 'to'));
+      singleInvitationAddress(soleGmailHeader(message, 'from'));
+    const to = (message: GmailMessage) => singleInvitationAddress(soleGmailHeader(message, 'to'));
     const unusable = (message: GmailMessage) =>
       message.labelIds?.some((label) => ['TRASH', 'SPAM', 'DRAFT'].includes(label));
     const sources = messages.filter(
-      (message) => soleInvitationHeader(message, 'message-id') === invitation.sourceMessageId,
+      (message) => soleGmailHeader(message, 'message-id') === invitation.sourceMessageId,
     );
     const source = sources.length === 1 ? sources[0] : null;
     const received = Date.parse(invitation.sourceReceivedAt);
@@ -1602,7 +1601,7 @@ export async function checkCurrentInvitationResponse(
       to(source) !== invitation.recipient ||
       unusable(source) ||
       source.labelIds?.includes('SENT') ||
-      (soleInvitationHeader(source, 'in-reply-to') || null) !== invitation.inReplyTo ||
+      (soleGmailHeader(source, 'in-reply-to') || null) !== invitation.inReplyTo ||
       messages.some(
         (message) =>
           message.id !== source.id &&
@@ -1620,7 +1619,7 @@ export async function checkCurrentInvitationResponse(
           !unusable(message) &&
           from(message) === invitation.recipient &&
           to(message) === invitation.organizer &&
-          soleInvitationHeader(message, 'in-reply-to') === invitation.sourceMessageId &&
+          soleGmailHeader(message, 'in-reply-to') === invitation.sourceMessageId &&
           (gmailReceivedAt(message)?.getTime() ?? 0) > received,
       )
       .sort((a, b) => (gmailReceivedAt(b)?.getTime() ?? 0) - (gmailReceivedAt(a)?.getTime() ?? 0));
@@ -1633,7 +1632,7 @@ export async function checkCurrentInvitationResponse(
       return unknown;
     let reply: InvitationResponseReply | null = null;
     if (candidate) {
-      const id = invitationMessageId(soleInvitationHeader(candidate, 'message-id'));
+      const id = invitationMessageId(soleGmailHeader(candidate, 'message-id'));
       const full = await read<GmailMessage>(
         `${GMAIL}/messages/${candidate.id}?format=full&fields=id,threadId,internalDate,labelIds,payload`,
       );
@@ -1646,8 +1645,8 @@ export async function checkCurrentInvitationResponse(
         !full.labelIds?.includes('SENT') ||
         from(full) !== invitation.recipient ||
         to(full) !== invitation.organizer ||
-        soleInvitationHeader(full, 'message-id') !== id ||
-        soleInvitationHeader(full, 'in-reply-to') !== invitation.sourceMessageId
+        soleGmailHeader(full, 'message-id') !== id ||
+        soleGmailHeader(full, 'in-reply-to') !== invitation.sourceMessageId
       )
         return unknown;
       const body = extractGmailText(full.payload);
@@ -1705,9 +1704,9 @@ async function readInvitationAdmission(
   mailbox: string,
   contentTrust: Trust,
 ): Promise<InvitationAdmission | undefined> {
-  const recipient = singleInvitationAddress(soleInvitationHeader(input.message, 'to'));
-  const organizer = singleInvitationAddress(soleInvitationHeader(input.message, 'from'));
-  const sourceRfcId = invitationMessageId(soleInvitationHeader(input.message, 'message-id'));
+  const recipient = singleInvitationAddress(soleGmailHeader(input.message, 'to'));
+  const organizer = singleInvitationAddress(soleGmailHeader(input.message, 'from'));
+  const sourceRfcId = invitationMessageId(soleGmailHeader(input.message, 'message-id'));
   const threadId = input.message.threadId;
   const receivedAt = gmailReceivedAt(input.message);
   if (
@@ -1771,9 +1770,9 @@ async function readInvitationAdmission(
     if (
       !source ||
       gmailReceivedAt(source)?.getTime() !== receivedAt.getTime() ||
-      soleInvitationHeader(source, 'message-id') !== sourceRfcId ||
-      singleInvitationAddress(soleInvitationHeader(source, 'from')) !== organizer ||
-      singleInvitationAddress(soleInvitationHeader(source, 'to')) !== recipient ||
+      soleGmailHeader(source, 'message-id') !== sourceRfcId ||
+      singleInvitationAddress(soleGmailHeader(source, 'from')) !== organizer ||
+      singleInvitationAddress(soleGmailHeader(source, 'to')) !== recipient ||
       source.labelIds?.some((label) => ['TRASH', 'SPAM', 'DRAFT', 'SENT'].includes(label)) ||
       extractGmailText(source.payload) !== input.text
     )
@@ -1786,8 +1785,8 @@ async function readInvitationAdmission(
         (item) =>
           item.id !== source.id &&
           (gmailReceivedAt(item)?.getTime() ?? 0) >= receivedAt.getTime() &&
-          singleInvitationAddress(soleInvitationHeader(item, 'from')) === organizer &&
-          singleInvitationAddress(soleInvitationHeader(item, 'to')) === recipient,
+          singleInvitationAddress(soleGmailHeader(item, 'from')) === organizer &&
+          singleInvitationAddress(soleGmailHeader(item, 'to')) === recipient,
       )
     )
       return unknown;
@@ -1800,9 +1799,9 @@ async function readInvitationAdmission(
           at <= receivedAt ||
           !item.labelIds?.includes('SENT') ||
           item.labelIds.some((label) => ['TRASH', 'SPAM', 'DRAFT'].includes(label)) ||
-          singleInvitationAddress(soleInvitationHeader(item, 'from')) !== recipient ||
-          singleInvitationAddress(soleInvitationHeader(item, 'to')) !== organizer ||
-          soleInvitationHeader(item, 'in-reply-to') !== sourceRfcId
+          singleInvitationAddress(soleGmailHeader(item, 'from')) !== recipient ||
+          singleInvitationAddress(soleGmailHeader(item, 'to')) !== organizer ||
+          soleGmailHeader(item, 'in-reply-to') !== sourceRfcId
         )
           return [];
         return [{ item, at }];
@@ -1812,7 +1811,7 @@ async function readInvitationAdmission(
     if (!latest) return { recipient, inReplyTo, response: { complete: true, reply: null } };
     if (next?.at.getTime() === latest.at.getTime()) return unknown;
 
-    const rfcMessageId = invitationMessageId(soleInvitationHeader(latest.item, 'message-id'));
+    const rfcMessageId = invitationMessageId(soleGmailHeader(latest.item, 'message-id'));
     const body = extractGmailText(latest.item.payload);
     if (!rfcMessageId || body.length > 8000) return unknown;
     const provenance = emailContentProvenance(latest.item.payload, {
@@ -2187,6 +2186,14 @@ async function processDirectAdmission(
           gmailSenderAuthenticated(input.message.payload, input.from, 'dkim')
         ? ('school-dkim' as const)
         : null;
+  const giftArrivalOwnerEmail = deps.config.OWNER_EMAIL?.toLowerCase();
+  const giftArrivalAuthorized =
+    giftArrivalOwnerEmail === input.from &&
+    contentTrust === 'owner' &&
+    singleInvitationAddress(soleGmailHeader(input.message, 'from')) === input.from &&
+    singleInvitationAddress(soleGmailHeader(input.message, 'to')) === mailbox.email.toLowerCase() &&
+    invitationMessageId(soleGmailHeader(input.message, 'message-id')) === input.rfcMessageId &&
+    gmailSenderAuthenticated(input.message.payload, input.from, 'dkim');
   const invitation = await readInvitationAdmission(deps, input, mailbox.email, contentTrust);
   await input.lease?.assertCurrent();
   await assertOperationalReady(deps);
@@ -2236,6 +2243,7 @@ async function processDirectAdmission(
       preparedClassification: classification,
     },
     ...(invitation ? { invitation } : {}),
+    ...(giftArrivalAuthorized ? { giftArrivalOwnerEmail } : {}),
     observers: directObserverIdentities(deps),
     expectedPrivacyGeneration: input.observationFence,
     ...(input.lease ? { lease: input.lease } : {}),
