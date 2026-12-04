@@ -15,10 +15,12 @@ import type { OwnerCorrection } from './owner-memory-correction.js';
 import type { OwnerMemoryWriteWitness } from './owner-memory-write-witness.js';
 import type { OwnerCallActionGrantUsage } from './phone-call-owner-action-grant.js';
 import type { SavedPlaceRecord } from './saved-places.js';
+import type { SchoolRhythmRecord } from './school-rhythm.js';
 import type { Signal } from './signals.js';
 
 export interface Records {
   savedPlaces: SavedPlaceRecord;
+  schoolRhythms: { id: string; agentId: string; revision: string; record: SchoolRhythmRecord };
   householdHandoffs: HouseholdHandoffRecord;
   householdCalendarConsents: { agentId: string; state: unknown };
   signals: {

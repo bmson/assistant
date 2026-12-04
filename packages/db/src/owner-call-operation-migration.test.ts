@@ -335,22 +335,36 @@ beforeAll(async () => {
         .update(await readFile(join(folder, '0148_google_household_attribution.sql')))
         .digest('hex'),
     ).toBe(expectedAttributionHash);
-    expect(journal.entries.at(-2)).toMatchObject({
+    expect(journal.entries.at(-3)).toMatchObject({
       idx: 148,
       tag: '0148_google_household_attribution',
       when: expectedAttributionTime,
     });
 
-    const expectedFinalHash = 'da4c673462cd000abfc387a60774870e91c1d8adb21a2c5149ca14ac2fb0749d';
-    const expectedFinalTime = 1795719075266;
+    const expectedCalendarConsentHash =
+      'da4c673462cd000abfc387a60774870e91c1d8adb21a2c5149ca14ac2fb0749d';
+    const expectedCalendarConsentTime = 1795719075266;
     expect(
       createHash('sha256')
         .update(await readFile(join(folder, '0149_household_calendar_consents.sql')))
         .digest('hex'),
-    ).toBe(expectedFinalHash);
-    expect(journal.entries.at(-1)).toMatchObject({
+    ).toBe(expectedCalendarConsentHash);
+    expect(journal.entries.at(-2)).toMatchObject({
       idx: 149,
       tag: '0149_household_calendar_consents',
+      when: expectedCalendarConsentTime,
+    });
+
+    const expectedFinalHash = '31b6db0a103729d278dc14fce48c66ebb4a0c98f43cb58946534eda5467d587b';
+    const expectedFinalTime = 1795720739402;
+    expect(
+      createHash('sha256')
+        .update(await readFile(join(folder, '0150_school_rhythms.sql')))
+        .digest('hex'),
+    ).toBe(expectedFinalHash);
+    expect(journal.entries.at(-1)).toMatchObject({
+      idx: 150,
+      tag: '0150_school_rhythms',
       when: expectedFinalTime,
     });
     const [endpoint] = await client`
@@ -367,7 +381,12 @@ beforeAll(async () => {
       SELECT hash,created_at::text AS "createdAt"
       FROM drizzle.__drizzle_migrations ORDER BY id`;
     expect(ledgerBeforeRerun).toHaveLength(journal.entries.length);
-    expect(ledgerBeforeRerun.slice(-16).map(({ hash }) => hash)).toEqual([
+    expect(ledgerBeforeRerun.slice(-3)).toEqual([
+      { hash: expectedAttributionHash, createdAt: String(expectedAttributionTime) },
+      { hash: expectedCalendarConsentHash, createdAt: String(expectedCalendarConsentTime) },
+      { hash: expectedFinalHash, createdAt: String(expectedFinalTime) },
+    ]);
+    expect(ledgerBeforeRerun.slice(-17).map(({ hash }) => hash)).toEqual([
       expectedOwnerMemoryHash,
       expectedWitnessHash,
       expectedCalendarHash,
@@ -383,6 +402,7 @@ beforeAll(async () => {
       expectedHandoffHash,
       expectedFamilyOccasionHash,
       expectedAttributionHash,
+      expectedCalendarConsentHash,
       expectedFinalHash,
     ]);
     await client.end();

@@ -5,13 +5,13 @@
     "packages/config/src/index.ts": "a2d2f717ef977df53482ae184baefc1ed5eac971209255dc9f50894843b372b0",
     "apps/agent/src/deps.ts": "602220a573dd38926482738b12b74609572acfe43f323cb916a54592c632b501",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "03568171d82a0fa1b385320c49ecb8eea5550d2ec15e02d9d763c51ffc6b6175",
+    "apps/web/lib/server.ts": "39a0fb0e373fb98f17a6d88b47d7b014a129d396e54f08ec3fee1fc5f5a4c12e",
     "apps/web/proxy.ts": "ac717a9b48359805aa8f24269247234077358c10f0d2ae3d00ff31f6e0eeabdf",
-    "packages/db/drizzle/meta/_journal.json": "79c9841ebfa7a46e58d7cbeb51cfb0b97d9181d51d9157e30ae3e4869919954c",
-    "infra/gcp/release-contracts.json": "f3829d0ce7146e7041c1a70ac7000f7f3f684bd9530bfa198eb0089a29c5e245"
+    "packages/db/drizzle/meta/_journal.json": "e8fcca81516cdf95dee09f34a2efd712c771393937a377514f34a240c7b5f04b",
+    "infra/gcp/release-contracts.json": "6adf97616cbb1764bfa274851f075855d2616950a4d977de10017c95c8fa5d5c"
   },
-  "latestPostgresMigration": "0149_household_calendar_consents",
-  "postgresSchemaVersion": 149,
+  "latestPostgresMigration": "0150_school_rhythms",
+  "postgresSchemaVersion": 150,
   "releaseContracts": {
     "agent": {
       "apiContract": 3,
@@ -20,8 +20,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 149,
-        "max": 149
+        "min": 150,
+        "max": 150
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -32,8 +32,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 149,
-        "max": 149
+        "min": 150,
+        "max": 150
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -44,8 +44,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 149,
-        "max": 149
+        "min": 150,
+        "max": 150
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -56,8 +56,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 149,
-        "max": 149
+        "min": 150,
+        "max": 150
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -68,8 +68,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 149,
-        "max": 149
+        "min": 150,
+        "max": 150
       },
       "currentPostgresSchemaCompatible": true
     }
@@ -243,7 +243,7 @@
     },
     "apps/web/app/api/mobile/v1/connections/google-calendar/household/route.ts": {
       "methods": ["GET", "PUT"],
-      "sha256": "7774e83cd8e2f40907b1eb35bf6e3c9338fd3efe18244104911ccada7bbcffb7"
+      "sha256": "33b23fc8e367195ba8da8913fcb97918b5fcfa92a9c3e5acd9ff9dd11a0b20eb"
     },
     "apps/web/app/api/mobile/v1/connections/google-calendar/route.ts": {
       "methods": ["DELETE", "GET"],

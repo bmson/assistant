@@ -1051,6 +1051,13 @@
       "when": 1795719075266,
       "tag": "0149_household_calendar_consents",
       "breakpoints": true
+    },
+    {
+      "idx": 150,
+      "version": "7",
+      "when": 1795720739402,
+      "tag": "0150_school_rhythms",
+      "breakpoints": true
     }
   ]
 }

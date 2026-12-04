@@ -3851,3 +3851,16 @@ export const householdCalendarConsents = pgTable('household_calendar_consents', 
     .references(() => agents.id, { onDelete: 'cascade' }),
   state: jsonb('state').notNull(),
 });
+
+export const schoolRhythms = pgTable(
+  'school_rhythms',
+  {
+    id: text('id').primaryKey(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    revision: uuid('revision').notNull(),
+    record: jsonb('record').notNull(),
+  },
+  (t) => [index('school_rhythms_agent_idx').on(t.agentId)],
+);
