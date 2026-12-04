@@ -1842,6 +1842,23 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         try await get("api/mobile/v1/people/\(id)")
     }
 
+    func importContactBirthday(
+        personId: String, submission: ContactBirthdaySubmission, checking: Bool
+    ) async throws -> ContactBirthdayImportResult {
+        let url = configuration.baseURL.appending(path: "api/mobile/v1/memory/people/\(personId)/contact-birthday")
+        if checking {
+            let statusURL = url.appending(queryItems: [URLQueryItem(name: "operationId", value: submission.operationId)])
+            let response = try await perform(makeRequest(url: statusURL), as: ContactBirthdayImportResult.self)
+            guard response.outcome != .alreadySaved else { throw APIError.invalidResponse }
+            return response
+        }
+        var request = makeRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = try JSONEncoder().encode(submission)
+        return try await perform(request, as: ContactBirthdayImportResult.self)
+    }
+
     func personAgenda(id: String, anchor: Date, timeZone: String?) async throws -> PersonAgenda {
         var components = URLComponents(
             url: configuration.baseURL.appending(path: "api/mobile/v1/people/\(id)"),

@@ -6,7 +6,7 @@
     "apps/agent/src/deps.ts": "96781d69f07ca77f3bad139815451fb2d7673328a7416720585c3f08800efee7",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
     "apps/web/lib/server.ts": "22f9dbcc12b7c087f53738a5e19d7da0467b9fe24859b6b5a087a465f5817742",
-    "apps/web/proxy.ts": "91a2d0fdfc9331e7b38f5baacb3798fb3ebfe4aec43d45dff340d181feab759b",
+    "apps/web/proxy.ts": "388c72a49c0158c75485f3c387ebc5cde273c04d38b331decca89087af2cfb1c",
     "packages/db/drizzle/meta/_journal.json": "e29f8cf5984d6bfcef855743f641c3e5d7c2d6a6f7e5a620c1712badf6e5d01e",
     "infra/gcp/release-contracts.json": "e7f6f2736b7bdafe6416be55e3181b17f97fb78242410d226a0d5863d4d801a8"
   },
@@ -75,7 +75,7 @@
     }
   },
   "agentWebSchemaCompatible": true,
-  "webApiRouteCount": 123,
+  "webApiRouteCount": 124,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {
       "methods": ["GET"],
@@ -372,6 +372,10 @@
     "apps/web/app/api/mobile/v1/memory/occasions/[id]/route.ts": {
       "methods": ["DELETE", "PATCH", "POST"],
       "sha256": "ff31fd84fa32f18d02460dab63b8a2952301479a4d1a07eaaf0b60eec89ed011"
+    },
+    "apps/web/app/api/mobile/v1/memory/people/[id]/contact-birthday/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "321104322a9e1fa62d01252c4d597b1ab1457155093c028572144a4f72f87135"
     },
     "apps/web/app/api/mobile/v1/memory/people/[id]/occasions/route.ts": {
       "methods": ["POST"],

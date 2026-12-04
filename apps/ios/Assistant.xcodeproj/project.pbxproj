@@ -48,6 +48,7 @@
 		B0000000000000000000001A /* Views/WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000023 /* Views/WorkspaceView.swift */; };
 		B0000000000000000000001B /* Components/ChatDashboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000024 /* Components/ChatDashboard.swift */; };
 		B0000000000000000000001C /* Views/MemoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000025 /* Views/MemoryView.swift */; };
+		B00000000000000000000B40 /* Views/ContactBirthdayImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000B40 /* Views/ContactBirthdayImportView.swift */; };
 		B00000000000000000000076 /* Views/MemoryDataView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000076 /* Views/MemoryDataView.swift */; };
 		B00000000000000000000078 /* Views/CommitmentsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000078 /* Views/CommitmentsView.swift */; };
 		B00000000000000000000077 /* Views/MemoryLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000077 /* Views/MemoryLibraryView.swift */; };
@@ -98,6 +99,7 @@
 		B000000000000000000000B3 /* System/PhoneCalendarStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000000B3 /* System/PhoneCalendarStore.swift */; };
 		B000000000000000000000B4 /* Views/PhoneCalendarsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000000B4 /* Views/PhoneCalendarsView.swift */; };
 		B000000000000000000000B5 /* PhoneCalendarStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000000B5 /* PhoneCalendarStoreTests.swift */; };
+		B00000000000000000000B41 /* ContactBirthdayImportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000B41 /* ContactBirthdayImportTests.swift */; };
 		B000000000000000000000C2 /* Models/PhoneCalendarSharing.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000000C2 /* Models/PhoneCalendarSharing.swift */; };
 		B000000000000000000000C3 /* System/PhoneCalendarSharingCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000000C3 /* System/PhoneCalendarSharingCoordinator.swift */; };
 		B000000000000000000011B3 /* System/PhoneCalendarBackgroundRefresh.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000011B3 /* System/PhoneCalendarBackgroundRefresh.swift */; };
@@ -146,6 +148,7 @@
 		B10000000000000000000025 /* Views/ConnectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000010 /* Views/ConnectionView.swift */; };
 		B10000000000000000000026 /* Views/WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000023 /* Views/WorkspaceView.swift */; };
 		B10000000000000000000027 /* Views/MemoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000025 /* Views/MemoryView.swift */; };
+		B10000000000000000000B40 /* Views/ContactBirthdayImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000B40 /* Views/ContactBirthdayImportView.swift */; };
 		B10000000000000000000028 /* Views/MemoryCorrectionReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = C13A99000000000000000002 /* Views/MemoryCorrectionReview.swift */; };
 		B10000000000000000000029 /* Models/MemoryCorrectionPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C13A99000000000000000001 /* Models/MemoryCorrectionPresentation.swift */; };
 		B1000000000000000000002A /* Models/NativeMemoryCorrectionRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C13A99000000000000000004 /* Models/NativeMemoryCorrectionRecovery.swift */; };
@@ -274,6 +277,7 @@
 		C00000000000000000000023 /* Views/WorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/WorkspaceView.swift; sourceTree = "<group>"; };
 		C00000000000000000000024 /* Components/ChatDashboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Components/ChatDashboard.swift; sourceTree = "<group>"; };
 		C00000000000000000000025 /* Views/MemoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/MemoryView.swift; sourceTree = "<group>"; };
+		C00000000000000000000B40 /* Views/ContactBirthdayImportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/ContactBirthdayImportView.swift; sourceTree = "<group>"; };
 		C00000000000000000000076 /* Views/MemoryDataView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/MemoryDataView.swift; sourceTree = "<group>"; };
 		C00000000000000000000078 /* Views/CommitmentsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/CommitmentsView.swift; sourceTree = "<group>"; };
 		C00000000000000000000077 /* Views/MemoryLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/MemoryLibraryView.swift; sourceTree = "<group>"; };
@@ -325,6 +329,7 @@
 		C000000000000000000000B3 /* System/PhoneCalendarStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = System/PhoneCalendarStore.swift; sourceTree = "<group>"; };
 		C000000000000000000000B4 /* Views/PhoneCalendarsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/PhoneCalendarsView.swift; sourceTree = "<group>"; };
 		C000000000000000000000B5 /* PhoneCalendarStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneCalendarStoreTests.swift; sourceTree = "<group>"; };
+		C00000000000000000000B41 /* ContactBirthdayImportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactBirthdayImportTests.swift; sourceTree = "<group>"; };
 		C000000000000000000000C2 /* Models/PhoneCalendarSharing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models/PhoneCalendarSharing.swift; sourceTree = "<group>"; };
 		C000000000000000000000C3 /* System/PhoneCalendarSharingCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = System/PhoneCalendarSharingCoordinator.swift; sourceTree = "<group>"; };
 		C000000000000000000011B3 /* System/PhoneCalendarBackgroundRefresh.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = System/PhoneCalendarBackgroundRefresh.swift; sourceTree = "<group>"; };
@@ -458,6 +463,7 @@
 				C00000000000000000000010 /* Views/ConnectionView.swift */,
 				C00000000000000000000023 /* Views/WorkspaceView.swift */,
 				C00000000000000000000025 /* Views/MemoryView.swift */,
+				C00000000000000000000B40 /* Views/ContactBirthdayImportView.swift */,
 				C13A99000000000000000002 /* Views/MemoryCorrectionReview.swift */,
 				C13A99000000000000000001 /* Models/MemoryCorrectionPresentation.swift */,
 				C13A99000000000000000004 /* Models/NativeMemoryCorrectionRecovery.swift */,
@@ -505,6 +511,7 @@
 				C13A99000000000000000007 /* NativeMemoryCorrectionConsumerTests.swift */,
 				C000000000000000000000BD /* OptimisticEditsTests.swift */,
 				C000000000000000000000B5 /* PhoneCalendarStoreTests.swift */,
+				C00000000000000000000B41 /* ContactBirthdayImportTests.swift */,
 				C000000000000000000000A2 /* ConversationDraftsTests.swift */,
 				C000000000000000000000A3 /* NativeVisualReviewTests.swift */,
 				C000000000000000000000C1 /* ConversationScrollPerformanceTests.swift */,
@@ -780,6 +787,7 @@
 				B00000000000000000000010 /* Views/ConnectionView.swift in Sources */,
 				B0000000000000000000001A /* Views/WorkspaceView.swift in Sources */,
 				B0000000000000000000001C /* Views/MemoryView.swift in Sources */,
+				B00000000000000000000B40 /* Views/ContactBirthdayImportView.swift in Sources */,
 				B13A99000000000000000002 /* Views/MemoryCorrectionReview.swift in Sources */,
 				B13A99000000000000000001 /* Models/MemoryCorrectionPresentation.swift in Sources */,
 				B13A99000000000000000004 /* Models/NativeMemoryCorrectionRecovery.swift in Sources */,
@@ -822,6 +830,7 @@
 				B13A99000000000000000007 /* NativeMemoryCorrectionConsumerTests.swift in Sources */,
 				B000000000000000000000BD /* OptimisticEditsTests.swift in Sources */,
 				B000000000000000000000B5 /* PhoneCalendarStoreTests.swift in Sources */,
+				B00000000000000000000B41 /* ContactBirthdayImportTests.swift in Sources */,
 				B000000000000000000000A2 /* ConversationDraftsTests.swift in Sources */,
 				B000000000000000000000A3 /* NativeVisualReviewTests.swift in Sources */,
 				B000000000000000000000C1 /* ConversationScrollPerformanceTests.swift in Sources */,
@@ -898,6 +907,7 @@
 				B10000000000000000000025 /* Views/ConnectionView.swift in Sources */,
 				B10000000000000000000026 /* Views/WorkspaceView.swift in Sources */,
 				B10000000000000000000027 /* Views/MemoryView.swift in Sources */,
+				B10000000000000000000B40 /* Views/ContactBirthdayImportView.swift in Sources */,
 				B10000000000000000000028 /* Views/MemoryCorrectionReview.swift in Sources */,
 				B10000000000000000000029 /* Models/MemoryCorrectionPresentation.swift in Sources */,
 				B1000000000000000000002A /* Models/NativeMemoryCorrectionRecovery.swift in Sources */,
