@@ -18,7 +18,7 @@ private struct FixtureArguments {
             values[key] = args[index + 1]
         }
         let scenes = ["approvals", "email-review", "email-compose", "email-talk", "email-compose-rewrite", "email-talk-rewrite", "email-ambiguous", "email-ambiguous-rewrite", "email-recipient", "proactive", "household-calendar", "calendar-recovery", "calendar-race",
-                      "noticing-healthy", "noticing-attention", "noticing-unavailable", "noticing-cap"]
+                      "noticing-healthy", "noticing-attention", "noticing-unavailable", "noticing-cap", "school-rhythm", "school-rhythm-screen"]
         guard let scene = values["--fixture-case"], scenes.contains(scene),
               let theme = values["--fixture-theme"], ["light", "dark"].contains(theme),
               let text = values["--fixture-text-size"], ["default", "AX1", "AX5"].contains(text),
@@ -62,6 +62,8 @@ private struct FixtureRoot: View {
         if rewriteEmail { return "Email Robin and rewrite this, This is a test." }
         return "Email Robin and say, This is a test."
     }
+    private var showsSchool: Bool { arguments.scene.hasPrefix("school-rhythm") }
+    private var showsCalendar: Bool { arguments.scene == "household-calendar" || showsSchool }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -110,7 +112,10 @@ private struct FixtureRoot: View {
                         Text(FixtureTransport.state.emailReceipt)
                             .font(.caption2).accessibilityIdentifier("fixture.email.receipt")
                     }
-                } else if arguments.scene == "household-calendar", let model {
+                } else if arguments.scene == "school-rhythm-screen", let model {
+                    NavigationStack { SchoolRhythmEditor(childId: "fixture-child") }
+                        .environment(model)
+                } else if showsCalendar, let model {
                     NavigationStack { GoogleCalendarConnectionView() }
                         .environment(model)
                 } else if arguments.scene == "noticing-cap", let model {
@@ -197,7 +202,8 @@ private struct FixtureRoot: View {
             } else {
                 FixtureTransport.state.install(
                     try JSONEncoder().encode(overview),
-                    householdCalendar: arguments.scene == "household-calendar",
+                    householdCalendar: showsCalendar,
+                    schoolRhythm: showsSchool,
                     noticing: try noticingResponse(),
                     dailyCapScenario: arguments.scene == "noticing-cap"
                 )
@@ -223,7 +229,7 @@ private struct FixtureRoot: View {
                 guard model.composerDraftScope != nil, model.canAdmitOrdinarySend, registrations == 1 else {
                     throw APIError.invalidResponse
                 }
-            } else if arguments.scene == "household-calendar" || arguments.scene == "noticing-cap" {
+            } else if showsCalendar || arguments.scene == "noticing-cap" {
                 await model.refreshAll(reportFailure: false)
                 guard model.bootstrap?.identity.id == "synthetic-owner" else { throw APIError.invalidResponse }
             } else {

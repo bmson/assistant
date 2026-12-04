@@ -1,3 +1,4 @@
+import type { BriefingDelivery } from './briefing-delivery.js';
 import { commitmentIsActive } from './commitment-maintenance.js';
 import { ownerLocalDay } from './nudge-policy.js';
 import {
@@ -120,10 +121,26 @@ export interface EveningScheduleFence {
 }
 
 export type EveningPublicationFence = EveningScheduleFence &
-  ({ commitment: EveningCommitment; calendar?: never } | { calendar: true; commitment?: never });
+  (
+    | { commitment: EveningCommitment; calendar?: never; delivery?: never }
+    | { calendar: true; commitment?: never; delivery?: never }
+    | { delivery: EveningDelivery; commitment?: never; calendar?: never }
+  );
 
-export function eveningPublicationKey(agentId: string, tomorrow: string, calendar = false): string {
-  return `evening-look-ahead:${calendar ? 'calendar:' : ''}${agentId}:${tomorrow}`;
+export type EveningDelivery = BriefingDelivery & { previousDeliveryDate: string };
+
+export const EVENING_DELIVERY_SCAN_LIMIT = 60;
+
+export function eveningDelivery(
+  delivery: BriefingDelivery,
+  tomorrow: string,
+): delivery is EveningDelivery {
+  return !!delivery.previousDeliveryDate && delivery.deliveryDate === tomorrow;
+}
+
+export function eveningPublicationKey(agentId: string, fence: EveningPublicationFence): string {
+  const lane = fence.calendar ? 'calendar:' : fence.delivery ? 'delivery:' : '';
+  return `evening-look-ahead:${lane}${agentId}:${fence.tomorrow}`;
 }
 
 export function eveningScheduleIsCurrent(

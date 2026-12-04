@@ -1,3 +1,4 @@
+import { weeklyCarePlanFence } from '@assistant/persistence';
 import { z } from 'zod';
 import { CueSchema } from './chat-cues.js';
 import {
@@ -217,6 +218,7 @@ export type PendingToolBatch = z.infer<typeof PendingToolBatchSchema>;
  * replies.
  */
 export const PendingFinalSchema = z.object({
+  weeklyCareFences: z.array(weeklyCarePlanFence).max(50).optional(),
   completionKind: z.literal('successful_silent').optional(),
   text: z.string(),
   progress: z.string(),

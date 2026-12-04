@@ -23,10 +23,12 @@ import {
 } from '@assistant/firestore';
 import { googleModule, installModules, type OwnerNotifier } from '@assistant/modules';
 import {
+  DAILY_BRIEFING,
   embeddingModelId,
   PROACTIVE_AWARENESS_SCHEDULE,
   RENEWAL_DIGEST_MESSAGE_PART,
   RENEWAL_DIGEST_SCHEDULE,
+  WEATHER_IMPACT_EVENING_SCHEDULE,
 } from '@assistant/persistence';
 import { ToolRegistry } from '@assistant/tools/registry';
 import { eq } from 'drizzle-orm';
@@ -97,6 +99,8 @@ describe('monthly renewal digest through the scheduler', () => {
             FIRESTORE_EMBEDDING_SPACE: JSON.stringify(space),
             ASSISTANT_MODULES: 'google',
             GMAIL_SYNC_ENABLED: 'true',
+            GOOGLE_OUTDOOR_EVENT_FORECASTS_ENABLED: 'true',
+            PROACTIVE_WEATHER_IMPACT_ENABLED: 'true',
             EMAIL_INGEST_MODE: 'direct',
             GOOGLE_OAUTH_CLIENT_ID: 'synthetic-client',
             GOOGLE_OAUTH_CLIENT_SECRET: 'synthetic-secret',
@@ -232,6 +236,13 @@ describe('monthly renewal digest through the scheduler', () => {
           }
 
           expect(await sweep()).toBe(0);
+          const weather = await scheduleRepo.getByName(
+            agentId,
+            WEATHER_IMPACT_EVENING_SCHEDULE.name,
+          );
+          expect(weather).toMatchObject(WEATHER_IMPACT_EVENING_SCHEDULE);
+          if (!weather) throw new Error('Evening weather schedule missing');
+          expect(await scheduleRepo.setOwnerEnabled(agentId, weather.id, false)).toBe(true);
           const awareness = await scheduleRepo.getByName(
             agentId,
             PROACTIVE_AWARENESS_SCHEDULE.name,
@@ -532,6 +543,37 @@ describe('monthly renewal digest through the scheduler', () => {
             detail: 'Renewal digest quiet (permission unavailable)',
           });
           expect(await readDigest()).toEqual(february);
+          const morning = store
+            ? await scheduleRepo.ensure({
+                agentId,
+                name: DAILY_BRIEFING,
+                cron: '15 8 * * *',
+                taskTemplate: { type: 'scheduled', job: 'briefing.compose' },
+                enabled: false,
+                nextRunAt: null,
+              })
+            : await scheduleRepo.getByName(agentId, DAILY_BRIEFING);
+          if (!morning) throw new Error('Daily Briefing schedule missing');
+          const edited = [
+            [weather, '45 20 * * *'],
+            [morning, '15 8 * * *'],
+            [optIn, '30 10 2 * *'],
+          ] as const;
+          for (const [row, cron] of edited) {
+            expect(await scheduleRepo.setOwnerEnabled(agentId, row.id, false)).toBe(true);
+            if (store) await store.doc('schedules', row.id).update({ cron });
+            else await db.update(schedules).set({ cron }).where(eq(schedules.id, row.id));
+          }
+          await sql?.reseed();
+          expect(await sweep()).toBe(0);
+          for (const [row, cron] of edited) {
+            expect(await scheduleRepo.getByName(agentId, row.name)).toMatchObject({
+              id: row.id,
+              cron,
+              enabled: false,
+              taskTemplate: row.taskTemplate,
+            });
+          }
           expect(notify).not.toHaveBeenCalled();
           expect(
             embed.mock.calls

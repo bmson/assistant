@@ -56,6 +56,11 @@ import {
 } from '../../../packages/modules/src/google/email-sync.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
+const CALENDAR_TITLES = [
+  'Studio rehearsal',
+  'Library orientation',
+  ...Array.from({ length: 6 }, (_, index) => `Planning session ${index + 1}`),
+];
 const ISSUER = 'billing@alder-studio.example.test';
 const SPACE = {
   provider: 'synthetic',
@@ -294,14 +299,23 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           calendarReader: async () => ({
             complete: true,
             events: ordinaryNews
-              ? ['Studio rehearsal', 'Library orientation'].map((summary, index) => ({
+              ? CALENDAR_TITLES.map((summary, index) => ({
                   summary,
                   eventId: `event-${index}`,
                   calendarId: 'fixture-calendar',
                   calendar: 'Personal',
                   allDay: false,
-                  start: new Date(+clock + (120 + 15 * index) * 60_000).toISOString(),
-                  end: new Date(+clock + (180 + 15 * index) * 60_000).toISOString(),
+                  status: 'confirmed',
+                  blocksTime: true,
+                  calendarPurpose: 'commitments',
+                  location: 'Example library',
+                  organizer: 'organizer@studio.example.test',
+                  start: new Date(
+                    +clock + (index < 2 ? 120 + 15 * index : 120 + 45 * index) * 60_000,
+                  ).toISOString(),
+                  end: new Date(
+                    +clock + (index < 2 ? 180 + 15 * index : 150 + 45 * index) * 60_000,
+                  ).toISOString(),
                 }))
               : [],
           }),
@@ -592,8 +606,19 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                   publishesGift ? receipt.messageId : undefined,
                 );
               expect(saved?.text).not.toContain('Invented ferry');
+              const ranked = (
+                saved.parts as Array<{
+                  data?: { kind?: string; id?: string; title?: string; summary?: string };
+                }>
+              ).flatMap(({ data }) => (data?.kind === 'proactive-alert' ? [data] : []));
+              const expectedTitles = [
+                ...(publishesInvoice ? [`Invoice ${invoiceId}`] : []),
+                ...(ordinaryNews ? CALENDAR_TITLES : []),
+              ].slice(0, 7);
+              expect(receipt.morningStackCount).toBe(expectedTitles.length);
+              expect(ranked.map(({ title }) => title)).toEqual(expectedTitles);
               expect(saved?.parts).toHaveLength(
-                2 + Number(publishesGift) + Number(publishesHandoff),
+                2 + ranked.length + Number(publishesGift) + Number(publishesHandoff),
               );
               const handoffRows = handoffKey ? await handoffLedger(handoffKey) : [];
               expect(handoffRows).toHaveLength(Number(publishesHandoff));
@@ -612,26 +637,13 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                 expect(handoffPart).toBeUndefined();
               }
               expect(JSON.stringify(saved)).not.toContain('Private fixture draft');
-              if (publishesInvoice)
-                expect(saved?.parts).toContainEqual(
-                  expect.objectContaining({
-                    type: 'data-card',
-                    data: expect.objectContaining({
-                      kind: 'briefing',
-                      sections: expect.arrayContaining([
-                        expect.objectContaining({
-                          title: 'Due this morning',
-                          items: [
-                            {
-                              title: `Invoice ${invoiceId}`,
-                              detail: `$24.00 due today · ${ISSUER}`,
-                            },
-                          ],
-                        }),
-                      ]),
-                    }),
-                  }),
-                );
+              if (publishesInvoice) {
+                expect(ranked[0]).toMatchObject({
+                  id: key,
+                  title: `Invoice ${invoiceId}`,
+                  summary: `$24.00 due today · ${ISSUER}`,
+                });
+              }
               const receipts = await billLedger(key);
               expect(receipts).toEqual(
                 publishesInvoice
@@ -646,6 +658,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                   trigger: task.trigger,
                 });
                 expect(replay.outcome).toEqual({ kind: 'delivered', messageId: receipt.messageId });
+                expect(replay.morningStackCount).toBe(7);
                 expect(await giftLedger(giftKey)).toBe(receipt.messageId);
                 expect(await billLedger(key)).toEqual(receipts);
                 expect(await handoffLedger(handoffKey)).toEqual(handoffRows);
@@ -710,7 +723,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             if (ordinaryNews)
               expect(notifyOwner).toHaveBeenLastCalledWith(
                 expect.objectContaining({
-                  text: 'Briefing: 1 calendar conflict.',
+                  text: 'Briefing: 1 calendar conflict, 8 events worth a look.',
                   urgency: 'ambient',
                 }),
               );

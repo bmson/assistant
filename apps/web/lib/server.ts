@@ -97,6 +97,7 @@ import type { CallsPorts } from '@assistant/application/calls';
 import type { GoalInput } from '@assistant/application/goals';
 import { createGoogleCalendarConnectionService } from '@assistant/application/google-calendar-connection';
 import { createGoogleHouseholdCalendarService } from '@assistant/application/google-household-calendar';
+import { createHouseholdCalendarConsentService } from '@assistant/application/household-calendar-consent';
 import { GRAPH_EXTRACTION_VERSION } from '@assistant/application/knowledge-graph';
 import type { ModelProviderPorts } from '@assistant/application/model-providers';
 import { listPeopleDirectoryPage, personSummaryFromStoredRow } from '@assistant/application/people';
@@ -109,11 +110,13 @@ import {
   profileMemoryCommands,
 } from '@assistant/application/profile';
 import { getProviderBilling } from '@assistant/application/provider-billing';
+import { createSchoolRhythmService } from '@assistant/application/school-rhythm';
 import {
   createPostgresSettingsPersistence,
   createSettingsFacade,
 } from '@assistant/application/settings';
 import type { todayWindow } from '@assistant/application/today';
+import { createWeeklyCarePlanService } from '@assistant/application/weekly-care-plan';
 import {
   estimatedCostApprovalEnabled,
   loadConfig,
@@ -123,7 +126,11 @@ import {
   validateAgentPersistenceConfig,
   validateRestoreRehearsalConfig,
 } from '@assistant/config';
-import { googleHouseholdExtendedPurposesReady } from '@assistant/config/google-calendar';
+import {
+  googleHouseholdExtendedPurposesReady,
+  householdCalendarAuthority,
+  householdCalendarProtectionEnabled,
+} from '@assistant/config/google-calendar';
 import {
   encodeMessageCursor,
   getAgent,
@@ -165,6 +172,7 @@ import {
   createPostgresGeneratedCardRepository,
   createPostgresGoogleCalendarConnectionRepository,
   createPostgresHomeWeatherRepository,
+  createPostgresHouseholdCalendarConsentRepository,
   createPostgresMcpOAuthRepository,
   createPostgresModelCatalogRepository,
   createPostgresModelConnectionRepository,
@@ -176,9 +184,11 @@ import {
   createPostgresRecallSurfacingRepository,
   createPostgresResearchAssignmentRepository,
   createPostgresSavedPlacesRepository,
+  createPostgresSchoolRhythmRepository,
   createPostgresSelfRepairRepository,
   createPostgresTaskDiscoveryRepository,
   createPostgresToolExecutionRepository,
+  createPostgresWeeklyCarePlanRepository,
   type Db,
   documents,
   files,
@@ -186,6 +196,8 @@ import {
   mcpConnections,
   type PostgresAgentResolutionStageObserver,
   readPostgresBriefingHealth,
+  readPostgresSchoolDeadlinePreference,
+  setPostgresSchoolDeadlinePreference,
   skills,
   withPostgresPrivacyObservationFence,
 } from '@assistant/db';
@@ -198,11 +210,14 @@ import {
   createFirestoreEstimatedCostTurnParking,
   createFirestoreExecutionPersistence,
   createFirestoreGoogleCalendarConnectionRepository,
+  createFirestoreHouseholdCalendarConsentRepository,
   createFirestoreMcpOAuthRepository,
   createFirestoreProactiveCanaryRepository,
   createFirestoreProfileMemoryCommandPersistence,
   createFirestoreSavedPlacesRepository,
+  createFirestoreSchoolRhythmRepository,
   createFirestoreSettingsPersistence,
+  createFirestoreWeeklyCarePlanRepository,
   createInstallationStore,
   FirestoreActiveJobLookup,
   FirestoreApplicationChatPersistence,
@@ -239,7 +254,9 @@ import {
   getFirestoreClosedCommitmentOverview,
   getFirestoreMobilePeopleDirectoryPage,
   readFirestoreBriefingHealth,
+  readFirestoreSchoolDeadlinePreference,
   readPrivacyErasureFence,
+  setFirestoreSchoolDeadlinePreference,
 } from '@assistant/firestore';
 import { FirestoreSkillLibraryRepository } from '@assistant/firestore/skill-library';
 import {
@@ -268,6 +285,7 @@ import {
   fetchHouseholdCalendarDetails,
   fetchHouseholdCalendarRoster,
   GoogleClient,
+  isVerifiedOwnedGoogleCalendar,
   readFamilyOccasionCalendar,
 } from '@assistant/tools/modules/google';
 import {
@@ -738,6 +756,26 @@ export async function homeWeatherSettingsPorts() {
   return {
     agentId: await assertPostgresInstallationOwner(db),
     repository: createPostgresHomeWeatherRepository(db),
+  };
+}
+
+/** Compose the school reminder setting against the configured installation owner. */
+export async function schoolDeadlineSettingsPorts() {
+  const config = loadConfig();
+  if (config.PERSISTENCE_DRIVER === 'firestore') {
+    const store = getFirestoreInstallationStore();
+    const ownerId = config.FIRESTORE_AGENT_ID;
+    await assertFirestoreInstallationOwner(store, ownerId);
+    return {
+      read: () => readFirestoreSchoolDeadlinePreference(store, ownerId),
+      set: (enabled: boolean) => setFirestoreSchoolDeadlinePreference(store, ownerId, enabled),
+    };
+  }
+  const db = getDb();
+  const ownerId = await assertPostgresInstallationOwner(db);
+  return {
+    read: () => readPostgresSchoolDeadlinePreference(db, ownerId),
+    set: (enabled: boolean) => setPostgresSchoolDeadlinePreference(db, ownerId, enabled),
   };
 }
 
@@ -2336,6 +2374,45 @@ export async function loadOwnerMemoryCorrectionAuthorizationState(
   });
 }
 
+export async function householdCalendarConsentRuntime(expectedOwnerId?: string) {
+  const config = loadConfig();
+  // Other consumers need their own consent integration before deployment.
+  const epoch = config.GOOGLE_HOUSEHOLD_CONSENT_EPOCH;
+  if (
+    !householdCalendarProtectionEnabled(config) ||
+    !epoch ||
+    config.RESTORE_REHEARSAL ||
+    config.ASSISTANT_RELEASE_WRITES_PAUSED
+  )
+    return null;
+  const oauth = googleCalendarOAuthConfig(config);
+  if (!oauth) return null;
+  const firestore = config.PERSISTENCE_DRIVER === 'firestore';
+  if (firestore && (validateAgentPersistenceConfig(config).length || !config.FIRESTORE_AGENT_ID))
+    return null;
+  const ownerId = firestore
+    ? config.FIRESTORE_AGENT_ID
+    : await assertPostgresInstallationOwner(getDb());
+  if (expectedOwnerId && ownerId !== expectedOwnerId) throw new Error('Calendar owner changed');
+  const store = firestore ? getFirestoreInstallationStore() : null;
+  if (store) await assertFirestoreInstallationOwner(store, ownerId);
+  const repository = store
+    ? createFirestoreHouseholdCalendarConsentRepository(store, epoch)
+    : createPostgresHouseholdCalendarConsentRepository(getDb(), epoch);
+  const ownerCalendar = googleCalendarConnectionRuntime().repository;
+  return createHouseholdCalendarConsentService({
+    ownerId,
+    authority: householdCalendarAuthority(config),
+    ownerEmail: config.OWNER_EMAIL,
+    assistantEmail: config.ASSISTANT_EMAIL,
+    ownerCalendarIdentity: async () =>
+      (await ownerCalendar.get(ownerId))?.connection?.account ?? null,
+    oauth,
+    repository,
+    sealKey: config.MCP_ENC_KEY,
+  });
+}
+
 function googleCalendarConnectionRuntime() {
   const config = loadConfig();
   if (config.PERSISTENCE_DRIVER === 'firestore' && validateAgentPersistenceConfig(config).length)
@@ -2359,6 +2436,7 @@ export function getGoogleCalendarConnectionService() {
 
 export function getGoogleHouseholdCalendarService() {
   const { repository, oauth } = googleCalendarConnectionRuntime();
+  const ownSourcesOnly = householdCalendarProtectionEnabled(loadConfig());
   if (!oauth) throw new Error('Personal Calendar unavailable');
   return createGoogleHouseholdCalendarService(
     repository,
@@ -2391,34 +2469,46 @@ export function getGoogleHouseholdCalendarService() {
             }),
         },
       });
+      const verifySources = async (sources: { id: string }[]) => {
+        if (!ownSourcesOnly) return;
+        await assertCurrent();
+        const connection = (await repository.get(ownerId))?.connection;
+        if (!connection || connection.id !== connectionId)
+          throw new Error('Calendar connection changed.');
+        const owned = await Promise.all(
+          sources.map(({ id }) =>
+            isVerifiedOwnedGoogleCalendar(client, connection.account.email, id),
+          ),
+        );
+        if (owned.some((entry) => !entry))
+          throw new Error('Calendar source authority is unavailable.');
+        await assertCurrent();
+      };
       return {
         roster: () => fetchHouseholdCalendarRoster(client),
-        details: (source, window, includeAttendees, preserveCivilDates) =>
-          fetchHouseholdCalendarDetails(
+        details: async (source, window, includeAttendees, preserveCivilDates) => {
+          await verifySources([source]);
+          const preview = await fetchHouseholdCalendarDetails(
             client,
             source,
             window,
             includeAttendees,
             preserveCivilDates,
-          ),
-        busy: (sources, window) => fetchHouseholdCalendarBusy(client, sources, window),
+          );
+          await verifySources([source]);
+          return preview;
+        },
+        busy: async (sources, window) => {
+          await verifySources(sources);
+          const preview = await fetchHouseholdCalendarBusy(client, sources, window);
+          await verifySources(sources);
+          return preview;
+        },
       };
     },
     googleHouseholdExtendedPurposesReady(loadConfig()),
-    async (ownerId) => {
-      const config = loadConfig();
-      if (config.PERSISTENCE_DRIVER === 'firestore') {
-        if (config.FIRESTORE_AGENT_ID !== ownerId) return [];
-        const people = await new FirestoreProfilePeopleReadRepository(
-          getFirestoreInstallationStore(),
-          ownerId,
-        ).listContacts();
-        return people.filter((person) => !('agentId' in person) || person.agentId === ownerId);
-      }
-      const db = getDb();
-      if ((await assertPostgresInstallationOwner(db)) !== ownerId) return [];
-      return createPostgresProfilePeopleReadRepository(db, ownerId).listContacts();
-    },
+    listOwnerHouseholdContacts,
+    ownSourcesOnly,
   );
 }
 
@@ -2481,6 +2571,54 @@ export async function getFamilyOccasionCalendarClaims(ownerId: string) {
       }),
     ownerId,
   );
+}
+
+async function listOwnerHouseholdContacts(ownerId: string) {
+  const config = loadConfig();
+  if (config.PERSISTENCE_DRIVER === 'firestore') {
+    if (config.FIRESTORE_AGENT_ID !== ownerId) return [];
+    const people = await new FirestoreProfilePeopleReadRepository(
+      getFirestoreInstallationStore(),
+      ownerId,
+    ).listContacts();
+    return people.filter((person) => !('agentId' in person) || person.agentId === ownerId);
+  }
+  const db = getDb();
+  if ((await assertPostgresInstallationOwner(db)) !== ownerId) return [];
+  return createPostgresProfilePeopleReadRepository(db, ownerId).listContacts();
+}
+
+export function getSchoolRhythmService() {
+  const config = loadConfig();
+  if (!config.GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED) throw new Error('School planning unavailable');
+  const store = config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreInstallationStore() : null;
+  const places = store
+    ? createFirestoreSavedPlacesRepository(store)
+    : createPostgresSavedPlacesRepository(getDb());
+  return createSchoolRhythmService({
+    repository: store
+      ? createFirestoreSchoolRhythmRepository(store)
+      : createPostgresSchoolRhythmRepository(getDb()),
+    connections: googleCalendarConnectionRuntime().repository,
+    contacts: listOwnerHouseholdContacts,
+    schoolSources: (ownerId) => getGoogleHouseholdCalendarService().schoolSources(ownerId),
+    schoolPlaces: async (ownerId) =>
+      (await places.list(ownerId)).places
+        .filter(({ details }) => details.category === 'school')
+        .map(({ id, details }) => ({ id, name: details.label })),
+  });
+}
+
+export function getWeeklyCarePlanService() {
+  const school = getSchoolRhythmService();
+  const repository =
+    loadConfig().PERSISTENCE_DRIVER === 'firestore'
+      ? createFirestoreWeeklyCarePlanRepository(getFirestoreInstallationStore())
+      : createPostgresWeeklyCarePlanRepository(getDb());
+  return createWeeklyCarePlanService({
+    repository,
+    readSchool: async (...args) => (await school.readDay(...args)).care,
+  });
 }
 
 /** Read one configured-owner MCP reference. Credentials are never returned to diagnostics. */

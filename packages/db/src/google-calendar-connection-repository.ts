@@ -34,29 +34,34 @@ async function readConnection(db: Pick<Db, 'select'>, ownerId: string) {
   return { ...state, ...(household ? { household } : {}) };
 }
 
+const serialize = (ownerId: string) =>
+  sql`select pg_advisory_xact_lock(hashtextextended(${`assistant:google-calendar:${ownerId}`}, 0))`;
+const readAttribution = async (tx: Pick<Db, 'select'>, ownerId: string) => {
+  const [row] = await tx
+    .select({ settings: googleHouseholdAttribution.settings })
+    .from(googleHouseholdAttribution)
+    .where(eq(googleHouseholdAttribution.agentId, ownerId))
+    .limit(1);
+  return row?.settings;
+};
+
+export async function readLockedPostgresHouseholdCalendar(tx: Db, ownerId: string) {
+  await tx.execute(serialize(ownerId));
+  const base = await readConnection(tx, ownerId);
+  const household = base && withHouseholdAttribution(base, await readAttribution(tx, ownerId));
+  return { base, household };
+}
+
 export function createPostgresGoogleCalendarConnectionRepository(
   db: Db,
 ): GoogleCalendarConnectionRepository {
-  const serialize = (ownerId: string) =>
-    sql`select pg_advisory_xact_lock(hashtextextended(${`assistant:google-calendar:${ownerId}`}, 0))`;
-  const readAttribution = async (tx: Pick<Db, 'select'>, ownerId: string) => {
-    const [row] = await tx
-      .select({ settings: googleHouseholdAttribution.settings })
-      .from(googleHouseholdAttribution)
-      .where(eq(googleHouseholdAttribution.agentId, ownerId))
-      .limit(1);
-    return row?.settings;
-  };
-
   return createGoogleCalendarConnectionRepository({
     read: (ownerId) => readConnection(db, ownerId),
     readHousehold: (ownerId) =>
-      db.transaction(async (tx) => {
-        await tx.execute(serialize(ownerId));
-        const base = await readConnection(tx, ownerId);
-        if (!base) return null;
-        return withHouseholdAttribution(base, await readAttribution(tx, ownerId));
-      }),
+      db.transaction(
+        async (tx) =>
+          (await readLockedPostgresHouseholdCalendar(tx as unknown as Db, ownerId)).household,
+      ),
     updateHousehold: (ownerId, change) =>
       db.transaction(async (tx) => {
         await tx.execute(serialize(ownerId));
