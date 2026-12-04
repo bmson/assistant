@@ -1,5 +1,7 @@
 export { admitPostgresCuriosityQuestion } from '@assistant/db';
 
+import { loadConfig } from '@assistant/config';
+
 import {
   type AgentRow,
   agents,
@@ -7,6 +9,7 @@ import {
   type ConversationRow,
   commitmentDigestMentions,
   commitments,
+  contacts,
   conversations,
   createPostgresGoalRuntimeRepository,
   createPostgresMessageRepository,
@@ -19,11 +22,14 @@ import {
   lockPostgresPrivacyObservationFence,
   maintenanceCursors,
   messages,
+  occasions,
+  postgresNewsClock,
   postgresPrivacyObservationFence,
   proactiveMoments,
   readPostgresBirthdayGift,
   readPostgresGroundedBillNomination,
   readPostgresInvitationReminder,
+  readPostgresNewsClaim,
   readPostgresSavedBriefing,
   readPostgresSchoolDeadlinePreference,
   readPostgresSchoolDeadlines,
@@ -46,6 +52,8 @@ import type {
 import {
   birthdayGiftPart,
   birthdayGiftReceipt,
+  birthdayReminderIsCurrent,
+  birthdayReminderReceiptField,
   briefingDeliveryFromSource,
   briefingMessageKey,
   commitmentDueMomentKey,
@@ -54,6 +62,7 @@ import {
   eveningPublicationKey,
   eveningScheduleIsCurrent,
   eveningSourceIds,
+  expiredBirthdayPreparations,
   giftLocalDay,
   groundedBillMorning,
   householdHandoffAction,
@@ -68,8 +77,10 @@ import {
   nextCivilDay,
   ownerLocalDay,
   parseSignal,
+  publishedShipmentCardId,
   sameBirthdayGift,
   sameBriefingDelivery,
+  sameNewsAuthority,
   schoolDeadlineMomentKey,
 } from '@assistant/persistence';
 import {
@@ -770,7 +781,14 @@ export async function postOwnerNoticeWithDecisionFence(
   }
 
   const db = store as Db;
-  const publication = db.transaction<OwnerNoticeDecisionFenceResult>(async (tx) => {
+  const expiredNews = new Error('News briefing lease expired before commit');
+  const staleNews: OwnerNoticeDecisionFenceResult = {
+    status: 'stale',
+    inactiveNewsBriefing: true,
+    inactiveSuggestionSourceRefs: [],
+    inactiveSecurityIncidents: [],
+  };
+  const publication = db.transaction(async (tx): Promise<OwnerNoticeDecisionFenceResult> => {
     const gift = input.birthdayGift;
     if (gift) await lockPostgresBirthdayGiftPreferences(tx);
     const currentFence = await lockPostgresPrivacyObservationFence(tx, input.agentId);
@@ -789,6 +807,42 @@ export async function postOwnerNoticeWithDecisionFence(
       const saved = await readPostgresSavedBriefing(tx, input.agentId, input.taskId);
       if (saved) return { status: 'posted', ...saved, replayed: true };
     }
+    const reminders = input.birthdayReminders ?? [];
+    const inactiveBirthdayReminderKeys: string[] = [];
+    let birthdayTimeZone: string | undefined;
+    if (reminders.length) {
+      const [owner] = await tx
+        .select({ timeZone: agents.timezone })
+        .from(agents)
+        .where(eq(agents.id, input.agentId));
+      birthdayTimeZone = owner?.timeZone;
+      for (const source of reminders) {
+        const [contact] = await tx
+          .select({ name: contacts.name })
+          .from(contacts)
+          .where(eq(contacts.id, source.contactId))
+          .for('share');
+        const rows = await tx
+          .select()
+          .from(occasions)
+          .where(
+            and(
+              eq(occasions.agentId, input.agentId),
+              eq(occasions.contactId, source.contactId),
+              eq(occasions.kind, 'birthday'),
+              eq(occasions.quarantined, false),
+            ),
+          )
+          .for('update');
+        if (
+          !owner ||
+          !contact ||
+          !birthdayReminderIsCurrent(source, rows, contact.name, input.now, owner.timeZone)
+        )
+          inactiveBirthdayReminderKeys.push(source.key);
+      }
+    }
+
     const eveningKey = input.evening && eveningPublicationKey(input.agentId, input.evening);
     if (input.evening && eveningKey) {
       const [saved] = await tx
@@ -1208,6 +1262,7 @@ export async function postOwnerNoticeWithDecisionFence(
       inactiveSuggestionSourceRefs.length ||
       inactiveSecurityIncidents.length ||
       inactiveDeliveryKeys.length ||
+      inactiveBirthdayReminderKeys.length ||
       inactiveSchool.length ||
       inactiveMorningCommitmentIds.length ||
       inactiveBirthdayGift ||
@@ -1216,6 +1271,7 @@ export async function postOwnerNoticeWithDecisionFence(
     )
       return {
         status: 'stale',
+        ...(inactiveBirthdayReminderKeys.length ? { inactiveBirthdayReminderKeys } : {}),
         ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
         ...(inactiveInvitationReminderKeys.length ? { inactiveInvitationReminderKeys } : {}),
         inactiveSuggestionSourceRefs,
@@ -1227,9 +1283,37 @@ export async function postOwnerNoticeWithDecisionFence(
       } as const;
 
     const txDb = tx as unknown as Db;
+    const primary = await findPrimaryConversation(txDb, input.agentId);
+    // Recheck the owner-local day after the publication reads and locks.
+    const expiredPreparations = birthdayTimeZone
+      ? expiredBirthdayPreparations(reminders, new Date(), birthdayTimeZone)
+      : [];
+    if (expiredPreparations.length)
+      return {
+        status: 'stale',
+        inactiveBirthdayReminderKeys: expiredPreparations,
+        inactiveSuggestionSourceRefs: [],
+        inactiveSecurityIncidents: [],
+      } as const;
+    let newsLeaseExpiry: Date | undefined;
+    if (input.newsBriefing) {
+      const config = loadConfig();
+      const fence = input.newsBriefing;
+      const current =
+        input.deduplicateBriefing &&
+        fence.taskId === input.taskId &&
+        fence.agentId === input.agentId &&
+        fence.installationId === config.ASSISTANT_WORKSPACE_ID &&
+        !config.POSTGRES_SOURCE_WRITES_FENCED &&
+        !config.RESTORE_REHEARSAL &&
+        !config.ASSISTANT_RELEASE_WRITES_PAUSED
+          ? await readPostgresNewsClaim(tx, fence, true)
+          : null;
+      if (!current || !sameNewsAuthority(fence, current.fence)) return staleNews;
+      newsLeaseExpiry = current.lockedUntil;
+    }
     const conversationId =
-      (await findPrimaryConversation(txDb, input.agentId))?.id ??
-      (await getOrCreateNotificationsConversation(txDb, input.agentId));
+      primary?.id ?? (await getOrCreateNotificationsConversation(txDb, input.agentId));
     const [createdHandoff] = handoff
       ? await tx
           .insert(suggestions)
@@ -1307,6 +1391,12 @@ export async function postOwnerNoticeWithDecisionFence(
         })),
       );
     }
+    for (const source of reminders) {
+      await tx
+        .update(occasions)
+        .set({ [birthdayReminderReceiptField(source.stage)]: source.occurrence })
+        .where(and(eq(occasions.agentId, input.agentId), eq(occasions.id, source.occasionId)));
+    }
     for (const candidate of securityIncidentsToCheck) {
       const accepted = await tx
         .update(securityIncidentAttention)
@@ -1368,15 +1458,21 @@ export async function postOwnerNoticeWithDecisionFence(
         })),
       );
     }
+    // The locked task and profile cannot change while appending. Check the
+    // server clock again after any writes that could have waited on a lock.
+    if (newsLeaseExpiry && !(newsLeaseExpiry > (await postgresNewsClock(tx)))) throw expiredNews;
+    const shipmentCardId = publishedShipmentCardId(message.parts, input.deliveries);
     return {
       status: 'posted',
       conversationId,
       messageId: message.id,
+      ...(shipmentCardId ? { shipmentCardId } : {}),
       ...(createdHandoff ? { householdHandoffPublished: true } : {}),
     } as const;
   });
   return publication.catch((error: unknown) => {
     if (error instanceof BriefingPublicationExpired) return error.result;
+    if (error === expiredNews) return staleNews;
     throw error;
   });
 }

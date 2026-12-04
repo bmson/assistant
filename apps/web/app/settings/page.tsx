@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
-import { envFile, loadConfig } from '@assistant/config';
+import { leaveTripSettingsView } from '@assistant/application/leave-trip';
+import { envFile, leaveTripsEnabled, loadConfig } from '@assistant/config';
 import { householdCalendarProtectionEnabled } from '@assistant/config/google-calendar';
 import { headers } from 'next/headers';
 import Link from 'next/link';
@@ -12,8 +13,12 @@ import {
   homeWeatherSettingsPorts,
   householdHandoffSettingsView,
   isMcpOAuthConfigured,
+  leaveTripSettingsPorts,
   listOwnerMcpConnections,
+  newsSettingsService,
+  newsSettingsWritesAllowed,
   savedPlacesSettingsPorts,
+  weeklyAuditSettings,
 } from '@/lib/server';
 import { projectStandingApprovalPolicy } from '@/lib/standing-approval-view';
 import { btn, Card, PageHeader, PageShell, SectionHeading } from '@/lib/ui';
@@ -21,10 +26,14 @@ import { getSchoolDeadlineSetting, setSchoolDeadlineSetting } from './actions';
 import { HomeWeatherForm } from './home-weather-form';
 import { HouseholdCalendarSharing } from './household-calendar-sharing';
 import { HouseholdHandoffPanel } from './household-handoff-panel';
+import { HouseholdMailSharing } from './household-mail-sharing';
+import { LeaveTripPanel } from './leave-trip-panel';
 import { McpConnectionsPanel } from './mcp-connections';
 import { MobileTokenPanel } from './mobile-token';
+import { NewsPanel } from './news-panel';
 import { SavedPlacesPanel } from './saved-places-panel';
 import { StandingApprovals } from './standing-approvals';
+import { WeeklyAuditControls } from './weekly-audit-controls';
 
 export const metadata = { title: 'Settings' };
 export const dynamic = 'force-dynamic';
@@ -43,6 +52,9 @@ export default async function SettingsPage() {
     householdHandoff,
     savedPlaces,
     householdCalendarSharing,
+    householdMailSharing,
+    news,
+    audit,
     schoolDeadlines,
   ] = await Promise.all([
     getWorkspaceSettings(),
@@ -57,8 +69,20 @@ export default async function SettingsPage() {
       .then(({ repository, agentId }) => repository.list(agentId))
       .catch(() => undefined),
     householdCalendarProtectionEnabled(config) ? HouseholdCalendarSharing() : null,
+    config.GOOGLE_HOUSEHOLD_MAIL_PREVIEW_ENABLED ? HouseholdMailSharing() : null,
+    newsSettingsService()
+      .then((service) => service.view())
+      .catch(() => undefined),
+    weeklyAuditSettings().catch(() => null),
     getSchoolDeadlineSetting().catch(() => undefined),
   ]);
+  const leaveTrip = leaveTripsEnabled(config)
+    ? await leaveTripSettingsPorts()
+        .then(async ({ trips, agentId }) =>
+          leaveTripSettingsView((await trips.read(agentId)).record),
+        )
+        .catch(() => undefined)
+    : undefined;
   let mcpConnections: ComponentProps<typeof McpConnectionsPanel>['connections'] | null = null;
   try {
     mcpConnections = await listOwnerMcpConnections();
@@ -100,6 +124,20 @@ export default async function SettingsPage() {
           </Card>
         </section>
       )}
+      <section className="grid gap-4 border-t border-edge/70 pt-8 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+        <div className="grid gap-2">
+          <SectionHeading title="Improvements" />
+          <p className="text-sm text-muted">
+            Review weekly missed-signal reports for your authorized calendar.
+          </p>
+        </div>
+        <div>
+          <Link href="/improvements/weekly" className={btn.outline} prefetch={false}>
+            Open weekly Improvements
+          </Link>
+        </div>
+        {audit && <WeeklyAuditControls {...audit} />}
+      </section>
       <section id="connected-tools" className="grid gap-4">
         <SectionHeading title="Connected tools" />
         {mcpConnections ? (
@@ -115,9 +153,20 @@ export default async function SettingsPage() {
         )}
       </section>
       <SavedPlacesPanel initial={savedPlaces} />
-      {householdHandoff ? <HouseholdHandoffPanel initial={householdHandoff} /> : null}
+      {leaveTrip !== undefined ? (
+        <LeaveTripPanel
+          initial={leaveTrip}
+          places={savedPlaces?.places ?? []}
+          defaultZone={config.ASSISTANT_TIMEZONE}
+        />
+      ) : leaveTripsEnabled(config) ? (
+        <p role="alert">Leave time settings could not be loaded.</p>
+      ) : null}
       <HomeWeatherForm choice={homeWeather} />
       {householdCalendarSharing}
+      {householdMailSharing}
+      <NewsPanel profile={news} writable={newsSettingsWritesAllowed()} />
+      {householdHandoff ? <HouseholdHandoffPanel initial={householdHandoff} /> : null}
       {schoolDeadlines !== undefined ? (
         <section className="grid gap-3">
           <SectionHeading title="School form reminders" />

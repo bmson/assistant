@@ -16,6 +16,8 @@ export function suggestionContext(value: unknown): SuggestionContext | undefined
   if (!value || typeof value !== 'object') return undefined;
   const card = value as Record<string, unknown>;
   if (
+    // Rateable alerts render separately so the suggestion keeps its own actions.
+    card.pulseRatingAvailable === true ||
     card.kind !== 'proactive-alert' ||
     typeof card.id !== 'string' ||
     !card.id ||

@@ -2,6 +2,7 @@ import type {
   EmailObligationDecision,
   EmailObligationRecord,
   EmailSyncRepository,
+  PulseMailResolutionTarget,
 } from '@assistant/persistence';
 
 export type EmailObligationView = EmailObligationRecord;
@@ -14,8 +15,9 @@ export function listOwnerEmailObligations(
 }
 
 export function decideOwnerEmailObligation(
-  repository: EmailSyncRepository,
+  repository: Pick<EmailSyncRepository, 'decideEmailObligation'>,
   input: {
+    agentId?: string;
     channelMessageId: string;
     expectedVersion: number;
     decision: EmailObligationDecision;
@@ -30,4 +32,12 @@ export function decideOwnerEmailObligation(
     throw new Error('A snooze must end in the future');
   }
   return repository.decideEmailObligation({ ...input, now: input.now ?? new Date() });
+}
+
+export function resolveOwnerPulseMailObligation(
+  repository: EmailSyncRepository,
+  input: PulseMailResolutionTarget,
+  now = new Date(),
+) {
+  return repository.resolvePulseMailObligation(input, now);
 }

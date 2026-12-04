@@ -1,0 +1,1 @@
+export { householdMailRuntime } from './server';

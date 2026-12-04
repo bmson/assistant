@@ -62,6 +62,7 @@ export interface OccasionToolRow {
   year: number | null;
   recurrence: string;
   leadDays: number;
+  shippingLeadDays?: number | null;
   notes: string;
   originTrust: string;
   quarantined: boolean;

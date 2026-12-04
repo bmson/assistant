@@ -22,6 +22,7 @@ export interface ScheduledTaskTemplate {
   type?: TaskType;
   instruction?: string;
   job?: string;
+  weeklyAuditGrantRevision?: string;
   reminderText?: string;
   reminderKind?: 'once' | 'recurring' | 'event_completion';
   reminderEventDependency?: unknown;
@@ -145,6 +146,9 @@ export async function runScheduleBatch(
             instruction: preparation.instruction ?? template.instruction ?? row.name,
             ...(template.goalId ? { goalId: template.goalId } : {}),
             ...(template.job ? { job: template.job } : {}),
+            ...(template.weeklyAuditGrantRevision
+              ? { weeklyAuditGrantRevision: template.weeklyAuditGrantRevision }
+              : {}),
             ...(template.reminderText ? { reminderText: template.reminderText } : {}),
             ...(template.reminderKind ? { reminderKind: template.reminderKind } : {}),
             ...(template.reminderEventDependency

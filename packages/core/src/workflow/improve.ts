@@ -21,8 +21,10 @@ import {
   embeddingSpaceIdentityKey,
   type ImprovementActionResult,
   improvementModelChange,
+  isWeeklyAuditProposal,
   type SelfImprovementRepository,
   validateImprovementModels,
+  WEEKLY_SIGNAL_AUDIT,
 } from '@assistant/persistence';
 import { and, desc, eq, gte, inArray, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -469,7 +471,13 @@ export async function listOpenProposals(
   return db
     .select()
     .from(improvementProposals)
-    .where(and(eq(improvementProposals.agentId, agentId), eq(improvementProposals.status, 'open')))
+    .where(
+      and(
+        eq(improvementProposals.agentId, agentId),
+        eq(improvementProposals.status, 'open'),
+        sql`NOT (${improvementProposals.kind} = 'note' AND starts_with(${improvementProposals.title}, ${WEEKLY_SIGNAL_AUDIT.titlePrefix}))`,
+      ),
+    )
     .orderBy(desc(improvementProposals.createdAt))
     .limit(100);
 }
@@ -499,7 +507,8 @@ async function decideProposal(
       .from(improvementProposals)
       .where(and(eq(improvementProposals.id, id), eq(improvementProposals.agentId, agentId)))
       .for('update');
-    if (!proposal) throw new Error('Owned improvement proposal was not found');
+    if (!proposal || isWeeklyAuditProposal(proposal))
+      throw new Error('Owned improvement proposal was not found');
     if (proposal.status !== 'open')
       return {
         outcome: 'already_decided',

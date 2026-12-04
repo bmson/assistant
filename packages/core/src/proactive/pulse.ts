@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
+import { leaveTripsEnabled } from '@assistant/config';
 import {
   calendarEventSnapshots,
   commitments,
   createPostgresExecutionContextRepository,
   createPostgresPulseAdmissionRepository,
+  createPostgresSettingsRepository,
   type Db,
   emailBookingOccurrences,
   emailIngest,
@@ -15,6 +17,7 @@ import {
   securityIncidentAttention,
   securityIncidents,
 } from '@assistant/db';
+import type { LeaveTripOccurrence } from '@assistant/persistence';
 import {
   admittedBillEmailEvidence,
   billDueMomentKey,
@@ -24,6 +27,7 @@ import {
   type EmailThreadHeadReader,
   type ExecutionPersistence,
   isCalendarObservationDate,
+  isPulseRatingKind,
   notificationDeliveryKey,
   ownerLocalDay,
   PULSE_BILL_DISCOVERY_LIMIT,
@@ -38,6 +42,8 @@ import {
   pulseBillDueThrough,
   pulseBillMailCandidate,
   pulseDailyCap,
+  pulseMailCandidatePool,
+  type PulseMomentKind as RoutinePulseMomentKind,
 } from '@assistant/persistence';
 import {
   and,
@@ -166,19 +172,7 @@ const DECLINED_PRIORITY = 62;
 /** How far back a snapshot row may go untouched before it is pruned. */
 const SNAPSHOT_STALE_HOURS = 24;
 
-export type PulseMomentKind =
-  | 'event-lead'
-  | 'mail-action'
-  | 'practice-change'
-  | 'bill-due'
-  | 'commitment-due'
-  | 'situation-change'
-  | 'thanksgiving-pack'
-  | 'trip-pack'
-  | 'calendar-unverified'
-  | 'calendar-cancelled'
-  | 'calendar-moved'
-  | 'calendar-declined';
+export type PulseMomentKind = RoutinePulseMomentKind | 'thanksgiving-pack' | 'trip-pack';
 
 export function situationChangeMoment(pack: SituationPackView): PulseMoment | null {
   if (pack.archived || !pack.changes.length) return null;
@@ -236,6 +230,7 @@ export interface PulseMoment {
   relevance?: number;
   /** Read-only compatibility aliases for pre-v2 event-lead keys. Never persisted. */
   legacyMomentKeys?: string[];
+  eventLeadSource?: BriefingCalendarEvent;
   /** Grounded presentation for chat; text remains the push and compatibility fallback. */
   card: ResponseCard;
   /** An optional proposal to attach, promoted only if the owner accepts it. */
@@ -243,6 +238,7 @@ export interface PulseMoment {
   bookingSource?: PulseBookingSourceFence;
   securityIncident?: { id: string; revision: number };
   emailSource?: PulseEmailSourceFence;
+  commitmentOccurrence?: { commitmentId: string; dueAt: string; expectedUpdatedAt?: string };
 }
 
 export interface PulseResult {
@@ -252,7 +248,14 @@ export interface PulseResult {
   pinged: boolean;
   suggested: boolean;
   /** Why nothing was said, when nothing was. */
-  heldBy: 'no-candidates' | 'min-gap' | 'daily-cap' | 'already-said' | 'stale-source' | null;
+  heldBy:
+    | 'no-candidates'
+    | 'min-gap'
+    | 'daily-cap'
+    | 'already-said'
+    | 'stale-source'
+    | 'kind-disabled'
+    | null;
 }
 
 /** Remove a provider-calendar label only from a proactive card with array details. */
@@ -309,12 +312,14 @@ export async function persistNextPulseMoment(
     dailyCap: number;
     candidates: readonly PulseMoment[];
     rankingDedupeV2?: boolean;
+    fenceFixedLeaveLead?: boolean;
   },
 ): Promise<{
   moment: PulseMoment | null;
   notice: Extract<PulseNoticeOutcome, { status: 'persisted' }> | null;
   alreadySaidKeys: string[];
-  heldBy: 'no-candidates' | 'already-said' | 'min-gap' | 'daily-cap' | 'stale-source' | null;
+  disabledKeys: string[];
+  heldBy: PulseResult['heldBy'];
 }> {
   const seenCandidateKeys = new Set<string>();
   const observedLegacyKeys = new Set(
@@ -340,6 +345,7 @@ export async function persistNextPulseMoment(
       return true;
     });
   const alreadySaidKeys: string[] = [];
+  const disabledKeys: string[] = [];
   let staleSource = false;
   for (const moment of ranked) {
     const notice = await store.admitNotice({
@@ -359,10 +365,28 @@ export async function persistNextPulseMoment(
       },
       ...(moment.securityIncident ? { securityIncident: moment.securityIncident } : {}),
       ...(moment.emailSource ? { emailSource: moment.emailSource } : {}),
+      ...(input.fenceFixedLeaveLead && moment.kind === 'event-lead' && moment.eventLeadSource
+        ? { fixedLeaveLead: moment.eventLeadSource }
+        : {}),
       ...(moment.bookingSource ? { bookingSource: moment.bookingSource } : {}),
       notice: {
         text: moment.text,
-        extraParts: [{ type: 'data-card', data: { ...moment.card, timeZone: input.timeZone } }],
+        extraParts: [
+          {
+            type: 'data-card',
+            data: {
+              ...moment.card,
+              timeZone: input.timeZone,
+              ...(isPulseRatingKind(moment.kind) ? { pulseRatingAvailable: true } : {}),
+              ...(moment.kind === 'mail-action' &&
+              moment.emailSource &&
+              !moment.securityIncident &&
+              moment.key === `mail-action:${moment.emailSource.channelMessageId}`
+                ? { pulseMailSource: moment.emailSource.channelMessageId }
+                : {}),
+            },
+          },
+        ],
       },
       ...(moment.suggestion
         ? {
@@ -377,20 +401,33 @@ export async function persistNextPulseMoment(
           }
         : {}),
     });
-    if (notice.status === 'persisted') return { moment, notice, alreadySaidKeys, heldBy: null };
+    if (notice.status === 'persisted')
+      return { moment, notice, alreadySaidKeys, disabledKeys, heldBy: null };
     if (notice.status === 'stale-source' || notice.status === 'permission-revoked') {
       staleSource = true;
       continue;
     }
+    if (notice.status === 'kind-disabled') {
+      disabledKeys.push(moment.key);
+      continue;
+    }
     if (notice.status !== 'already-said')
-      return { moment: null, notice: null, alreadySaidKeys, heldBy: notice.status };
+      return { moment: null, notice: null, alreadySaidKeys, disabledKeys, heldBy: notice.status };
     alreadySaidKeys.push(moment.key);
   }
   return {
     moment: null,
     notice: null,
     alreadySaidKeys,
-    heldBy: ranked.length === 0 ? 'no-candidates' : staleSource ? 'stale-source' : 'already-said',
+    disabledKeys,
+    heldBy:
+      ranked.length === 0
+        ? 'no-candidates'
+        : staleSource
+          ? 'stale-source'
+          : disabledKeys.length > 0
+            ? 'kind-disabled'
+            : 'already-said',
   };
 }
 
@@ -437,7 +474,11 @@ function eventLeadReasonSentence(
  * meeting the owner has every day is not something to buzz a phone for, and
  * treating it as one is how a proactive assistant becomes a muted one.
  */
-function legacyEventLeadMoments(salient: readonly EventSalience[], now: Date): PulseMoment[] {
+function legacyEventLeadMoments(
+  salient: readonly EventSalience[],
+  now: Date,
+  collectSource: boolean,
+): PulseMoment[] {
   const moments: PulseMoment[] = [];
   for (const scored of salient) {
     // This path has no booking-source reconciliation. Keep the calendar row in
@@ -465,6 +506,7 @@ function legacyEventLeadMoments(salient: readonly EventSalience[], now: Date): P
     const why = scored.reasons.filter((reason) => !reason.startsWith('it is at'));
     moments.push({
       kind: 'event-lead',
+      ...(collectSource ? { eventLeadSource: scored.event } : {}),
       // Keyed on the event and its start so a moved event earns a fresh nudge.
       key: `event-lead:${scored.event.eventId ?? scored.event.summary}:${scored.event.start}`,
       text:
@@ -499,8 +541,9 @@ export function eventLeadMoments(
   salient: readonly EventSalience[],
   now: Date,
   rankingDedupeV2 = false,
+  collectSource = false,
 ): PulseMoment[] {
-  if (!rankingDedupeV2) return legacyEventLeadMoments(salient, now);
+  if (!rankingDedupeV2) return legacyEventLeadMoments(salient, now, collectSource);
   const candidates: Array<{ event: BriefingCalendarEvent; moment: PulseMoment }> = [];
   for (const scored of salient) {
     // This path has no booking-source reconciliation. Keep the calendar row in
@@ -543,6 +586,7 @@ export function eventLeadMoments(
       event: scored.event,
       moment: {
         kind: 'event-lead',
+        ...(collectSource ? { eventLeadSource: scored.event } : {}),
         // This provider-and-facts key is stable across calendar-copy membership.
         key,
         text:
@@ -612,6 +656,34 @@ export function eventLeadMoments(
       return [{ ...withAliases, key: stableKey, card: { ...selected.card, id: stableKey } }];
     })
     .sort(comparePulseMoments);
+}
+
+/** Bind earlier fixed leads when opting into live timing for the same revision. */
+export function existingFixedLeaveLeadKeys(event: LeaveTripOccurrence) {
+  const source: BriefingCalendarEvent = {
+    calendar: '',
+    calendarId: event.calendarId,
+    eventId: event.eventId,
+    summary: event.title,
+    start: event.start,
+    end: event.end,
+    allDay: false,
+    location: event.location,
+    iCalUID: event.uid ?? undefined,
+    originalStartTime: event.originalStart ?? undefined,
+    ownerParticipation: { identityVerified: true, basis: 'attendee-email', status: 'accepted' },
+  };
+  const identity = canonicalEventIdentity(source);
+  const aliases = [`event-lead:${event.eventId}:${event.start}`];
+  if (event.providerStart && event.providerStart !== event.start)
+    aliases.push(`event-lead:${event.eventId}:${event.providerStart}`);
+  if (identity)
+    aliases.push(
+      `event-lead:v2:${createHash('sha256')
+        .update(JSON.stringify([identity, eventLeadFacts(source)]))
+        .digest('hex')}`,
+    );
+  return aliases;
 }
 
 /** Material current display facts only; ranking and generated prose never change identity. */
@@ -915,6 +987,7 @@ export function commitmentMoment(
     title: string;
     nextAction: string;
     dueAt: Date;
+    updatedAt?: Date;
   },
   timeZone: string,
   now: Date,
@@ -929,6 +1002,13 @@ export function commitmentMoment(
   const nextAction = collapseWhitespace(row.nextAction);
   return {
     kind: 'commitment-due',
+    commitmentOccurrence: {
+      commitmentId: row.id,
+      dueAt: row.dueAt.toISOString(),
+      ...(row.updatedAt instanceof Date && Number.isFinite(row.updatedAt.getTime())
+        ? { expectedUpdatedAt: row.updatedAt.toISOString() }
+        : {}),
+    },
     key: commitmentDueMomentKey(row.id, row.dueAt),
     text: `"${title}" is due ${when}${nextAction ? ` — next: ${nextAction.replace(/[.\s]+$/u, '')}` : ''}.`,
     card: {
@@ -958,15 +1038,17 @@ export function calendarSnapshotForDelivery(input: {
   previous: readonly PulseCalendarSnapshot[];
   changes: readonly CalendarChange[];
   acknowledgedKeys: ReadonlySet<string>;
+  disabledKeys?: ReadonlySet<string>;
   timeZone: string;
 }): { cancelled: Array<{ calendarId: string; eventId: string }>; seen: PulseCalendarSnapshot[] } {
   const keyFor = (row: { calendarId: string; eventId: string }) =>
     JSON.stringify([row.calendarId, row.eventId]);
   const moments = calendarChangeMoments(input.changes, input.timeZone);
+  const reconciled = (key: string) =>
+    input.acknowledgedKeys.has(key) || input.disabledKeys?.has(key) === true;
   const pending = new Set(
     input.changes.flatMap((change, index) =>
-      change.kind !== 'unverified' &&
-      input.acknowledgedKeys.has((moments[index] as PulseMoment).key)
+      change.kind !== 'unverified' && reconciled((moments[index] as PulseMoment).key)
         ? []
         : [keyFor(change)],
     ),
@@ -981,11 +1063,10 @@ export function calendarSnapshotForDelivery(input: {
   }
   const cancelled = input.changes.filter(
     (change, index) =>
-      change.kind === 'cancelled' &&
-      input.acknowledgedKeys.has((moments[index] as PulseMoment).key),
+      change.kind === 'cancelled' && reconciled((moments[index] as PulseMoment).key),
   );
   // Explicit cancelled events can still be present in the provider response.
-  // Do not upsert one again immediately after removing its acknowledged row.
+  // Do not upsert one again immediately after removing its reconciled row.
   for (const change of cancelled) seen.delete(keyFor(change));
   return {
     cancelled: cancelled.map(({ calendarId, eventId }) => ({ calendarId, eventId })),
@@ -1006,6 +1087,11 @@ export function postgresPulseRepository(db: Db): PulseRepository {
           and(eq(proactiveMoments.agentId, agentId), gte(proactiveMoments.deliveredAt, since)),
         );
       return Number(row?.value ?? 0);
+    },
+    async eventLeadDisabled(agentId) {
+      return (await createPostgresSettingsRepository(db).getDisabledPulseKinds(agentId)).includes(
+        'event-lead',
+      );
     },
     async ambientDailyCap(agentId) {
       const [prefs] = await db
@@ -1182,7 +1268,10 @@ export function postgresPulseRepository(db: Db): PulseRepository {
           )
           .orderBy(desc(emailIngest.importance), asc(emailIngest.createdAt), asc(emailIngest.id))
           .limit(pageSize);
-      const candidates: PulseMail[] = [];
+      const candidates = pulseMailCandidatePool(
+        input.limit,
+        await createPostgresSettingsRepository(db).getDisabledPulseKinds(agentId),
+      );
       let after: string | undefined;
       for (let scanned = 0; scanned < 10_000; scanned += pageSize) {
         const rows = await readPage(after);
@@ -1192,15 +1281,13 @@ export function postgresPulseRepository(db: Db): PulseRepository {
           if (practiceChange && new Date(practiceChange.iso) <= input.now) continue;
           if (!practiceChange && !row.securityIncidentId && admittedBillEmailEvidence(row))
             continue;
-          candidates.push({
-            ...row,
-            ...(practiceChange ? { practiceChange } : {}),
-          });
-          if (candidates.length >= input.limit) return candidates;
+          if (candidates.add({ ...row, ...(practiceChange ? { practiceChange } : {}) }))
+            return candidates.rows;
         }
-        if (rows.length < pageSize) return candidates;
+        if (rows.length < pageSize) return candidates.rows;
         after = rows.at(-1)?.id;
       }
+      if (candidates.rows.length >= input.limit) return candidates.rows;
       throw new Error('Pulse mail candidate scan exceeded its bound');
     },
     async dueCommitments(agentId, input) {
@@ -1210,6 +1297,7 @@ export function postgresPulseRepository(db: Db): PulseRepository {
           title: commitments.title,
           nextAction: commitments.nextAction,
           dueAt: commitments.dueAt,
+          updatedAt: commitments.updatedAt,
         })
         .from(commitments)
         .where(
@@ -1252,11 +1340,24 @@ export function postgresPulseRepository(db: Db): PulseRepository {
   };
 }
 
+export interface PulseAuditReadback {
+  at: Date;
+  held: boolean;
+  coverage: 'complete' | 'failed' | 'unknown';
+  events: readonly BriefingCalendarEvent[];
+  selected: readonly string[];
+  eventLeadPreference: 'on' | 'off' | 'unknown';
+  disabledKeys: readonly string[];
+  delivery?: { momentKey: string; momentId: string; messageId: string };
+}
+
 export interface PulseDeps {
+  weeklyAuditObserver?: (attempt: PulseAuditReadback) => Promise<void>;
   db: Db;
   calendarReader?: BriefingCalendarReader;
   thanksgivingPackSources?: ThanksgivingPackSources;
   calendarEventReader?: CalendarEventReader;
+  observeCalendarDigest?: (ownerId: string, now: Date) => Promise<void>;
   emailThreadReader?: EmailThreadHeadReader;
   notifyOwner?: ProactiveNotifier;
   heartbeat?: () => Promise<void>;
@@ -1317,7 +1418,9 @@ export async function runPulse(
 ): Promise<PulseResult> {
   const { db } = deps;
   const now = opts.now ?? new Date();
-  const rankingDedupeV2 = loadConfig().PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED;
+  const config = loadConfig();
+  const rankingDedupeV2 = config.PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED;
+  const fenceFixedLeaveLead = leaveTripsEnabled(config);
   const context = deps.persistence?.executionContext;
   const store = deps.persistence?.pulse ?? postgresPulseRepository(db);
 
@@ -1348,16 +1451,53 @@ export async function runPulse(
       heldBy: null,
     };
 
-    // Pacing first: when the pulse may not speak, there is no reason to spend a
-    // calendar read finding out what it would have said.
+    if (deps.observeCalendarDigest) {
+      await deps.heartbeat?.();
+      try {
+        await deps.observeCalendarDigest(agent.id, now);
+      } catch {
+        console.error('pulse: calendar digest observation unavailable');
+      }
+    }
+
+    const readEventLeadPreference = async () => {
+      if (!deps.weeklyAuditObserver || !store.eventLeadDisabled) return 'unknown';
+      try {
+        return (await store.eventLeadDisabled(agent.id)) ? 'off' : 'on';
+      } catch {
+        return 'unknown';
+      }
+    };
+    const preferenceBeforeDecision = await readEventLeadPreference();
+    const observe = async (attempt: Omit<PulseAuditReadback, 'at' | 'eventLeadPreference'>) => {
+      if (!deps.weeklyAuditObserver) return;
+      const preferenceAfterDecision = await readEventLeadPreference();
+      await deps
+        .weeklyAuditObserver({
+          ...attempt,
+          at: now,
+          eventLeadPreference:
+            preferenceBeforeDecision === preferenceAfterDecision
+              ? preferenceAfterDecision
+              : 'unknown',
+        })
+        .catch(() => {
+          console.error('Pulse weekly audit evidence could not be recorded');
+        });
+    };
+    const observePacingHold = () =>
+      observe({ held: true, coverage: 'unknown', events: [], selected: [], disabledKeys: [] });
+    // Pacing applies to interruptions. The quiet digest is already recorded.
     const gapStart = new Date(now.getTime() - MIN_GAP_MINUTES * 60_000);
     if ((await store.deliveredSince(agent.id, gapStart)) > 0) {
       result.heldBy = 'min-gap';
+      await observePacingHold();
       return result;
     }
     const dayStart = new Date(now.getTime() - 24 * 3600_000);
     if ((await store.deliveredSince(agent.id, dayStart)) >= dailyCap) {
       result.heldBy = 'daily-cap';
+      await observePacingHold();
       return result;
     }
 
@@ -1448,7 +1588,7 @@ export async function runPulse(
         });
     }
     const acknowledgedCalendarKeys = new Set<string>();
-    const saveCalendarSnapshot = async () => {
+    const saveCalendarSnapshot = async (disabledKeys: string[]) => {
       if (!calendar) return;
       await store.syncCalendarSnapshot(agent.id, {
         ...calendarSnapshotForDelivery({
@@ -1456,6 +1596,7 @@ export async function runPulse(
           previous: previousCalendar,
           changes: calendarChanges,
           acknowledgedKeys: acknowledgedCalendarKeys,
+          disabledKeys: new Set(disabledKeys),
           timeZone: agent.timezone,
         }),
         staleBefore: new Date(now.getTime() - SNAPSHOT_STALE_HOURS * 3600_000),
@@ -1515,6 +1656,7 @@ export async function runPulse(
           return null;
         })
       : null);
+    const selectedLeads = eventLeadMoments(salient, now, rankingDedupeV2, fenceFixedLeaveLead);
     const bookings = await store.tripBookings?.(agent.id).catch(() => {
       console.error('pulse: trip booking evidence unavailable');
       return null;
@@ -1527,7 +1669,7 @@ export async function runPulse(
       ...packMoments,
       ...tripPacks,
       ...(thanksgivingPack ? [thanksgivingPack] : []),
-      ...eventLeadMoments(salient, now, rankingDedupeV2),
+      ...selectedLeads,
       ...changedCalendarMoments,
       ...mail.map((row) => ({
         ...mailMoment(row, agent.timezone, now),
@@ -1546,37 +1688,87 @@ export async function runPulse(
 
     // The ledger, message and inert proposal are one atomic admission. A
     // rejected write leaves the candidate eligible for retry.
-    const { moment, notice, alreadySaidKeys, heldBy } = await persistNextPulseMoment(store, {
-      agentId: agent.id,
-      timeZone: agent.timezone,
-      now,
-      candidates: rankingDedupeV2
-        ? candidates
-        : candidates.map(({ urgency: _urgency, relevance: _relevance, ...moment }) => moment),
-      rankingDedupeV2,
-      observationFence,
-      dailyCap,
-      ...(opts.taskId ? { taskId: opts.taskId } : {}),
-    });
+    const { moment, notice, alreadySaidKeys, disabledKeys, heldBy } = await persistNextPulseMoment(
+      store,
+      {
+        agentId: agent.id,
+        timeZone: agent.timezone,
+        now,
+        candidates: rankingDedupeV2
+          ? candidates
+          : candidates.map(({ urgency: _urgency, relevance: _relevance, ...moment }) => moment),
+        rankingDedupeV2,
+        ...(fenceFixedLeaveLead ? { fenceFixedLeaveLead } : {}),
+        observationFence,
+        dailyCap,
+        ...(opts.taskId ? { taskId: opts.taskId } : {}),
+      },
+    );
     // Reconcile only the bounded candidates encountered in this run; do not
     // load an ever-growing history of all calendar moment keys on every diff.
     for (const key of alreadySaidKeys) acknowledgedCalendarKeys.add(key);
+    const auditAttempt: Omit<PulseAuditReadback, 'at' | 'eventLeadPreference'> = {
+      held: heldBy === 'daily-cap' || heldBy === 'min-gap',
+      coverage:
+        calendar?.complete && heldBy !== 'stale-source'
+          ? ('complete' as const)
+          : calendar === null && deps.calendarReader
+            ? ('failed' as const)
+            : ('unknown' as const),
+      events: calendar?.events ?? [],
+      selected: selectedLeads.map((candidate) => candidate.key),
+      disabledKeys,
+    };
     if (!moment || !notice) {
+      await observe(auditAttempt);
       result.heldBy = heldBy;
-      await saveCalendarSnapshot();
+      await saveCalendarSnapshot(disabledKeys);
       return result;
     }
 
+    await observe({
+      ...auditAttempt,
+      ...(moment.kind === 'event-lead'
+        ? {
+            delivery: {
+              momentKey: moment.key,
+              momentId: notice.momentId,
+              messageId: notice.messageId,
+            },
+          }
+        : {}),
+    });
     const { conversationId } = notice;
     result.suggested = notice.suggestionCreated;
     result.delivered = moment.kind;
     acknowledgedCalendarKeys.add(moment.key);
-    await saveCalendarSnapshot();
+    await saveCalendarSnapshot(disabledKeys);
     // A planning proposal belongs in the conversation without an interrupt.
     if (moment.kind === 'thanksgiving-pack' || moment.kind === 'trip-pack') return result;
     result.pinged = await pingOwner(deps.notifyOwner, {
       deliveryKey: notificationDeliveryKey('pulse-notice', moment.key),
+      pulseMomentId: notice.momentId,
       conversationId,
+      ...(moment.kind === 'mail-action'
+        ? {
+            pulseMailTarget: {
+              agentId: agent.id,
+              messageId: notice.messageId,
+              ...(notice.mailResolutionVersion !== undefined
+                ? { resolutionVersion: notice.mailResolutionVersion }
+                : {}),
+            },
+          }
+        : {}),
+      ...(moment.commitmentOccurrence
+        ? {
+            pulseCommitmentTarget: {
+              agentId: agent.id,
+              messageId: notice.messageId,
+              ...moment.commitmentOccurrence,
+            },
+          }
+        : {}),
       text: truncateAtBoundary(moment.text, 200),
       ...(opts.taskId ? { taskId: opts.taskId } : {}),
     });

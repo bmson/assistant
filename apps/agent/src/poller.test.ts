@@ -15,6 +15,7 @@ const renotifyStalledApprovals = vi.hoisted(() => vi.fn(async () => 0));
 const notifyApproval = vi.hoisted(() => vi.fn(async () => {}));
 const recordPostgresSweepHeartbeat = vi.hoisted(() => vi.fn(async () => {}));
 const runFirestoreSweep = vi.hoisted(() => vi.fn(async () => ({ ready: true, report: {} })));
+const configureLeaveTrip = vi.hoisted(() => vi.fn<() => (() => Promise<void>) | undefined>());
 
 vi.mock('@assistant/db', async (original) => ({
   ...(await original<typeof import('@assistant/db')>()),
@@ -28,6 +29,7 @@ vi.mock('@assistant/core', () => ({
   expireStaleSuggestions: vi.fn(async () => 0),
   getAgent,
   getQueueNotifier: () => ({ notify: notifyTask }),
+  nextRun: vi.fn(() => new Date()),
   purgeAgedHistory: sweepStep,
   purgeExpired: sweepStep,
   renotifyStalledApprovals,
@@ -36,6 +38,7 @@ vi.mock('@assistant/core', () => ({
   resumeResolvedApprovalTasks: vi.fn(async () => []),
   runDueSchedules,
 }));
+vi.mock('./leave-trip-wake.js', () => ({ configuredLeaveTripWake: configureLeaveTrip }));
 vi.mock('./firestore-sweep.js', () => ({ runFirestoreSweep }));
 vi.mock('./sweep-heartbeat.js', () => ({ recordPostgresSweepHeartbeat }));
 vi.mock('./task-runner.js', () => ({ executeAgentTask }));
@@ -70,6 +73,7 @@ function dueUpTo(...ids: string[]) {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  configureLeaveTrip.mockReset();
   getAgent.mockReset();
   getAgent.mockResolvedValue({ id: 'agent', timezone: 'UTC' });
   emitBudgetNotices.mockClear();
@@ -96,6 +100,31 @@ afterEach(() => {
 });
 
 describe('startPoller', () => {
+  it('checks the durable leave-trip wake independently of the minute sweep', async () => {
+    let release: () => void = () => {};
+    const wake = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    configureLeaveTrip.mockReturnValue(wake);
+    const stop = startPoller(deps);
+    try {
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(wake).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(wake).toHaveBeenCalledTimes(1);
+      expect(runDueSchedules).not.toHaveBeenCalled();
+      release();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(wake).toHaveBeenCalledTimes(2);
+    } finally {
+      release();
+      stop();
+    }
+  });
+
   it('does not admit local tasks, ticks or maintenance while release-paused', async () => {
     const providerTick = vi.fn();
     const pausedDeps = {

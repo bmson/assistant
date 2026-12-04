@@ -1,13 +1,13 @@
 import {
   pulseDeliveryReadLimit,
   pulseDeliveryWindowStart,
-  type ReadPulseDeliveryClaims,
+  type ReadSavedPulseDeliveryClaims,
 } from '@assistant/persistence';
 import { and, eq, gte, lt, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { conversations, messages, proactiveMoments } from './schema.js';
 
-export function postgresPulseDeliveryClaims(db: Db): ReadPulseDeliveryClaims {
+export function postgresSavedPulseDeliveryClaims(db: Db): ReadSavedPulseDeliveryClaims {
   return (agentId, asOf) =>
     db
       .select({

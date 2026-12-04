@@ -6,6 +6,7 @@ import {
   conversationSearchCandidateLimit,
   type EmbeddingSpace,
   historyLimit,
+  PAYROLL_NOTICE_PART,
   type Records,
   selectConversationSearchMatches,
   snapshotEmbeddingSpace,
@@ -69,6 +70,7 @@ function match(doc: DocumentSnapshot): ConversationSearchMatch | null {
     documentKey(row.id) !== doc.id ||
     typeof row.conversationId !== 'string' ||
     (row.hiddenAt !== null && row.hiddenAt !== undefined) ||
+    (Array.isArray(row.parts) && row.parts.some((part) => part?.type === PAYROLL_NOTICE_PART)) ||
     (typeof row.channelMessageId === 'string' &&
       (row.channelMessageId.startsWith('visual-qa:') ||
         row.channelMessageId.startsWith('readability-'))) ||

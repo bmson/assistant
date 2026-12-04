@@ -78,3 +78,20 @@ export const PENDING_MAIL_ADMISSION_STAGES = [
 ] as const;
 
 export type MailAdmissionStage = (typeof PENDING_MAIL_ADMISSION_STAGES)[number];
+
+/** The minimum ledger projection needed to count Pulse delivery claims. */
+export type ReadPulseDeliveryClaims = (input: {
+  agentId: string;
+  since: Date;
+  until: Date;
+  limit: number;
+}) => Promise<readonly { momentKey: string; kind: string }[]>;
+
+export type ReadPulsePhoneHoldClaims = (input: Parameters<ReadPulseDeliveryClaims>[0]) => Promise<
+  readonly {
+    id: string;
+    createdAt: Date;
+    reason: string | null;
+    moment: { momentKey: string; kind: string } | null;
+  }[]
+>;

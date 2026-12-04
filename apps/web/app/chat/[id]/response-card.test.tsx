@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   cardsReplaceProse,
@@ -10,6 +10,10 @@ import {
   responseCardPayloads,
   visibleCalendarAgendaItems,
 } from './response-card.js';
+
+// These server actions are exercised with signed-in stores in the integration suite.
+vi.mock('../pulse-rating-actions', () => ({ pulseCardRatingAction: vi.fn() }));
+vi.mock('../news-feedback-actions', () => ({ newsStoryFeedbackAction: vi.fn() }));
 
 describe('generated card icon fallback', () => {
   it.each(['future-icon', '__proto__', 'constructor', 'toString'])(

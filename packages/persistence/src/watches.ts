@@ -37,6 +37,35 @@ export interface WatchCreateInput {
   state?: unknown;
 }
 
+export function isInboxTopicWatch(watch: Pick<WatchRecord, 'kind' | 'match'>): boolean {
+  return (
+    watch.kind === 'email' &&
+    typeof watch.match === 'object' &&
+    watch.match !== null &&
+    'mode' in watch.match &&
+    watch.match.mode === 'topic'
+  );
+}
+
+/** The stored heads-up that the native transcript can render. */
+export function watchDashboardMessageText(
+  channelMessageId: unknown,
+  parts: unknown,
+): string | null {
+  if (
+    typeof channelMessageId !== 'string' ||
+    !/^watch-fire:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:.+$/i.test(
+      channelMessageId,
+    ) ||
+    !Array.isArray(parts)
+  )
+    return null;
+  const [part] = parts as Array<{ type?: unknown; text?: unknown } | null>;
+  return part?.type === 'text' && typeof part.text === 'string' && part.text.trim()
+    ? part.text
+    : null;
+}
+
 export interface WatchRepository {
   readonly kind: 'watch-repository';
   create(input: WatchCreateInput): Promise<WatchRecord>;
@@ -66,6 +95,12 @@ export interface WatchRepository {
     state?: unknown;
     expectedNextPollAt?: Date;
   }): Promise<{ recorded: boolean; watch: WatchRecord | null; fireId?: string }>;
+  readDashboardMessageId(input: {
+    agentId: string;
+    conversationId: string;
+    channelMessageId: string;
+    text: string;
+  }): Promise<string | null>;
   pendingFireEffects(agentId: string, limit?: number): Promise<WatchFireEffect[]>;
   fireEffectsForFire(agentId: string, fireId: string): Promise<WatchFireEffect[]>;
   claimFireEffect(input: {
@@ -74,6 +109,11 @@ export interface WatchRepository {
     now: Date;
     leaseMs: number;
   }): Promise<boolean>;
+  skipUnavailableTopicWatchNotification(input: {
+    agentId: string;
+    effectId: string;
+    now: Date;
+  }): Promise<void>;
   finishFireEffect(input: {
     agentId: string;
     effectId: string;

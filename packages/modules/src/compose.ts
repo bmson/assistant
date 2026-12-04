@@ -1,5 +1,5 @@
 import type { ModuleMeta } from './contract.js';
-import type { ModuleDefinition } from './platform.js';
+import type { InstallableModule } from './platform.js';
 
 export interface AssistantComposition {
   /**
@@ -7,7 +7,7 @@ export interface AssistantComposition {
    * install, so it cannot be switched on later by configuration alone.
    */
   // biome-ignore lint/suspicious/noExplicitAny: a heterogeneous list of modules with differing export types
-  modules: readonly ModuleDefinition<any>[];
+  modules: readonly InstallableModule<any>[];
 }
 
 /**

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   admittedBillEmailEvidence,
   billDueMomentKey,
@@ -8,6 +8,11 @@ import {
   commitmentIsActive,
   emailBookingOccurrenceId,
   emailIngestReadable,
+  isLeaveTripOccurrence,
+  isPulseKindDisabled,
+  isPulseRatingCard,
+  leaveTripAdmissionCurrent,
+  leaveTripMomentPrefix,
   mergeCalendarRecovery,
   PULSE_BILL_DISCOVERY_LIMIT,
   PULSE_TRIP_BOOKING_SCAN_LIMIT,
@@ -21,9 +26,12 @@ import {
   type PulseRepository,
   practiceChangeFromMail,
   prepareRenewalDigestNotice,
+  publishedLeaveTrip,
   pulseBillDueThrough,
   pulseBillMailCandidate,
   pulseDailyCap,
+  pulseMailCandidatePool,
+  pulseMailResolutionPart,
   RENEWAL_LEDGER_LIMIT,
   type Records,
   type SuggestionRecord,
@@ -38,8 +46,10 @@ import type {
   Transaction,
 } from '@google-cloud/firestore';
 import { readFirestoreEmailBillStatus } from './bill-email-evidence.js';
+import { firestoreLeaveTripAuthority, readFirestoreLeaveTrip } from './leave-trips.js';
 import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
+import { FirestoreSettingsRepository } from './settings.js';
 import { FirestoreSituationPackReadRepository } from './situation-packs.js';
 import {
   decodeRecord,
@@ -142,6 +152,12 @@ export class FirestorePulseRepository implements PulseRepository {
       .count()
       .get();
     return result.data().count;
+  }
+
+  async eventLeadDisabled(agentId: string): Promise<boolean> {
+    return (
+      await new FirestoreSettingsRepository(this.store, agentId).getDisabledPulseKinds(agentId)
+    ).includes('event-lead');
   }
 
   async ambientDailyCap(agentId: string): Promise<number | null> {
@@ -365,7 +381,11 @@ export class FirestorePulseRepository implements PulseRepository {
       .orderBy('importance', 'desc')
       .orderBy('createdAt', 'asc')
       .orderBy('id', 'asc');
-    const rows: PulseMail[] = [];
+    if (input.limit <= 0) return [];
+    const candidates = pulseMailCandidatePool(
+      input.limit,
+      await new FirestoreSettingsRepository(this.store, agentId).getDisabledPulseKinds(agentId),
+    );
     const latestByThread = new Map<string, string | null>();
     const seenIncidents = new Set<string>();
     let cursor: QueryDocumentSnapshot | undefined;
@@ -435,7 +455,7 @@ export class FirestorePulseRepository implements PulseRepository {
 
         if (await this.momentAlreadyAdmitted(agentId, momentKey)) continue;
         if (row.securityIncidentId) seenIncidents.add(row.securityIncidentId);
-        rows.push({
+        const full = candidates.add({
           channelMessageId: row.channelMessageId,
           providerThreadId: row.providerThreadId,
           providerMessageId: row.providerMessageId ?? null,
@@ -449,12 +469,14 @@ export class FirestorePulseRepository implements PulseRepository {
           ...(practiceChange ? { practiceChange } : {}),
           ...security,
         });
-        if (rows.length >= input.limit) return rows;
+        if (full) return candidates.rows;
       }
       scanned += page.size;
-      if (page.size < CANDIDATE_PAGE) return rows;
-      if (scanned >= CANDIDATE_SCAN_BOUND)
+      if (page.size < CANDIDATE_PAGE) return candidates.rows;
+      if (scanned >= CANDIDATE_SCAN_BOUND) {
+        if (candidates.rows.length >= input.limit) return candidates.rows;
         throw new Error('Pulse mail candidate scan exceeded its bound');
+      }
       cursor = page.docs.at(-1);
     }
   }
@@ -490,7 +512,13 @@ export class FirestorePulseRepository implements PulseRepository {
           continue;
         if (await this.momentAlreadyAdmitted(agentId, commitmentDueMomentKey(row.id, row.dueAt)))
           continue;
-        rows.push({ id: row.id, title: row.title, nextAction: row.nextAction, dueAt: row.dueAt });
+        rows.push({
+          id: row.id,
+          title: row.title,
+          nextAction: row.nextAction,
+          dueAt: row.dueAt,
+          updatedAt: row.updatedAt,
+        });
         if (rows.length >= input.limit) return rows;
       }
       scanned += page.size;
@@ -532,7 +560,7 @@ export class FirestorePulseRepository implements PulseRepository {
       const destination = await notices.prepareNoticeInTransaction(
         tx,
         input.taskId,
-        input.moment.kind === 'renewal',
+        input.moment.kind === 'renewal' ? 'notifications' : 'default',
       );
       const [byId, byKey] = await Promise.all([tx.get(ref), tx.get(imported)]);
       for (const existing of [byId, ...byKey.docs]) {
@@ -543,6 +571,53 @@ export class FirestorePulseRepository implements PulseRepository {
       }
       // Imported ledger-only claims are inert: their notice history is unknown.
       if (byId.exists || !byKey.empty) return { status: 'already-said' };
+      const leaveTrip =
+        input.leaveTripSource || input.fixedLeaveLead
+          ? await readFirestoreLeaveTrip(this.store, tx, input.agentId)
+          : null;
+      if (input.fixedLeaveLead) {
+        if (leaveTrip && isLeaveTripOccurrence(leaveTrip.plan, input.fixedLeaveLead))
+          return { status: 'already-said' };
+        const prefix = leaveTripMomentPrefix(input.agentId, input.fixedLeaveLead);
+        if (prefix) {
+          // The prefix includes the owner identity. Verify the returned owner
+          // as well before treating a ledger entry as authoritative.
+          const coverage = await tx.get(
+            this.store
+              .collection('proactiveMoments')
+              .where('momentKey', '>=', prefix)
+              .where('momentKey', '<', prefix + '\uf8ff')
+              .limit(1),
+          );
+          if (coverage.docs.some((doc) => doc.get('agentId') === input.agentId))
+            return { status: 'already-said' };
+        }
+      }
+      let publishedTrip: ReturnType<typeof publishedLeaveTrip> | undefined;
+      if (input.leaveTripSource) {
+        if (
+          !leaveTripAdmissionCurrent(
+            leaveTrip,
+            input.leaveTripSource,
+            input.moment.key,
+            input.now,
+          ) ||
+          !(await firestoreLeaveTripAuthority(this.store, tx, input.agentId, leaveTrip.plan))
+        )
+          return { status: 'stale-source' };
+        for (const fixedKey of input.leaveTripSource.fixedLeadKeys) {
+          const fixed = await tx.get(
+            this.store
+              .collection('proactiveMoments')
+              .where('agentId', '==', input.agentId)
+              .where('momentKey', '==', fixedKey)
+              .limit(1),
+          );
+          if (!fixed.empty) return { status: 'already-said' };
+        }
+        publishedTrip = publishedLeaveTrip(leaveTrip, input.leaveTripSource, randomUUID());
+      }
+      let resolutionPart: ReturnType<typeof pulseMailResolutionPart> = null;
       let notice = input.notice;
       let summary = input.moment.summary;
       const recheckRenewal = this.recheckRenewal;
@@ -640,6 +715,7 @@ export class FirestorePulseRepository implements PulseRepository {
             current.obligationSnoozedUntil > input.now)
         )
           return { status: 'stale-source' };
+        resolutionPart = pulseMailResolutionPart(input.moment, source, current);
         if (source.billInvoice) {
           const invoice = admittedBillEmailEvidence(current);
           const owner = await tx.get(this.store.doc('agents', input.agentId));
@@ -661,6 +737,14 @@ export class FirestorePulseRepository implements PulseRepository {
       const prefs = await tx.get(this.store.doc('notificationPrefs', input.agentId));
       if (prefs.exists && prefs.get('agentId') !== input.agentId)
         throw new Error('Notification preferences belong to another owner');
+      if (
+        isPulseKindDisabled(
+          input.moment.kind,
+          Boolean(input.securityIncident),
+          prefs.get('disabledPulseKinds'),
+        )
+      )
+        return { status: 'kind-disabled' };
       if (input.moment.kind !== 'sweep-recovery' && input.moment.kind !== 'watchdog-outage') {
         const dailyCap = pulseDailyCap(
           input.pacing.dailyCap,
@@ -784,6 +868,22 @@ export class FirestorePulseRepository implements PulseRepository {
         );
       }
       tx.create(ref, encodeRecord(row));
+      if (isPulseRatingCard(input.notice.extraParts, input.moment.key, input.moment.kind))
+        tx.create(
+          this.store.doc('pulseCardRatings', messageId),
+          encodeRecord({
+            agentId: input.agentId,
+            momentId: id,
+            messageId,
+            cardId: input.moment.key,
+            deliveredAt: input.now,
+            verdict: null,
+            revision: 0,
+            operationId: null,
+            ratedAt: null,
+          } satisfies Records['pulseCardRatings']),
+        );
+      if (publishedTrip) tx.set(this.store.doc('leaveTrips', input.agentId), publishedTrip);
       if (suggestion)
         tx.create(this.store.doc('suggestions', suggestion.id), encodeRecord(suggestion));
       notices.appendNoticeInTransaction(tx, destination, {
@@ -793,6 +893,7 @@ export class FirestorePulseRepository implements PulseRepository {
         now: input.now,
         extraParts: [
           ...notice.extraParts,
+          ...(resolutionPart ? [resolutionPart] : []),
           ...(suggestion
             ? [
                 {
@@ -811,6 +912,7 @@ export class FirestorePulseRepository implements PulseRepository {
         messageId,
         conversationId: destination.row.id,
         suggestionCreated: suggestion !== null,
+        ...(resolutionPart ? { mailResolutionVersion: resolutionPart.data.expectedVersion } : {}),
       };
     });
   }

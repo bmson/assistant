@@ -11,7 +11,11 @@ import {
   FirestoreProfilePeopleReadRepository,
   readPrivacyErasureFence,
 } from '@assistant/firestore';
-import { belongsToFamilyOccasion } from '@assistant/persistence';
+import {
+  belongsToFamilyOccasion,
+  confirmedBirthday,
+  shippingLeadRevision,
+} from '@assistant/persistence';
 import { isAuthed } from '@/auth';
 import { readBoundedJson } from '@/lib/bounded-json';
 import {
@@ -71,6 +75,28 @@ export async function handleFamilyOccasionReview(request: Request): Promise<Resp
     const writer = firestore
       ? new FirestoreProfileOccasionCommandRepository(firestore, agentId)
       : createPostgresFamilyOccasionWriter(postgres as NonNullable<typeof postgres>, agentId);
+    if (input.action === 'shipping-lead') {
+      const saved = await writer.confirmFamilyOccasion({ ...input, kind: 'birthday' });
+      const record = confirmedBirthday(await read.listOccasions(input.contactId));
+      if (firestore) await assertPrivacyErasureFenceUnchanged(firestore, agentId, fence);
+      if (
+        !saved ||
+        record?.id !== saved.id ||
+        record.shippingLeadDays !== input.shippingLeadDays ||
+        shippingLeadRevision(record) !== shippingLeadRevision(saved)
+      )
+        return json(
+          {
+            error: 'The shipping lead could not be verified. Refresh to check the saved birthday.',
+          },
+          409,
+        );
+      return json({
+        id: record.id,
+        shippingLeadDays: record.shippingLeadDays,
+        expected: shippingLeadRevision(record),
+      });
+    }
     const saved = await confirmReviewedFamilyOccasion(read, writer, input);
     if (!saved)
       return json(

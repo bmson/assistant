@@ -24,6 +24,7 @@
     "./owner-family-scope": "./src/owner-family-scope.ts",
     "./owner-family-removal": "./src/owner-family-removal.ts",
     "./owner-memory-correction": "./src/owner-memory-correction.ts",
+    "./relationship-cadence": "./src/relationship-cadence.ts",
     "./calendar-household-day": "./src/calendar-household-day.ts"
   },
   "dependencies": {

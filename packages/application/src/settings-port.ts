@@ -1,13 +1,60 @@
 import type {
   ApprovalPolicyRepository,
   OwnerSettings,
+  PulseKindChanges,
+  PulseMomentKind,
   QuietHoursWindow,
   ReminderRepository,
   ScheduleRecord,
   ScheduleRepository,
   SettingsRepository,
 } from '@assistant/persistence';
-import { reminderScheduleIsActive, reminderScheduleTemplate } from '@assistant/persistence';
+import {
+  isPulseMomentKind,
+  pulseMomentKinds,
+  reminderScheduleIsActive,
+  reminderScheduleTemplate,
+} from '@assistant/persistence';
+
+export interface PulseKindSettings {
+  kinds: Array<{ id: PulseMomentKind; title: string; enabled: boolean }>;
+}
+
+export function parsePulseKindChanges(value: unknown): PulseKindChanges | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const entries = Object.entries(value);
+  if (entries.length === 0) return undefined;
+  const changes: PulseKindChanges = {};
+  for (const [kind, enabled] of entries) {
+    if (!isPulseMomentKind(kind) || typeof enabled !== 'boolean') return undefined;
+    changes[kind] = enabled;
+  }
+  return changes;
+}
+
+function pulseKindSettings(disabled: string[]): PulseKindSettings {
+  return {
+    kinds: Object.keys(pulseMomentKinds)
+      .filter(isPulseMomentKind)
+      .map((id) => ({
+        id,
+        title: pulseMomentKinds[id],
+        enabled: !disabled.includes(id),
+      })),
+  };
+}
+
+export interface DailyAlertLimitSettings {
+  timezone: string;
+  ambientDailyCap: number | null;
+}
+
+export function parseDailyAlertCap(value: unknown): number | null | undefined {
+  if (value === null) return null;
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 100)
+    return value;
+  return undefined;
+}
 
 export interface QuietHoursSettings extends QuietHoursWindow {
   timezone: string;
@@ -113,6 +160,17 @@ export function createSettingsFacade(
     if (!row) throw new Error('No agent configured.');
     return row;
   };
+  const getDailyAlertLimit = async (agentId: string): Promise<DailyAlertLimitSettings> => {
+    const agent = await owner();
+    if (agent.id !== agentId || !isValidTimezone(agent.timezone))
+      throw new Error('Daily alert limit owner unavailable');
+    const prefs = await persistence.settings.getNotificationPrefs(agentId);
+    const cap = prefs?.ambientDailyCap ?? null;
+    // Firestore can contain a saved zero, which pauses routine phone alerts.
+    if (cap !== null && (!Number.isSafeInteger(cap) || cap < 0))
+      throw new Error('Saved daily alert limit is invalid');
+    return { timezone: agent.timezone, ambientDailyCap: cap };
+  };
   const getQuietHours = async (agentId: string): Promise<QuietHoursSettings> => {
     const agent = await owner();
     if (agent.id !== agentId || !isValidTimezone(agent.timezone))
@@ -129,6 +187,36 @@ export function createSettingsFacade(
     };
   };
   return {
+    async getPulseKindSettings(agentId: string): Promise<PulseKindSettings> {
+      if ((await owner()).id !== agentId)
+        throw new Error('Pulse kind preference owner unavailable');
+      return pulseKindSettings(await persistence.settings.getDisabledPulseKinds(agentId));
+    },
+    async updatePulseKindSettings(
+      agentId: string,
+      changes: PulseKindChanges,
+    ): Promise<PulseKindSettings> {
+      if ((await owner()).id !== agentId)
+        throw new Error('Pulse kind preference owner unavailable');
+      return pulseKindSettings(
+        await persistence.settings.patchPulseKindPreferences(agentId, changes),
+      );
+    },
+    getDailyAlertLimit,
+    async updateDailyAlertLimit(
+      agentId: string,
+      cap: number | null,
+    ): Promise<DailyAlertLimitSettings> {
+      const agent = await owner();
+      if (
+        agent.id !== agentId ||
+        !isValidTimezone(agent.timezone) ||
+        parseDailyAlertCap(cap) === undefined ||
+        !(await persistence.settings.updateDailyAlertCap(agentId, cap))
+      )
+        throw new Error('Daily alert limit save unavailable');
+      return getDailyAlertLimit(agentId);
+    },
     getQuietHours,
     async updateQuietHours(agentId: string, window: QuietHoursWindow): Promise<QuietHoursSettings> {
       const agent = await owner();
@@ -185,13 +273,9 @@ export function createSettingsFacade(
       const end = parseHHMM(input.quietEnd);
       if (!start.ok || !end.ok) return { error: 'Quiet hours need HH:MM times, or be left empty.' };
       const capRaw = input.ambientDailyCap.trim();
-      let ambientDailyCap: number | null = null;
-      if (capRaw !== '') {
-        const parsed = Number(capRaw);
-        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100)
-          return { error: 'The daily ping limit must be a whole number between 1 and 100.' };
-        ambientDailyCap = parsed;
-      }
+      const ambientDailyCap = parseDailyAlertCap(capRaw === '' ? null : Number(capRaw));
+      if (ambientDailyCap === undefined)
+        return { error: 'The daily ping limit must be a whole number between 1 and 100.' };
       const agent = await persistence.settings.getOwner();
       if (!agent) return { error: 'No agent configured.' };
       const both = start.minutes != null && end.minutes != null;

@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   type ChatHistoryStage,
   collapseRuntimeMessageDuplicates,
+  getChatConversationView,
   hydrateChatApprovals,
   listChatHistory,
 } from './chat.js';
@@ -69,6 +70,191 @@ function hydrationStore(state: Partial<ApplicationChatHydrationState> = {}) {
     } as unknown as ApplicationChatPersistence,
   };
 }
+
+describe('notification chat read', () => {
+  it('opens only the committed reminder occurrence and keeps the polling cursor', async () => {
+    const messageId = '00000000-0000-4000-8000-000000000041';
+    const siblingId = '00000000-0000-4000-8000-000000000042';
+    const agentId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const saved = row(messageId, 'Return the library books', [], '2026-12-01T09:00:00Z');
+    saved.parts = [
+      {
+        type: 'data-card',
+        data: {
+          kind: 'proactive-alert',
+          category: 'commitment',
+          id: `reminder-fired:${saved.taskId}`,
+        },
+      },
+    ];
+    const sibling = row(siblingId, 'Unrelated newer row', [], '2026-12-02T09:00:00Z');
+    const { store } = hydrationStore();
+    const listMessagesByIds = vi.fn().mockResolvedValue([saved]);
+    Object.assign(store, {
+      getConversation: vi.fn().mockResolvedValue({ id: saved.conversationId, isPrimary: false }),
+      markConversationRead: vi.fn(),
+      listMessages: vi.fn().mockResolvedValue({ messages: [sibling], hasMore: true }),
+      listMessagesByIds,
+      countActiveTasks: vi.fn().mockResolvedValue(0),
+      listEnabledModels: vi.fn().mockResolvedValue([]),
+    });
+    const target = {
+      kind: 'reminder' as const,
+      messageId,
+      agentId,
+      conversationId: saved.conversationId,
+    };
+    const baseline = await getChatConversationView(store, saved.conversationId, {});
+    const open = () =>
+      getChatConversationView(store, saved.conversationId, { savedMessageTarget: target });
+    const opened = await open();
+    expect(opened?.notificationMessageId).toBe(messageId);
+    expect(opened?.messages.map((message) => message.id)).toEqual([messageId, siblingId]);
+    expect(opened?.cursor).toBe(baseline?.cursor);
+    expect(await open()).toEqual(opened);
+    listMessagesByIds.mockResolvedValueOnce([sibling]).mockResolvedValueOnce([]);
+    expect(await open()).toBeNull();
+    expect(await open()).toBeNull();
+    expect(
+      await getChatConversationView(store, saved.conversationId, {
+        savedMessageTarget: { ...target, agentId: 'other-owner' },
+      }),
+    ).toBeNull();
+  });
+
+  it('does not open a gift-only briefing after its private suggestion becomes unavailable', async () => {
+    const messageId = '00000000-0000-4000-8000-000000000041';
+    const agentId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const saved = row(
+      messageId,
+      '',
+      [
+        { type: 'data-card', data: { kind: 'briefing', id: 'fixture-briefing', sections: [] } },
+        {
+          type: 'data-birthday-gift-idea',
+          data: {
+            contactId: '00000000-0000-4000-8000-000000000043',
+            occasionId: '00000000-0000-4000-8000-000000000044',
+            memoryId: '00000000-0000-4000-8000-000000000045',
+            birthday: '2026-12-05',
+            due: '2026-12-01',
+            contentHash: 'a'.repeat(64),
+          },
+        },
+      ],
+      '2026-12-01T09:00:00Z',
+    );
+    const sibling = row(
+      '00000000-0000-4000-8000-000000000042',
+      'Unrelated newer row',
+      [],
+      '2026-12-02T09:00:00Z',
+    );
+    const { store } = hydrationStore();
+    Object.assign(store, {
+      getConversation: vi.fn().mockResolvedValue({ id: saved.conversationId, isPrimary: false }),
+      markConversationRead: vi.fn(),
+      listMessages: vi.fn().mockResolvedValue({ messages: [sibling], hasMore: true }),
+      listMessagesByIds: vi.fn().mockResolvedValue([saved]),
+      resolveBirthdayGift: vi
+        .fn()
+        .mockResolvedValueOnce({ name: 'Alex', idea: 'A red notebook', timeZone: 'UTC' })
+        .mockResolvedValueOnce(null),
+      countActiveTasks: vi.fn().mockResolvedValue(0),
+      listEnabledModels: vi.fn().mockResolvedValue([]),
+    });
+    const open = () =>
+      getChatConversationView(store, saved.conversationId, {
+        savedMessageTarget: {
+          kind: 'briefing',
+          messageId,
+          agentId,
+          conversationId: saved.conversationId,
+        },
+      });
+    expect((await open())?.notificationMessageId).toBe(messageId);
+    expect(await open()).toBeNull();
+  });
+
+  it.each([
+    { category: 'email', cardId: 'mail-action:fictional-library', commitmentKey: undefined },
+    {
+      category: 'commitment',
+      cardId: 'commitment-due:fixture',
+      commitmentKey: 'commitment-due:fixture',
+    },
+    {
+      category: 'email',
+      cardId: 'delivery-today:gmail:fixture',
+      commitmentKey: undefined,
+      shipmentCardId: 'delivery-today:gmail:fixture',
+    },
+  ])(
+    'opens a saved $category card beyond the latest page with the normal cursor',
+    async ({ category, cardId, commitmentKey, shipmentCardId }) => {
+      const targetId = (shipmentCardId ? 'briefing:' : '') + '00000000-0000-4000-8000-000000000041';
+      const siblingId = '00000000-0000-4000-8000-000000000042';
+      const conversationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const target = row(
+        targetId,
+        'Return library books',
+        [
+          {
+            type: 'data-card',
+            data: {
+              kind: 'proactive-alert',
+              category,
+              id: cardId,
+              title: 'Return library books',
+            },
+          },
+        ],
+        '2026-11-09T01:00:00Z',
+      );
+      const sibling = row(siblingId, 'Confirm garden club date', [], '2026-11-10T02:00:00Z');
+      const { store, resolveAgent } = hydrationStore();
+      const agentId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+      resolveAgent.mockResolvedValue({ id: agentId, name: 'Assistant', timezone: 'UTC' });
+      const listMessagesByIds = vi.fn().mockResolvedValueOnce([target]).mockResolvedValueOnce([]);
+      Object.assign(store, {
+        getConversation: vi.fn().mockResolvedValue({ id: conversationId, isPrimary: false }),
+        markConversationRead: vi.fn().mockResolvedValue(undefined),
+        listMessages: vi.fn().mockResolvedValue({ messages: [sibling], hasMore: true }),
+        listMessagesByIds,
+        countActiveTasks: vi.fn().mockResolvedValue(0),
+        listEnabledModels: vi.fn().mockResolvedValue([]),
+      });
+
+      const baseline = await getChatConversationView(store, conversationId, {});
+      const anchored = await getChatConversationView(store, conversationId, {
+        messageId: targetId,
+        commitmentKey,
+        shipmentCardId,
+      });
+      const stale = await getChatConversationView(store, conversationId, {
+        messageId: targetId,
+        commitmentKey,
+        shipmentCardId,
+      });
+      expect(listMessagesByIds.mock.calls).toEqual([
+        [agentId, conversationId, [targetId]],
+        [agentId, conversationId, [targetId]],
+      ]);
+      expect(anchored?.messages.map((message) => message.id)).toEqual([targetId, siblingId]);
+      expect(anchored?.notificationMessageOutsideWindow).toBe(true);
+      expect(anchored?.cursor).toBe(baseline?.cursor);
+      if (commitmentKey) {
+        expect(stale).toBeNull();
+        expect(anchored?.notificationCommitmentKey).toBe(commitmentKey);
+      } else if (shipmentCardId) {
+        expect(stale).toBeNull();
+      } else {
+        expect(stale?.messages.map((message) => message.id)).toEqual([siblingId]);
+      }
+      expect(stale?.notificationMessageOutsideWindow).toBeUndefined();
+    },
+  );
+});
 
 describe('hydrateChatApprovals', () => {
   it('hydrates custom approval parts with one batched query', async () => {

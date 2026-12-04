@@ -15,9 +15,12 @@ import {
 
 const conversationId = '00000000-0000-4000-8000-000000000001';
 const taskId = '00000000-0000-4000-8000-000000000002';
+const messageId = '00000000-0000-4000-8000-000000000003';
 
 function channel() {
-  const send = vi.fn(async () => ({ ok: true }));
+  const send = vi
+    .fn<ApnsClient['send']>()
+    .mockResolvedValue({ ok: true, apnsId: 'fictional-push' });
   const rows = new Map<string, NotificationOutboxLeg>();
   let next = 0;
   const notificationOutbox: NotificationOutboxRepository = {
@@ -128,6 +131,205 @@ describe('push navigation identity', () => {
       expect.objectContaining({
         category: 'ASSISTANT_UPDATE',
         data: { route: 'chat', agentId: 'owner', conversationId, taskId },
+      }),
+    );
+  });
+
+  it('offers Resolve only for a revision-bound commitment target and emits a stable operation', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-20T18:00:00.000Z'));
+    try {
+      const { deps, send } = channel();
+      const target = {
+        agentId: 'owner',
+        messageId,
+        commitmentId: taskId,
+        dueAt: '2026-12-20T20:30:00.000Z',
+        expectedUpdatedAt: '2026-12-20T19:00:00.000Z',
+      };
+      const input = { conversationId, text: 'Return library books', pulseCommitmentTarget: target };
+      await notifyOwnerByPush(deps, input);
+      await notifyOwnerByPush(deps, { ...input, deliveryKey: 'fixture-reconstruction' });
+      const first = send.mock.calls[0]?.[0];
+      expect(first).toMatchObject({
+        category: 'ASSISTANT_COMMITMENT_SNOOZABLE',
+        data: {
+          agentId: target.agentId,
+          conversationId,
+          commitmentMessageId: messageId,
+          commitmentId: taskId,
+          commitmentDueAt: target.dueAt,
+          commitmentExpectedUpdatedAt: target.expectedUpdatedAt,
+          commitmentOperationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+          commitmentSnoozeOperationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        },
+      });
+      expect(send.mock.calls[1]?.[0].data).toEqual(first?.data);
+      await notifyOwnerByPush(deps, {
+        ...input,
+        deliveryKey: 'legacy-open',
+        pulseCommitmentTarget: { ...target, expectedUpdatedAt: undefined },
+      });
+      expect(send.mock.lastCall?.[0]).toMatchObject({
+        category: 'ASSISTANT_UPDATE',
+        data: { commitmentMessageId: messageId },
+      });
+      expect(send.mock.lastCall?.[0].data?.commitmentOperationId).toBeUndefined();
+      await notifyOwnerByPush(deps, {
+        ...input,
+        deliveryKey: 'foreign',
+        pulseCommitmentTarget: { ...target, agentId: 'foreign' },
+      });
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(first?.data?.commitmentSnoozeOperationId).not.toBe(first?.data?.commitmentOperationId);
+
+      // A retry after the safe window closes keeps ordinary Open and Resolve.
+      send.mockResolvedValueOnce({
+        ok: false,
+        unregistered: false,
+        status: 503,
+        reason: 'fixture',
+      });
+      await notifyOwnerByPush(deps, { ...input, deliveryKey: 'retry-across-snooze-cutoff' });
+      expect(send.mock.lastCall?.[0].category).toBe('ASSISTANT_COMMITMENT_SNOOZABLE');
+      vi.setSystemTime(new Date('2026-12-20T19:30:00.000Z'));
+      await drainPushNotificationOutbox(deps);
+      expect(send.mock.lastCall?.[0]).toMatchObject({
+        category: 'ASSISTANT_COMMITMENT',
+        data: { commitmentMessageId: messageId },
+      });
+      expect(send.mock.lastCall?.[0].data?.commitmentSnoozeOperationId).toBeUndefined();
+      await notifyOwnerByPush(deps, { ...input, deliveryKey: 'exact-cutoff' });
+      expect(send.mock.lastCall?.[0].category).toBe('ASSISTANT_COMMITMENT');
+      expect(send.mock.lastCall?.[0].data?.commitmentSnoozeOperationId).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('binds shipment actions to the saved briefing with separate stable operation identities', async () => {
+    const { deps, send } = channel();
+    const shipmentTarget = {
+      agentId: 'owner',
+      messageId: `briefing:${messageId}`,
+      cardId: 'delivery-today:gmail:synthetic',
+    };
+    const input = { text: 'Briefing: 1 calendar conflict.', conversationId, shipmentTarget };
+    await notifyOwnerByPush(deps, input);
+    await notifyOwnerByPush(deps, { ...input, deliveryKey: 'reconstructed-fixture-key' });
+    const [first, second] = send.mock.calls.map(([request]) => request);
+    expect(first).toMatchObject({
+      title: 'Ada',
+      body: 'Delivery today. Briefing: 1 calendar conflict.',
+      category: 'ASSISTANT_SHIPMENT',
+      data: {
+        route: 'chat',
+        agentId: 'owner',
+        conversationId,
+        shipmentMessageId: shipmentTarget.messageId,
+        shipmentCardId: shipmentTarget.cardId,
+      },
+    });
+    expect(first?.data).toEqual(second?.data);
+    const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-8[a-f0-9]{3}-[a-f0-9]{12}$/;
+    expect(first?.data?.snoozeOperationId).toMatch(uuid);
+    expect(first?.data?.doneOperationId).toMatch(uuid);
+    expect(first?.data?.snoozeOperationId).not.toBe(first?.data?.doneOperationId);
+
+    await notifyOwnerByPush(deps, {
+      ...input,
+      deliveryKey: 'wrong-owner-fixture-key',
+      shipmentTarget: { ...shipmentTarget, agentId: 'foreign' },
+    });
+    expect(send).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        category: 'ASSISTANT_UPDATE',
+        body: 'Briefing: 1 calendar conflict.',
+        data: { route: 'chat', agentId: 'owner', conversationId },
+      }),
+    );
+  });
+
+  it('preserves the exact Pulse mail destination through a push outbox retry', async () => {
+    const { deps, send, rows } = channel();
+    send.mockResolvedValueOnce({
+      ok: false,
+      unregistered: false,
+      status: 503,
+      reason: 'synthetic rejection',
+    });
+    const input = {
+      text: 'Check the fictional archive reminder.',
+      deliveryKey: notificationDeliveryKey('pulse-notice', 'mail-action:local-fixture'),
+      conversationId,
+      pulseMailTarget: { agentId: 'owner', messageId },
+    };
+
+    expect((await notifyOwnerByPush(deps, input)).legs[0]?.status).toBe('failed');
+    await drainPushNotificationOutbox(deps, new Date(Date.now() + 60_000));
+    expect(send).toHaveBeenCalledTimes(2);
+    for (const [alert] of send.mock.calls) {
+      expect(alert.category).toBe('ASSISTANT_UPDATE');
+      expect(alert.data).toEqual({ route: 'chat', agentId: 'owner', conversationId, messageId });
+    }
+    expect([...rows.values()].map((row) => row.status)).toEqual(['delivered']);
+  });
+
+  it.each([
+    { agentId: 'previous-owner', conversationId, messageId },
+    { agentId: 'owner', conversationId: '../other-chat', messageId },
+    { agentId: 'owner', conversationId, messageId: '../another-card' },
+  ])('suppresses invalid Pulse mail destinations (%j)', async (target) => {
+    const { deps, send, rows } = channel();
+    expect(
+      await notifyOwnerByPush(deps, {
+        text: 'Fictional Pulse mail notice',
+        conversationId: target.conversationId,
+        pulseMailTarget: { agentId: target.agentId, messageId: target.messageId },
+      }),
+    ).toEqual({
+      legs: [{ channel: 'push', status: 'skipped', reason: 'pulse-mail-destination-invalid' }],
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(rows.size).toBe(0);
+  });
+
+  it.each([
+    { agentId: 'previous-owner', conversationId, messageId },
+    { agentId: 'owner', conversationId: taskId, messageId },
+    { agentId: 'owner', conversationId, messageId: 'briefing:invalid' },
+  ])('suppresses a mismatched saved briefing destination (%j)', async (target) => {
+    const { deps, send, rows } = channel();
+    expect(
+      await notifyOwnerByPush(deps, {
+        text: 'Fictional morning briefing',
+        conversationId,
+        savedMessageTarget: { kind: 'briefing', ...target },
+      }),
+    ).toEqual({
+      legs: [{ channel: 'push', status: 'skipped', reason: 'saved-message-destination-invalid' }],
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(rows.size).toBe(0);
+  });
+
+  it('routes a committed reminder through the ordinary update category', async () => {
+    const { deps, send } = channel();
+    await notifyOwnerByPush(deps, {
+      conversationId,
+      text: 'Return the library books',
+      savedMessageTarget: { kind: 'reminder', agentId: 'owner', conversationId, messageId },
+    });
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        category: 'ASSISTANT_UPDATE',
+        data: {
+          route: 'chat',
+          agentId: 'owner',
+          conversationId,
+          messageId,
+          messageKind: 'reminder',
+        },
       }),
     );
   });

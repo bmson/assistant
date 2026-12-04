@@ -7,7 +7,9 @@ import type {
 } from '@assistant/persistence';
 import {
   emailAttachmentCustodyCleanupIntentId,
+  emptyHouseholdMailConsent,
   erasedHouseholdCalendarConsent,
+  householdMailConsent,
   notificationDashboardMessageId,
   ownerEditorPrivacyDigest,
   parseOwnerEditorEpochCursor,
@@ -203,11 +205,13 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
       const consentPreviewRef = this.store.doc('householdCalendarConsents', agentId);
       const consentPreview = await tx.get(consentPreviewRef);
       const consent = this.store.doc('householdCalendarConsentRecords', agentId);
-      const [jobSnapshot, card, ambient, currentConsent] = await tx.getAll(
+      const mail = this.store.doc('householdMailConsentRecords', agentId);
+      const [jobSnapshot, card, ambient, currentConsent, currentMail] = await tx.getAll(
         jobRef,
         cardRef,
         ambientRef,
         consent,
+        mail,
       );
       const epochRef = this.store.doc('maintenanceCursors', `owner-editor-epoch:${agentId}`);
       const epochSnapshot = await tx.get(epochRef);
@@ -242,11 +246,17 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
         });
       }
       const owner = ownerQuery.docs[0];
-      if (owner?.get('homeWeather') != null) tx.update(owner.ref, { homeWeather: null });
+      if (owner && (owner.get('homeWeather') != null || owner.get('weeklyReconnect') != null))
+        tx.update(owner.ref, { homeWeather: null, weeklyReconnect: null });
       if (ambient?.get('agentId') === agentId && ambient.get('sources.home')) tx.delete(ambientRef);
+      tx.delete(this.store.doc('calendarChangeDigests', agentId));
       const reset = erasedHouseholdCalendarConsent(currentConsent?.get('state.recoveryEpoch'));
       tx.set(consent, encodeRecord({ agentId, state: reset }));
       if (consentPreview.exists) tx.set(consentPreviewRef, encodeRecord(reset));
+      if (currentMail?.exists) {
+        const { epoch } = householdMailConsent.parse(currentMail.get('state'));
+        tx.set(mail, encodeRecord({ agentId, state: emptyHouseholdMailConsent(epoch) }));
+      }
       tx.set(jobRef, encodeRecord({ ...job, updatedAt: now }));
       tx.set(cardRef, encodeRecord({ agentId, content: '', compiledAt: now, invalidatedAt: now }));
       return job;
@@ -272,6 +282,7 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
     collection: string,
     countKey?: CountKey,
     ownerField: 'agentId' | 'ownerId' = 'agentId',
+    identityField: 'id' | 'messageId' = 'id',
   ): Promise<void> {
     for (;;) {
       const removed = await this.store.db.runTransaction(async (tx) => {
@@ -280,10 +291,11 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
           this.store.collection(collection).where(ownerField, '==', agentId).limit(PAGE_SIZE),
         );
         for (const doc of page.docs) {
+          const id = doc.get(identityField);
           if (
             doc.get(ownerField) !== agentId ||
-            typeof doc.get('id') !== 'string' ||
-            documentKey(doc.get('id')) !== doc.id
+            typeof id !== 'string' ||
+            documentKey(id) !== doc.id
           )
             throw new Error(`${collection} document ownership or identity mismatch`);
           tx.delete(doc.ref);
@@ -294,6 +306,15 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
       });
       if (removed === 0) return;
     }
+  }
+
+  private async erasePrivateSourceProfiles(agentId: string, generation: string): Promise<void> {
+    await this.store.db.runTransaction(async (tx) => {
+      await this.activeJob(tx, agentId, generation);
+      tx.delete(this.store.doc('newsProfiles', agentId));
+      tx.delete(this.store.doc('newsFeedback', agentId));
+      tx.delete(this.store.doc('payrollSources', agentId));
+    });
   }
 
   private async erasePhoneCalendarSharing(agentId: string, generation: string): Promise<void> {
@@ -1022,7 +1043,14 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
           );
         }
         for (const channel of channelRows) if (channel.exists) tx.delete(channel.ref);
-        for (const { doc } of messages) tx.delete(doc.ref);
+        for (const { doc } of messages) {
+          tx.delete(doc.ref);
+          const messageId = doc.get('id');
+          if (typeof messageId === 'string') {
+            tx.delete(this.store.doc('pulseMailFeedback', messageId));
+            tx.delete(this.store.doc('pulseCardRatings', messageId));
+          }
+        }
         return { last: outboxPage.docs.at(-1), size: outboxPage.size };
       });
       if (!page.last || page.size === 0) return;
@@ -1352,6 +1380,32 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
     }
   }
 
+  private async eraseLegacyCommitmentSnoozeReceipts(
+    agentId: string,
+    generation: string,
+  ): Promise<void> {
+    let cursor: string | null = null;
+    for (;;) {
+      const next = await this.store.db.runTransaction(async (tx) => {
+        await this.activeJob(tx, agentId, generation);
+        let query = this.store
+          .collection('commitments')
+          .where('agentId', '==', agentId)
+          .orderBy(FieldPath.documentId())
+          .limit(PAGE_SIZE);
+        if (cursor) query = query.startAfter(cursor);
+        const page = await tx.get(query);
+        for (const doc of page.docs) {
+          if (doc.get('notificationSnoozeReceipts') !== undefined)
+            tx.update(doc.ref, { notificationSnoozeReceipts: FieldValue.delete() });
+        }
+        return page.docs.at(-1)?.id ?? null;
+      });
+      if (!next) return;
+      cursor = next;
+    }
+  }
+
   private async eraseMissionReportText(agentId: string, generation: string): Promise<void> {
     let cursor: string | null = null;
     for (;;) {
@@ -1478,6 +1532,7 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
       tx.delete(handoff.ref);
     });
     await this.deleteOwned(agentId, job.generation, 'savedPlaces');
+    await this.deleteOwned(agentId, job.generation, 'leaveTrips');
     await this.eraseSecurityEvidence(agentId, job.generation);
     await this.eraseEmailAttachmentCustodies(agentId, job.generation);
     await this.eraseEmailObservers(agentId, job.generation);
@@ -1488,14 +1543,25 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
     await this.eraseOrphanImportSnapshots(agentId, job.generation);
     await this.eraseImportSourceKeys(agentId, job.generation);
     await this.deleteOwned(agentId, job.generation, 'importSourceDeletionJobs');
+    await this.deleteOwned(agentId, job.generation, 'commitmentSnoozeReceipts');
+    await this.eraseLegacyCommitmentSnoozeReceipts(agentId, job.generation);
     await this.deleteOwned(agentId, job.generation, 'toolCallReceipts');
     await this.deleteOwned(agentId, job.generation, 'toolCallReceiptKeys');
     await this.erasePhoneCalendarSharing(agentId, job.generation);
+    await this.erasePrivateSourceProfiles(agentId, job.generation);
     await this.eraseSituationPacks(agentId, job.generation);
     await this.deleteOwned(agentId, job.generation, 'selfRepairIssues');
     await this.eraseMissionReportText(agentId, job.generation);
     await this.eraseNotificationOutbox(agentId, job.generation);
     await this.deleteOwned(agentId, job.generation, 'recallSurfaces');
+    await this.deleteOwned(
+      agentId,
+      job.generation,
+      'pulseCardRatings',
+      undefined,
+      'agentId',
+      'messageId',
+    );
     await this.deleteOwned(agentId, job.generation, 'memoryEmbeddingRefreshes');
     await this.deleteOwned(agentId, job.generation, 'memoryEmbeddingRefreshCursors');
     await this.deleteOwned(agentId, job.generation, 'preparedMemoryExtractions');

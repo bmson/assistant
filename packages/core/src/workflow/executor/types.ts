@@ -9,9 +9,14 @@ import type {
   FinalChannelDeliveryResult,
   HouseholdCalendarConsumerLink,
   ImportJobRepository,
+  NewsBriefingReader,
   NotificationDeliveryResult,
   OwnerNoticePurpose,
+  PulseCommitmentNotificationTarget,
+  PulseMailNotificationTarget,
   ReminderEventDependency,
+  SavedMessageNotificationTarget,
+  ShipmentNotificationTarget,
 } from '@assistant/persistence';
 import type { ZodType } from 'zod';
 import type { StagedJobPending } from '../../code-exec.js';
@@ -177,8 +182,11 @@ export interface ExecutorDeps {
    * from the google module's client. Absent without that module — the briefing
    * then has no calendar section.
    */
+  newsBriefingReader?: NewsBriefingReader;
   calendarReader?: BriefingCalendarReader;
   thanksgivingPackSources?: ThanksgivingPackSources;
+  weeklySignalRuntime?: import('../../proactive/weekly-signal-collection.js').WeeklySignalRuntime;
+  weeklyAuditEvidence?: import('../../proactive/weekly-signal-audit.js').WeeklyAuditEvidenceReader;
   outdoorCalendarReader?: OutdoorCalendarReader;
   outdoorVenue?: OutdoorVenueDependencies;
   householdCalendarLink?: HouseholdCalendarConsumerLink;
@@ -186,12 +194,14 @@ export interface ExecutorDeps {
   householdAgendaReader?: BriefingHouseholdAgendaReader;
   householdHandoffReader?: HouseholdHandoffReader;
   calendarEventReader?: CalendarEventReader;
+  observeCalendarDigest?: (ownerId: string, now: Date) => Promise<void>;
   eveningCalendarReader?: EveningCalendarReader;
   /** Supplied when the deterministic evening delivery producer is composed. */
   eveningDeliveryReader?: EveningDeliveryReader;
   emailThreadReader?: EmailThreadHeadReader;
   repairRepositoryReader?: RepairRepositoryReader;
   renewalDigestJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
+  weeklyReconnectJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
   weeklyReviewJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
   /** True only when the active dispatcher exposes the bound cancellation tool. */
   calendarCancellationEnabled?: boolean;
@@ -235,14 +245,19 @@ export interface ExecutorDeps {
    * pass `ambient`, which subjects the ping to quiet hours and the daily cap.
    *
    * `conversationId` names the thread that already holds this notice, so the
-   * dashboard leg can skip mirroring a second copy; the phone legs ignore it.
+   * dashboard leg can skip mirroring a second copy and push can open it.
    */
   notifyOwner?: (input: {
     deliveryKey?: string;
+    pulseMomentId?: string;
     purpose?: OwnerNoticePurpose;
     taskId?: string;
     conversationId: string | null;
     text: string;
+    pulseMailTarget?: PulseMailNotificationTarget;
+    pulseCommitmentTarget?: PulseCommitmentNotificationTarget;
+    savedMessageTarget?: SavedMessageNotificationTarget;
+    shipmentTarget?: ShipmentNotificationTarget;
     urgency?: 'ambient' | 'interrupt';
     applicationConfirmationNoticeFence?: ApplicationConfirmationNoticeFence;
   }) => Promise<NotificationDeliveryResult | void>;

@@ -1,6 +1,8 @@
 import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto';
 import { TextDecoder } from 'node:util';
 import { z } from 'zod';
+import { DAILY_BRIEFING } from './briefing.js';
+import type { Records } from './records.js';
 
 const MAX_PAYLOAD_BYTES = 4096;
 const id = z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/u);
@@ -205,8 +207,182 @@ export function payrollEligible(
       row.audience === grant.audience &&
       row.payrollCredit &&
       row.status === 'settled' &&
+      Date.parse(row.observedAt) <= timestamp &&
       posted >= Date.parse(grant.enabledAt) &&
       posted >= timestamp - 7 * 86_400_000 &&
       posted <= timestamp,
   );
+}
+
+const MAX_TRANSACTIONS = 256;
+const RETENTION_MS = 90 * 86_400_000;
+
+export interface PayrollNoticeReceipt {
+  taskId: string;
+  conversationId: string;
+  messageId: string;
+  revision: number;
+  postedAt: string;
+  fingerprint: string;
+  savedAt: string;
+}
+
+export interface SavedPayrollRecord extends PayrollObservation {
+  receipt: PayrollNoticeReceipt | null;
+}
+
+export interface PayrollSourceState {
+  grant: PayrollGrant | null;
+  records: Record<string, SavedPayrollRecord>;
+}
+
+export function emptyPayrollSource(): PayrollSourceState {
+  return { grant: null, records: {} };
+}
+
+export type PayrollImportResult =
+  | { status: 'saved' | 'replay' | 'stale'; record: SavedPayrollRecord }
+  | { status: 'invalid' | 'conflict' | 'capacity' };
+
+export function importPayrollRevision(
+  state: PayrollSourceState,
+  input: unknown,
+  now: Date,
+): PayrollImportResult {
+  const observation = state.grant && verifyPayrollEnvelope(input, state.grant, now);
+  if (!observation || Date.parse(observation.observedAt) < now.getTime() - 7 * 86_400_000)
+    return { status: 'invalid' };
+  const current = state.records[observation.id] ?? null;
+  const decision = payrollRevisionDecision(current, observation);
+  if (decision === 'conflict') return { status: decision };
+  if (current && (decision === 'replay' || decision === 'stale'))
+    return { status: decision, record: current };
+  if (current?.postedAt && observation.postedAt && current.postedAt !== observation.postedAt)
+    return { status: 'conflict' };
+
+  const oldest = new Date(now.getTime() - RETENTION_MS).toISOString();
+  for (const record of Object.values(state.records)) {
+    if (record.id !== observation.id && record.observedAt < oldest) delete state.records[record.id];
+  }
+  if (!current && Object.keys(state.records).length >= MAX_TRANSACTIONS)
+    return { status: 'capacity' };
+
+  const record: SavedPayrollRecord = { ...observation, receipt: current?.receipt ?? null };
+  state.records[record.id] = record;
+  return { status: 'saved', record };
+}
+
+/** Private in-app part. Its contents never go to the briefing composer or push publisher. */
+export const PAYROLL_NOTICE_PART = 'data-payroll-notice';
+
+export function planPayrollPublication(state: PayrollSourceState, now: Date, timeZone: string) {
+  const candidates = Object.values(state.records)
+    .filter((record) => !record.receipt && payrollEligible(state.grant, record, now))
+    .sort(
+      (left, right) =>
+        left.postedAt?.localeCompare(right.postedAt ?? '') || left.id.localeCompare(right.id),
+    )
+    .slice(0, 10)
+    .flatMap((record) => (record.postedAt ? [{ ...record, postedAt: record.postedAt }] : []));
+  const date = new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone });
+  return {
+    candidates,
+    text: candidates
+      .map(({ postedAt }) => `Paycheck posted on ${date.format(new Date(postedAt))}.`)
+      .join('\n'),
+    parts: candidates.map(({ id, revision }) => ({
+      type: PAYROLL_NOTICE_PART,
+      data: { recordId: id, revision },
+    })),
+  };
+}
+
+export function recordPayrollPublication(
+  state: PayrollSourceState,
+  publication: ReturnType<typeof planPayrollPublication>,
+  destination: Pick<PayrollNoticeReceipt, 'conversationId' | 'messageId' | 'taskId'>,
+  now: Date,
+): void {
+  for (const record of publication.candidates) {
+    state.records[record.id] = {
+      ...record,
+      receipt: {
+        ...destination,
+        revision: record.revision,
+        postedAt: record.postedAt,
+        fingerprint: record.fingerprint,
+        savedAt: now.toISOString(),
+      },
+    };
+  }
+}
+
+export function payrollRecordView(
+  record: SavedPayrollRecord,
+  receipt: PayrollNoticeReceipt | null = record.receipt,
+) {
+  return {
+    id: record.id,
+    revision: record.revision,
+    status: record.status,
+    payrollCredit: record.payrollCredit,
+    postedAt: record.postedAt,
+    receipt: receipt
+      ? {
+          taskId: receipt.taskId,
+          conversationId: receipt.conversationId,
+          messageId: receipt.messageId,
+          revision: receipt.revision,
+          postedAt: receipt.postedAt,
+          savedAt: receipt.savedAt,
+        }
+      : null,
+  };
+}
+
+export function matchesPayrollMessage(parts: unknown, recordId: string, revision: number): boolean {
+  return (
+    Array.isArray(parts) &&
+    parts.some(
+      (part) =>
+        part?.type === PAYROLL_NOTICE_PART &&
+        part.data?.recordId === recordId &&
+        part.data?.revision === revision,
+    )
+  );
+}
+
+export function isScheduledPayrollBriefing(
+  task:
+    | Pick<Records['tasks'], 'agentId' | 'type' | 'trust' | 'trigger' | 'externalEventId'>
+    | undefined,
+  agentId: string,
+): boolean {
+  const trigger = task?.trigger as {
+    source?: unknown;
+    externalEventId?: unknown;
+    payload?: { schedule?: unknown; job?: unknown; scheduleId?: unknown; occurrenceId?: unknown };
+  } | null;
+  const payload = trigger?.payload;
+  return Boolean(
+    task?.agentId === agentId &&
+      task.type === 'scheduled' &&
+      task.trust === 'assistant' &&
+      trigger?.source === 'schedule' &&
+      typeof task.externalEventId === 'string' &&
+      task.externalEventId === trigger.externalEventId &&
+      payload?.schedule === DAILY_BRIEFING &&
+      payload.job === 'briefing.compose' &&
+      typeof payload.scheduleId === 'string' &&
+      payload.occurrenceId === task.externalEventId &&
+      task.externalEventId.startsWith(`schedule:${payload.scheduleId}:`),
+  );
+}
+
+export interface PayrollSourceRepository {
+  configure(input: unknown, now: Date): Promise<PayrollGrant | null>;
+  disable(now: Date): Promise<void>;
+  importRevision(input: unknown, now: Date): Promise<PayrollImportResult>;
+  read(recordId: string): Promise<ReturnType<typeof payrollRecordView> | null>;
+  publish(taskId: string, now: Date, timeZone: string): Promise<number>;
 }

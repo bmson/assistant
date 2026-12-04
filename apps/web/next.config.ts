@@ -10,6 +10,11 @@ const workspaceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)),
 
 const nextConfig: NextConfig = {
   output: 'standalone',
+  // The web image does not contain the agent sources imported by the
+  // cross-app news integration fixtures. Workspace typecheck still checks them.
+  typescript: {
+    tsconfigPath: process.env.NODE_ENV === 'production' ? 'tsconfig.build.json' : 'tsconfig.json',
+  },
   outputFileTracingRoot: workspaceRoot,
   // Keep Firestore SDK classes (including FieldPath) from being duplicated
   // between Next's server bundle and Node-loaded workspace packages.

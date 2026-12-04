@@ -5,6 +5,7 @@ import {
   householdCalendarAuthority,
   householdCalendarProtectionEnabled,
 } from '@assistant/config/google-calendar';
+import { isModuleEnabled } from '@assistant/config/modules';
 import { type ExecutorDeps, firestoreCodeJobUnavailable } from '@assistant/core';
 import { mapKitCredentials } from '@assistant/core/maps';
 import {
@@ -12,12 +13,16 @@ import {
   createPostgresHouseholdCalendarConsentRepository,
   createPostgresHouseholdHandoffRepository,
   createPostgresSavedPlacesRepository,
+  createPostgresScheduleRepository,
+  createPostgresWeeklySignalCollection,
 } from '@assistant/db';
 import {
   assertFirestoreInstallationOwner,
   createFirestoreHouseholdCalendarConsentRepository,
   createFirestoreHouseholdHandoffRepository,
   createFirestoreSavedPlacesRepository,
+  createFirestoreWeeklySignalCollection,
+  FirestoreScheduleRepository,
 } from '@assistant/firestore';
 import { calendarModule, googleModule } from '@assistant/modules';
 import {
@@ -25,6 +30,7 @@ import {
   finalChannelDelivery,
   finalChannelDeliveryReport,
   readPhoneCalendars,
+  weeklyPulseAccountKey,
 } from '@assistant/persistence';
 import {
   eveningCalendarChangesReader,
@@ -33,14 +39,18 @@ import {
   isVerifiedOwnedGoogleCalendar,
   listEventsInWindow,
   readCalendarEvent,
+  readWeeklyAuditCalendar,
   selectedHouseholdAgendaReader,
 } from '@assistant/tools/modules/google';
+import { scheduledNewsReader } from './briefing-news-reader.js';
+import { calendarDigestObserver } from './calendar-change-digest.js';
 import { readOwnerWeeklyCareCoverage } from './care-coverage.js';
 import { type AgentDeps, agentServices } from './deps.js';
 import { outdoorCalendarReader } from './outdoor-calendar-reader.js';
 import { renewalDigestJob } from './renewal-digest-job.js';
 import { repairRepositoryReader } from './repair-repository.js';
 import { savedSchoolCareSources } from './saved-school-care.js';
+import { weeklyReconnectJob } from './weekly-reconnect-job.js';
 import { type WeeklyCareCoverage, weeklyReviewJob } from './weekly-review-job.js';
 
 /**
@@ -77,6 +87,13 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
     const google = deps.modules.requireExports(googleModule);
     return google.configured() ? google : deps.modules.requireExports(calendarModule);
   };
+  const { ASSISTANT_EMAIL, OWNER_EMAIL, GOOGLE_OAUTH_CLIENT_ID, BOT_GOOGLE_REFRESH_TOKEN } =
+    deps.config;
+  const accountKey = weeklyPulseAccountKey(
+    ASSISTANT_EMAIL,
+    GOOGLE_OAUTH_CLIENT_ID,
+    BOT_GOOGLE_REFRESH_TOKEN,
+  );
   const epoch = deps.config.GOOGLE_HOUSEHOLD_CONSENT_EPOCH;
   const oauth =
     verifiedOwnedOnly &&
@@ -119,6 +136,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
       // why the briefing could only ever notice an overlap.
       events: res.events.map((event) => ({
         summary: event.summary,
+        visibility: event.visibility,
         start: event.start,
         end: event.end,
         calendar: event.calendar,
@@ -158,6 +176,34 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
   };
   return {
     db: deps.db,
+    ...(accountKey &&
+    !deps.config.RESTORE_REHEARSAL &&
+    !deps.config.ASSISTANT_RELEASE_WRITES_PAUSED &&
+    (isModuleEnabled(deps.config, 'google') || isModuleEnabled(deps.config, 'calendar'))
+      ? {
+          weeklySignalRuntime: {
+            accountKey,
+            now: clock,
+            pulseSchedule: (agentId: string) =>
+              (deps.firestoreStore
+                ? new FirestoreScheduleRepository(deps.firestoreStore)
+                : createPostgresScheduleRepository(deps.db)
+              ).getByName(agentId, 'pulse'),
+            collection: deps.firestoreStore
+              ? createFirestoreWeeklySignalCollection(deps.firestoreStore)
+              : createPostgresWeeklySignalCollection(deps.db),
+            readSource: ({ authority, active, from, until }) =>
+              readWeeklyAuditCalendar(calendarReadClient(), {
+                calendarId: authority.grant.calendarId,
+                accountEmail: ASSISTANT_EMAIL,
+                ownerEmail: OWNER_EMAIL,
+                from,
+                until,
+                active,
+              }),
+          },
+        }
+      : {}),
     weeklyCareReader: careSources
       ? (request, onAssessment) =>
           readOwnerWeeklyCareCoverage(
@@ -180,6 +226,8 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
       ? deps.config.ASSISTANT_WORKSPACE_ID
       : undefined,
     repairRepositoryReader: repairRepositoryReader(deps),
+    newsBriefingReader: scheduledNewsReader(deps),
+    weeklyReconnectJob: (task) => weeklyReconnectJob(deps, task, clock()),
     renewalDigestJob: (task) => renewalDigestJob(deps, task, clock()),
     weeklyReviewJob: (task) =>
       weeklyReviewJob(
@@ -262,6 +310,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
         return { events: result.events, complete: result.complete };
       },
     },
+    observeCalendarDigest: calendarDigestObserver(deps),
     calendarReader,
     emailThreadReader: async (input) => {
       const client = deps.modules.requireExports(googleModule);

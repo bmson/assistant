@@ -26,6 +26,7 @@ import type {
 import {
   compactToolCallReceipt,
   embeddingSpaceIdentityKey,
+  PAYROLL_NOTICE_PART,
   RENEWAL_DIGEST_MESSAGE_PART,
   toolCallReceiptKeysForReceipt,
 } from '@assistant/persistence';
@@ -69,6 +70,7 @@ export async function backfillMessageEmbeddings(
         isNull(messages.embedding),
         or(eq(messages.role, 'user'), eq(messages.role, 'assistant')),
         sql`length(${messages.text}) > 20`,
+        sql`NOT (${messages.parts} @> ${JSON.stringify([{ type: PAYROLL_NOTICE_PART }])}::jsonb)`,
         sql`NOT (${messages.parts} @> ${JSON.stringify([{ type: RENEWAL_DIGEST_MESSAGE_PART }])}::jsonb)`,
         sql`(${messages.channelMessageId} is null or (${messages.channelMessageId} not like 'visual-qa:%' and ${messages.channelMessageId} not like 'readability-%'))`,
       ),

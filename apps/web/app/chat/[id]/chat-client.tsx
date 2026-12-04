@@ -116,6 +116,7 @@ interface ChatClientProps {
   /** The server's clock at render, so "Today" means the same on both sides. */
   renderedAt: string;
   initialMessages: UIMessage[];
+  notificationSummary?: React.ReactNode;
   models: { id: string; label: string }[];
   modelOverride: string | null;
   goalTitle?: string;
@@ -241,6 +242,7 @@ export function ChatClient({
   agentTimezone,
   renderedAt,
   initialMessages,
+  notificationSummary,
   models,
   modelOverride,
   goalTitle,
@@ -2061,6 +2063,7 @@ export function ChatClient({
           </div>
         </header>
       ) : null}
+      {notificationSummary}
       {initialNotice ? (
         <div
           role="alert"

@@ -20,12 +20,16 @@ vi.mock('next/headers', () => ({
 vi.mock('@assistant/config', () => ({
   loadConfig: () => ({ GCP_PROJECT: 'fixture' }),
   envFile: '/tmp/nonexistent-admin-fixture',
+  leaveTripsEnabled: () => false,
 }));
 vi.mock('@/lib/mobile-access-token', () => ({
   getMobileAccessToken: state.token,
   hasMobileTokenRotationCapability: () => true,
 }));
 vi.mock('@/lib/server', () => ({
+  newsSettingsService: async () => ({ view: async () => undefined }),
+  newsSettingsWritesAllowed: () => true,
+  weeklyAuditSettings: async () => null,
   getWorkspaceSettings: async () => ({ policies: [] }),
   householdHandoffSettingsView: async () => null,
   savedPlacesSettingsPorts: async () => ({
@@ -43,6 +47,8 @@ vi.mock('./actions', () => ({
   getSchoolDeadlineSetting: state.schoolDeadlineSetting,
   setSchoolDeadlineSetting: async () => {},
 }));
+vi.mock('./household-calendar-sharing', () => ({ HouseholdCalendarSharing: () => null }));
+vi.mock('./household-mail-sharing', () => ({ HouseholdMailSharing: () => null }));
 vi.mock('./mobile-token', () => ({
   MobileTokenPanel: ({ maskedToken, serverUrl }: { maskedToken: string; serverUrl: string }) => (
     <p>
