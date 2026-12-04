@@ -404,6 +404,7 @@ export interface EmailAdmissionCommitInput {
   source: EmailAdmissionSource;
   finalizedIngest: NewEmailIngest;
   schoolDeadline?: SchoolDeadlineAdmission;
+  giftArrivalOwnerEmail?: string;
   invitation?: InvitationAdmission;
   observers: readonly EmailObserverIdentity[];
   expectedPrivacyGeneration: string | null;

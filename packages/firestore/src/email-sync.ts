@@ -26,6 +26,7 @@ import type {
 } from '@assistant/persistence';
 import {
   admittedSchoolDeadlineDate,
+  bindGiftArrivalContact,
   emailBookingKey,
   emailBookingObservationIsNewer,
   emailBookingOccurrenceId,
@@ -45,6 +46,7 @@ import {
   planInvitationResponse,
   planSchoolDeadlineAdmission,
   prepareDeliverySignal,
+  prepareGiftArrivalEvidence,
   prepareInvitationObservation,
   prepareRenewalSignal,
   prepareSchoolDeadline,
@@ -56,6 +58,7 @@ import {
 } from '@assistant/persistence';
 import { FieldPath, type Transaction } from '@google-cloud/firestore';
 import { conversationDocument } from './conversation-document.js';
+import { findFirestoreGiftContact } from './gift-arrival-source.js';
 import { messageRecord } from './messages.js';
 import {
   assertPrivacyErasureFenceUnchanged,
@@ -1751,6 +1754,24 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
         );
         if (change) signalChanges.push(change);
       }
+      const giftEvidence =
+        sourceKind === 'message'
+          ? prepareGiftArrivalEvidence(
+              signalSource,
+              canonicalText,
+              sourceId,
+              input.giftArrivalOwnerEmail,
+            )
+          : null;
+      const giftMailbox = giftEvidence
+        ? (await tx.get(this.store.doc('agents', input.agentId))).get('email')
+        : null;
+      const giftContact =
+        giftEvidence &&
+        typeof giftMailbox === 'string' &&
+        giftMailbox.toLowerCase() === giftEvidence.mailbox
+          ? await findFirestoreGiftContact(this.store, tx, input.agentId, giftEvidence.contactEmail)
+          : null;
       if (schoolChange) signalChanges.push(schoolChange);
       // Firestore requires all reads before the first write, including when
       // the same canonical email qualifies for more than one signal kind.
@@ -1764,6 +1785,10 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
               supersededBy: change.close.supersededBy,
             }),
           );
+      }
+      if (giftEvidence && giftContact) {
+        const gift = bindGiftArrivalContact(giftEvidence, giftContact.id);
+        if (gift) tx.create(this.store.doc('signals', gift.id), encodeRecord(gift));
       }
       const renewal =
         sourceKind === 'message'

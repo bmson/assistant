@@ -26,6 +26,8 @@ export interface ToolContext {
     current: () => Promise<{ to: string; body: string } | null>;
   };
   taskId: string;
+  /** Server-derived creation key for one accepted, saved birthday proposal. */
+  acceptedBirthdayGiftPlan?: string;
   /** Lease token from the currently claimed durable task, when running one. */
   taskLeaseToken?: string | null;
   agentId: string;

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   agents,
   createPostgresApplicationChatPersistence,
+  createPostgresEmailSyncRepository,
   type Db,
   emailBookingOccurrences,
 } from '@assistant/db';
@@ -13,12 +14,12 @@ import {
   FirestoreSuggestionDecisionRepository,
 } from '@assistant/firestore';
 import { emailBookingKey, emailBookingOccurrenceId } from '@assistant/persistence';
-import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { runPulse } from '../../../packages/core/src/proactive/pulse.js';
 import { commandSituationPack, listSituationPacks } from '../../../packages/core/src/situations.js';
 import {
   acceptSuggestion,
+  dismissSuggestion,
   listOpenSuggestions,
 } from '../../../packages/core/src/workflow/suggestions.js';
 import { encodeRecord } from '../../../packages/firestore/src/store.js';
@@ -30,10 +31,16 @@ const departure = '2026-10-09T20:45:00.000Z';
 const lead = new Date('2026-10-02T07:00:00.000Z');
 const timeZone = 'America/Los_Angeles';
 
+const cases = [
+  'seven-day lead and stale writes',
+  'reschedule replacement',
+  'authenticated reschedule supersedes a pending proposal',
+  'dismissal survives reschedule',
+] as const;
 describe.each(['postgres', 'firestore'] as const)('trip pack on %s', (driver) => {
-  it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
-    'proposes once through Pulse and blocks stale revisions at the approved pack write',
-    async () => {
+  it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST).each(cases)(
+    '%s',
+    async (scenario) => {
       if (!process.env.ASSISTANT_TEST_TARGET_TOKEN || process.env.NODE_ENV === 'production')
         throw new Error('Use pnpm test with an isolated target');
       const agentId = randomUUID();
@@ -106,23 +113,70 @@ describe.each(['postgres', 'firestore'] as const)('trip pack on %s', (driver) =>
               set: row,
             });
         };
-        await put(source);
+        const observeBooking = async (dates: typeof source.dates, receivedAt: Date) => {
+          const repository =
+            persistence?.emailSync ?? createPostgresEmailSyncRepository(db, agentId);
+          const messageId = randomUUID();
+          const staged = await repository.beginForwardedIngest({
+            agentId,
+            mailbox: owner.email,
+            providerMessageId: messageId,
+            providerThreadId: 'fictional-trip-thread',
+            providerReceivedAt: receivedAt,
+            channelMessageId: `gmail:${messageId}`,
+            conversationId: conversation.id,
+            fromEmail: 'travel@example.test',
+            fromName: 'Travel',
+            subject: 'Fictional flight booking update',
+            contentTrust: 'known',
+            authenticated: true,
+            category: 'travel',
+            importance: 3,
+            actionable: false,
+            reason: '',
+            dates: [],
+          });
+          const token = randomUUID();
+          expect(await repository.claimIngestScore(agentId, staged.id, token, null)).toBe(true);
+          await repository.prepareIngestScore(
+            agentId,
+            staged.id,
+            token,
+            {
+              category: 'travel',
+              importance: 3,
+              actionable: false,
+              reason: 'Explicit lifecycle for the same fictional flight.',
+              dates,
+              cardCandidate: true,
+              nextStep: null,
+              securityEvidence: null,
+            },
+            null,
+          );
+        };
+        const nativeLifecycle =
+          scenario === 'authenticated reschedule supersedes a pending proposal';
+        if (nativeLifecycle) await observeBooking(source.dates, source.sourceReceivedAt);
+        else await put(source);
         expect(await run()).toMatchObject({ delivered: null });
         expect(await notices()).toEqual([]);
 
         now = lead;
-        await put({ ...source, sourceAuthenticated: false });
-        expect(await run()).toMatchObject({ delivered: null });
-        await put({ ...source, dates: [{ ...source.dates[0]!, what: 'Hotel check-in' }] });
-        expect(await run()).toMatchObject({ delivered: null });
-        await put({ ...source, dates: [{ ...source.dates[0]!, iso: '2026-10-09T13:45:00' }] });
-        expect(await run()).toMatchObject({ delivered: null });
-        await put({ ...source, lifecycle: 'cancelled' });
-        expect(await run()).toMatchObject({ delivered: null });
-        expect(await notices()).toEqual([]);
-        expect(await open()).toEqual([]);
+        if (!nativeLifecycle) {
+          await put({ ...source, sourceAuthenticated: false });
+          expect(await run()).toMatchObject({ delivered: null });
+          await put({ ...source, dates: [{ ...source.dates[0]!, what: 'Hotel check-in' }] });
+          expect(await run()).toMatchObject({ delivered: null });
+          await put({ ...source, dates: [{ ...source.dates[0]!, iso: '2026-10-09T13:45:00' }] });
+          expect(await run()).toMatchObject({ delivered: null });
+          await put({ ...source, lifecycle: 'cancelled' });
+          expect(await run()).toMatchObject({ delivered: null });
+          expect(await notices()).toEqual([]);
+          expect(await open()).toEqual([]);
 
-        await put(source);
+          await put(source);
+        }
         const concurrent = await Promise.all([run(), run()]);
         expect(concurrent.filter((result) => result.delivered === 'trip-pack')).toHaveLength(1);
         const [notice] = (await notices()) ?? [];
@@ -155,22 +209,67 @@ describe.each(['postgres', 'firestore'] as const)('trip pack on %s', (driver) =>
         now = new Date('2026-10-02T09:00:00Z');
         expect(await run()).toMatchObject({ delivered: null, heldBy: 'already-said' });
 
-        const accepted = store
-          ? await new FirestoreSuggestionDecisionRepository(store, agentId).decide(
-              suggestion.id,
-              'accepted',
-              now,
-            )
-          : await acceptSuggestion(db, suggestion.id, { now });
+        const revised = {
+          ...source,
+          version: 2,
+          lifecycle: 'rescheduled',
+          dates: [{ ...source.dates[0]!, lifecycle: 'rescheduled', iso: '2026-10-09T22:00:00Z' }],
+        };
+        if (scenario === 'dismissal survives reschedule') {
+          const dismissed = store
+            ? (
+                await new FirestoreSuggestionDecisionRepository(store, agentId).decide(
+                  suggestion.id,
+                  'dismissed',
+                  now,
+                )
+              ).ok
+            : await dismissSuggestion(db, suggestion.id, { now });
+          expect(dismissed).toBe(true);
+          await put(revised);
+          expect(await run()).toMatchObject({ delivered: null, heldBy: 'already-said' });
+          expect(await open()).toEqual([]);
+          expect((await notices())?.map(({ id }) => id)).toEqual([notice.id]);
+          return;
+        }
+
+        const accept = (id: string) =>
+          store
+            ? new FirestoreSuggestionDecisionRepository(store, agentId).decide(id, 'accepted', now)
+            : acceptSuggestion(db, id, { now });
+        if (scenario === 'authenticated reschedule supersedes a pending proposal') {
+          await observeBooking(revised.dates, now);
+          expect(await open()).toEqual([]);
+          expect(await run()).toMatchObject({ delivered: 'trip-pack', suggested: true });
+          const [current] = await open();
+          if (!current) throw new Error('Missing replacement for superseded proposal');
+          expect(current).toMatchObject({
+            sourceRef: `trip-pack:${bookingKey}:r2`,
+            bookingKey,
+            bookingVersion: 2,
+          });
+          expect((await notices())?.flatMap(({ parts }) => parts)).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ type: 'suggestion', suggestionId: suggestion.id }),
+              expect.objectContaining({ type: 'suggestion', suggestionId: current.id }),
+            ]),
+          );
+          expect(await accept(suggestion.id)).toMatchObject({ ok: false });
+          expect(await accept(current.id)).toMatchObject({ ok: true });
+          expect(await packs()).toEqual([]);
+          return;
+        }
+
+        const accepted = await accept(suggestion.id);
         expect(accepted).toMatchObject({ ok: true, taskId: expect.any(String) });
         expect(await packs()).toEqual([]);
-        const sourceInput =
-          /with exactly these arguments: (\{.*\})\. These are planning notes/.exec(
-            suggestion.proposedAction,
-          )?.[1];
-        if (!sourceInput) throw new Error('Missing exact offered arguments');
-        const input: unknown = JSON.parse(sourceInput);
-        const write = (version: number) => {
+        const write = (proposedAction: string, version: number) => {
+          const sourceInput =
+            /with exactly these arguments: (\{.*\})\. These are planning notes/.exec(
+              proposedAction,
+            )?.[1];
+          if (!sourceInput) throw new Error('Missing exact offered arguments');
+          const input: unknown = JSON.parse(sourceInput);
           const bookingSource = { bookingKey, version };
           return store
             ? new FirestoreSituationPackMutationRepository(store, agentId).command(input, {
@@ -178,17 +277,57 @@ describe.each(['postgres', 'firestore'] as const)('trip pack on %s', (driver) =>
               })
             : commandSituationPack(db, agentId, input, { bookingSource });
         };
-        await put({
-          ...source,
-          version: 2,
-          lifecycle: 'rescheduled',
-          dates: [{ ...source.dates[0]!, lifecycle: 'rescheduled', iso: '2026-10-09T22:00:00Z' }],
-        });
-        expect(await write(1)).toMatchObject({ ok: false });
+
+        if (scenario === 'reschedule replacement') {
+          await put({ ...revised, dates: [{ ...revised.dates[0]!, iso: departure }] });
+          expect(await run()).toMatchObject({ delivered: null, heldBy: 'already-said' });
+          await put({ ...revised, version: 3 });
+          const replacements = await Promise.all([run(), run()]);
+          expect(replacements.filter(({ delivered }) => delivered === 'trip-pack')).toHaveLength(1);
+          const [current] = await open();
+          if (!current) throw new Error('Missing current trip proposal');
+          expect(current).toMatchObject({
+            bookingKey,
+            bookingVersion: 3,
+            sourceRef: `trip-pack:${bookingKey}:r3`,
+          });
+          expect((await notices())?.flatMap(({ parts }) => parts)).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ type: 'suggestion', suggestionId: current.id }),
+            ]),
+          );
+          expect(await write(suggestion.proposedAction, 1)).toMatchObject({ ok: false });
+          expect(await accept(current.id)).toMatchObject({ ok: true });
+          expect(await write(current.proposedAction, 3)).toMatchObject({ ok: true });
+          expect(await packs()).toEqual([
+            expect.objectContaining({
+              data: expect.objectContaining({
+                items: [
+                  expect.objectContaining({ details: expect.stringContaining('3:00') }),
+                  expect.objectContaining({ title: 'Review departure preparations' }),
+                ],
+              }),
+            }),
+          ]);
+          now = new Date('2026-10-02T11:00:00Z');
+          await put({
+            ...revised,
+            version: 4,
+            dates: [{ ...revised.dates[0]!, iso: '2026-10-09T23:00:00Z' }],
+          });
+          expect(await run()).toMatchObject({ delivered: null, heldBy: 'already-said' });
+          expect(await notices()).toHaveLength(2);
+          expect(await open()).toEqual([]);
+          expect(notifyOwner).not.toHaveBeenCalled();
+          return;
+        }
+
+        // The baseline case isolates the original seven-day and stale-write behavior.
+        await put(revised);
+        expect(await write(suggestion.proposedAction, 1)).toMatchObject({ ok: false });
         expect(await packs()).toEqual([]);
-        expect(await run()).toMatchObject({ delivered: null, heldBy: 'already-said' });
         await put({ ...source, version: 3, lifecycle: 'cancelled' });
-        expect(await write(1)).toMatchObject({ ok: false });
+        expect(await write(suggestion.proposedAction, 1)).toMatchObject({ ok: false });
         expect(await run()).toMatchObject({ delivered: null });
         expect((await notices())?.map(({ id: messageId }) => messageId)).toEqual([notice.id]);
         expect(await packs()).toEqual([]);

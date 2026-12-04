@@ -17,6 +17,7 @@ import {
   proactiveMoments,
   readPostgresBirthdayGift,
   readPostgresEmailBillStatus,
+  readPostgresGiftThankYou,
   readPostgresGroundedBillNomination,
   readPostgresInvitationReminders,
   readPostgresSavedBriefing,
@@ -34,6 +35,7 @@ import {
   type BirthdayGiftReference,
   type BriefingInputs,
   type BriefingRunOutcome,
+  birthdayGiftPlanOrigin,
   birthdayGiftTarget,
   briefingDeliveryFromSource,
   type CalendarOccurrenceIdentity,
@@ -1525,18 +1527,21 @@ async function composeBriefing(
       row.sourceRef.startsWith('booking:') ||
       bookingMailIds.has(row.sourceRef.split(':payment_due:', 1)[0] ?? '');
     const hasBookingSuggestion = openSuggestionRows.some(isBookingSuggestion);
-    let openSuggestions = openSuggestionRows.map((row) =>
-      isBookingSuggestion(row)
-        ? {
-            ...row,
-            summary: row.bookingCancellation
-              ? 'Review a booking cancellation'
-              : row.sourceRef.startsWith('booking:')
-                ? 'Review a booking calendar suggestion'
-                : 'Review a booking payment reminder',
-          }
-        : row,
-    );
+    // Birthday gift plans are presented alongside their private gift card.
+    let openSuggestions = openSuggestionRows
+      .filter((row) => row.origin !== birthdayGiftPlanOrigin)
+      .map((row) =>
+        isBookingSuggestion(row)
+          ? {
+              ...row,
+              summary: row.bookingCancellation
+                ? 'Review a booking cancellation'
+                : row.sourceRef.startsWith('booking:')
+                  ? 'Review a booking calendar suggestion'
+                  : 'Review a booking payment reminder',
+            }
+          : row,
+      );
     const securityCandidates = await emailSync.listSecurityAttentionCandidates(
       agent.id,
       MAX_SECURITY_INCIDENTS,
@@ -1562,6 +1567,18 @@ async function composeBriefing(
         if (giftIdea) break;
       }
     }
+    let giftThanks =
+      opts.taskId && intendedDate
+        ? await (portable
+            ? (portable.notices.readGiftThankYou?.(agent.id, now) ?? Promise.resolve(null))
+            : readPostgresGiftThankYou(db, agent.id, now).then(
+                (arrival) => arrival?.reference ?? null,
+              )
+          ).catch(() => {
+            console.error('briefing: verified gift arrivals unavailable');
+            return null;
+          })
+        : null;
     let stackCommitments = inputs.commitments ?? [];
     let life = briefingLifeContext(inputs, now, agent.timezone);
     result.personalOccasions = life.occasions.length;
@@ -1896,6 +1913,7 @@ async function composeBriefing(
       schoolDeadlines.length > 0 ||
       invitationReminders.length > 0 ||
       Boolean(giftIdea) ||
+      Boolean(giftThanks) ||
       Boolean(groundedBill) ||
       hasOtherNews(securityIncidents);
     if (!hasBriefingContent(securityCandidates.length + (priorClaims?.length ?? 0))) {
@@ -2193,7 +2211,7 @@ async function composeBriefing(
       if (
         !hasOtherNews(claimedSecurity.length) &&
         !groundedBill &&
-        (giftIdea || schoolDeadlines.length > 0 || invitationReminders.length > 0)
+        (giftIdea || giftThanks || schoolDeadlines.length > 0 || invitationReminders.length > 0)
       )
         return '';
       return briefingHeadline(result);
@@ -2361,7 +2379,7 @@ async function composeBriefing(
           ),
       ].join('\n\n');
     let body = buildBody();
-    if (!body && !giftIdea) return result;
+    if (!body && !giftIdea && !giftThanks) return result;
     const householdCalendarLink = opts.taskId
       ? await deps
           .householdCalendarLink?.({
@@ -2564,6 +2582,7 @@ async function composeBriefing(
               }
             : {}),
           ...(giftIdea ? { birthdayGift: giftIdea } : {}),
+          ...(giftThanks ? { giftThankYou: giftThanks } : {}),
           ...(groundedBill && billWindow
             ? { groundedBill: { bill: groundedBill, window: billWindow } }
             : {}),
@@ -2616,6 +2635,7 @@ async function composeBriefing(
         result.openCommitments = life.commitments.length;
       }
       if (publication.inactiveBirthdayGift) giftIdea = null;
+      if (publication.inactiveGiftThankYou) giftThanks = null;
       if (publication.inactiveGroundedBill) groundedBill = null;
       const inactiveDeliveries = new Set(publication.inactiveDeliveryKeys);
       deliveries = deliveries.filter((delivery) => !inactiveDeliveries.has(delivery.momentKey));
@@ -2672,7 +2692,7 @@ async function composeBriefing(
       if (!outdoorCalendar) {
         sections = await buildSections();
         body = buildBody();
-        if (!body && !giftIdea) return result;
+        if (!body && !giftIdea && !giftThanks) return result;
         card = buildCard();
         parts[0] = { type: 'data-card', data: card };
       }
