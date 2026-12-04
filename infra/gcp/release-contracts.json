@@ -12,8 +12,8 @@
       },
       "schema": {
         "postgres": {
-          "min": 169,
-          "max": 169
+          "min": 170,
+          "max": 170
         },
         "firestore": {
           "min": 1,
@@ -29,8 +29,8 @@
       },
       "schema": {
         "postgres": {
-          "min": 169,
-          "max": 169
+          "min": 170,
+          "max": 170
         },
         "firestore": {
           "min": 1,
@@ -57,8 +57,8 @@
       },
       "schema": {
         "postgres": {
-          "min": 169,
-          "max": 169
+          "min": 170,
+          "max": 170
         },
         "firestore": {
           "min": 1,
@@ -74,8 +74,8 @@
       },
       "schema": {
         "postgres": {
-          "min": 169,
-          "max": 169
+          "min": 170,
+          "max": 170
         },
         "firestore": {
           "min": 1,
@@ -91,8 +91,8 @@
       },
       "schema": {
         "postgres": {
-          "min": 169,
-          "max": 169
+          "min": 170,
+          "max": 170
         },
         "firestore": {
           "min": 1,

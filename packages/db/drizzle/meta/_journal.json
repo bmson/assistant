@@ -1191,6 +1191,13 @@
       "when": 1796242571362,
       "tag": "0169_commitment_notification_resolution",
       "breakpoints": true
+    },
+    {
+      "idx": 170,
+      "version": "7",
+      "when": 1796244034705,
+      "tag": "0170_commitment_notification_snooze",
+      "breakpoints": true
     }
   ]
 }

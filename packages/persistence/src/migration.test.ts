@@ -168,6 +168,9 @@ describe('workspace migration format', () => {
         OWNER_EDITOR_RUNTIME_EXCLUSIONS_V1,
       ),
     ).toBe(false);
+    const beforeSnooze = allPortable.filter((table) => table !== 'commitment_snooze_receipts');
+    expect(migrationCoverageIsComplete(beforeSnooze, beforeSnooze)).toBe(true);
+    expect(migrationCoverageIsComplete(allPortable, beforeSnooze)).toBe(false);
     expect(isOwnerEditorRuntimeCursorName('owner-editor-epoch:owner')).toBe(true);
     expect(isOwnerEditorRuntimeCursorName('privacy-erasure-generation:owner')).toBe(false);
   });
@@ -183,7 +186,7 @@ describe('workspace migration format', () => {
 
   it('enumerates the complete PostgreSQL schema without duplicate tables', async () => {
     const { MIGRATION_TABLES } = await import('./migration.js');
-    expect(MIGRATION_TABLES).toHaveLength(109);
+    expect(MIGRATION_TABLES).toHaveLength(110);
     expect(new Set(MIGRATION_TABLES.map(({ table }) => table))).toHaveProperty(
       'size',
       MIGRATION_TABLES.length,
@@ -191,7 +194,7 @@ describe('workspace migration format', () => {
     expect(MIGRATION_TABLES).toContainEqual({
       table: 'pulse_mail_feedback',
       collection: 'pulseMailFeedback',
-      id: 'messageId',
+      id: 'message_id',
       scope: 'agent',
     });
     expect(MIGRATION_TABLES).toContainEqual({

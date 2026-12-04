@@ -1,4 +1,9 @@
 import { createHash } from 'node:crypto';
+import {
+  commitmentSnoozeOperationId,
+  commitmentSnoozeReceipt,
+  commitmentSnoozeReceiptId,
+} from './commitment-snooze.js';
 import { ExactTimestamp, parseExactTimestamp } from './exact-timestamp.js';
 import {
   householdAttributionAfterRestore,
@@ -122,6 +127,12 @@ export const MIGRATION_TABLES = [
   { table: 'messages', collection: 'messages', id: 'id', scope: 'conversation' },
   { table: 'mission_reports', collection: 'missionReports', id: 'id', scope: 'agent' },
   { table: 'commitments', collection: 'commitments', id: 'id', scope: 'agent' },
+  {
+    table: 'commitment_snooze_receipts',
+    collection: 'commitmentSnoozeReceipts',
+    id: 'id',
+    scope: 'agent',
+  },
   { table: 'conversation_segments', collection: 'conversationSegments', id: 'id', scope: 'agent' },
   { table: 'tasks', collection: 'tasks', id: 'id', scope: 'agent' },
   { table: 'tool_calls', collection: 'toolCalls', id: 'id', scope: 'agent' },
@@ -331,7 +342,7 @@ export const MIGRATION_TABLES = [
   {
     table: 'pulse_mail_feedback',
     collection: 'pulseMailFeedback',
-    id: 'messageId',
+    id: 'message_id',
     scope: 'agent',
   },
   { table: 'proactive_pings', collection: 'proactivePings', id: 'id', scope: 'agent' },
@@ -510,10 +521,12 @@ export function migrationCoverageIsComplete(
 ): boolean {
   const selected = new Set(selectedTables);
   const source = new Set(sourceTables);
+  const expected = MIGRATION_TABLES.filter(
+    ({ table }) => table !== 'commitment_snooze_receipts' || source.has(table),
+  );
   return (
-    selected.size === MIGRATION_TABLES.length &&
-    MIGRATION_TABLES.every(({ table }) => selected.has(table)) &&
-    MIGRATION_TABLES.every(({ table }) => source.has(table)) &&
+    selected.size === expected.length &&
+    expected.every(({ table }) => selected.has(table) && source.has(table)) &&
     migrationCoverageOmittedTables(sourceTables, selectedTables, runtimeExclusions).length === 0
   );
 }
@@ -846,8 +859,10 @@ export function validateMigrationBundle(
     throw new Error('Complete migration coverage cannot omit tables');
   if (
     manifest.coverage.complete &&
-    (selectedTables.length !== MIGRATION_TABLES.length ||
-      MIGRATION_TABLES.some(({ table }) => !selectedTables.includes(table)))
+    (selectedTables.some((table) => !tableDefinition(table)) ||
+      MIGRATION_TABLES.some(
+        ({ table }) => table !== 'commitment_snooze_receipts' && !selectedTables.includes(table),
+      ))
   ) {
     const missingOwnerCallTables = [
       'owner_call_grant_operations',
@@ -1083,6 +1098,7 @@ export function validateMigrationReferences(
     'calendar_event_snapshots',
     'call_sessions',
     'commitments',
+    'commitment_snooze_receipts',
     'conversation_segments',
     'conversations',
     'device_tokens',
@@ -1388,6 +1404,20 @@ export function validateMigrationReferences(
         'conversationId',
         record.data.conversationId,
       );
+    }
+    if (record.table === 'commitment_snooze_receipts') {
+      requireReference(record, 'commitmentId', 'commitments', true);
+      requireParent(record, 'commitmentId', 'commitments', 'agentId', sourceAgentId);
+      const parsed = commitmentSnoozeReceipt.safeParse(decodedData(record).receipt);
+      if (
+        !parsed.success ||
+        parsed.data.id !== record.data.commitmentId ||
+        parsed.data.operationId !== record.data.operationId ||
+        commitmentSnoozeOperationId(sourceAgentId, parsed.data) !== parsed.data.operationId ||
+        commitmentSnoozeReceiptId(parsed.data.id, parsed.data.operationId) !== record.id ||
+        Date.parse(parsed.data.snoozedUntil) >= Date.parse(parsed.data.dueAt)
+      )
+        throw new Error(`Invalid commitment Snooze receipt: ${record.id}`);
     }
     if (record.table === 'conversation_segments') {
       requireReference(record, 'conversationId', 'conversations', true);

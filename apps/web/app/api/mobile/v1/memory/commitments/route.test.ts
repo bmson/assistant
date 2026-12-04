@@ -10,10 +10,12 @@ const mocks = vi.hoisted(() => ({
   correct: vi.fn(),
   reopen: vi.fn(),
   reminder: vi.fn(),
+  reminderSnooze: vi.fn(),
 }));
 vi.mock('@/lib/server', () => ({
   getCommitmentReminderService: (owner: string) => ({
-    resolve: (input: unknown, apply: boolean) => mocks.reminder(owner, input, apply),
+    decide: (action: string, input: unknown, apply: boolean) =>
+      (action === 'snooze-reminder' ? mocks.reminderSnooze : mocks.reminder)(owner, input, apply),
   }),
   getApplication: () => ({
     listCommitments: mocks.list,
@@ -81,6 +83,25 @@ describe('native open loops', () => {
       ['fixture-owner', target, false],
     ]);
     expect(mocks.resolve).not.toHaveBeenCalled();
+  });
+
+  it('keeps one-hour notification Snooze separate from legacy Snooze and reads its original receipt', async () => {
+    const target = {
+      id: '00000000-0000-4000-8000-000000000001',
+      dueAt: '2026-12-20T20:30:00.000Z',
+      expectedUpdatedAt: '2026-12-20T18:00:00.000Z',
+      operationId: '00000000-0000-8000-8000-000000000002',
+    };
+    const snoozed = { ...target, status: 'snoozed', snoozedUntil: '2026-12-20T19:00:00.000Z' };
+    mocks.reminderSnooze.mockResolvedValue(snoozed);
+    expect(await (await post({ action: 'snooze-reminder', ...target })).json()).toEqual(snoozed);
+    const query = new URLSearchParams({ ...target, action: 'snooze-reminder' });
+    expect(await (await GET(new Request(`${url}?${query}`))).json()).toEqual(snoozed);
+    expect(mocks.reminderSnooze.mock.calls).toEqual([
+      ['fixture-owner', target, true],
+      ['fixture-owner', target, false],
+    ]);
+    expect(mocks.snooze).not.toHaveBeenCalled();
   });
 
   it('requires authentication to read or change anything', async () => {
