@@ -14,6 +14,7 @@ import {
   birthdayGiftReceipt,
   briefingDeliveryFromSource,
   briefingMessageKey,
+  briefingSchoolPickupIsCurrent,
   commitmentDueMomentKey,
   eveningDelivery,
   eveningPublicationIsCurrent,
@@ -65,6 +66,7 @@ import {
 } from './store.js';
 
 import { newSuggestionRecord, suggestionIdFor } from './suggestions.js';
+import { firestoreSchoolPickupCurrent } from './weekly-care-plans.js';
 
 type Conversation = Records['conversations'];
 
@@ -880,6 +882,12 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       const verifiedGift = gift
         ? await readFirestoreBirthdayGift(this.store, tx, this.agentId, gift, this.store.now())
         : null;
+      const schoolPickups = input.schoolPickups ?? [];
+      const inactiveSchoolChildIds: string[] = [];
+      for (const source of schoolPickups) {
+        if (!(await firestoreSchoolPickupCurrent(tx, this.store, this.agentId, source)))
+          inactiveSchoolChildIds.push(source.childId);
+      }
       // Recheck the clock after the last source and destination read, before any writes.
       const publicationNow = this.store.now();
       const inactiveSchool =
@@ -894,6 +902,10 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         (!verifiedGift ||
           !sameBirthdayGift(verifiedGift.reference, gift) ||
           giftLocalDay(publicationNow, verifiedGift.timeZone) !== gift.due);
+      for (const source of schoolPickups) {
+        if (!briefingSchoolPickupIsCurrent(source, owner.timezone, publicationNow))
+          inactiveSchoolChildIds.push(source.childId);
+      }
       if (
         handoff &&
         !householdHandoffPublicationCurrent(
@@ -932,6 +944,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         inactiveDeliveryKeys.length ||
         inactiveMorningCommitmentIds.length ||
         inactiveSchool.length ||
+        inactiveSchoolChildIds.length ||
         inactiveGroundedBill ||
         inactiveBirthdayGift ||
         inactiveInvitationReminderKeys.size
@@ -945,6 +958,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           ...(inactiveInvitationReminderKeys.size
             ? { inactiveInvitationReminderKeys: [...inactiveInvitationReminderKeys] }
             : {}),
+          ...(inactiveSchoolChildIds.length ? { inactiveSchoolChildIds } : {}),
           inactiveSuggestionSourceRefs,
           inactiveSchoolDeadlineIds: inactiveSchool,
           inactiveSecurityIncidents,

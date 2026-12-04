@@ -88,6 +88,57 @@ export interface BriefingRepository {
   ): Promise<BriefingInputs>;
 }
 
+/** The selected-school read and the authority needed to publish one day's pickup. */
+export interface BriefingSchoolPickup {
+  ownerId: string;
+  childId: string;
+  childLabel: string;
+  childRevision: string;
+  schoolId: string;
+  schoolRevision: string;
+  timeZone: string;
+  date: string;
+  pickupAt: string;
+  expiresAt: Date;
+  source: { calendarId: string; eventId: string; revision: string };
+}
+
+export type SchoolPickupAuthority = Pick<
+  BriefingSchoolPickup,
+  | 'ownerId'
+  | 'childId'
+  | 'childLabel'
+  | 'childRevision'
+  | 'schoolId'
+  | 'schoolRevision'
+  | 'timeZone'
+> & { source: Pick<BriefingSchoolPickup['source'], 'calendarId'> };
+
+export type BriefingSchoolPickupReader = (input: {
+  ownerId: string;
+  scheduledAt: Date;
+  now: Date;
+}) => Promise<BriefingSchoolPickup[]>;
+
+export interface BriefingSchoolPickupPublication extends BriefingSchoolPickup {
+  ownerDay: string;
+  ownerTimeZone: string;
+}
+
+export function briefingSchoolPickupIsCurrent(
+  source: BriefingSchoolPickupPublication,
+  currentOwnerZone: unknown,
+  at: Date,
+) {
+  return (
+    source.ownerTimeZone === currentOwnerZone &&
+    source.expiresAt > at &&
+    Date.parse(source.pickupAt) > +at &&
+    ownerLocalDay(source.ownerTimeZone, at) === source.ownerDay &&
+    ownerLocalDay(source.timeZone, at) === source.date
+  );
+}
+
 export type MorningCommitment = Pick<
   Records['commitments'],
   | 'id'

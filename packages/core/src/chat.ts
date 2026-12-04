@@ -20,6 +20,7 @@ import {
   maintenanceCursors,
   messages,
   postgresPrivacyObservationFence,
+  postgresSchoolPickupCurrent,
   proactiveMoments,
   readPostgresBirthdayGift,
   readPostgresGroundedBillNomination,
@@ -48,6 +49,7 @@ import {
   birthdayGiftReceipt,
   briefingDeliveryFromSource,
   briefingMessageKey,
+  briefingSchoolPickupIsCurrent,
   commitmentDueMomentKey,
   eveningDelivery,
   eveningPublicationIsCurrent,
@@ -1068,9 +1070,14 @@ export async function postOwnerNoticeWithDecisionFence(
       schoolPref?.revision === school.preference.revision &&
       schoolPref.scheduleId === school.preference.scheduleId &&
       schoolPref.scheduleEnabled;
-    const [schoolOwner] = eligible
-      ? await tx.select({ zone: agents.timezone }).from(agents).where(eq(agents.id, input.agentId))
-      : [];
+    const schoolPickups = input.schoolPickups ?? [];
+    const [schoolOwner] =
+      eligible || schoolPickups.length
+        ? await tx
+            .select({ zone: agents.timezone })
+            .from(agents)
+            .where(eq(agents.id, input.agentId))
+        : [];
     const schoolEvidence =
       school && eligible
         ? await readPostgresSchoolDeadlines(
@@ -1181,6 +1188,11 @@ export async function postOwnerNoticeWithDecisionFence(
     const verifiedGift = gift
       ? await readPostgresBirthdayGift(tx, input.agentId, gift, new Date())
       : null;
+    const inactiveSchoolChildIds: string[] = [];
+    for (const source of schoolPickups) {
+      if (!(await postgresSchoolPickupCurrent(tx as unknown as Db, input.agentId, source)))
+        inactiveSchoolChildIds.push(source.childId);
+    }
     const publicationNow = new Date();
     const inactiveSchool =
       school && schoolEvidence
@@ -1192,6 +1204,10 @@ export async function postOwnerNoticeWithDecisionFence(
     }
     const inactiveBirthdayGift =
       gift && (!verifiedGift || !sameBirthdayGift(verifiedGift.reference, gift));
+    for (const source of schoolPickups) {
+      if (!briefingSchoolPickupIsCurrent(source, schoolOwner?.zone, publicationNow))
+        inactiveSchoolChildIds.push(source.childId);
+    }
     if (
       handoff &&
       !householdHandoffPublicationCurrent(handoffPlan, input.agentId, handoff, publicationNow)
@@ -1209,6 +1225,7 @@ export async function postOwnerNoticeWithDecisionFence(
       inactiveSecurityIncidents.length ||
       inactiveDeliveryKeys.length ||
       inactiveSchool.length ||
+      inactiveSchoolChildIds.length ||
       inactiveMorningCommitmentIds.length ||
       inactiveBirthdayGift ||
       inactiveGroundedBill ||
@@ -1216,6 +1233,7 @@ export async function postOwnerNoticeWithDecisionFence(
     )
       return {
         status: 'stale',
+        ...(inactiveSchoolChildIds.length ? { inactiveSchoolChildIds } : {}),
         ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
         ...(inactiveInvitationReminderKeys.length ? { inactiveInvitationReminderKeys } : {}),
         inactiveSuggestionSourceRefs,
@@ -1246,6 +1264,9 @@ export async function postOwnerNoticeWithDecisionFence(
           .returning({ id: suggestions.id })
       : [];
     const writeAt = new Date();
+    const expiredSchoolIds = schoolPickups
+      .filter((source) => !briefingSchoolPickupIsCurrent(source, schoolOwner?.zone, writeAt))
+      .map(({ childId }) => childId);
     const giftExpired =
       gift && verifiedGift && giftLocalDay(writeAt, verifiedGift.timeZone) !== gift.due;
     const expiredInvitationKeys = invitations
@@ -1258,11 +1279,17 @@ export async function postOwnerNoticeWithDecisionFence(
       nextCivilDay(ownerLocalDay(input.evening.timeZone, writeAt)) !== input.evening.tomorrow
         ? input.evening.delivery.momentKey
         : null;
-    if (giftExpired || expiredInvitationKeys.length || expiredEveningDelivery)
+    if (
+      giftExpired ||
+      expiredInvitationKeys.length ||
+      expiredEveningDelivery ||
+      expiredSchoolIds.length
+    )
       throw new BriefingPublicationExpired({
         status: 'stale',
         inactiveSuggestionSourceRefs: [],
         inactiveSecurityIncidents: [],
+        ...(expiredSchoolIds.length ? { inactiveSchoolChildIds: expiredSchoolIds } : {}),
         ...(giftExpired ? { inactiveBirthdayGift: true } : {}),
         ...(expiredEveningDelivery ? { inactiveDeliveryKeys: [expiredEveningDelivery] } : {}),
         ...(expiredInvitationKeys.length

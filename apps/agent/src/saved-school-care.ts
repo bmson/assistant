@@ -14,19 +14,36 @@ import {
   createFirestoreSchoolRhythmRepository,
   createFirestoreWeeklyCarePlanRepository,
 } from '@assistant/firestore';
-import { canConfirmHouseholdRole, canShowHouseholdCalendarDetails } from '@assistant/persistence';
+import {
+  type BriefingSchoolPickupReader,
+  canConfirmHouseholdRole,
+  canShowHouseholdCalendarDetails,
+  isContactIdentityRevision,
+} from '@assistant/persistence';
 import {
   fetchHouseholdCalendarRoster,
   personalCalendarAccountResolver,
 } from '@assistant/tools/modules/google';
 import type { OwnerCareSources } from './care-coverage.js';
 import type { AgentDeps } from './deps.js';
+import {
+  briefingSchoolDate,
+  readSchoolDismissalDay,
+  readSchoolDismissalWeek,
+  schoolWeekDates,
+  type WeeklySchoolReader,
+} from './school-dismissal.js';
 
 const revision = (value: unknown) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const calendarId = (id: string) => `google:${id}`;
 
-export function savedSchoolCareSources(deps: AgentDeps): OwnerCareSources | undefined {
+export function savedSchoolCareSources(deps: AgentDeps):
+  | (OwnerCareSources & {
+      readDismissals: WeeklySchoolReader;
+      readMorningDismissals: BriefingSchoolPickupReader;
+    })
+  | undefined {
   const { config, persistence } = deps;
   if (!config.GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED || !persistence) return undefined;
   const connections = persistence.googleCalendarConnection;
@@ -44,6 +61,99 @@ export function savedSchoolCareSources(deps: AgentDeps): OwnerCareSources | unde
     ? createFirestoreWeeklyCarePlanRepository(deps.firestoreStore)
     : createPostgresWeeklyCarePlanRepository(deps.db);
 
+  const schoolContext = async (ownerId: string) => {
+    const [household, people] = await Promise.all([attribution(ownerId), contacts(ownerId)]);
+    if (household?.ownerId !== ownerId) return null;
+    const childRoles = (household.household?.roles ?? []).filter(({ role }) => role === 'child');
+    const ownerContacts = new Map(
+      people.filter(canConfirmHouseholdRole).map((person) => [person.id, person]),
+    );
+    // Revalidate the exact selected school in the ordinary personal Calendar
+    // roster. Generic school events are not classified as closures.
+    const readSources = async () => {
+      if (!childRoles.length) return null;
+      const account = await personal(ownerId);
+      if (!account) return null;
+      const roster = await fetchHouseholdCalendarRoster(account.client);
+      await account.assertCalendarSettingsCurrent?.();
+      if (!roster.complete) return null;
+      const chosenSchools = new Set(
+        account.household?.settings.choices
+          .filter(({ purpose }) => purpose === 'school')
+          .map(({ id }) => id),
+      );
+      const calendars = roster.calendars.filter(
+        (entry) =>
+          chosenSchools.has(entry.id) && canShowHouseholdCalendarDetails(entry, account.email),
+      );
+      return { account, calendars };
+    };
+    let sources: ReturnType<typeof readSources> | undefined;
+    const source = () => (sources ??= readSources().catch(() => null));
+    const service = createSchoolRhythmService({
+      repository,
+      connections,
+      contacts,
+      schoolSources: async () => (await source())?.calendars ?? [],
+    });
+    return { childRoles, ownerContacts, service, source };
+  };
+
+  const dismissalEvidence = async (
+    request: Parameters<WeeklySchoolReader>[0] | { ownerId: string; now: Date; scheduledAt: Date },
+  ) => {
+    const context = await schoolContext(request.ownerId);
+    if (!context) return [];
+    const { childRoles, ownerContacts, service, source } = context;
+    const findings = await Promise.all(
+      childRoles.map(async ({ contactId }) => {
+        const person = ownerContacts.get(contactId);
+        const record = person && (await repository.read(request.ownerId, contactId));
+        if (!person || !record?.settings) return null;
+        const first =
+          'scheduledAt' in request
+            ? briefingSchoolDate(record.settings.timeZone, request.scheduledAt, request.now)
+            : schoolWeekDates(request.weekStart, record.settings)[0];
+        if (!first) return null;
+        const { care, source: evidence } = await service.readDay(
+          request.ownerId,
+          contactId,
+          first,
+          async (permission, assertCurrent) => {
+            if (permission.calendarId !== record.permission?.calendarId) return null;
+            const current = await source();
+            if (!current?.calendars.some(({ id }) => id === permission.calendarId)) return null;
+            const assertSource = async () => {
+              await assertCurrent();
+              await current.account.assertCalendarSettingsCurrent?.();
+            };
+            return 'scheduledAt' in request
+              ? readSchoolDismissalDay(
+                  current.account.client,
+                  record,
+                  person.name,
+                  request.ownerId,
+                  first,
+                  request.now,
+                  assertSource,
+                )
+              : readSchoolDismissalWeek(
+                  current.account.client,
+                  record,
+                  person.name,
+                  request,
+                  assertSource,
+                );
+          },
+        );
+        if (!evidence || care.revision !== record.revision) return null;
+        const childRevision = 'identityRevision' in person && person.identityRevision;
+        return isContactIdentityRevision(childRevision) ? { ...evidence, childRevision } : null;
+      }),
+    );
+    return findings.filter((finding) => finding !== null);
+  };
+
   return {
     async readGrants({ ownerId }) {
       const base = await connections.get(ownerId);
@@ -57,43 +167,33 @@ export function savedSchoolCareSources(deps: AgentDeps): OwnerCareSources | unde
         sources,
       };
     },
-    async readPlan({ ownerId, weekStart, timeZone, now }) {
-      const [household, people] = await Promise.all([attribution(ownerId), contacts(ownerId)]);
-      if (household?.ownerId !== ownerId) return null;
-      const childRoles = (household.household?.roles ?? []).filter(({ role }) => role === 'child');
-      const ownerContacts = new Map(
-        people.filter(canConfirmHouseholdRole).map((person) => [person.id, person]),
+    readDismissals: dismissalEvidence,
+    async readMorningDismissals({ ownerId, scheduledAt, now }) {
+      const evidence = await dismissalEvidence({ ownerId, now, scheduledAt });
+      return evidence.flatMap(
+        ({
+          occurrences,
+          calendarId,
+          weekStart: _date,
+          pickup: _pickup,
+          childRevision,
+          ...binding
+        }) =>
+          occurrences.map(({ eventId, revision, ...day }) => ({
+            ...binding,
+            childRevision,
+            ...day,
+            source: { calendarId, eventId, revision },
+          })),
       );
+    },
+    async readPlan({ ownerId, weekStart, timeZone, now }) {
+      const context = await schoolContext(ownerId);
+      if (!context) return null;
+      const { childRoles, ownerContacts, service } = context;
       const days = careWeekDays(weekStart, timeZone);
       const first = days?.[0];
       if (!days || !first) return null;
-
-      // Revalidate the exact selected school in the ordinary personal Calendar
-      // roster. Generic school events are not classified as closures.
-      const readSources = async () => {
-        if (!childRoles.length) return [];
-        const account = await personal(ownerId);
-        if (!account) return [];
-        const roster = await fetchHouseholdCalendarRoster(account.client);
-        await account.assertCalendarSettingsCurrent?.();
-        if (!roster.complete) return [];
-        const chosenSchools = new Set(
-          account.household?.settings.choices
-            .filter(({ purpose }) => purpose === 'school')
-            .map(({ id }) => id),
-        );
-        return roster.calendars.filter(
-          (entry) =>
-            chosenSchools.has(entry.id) && canShowHouseholdCalendarDetails(entry, account.email),
-        );
-      };
-      let sources: ReturnType<typeof readSources> | undefined;
-      const service = createSchoolRhythmService({
-        repository,
-        connections,
-        contacts,
-        schoolSources: () => (sources ??= readSources().catch(() => [])),
-      });
       const children = await Promise.all(
         childRoles.map(async ({ contactId }) => {
           const person = ownerContacts.get(contactId);
