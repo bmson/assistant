@@ -210,13 +210,23 @@ struct PhoneCalendarsView: View {
             Text("Calendar sharing starts off. When enabled, selected event titles, times, locations and event IDs are sent to your assistant server for the 7 days before today through 45 days ahead, using the owner time zone. Selected calendar names and IDs and each source’s availability are also shared. A matching invitation email and response status may be included when iPhone Calendar identifies your account. A calendar’s purpose describes its use; it does not show whether you accepted an invitation.")
                 .font(.footnote).foregroundStyle(.secondary)
 
-            Text("The snapshot is considered current only when the capture and server receipt are both within 30 minutes and the full date window is covered. Snapshots are retained for up to 7 days. Assistant syncs while the app is open, after calendar changes, before calendar questions, and when you choose Sync now; it does not promise background calendar sync.")
+            Text("The snapshot is considered current only when the capture and server receipt are both within 30 minutes and the full date window is covered. Snapshots are retained for up to 7 days. Assistant syncs while the app is open, after calendar changes, before calendar questions, and when you choose Sync now.")
                 .font(.footnote).foregroundStyle(.secondary)
 
             Text(sharingWindowDescription)
                 .font(.footnote).foregroundStyle(.secondary)
             Text("Notes and full guest lists aren’t shared. Earlier chat messages may still contain details from a calendar answer after sharing is stopped.")
                 .font(.footnote).foregroundStyle(.secondary)
+
+            if model.phoneCalendarSharing.isSharingEnabled || model.phoneCalendarBackgroundRefreshEnabled {
+                Toggle("Background calendar refresh", isOn: Binding(
+                    get: { model.phoneCalendarBackgroundRefreshEnabled },
+                    set: { model.setPhoneCalendarBackgroundRefresh($0) }
+                ))
+                .disabled(!model.phoneCalendarBackgroundRefreshEnabled && !model.canEnablePhoneCalendarBackgroundRefresh)
+                Text("Allow this iPhone to refresh the calendars you selected when iOS gives Assistant background time. You can also use Sync now.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
 
             if let owner = model.phoneCalendarSharing.ownerEmail, model.phoneCalendarSharing.isOwnerVerified {
                 Label("Assistant account: \(owner)", systemImage: "checkmark.shield")
