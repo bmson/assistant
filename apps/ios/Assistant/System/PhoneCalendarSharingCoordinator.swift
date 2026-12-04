@@ -26,6 +26,13 @@ struct PhoneCalendarSharingLocalRecord: Codable {
     var lastState: PhoneCalendarSharingState?
 }
 
+struct PhoneCalendarReplacementBaseline: Equatable {
+    let scope: String
+    let ownerID: String
+    let publisherID: String
+    let generation: Int
+}
+
 struct PendingPhoneCalendarMutation: Codable {
     let body: PhoneCalendarSharingCommandBody
     let baselineGeneration: Int
@@ -122,6 +129,12 @@ final class PhoneCalendarSharingCoordinator {
     var requiresReplace: Bool {
         guard let publisher = serverState?.publisherId else { return false }
         return publisher != localRecord?.publisherId || localRecord?.installationID != installationID
+    }
+    var replacementBaseline: PhoneCalendarReplacementBaseline? {
+        guard isOwnerVerified, requiresReplace, let scope = activeScope,
+              let state = serverState, state.ownerId == activeOwnerID,
+              let publisherID = state.publisherId else { return nil }
+        return .init(scope: scope, ownerID: state.ownerId, publisherID: publisherID, generation: state.generation)
     }
     var requiresPermissionReview: Bool {
         localRecord?.uploadsPausedForPermissionReview == true
@@ -270,7 +283,8 @@ final class PhoneCalendarSharingCoordinator {
         client: APIClient,
         expectedOwnerID: String,
         command: String = "enable",
-        selectedCalendars: [SharedPhoneCalendar]
+        selectedCalendars: [SharedPhoneCalendar],
+        replacementBaseline reviewedReplacement: PhoneCalendarReplacementBaseline? = nil
     ) async {
         guard !isWorking, isOwnerVerified, activeOwnerID == expectedOwnerID,
               let scope = activeScope, serverRead != nil,
@@ -281,6 +295,12 @@ final class PhoneCalendarSharingCoordinator {
             errorMessage = "Choose at least one calendar and verify the assistant server before sharing."
             return
         }
+        if command == "replace" {
+            guard let reviewedReplacement, replacementBaseline == reviewedReplacement else {
+                errorMessage = "Calendar sharing changed. Check the current source and review replacement again."
+                return
+            }
+        }
         let reviewedCalendars = selectedCalendars.map { calendar -> SharedPhoneCalendar in
             var value = calendar
             value.name = Self.truncateUTF16(value.name, limit: 300)
@@ -288,7 +308,7 @@ final class PhoneCalendarSharingCoordinator {
         }
         let availableIDs = Set(calendars.map(\.id))
         let previouslySelectedMissingIDs: Set<String> = {
-            guard serverState?.publisherId == localRecord?.publisherId else { return [] }
+            guard command != "replace", serverState?.publisherId == localRecord?.publisherId else { return [] }
             let previousIDs = Set(serverState?.calendars.map(\.id) ?? [])
             return previousIDs.subtracting(availableIDs)
         }()
@@ -342,7 +362,8 @@ final class PhoneCalendarSharingCoordinator {
         Self.storePermissionPause(false, scope: scope)
         localRecord = record
         await sendPendingMutation(client: client, scope: scope)
-        if serverState?.enabled == true, !hasPendingMutation {
+        if let state = serverState, state.enabled, state.publisherId == record.publisherId,
+           state.mutationId == mutationID, !hasPendingMutation {
             requestRevision += 1
             await publishSnapshot(client: client, revision: requestRevision)
         }

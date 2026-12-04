@@ -7,6 +7,7 @@ private struct FixtureArguments {
     let nonce: String
     let theme: ColorScheme
     let textSize: DynamicTypeSize
+    var isCalendar: Bool { scene == "calendar-recovery" || scene == "calendar-race" }
     init?(_ args: [String]) {
         guard args.count == 8 else { return nil }
         var values: [String: String] = [:]
@@ -16,7 +17,7 @@ private struct FixtureArguments {
             guard allowed.contains(key), values[key] == nil else { return nil }
             values[key] = args[index + 1]
         }
-        let scenes = ["approvals", "proactive", "household-calendar",
+        let scenes = ["approvals", "proactive", "household-calendar", "calendar-recovery", "calendar-race",
                       "noticing-healthy", "noticing-attention", "noticing-unavailable"]
         guard let scene = values["--fixture-case"], scenes.contains(scene),
               let theme = values["--fixture-theme"], ["light", "dark"].contains(theme),
@@ -72,6 +73,11 @@ private struct FixtureRoot: View {
                         .environment(model)
                 } else if arguments.scene.hasPrefix("noticing-"), let model {
                     NavigationStack { NoticingHealthView().environment(model) }
+                } else if arguments.isCalendar, let model, let defaults {
+                    NavigationStack {
+                        MoreView(phoneCalendarStore: PhoneCalendarStore(source: calendarSource, defaults: defaults))
+                    }
+                    .environment(model)
                 } else {
                     ScrollView {
                         ProactiveAlertContent(category: "calendar", urgency: "for_your_attention",
@@ -101,6 +107,10 @@ private struct FixtureRoot: View {
             guard let store = UserDefaults(suiteName: suite) else { throw APIError.invalidResponse }
             store.removePersistentDomain(forName: suite)
             defaults = store
+            if arguments.isCalendar {
+                try await prepareCalendar(defaults: store)
+                return
+            }
             let id = "approval"
             let pending = PendingApproval(approval: .init(id: id, taskId: "synthetic-task", shortCode: "A12",
                 summary: "Send the synthetic arrival update only to the named recipient. Keep the confirmed time and original scope; do not change the booking, add recipients or agree to a fee.",
@@ -158,6 +168,40 @@ private struct FixtureRoot: View {
         if arguments.scene != "noticing-unavailable" { fields["healthy"] = !needsAttention }
         return try JSONSerialization.data(withJSONObject: fields)
     }
+    private var calendarSource: FixtureCalendarSource {
+        FixtureCalendarSource(access: .fullAccess, roster: [
+            .init(id: "wanted", title: "Fixture appointments", account: "Synthetic", timeZoneIdentifier: "UTC"),
+            .init(id: "withheld", title: "Fixture withheld", account: "Synthetic", timeZoneIdentifier: "UTC")
+        ])
+    }
+
+    @MainActor private func prepareCalendar(defaults: UserDefaults) async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 5
+        configuration.timeoutIntervalForResource = 5
+        let session = URLSession(configuration: configuration, delegate: FixtureNoRedirects(), delegateQueue: nil)
+        self.session = session
+        let client = APIClient(
+            configuration: .init(baseURL: URL(string: "http://127.0.0.1:18994")!, token: "synthetic-\(arguments.scene)"),
+            session: session
+        )
+        let model = AppModel(
+            apiClient: client, defaults: defaults, storeConnectionToken: { _ in },
+            enqueueAutomaticSpeech: { _ in }, scheduleLocalNotification: { _, _, _, _, _, _ in false },
+            registerNotificationHandlers: { _ in registrations += 1 }, systemSurfaces: FixtureSystemSurfaces(),
+            phoneCalendarSharing: PhoneCalendarSharingCoordinator(
+                source: calendarSource, recordStore: FixtureCalendarRecords(), installationID: "synthetic-installation"
+            ),
+            captureCurrentPlace: { nil },
+            cardFormMobileSessionFactory: { _, _ in throw APIError.invalidResponse }
+        )
+        model.scenePhaseDidChange(.background)
+        await model.refreshAll(reportFailure: false)
+        guard model.bootstrap?.identity.name == "Synthetic Owner" else { throw APIError.invalidResponse }
+        self.model = model
+        ready = true
+    }
+
 }
 #else
 #error("Fixture app must only compile in the isolated Debug fixture host")

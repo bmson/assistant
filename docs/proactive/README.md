@@ -101,7 +101,7 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | A17 | Texts only for urgent items                                            | 0     | S    | —          | in review (urgent SMS quota and retry checks)                 |
 | B1  | Calendar connection health and warning                                 | 1     | S    | —          | in progress (read-only reconnect merged, owner warning open)  |
 | B2  | Household calendar setup and classification                            | 1     | M    | B1         | Household, Work, School, Activity, Holidays and Ignore        |
-| B3  | Reliable iPhone calendar snapshots                                     | 1     | M    | —          | open                                                          |
+| B3  | Reliable iPhone calendar snapshots                                     | 1     | M    | —          | in review (publisher recovery and native acceptance)          |
 | B4  | iPhone Contacts import (opt-in)                                        | 4     | M    | C4         | open                                                          |
 | B5  | Places and home-place weather fallback                                 | 1     | M    | —          | in progress (Home and Saved places local)                     |
 | B6  | Weather at each outdoor event's place and time                         | 1     | S    | B5         | in review (owner-selected calendars and saved venues)         |

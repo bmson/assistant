@@ -169,16 +169,41 @@ struct FixtureSystemSurfaces: AppSystemSurfaces {
 
 @MainActor
 struct FixtureCalendarSource: PhoneCalendarSource {
-    let access: PhoneCalendarAccess = .denied
-    func requestAccess() async throws -> Bool { false }
-    func calendars() -> [PhoneCalendar] { [] }
+    var access: PhoneCalendarAccess = .denied
+    var roster: [PhoneCalendar] = []
+    func requestAccess() async throws -> Bool { access == .fullAccess }
+    func calendars() -> [PhoneCalendar] { roster }
     func events(in interval: DateInterval, calendarIDs: Set<String>) -> [PhoneCalendarEvent] { [] }
+
+    func shareEvents(in interval: DateInterval, calendarIDs: Set<String>, verifiedOwnerEmail: String) -> [PhoneCalendarShareEvent] {
+        let start = Date().addingTimeInterval(3_600)
+        guard interval.contains(start) else { return [] }
+        return roster.filter { calendarIDs.contains($0.id) }.map { calendar in
+            .init(eventId: "fixture-\(calendar.id)", calendarId: calendar.id, providerExternalIdentifier: nil,
+                  status: "confirmed", calendarTimeZone: "UTC", ownerParticipant: nil, originalStartTime: nil,
+                  summary: "Synthetic appointment", location: "", start: start,
+                  end: start.addingTimeInterval(1_800), allDay: false, blocksTime: true)
+        }
+    }
 }
 
 @MainActor
 final class FixtureCalendarRecords: PhoneCalendarSharingRecordStore {
-    func load(scope: String) -> PhoneCalendarSharingLocalRecord? { nil }
-    func save(_ record: PhoneCalendarSharingLocalRecord, scope: String) -> Bool { false }
+    private var records: [String: PhoneCalendarSharingLocalRecord] = [:]
+    func load(scope: String) -> PhoneCalendarSharingLocalRecord? { records[scope] }
+    func save(_ record: PhoneCalendarSharingLocalRecord, scope: String) -> Bool {
+        records[scope] = record
+        return true
+    }
+}
+
+final class FixtureNoRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
 }
 #else
 #error("Fixture transport must only compile in the isolated Debug fixture host")
