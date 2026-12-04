@@ -52,22 +52,39 @@ const ownerEmail = 'owner@example.test';
 const space = { provider: 'synthetic', model: 'pulse-test', dimensions: 1536, revision: '1' };
 const hour = 3_600_000;
 const titleMarker = 'Private fixture source marker';
+const deliveryRegion = 'Pulse in-app deliveries';
 
-async function expectTotals(page: Page, url: string, total: number, kinds: Record<string, number>) {
+async function expectTotals(
+  page: Page,
+  url: string,
+  delivered: number,
+  kinds: Record<string, number>,
+  recordOnly: Record<string, number> = {},
+) {
   await page.goto(`${url}/tasks`, { timeout: 240_000, waitUntil: 'domcontentloaded' });
   await page.getByRole('heading', { name: 'Activity', exact: true }).waitFor();
-  const card = page.getByRole('region', { name: 'Pulse deliveries' });
+  const card = page.getByRole('region', { name: deliveryRegion });
   await card.waitFor();
   const text = await card.textContent();
   expect(text).toContain(
-    `${total} recorded ${total === 1 ? 'delivery' : 'deliveries'} in the last 24 hours.`,
+    `${delivered} ${delivered === 1 ? 'card' : 'cards'} with a saved Chat notice in the last 24 hours.`,
   );
-  expect(text).toContain('Historical records may lack a retained chat message.');
+  const unmatched = Object.values(recordOnly).reduce((total, count) => total + count, 0);
+  if (unmatched) {
+    expect(text).toContain(
+      `${unmatched} additional ${unmatched === 1 ? 'record' : 'records'} without a verified Chat notice.`,
+    );
+  } else {
+    expect(text).not.toContain('without a verified Chat notice');
+  }
   expect(text).not.toContain(titleMarker);
   expect(text).not.toContain('H3-INVOICE');
-  expect(await card.locator(':scope > dl dt').allTextContents()).toEqual(Object.keys(kinds));
-  expect(await card.locator(':scope > dl dd').allTextContents()).toEqual(
-    Object.values(kinds).map(String),
+  const labels = [...new Set([...Object.keys(kinds), ...Object.keys(recordOnly)])];
+  expect(await card.locator(':scope > ul > li').allTextContents()).toEqual(
+    labels.map((label) => {
+      const unmatched = recordOnly[label];
+      return `${label} · ${kinds[label] ?? 0} delivered${unmatched ? ` · ${unmatched} record-only` : ''}`;
+    }),
   );
 }
 
@@ -359,7 +376,7 @@ globalThis.Date = new Proxy(RealDate, {
           page.setDefaultNavigationTimeout(180_000);
           await page.goto(`${url}/tasks`, { timeout: 240_000, waitUntil: 'domcontentloaded' });
           await page.waitForURL('**/api/auth/signin*');
-          expect(await page.getByRole('region', { name: 'Pulse deliveries' }).count()).toBe(0);
+          expect(await page.getByRole('region', { name: deliveryRegion }).count()).toBe(0);
           await context.addCookies([{ ...cookie, url, httpOnly: true }]);
           await expectTotals(page, url, 0, {});
           if (process.env.H3_RATINGS_ACCEPTANCE === '1') {
@@ -749,7 +766,7 @@ globalThis.Date = new Proxy(RealDate, {
               )
               .toEqual(['1', '1', '0', '0%']);
           }
-          await page.getByRole('region', { name: 'Pulse deliveries' }).screenshot({
+          await page.getByRole('region', { name: deliveryRegion }).screenshot({
             animations: 'disabled',
             path: resolve(workspace, 'ordinary-deliveries.png'),
           });
@@ -844,21 +861,27 @@ globalThis.Date = new Proxy(RealDate, {
           await seedPing(new Date(at(-24).getTime() - 1), upper.id);
           await seedPing(at(0), upper.id);
           await seedPing(at(-24), early.id);
-          await expectTotals(page, url, 5, {
-            'Upcoming events': 1,
-            'Mail actions': 1,
-            'Bills due': 2,
-            'Other Pulse deliveries': 1,
-          });
+          await expectTotals(
+            page,
+            url,
+            4,
+            { 'Upcoming events': 1, 'Mail actions': 1, 'Bills due': 2 },
+            { 'Other Pulse kinds': 1 },
+          );
           await expectPhoneHolds(page, { ...categorized, 'Commitments due': 'Quiet hours' });
           if (store) await historical('window-start', at(-24));
-          expect((await claims()).map(({ momentKey }) => momentKey)).toContain('window-start');
-          await expectTotals(page, url, 5, {
-            'Upcoming events': 1,
-            'Mail actions': 1,
-            'Bills due': 2,
-            'Other Pulse deliveries': 1,
+          expect(await claims()).toContainEqual({
+            momentKey: 'window-start',
+            kind: 'legacy-fixture-kind',
+            hasSavedNotice: false,
           });
+          await expectTotals(
+            page,
+            url,
+            4,
+            { 'Upcoming events': 1, 'Mail actions': 1, 'Bills due': 2 },
+            { 'Other Pulse kinds': 1 },
+          );
           expect(await page.getByText('legacy-fixture-kind', { exact: true }).count()).toBe(0);
           const task = page
             .getByRole('article')
@@ -898,16 +921,16 @@ globalThis.Date = new Proxy(RealDate, {
           expect(restored?.status()).toBe(200);
           expect(await page.getByRole('link', { name: 'Archived (1)' }).count()).toBe(0);
           await page.goto(`${url}/tasks?filter=completed`, { waitUntil: 'domcontentloaded' });
-          expect(await page.getByRole('region', { name: 'Pulse deliveries' }).count()).toBe(0);
+          expect(await page.getByRole('region', { name: deliveryRegion }).count()).toBe(0);
 
           await historical('', at(-1));
           await page.goto(`${url}/tasks`, { waitUntil: 'domcontentloaded' });
           await page.getByRole('heading', { name: 'Activity', exact: true }).waitFor();
-          const unavailable = page.getByRole('region', { name: 'Pulse deliveries' });
+          const unavailable = page.getByRole('region', { name: deliveryRegion });
           expect(await unavailable.textContent()).toContain(
             'Pulse delivery counts are unavailable.',
           );
-          expect(await unavailable.locator(':scope > dl dd').count()).toBe(0);
+          expect(await unavailable.locator(':scope > ul > li').count()).toBe(0);
         } finally {
           await browser.close();
         }
