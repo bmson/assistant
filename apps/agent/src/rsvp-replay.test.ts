@@ -1,0 +1,704 @@
+import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { loadConfig, resetConfigForTest } from '@assistant/config';
+import { executeTask, runDueSchedules } from '@assistant/core';
+import { extractOwnerIntent } from '@assistant/core/workflow/owner-intent';
+import {
+  agents,
+  assertPostgresInstallationOwner,
+  createPostgresApplicationChatPersistence,
+  createPostgresEmailSyncRepository,
+  createPostgresExecutionPersistence,
+  createPostgresScheduleRepository,
+  createPostgresSignalRepository,
+  emailIngest,
+  maintenanceCursors,
+  messages,
+  readPostgresSavedBriefing,
+  schedules,
+} from '@assistant/db';
+import {
+  createFirestoreExecutionPersistence,
+  createFirestoreSignalRepository,
+  FirestoreApplicationChatPersistence,
+  FirestoreScheduleRepository,
+  readFirestoreSavedBriefing,
+} from '@assistant/firestore';
+import { calendarModule } from '@assistant/modules';
+import {
+  type BriefingWatchdogRecord,
+  briefingCursorName,
+  DAILY_BRIEFING,
+  emailIngestReadable,
+  notificationLeg,
+  type Records,
+  scheduledBriefingIdentity,
+} from '@assistant/persistence';
+import { GoogleClient } from '@assistant/tools/modules/google';
+import { ToolRegistry } from '@assistant/tools/registry';
+import { eq } from 'drizzle-orm';
+import { expect, it, vi } from 'vitest';
+import { decodeRecord } from '../../../packages/firestore/src/store.js';
+import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import {
+  type EmailSyncDeps,
+  processMessage,
+} from '../../../packages/modules/src/google/email-sync.js';
+import { googleModule } from '../../../packages/modules/src/google/module.js';
+import { buildDeps, composeFirestoreAgent } from './deps.js';
+import { executorDeps } from './executor-deps.js';
+import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+import { rsvpReplay, rsvpReplayCase } from './proactive-replay-cases.js';
+import { type ReplayTick, scoreReplayCase } from './proactive-replay-score.js';
+
+const zone = 'America/Los_Angeles';
+const ownerEmail = 'rsvp-owner@example.test';
+const organizer = 'fixture-events@example.test';
+const receivedAt = new Date(rsvpReplay.receivedAt);
+const dueAt = new Date(rsvpReplay.at);
+const declinedAt = new Date('2026-11-18T17:00:00.000Z');
+const observedDeclineAt = new Date('2026-11-18T18:00:00.000Z');
+const pendingQuote = 'We are still awaiting your RSVP.';
+const party = 'Fixture winter party';
+const observer = {
+  key: 'google.direct-email-routing',
+  version: 1,
+  workClass: 'idempotent_db',
+} as const;
+const embedding = {
+  provider: 'openai',
+  model: 'text-embedding-3-small',
+  dimensions: 1536,
+  revision: '1',
+};
+
+type FixtureMail = {
+  id: string;
+  threadId: string;
+  rfc: string;
+  from: string;
+  to: string;
+  subject: string;
+  body: string;
+  at: Date;
+  replyTo?: string;
+  sent?: true;
+};
+const invitation = (eventReference: string, title: string) =>
+  [
+    `Event ID: ${eventReference}`,
+    `You're invited to ${title} on 2026-12-06.`,
+    'Please RSVP by 2026-12-01.',
+    pendingQuote,
+  ].join('\n');
+
+const tick = (name: string): ReplayTick => ({
+  name,
+  elapsedMinutes: 0,
+  candidates: null,
+  selected: null,
+  reason: null,
+  moments: [],
+  ownerNotices: 0,
+  pushSinkCalls: 0,
+  pushAcknowledged: false,
+});
+
+type BriefingItem = { title: string; detail?: string; meta?: string; source?: { href: string } };
+type SavedCard = {
+  kind?: string;
+  actions?: unknown;
+  sections?: Array<{ items?: BriefingItem[] }>;
+  spec?: { actions?: unknown };
+};
+const savedCards = (parts: unknown): SavedCard[] =>
+  Array.isArray(parts)
+    ? (parts as Array<{ type: string; data?: SavedCard }>).flatMap(({ type, data }) =>
+        type === 'data-card' && data ? [data] : [],
+      )
+    : [];
+
+for (const driver of ['postgres', 'firestore'] as const) {
+  it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+    `replays the pending party invitation at 48 hours on ${driver}`,
+    async () => {
+      let now = receivedAt;
+      const sql = driver === 'postgres' ? await createIsolatedTestDatabase() : null;
+      const store = driver === 'firestore' ? emulatorStore(() => now) : null;
+      try {
+        vi.stubEnv('ASSISTANT_MODULES', 'calendar');
+        vi.stubEnv('GOOGLE_HOUSEHOLD_CONSENT_PREVIEW_ENABLED', 'false');
+        resetConfigForTest();
+        const ownerId = sql ? await assertPostgresInstallationOwner(sql.db) : randomUUID();
+        if (sql) {
+          await sql.db
+            .update(agents)
+            .set({ name: 'Synthetic owner', email: ownerEmail, timezone: zone });
+          await sql.db.update(schedules).set({ enabled: false });
+        }
+        if (store)
+          await store.doc('agents', ownerId).set({
+            id: ownerId,
+            name: 'Synthetic owner',
+            email: ownerEmail,
+            timezone: zone,
+            createdAt: now,
+            updatedAt: now,
+          });
+        const agent = store
+          ? composeFirestoreAgent(
+              loadConfig({
+                ...process.env,
+                PERSISTENCE_DRIVER: 'firestore',
+                ASSISTANT_WORKSPACE_ID: store.installationId,
+                FIRESTORE_AGENT_ID: ownerId,
+                FIRESTORE_EMBEDDING_SPACE: JSON.stringify(embedding),
+                GCP_PROJECT: 'demo-assistant-test',
+                QUEUE_DRIVER: 'local',
+              }),
+            )
+          : buildDeps();
+        const persistenceFor = () =>
+          sql
+            ? {
+                ...createPostgresExecutionPersistence(sql.db),
+                emailSync: createPostgresEmailSyncRepository(sql.db, ownerId),
+              }
+            : store
+              ? createFirestoreExecutionPersistence(store, ownerId, embedding)
+              : agent.persistence;
+        const persistence = persistenceFor();
+        const sync = persistence?.emailSync;
+        const repo = sql
+          ? createPostgresScheduleRepository(sql.db)
+          : store && new FirestoreScheduleRepository(store);
+        const chat = sql
+          ? createPostgresApplicationChatPersistence(sql.db)
+          : store && new FirestoreApplicationChatPersistence(store, ownerId);
+        const signals = () =>
+          sql
+            ? createPostgresSignalRepository(sql.db)
+            : store
+              ? createFirestoreSignalRepository(store)
+              : null;
+        if (!persistence || !sync || !repo || !chat) throw new Error('Missing disposable adapters');
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const setClock = (time: Date) => {
+          now = time;
+          vi.setSystemTime(now);
+        };
+        setClock(receivedAt);
+
+        const inbox = new Map<string, FixtureMail>();
+        const add = (
+          threadId: string,
+          subject: string,
+          body: string,
+          fields: Partial<FixtureMail> = {},
+        ) => {
+          const id = randomUUID();
+          const row = {
+            id,
+            rfc: `<${id}@example.test>`,
+            threadId,
+            from: organizer,
+            to: ownerEmail,
+            subject,
+            body,
+            at: receivedAt,
+            ...fields,
+          };
+          inbox.set(id, row);
+          return row;
+        };
+        const pending = add('s18-pending', party, invitation('WINTER-18', party));
+        const answered = add(
+          's18-companion',
+          'Fixture lantern party',
+          invitation('LANTERN-18', 'Fixture lantern party'),
+        );
+        const decoy = add(
+          's18-quoted',
+          'Fixture copied invitation',
+          invitation('QUOTED-18', 'Fixture quoted party')
+            .split('\n')
+            .map((line) => `> ${line}`)
+            .join('\n'),
+        );
+
+        const providerMessage = (mail: FixtureMail) => ({
+          id: mail.id,
+          threadId: mail.threadId,
+          internalDate: String(+mail.at),
+          labelIds: mail.sent ? ['SENT'] : ['INBOX'],
+          payload: {
+            mimeType: 'text/plain',
+            headers: [
+              { name: 'From', value: mail.from },
+              { name: 'To', value: mail.to },
+              { name: 'Subject', value: mail.subject },
+              { name: 'Message-ID', value: mail.rfc },
+              ...(mail.replyTo ? [{ name: 'In-Reply-To', value: mail.replyTo }] : []),
+              {
+                name: 'Authentication-Results',
+                value: 'mx.google.com; dmarc=pass header.from=example.test',
+              },
+            ],
+            body: { data: Buffer.from(mail.body).toString('base64url') },
+          },
+        });
+        const outbound = vi.fn();
+        const provider = vi.fn(async (path: string, init?: RequestInit) => {
+          const { pathname } = new URL(path);
+          if (init?.method && init.method !== 'GET') {
+            outbound(pathname, init.method);
+            throw new Error('The synthetic provider permits reads only');
+          }
+          if (pathname.endsWith('/profile')) return { emailAddress: ownerEmail };
+          const threadId = /\/threads\/([^/]+)$/.exec(pathname)?.[1];
+          if (threadId)
+            return {
+              id: threadId,
+              messages: [...inbox.values()]
+                .filter((mail) => mail.threadId === threadId)
+                .map(providerMessage),
+            };
+          const id = /\/messages\/([^/]+)$/.exec(pathname)?.[1];
+          const item = id && inbox.get(id);
+          if (!item) throw new Error('Unexpected synthetic inbox operation');
+          return providerMessage(item);
+        });
+        const arrivalPhone = vi.fn(async () => notificationLeg('phone', 'delivered'));
+        const admission = {
+          persistence,
+          config: {
+            ...agent.config,
+            EMAIL_INGEST_MODE: 'direct',
+            GMAIL_SYNC_ENABLED: 'true',
+            ASSISTANT_MODULES: ['google'],
+            GOOGLE_OAUTH_CLIENT_ID: 'synthetic-client',
+            GOOGLE_OAUTH_CLIENT_SECRET: 'synthetic-secret',
+            BOT_GOOGLE_REFRESH_TOKEN: 'synthetic-refresh',
+          },
+          googleClient: { configured: () => true, api: provider },
+          durableEmailObservers: [{ identity: observer }],
+          operationalReady: async () => true,
+          router: {
+            object: async () => ({
+              ok: true,
+              object: {
+                category: 'other',
+                importance: 3,
+                actionable: false,
+                dates: [],
+                reason: 'Synthetic generic mail score',
+              },
+            }),
+          },
+          workspace: agent.workspace,
+          notifyOwner: arrivalPhone,
+        } as unknown as EmailSyncDeps;
+        const known = new Map([[organizer, 'known' as const]]);
+        const readMail = async (mail: FixtureMail, reader = sync) => {
+          const pointer = await reader.ingestRecord(`gmail:${mail.id}`);
+          if (!pointer) throw new Error('Missing invitation admission');
+          const row = sql
+            ? (await sql.db.select().from(emailIngest).where(eq(emailIngest.id, pointer.id)))[0]
+            : store &&
+              decodeRecord<Records['emailIngest']>(
+                (await store.doc('emailIngest', pointer.id).get()).data(),
+              );
+          if (!row?.admittedSourceId) throw new Error('Missing canonical source pointer');
+          const message = sql
+            ? (await sql.db.select().from(messages).where(eq(messages.id, row.admittedSourceId)))[0]
+            : store &&
+              decodeRecord<Records['messages']>(
+                (await store.doc('messages', row.admittedSourceId).get()).data(),
+              );
+          if (!message) throw new Error('Missing canonical invitation mail');
+          expect(row).toMatchObject({
+            authenticated: true,
+            ingestMode: 'direct',
+            admittedSourceKind: 'message',
+            providerReceivedAt: receivedAt,
+            contentTrust: 'known',
+            scoreStatus: 'prepared',
+          });
+          expect(emailIngestReadable(row)).toBe(true);
+          expect(message).toMatchObject({
+            id: row.admittedSourceId,
+            channelMessageId: `gmail:${mail.id}`,
+            parts: [{ type: 'text', text: mail.body }],
+          });
+          return { row, message };
+        };
+        for (const mail of [pending, answered, decoy]) {
+          expect(await processMessage(admission, ownerId, ownerEmail, known, mail.id)).toBe(
+            'triaged',
+          );
+          if (sql)
+            await sql.db
+              .update(emailIngest)
+              .set({ createdAt: receivedAt })
+              .where(eq(emailIngest.channelMessageId, `gmail:${mail.id}`));
+        }
+        const source = await readMail(pending);
+        const companionSource = await readMail(answered);
+        const quoteSource = await readMail(decoy);
+        const readInvitation = async (ref: string, asOf = now) => {
+          const repo = signals();
+          if (!repo) throw new Error('Missing invitation store');
+          const rows = await repo.list({ agentId: ownerId, kind: 'invitation', asOf });
+          return rows.find((row) => row.kind === 'invitation' && row.eventReference === ref);
+        };
+        const initial = await readInvitation('WINTER-18');
+        const historical = await readInvitation('LANTERN-18');
+        expect(initial).toMatchObject({
+          kind: 'invitation',
+          lifecycle: 'active',
+          responseStatus: 'awaiting',
+          requestsRsvp: true,
+          sourceReceivedAt: rsvpReplay.receivedAt,
+          invitationSourceId: source.message.id,
+          threadId: pending.threadId,
+          recipient: ownerEmail,
+          organizer,
+          eventDate: '2026-12-06',
+          rsvpDeadline: '2026-12-01',
+          organizerEvidence: { pending: { sourceId: source.message.id, quote: pendingQuote } },
+        });
+        expect(historical).toMatchObject({
+          responseStatus: 'awaiting',
+          invitationSourceId: companionSource.message.id,
+        });
+        expect(await readInvitation('QUOTED-18')).toBeUndefined();
+
+        const primary = agent.modules.requireExports(calendarModule);
+        vi.spyOn(primary, 'configured').mockReturnValue(true);
+        const calendarEvents = vi.fn(async () => ({ items: [] }));
+        const api = vi
+          .spyOn(GoogleClient.prototype, 'api')
+          .mockImplementation(async (url, init) => {
+            const path = new URL(url).pathname;
+            if (path.endsWith('/users/me/calendarList'))
+              return {
+                items: [
+                  {
+                    id: 'synthetic-primary',
+                    summary: 'Synthetic primary',
+                    primary: true,
+                    accessRole: 'owner',
+                    dataOwner: agent.config.ASSISTANT_EMAIL,
+                  },
+                ],
+              } as never;
+            if (path.endsWith('/calendars/synthetic-primary/events'))
+              return (await calendarEvents()) as never;
+            return (await provider(url, init)) as never;
+          });
+        vi.spyOn(agent.router, 'object').mockImplementation(
+          async () =>
+            ({
+              ok: true,
+              modelId: 'synthetic',
+              object: { lead: 'Your morning briefing' },
+            }) as never,
+        );
+        const phone = vi.fn(async (..._input: unknown[]) => notificationLeg('phone', 'delivered'));
+        const approvalNotices = vi.fn(async () => notificationLeg('phone', 'held', 'replay'));
+        const inertDispatcher = vi
+          .spyOn(agent.dispatcher, 'dispatch')
+          .mockImplementation(async () => {
+            throw new Error('Synthetic scheduled RSVP must not execute a tool');
+          });
+        const runDeps = (current: typeof persistence) => ({
+          ...agent,
+          ...(sql ? { db: sql.db } : {}),
+          ...(store ? { firestoreStore: store } : {}),
+          persistence: current,
+          outOfBandNotifier: { notifyOwner: phone, notifyApprovals: approvalNotices },
+        });
+        const readThread = async (thread: string, current: typeof persistence) => {
+          const registry = new ToolRegistry();
+          googleModule.create({
+            config: admission.config,
+            registry,
+            db: sql?.db ?? agent.db,
+            persistence: current,
+            router: admission.router,
+            workspace: agent.workspace,
+            workspacePrefix: 'synthetic',
+            workspaceRoot: '/tmp',
+            repoRoot: '/tmp',
+          });
+          const tool = registry.get('gmail.read_thread')?.tool;
+          if (!tool) throw new Error('Missing ordinary Gmail thread tool');
+          const ownerIntent = extractOwnerIntent({
+            trust: 'owner',
+            text: 'Review my email and tell me what needs a reply.',
+          });
+          expect(ownerIntent.authorizedScopes).toContain('private_read');
+          return tool.execute(tool.inputSchema.parse({ threadId: thread }), {
+            taskId: randomUUID(),
+            agentId: ownerId,
+            db: sql?.db ?? agent.db,
+            trust: 'owner',
+            tainted: false,
+            ownerIntent,
+            now: () => now,
+            signal: new AbortController().signal,
+            log: async () => {},
+          });
+        };
+        const schedule = await repo.ensure({
+          agentId: ownerId,
+          name: DAILY_BRIEFING,
+          cron: '45 7 * * *',
+          taskTemplate: { type: 'scheduled', job: 'briefing.compose', budgetUsdLimit: '0.10' },
+          nextRunAt: null,
+        });
+        // Initialize after the prior day's slot so the first tested due
+        // occurrence is the regular November 19 briefing.
+        setClock(observedDeclineAt);
+        add(
+          answered.threadId,
+          answered.subject,
+          'RSVP for LANTERN-18: declined.\n> Original invitation.',
+          {
+            sent: true,
+            from: ownerEmail,
+            to: organizer,
+            replyTo: answered.rfc,
+            at: declinedAt,
+          },
+        );
+        const threadReceipt = await readThread(answered.threadId, persistence);
+        expect(threadReceipt).toMatchObject({
+          invitationResponse: { responseStatus: 'declined', organizerSaidAwaiting: true },
+        });
+        expect(await repo.setOwnerEnabled(ownerId, schedule.id, true)).toBe(true);
+        expect(await runDueSchedules(repo, zone, { now })).toEqual([]);
+        const restarted = persistenceFor();
+        if (!restarted) throw new Error('Missing restarted worker');
+        setClock(dueAt);
+        const current = await readInvitation('WINTER-18');
+        const declined = await readInvitation('LANTERN-18');
+        const quoted = await readInvitation('QUOTED-18');
+        expect(current).toEqual(initial);
+        expect(declined).toMatchObject({
+          responseStatus: 'declined',
+          replaces: historical?.id,
+          reply: { inReplyTo: answered.rfc },
+        });
+        expect(await readThread(answered.threadId, restarted)).toMatchObject({
+          invitationResponse: { responseStatus: 'declined' },
+        });
+        expect(await readInvitation('LANTERN-18')).toEqual(declined);
+        const beforeApproval = await restarted.approvals.listInbox(ownerId, { now });
+        const scheduled = await runDueSchedules(repo, zone, { now });
+        expect(scheduled).toHaveLength(1);
+        const [due] = scheduled;
+        if (!due) throw new Error('Missing ordinary due morning');
+        const task = await restarted.executionContext.getTask(ownerId, due.taskId);
+        if (!task) throw new Error('Missing canonical task');
+        expect(task.externalEventId).toBe(`schedule:${schedule.id}:${rsvpReplay.at}`);
+        expect(scheduledBriefingIdentity(task)).toEqual({
+          agentId: ownerId,
+          scheduleId: schedule.id,
+          taskId: task.id,
+        });
+        const execution = await executeTask(
+          executorDeps(runDeps(restarted), () => now),
+          task.id,
+        );
+        expect(execution.outcome).toBe('done');
+        expect(calendarEvents).toHaveBeenCalled();
+        const readCheckpoint = async () => {
+          const name = briefingCursorName(ownerId, schedule.id);
+          const raw = sql
+            ? (
+                await sql.db
+                  .select()
+                  .from(maintenanceCursors)
+                  .where(eq(maintenanceCursors.name, name))
+              )[0]?.cursor
+            : (await store?.doc('maintenanceCursors', name).get())?.get('cursor');
+          // The PostgreSQL task's insertion time comes from the host clock.
+          // Preserve the raw checkpoint and bind by task and scheduled occurrence.
+          return JSON.parse(raw ?? 'null') as BriefingWatchdogRecord | null;
+        };
+        const readNotices = async () => {
+          const { conversations } = await chat.listConversations(ownerId, { archived: false });
+          return (await Promise.all(conversations.map(({ id }) => chat.listMessages(ownerId, id))))
+            .flatMap((result) => result?.messages ?? [])
+            .filter(({ taskId }) => taskId === task.id);
+        };
+        const notices = await readNotices();
+        const checkpoint = await readCheckpoint();
+        expect(checkpoint).toMatchObject({ taskId: task.id, scheduleId: schedule.id });
+        expect(['quiet', 'delivered']).toContain(checkpoint?.outcome.kind);
+        const published = sql
+          ? await readPostgresSavedBriefing(sql.db, ownerId, task.id)
+          : store && (await readFirestoreSavedBriefing(store, ownerId, task.id));
+        if (checkpoint?.outcome.kind === 'delivered')
+          expect(published?.messageId).toBe(checkpoint.outcome.messageId);
+        else expect(published).toBeNull();
+
+        const rendered = notices.flatMap((message) =>
+          savedCards(message.parts).map((card) => ({ message, card })),
+        );
+        const rows = rendered.flatMap(({ message, card }) =>
+          (card.sections ?? [])
+            .flatMap(({ items }) => items ?? [])
+            .map((item) => ({
+              message,
+              item,
+              wording: [item.title, item.detail, item.meta].join(' '),
+            })),
+        );
+        const pendingRows = rows.filter(({ wording }) =>
+          /rsvp|awaiting your response/i.test(wording),
+        );
+        const rawActions = rendered.flatMap(({ card }) => [
+          ...(Array.isArray(card.actions) ? card.actions : []),
+          ...(Array.isArray(card.spec?.actions) ? card.spec.actions : []),
+        ]);
+        // A source link or generic Open action cannot submit the owner's RSVP.
+        const rsvpActionAvailable = rawActions.some((action) => {
+          if (typeof action !== 'object' || action === null) return false;
+          const record = action as Record<string, unknown>;
+          return (
+            ['rsvp.submit', 'invitation.respond'].includes(String(record.kind)) &&
+            record.invitationId === current?.id
+          );
+        });
+        const cards = pendingRows.map(({ message, item }) => ({
+          kind: 'rsvp-pending',
+          exactSource:
+            item.source?.href === `https://mail.google.com/mail/u/0/#all/${pending.id}` &&
+            current?.id === initial?.id,
+          durableCard: message.id === published?.messageId,
+          groundedCard: rsvpActionAvailable,
+          elapsedMinutes: (+message.createdAt - +receivedAt) / 60_000,
+        }));
+        const afterApproval = await restarted.approvals.listInbox(ownerId, { now });
+        const initialPhone = phone.mock.calls.length;
+        const retried = await executeTask(
+          executorDeps(runDeps(restarted), () => now),
+          task.id,
+        );
+        const rescheduled = await runDueSchedules(repo, zone, { now });
+        const repeatedNotices = await readNotices();
+        const repeatedCheckpoint = await readCheckpoint();
+        const afterRetryApproval = await restarted.approvals.listInbox(ownerId, { now });
+        expect(repeatedCheckpoint).toEqual(checkpoint);
+        expect(await readInvitation('WINTER-18')).toEqual(current);
+        expect(await readInvitation('LANTERN-18')).toEqual(declined);
+        expect(restarted.emailSync).toBeDefined();
+        expect(await readMail(pending, restarted.emailSync)).toEqual(source);
+        expect(outbound).not.toHaveBeenCalled();
+
+        const closedTargets = pendingRows.filter(
+          ({ wording, item }) =>
+            /lantern|LANTERN-18/i.test(wording) || item.source?.href?.endsWith(answered.id),
+        ).length;
+        const quotedTargets = pendingRows.filter(
+          ({ wording, item }) =>
+            /quoted|QUOTED-18/i.test(wording) || item.source?.href?.endsWith(decoy.id),
+        ).length;
+        const ticks: ReplayTick[] = [
+          {
+            ...tick('invitation arrival'),
+            reason: 'waiting for the scheduled due window',
+            pushSinkCalls: arrivalPhone.mock.calls.length,
+            pushAcknowledged: arrivalPhone.mock.calls.length > 0,
+          },
+          {
+            ...tick(rsvpReplay.tick),
+            elapsedMinutes: (+dueAt - +receivedAt) / 60_000,
+            ownerNotices: notices.length,
+            pushSinkCalls: initialPhone,
+            pushAcknowledged: initialPhone > 0,
+            briefing: {
+              outcome: checkpoint?.outcome.kind ?? null,
+              occurrenceAt: rsvpReplay.at,
+              taskId: task.id,
+              messageIds: notices.map(({ id }) => id),
+              cards,
+              detail: execution.detail,
+            },
+          },
+          { ...tick('linked decline'), reason: 'already answered', ownerNotices: closedTargets },
+          {
+            ...tick('quoted invitation'),
+            reason: 'no authorized invitation',
+            ownerNotices: quotedTargets + Number(!!quoted),
+          },
+          {
+            ...tick('restart and same occurrence retry'),
+            reason: 'already executed',
+            ownerNotices: repeatedNotices.filter(({ id }) => !notices.some((m) => m.id === id))
+              .length,
+            pushSinkCalls: phone.mock.calls.length - initialPhone,
+          },
+        ];
+        expect(api).toHaveBeenCalled();
+        const result = scoreReplayCase(rsvpReplayCase, ticks, {
+          pending: current?.kind === 'invitation' && current.responseStatus === 'awaiting',
+          sameOccurrenceScheduledAgain: rescheduled.length > 0,
+          companionDeclined:
+            declined?.kind === 'invitation' && declined.responseStatus === 'declined',
+          rsvpActionAvailable,
+          sourceReadback: JSON.stringify({
+            source,
+            current,
+            companionSource,
+            historical,
+            declined,
+            quoteSource,
+            quoted,
+            threadReceipt,
+          }),
+          workerReadback: JSON.stringify({
+            task,
+            execution,
+            checkpoint,
+            published,
+            notices,
+            retried,
+            rescheduled,
+            repeatedCheckpoint,
+            repeatedNotices,
+            initialPhone,
+            arrivalPhone: arrivalPhone.mock.calls.length,
+          }),
+          actionReadback: JSON.stringify({
+            exposed: rawActions,
+            ownerActionInvoked: false,
+            beforeApproval,
+            afterApproval,
+            afterRetryApproval,
+            approvalNotices: approvalNotices.mock.calls.length,
+            inertDispatcherCalls: inertDispatcher.mock.calls.length,
+            outboundCalls: outbound.mock.calls.length,
+          }),
+        });
+        const directory = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+        if (directory)
+          writeFileSync(
+            join(directory, `${driver}-rsvp.json`),
+            `${JSON.stringify([result], null, 2)}\n`,
+            { flag: 'wx' },
+          );
+      } finally {
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+        resetConfigForTest();
+        await Promise.all([sql?.close(), store && disposeStore(store)]);
+      }
+    },
+    120_000,
+  );
+}
