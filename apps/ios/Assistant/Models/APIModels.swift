@@ -308,6 +308,7 @@ struct MessagePart: Codable, Hashable, Sendable {
     var notice: String?
     var rememberLabel: String? = nil
     var approvalId: String?
+    var emailReview: EmailApprovalReview? = nil
     var taskId: String?
     var suggestionId: String?
     var shortCode: String?
@@ -2145,6 +2146,50 @@ struct ApprovalRecord: Codable, Identifiable, Sendable {
     let expiresAt: String
 }
 
+struct ConfirmedEmailBody: Codable, Equatable {
+    enum Intent: String, Codable {
+        case rewrite
+        case draft
+    }
+
+    let recipient: String
+    let body: String
+    var intent: Intent? = nil
+
+    var instruction: String { "\(intent == .draft ? "Draft" : "Send") an email to \(recipient)." }
+
+    var composerText: String {
+        switch intent {
+        case .rewrite: "Email \(recipient) and rewrite this, \(body)"
+        case .draft: "Draft an email to \(recipient) and say, \(body)"
+        case nil: "Email \(recipient) and say, \(body)"
+        }
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.intent == rhs.intent &&
+            lhs.recipient.utf8.elementsEqual(rhs.recipient.utf8) &&
+            lhs.body.utf8.elementsEqual(rhs.body.utf8)
+    }
+}
+
+struct EmailApprovalReview: Codable, Hashable, Sendable {
+    struct Diff: Codable, Hashable, Sendable {
+        let before: String
+        let after: String
+        let removed: String
+        let added: String
+    }
+
+    let to: [String]
+    let subject: String
+    let body: String
+    let attachmentNames: [String]
+    let revision: String?
+    let requiresChoice: Bool
+    let diff: Diff?
+}
+
 struct PendingApproval: Codable, Identifiable, Sendable {
     var id: String { approval.id }
     let approval: ApprovalRecord
@@ -2155,6 +2200,7 @@ struct PendingApproval: Codable, Identifiable, Sendable {
     var rememberLabel: String? = nil
     var ownerNumberGrantAvailable: Bool? = nil
     var ownerCallSourceFingerprint: String? = nil
+    var emailReview: EmailApprovalReview? = nil
 }
 
 /// A settled approval as the history list reads it. The server deliberately

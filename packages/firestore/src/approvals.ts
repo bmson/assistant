@@ -31,6 +31,7 @@ import {
   type RememberableApproval,
   type ResolveApprovalInput,
   type ResolvedApprovalItem,
+  resolveEmailBodyReview,
   sameDirectOwnerCallRequestBinding,
 } from '@assistant/persistence';
 import { type QueryDocumentSnapshot, Timestamp } from '@google-cloud/firestore';
@@ -1025,6 +1026,20 @@ export class FirestoreApprovalRepository implements ApprovalRepository {
         throw new Error('Approval task owner is missing');
       if (input.expectedAgentId && agentId !== input.expectedAgentId)
         return { ok: false, reason: 'no pending approval matched (already resolved or expired?)' };
+      if (
+        input.emailBodyChoice &&
+        (tool.get('approvalId') !== approval.id || tool.get('status') !== 'awaiting_approval')
+      ) {
+        return {
+          ok: false,
+          reason: 'Open the email approval again and choose the wording to send.',
+        };
+      }
+      const emailReview = resolveEmailBodyReview(input, approval.id, approval.payload, {
+        toolName: tool.get('toolName'),
+        args: tool.get('args'),
+      });
+      if (!emailReview.ok) return emailReview;
       const requestedPolicy = input.via === 'web' ? input.policy : undefined;
       const ownerRef = requestedPolicy ? this.store.doc('agents', agentId) : null;
       let ownerPhoneE164: string | null = null;
@@ -1209,7 +1224,7 @@ export class FirestoreApprovalRepository implements ApprovalRepository {
           status: input.decision,
           resolvedAt: now,
           resolvedVia: input.via,
-          resolutionPayload: input.editedPayload ?? null,
+          resolutionPayload: emailReview.resolutionPayload,
           ...(policyRef && requestedPolicy ? { createdPolicyId: resolvedPolicyId } : {}),
         }),
       );

@@ -11,6 +11,7 @@ The product plan itself (goals, priorities, decisions, the owner's real-data ben
 | [current-system.md](current-system.md) | Before touching any proactive code: schedules, sources, producers, delivery, costs, and every known defect with its root cause |
 | [target-design.md](target-design.md)   | Before adding a collection, a moment kind, a delivery rule or a device signal                                                  |
 | [phase-0-briefs.md](phase-0-briefs.md) | Working on a Phase 0 item (A1–A5, A7, A10, A11, A13, A15–A17, H4)                                                              |
+| [phase-2-briefs.md](phase-2-briefs.md) | Working on a promoted Phase 2 item                                                                                             |
 | [backlog.md](backlog.md)               | Working on any later item; promote it to a full brief first                                                                    |
 | [golden-signals.md](golden-signals.md) | Building or extending the benchmark (H1, H2), or writing fixtures                                                              |
 
@@ -148,7 +149,7 @@ A13 Scoreboard freshness is in review. Web and iPhone show the saved or latest c
 | F1  | Tools: `memory.forget`, `contacts.update`, `occasions.update`/`delete` | 2     | M    | —          | open (occasion and alias edits, confirmed saved-note forget)  |
 | F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in progress (digests and inbox topic watches)                 |
 | F3  | Reply integrity                                                        | 2     | M    | A4         | open                                                          |
-| F4  | Dictated email bodies stay verbatim                                    | 2     | S    | —          | open                                                          |
+| F4  | Dictated email bodies stay verbatim                                    | 2     | S    | —          | in review (local implementation)                              |
 | F5  | Follow-up context and spoken register                                  | 5     | M    | A15        | open                                                          |
 | F6  | Model evaluation for proactive jobs                                    | 4     | M    | H1         | open                                                          |
 | F7  | Relative dates in every calendar and mail path                         | 2     | S    | —          | done (holiday dates and school searches on both stores)       |
