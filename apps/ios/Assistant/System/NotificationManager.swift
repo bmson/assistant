@@ -8,6 +8,7 @@ struct AssistantNotificationDestination: Equatable, Sendable {
     let route: AssistantRoute
     let agentID: String?
     let conversationID: String?
+    let messageID: String?
 
     init?(userInfo: [AnyHashable: Any]) {
         guard let rawRoute = userInfo["route"] as? String,
@@ -19,8 +20,19 @@ struct AssistantNotificationDestination: Equatable, Sendable {
         } else {
             agentID = nil
         }
-        conversationID = (userInfo["conversationId"] as? String)
-            .flatMap { $0.count == 36 ? UUID(uuidString: $0)?.uuidString.lowercased() : nil }
+        conversationID = Self.uuid(userInfo["conversationId"])
+        if let value = userInfo["messageId"] {
+            guard route == .chat, agentID != nil, conversationID != nil,
+                  let id = Self.uuid(value) else { return nil }
+            messageID = id
+        } else {
+            messageID = nil
+        }
+    }
+
+    private static func uuid(_ value: Any?) -> String? {
+        guard let value = value as? String, value.count == 36 else { return nil }
+        return UUID(uuidString: value)?.uuidString.lowercased()
     }
 
     func belongsTo(ownerID: String) -> Bool {
@@ -242,26 +254,51 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async {
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let actionIdentifier = response.actionIdentifier
         let userInfo = response.notification.request.content.userInfo
+        let destination = AssistantNotificationDestination(userInfo: userInfo)
+        let approvalID = userInfo["approvalId"] as? String
+        // UIKit may save its scene snapshot as part of completing a cold Open.
+        // Complete on the main actor, including when the payload is rejected.
+        Task { @MainActor in
+            defer { completionHandler() }
+            await handleResponse(actionIdentifier: actionIdentifier, destination: destination, approvalID: approvalID)
+        }
+    }
+
+    func handleResponse(actionIdentifier: String, userInfo: [AnyHashable: Any]) async {
+        await handleResponse(
+            actionIdentifier: actionIdentifier,
+            destination: AssistantNotificationDestination(userInfo: userInfo),
+            approvalID: userInfo["approvalId"] as? String
+        )
+    }
+
+    private func handleResponse(
+        actionIdentifier: String,
+        destination: AssistantNotificationDestination?,
+        approvalID: String?
+    ) async {
+        guard let destination else { return }
+        if destination.messageID != nil, actionIdentifier != UNNotificationDefaultActionIdentifier {
+            return
+        }
 
         // Inline Approve/Deny actions resolve the approval in place and skip
         // navigation entirely — the handler refreshes the model behind them.
-        if response.actionIdentifier == Self.approveAction
-            || response.actionIdentifier == Self.denyAction,
-            let approvalId = userInfo["approvalId"] as? String,
-            let destination = AssistantNotificationDestination(userInfo: userInfo),
+        if actionIdentifier == Self.approveAction || actionIdentifier == Self.denyAction,
+            let approvalID,
             let ownerID = destination.agentID,
-            destination.route == .approvals {
-            let decision = response.actionIdentifier == Self.approveAction ? "approved" : "denied"
-            if let handler = await MainActor.run(body: { self.approvalDecisionHandler }) {
-                if await handler(approvalId, decision, ownerID) { return }
-            }
+            destination.route == .approvals,
+            let handler = approvalDecisionHandler {
+            let decision = actionIdentifier == Self.approveAction ? "approved" : "denied"
+            if await handler(approvalID, decision, ownerID) { return }
         }
 
-        guard let destination = AssistantNotificationDestination(userInfo: userInfo) else { return }
-        await MainActor.run { self.pendingDestination = destination }
+        pendingDestination = destination
     }
 
     private func registerCategories() {

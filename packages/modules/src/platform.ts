@@ -11,6 +11,7 @@ import type {
   NotificationDeliveryResult,
   OptedInFeedReader,
   OwnerNoticePurpose,
+  PulseMailNotificationTarget,
 } from '@assistant/persistence';
 import type { ToolDispatcher } from '@assistant/tools/dispatcher';
 import type { ToolRegistry } from '@assistant/tools/registry';
@@ -75,6 +76,7 @@ export interface OwnerNotifier {
      * authenticated navigation destination, while SMS ignores it.
      */
     conversationId?: string | null;
+    pulseMailTarget?: PulseMailNotificationTarget;
     urgency?: OwnerNoticeUrgency;
     /** Optional source fence propagated only by durable email-observer notices. */
     emailObserverEffectFence?: EmailObserverEffectFence;

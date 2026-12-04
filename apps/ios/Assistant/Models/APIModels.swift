@@ -748,6 +748,17 @@ struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         return ISO8601DateFormatter.assistant.date(from: raw)
     }
 
+    var isDeliveredPulseMailCard: Bool {
+        role == .assistant && parts.contains { part in
+            guard part.type == "data-card", case let .object(data) = part.data,
+                  data["kind"]?.string == "proactive-alert", data["category"]?.string == "email",
+                  let cardID = data["id"]?.string,
+                  let title = data["title"]?.string,
+                  !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+            return cardID.hasPrefix("mail-action:") || cardID.hasPrefix("security-incident:")
+        }
+    }
+
     /// A row the server has stored, as opposed to the echo of a turn still in
     /// flight. Only these can be hidden from the log: the others have no id
     /// the server would recognise, and they settle into durable rows anyway.
@@ -1226,6 +1237,7 @@ struct ConversationView: Codable, Sendable {
     let canArchive: Bool
     let cursor: String?
     let asyncTurn: AsyncTurn?
+    var notificationMessageOutsideWindow: Bool? = nil
 }
 
 struct BootstrapResponse: Codable, Sendable {

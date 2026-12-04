@@ -8662,6 +8662,121 @@ extension APIClientRetryTests {
         XCTAssertEqual(paths.last, "/api/mobile/v1/chats/\(notificationSideID)")
     }
 
+    private var pulseNotificationMessageID: String { "00000000-0000-4000-8000-000000000041" }
+    private var pulseNotificationSiblingID: String { "00000000-0000-4000-8000-000000000042" }
+
+    private func pulseNotificationChat(includeTarget: Bool) throws -> Data {
+        func mailCard(_ id: String, title: String) -> ChatMessage {
+            .init(id: id, role: .assistant, parts: [
+                .init(type: "data-card", data: .object([
+                    "kind": .string("proactive-alert"),
+                    "category": .string("email"),
+                    "id": .string("mail-action:\(id)"),
+                    "title": .string(title),
+                ]))
+            ])
+        }
+        let chat = notificationConversation(notificationSideID)
+        let target = includeTarget ? [mailCard(pulseNotificationMessageID, title: "Return library books")] : []
+        return try JSONEncoder().encode(ConversationView(
+            conversation: chat.conversation, agentName: chat.agentName, agentTimezone: chat.agentTimezone,
+            messages: target + [mailCard(pulseNotificationSiblingID, title: "Confirm garden club date")],
+            models: [], goalTitle: nil, canArchive: true, cursor: nil, asyncTurn: nil,
+            notificationMessageOutsideWindow: includeTarget ? true : nil
+        ))
+    }
+
+    @MainActor
+    private func pulseNotificationResponse(
+        _ manager: NotificationManager, owner: String
+    ) async throws -> AssistantNotificationDestination {
+        await manager.handleResponse(actionIdentifier: UNNotificationDefaultActionIdentifier, userInfo: [
+            "aps": ["category": "ASSISTANT_UPDATE"],
+            "route": "chat",
+            "agentId": owner,
+            "conversationId": notificationSideID,
+            "messageId": pulseNotificationMessageID,
+        ])
+        return try XCTUnwrap(manager.pendingDestination)
+    }
+
+    @MainActor
+    func testPulseMailNotificationOpensExactSavedCardAfterBootstrapAndOnRepeat() async throws {
+        let center = UNUserNotificationCenter.current()
+        let previousDelegate = center.delegate
+        let manager = NotificationManager(center: center)
+        defer { center.delegate = previousDelegate }
+        let model = AppModel(apiClient: makeClient())
+        model.scenePhaseDidChange(.background)
+
+        StubURLProtocol.prime([])
+        let first = try await pulseNotificationResponse(manager, owner: notificationOwner)
+        await model.openNotificationDestination(first)
+        manager.consumePendingDestination(first)
+        XCTAssertTrue(StubURLProtocol.attempts.isEmpty)
+        XCTAssertNil(model.notificationMessageFocus)
+
+        let chatPath = "/api/mobile/v1/chats/\(notificationSideID)"
+        let savedChat = try pulseNotificationChat(includeTarget: true)
+        StubURLProtocol.prime([], paths: [
+            "/api/mobile/v1/bootstrap": [.success(status: 200, body: try notificationBootstrap())],
+            "/api/mobile/v1/overview": [.success(status: 401, body: Data())],
+            chatPath: [.success(status: 200, body: savedChat)],
+        ])
+        await model.refreshAll(reportFailure: false)
+        XCTAssertEqual(model.conversationId, notificationSideID)
+        XCTAssertEqual(model.notificationMessageFocus?.messageID, pulseNotificationMessageID)
+        XCTAssertEqual(model.notificationMessageOutsideWindowID, pulseNotificationMessageID)
+        let firstFocus = model.notificationMessageFocus
+        XCTAssertEqual(StubURLProtocol.urls.last?.query, "messageId=\(pulseNotificationMessageID)")
+        XCTAssertTrue(StubURLProtocol.requestTimeline.allSatisfy { $0.method == "GET" })
+        model.present(.settings)
+
+        StubURLProtocol.prime([.success(status: 200, body: savedChat)])
+        let replay = try await pulseNotificationResponse(manager, owner: notificationOwner)
+        await model.openNotificationDestination(replay)
+        manager.consumePendingDestination(replay)
+        XCTAssertEqual(model.notificationMessageFocus?.messageID, pulseNotificationMessageID)
+        XCTAssertNotEqual(model.notificationMessageFocus, firstFocus)
+        XCTAssertEqual(StubURLProtocol.urls.map(\.path), [chatPath])
+    }
+
+    @MainActor
+    func testPulseMailNotificationRejectsStaleCardAndForeignOwner() async throws {
+        let center = UNUserNotificationCenter.current()
+        let previousDelegate = center.delegate
+        let manager = NotificationManager(center: center)
+        defer { center.delegate = previousDelegate }
+        let model = try await notificationModel()
+        model.present(.settings)
+        StubURLProtocol.prime([])
+        let foreign = try await pulseNotificationResponse(manager, owner: "foreign-owner")
+        await model.openNotificationDestination(foreign)
+        manager.consumePendingDestination(foreign)
+        XCTAssertTrue(StubURLProtocol.attempts.isEmpty)
+        XCTAssertEqual(model.presentedRoute, .settings)
+        XCTAssertNil(model.notificationMessageFocus)
+
+        let coldModel = AppModel(apiClient: makeClient())
+        coldModel.scenePhaseDidChange(.background)
+        coldModel.present(.settings)
+        let stale = try await pulseNotificationResponse(manager, owner: notificationOwner)
+        await coldModel.openNotificationDestination(stale)
+        manager.consumePendingDestination(stale)
+        StubURLProtocol.prime([], paths: [
+            "/api/mobile/v1/bootstrap": [.success(status: 200, body: try notificationBootstrap())],
+            "/api/mobile/v1/overview": [.success(status: 401, body: Data())],
+            "/api/mobile/v1/chats/\(notificationSideID)": [
+                .success(status: 200, body: try pulseNotificationChat(includeTarget: false)),
+            ],
+        ])
+        await coldModel.refreshAll()
+        XCTAssertNil(coldModel.notificationMessageFocus)
+        XCTAssertEqual(coldModel.presentedRoute, .settings)
+        XCTAssertEqual(coldModel.conversationId, notificationPrimaryID)
+        XCTAssertEqual(coldModel.errorMessage, "This notification’s card is no longer available.")
+    }
+
     @MainActor
     func testLegacyChatNotificationReturnsToMainConversationFromASideChat() async throws {
         let model = try await notificationModel()
