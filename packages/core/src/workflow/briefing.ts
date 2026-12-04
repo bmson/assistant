@@ -130,6 +130,7 @@ import {
   inactiveSuggestionSourceRefs,
   listOpenSuggestions,
 } from './suggestions.js';
+import { currentWeatherImpact, weatherImpactEligible } from './weather-impact.js';
 
 /**
  * The standing briefing (anticipation layer, phase 2): one digest of what
@@ -1263,7 +1264,13 @@ export async function runBriefing(
     heartbeat?: () => Promise<void>;
     persistence?: BriefingPersistence;
   },
-  opts: { taskId?: string; now?: Date; agentId?: string; trigger?: unknown } = {},
+  opts: {
+    taskId?: string;
+    now?: Date;
+    agentId?: string;
+    trigger?: unknown;
+    weatherImpact?: boolean;
+  } = {},
 ): Promise<BriefingResult> {
   return composeBriefing(deps, opts);
 }
@@ -1395,6 +1402,11 @@ async function composeBriefing(
           })
       : Promise.resolve(null);
 
+    const outdoorWindow = {
+      timeMin: now,
+      timeMax: new Date(now.getTime() + OUTDOOR_FORECAST_HOURS * 3600 * 1000),
+      agentId: agent.id,
+    };
     const householdAgendaPromise = deps
       .householdAgendaReader?.({
         timeMin: now,
@@ -1403,11 +1415,7 @@ async function composeBriefing(
       })
       .catch(() => null);
     const outdoorCalendarPromise = deps
-      .outdoorCalendarReader?.({
-        timeMin: now,
-        timeMax: new Date(now.getTime() + OUTDOOR_FORECAST_HOURS * 3600 * 1000),
-        agentId: agent.id,
-      })
+      .outdoorCalendarReader?.(outdoorWindow)
       .catch(() => ({ events: [], complete: false }));
 
     const [inputs, calendar, outdoorCalendar, openSuggestionRows, deliveryRows, householdAgenda] =
@@ -1750,14 +1758,37 @@ async function composeBriefing(
     );
     let outdoorEventCount = outdoorEvents.length;
     let outdoorCoverageIncomplete = outdoorCalendar?.complete === false;
+    const includeWeatherImpact = Boolean(
+      opts.weatherImpact && intendedDate && outdoorCalendar?.complete,
+    );
     const readOutdoorForecasts = outdoorEvents.length
-      ? await outdoorForecastNotes(outdoorEvents, agent.id, agent.timezone, deps.outdoorVenue)
+      ? await outdoorForecastNotes(
+          outdoorEvents,
+          agent.id,
+          agent.timezone,
+          deps.outdoorVenue,
+          includeWeatherImpact
+            ? { eligible: (event) => weatherImpactEligible(event, 'morning', now, agent.timezone) }
+            : undefined,
+        )
       : undefined;
-    async function outdoorSections() {
-      const checked = await readOutdoorForecasts?.();
+    async function outdoorSections(publishing: boolean) {
+      const weatherImpact =
+        publishing && includeWeatherImpact && deps.outdoorCalendarReader && readOutdoorForecasts
+          ? await currentWeatherImpact(
+              deps.outdoorCalendarReader,
+              readOutdoorForecasts,
+              outdoorWindow,
+              'morning',
+              () => opts.now ?? new Date(),
+              agent.timezone,
+            )
+          : undefined;
+      const checked = weatherImpact?.projection ?? (await readOutdoorForecasts?.());
       const visible = checked?.visible ?? [];
       outdoorEventCount = visible.length;
       outdoorCoverageIncomplete ||= checked?.revoked === true;
+      const impacts = weatherImpact?.items ?? [];
       const forecasts = new Map(visible.map(({ event, note }) => [event, note]));
       const early: BriefingCalendarEvent[] = [];
       const late: BriefingCalendarEvent[] = [];
@@ -1793,6 +1824,9 @@ async function composeBriefing(
           detail: 'Some selected outdoor events in the next 72 hours may be missing.',
         });
       return [
+        ...(impacts.length
+          ? [{ type: 'attention' as const, title: 'Weather impact today', items: impacts }]
+          : []),
         listSection('upcoming', 'Outdoor forecasts · next 36 hours', rows(early)),
         listSection('upcoming', 'Outdoor look-ahead · 36–72 hours', later),
       ];
@@ -2114,12 +2148,12 @@ async function composeBriefing(
     const ambient = await getAmbientBlock(portable?.ownerContext ?? db, agent.id, { now }).catch(
       () => undefined,
     );
-    const buildSections = async () =>
+    const buildSections = async (publishing = false) =>
       [
         briefingAgenda?.type === 'agenda' && briefingAgenda.items.length > 0
           ? briefingAgenda
           : undefined,
-        ...(await outdoorSections()),
+        ...(await outdoorSections(publishing)),
         morningStack && deps.calendarReader && !calendar
           ? listSection('attention', 'Calendar coverage', [
               {
@@ -2393,7 +2427,7 @@ async function composeBriefing(
       }
       if (outdoorCalendar || result.composedFallback) {
         // Authority can change while proposals are saved or between fenced publication attempts.
-        sections = await buildSections();
+        sections = await buildSections(true);
         if (occurrenceExpired()) {
           await settleSecurity('unknown');
           result.outcome = { kind: 'aborted' };

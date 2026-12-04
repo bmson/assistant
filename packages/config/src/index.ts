@@ -201,6 +201,7 @@ const ConfigSchema = z.object({
   GOOGLE_HOUSEHOLD_CONSENT_EPOCH: z.union([z.literal(''), z.uuid()]).default(''),
   GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_ENABLED: booleanString,
   GOOGLE_OUTDOOR_EVENT_FORECASTS_ENABLED: booleanString,
+  PROACTIVE_WEATHER_IMPACT_ENABLED: booleanString,
   GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_COMPATIBILITY_CONFIRMED: booleanString,
   GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED: booleanString,
   /** projects/<id>/topics/<name> — enables Gmail push; local dev polls instead. */

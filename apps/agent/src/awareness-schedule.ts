@@ -12,6 +12,7 @@ import {
   type Records,
   WEEKLY_REVIEW_SCHEDULE,
   WEEKLY_REVIEW_TEMPLATE_KEY,
+  WEATHER_IMPACT_EVENING_SCHEDULE,
 } from '@assistant/persistence';
 
 /** Create once on upgraded Firestore installations; owner edits and pauses always win. */
@@ -23,6 +24,14 @@ export async function ensureAwarenessSchedule(
   return ensureSeededSchedule(store, agentId, PROACTIVE_AWARENESS_SCHEDULE, {
     enabled: true,
     key: `assistant.schedule.${PROACTIVE_AWARENESS_SCHEDULE.name}`,
+    now,
+  });
+}
+
+export function ensureWeatherImpactSchedule(store: InstallationStore, agentId: string, now: Date) {
+  return ensureSeededSchedule(store, agentId, WEATHER_IMPACT_EVENING_SCHEDULE, {
+    enabled: true,
+    key: `assistant.schedule.${WEATHER_IMPACT_EVENING_SCHEDULE.name}`,
     now,
   });
 }

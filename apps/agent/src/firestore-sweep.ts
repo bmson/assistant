@@ -29,6 +29,7 @@ import {
   ensureCareLeadSchedule,
   ensureRenewalDigestSchedule,
   ensureWeeklyReviewSchedule,
+  ensureWeatherImpactSchedule,
 } from './awareness-schedule.js';
 import {
   type AgentDeps,
@@ -153,6 +154,10 @@ export async function runFirestoreSweep(
           store,
           deps.config.FIRESTORE_AGENT_ID,
           deps.config.SELF_REPAIR_DAILY_LIMIT,
+        );
+      if (isCodeJobEnabled('weather-impact.evening'))
+        await step('ensureWeatherImpactSchedule', () =>
+          ensureWeatherImpactSchedule(store, deps.config.FIRESTORE_AGENT_ID, startedAt),
         );
       await step('ensureRenewalDigestSchedule', () =>
         ensureRenewalDigestSchedule(store, deps.config.FIRESTORE_AGENT_ID),
