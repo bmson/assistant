@@ -7,22 +7,28 @@ import {
   createDb,
   createPostgresApplicationChatPersistence,
   createPostgresExecutionPersistence,
+  createPostgresSignalRepository,
   type Db,
 } from '@assistant/db';
 import { assertAllocatedTestTarget } from '@assistant/db/test-target';
 import {
   createFirestoreExecutionPersistence,
+  createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
 } from '@assistant/firestore';
 import { noopOwnerNotifier, watchesModule } from '@assistant/modules';
+import type { EmailObserverSource } from '@assistant/persistence';
 import { ToolDispatcher, ToolRegistry } from '@assistant/tools';
 import { LocalWorkspaceStore } from '@assistant/tools/workspace';
 import { expect, it } from 'vitest';
+import { z } from 'zod';
 import {
   disposeStore,
   emulatorStore,
   seedBudget,
 } from '../../../packages/firestore/src/test-store.js';
+import { drainEmailObservers } from '../../../packages/modules/src/email-observers.js';
+import { emailContentProvenance } from '../../../packages/modules/src/google/email-sync.js';
 
 const fixedClock = () => new Date('2026-11-19T17:00:00.000Z');
 const timezone = 'America/Los_Angeles';
@@ -47,6 +53,8 @@ type Watch = {
   status?: string;
   cancelled?: boolean;
   reason?: string;
+  matching?: string;
+  conversationId?: string;
 };
 
 function scriptedRouter(call?: ToolCall) {
@@ -85,7 +93,7 @@ function scriptedRouter(call?: ToolCall) {
             | {
                 type: string;
                 toolName?: string;
-                output?: { value?: Watch & { watches?: Watch[] } };
+                output?: { value?: Watch & { watches?: Watch[]; results?: unknown[] } };
               }[];
         }[];
       },
@@ -105,23 +113,28 @@ function scriptedRouter(call?: ToolCall) {
         .flatMap(({ content }) => (typeof content === 'string' ? [] : content))
         .findLast((part) => part.type === 'tool-result' && part.toolName === call.name)
         ?.output?.value;
-      const text = receipt?.watches
-        ? receipt.watches
-            .map((watch) => `${watch.name} (${watch.watchId}) is ${watch.status}.`)
-            .join('\n')
-        : receipt?.cancelled
-          ? `I cancelled the ${receipt.name} watch. Watch ID ${receipt.watchId}.`
-          : receipt?.reason === 'ambiguous'
-            ? 'I cancelled the library watch.'
-            : receipt?.status === 'active'
-              ? `Your inbox watch for “${receipt.topic}” is active until ${receipt.expiresAt}. Watch ID ${receipt.watchId}.`
-              : 'The watch change could not be confirmed.';
+      const text = receipt?.results
+        ? 'No messages matched the current inbox query.'
+        : receipt?.watches
+          ? receipt.watches
+              .map(
+                (watch) =>
+                  `${watch.name} (${watch.watchId}) is ${watch.status}. ${watch.matching} Chat ${watch.conversationId}.`,
+              )
+              .join('\n')
+          : receipt?.cancelled
+            ? `I cancelled the ${receipt.name} watch. Watch ID ${receipt.watchId}.`
+            : receipt?.reason === 'ambiguous'
+              ? 'I cancelled the library watch.'
+              : receipt?.status === 'active'
+                ? `Your inbox watch for “${receipt.topic}” is active until ${receipt.expiresAt}. Watch ID ${receipt.watchId}.`
+                : 'The watch change could not be confirmed.';
       return { ...MODEL, text, toolCalls: [], finishReason: 'stop' };
     },
   } as unknown as ModelRouter;
 }
 
-it('creates, delivers, lists and cancels the owner inbox topic watch', async () => {
+it('creates, delivers, lists and cancels owner inbox topic and importance watches', async () => {
   const firestore = process.env.FIRESTORE_EMULATOR_HOST ? emulatorStore() : undefined;
   const pg = firestore ? undefined : createDb(postgresUrl);
   const db =
@@ -196,6 +209,7 @@ it('creates, delivers, lists and cancels the owner inbox topic watch', async () 
 
     const observe = hooks?.emailObservers?.[0];
     if (!observe) throw new Error('The watches module did not register its email observer');
+    const observedSources: EmailObserverSource[] = [];
     const services = {
       config,
       db,
@@ -206,7 +220,17 @@ it('creates, delivers, lists and cancels the owner inbox topic watch', async () 
       persistence,
       ownerNotifier: noopOwnerNotifier,
       emailObservers: [],
-      durableEmailObservers: [],
+      durableEmailObservers: (hooks?.durableEmailObservers ?? []).map((handler) => ({
+        ...handler,
+        prepare(
+          services: Parameters<typeof handler.prepare>[0],
+          source: EmailObserverSource,
+          claim: Parameters<typeof handler.prepare>[2],
+        ) {
+          observedSources.push(source);
+          return handler.prepare(services, source, claim);
+        },
+      })),
     };
     const turn = async (requestText: string, call?: ToolCall, replay = false, replyTo?: string) => {
       const router = scriptedRouter(call);
@@ -387,6 +411,350 @@ it('creates, delivers, lists and cancels the owner inbox topic watch', async () 
     const finalNotices = await notices();
     expect(finalNotices).toEqual(firstNotice);
     expect((await read()).find((row) => row.id === saved.id)).toEqual(cancelledRow);
+
+    const beforeImportance = await read();
+    registry.register(
+      {
+        name: 'gmail.search',
+        description: 'Read the synthetic inbox snapshot.',
+        inputSchema: z.object({ query: z.string() }).passthrough(),
+        risk: 'autonomous',
+        acceptsUntrustedInput: true,
+        execute: async () => ({ results: [], complete: true }),
+      },
+      { confidentialRead: true, returnsUntrustedContent: true },
+    );
+    const lookup = await turn('Anything important in my inbox?', {
+      name: 'gmail.search',
+      input: {},
+    });
+    expect(lookup.ledger, JSON.stringify(lookup)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ toolName: 'gmail.search', status: 'succeeded' }),
+      ]),
+    );
+    expect(lookup.published).not.toMatch(/watch (?:is active|was created)/i);
+    expect(await read()).toEqual(beforeImportance);
+
+    const unknownSource = await turn('Let me know when anything important arrives.');
+    expect(unknownSource.published).toContain('Where should I watch');
+    expect(unknownSource.ledger).toEqual([]);
+    expect(await read()).toEqual(beforeImportance);
+
+    const importance = await turn(
+      'Let me know when anything important arrives in my inbox.',
+      { name: 'watch.create', input: { mode: 'importance', name: 'important inbox' } },
+      true,
+    );
+    const importantRow = (await read()).find((row) => row.name === 'important inbox');
+    if (!importantRow) throw new Error(`Expected importance watch: ${JSON.stringify(importance)}`);
+    expect(importantRow).toMatchObject({
+      conversationId: importance.conversationId,
+      status: 'active',
+      match: { mode: 'importance', minImportance: 4, actionableOnly: true },
+    });
+    expect(importance.ledger).toHaveLength(1);
+    expect(importance.published).toContain(importantRow.id);
+    expect(importance.published).toContain('your action soon or today');
+    const freshImportant = await turn('What watches are active?', list);
+    expect(freshImportant.ledger[0]?.result).toMatchObject({
+      watches: expect.arrayContaining([
+        expect.objectContaining({
+          watchId: importantRow.id,
+          conversationId: importance.conversationId,
+          mode: 'importance',
+          matching: 'Authenticated email that needs your action soon or today',
+        }),
+      ]),
+    });
+    expect(freshImportant.published).toContain(importance.conversationId);
+
+    const emailSync = persistence.emailSync;
+    if (!emailSync?.privacyObservationFence)
+      throw new Error('Email ingress persistence is required');
+    const expectedPrivacyGeneration = await emailSync.privacyObservationFence(agentId);
+    const inbox = await chat.createConversation(agentId);
+    const originNotices = async (conversationId = importance.conversationId) =>
+      (await chat.listMessages(agentId, conversationId, { limit: 50 }))?.messages.filter(
+        (message) => message.channelMessageId?.startsWith(`watch-fire:${importantRow.id}:`),
+      ) ?? [];
+    const school = 'office@school.example.test';
+    const cutoffDate = '2027-01-15';
+    const schoolSignals = firestore
+      ? createFirestoreSignalRepository(firestore)
+      : createPostgresSignalRepository(db);
+    const schoolReadback = () =>
+      schoolSignals.list({ agentId, kind: 'school-form-deadline', asOf: new Date() });
+    const admitScored = async (
+      subject: string,
+      body: string,
+      score: number,
+      actionable: boolean,
+      options: { unknown?: boolean; providerReceivedAt?: Date; schoolForm?: boolean } = {},
+    ) => {
+      const { unknown, providerReceivedAt, schoolForm } = options;
+      const providerMessageId = randomUUID();
+      const channelMessageId = `gmail:${providerMessageId}`;
+      const base = {
+        agentId,
+        mailbox: 'owner@example.test',
+        providerMessageId,
+        channelMessageId,
+        providerReceivedAt: schoolForm ? new Date() : providerReceivedAt,
+        conversationId: inbox.id,
+        fromEmail: school,
+        fromName: null,
+        subject,
+        contentTrust: 'unknown',
+        authenticated: true,
+        ingestMode: 'direct' as const,
+        hasExternalOrUnknown: false,
+        category: 'other',
+        importance: 1,
+        actionable: false,
+        reason: '',
+        dates: [],
+        ...(schoolForm
+          ? {
+              providerThreadId: providerMessageId,
+              sourceMessageId: `<${providerMessageId}@school.example.test>`,
+              emailContentProvenance: emailContentProvenance(
+                { mimeType: 'text/plain' },
+                {
+                  subject,
+                  fullBody: body,
+                  storedBody: body,
+                  messagePrefix: '',
+                  authenticated: true,
+                  mode: 'direct',
+                },
+              ),
+            }
+          : {}),
+      };
+      const ingest = await emailSync.beginDirectEmailIngest(base, { expectedPrivacyGeneration });
+      const classificationToken = randomUUID();
+      expect(
+        await emailSync.claimIngestClassification(
+          agentId,
+          ingest.id,
+          classificationToken,
+          expectedPrivacyGeneration,
+        ),
+      ).toBe(true);
+      await emailSync.prepareIngestClassification(
+        agentId,
+        ingest.id,
+        classificationToken,
+        { automated: false },
+        expectedPrivacyGeneration,
+      );
+      const scoreClaimToken = randomUUID();
+      expect(
+        await emailSync.claimIngestScore(
+          agentId,
+          ingest.id,
+          scoreClaimToken,
+          expectedPrivacyGeneration,
+        ),
+      ).toBe(true);
+      const verdict = {
+        category: 'commitment',
+        importance: score,
+        actionable,
+        reason: 'Synthetic triage verdict',
+        dates: [],
+        cardCandidate: false,
+        nextStep: null,
+      };
+      if (unknown) {
+        await emailSync.prepareIngestScoreFallbackUnknown(
+          agentId,
+          ingest.id,
+          scoreClaimToken,
+          verdict,
+          expectedPrivacyGeneration,
+        );
+      } else {
+        await emailSync.prepareIngestScore(
+          agentId,
+          ingest.id,
+          scoreClaimToken,
+          verdict,
+          expectedPrivacyGeneration,
+        );
+      }
+      const commit = () =>
+        emailSync.commitEmailAdmission({
+          agentId,
+          ingestId: ingest.id,
+          scoreClaimToken,
+          expectedPrivacyGeneration,
+          source: {
+            kind: 'message',
+            message: {
+              conversationId: inbox.id,
+              channelMessageId,
+              role: 'user',
+              origin: 'unknown',
+              parts: [{ type: 'text', text: body }],
+              text: body,
+            },
+          },
+          finalizedIngest: base,
+          ...(schoolForm
+            ? { schoolDeadline: { authority: 'school-dkim' as const, inReplyTo: null } }
+            : {}),
+          observers: services.durableEmailObservers.map((handler) => handler.identity),
+        });
+      const admitted = await commit();
+      const durable = await emailSync.ingestRecord(channelMessageId);
+      expect(durable).toMatchObject({
+        importance: score,
+        actionable,
+        scoreStatus: unknown ? 'unknown' : 'prepared',
+      });
+      const drained = await drainEmailObservers(services, agentId);
+      expect(drained).toMatchObject({ completed: 1 });
+      const observed = observedSources.find((source) => source.messageId === admitted.messageId);
+      expect(observed).toMatchObject({ authenticated: true, sourceVerification: 'authenticated' });
+      if (unknown) expect(observed?.committedImportance).toBeUndefined();
+      else expect(observed?.committedImportance).toMatchObject({ score, actionable });
+      return { admitted, durable, commit, drained, observed };
+    };
+    const quiet = await admitScored(
+      'Volunteer newsletter',
+      'Read about last month’s volunteers.',
+      2,
+      false,
+    );
+    const unconfirmed = await admitScored(
+      'Unclear change',
+      'A volunteer shift may have changed.',
+      5,
+      true,
+      { unknown: true },
+    );
+    const admitSchoolForm = (form: string, score: number, actionable: boolean) =>
+      admitScored(
+        form,
+        `Here is the school form update.\nSubmit the ${form} by ${cutoffDate}.`,
+        score,
+        actionable,
+        { schoolForm: true },
+      );
+    const inconsistent = await admitSchoolForm('field trip form', 5, false);
+    const assertSchoolSignal = async (sourceId: string, formName: string) => {
+      const matching = (await schoolReadback()).filter((signal) =>
+        signal.sourceRefs.some((source) => source.id === sourceId),
+      );
+      expect(matching).toEqual([
+        expect.objectContaining({
+          kind: 'school-form-deadline',
+          status: 'active',
+          authority: 'school-dkim',
+          formName,
+          cutoffDate,
+          issuer: school,
+          sourceRefs: [{ kind: 'email', id: sourceId }],
+        }),
+      ]);
+      return matching[0];
+    };
+    const ineligibleSchoolSignal = await assertSchoolSignal(
+      inconsistent.admitted.sourceId,
+      'field trip form',
+    );
+    expect(await originNotices()).toEqual([]);
+    const predatesWatch = await admitScored(
+      'Old volunteer confirmation',
+      'Previous shift still needs a confirmation.',
+      5,
+      true,
+      { providerReceivedAt: new Date(importantRow.createdAt.getTime() - 60_000) },
+    );
+    expect(await originNotices()).toEqual([]);
+    const positive = await admitSchoolForm('art order form', 4, true);
+    const eligibleSchoolSignal = await assertSchoolSignal(
+      positive.admitted.sourceId,
+      'art order form',
+    );
+    const posted = await originNotices();
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({
+      channelMessageId: `watch-fire:${importantRow.id}:${positive.admitted.messageId}`,
+    });
+    expect(await originNotices(freshImportant.conversationId)).toEqual([]);
+    const sourceReplay = await positive.commit();
+    expect(sourceReplay).toMatchObject({ duplicate: true, sourceId: positive.admitted.sourceId });
+    expect(await drainEmailObservers(services, agentId)).toMatchObject({ completed: 0 });
+    expect(await originNotices()).toEqual(posted);
+    expect(await assertSchoolSignal(positive.admitted.sourceId, 'art order form')).toEqual(
+      eligibleSchoolSignal,
+    );
+
+    const stopImportance = await turn(
+      'Cancel my important inbox watch.',
+      cancel('important'),
+      true,
+    );
+    expect(stopImportance.ledger[0]?.result).toMatchObject({
+      watchId: importantRow.id,
+      status: 'cancelled',
+      cancelled: true,
+    });
+    expect(stopImportance.published).toContain(importantRow.id);
+    const importantCancelledRow = (await read()).find((row) => row.id === importantRow.id);
+    expect(importantCancelledRow).toMatchObject({
+      id: importantRow.id,
+      status: 'cancelled',
+      fireCount: 1,
+    });
+    const afterImportantCancellation = await turn('Which watches do I have?', list);
+    expect(afterImportantCancellation.ledger[0]?.result).toMatchObject({
+      watches: expect.arrayContaining([
+        expect.objectContaining({
+          watchId: importantRow.id,
+          status: 'cancelled',
+          conversationId: importance.conversationId,
+        }),
+      ]),
+    });
+    const lateImportant = await admitSchoolForm('music trip form', 5, true);
+    const postCancellationSchoolSignal = await assertSchoolSignal(
+      lateImportant.admitted.sourceId,
+      'music trip form',
+    );
+    expect(await originNotices()).toEqual(posted);
+    expect(await schoolReadback()).toHaveLength(3);
+    console.log(
+      'F2_IMPORTANCE_WATCH_EVIDENCE',
+      JSON.stringify({
+        revision: process.env.F2_REVISION,
+        store: persistence.driver,
+        lookup,
+        unknownSource,
+        importance,
+        importantRow,
+        freshImportant,
+        quiet,
+        unconfirmed,
+        inconsistent,
+        predatesWatch,
+        positive,
+        sourceReplay,
+        posted,
+        stopImportance,
+        importantCancelledRow,
+        afterImportantCancellation,
+        lateImportant,
+        schoolSignals: {
+          eligible: eligibleSchoolSignal,
+          ineligible: ineligibleSchoolSignal,
+          afterWatchCancellation: postCancellationSchoolSignal,
+        },
+      }),
+    );
 
     console.log(
       'F2_TOPIC_WATCH_EVIDENCE',

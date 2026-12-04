@@ -299,6 +299,53 @@ export interface EmailObserverClaim extends EmailObserverWorkRecord {
   leaseExpiresAt: Date;
 }
 
+export interface CommittedEmailImportance {
+  receivedAt: Date;
+  score: number;
+  actionable: boolean;
+}
+
+/** Only expose a usable classification for the same authenticated, admitted inbox source. */
+export function committedEmailImportance(
+  ingest: Pick<
+    Records['emailIngest'],
+    | 'createdAt'
+    | 'providerReceivedAt'
+    | 'authenticated'
+    | 'ingestMode'
+    | 'messagePersisted'
+    | 'admittedSourceKind'
+    | 'admittedSourceId'
+    | 'scoreStatus'
+    | 'scoreOutcome'
+    | 'importance'
+    | 'actionable'
+  >,
+): CommittedEmailImportance | undefined {
+  const admitted =
+    Boolean(ingest.admittedSourceId) &&
+    ((ingest.admittedSourceKind === 'message' && ingest.messagePersisted === true) ||
+      (ingest.admittedSourceKind === 'automated_source' && ingest.messagePersisted === false));
+  const receivedAt = ingest.providerReceivedAt ?? ingest.createdAt;
+  if (
+    !admitted ||
+    !(receivedAt instanceof Date) ||
+    !Number.isFinite(receivedAt.getTime()) ||
+    ingest.authenticated !== true ||
+    ingest.ingestMode !== 'direct' ||
+    ingest.scoreStatus !== 'prepared' ||
+    (ingest.scoreOutcome !== 'model_prepared' &&
+      ingest.scoreOutcome !== 'deterministic_no_model') ||
+    typeof ingest.importance !== 'number' ||
+    !Number.isInteger(ingest.importance) ||
+    ingest.importance < 1 ||
+    ingest.importance > 5 ||
+    typeof ingest.actionable !== 'boolean'
+  )
+    return;
+  return { receivedAt, score: ingest.importance, actionable: ingest.actionable };
+}
+
 export interface EmailObserverSource {
   agentId: string;
   messageId: string | null;
@@ -313,6 +360,7 @@ export interface EmailObserverSource {
   emailContentProvenance?: EmailContentProvenanceSnapshot | null;
   ingestMode: 'direct' | 'forwarded';
   sourceVerification: 'authenticated' | 'forwarded_unverified';
+  committedImportance?: CommittedEmailImportance;
   hasExternalOrUnknown: boolean;
 }
 
