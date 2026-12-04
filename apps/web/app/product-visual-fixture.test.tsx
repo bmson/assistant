@@ -1081,7 +1081,7 @@ it.each(fixtureStates)(
         expect(html).toContain('No weekly reports are available.');
         expect(html).not.toContain('fictional-event-source');
       } else {
-        expect(html).toContain('Week of 2026-10-12');
+        expect(html.replaceAll('<!-- -->', '')).toContain('Week of 2026-10-12');
         expect(html).toContain('In-app notice arrived after the lead window');
         expect(html).toContain('fictional-event-source');
       }
