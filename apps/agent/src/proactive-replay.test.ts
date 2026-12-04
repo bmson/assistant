@@ -38,6 +38,7 @@ import {
   DAILY_BRIEFING,
   DEFAULT_CHAT_MESSAGE_LIMIT,
   type DeliveryNoticeTarget,
+  deliveryNoticeSignalIds,
   type ExecutionPersistence,
   emailIngestReadable,
   matchesCommitmentDueOccurrence,
@@ -56,6 +57,7 @@ import {
   decodeRecord,
   encodeRecord,
   type InstallationStore,
+  proactiveMomentDocumentId,
 } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import {
@@ -122,6 +124,55 @@ function capturePush(payloads: string[]): ApnsClient {
   return new ApnsClient('fixture', 'fixture', key, 'com.baldvinsmarason.assistant', {
     connect: () => session,
   });
+}
+
+function serializeFirestoreFixture(data: unknown) {
+  return JSON.stringify(data, function (key, value) {
+    const original: unknown = this[key];
+    return original instanceof Date ? { fixtureDate: original.toISOString() } : value;
+  });
+}
+
+async function writeRankedShipmentFixture(
+  directory: string,
+  store: InstallationStore,
+  target: DeliveryNoticeTarget,
+  taskId: string,
+  source: Records['emailIngest'] & { sourceText?: string },
+  now: Date,
+) {
+  if (!source.admittedSourceId || !source.conversationId || !source.sourceText)
+    throw new Error('Missing shipment source fixture');
+  const refs = [
+    store.doc('agents', target.agentId),
+    store.doc('conversations', target.conversationId),
+    store.doc('messages', target.messageId),
+    store.doc('tasks', taskId),
+    store.doc('emailIngest', source.id),
+    store.doc('messages', source.admittedSourceId),
+    store.doc('conversations', source.conversationId),
+    store.doc('proactiveMoments', proactiveMomentDocumentId(target.agentId, target.cardId)),
+    ...deliveryNoticeSignalIds(source, source.sourceText).map((id) => store.doc('signals', id)),
+  ];
+  const snapshots = await store.db.getAll(...refs);
+  writeFileSync(
+    join(directory, 'firestore-ranked-shipment-fixture.json'),
+    serializeFirestoreFixture({
+      now,
+      target,
+      records: snapshots.flatMap((snapshot) =>
+        snapshot.exists
+          ? [
+              {
+                collection: snapshot.ref.parent.id,
+                key: snapshot.id,
+                data: decodeRecord(snapshot.data()),
+              },
+            ]
+          : [],
+      ),
+    }),
+  );
 }
 
 describe('frozen proactive replay', () => {
@@ -1421,6 +1472,15 @@ describe('frozen proactive replay', () => {
                 join(evidenceDirectory, `${driver}-mixed-shipment-parts.json`),
                 JSON.stringify(messageBefore),
               );
+              if (store)
+                await writeRankedShipmentFixture(
+                  evidenceDirectory,
+                  store,
+                  target,
+                  scheduledTask.id,
+                  currentMail,
+                  clock,
+                );
             }
             const currentSourceId = currentMail.admittedSourceId;
             if (!currentSourceId) throw new Error('Expected an admitted shipment source');
@@ -1993,6 +2053,13 @@ describe('frozen proactive replay', () => {
               join(briefingEvidence, `${driver}-overflow-briefing.json`),
               JSON.stringify({ owner, saved: overflow.outcome, open: overflowOpen }),
             );
+            if (store) {
+              const saved = await store.doc('messages', overflow.outcome.messageId).get();
+              writeFileSync(
+                join(briefingEvidence, 'firestore-overflow-row.json'),
+                serializeFirestoreFixture(decodeRecord(saved.data())),
+              );
+            }
           }
           expect((await deliveryBriefing(overflowOptions, true, true)).outcome).toEqual(
             overflow.outcome,
