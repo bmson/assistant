@@ -11434,3 +11434,159 @@ private actor NativeCorrectionStorageFixture: NativeMemoryCorrectionStorage {
         }
     }
 }
+
+
+extension APIClientRetryTests {
+    @MainActor
+    func testB3BackgroundCalendarColdStartVerifiesBindingAndReadsBackLostReceipt() async throws {
+        let owner = "owner-a"
+        let path = "/api/mobile/v1/calendars"
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-22T18:00:00Z"))
+        let freshCapture = "2026-10-22T18:00:00.000Z"
+        let scope = phoneCalendarScope(owner: owner)
+        let installation = "synthetic-installation"
+        let binding = PhoneCalendarBackgroundBinding(ownerID: owner, scope: scope, publisherID: "phone-a", generation: 1)
+        let roster = [SharedPhoneCalendar(id: "work", name: "Work", purpose: .unspecified, timeZone: "UTC")]
+        func read(publisher: String = "phone-a", capture: String? = nil) -> PhoneCalendarSharingRead {
+            let state = PhoneCalendarSharingState(
+                version: 1, ownerId: owner, publisherId: publisher, generation: 1, enabled: true,
+                consentVersion: 1, calendars: roster, updatedAt: freshCapture, capturedAt: capture,
+                receivedAt: capture, timeMin: "2026-10-15T00:00:00.000Z", timeMax: "2026-12-07T00:00:00.000Z",
+                complete: true, truncated: false, mutationId: nil
+            )
+            return .init(ownerId: owner, ownerEmail: "owner@example.test", timeZone: "UTC",
+                         state: state, snapshotAvailable: capture != nil)
+        }
+
+        let suite = "assistant.b3-background.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "assistant.connection-configured")
+        defaults.set("https://assistant.test", forKey: "assistant.server-url")
+        defaults.set(try JSONEncoder().encode(binding), forKey: "assistant.phoneCalendarSharing.backgroundBinding")
+
+        let store = PhoneCalendarSharingMemoryRecordStore()
+        let initial = PhoneCalendarSharingLocalRecord(
+            publisherId: binding.publisherID, generation: binding.generation,
+            installationID: installation, pendingMutation: nil, pendingRevocation: nil,
+            lastRead: read(), lastState: read().state
+        )
+        _ = store.save(initial, scope: scope)
+        let source = PhoneCalendarSharingFixtureSource()
+        var secureToken = ""
+        func newModel() -> AppModel {
+            AppModel(apiClient: makeClient(), defaults: defaults, storeConnectionToken: { _ in },
+                     scheduleLocalNotification: { _, _, _, _, _, _ in true }, registerNotificationHandlers: { _ in },
+                     phoneCalendarSharing: PhoneCalendarSharingCoordinator(
+                        source: source, recordStore: store, now: { now }, installationID: installation
+                     ), readCalendarBackgroundToken: { secureToken })
+        }
+        let model = newModel()
+        XCTAssertNil(model.bootstrap, "Calendar background launch should not require a foreground bootstrap")
+        StubURLProtocol.prime([])
+        let locked = await model.runPhoneCalendarBackgroundRefresh()
+        XCTAssertFalse(locked)
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+        secureToken = "t"
+
+        let encoder = JSONEncoder()
+        StubURLProtocol.prime([], paths: [
+            path: [.success(status: 200, body: try encoder.encode(read(publisher: "other-phone")))]
+        ])
+        let wrongPublisher = await model.runPhoneCalendarBackgroundRefresh()
+        XCTAssertFalse(wrongPublisher)
+        XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET"])
+        XCTAssertEqual(source.shareQueryCount, 0)
+
+        let unconfirmed = try encoder.encode(read())
+        let committed = try encoder.encode(read(capture: freshCapture))
+        StubURLProtocol.prime([], paths: [
+            path: [.success(status: 200, body: unconfirmed), .failure(URLError(.networkConnectionLost)),
+                   .success(status: 200, body: committed)]
+        ])
+        let recovered = await model.runPhoneCalendarBackgroundRefresh()
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET", "PUT", "GET"])
+        XCTAssertTrue(StubURLProtocol.requests.filter { $0.0 == "GET" }.allSatisfy { $0.1.query == "verifySnapshot=1" })
+        XCTAssertEqual(source.shareQueryCount, 1)
+        XCTAssertNil(store.load(scope: scope)?.pendingBackgroundCapture)
+
+        StubURLProtocol.prime([], paths: [
+            path: [.success(status: 200, body: unconfirmed), .held(status: 200, body: Data())]
+        ])
+        defer { StubURLProtocol.releaseHeldResponse(path: path) }
+        let attempt = Task { await model.runPhoneCalendarBackgroundRefresh() }
+        try await waitForHeldCalendarRequest()
+        attempt.cancel()
+        StubURLProtocol.releaseHeldResponse(path: path)
+        let expired = await attempt.value
+        XCTAssertFalse(expired)
+        XCTAssertEqual(store.load(scope: scope)?.pendingBackgroundCapture, freshCapture)
+        XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET", "PUT"])
+
+        StubURLProtocol.prime([], paths: [path: [.success(status: 200, body: committed)]])
+        let relaunched = newModel()
+        let afterExpiration = await relaunched.runPhoneCalendarBackgroundRefresh()
+        XCTAssertTrue(afterExpiration)
+        XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET"])
+        XCTAssertNil(store.load(scope: scope)?.pendingBackgroundCapture)
+
+        relaunched.setPhoneCalendarBackgroundRefresh(false)
+        let optedOut = await newModel().runPhoneCalendarBackgroundRefresh()
+        XCTAssertFalse(optedOut)
+        XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET"])
+    }
+
+    @MainActor
+    func testB3BackgroundCalendarSchedulerRegistersOnceAndIgnoresLateCompletion() async throws {
+        let now = Date(timeIntervalSince1970: 1_000)
+        func waitUntil(_ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !condition() && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertTrue(condition())
+        }
+
+        var pending = false
+        var pendingChecks = 0
+        var submissions: [Date] = []
+        var cancellations = 0
+        let scheduler = PhoneCalendarBackgroundRefresh(
+            hasPendingRequest: { pendingChecks += 1; return pending }, submit: { submissions.append($0); pending = true },
+            cancelPendingRequest: { cancellations += 1; pending = false }, now: { now }
+        )
+        var identifiers: [String] = []
+        scheduler.register { identifiers.append($0); return true }
+        scheduler.register { identifiers.append($0); return true }
+        XCTAssertEqual(identifiers, [PhoneCalendarBackgroundRefresh.identifier])
+        scheduler.scheduleIfNeeded { false }
+        scheduler.scheduleIfNeeded { true }
+        scheduler.scheduleIfNeeded { true }
+        try await waitUntil { submissions.count == 1 }
+        XCTAssertEqual(submissions, [now.addingTimeInterval(21_600)])
+        scheduler.scheduleIfNeeded { true }
+        try await waitUntil { pendingChecks == 2 }
+        XCTAssertEqual(submissions.count, 1)
+
+        var release: CheckedContinuation<Bool, Never>?
+        scheduler.run = {
+            scheduler.scheduleSuccessor()
+            return await withCheckedContinuation { release = $0 }
+        }
+        var expired: (@Sendable () -> Void)?
+        var completions: [Bool] = []
+        scheduler.handle(setExpirationHandler: { expired = $0 }, complete: { completions.append($0) })
+        try await waitUntil { release != nil }
+        XCTAssertEqual(submissions.count, 2)
+        let expire = try XCTUnwrap(expired)
+        expire()
+        try await waitUntil { completions == [false] }
+        let lateResult = try XCTUnwrap(release)
+        lateResult.resume(returning: true)
+        await Task.yield()
+        XCTAssertEqual(completions, [false])
+        scheduler.cancel()
+        XCTAssertEqual(cancellations, 1)
+    }
+}
