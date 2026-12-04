@@ -3,22 +3,25 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { updateSavedPlace } from '@assistant/application/saved-places';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
-import { executeTask, runDueSchedules } from '@assistant/core';
+import { executeTask, maybeFireWakeBrief, runDueSchedules } from '@assistant/core';
 import { encryptStoredCredential } from '@assistant/core/mcp-secrets';
 import {
   agents,
   createDb,
+  createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
   createPostgresHomeWeatherRepository,
   createPostgresSavedPlacesRepository,
   createPostgresScheduleRepository,
   type Db,
   emailBookingOccurrences,
+  emailIngest,
   messages,
   readPostgresSavedBriefing,
   schedules,
   setPostgresSchoolDeadlinePreference,
   suggestions,
+  tasks as taskRows,
 } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
@@ -34,17 +37,28 @@ import {
   GOOGLE_CALENDAR_READ_SCOPE,
   type HomeWeatherSettings,
   type SavedPlacesRepository,
+  WEATHER_IMPACT_EVENING_SCHEDULE,
 } from '@assistant/persistence';
 import { Firestore } from '@google-cloud/firestore';
 import { eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
 import { postOwnerNoticeWithDecisionFence } from '../../../packages/core/src/chat.js';
 import { clearMapsTokenCache } from '../../../packages/core/src/maps/apple.js';
+import { runCodeJob } from '../../../packages/core/src/memory/jobs.js';
 import { runBriefing } from '../../../packages/core/src/workflow/briefing.js';
 import type { BriefingCard } from '../../../packages/core/src/workflow/briefing-card.js';
 import { createSuggestion } from '../../../packages/core/src/workflow/suggestions.js';
-import { decodeRecord, InstallationStore } from '../../../packages/firestore/src/store.js';
+import {
+  decodeRecord,
+  encodeRecord,
+  InstallationStore,
+} from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import {
+  type EmailSyncDeps,
+  processMessage,
+} from '../../../packages/modules/src/google/email-sync.js';
+import { ensureWeatherImpactSchedule } from './awareness-schedule.js';
 import type { AgentDeps } from './deps.js';
 import { executorDeps } from './executor-deps.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
@@ -78,6 +92,8 @@ const SPACE = { provider: 'synthetic', model: 'b6-fixture', dimensions: 1536, re
 const OWNER_EMAIL = 'synthetic-owner@example.test';
 const OWNER_SOURCE = 'owner-household@example.test';
 const CONNECTION_KEY = 'a'.repeat(64);
+const INVOICE_ID = 'ALDER-20';
+const INVOICE_SENDER = 'billing@alder-studio.example.test';
 const DENIED = 'Denied outdoor title';
 const RAW_ADDRESS = '813 Unconfirmed Example Boulevard';
 const BOOKING_TITLE = 'Outdoor class violet fixture';
@@ -94,7 +110,7 @@ const CHOICES = [
   { id: 'assistant-calendar', purpose: 'household' },
 ] as const;
 
-async function connectCalendar(state: Fixture, scenario: string) {
+async function connectCalendar(state: Fixture, scenario: string, tokenLifetime = HOUR) {
   const { agentId, persistence } = state;
   const repository = persistence.googleCalendarConnection;
   if (!repository) throw new Error('Missing calendar connection repository');
@@ -129,7 +145,7 @@ async function connectCalendar(state: Fixture, scenario: string) {
         refreshTokenEncrypted: encryptStoredCredential('synthetic-refresh'),
         accessTokenEncrypted: encryptStoredCredential('synthetic-calendar-token'),
         connectedAt: now.toISOString(),
-        accessTokenExpiresAt: new Date(+now + HOUR).toISOString(),
+        accessTokenExpiresAt: new Date(+now + tokenLifetime).toISOString(),
       },
       now,
     ),
@@ -150,6 +166,68 @@ async function connectCalendar(state: Fixture, scenario: string) {
         ),
       }),
     ).toBe(true);
+  };
+}
+
+async function admitMorningInvoice(state: Fixture) {
+  const { agentId, db, store } = state;
+  const emailSync = store
+    ? state.persistence.emailSync
+    : createPostgresEmailSyncRepository(db, agentId);
+  if (!emailSync) throw new Error('Missing invoice source repository');
+  const id = randomUUID();
+  const now = new Date();
+  const deps = {
+    persistence: { ...state.persistence, emailSync },
+    config: { ...loadConfig(), EMAIL_INGEST_MODE: 'direct', GMAIL_SYNC_ENABLED: 'true' },
+    durableEmailObservers: [
+      {
+        identity: {
+          key: 'google.direct-email-routing',
+          version: 1,
+          workClass: 'idempotent_db',
+        },
+      },
+    ],
+    googleClient: {
+      configured: () => true,
+      api: async () => ({
+        id,
+        threadId: `thread-${id}`,
+        internalDate: String(+now),
+        labelIds: ['INBOX'],
+        payload: {
+          headers: [
+            { name: 'From', value: `Alder Studio <${INVOICE_SENDER}>` },
+            { name: 'Subject', value: 'Alder Studio statement' },
+            {
+              name: 'Authentication-Results',
+              value: 'mx.google.com; dmarc=pass header.from=alder-studio.example.test',
+            },
+          ],
+          mimeType: 'text/plain',
+          body: {
+            data: Buffer.from(
+              `Invoice ${INVOICE_ID}: USD 24.00 is due on November 20, 2026.`,
+            ).toString('base64url'),
+          },
+        },
+      }),
+    },
+    operationalReady: async () => true,
+  } as unknown as EmailSyncDeps;
+  expect(
+    await processMessage(deps, agentId, OWNER_EMAIL, new Map([[INVOICE_SENDER, 'known']]), id),
+  ).toBe('triaged');
+  const pointer = await emailSync.ingestRecord(`gmail:${id}`);
+  if (!pointer?.admittedSourceId || pointer.admittedSourceKind !== 'message')
+    throw new Error('Missing admitted invoice message');
+  const sourceId = pointer.admittedSourceId;
+  if (store) await store.doc('emailIngest', pointer.id).update(encodeRecord({ createdAt: now }));
+  else await db.update(emailIngest).set({ createdAt: now }).where(eq(emailIngest.id, pointer.id));
+  return async () => {
+    if (store) await store.doc('messages', sourceId).delete();
+    else await db.delete(messages).where(eq(messages.id, sourceId));
   };
 }
 
@@ -190,7 +268,10 @@ function dueBriefing(rows: Array<{ schedule: string; taskId: string }>): string 
   return due[0].taskId;
 }
 
-async function fixture(driver: 'postgres' | 'firestore'): Promise<Fixture> {
+async function fixture(
+  driver: 'postgres' | 'firestore',
+  clock = () => new Date(NOW.getTime()),
+): Promise<Fixture> {
   if (driver === 'postgres') {
     const isolated = await createIsolatedTestDatabase();
     const { db } = isolated;
@@ -244,7 +325,7 @@ async function fixture(driver: 'postgres' | 'firestore'): Promise<Fixture> {
       close: isolated.close,
     };
   }
-  const store = emulatorStore(() => new Date(NOW.getTime()));
+  const store = emulatorStore(clock);
   const agentId = randomUUID();
   await store.doc('agents', agentId).set({
     id: agentId,
@@ -934,6 +1015,510 @@ for (const driver of ['postgres', 'firestore'] as const) {
           await writeFile(
             join(output, `${driver}-${scenario}.json`),
             `${JSON.stringify({ driver, scenario, ordinaryDetails, bookingDetails, outdoorDetails, sourceChecks, geocodeQueries, forecasts, modelCalls: modelInputs.length, publicationAttempts: publication.mock.calls.length, publicationResults, taskId, schoolSourceId, saved, replay }, null, 2)}\n`,
+          );
+      } finally {
+        clearMapsTokenCache();
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+        resetConfigForTest();
+        await state.close();
+      }
+    },
+    120_000,
+  );
+}
+
+for (const driver of ['postgres', 'firestore'] as const) {
+  it
+    .skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)
+    .each([
+      'ordinary',
+      'wake',
+      'forecast dropped',
+      'withdrawn',
+      'invoice withdrawn',
+      'venue removed',
+      'rescheduled',
+      'cancelled',
+      'incomplete',
+    ] as const)(
+    `saves separate D5 weather occurrences on ${driver} (%s)`,
+    async (scenario) => {
+      const state = await fixture(driver, () => new Date());
+      const evening = new Date('2026-11-20T03:30:00Z');
+      const morning = new Date('2026-11-20T15:45:00Z');
+      const wake = new Date('2026-11-20T14:10:00Z');
+      const target = Date.parse('2026-11-20T18:45:00Z');
+      const dryHour = Date.parse('2026-11-20T19:45:00Z');
+      // Include an hour for the early event, a wet hour for the afternoon
+      // event at this venue and distinct dry comparison hours.
+      const firstHourEnd = Date.parse('2026-11-20T12:30:00Z') / 1000;
+      const hourEnds = Array.from({ length: 9 }, (_, index) => firstHourEnd + index * 3600);
+      const venue = 'Practice Test Grounds';
+      const otherVenue = 'West Test Grounds';
+      const qualifyingTitle = 'Outdoor practice at the club';
+      const testEvent = (
+        id: string,
+        summary: string,
+        location: string,
+        start: number,
+        description?: string,
+      ) => ({
+        id,
+        iCalUID: `synthetic-${id}@example.test`,
+        status: 'confirmed',
+        summary,
+        location,
+        description,
+        start: { dateTime: new Date(start).toISOString() },
+        end: { dateTime: new Date(start + HOUR / 4).toISOString() },
+      });
+      const events = [
+        testEvent('qualified', qualifyingTitle, venue, target),
+        {
+          ...testEvent('tentative', 'Outdoor tentative practice', venue, target),
+          status: 'tentative',
+        },
+        testEvent('different-hour', 'Outdoor practice at a dry hour', venue, dryHour),
+        testEvent('different-place', 'Outdoor meeting at dry grounds', otherVenue, target),
+        testEvent('indoor', 'Outdoor class relocated', venue, target, 'This event moved indoors.'),
+        testEvent(
+          'ambiguous',
+          'Outdoor rehearsal with two venue matches',
+          'Ambiguous Test Grounds',
+          target,
+        ),
+        testEvent(
+          'already-started',
+          'Outdoor practice before the morning slot',
+          venue,
+          +wake - HOUR,
+        ),
+      ];
+      let providerReads = 0;
+      let mutated = false;
+      let venueIdentity: { id: string; revision: string } | undefined;
+      let withdraw: (() => Promise<void>) | undefined;
+      let withdrawInvoice: (() => Promise<void>) | undefined;
+      const weatherCalls: Array<{ phase: string; venue: string | null }> = [];
+      const privateKey = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
+      const { agentId } = state;
+
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date(+evening - 60_000));
+      vi.stubEnv('MCP_ENC_KEY', CONNECTION_KEY);
+      vi.stubEnv('GOOGLE_OUTDOOR_EVENT_FORECASTS_ENABLED', 'true');
+      vi.stubEnv('PROACTIVE_WEATHER_IMPACT_ENABLED', 'true');
+      resetConfigForTest();
+      clearMapsTokenCache();
+      try {
+        withdraw = await connectCalendar(state, scenario, 24 * HOUR);
+        const withInvoice = ['ordinary', 'withdrawn', 'invoice withdrawn'].includes(scenario);
+        if (withInvoice) withdrawInvoice = await admitMorningInvoice(state);
+        for (const [label, address] of [
+          [venue, ADDRESS],
+          [otherVenue, FIELD_ADDRESS],
+          ['Ambiguous Test Grounds', '12 Example Road'],
+          ['Ambiguous Test Grounds', '15 Example Road'],
+        ]) {
+          const identity = { id: randomUUID(), revision: randomUUID() };
+          if (label === venue) venueIdentity = identity;
+          expect(
+            await updateSavedPlace(state.places, agentId, {
+              ...identity,
+              generation: null,
+              expectedRevision: null,
+              details: { category: 'venue', label, address },
+            }),
+          ).toHaveProperty('snapshot');
+        }
+
+        vi.stubGlobal('fetch', async (input: string | URL) => {
+          providerReads++;
+          const url = new URL(input);
+          if (url.hostname === 'www.googleapis.com') {
+            if (url.pathname.includes('/calendarList/')) {
+              const id = decodeURIComponent(url.pathname.split('/').at(-1) ?? '');
+              return Response.json({
+                id,
+                summary: 'Synthetic selected household calendar',
+                accessRole: 'owner',
+                dataOwner: id === OWNER_SOURCE ? OWNER_EMAIL : 'separate-owner@example.test',
+                timeZone: DISPLAY_ZONE,
+              });
+            }
+            expect(decodeURIComponent(url.pathname.split('/').at(-2) ?? '')).toBe(OWNER_SOURCE);
+            if (scenario === 'incomplete' && mutated) return new Response(null, { status: 503 });
+            return Response.json({
+              items: events.map((event) => {
+                if (!mutated || event.id !== 'qualified') return event;
+                if (scenario === 'cancelled') return { ...event, status: 'cancelled' };
+                if (scenario === 'rescheduled')
+                  return testEvent('qualified', qualifyingTitle, venue, dryHour);
+                return event;
+              }),
+            });
+          }
+          if (url.hostname === 'maps-api.apple.com') {
+            if (url.pathname === '/v1/token')
+              return Response.json({ accessToken: 'synthetic-token' });
+            const address = url.searchParams.get('q') ?? '';
+            expect([ADDRESS, FIELD_ADDRESS]).toContain(address);
+            const [number, ...road] = (address.split(',')[0] ?? '').split(' ');
+            return Response.json({
+              results: [
+                {
+                  formattedAddressLines: address.split(', '),
+                  structuredAddress: { subThoroughfare: number, thoroughfare: road.join(' ') },
+                  coordinate:
+                    address === ADDRESS
+                      ? { latitude: 22.57, longitude: 88.36 }
+                      : { latitude: 21.3, longitude: -157.8 },
+                },
+              ],
+            });
+          }
+          if (url.hostname === 'api.open-meteo.com') {
+            return Response.json({
+              timezone: 'Asia/Kolkata',
+              hourly: {
+                time: hourEnds,
+                temperature_2m: hourEnds.map(() => 16),
+                weather_code: hourEnds.map(() => 0),
+              },
+            });
+          }
+          expect(url.hostname).toBe('ensemble-api.open-meteo.com');
+          expect(url.searchParams.get('models')).toBe('ukmo_global_ensemble_20km');
+          expect(url.searchParams.get('hourly')).toBe('rain');
+          expect(url.searchParams.get('temporal_resolution')).toBe('native');
+          const isMorning = Date.now() >= +wake;
+          const latitude = url.searchParams.get('latitude');
+          weatherCalls.push({ phase: isMorning ? 'morning' : 'evening', venue: latitude });
+          if (isMorning && latitude === '22.57' && !mutated) {
+            mutated = true;
+            if (scenario === 'withdrawn') await withdraw?.();
+            if (scenario === 'invoice withdrawn') await withdrawInvoice?.();
+            if (scenario === 'venue removed' && venueIdentity) {
+              const removed = await updateSavedPlace(state.places, agentId, {
+                id: venueIdentity.id,
+                expectedRevision: venueIdentity.revision,
+                revision: randomUUID(),
+                generation: null,
+                details: null,
+              });
+              expect(removed).toHaveProperty('snapshot');
+            }
+          }
+          const members: Record<string, number[]> = {};
+          const units: Record<string, string> = {};
+          const wet =
+            latitude === '22.57' ? (isMorning && scenario === 'forecast dropped' ? 10 : 11) : 0;
+          for (let n = 0; n < 18; n++) {
+            const key = n ? `rain_member${String(n).padStart(2, '0')}` : 'rain';
+            members[key] = hourEnds.map((_, index) => {
+              if (index === 1 || index === 7) return n < wet ? 0.1 : 0;
+              return index === 6 ? 1 : 0;
+            });
+            units[key] = 'mm';
+          }
+          return Response.json({
+            timezone: latitude === '22.57' ? 'Asia/Kolkata' : 'Pacific/Honolulu',
+            hourly: { ...members, time: hourEnds },
+            hourly_units: units,
+          });
+        });
+
+        const deps = executorDeps({
+          db: state.db,
+          firestoreStore: state.store,
+          persistence: state.persistence,
+          config: {
+            ...loadConfig(),
+            OWNER_EMAIL,
+            FIRESTORE_AGENT_ID: agentId,
+            PERSISTENCE_DRIVER: driver,
+            ASSISTANT_MODULES: ['calendar'],
+            GOOGLE_OAUTH_CLIENT_ID: 'synthetic-client',
+            GOOGLE_OAUTH_CLIENT_SECRET: 'synthetic-secret',
+            GOOGLE_CALENDAR_OAUTH_CALLBACK_URL:
+              'https://assistant.example.test/api/oauth/google-calendar/callback',
+            MAPKIT_TEAM_ID: 'synthetic-team',
+            MAPKIT_KEY_ID: 'synthetic-key',
+            MAPKIT_PRIVATE_KEY: Buffer.from(
+              privateKey.export({ type: 'pkcs8', format: 'pem' }),
+            ).toString('base64'),
+          },
+          modules: {
+            channels: [],
+            requireExports: () => ({
+              configured: () => true,
+              api: async () => ({ items: [] }),
+            }),
+            jobUnavailable: () => null,
+          },
+          router: {
+            object: async (role: string, { prompt }: { prompt: string }) => {
+              if (role === 'batch') {
+                expect(prompt).toContain(`${INVOICE_ID}: USD 24.00`);
+                return {
+                  ok: true,
+                  object: { footnotes: [], hypotheses: [], anticipations: [], billAnticipation: 1 },
+                };
+              }
+              return { ok: true, object: { lead: 'Your synthetic schedule.' } };
+            },
+          },
+          dispatcher: { toolDefs: () => [] },
+        } as unknown as AgentDeps);
+        const synthetic = {
+          ...deps,
+          calendarReader: async () => ({ complete: true, events: [] }),
+          notifyOwner: undefined,
+        };
+
+        const repo = state.store
+          ? new FirestoreScheduleRepository(state.store)
+          : createPostgresScheduleRepository(state.db);
+        const editedLookAhead = 'Review the fictional schedule and mail at 19:30.';
+        if (state.store) {
+          await repo.ensure({
+            agentId,
+            name: 'tomorrow-check',
+            cron: '30 19 * * *',
+            enabled: true,
+            nextRunAt: evening,
+            taskTemplate: { type: 'scheduled', instruction: editedLookAhead },
+          });
+          expect(await ensureWeatherImpactSchedule(state.store, agentId, new Date())).toBe(1);
+          expect(await ensureWeatherImpactSchedule(state.store, agentId, new Date())).toBe(0);
+          await repo.ensure({
+            agentId,
+            name: DAILY_BRIEFING,
+            cron: '45 7 * * *',
+            enabled: true,
+            nextRunAt: morning,
+            taskTemplate: { type: 'scheduled', job: 'briefing.compose' },
+          });
+        } else {
+          await state.db.update(schedules).set({ enabled: false });
+          for (const [name, nextRunAt] of [
+            [WEATHER_IMPACT_EVENING_SCHEDULE.name, evening],
+            ['tomorrow-check', evening],
+            [DAILY_BRIEFING, morning],
+          ] as const) {
+            const row = await repo.getByName(agentId, name);
+            if (!row) throw new Error(`Expected seed for ${name}`);
+            await state.db
+              .update(schedules)
+              .set({ enabled: true, nextRunAt })
+              .where(eq(schedules.id, row.id));
+          }
+        }
+
+        const lookAhead = await repo.getByName(agentId, 'tomorrow-check');
+        if (!lookAhead) throw new Error('Missing fictional look-ahead schedule');
+        expect(lookAhead.taskTemplate).toMatchObject({ instruction: expect.any(String) });
+        vi.setSystemTime(evening);
+        const sweeps = await Promise.all([
+          runDueSchedules(repo, DISPLAY_ZONE, { now: evening }),
+          runDueSchedules(repo, DISPLAY_ZONE, { now: evening }),
+        ]);
+        const due = sweeps
+          .flat()
+          .filter(({ schedule }) => schedule === WEATHER_IMPACT_EVENING_SCHEDULE.name);
+        expect(due).toHaveLength(1);
+        const sibling = sweeps.flat().filter(({ schedule }) => schedule === 'tomorrow-check');
+        expect(sibling).toHaveLength(1);
+        const siblingTask = await state.persistence.executionContext.getTask(
+          agentId,
+          sibling[0]?.taskId ?? '',
+        );
+        if (!siblingTask) throw new Error('Missing look-ahead occurrence');
+        expect(siblingTask.trigger).toMatchObject({
+          payload: {
+            instruction: (lookAhead.taskTemplate as { instruction: string }).instruction,
+          },
+        });
+        expect(
+          (siblingTask.trigger as { payload?: { job?: unknown } }).payload?.job,
+        ).toBeUndefined();
+        const eveningTask = due[0]?.taskId ?? '';
+        const eveningRun = await executeTask(synthetic, eveningTask);
+        expect(eveningRun, eveningRun.detail).toMatchObject({ outcome: 'done' });
+        const eveningSaved = await state.readFresh(eveningTask);
+        expect(eveningSaved?.text).toContain('Weather impact tomorrow');
+        expect(eveningSaved?.text).toContain(qualifyingTitle);
+        expect(eveningSaved?.text).not.toContain(INVOICE_ID);
+
+        if (withInvoice) {
+          vi.setSystemTime(new Date('2026-11-20T08:30:00Z'));
+          const { task } = await state.persistence.tasks.createTask({
+            agentId,
+            type: 'scheduled',
+            trust: 'assistant',
+            trigger: { source: 'schedule', payload: { job: 'dream.run' } },
+          });
+          const dream = await executeTask(synthetic, task.id);
+          expect(dream.outcome, dream.detail).toBe('done');
+        }
+
+        let morningTask: string;
+        if (scenario === 'wake') {
+          vi.setSystemTime(wake);
+          expect(
+            await maybeFireWakeBrief(repo, { id: agentId, timezone: DISPLAY_ZONE }, wake),
+          ).toBe(true);
+          const row = await repo.getByName(agentId, DAILY_BRIEFING);
+          if (!row) throw new Error('Missing wake schedule');
+          if (state.store) {
+            const tasks = await state.store
+              .collection('tasks')
+              .where('agentId', '==', agentId)
+              .get();
+            morningTask =
+              tasks.docs
+                .find((task) => task.get('trigger.payload.schedule') === DAILY_BRIEFING)
+                ?.get('id') ?? '';
+          } else {
+            const [wakeTask] = await state.db
+              .select({ id: taskRows.id })
+              .from(taskRows)
+              .where(eq(taskRows.externalEventId, `schedule:${row.id}:wake:2026-11-20`));
+            morningTask = wakeTask?.id ?? '';
+          }
+        } else {
+          vi.setSystemTime(morning);
+          morningTask = dueBriefing([
+            ...(await runDueSchedules(repo, DISPLAY_ZONE, { now: morning })),
+            ...(await runDueSchedules(repo, DISPLAY_ZONE, { now: morning })),
+          ]);
+        }
+        expect(morningTask).toBeTruthy();
+        expect(morningTask).not.toBe(eveningTask);
+        const publications = vi.mocked(postOwnerNoticeWithDecisionFence).mock.results;
+        const publicationStart = publications.length;
+        const morningRun = await executeTask(synthetic, morningTask);
+        expect(morningRun, morningRun.detail).toMatchObject({ outcome: 'done' });
+        const morningSaved = await state.readFresh(morningTask);
+        if (scenario === 'invoice withdrawn') {
+          expect(
+            await Promise.all(publications.slice(publicationStart).map(({ value }) => value)),
+          ).toEqual(
+            expect.arrayContaining([expect.objectContaining({ inactiveGroundedBill: true })]),
+          );
+        }
+
+        const impacts = (saved: typeof eveningSaved, title: string) => {
+          const parts = (saved?.parts ?? []) as Array<{ data?: BriefingCard }>;
+          const section = parts
+            .find((part) => part.data?.kind === 'briefing')
+            ?.data?.sections.find((section) => section.title === title);
+          return section && 'items' in section ? section.items : [];
+        };
+        const eveningItems = impacts(eveningSaved, 'Weather impact tomorrow');
+        const morningItems = impacts(morningSaved, 'Weather impact today');
+        const invoiceItems = impacts(morningSaved, 'Due this morning');
+        if (withInvoice && scenario !== 'invoice withdrawn') {
+          expect(invoiceItems).toEqual([
+            { title: `Invoice ${INVOICE_ID}`, detail: `$24.00 due today · ${INVOICE_SENDER}` },
+          ]);
+          expect(morningSaved?.text).toContain(`Invoice ${INVOICE_ID}`);
+        } else {
+          expect(invoiceItems).toEqual([]);
+          expect(morningSaved?.text).not.toContain(INVOICE_ID);
+        }
+        expect(eveningItems).toHaveLength(2);
+        expect(
+          eveningItems.find((item) => item.title === 'Outdoor practice before the morning slot'),
+        ).toBeDefined();
+        const eveningImpact = eveningItems.find((item) => item.title === qualifyingTitle);
+        expect(eveningImpact).toMatchObject({
+          title: qualifyingTitle,
+          detail: expect.stringContaining('12:00 AM GMT+5:30'),
+          weatherImpact: {
+            phase: 'evening',
+            model: 'ukmo_global_ensemble_20km',
+            memberCount: 18,
+            rainyMembers: 11,
+            thresholdPercent: 60,
+            intervalStart: '2026-11-20T18:30:00.000Z',
+          },
+        });
+        if (scenario === 'ordinary' || scenario === 'wake' || scenario === 'invoice withdrawn') {
+          expect(morningItems).toHaveLength(1);
+          expect(morningItems[0]).toMatchObject({
+            title: qualifyingTitle,
+            weatherImpact: { phase: 'morning', rainyMembers: 11 },
+          });
+          const evidence = (items: unknown[]) =>
+            (items[0] as { weatherImpact: { occurrence: string } }).weatherImpact;
+          expect(evidence(morningItems).occurrence).toBe(evidence([eveningImpact]).occurrence);
+          expect(morningSaved?.messageId).toBeTruthy();
+          expect(morningSaved?.messageId).not.toBe(eveningSaved?.messageId);
+          expect(impacts(morningSaved, 'Outdoor forecasts · next 36 hours')).toEqual(
+            expect.arrayContaining([expect.objectContaining({ title: qualifyingTitle })]),
+          );
+          // Retry the producer after a lost completion acknowledgement and revoked input.
+          await withdraw?.();
+          const before = providerReads;
+          for (const [taskId, job] of [
+            [eveningTask, 'weather-impact.evening'],
+            [morningTask, 'briefing.compose'],
+          ] as const) {
+            const task = await state.persistence.executionContext.getTask(agentId, taskId);
+            if (!task) throw new Error('Missing task for publication replay');
+            const replay = await runCodeJob(synthetic, job, task);
+            expect(replay).toMatchObject(
+              job === 'briefing.compose'
+                ? {
+                    done: true,
+                    briefingOutcome: { kind: 'delivered', messageId: morningSaved?.messageId },
+                  }
+                : { done: true, summary: 'Weather impact: evening heads-up already saved' },
+            );
+          }
+          expect(providerReads).toBe(before);
+        } else {
+          expect(morningItems).toEqual([]);
+        }
+        if (scenario === 'withdrawn') {
+          expect(morningSaved?.text).not.toContain(qualifyingTitle);
+          expect(morningSaved?.text).not.toContain(venue);
+        }
+        expect(weatherCalls.map(({ phase }) => phase)).toEqual(
+          expect.arrayContaining(['evening', 'morning']),
+        );
+        expect(JSON.stringify([eveningSaved, morningSaved])).not.toContain(ADDRESS);
+        vi.setSystemTime(morning);
+        expect(await runDueSchedules(repo, DISPLAY_ZONE, { now: morning })).toEqual([]);
+        expect(await state.readFresh(eveningTask)).toEqual(eveningSaved);
+        expect(await state.readFresh(morningTask)).toEqual(morningSaved);
+        const output = process.env.ASSISTANT_D5_EVIDENCE_DIR;
+        if (output)
+          await writeFile(
+            join(output, `${driver}-${scenario.replaceAll(' ', '-')}.json`),
+            `${JSON.stringify(
+              {
+                evening: {
+                  taskId: eveningTask,
+                  outcome: eveningRun,
+                  saved: eveningSaved,
+                  weatherItems: eveningItems,
+                },
+                morning: {
+                  taskId: morningTask,
+                  outcome: morningRun,
+                  saved: morningSaved,
+                  weatherItems: morningItems,
+                  invoiceItems,
+                },
+              },
+              null,
+              2,
+            )}
+`,
           );
       } finally {
         clearMapsTokenCache();
