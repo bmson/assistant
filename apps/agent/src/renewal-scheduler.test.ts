@@ -23,10 +23,12 @@ import {
 } from '@assistant/firestore';
 import { googleModule, installModules, type OwnerNotifier } from '@assistant/modules';
 import {
+  DAILY_BRIEFING,
   embeddingModelId,
   PROACTIVE_AWARENESS_SCHEDULE,
   RENEWAL_DIGEST_MESSAGE_PART,
   RENEWAL_DIGEST_SCHEDULE,
+  WEATHER_IMPACT_EVENING_SCHEDULE,
 } from '@assistant/persistence';
 import { ToolRegistry } from '@assistant/tools/registry';
 import { eq } from 'drizzle-orm';
@@ -97,6 +99,8 @@ describe('monthly renewal digest through the scheduler', () => {
             FIRESTORE_EMBEDDING_SPACE: JSON.stringify(space),
             ASSISTANT_MODULES: 'google',
             GMAIL_SYNC_ENABLED: 'true',
+            GOOGLE_OUTDOOR_EVENT_FORECASTS_ENABLED: 'true',
+            PROACTIVE_WEATHER_IMPACT_ENABLED: 'true',
             EMAIL_INGEST_MODE: 'direct',
             GOOGLE_OAUTH_CLIENT_ID: 'synthetic-client',
             GOOGLE_OAUTH_CLIENT_SECRET: 'synthetic-secret',
@@ -232,6 +236,13 @@ describe('monthly renewal digest through the scheduler', () => {
           }
 
           expect(await sweep()).toBe(0);
+          const weather = await scheduleRepo.getByName(
+            agentId,
+            WEATHER_IMPACT_EVENING_SCHEDULE.name,
+          );
+          expect(weather).toMatchObject(WEATHER_IMPACT_EVENING_SCHEDULE);
+          if (!weather) throw new Error('Evening weather schedule missing');
+          expect(await scheduleRepo.setOwnerEnabled(agentId, weather.id, false)).toBe(true);
           const awareness = await scheduleRepo.getByName(
             agentId,
             PROACTIVE_AWARENESS_SCHEDULE.name,
@@ -249,14 +260,18 @@ describe('monthly renewal digest through the scheduler', () => {
             (await scheduleRepo.getByName(agentId, optIn.name))?.nextRunAt?.toISOString();
           expect(await nextRun()).toBe('2026-01-01T17:00:00.000Z');
 
-          async function runSlot(date: string) {
+          async function sweepAt(date: string) {
             now = new Date(date);
             // Fixture time jumps omit routine sweeps. Clear their heartbeat so
             // this run does not simulate an unrelated scheduler outage.
             const heartbeat = 'scheduler-sweep-heartbeat-v1';
             if (store) await store.doc('maintenanceCursors', heartbeat).delete();
             else await db.delete(maintenanceCursors).where(eq(maintenanceCursors.name, heartbeat));
-            expect(await sweep()).toBe(1);
+            return sweep();
+          }
+
+          async function runSlot(date: string) {
+            expect(await sweepAt(date)).toBe(1);
             const externalEventId = `schedule:${optIn?.id}:${now.toISOString()}`;
             const matches = store
               ? (
@@ -275,18 +290,22 @@ describe('monthly renewal digest through the scheduler', () => {
           const signalReader = store
             ? createFirestoreSignalRepository(store)
             : createPostgresSignalRepository(db);
-          async function readDigest() {
-            const chat = store
+          const openChat = () =>
+            store
               ? new FirestoreApplicationChatPersistence(store, agentId)
               : createPostgresApplicationChatPersistence(db);
+          async function readDigest() {
+            const chat = openChat();
             const list = await chat.listConversations(agentId, { archived: false });
             const notifications = list.conversations.find(({ title }) => title === 'Notifications');
             if (!notifications) return [];
             const page = await chat.listMessages(agentId, notifications.id);
-            const saved =
-              page?.messages.filter(({ text }) => text?.startsWith('**Monthly renewals**')) ?? [];
+            // Read the entire Notifications history so a stray entry cannot
+            // escape the count by using a different title.
+            const saved = page?.messages ?? [];
             if (!saved.length) return [];
-            const reopened = await chat.listMessagesByIds(
+            const freshChat = openChat();
+            const reopened = await freshChat.listMessagesByIds(
               agentId,
               notifications.id,
               saved.map(({ id }) => id),
@@ -304,7 +323,7 @@ describe('monthly renewal digest through the scheduler', () => {
               expect.arrayContaining(saved.map(savedFields)),
             );
             expect(
-              await chat.listMessagesByIds(
+              await freshChat.listMessagesByIds(
                 randomUUID(),
                 notifications.id,
                 saved.map(({ id }) => id),
@@ -370,6 +389,7 @@ describe('monthly renewal digest through the scheduler', () => {
           const first = await runSlot('2026-01-01T17:00:00Z');
           const queued = await persistence.tasks.getTask(first);
           if (!queued) throw new Error('Missing queued digest');
+          expect(queued).toMatchObject({ agentId, status: 'pending' });
           const outcomes = await Promise.all([
             executeTask(executorDeps(deps, clock), first, queued.queueGeneration),
             executeTask(executorDeps(deps, clock), first, queued.queueGeneration),
@@ -410,9 +430,15 @@ describe('monthly renewal digest through the scheduler', () => {
           );
           for (const control of controls) expect(january?.text).not.toContain(control);
           expect(await sweep()).toBe(0);
+          // The former producer resumed here and wrote a second message.
+          expect(await sweepAt('2026-01-01T18:00:01.000Z')).toBe(0);
+          expect((await persistence.tasks.findDueTasks(50)).some(({ id }) => id === first)).toBe(
+            false,
+          );
           expect(await executeTask(executorDeps(deps, clock), first)).toMatchObject({
             outcome: 'not_claimable',
           });
+          expect(await readDigest()).toEqual(januaryDigest);
           expect(await ledger()).toEqual(['renewal:digest:2026-01']);
           expect(await nextRun()).toBe('2026-02-01T17:00:00.000Z');
 
@@ -435,6 +461,9 @@ describe('monthly renewal digest through the scheduler', () => {
             ),
           ];
           const next = await runSlot('2026-02-01T17:00:00Z');
+          const queuedFebruary = await persistence.tasks.getTask(next);
+          if (!queuedFebruary) throw new Error('Missing queued February digest');
+          expect(queuedFebruary).toMatchObject({ agentId, status: 'pending' });
           const facts = await signalReader.list({ agentId, kind: 'renewal', asOf: now });
           for (const [mail, amount, priceChange] of [
             [oldPrice, 2300, oldPriceLine],
@@ -455,13 +484,20 @@ describe('monthly renewal digest through the scheduler', () => {
           }
           await withdraw(oldPrice);
           await withdraw(withdrawnMail);
-          expect(await executeTask(executorDeps(deps, clock), next)).toMatchObject({
+          expect(
+            await executeTask(executorDeps(deps, clock), next, queuedFebruary.queueGeneration),
+          ).toMatchObject({
             outcome: 'done',
             detail: 'Renewal digest: 1 saved',
           });
           const february = await readDigest();
           expect(february).toHaveLength(2);
+          expect(february.find(({ taskId }) => taskId === first)).toEqual(january);
           const nextDigest = february.find(({ taskId }) => taskId === next);
+          expect(nextDigest).toMatchObject({
+            conversationId: january?.conversationId,
+            createdAt: new Date('2026-02-01T17:00:00Z'),
+          });
           expect(nextDigest?.parts).toEqual(
             expect.arrayContaining([
               {
@@ -475,7 +511,9 @@ describe('monthly renewal digest through the scheduler', () => {
               },
             ]),
           );
-          expect(nextDigest?.text).toContain(nextMail);
+          expect(nextDigest?.text).toContain(
+            `March 2, 2026.\n\n[Open renewal email](https://mail.google.com/mail/u/0/#all/${nextMail})`,
+          );
           expect(nextDigest?.text).toContain(
             `Stated price change: $20.00 USD to $24.00 USD\n\nEffective on March 12, 2026.\n\n[Open price change email](https://mail.google.com/mail/u/0/#all/${correctedPrice})`,
           );
@@ -505,6 +543,37 @@ describe('monthly renewal digest through the scheduler', () => {
             detail: 'Renewal digest quiet (permission unavailable)',
           });
           expect(await readDigest()).toEqual(february);
+          const morning = store
+            ? await scheduleRepo.ensure({
+                agentId,
+                name: DAILY_BRIEFING,
+                cron: '15 8 * * *',
+                taskTemplate: { type: 'scheduled', job: 'briefing.compose' },
+                enabled: false,
+                nextRunAt: null,
+              })
+            : await scheduleRepo.getByName(agentId, DAILY_BRIEFING);
+          if (!morning) throw new Error('Daily Briefing schedule missing');
+          const edited = [
+            [weather, '45 20 * * *'],
+            [morning, '15 8 * * *'],
+            [optIn, '30 10 2 * *'],
+          ] as const;
+          for (const [row, cron] of edited) {
+            expect(await scheduleRepo.setOwnerEnabled(agentId, row.id, false)).toBe(true);
+            if (store) await store.doc('schedules', row.id).update({ cron });
+            else await db.update(schedules).set({ cron }).where(eq(schedules.id, row.id));
+          }
+          await sql?.reseed();
+          expect(await sweep()).toBe(0);
+          for (const [row, cron] of edited) {
+            expect(await scheduleRepo.getByName(agentId, row.name)).toMatchObject({
+              id: row.id,
+              cron,
+              enabled: false,
+              taskTemplate: row.taskTemplate,
+            });
+          }
           expect(notify).not.toHaveBeenCalled();
           expect(
             embed.mock.calls

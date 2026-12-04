@@ -50,6 +50,8 @@ vi.mock('@/lib/mobile-access-token', () => ({
   hasMobileTokenRotationCapability: () => fixture.canRotate,
 }));
 vi.mock('@/app/settings/actions', () => ({
+  getSchoolDeadlineSetting: async () => false,
+  setSchoolDeadlineSetting: async () => {},
   rotateMobileToken: async () => ({ error: 'Synthetic preview only.' }),
 }));
 vi.mock('@/lib/server', () => ({

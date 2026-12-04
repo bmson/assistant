@@ -324,6 +324,39 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     expect(suggestions.size).toBe(1);
   });
 
+  it('checks briefing sharing after composition and stores only the authorized reference', async () => {
+    await seedDay();
+    const sharedCalendarReference =
+      'https://assistant.example.test/api/household-calendar-sharing?view=briefing&ref=synthetic';
+    let authorized = true;
+    const object = deps.router.object.bind(deps.router);
+    let withdrawDuringCompose = false;
+    deps.router.object = (...args) => {
+      if (withdrawDuringCompose) authorized = false;
+      return object(...args);
+    };
+    const uses: string[] = [];
+    deps.householdCalendarLink = async ({ agentId: audience, use, timeMin, timeMax }) => {
+      expect(audience).toBe(agentId);
+      expect(Date.parse(timeMax)).toBeGreaterThan(Date.parse(timeMin));
+      uses.push(use);
+      return authorized ? sharedCalendarReference : null;
+    };
+
+    expect(await runJob()).toContain('briefing: delivered');
+    const [shared] = await notices();
+    expect(JSON.stringify(shared?.parts)).toContain(sharedCalendarReference);
+    expect(shared?.text).not.toContain(sharedCalendarReference);
+
+    withdrawDuringCompose = true;
+    expect(await runJob()).toContain('briefing: delivered');
+    const afterWithdrawal = (await notices()).find(({ id }) => id !== shared?.id);
+    expect(afterWithdrawal).toBeDefined();
+    expect(JSON.stringify(afterWithdrawal?.parts)).not.toContain(sharedCalendarReference);
+    expect(uses).toEqual(['briefing', 'briefing']);
+    expect(prompts.join(' ')).not.toContain(sharedCalendarReference);
+  });
+
   it('delivers personal dates and older promises even without new mail or calendar news', async () => {
     const contactId = await put('contacts', { id: randomUUID(), agentId, name: 'Family member' });
     const date = new Date(now);

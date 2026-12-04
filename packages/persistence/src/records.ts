@@ -15,11 +15,17 @@ import type { OwnerCorrection } from './owner-memory-correction.js';
 import type { OwnerMemoryWriteWitness } from './owner-memory-write-witness.js';
 import type { OwnerCallActionGrantUsage } from './phone-call-owner-action-grant.js';
 import type { SavedPlaceRecord } from './saved-places.js';
+import type { SchoolRhythmRecord } from './school-rhythm.js';
 import type { Signal } from './signals.js';
 
+import type { WeeklyCarePlanRecord } from './weekly-care-plan.js';
+
 export interface Records {
+  weeklyCarePlans: { id: string; agentId: string; revision: string; record: WeeklyCarePlanRecord };
   savedPlaces: SavedPlaceRecord;
+  schoolRhythms: { id: string; agentId: string; revision: string; record: SchoolRhythmRecord };
   householdHandoffs: HouseholdHandoffRecord;
+  householdCalendarConsents: { agentId: string; state: unknown };
   signals: {
     id: string;
     agentId: string;
@@ -1220,6 +1226,13 @@ export interface Records {
     finishedAt: Date | null;
     createdAt: Date;
     updatedAt: Date;
+  };
+  commitmentDigestMentions: {
+    id: string;
+    agentId: string;
+    momentKey: string;
+    messageId: string;
+    deliveredAt: Date;
   };
   proactiveMoments: {
     id: string;

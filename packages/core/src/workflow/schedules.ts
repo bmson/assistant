@@ -681,6 +681,7 @@ export async function maybeFireWakeBrief(
       schedule: row.name,
       scheduleId: row.id,
       occurrenceId: `schedule:${row.id}:wake:${localNow.date}`,
+      wakeDispatchedAt: now.toISOString(),
       instruction: template.instruction ?? row.name,
       // A code-job schedule (the briefing) runs its registered job, not a
       // model loop over the instruction; the cron path forwards it the same way.

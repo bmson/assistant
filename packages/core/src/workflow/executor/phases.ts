@@ -435,6 +435,7 @@ export async function runCodeJobPhase(
       await runEveningLookAhead(
         {
           calendarReader: deps.eveningCalendarReader,
+          deliveryReader: deps.eveningDeliveryReader,
           executionContext:
             deps.persistence?.executionContext ?? createPostgresExecutionContextRepository(db),
           ownerContext: deps.persistence?.ownerContext ?? createPostgresOwnerContextRepository(db),
@@ -461,12 +462,14 @@ export async function runCodeJobPhase(
         thanksgivingPackSources: deps.thanksgivingPackSources,
         outdoorCalendarReader: deps.outdoorCalendarReader,
         outdoorVenue: deps.outdoorVenue,
+        householdCalendarLink: deps.householdCalendarLink,
         householdAgendaReader: deps.householdAgendaReader,
         householdHandoffReader: deps.householdHandoffReader,
         calendarEventReader: deps.calendarEventReader,
         emailThreadReader: deps.emailThreadReader,
         repairRepositoryReader: deps.repairRepositoryReader,
         renewalDigestJob: deps.renewalDigestJob,
+        weeklyReviewJob: deps.weeklyReviewJob,
         calendarCancellationEnabled:
           job === 'briefing.compose' &&
           deps.dispatcher
@@ -859,7 +862,9 @@ export async function resumePendingApprovals(rc: RunContext): Promise<ExecuteRes
       });
       const missingOwner = notices.filter(
         ({ pending, approval }) =>
-          pending.toolName !== 'contacts.update' && !approval.notifiedChannels.includes('owner'),
+          pending.toolName !== 'contacts.update' &&
+          pending.toolName !== 'memory.forget' &&
+          !approval.notifiedChannels.includes('owner'),
       );
       if (deps.notifyApproval && missingOwner.length > 0) {
         try {

@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { refreshOwnerMemoryRemoval } from '@assistant/application';
+import { createPostgresProfileMemoryCommandPersistence } from '@assistant/application/profile';
 import {
   type Config,
   estimatedCostApprovalEnabled,
@@ -8,6 +10,7 @@ import {
   repoRoot,
   validateAgentPersistenceConfig,
 } from '@assistant/config';
+import { householdCalendarProtectionEnabled } from '@assistant/config/google-calendar';
 import {
   createConnectedModelProviders,
   type DocumentProcessorConfig,
@@ -31,6 +34,7 @@ import {
   createPostgresCostRepository,
   createPostgresExecutionPersistence,
   createPostgresMcpOAuthRepository,
+  createPostgresMemoryForgetChatRepository,
   createPostgresModelConnectionRepository,
   createPostgresOccasionCorrectionRepository,
   createPostgresOccasionToolReadRepository,
@@ -58,6 +62,8 @@ import {
   FirestoreModelConnectionRepository,
   FirestoreOccasionToolRepository,
   FirestoreOwnerNoticeRepository,
+  FirestoreProfileMemoryMaintenance,
+  FirestoreProfileMemoryManagementRepository,
   FirestoreProfileOccasionCommandRepository,
   FirestoreProfilePeopleCommandRepository,
   FirestoreReminderRepository,
@@ -116,6 +122,7 @@ import {
   registerPortableGoalProgressTool,
   registerPortableGoalTools,
   registerPortableGraphSnapshotTool,
+  registerPortableMemoryForgetTool,
   registerPortableMemoryTools,
   registerPortableOccasionCorrectionTool,
   registerPortableOccasionTools,
@@ -149,6 +156,7 @@ import { and, eq } from 'drizzle-orm';
 // The installation's composition file, at the repository root. Importing it
 // here is what bakes the chosen modules into the built image.
 import composition from '../../../assistant.config.js';
+import type { OwnerCareSources } from './care-coverage.js';
 import { firestoreMaintenanceReady as checkFirestoreMaintenanceReady } from './firestore-maintenance-ready.js';
 
 /**
@@ -159,6 +167,7 @@ export interface AgentDeps {
   config: Config;
   db: Db;
   persistence?: ExecutionPersistence;
+  careCoverageSources?: OwnerCareSources;
   firestoreStore?: InstallationStore;
   firestoreTasks?: FirestoreTaskRepository;
   documentExtractionRepository?: DocumentExtractionRepository;
@@ -994,6 +1003,17 @@ export function composeFirestoreAgent(config: Config): AgentDeps {
   );
   registerAuditTools(registry, new FirestoreAuditInvestigationRepository(store));
   if (persistence.selfRepair) registerSelfRepairTools(registry, persistence.selfRepair);
+  const memoryMaintenance = new FirestoreProfileMemoryMaintenance(store);
+  registerPortableMemoryForgetTool(
+    registry,
+    new FirestoreProfileMemoryManagementRepository(store, embeddingSpace),
+    (agentId, memoryId) =>
+      refreshOwnerMemoryRemoval(
+        { maintenance: memoryMaintenance, ownerCards: persistence.ownerCardCompilation },
+        agentId,
+        memoryId,
+      ),
+  );
   const occasions = new FirestoreOccasionToolRepository(store, config.FIRESTORE_AGENT_ID);
   registerPortableOccasionTools(registry, occasions);
   registerPortableOccasionCorrectionTool(
@@ -1050,6 +1070,7 @@ export function composeFirestoreAgent(config: Config): AgentDeps {
     persistence.toolExecution,
     config.INTERNAL_API_SECRET || config.AUTH_SECRET,
     config.OWNER_EMAIL,
+    householdCalendarProtectionEnabled(config),
   );
   const modules: InstalledModuleSet = {
     ...installedModules,
@@ -1203,6 +1224,12 @@ export function composePostgresAgent(config: Config): AgentDeps {
       return owner.timezone;
     },
   });
+  const profileMemory = createPostgresProfileMemoryCommandPersistence(db);
+  registerPortableMemoryForgetTool(
+    registry,
+    createPostgresMemoryForgetChatRepository(db),
+    (agentId, memoryId) => refreshOwnerMemoryRemoval(profileMemory, agentId, memoryId),
+  );
   registerContactAliasChatTools(registry, createPostgresContactAliasChatRepository(db));
   registerPortableOccasionCorrectionTool(registry, createPostgresOccasionCorrectionRepository(db));
   registerConfiguredGitHubAppTools(registry, config, () => assertPostgresInstallationOwner(db));
@@ -1224,6 +1251,7 @@ export function composePostgresAgent(config: Config): AgentDeps {
     persistence.toolExecution,
     config.INTERNAL_API_SECRET || config.AUTH_SECRET,
     config.OWNER_EMAIL,
+    householdCalendarProtectionEnabled(config),
   );
   const modules: InstalledModuleSet = {
     ...installedModules,

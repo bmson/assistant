@@ -1,7 +1,14 @@
 import {
   admitsOwnerOccasionSignal,
   emailIngestReadable,
+  INVITATION_REMINDER_LIMIT,
+  type InvitationReminder,
+  type InvitationReminderSlot,
+  invitationReminderFromSource,
+  invitationReminderReceiptId,
+  invitationReminderRootId,
   type OwnerOccasionSignalRepository,
+  ownerLocalDay,
   parseSignal,
   planOwnerOccasionSignal,
   planSignalWrite,
@@ -220,4 +227,97 @@ export async function readFirestoreRenewalSource(
         providerMessageId: source.providerMessageId,
       }
     : null;
+}
+
+export async function readFirestoreInvitationReminder(
+  tx: Transaction,
+  store: InstallationStore,
+  owner: { id: string; email: string; timezone: string },
+  slot: InvitationReminderSlot,
+  now: Date,
+  signalId: string,
+): Promise<InvitationReminder | null> {
+  const signal = readSignal(await tx.get(store.doc('signals', signalId)), owner.id);
+  if (
+    signal?.kind !== 'invitation' ||
+    signal.validTo !== null ||
+    signal.responseStatus !== 'awaiting'
+  )
+    return null;
+  const [rootDoc, sources] = await Promise.all([
+    tx.get(store.doc('signals', invitationReminderRootId(signal))),
+    tx.get(
+      store
+        .collection('emailIngest')
+        .where('agentId', '==', owner.id)
+        .where('admittedSourceId', '==', signal.sourceRefs[0].id)
+        .limit(2),
+    ),
+  ]);
+  const root = readSignal(rootDoc, owner.id);
+  const source =
+    sources.size === 1 ? decodeRecord<Records['emailIngest']>(sources.docs[0]?.data()) : null;
+  if (root?.kind !== 'invitation' || !source) return null;
+  const candidate = invitationReminderFromSource(signal, root, source, owner, slot, now);
+  if (!candidate) return null;
+  const visible = source.admittedSourceKind === 'message';
+  const canonical = await tx.get(
+    store.doc(visible ? 'messages' : 'emailObserverSources', signal.sourceRefs[0].id),
+  );
+  if (
+    !canonical.exists ||
+    canonical.get('channelMessageId') !== source.channelMessageId ||
+    (visible && canonical.get('hiddenAt') != null)
+  )
+    return null;
+  const conversationId = canonical.get('conversationId');
+  const sourceOwner = visible
+    ? typeof conversationId === 'string' &&
+      (await tx.get(store.doc('conversations', conversationId))).get('agentId')
+    : canonical.get('agentId');
+  if (sourceOwner !== owner.id) return null;
+  const prior = await tx.get(
+    store.doc(
+      'commitmentDigestMentions',
+      invitationReminderReceiptId(owner.id, candidate.momentKey),
+    ),
+  );
+  return prior.exists ? null : candidate;
+}
+
+export async function readFirestoreInvitationReminders(
+  store: InstallationStore,
+  owner: { id: string; email: string; timezone: string },
+  slot: InvitationReminderSlot,
+  now: Date,
+): Promise<InvitationReminder[]> {
+  return store.db.runTransaction(async (tx) => {
+    await assertPrivacyErasureInactiveInTransaction(tx, store, owner.id);
+    const signalsToCheck = await tx.get(
+      store
+        .collection('signals')
+        .where('agentId', '==', owner.id)
+        .where('kind', '==', 'invitation')
+        .where('at', '>=', `${ownerLocalDay(owner.timezone, now)}T00:00:00.000Z`)
+        .orderBy('at')
+        .limit(101),
+    );
+    if (signalsToCheck.size > 100) return [];
+    const reminders: InvitationReminder[] = [];
+    for (const doc of signalsToCheck.docs) {
+      const signal = readSignal(doc, owner.id);
+      if (!signal) continue;
+      const candidate = await readFirestoreInvitationReminder(
+        tx,
+        store,
+        owner,
+        slot,
+        now,
+        signal.id,
+      );
+      if (candidate) reminders.push(candidate);
+      if (reminders.length === INVITATION_REMINDER_LIMIT) break;
+    }
+    return reminders;
+  });
 }
