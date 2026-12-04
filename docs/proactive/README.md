@@ -148,7 +148,7 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | F3  | Reply integrity                                                        | 2     | M    | A4         | open                                                                        |
 | F4  | Dictated email bodies stay verbatim                                    | 2     | S    | —          | open                                                                        |
 | F5  | Follow-up context and spoken register                                  | 5     | M    | A15        | open                                                                        |
-| F6  | Model evaluation for proactive jobs                                    | 4     | M    | H1         | open                                                                        |
+| F6  | Model evaluation for proactive jobs                                    | 4     | M    | H1         | Offline role evaluations verified, live model comparison pending            |
 | F7  | Relative dates in every calendar and mail path                         | 2     | S    | —          | done (holiday dates and school searches on both stores)                     |
 | G1  | Sensitive-topic filter                                                 | 4     | M    | —          | booking lookup and routine briefing privacy implemented                     |
 | G2  | Health data minimization                                               | 4     | M    | —          | open                                                                        |
