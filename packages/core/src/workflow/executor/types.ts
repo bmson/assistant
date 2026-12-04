@@ -1,6 +1,7 @@
 import type { Db, TaskRow } from '@assistant/db';
 import type {
   ApplicationConfirmationNoticeFence,
+  BriefingSchoolPickupReader,
   BudgetRetry,
   DocumentExtractionRepository,
   EmailThreadHeadReader,
@@ -179,6 +180,7 @@ export interface ExecutorDeps {
    */
   calendarReader?: BriefingCalendarReader;
   thanksgivingPackSources?: ThanksgivingPackSources;
+  schoolPickupReader?: BriefingSchoolPickupReader;
   outdoorCalendarReader?: OutdoorCalendarReader;
   outdoorVenue?: OutdoorVenueDependencies;
   householdCalendarLink?: HouseholdCalendarConsumerLink;
