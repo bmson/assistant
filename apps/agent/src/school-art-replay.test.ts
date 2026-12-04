@@ -186,9 +186,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
               headers: [
                 { name: 'From', value: `Fixture School Arts <${source.from}>` },
                 { name: 'Subject', value: source.subject },
+                { name: 'Message-ID', value: `<${source.id}@example.test>` },
                 {
                   name: 'Authentication-Results',
-                  value: `mx.google.com; dmarc=pass header.from=${source.from.split('@')[1]}`,
+                  value: `mx.google.com; dkim=pass header.d=${source.from.split('@')[1]}`,
                 },
               ],
               body: { data: Buffer.from(source.body).toString('base64url') },
@@ -446,7 +447,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
               /art order/i.test(wording) &&
               /2026-12-10|Dec(?:ember)?\.? 10\b/i.test(wording) &&
               /deadline|due|by/i.test(wording),
-            elapsedMinutes: (+message.createdAt - +new Date(scheduledAt)) / 60_000,
+            elapsedMinutes:
+              ((checkpoint?.outcome.kind === 'delivered' &&
+              checkpoint.outcome.messageId === message.id
+                ? checkpoint.recordedAtMs
+                : +message.createdAt) -
+                +new Date(scheduledAt)) /
+              60_000,
           };
         });
         const initialPhone = phone.mock.calls.length;
@@ -517,11 +524,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
               sourceMarkers: JSON.stringify(markers),
               settingsSaved: Boolean(settingsSaved),
               dateEvidence:
-                (exactMarker || oldProjection) &&
-                JSON.stringify(active.canonical.parts).includes(cutoff.dateEvidence)
-                  ? cutoff.dateEvidence
-                  : null,
-              formName: cutoff.formName,
+                exactMarker?.kind === 'school-form-deadline'
+                  ? exactMarker.dateEvidence
+                  : (oldProjection?.dateEvidence ?? null),
+              formName:
+                exactMarker?.kind === 'school-form-deadline'
+                  ? exactMarker.formName
+                  : (oldProjection?.formName ?? null),
               sourceReceipt: JSON.stringify({ active, quoted, untrusted }),
               workerReceipt: JSON.stringify({
                 task,
