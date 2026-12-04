@@ -13,6 +13,13 @@ import {
   invitationSignalId,
   validInvitationSignal,
 } from './invitation-signal.js';
+import {
+  type OwnerOccasionPreviewInput,
+  type OwnerOccasionSignal,
+  type OwnerOccasionSignalInput,
+  ownerOccasionSignal,
+  validOwnerOccasionSignal,
+} from './owner-occasion-signal.js';
 import type { Records } from './records.js';
 import { extractRenewalEvidence, renewalEvidenceFields } from './renewal-email.js';
 import { extractDeliveryEmailEvidence } from './rescheduled-delivery.js';
@@ -72,7 +79,8 @@ export type Signal =
   | InvitationSignal
   | RenewalSignal
   | SchoolDeadlineSignal
-  | LegacySchoolDeadlineSignal;
+  | LegacySchoolDeadlineSignal
+  | OwnerOccasionSignal;
 
 const signalId = z.string().regex(/^[a-f0-9]{64}$/);
 const signalInstant = z.string().datetime({ precision: 3 });
@@ -115,26 +123,30 @@ const storedSignal = z.discriminatedUnion('kind', [
     cutoffDate: z.iso.date(),
     ingestId: z.string().min(1),
   }),
+  ownerOccasionSignal,
 ]);
 
 export function parseSignal(value: unknown): Signal {
   const signal = storedSignal.parse(value);
   const expectedId =
-    signal.kind === 'gift-arrival'
-      ? giftArrivalSignalId(signal)
-      : signal.kind === 'invitation'
-        ? invitationSignalId(signal)
-        : signal.kind === 'school-form-deadline'
-          ? schoolDeadlineId(signal)
-          : signal.kind === 'legacy-school-form-deadline'
-            ? legacySchoolDeadlineId(signal)
-            : signal.kind === 'delivery'
-              ? deliverySignalId(signal)
-              : signal.kind === 'renewal'
-                ? renewalSignalId(signal)
-                : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
+    signal.kind === 'occasion'
+      ? signal.id
+      : signal.kind === 'gift-arrival'
+        ? giftArrivalSignalId(signal)
+        : signal.kind === 'invitation'
+          ? invitationSignalId(signal)
+          : signal.kind === 'school-form-deadline'
+            ? schoolDeadlineId(signal)
+            : signal.kind === 'legacy-school-form-deadline'
+              ? legacySchoolDeadlineId(signal)
+              : signal.kind === 'delivery'
+                ? deliverySignalId(signal)
+                : signal.kind === 'renewal'
+                  ? renewalSignalId(signal)
+                  : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
   if (
     signal.id !== expectedId ||
+    (signal.kind === 'occasion' && !validOwnerOccasionSignal(signal)) ||
     JSON.stringify(signal.subjectPersonIds) !==
       JSON.stringify([...new Set(signal.subjectPersonIds)].sort()) ||
     (signal.validTo === null) !== (signal.supersededBy === null) ||
@@ -185,6 +197,11 @@ export interface SignalRepository {
   get(agentId: string, id: string): Promise<Signal | null>;
   /** Apply one or more filters within the agent and return signals valid at asOf. */
   list(query: SignalQuery): Promise<Signal[]>;
+}
+
+export interface OwnerOccasionSignalRepository extends SignalRepository {
+  previewOwnerOccasion(input: OwnerOccasionPreviewInput): Promise<OwnerOccasionSignal>;
+  recordOwnerOccasion(input: OwnerOccasionSignalInput): Promise<OwnerOccasionSignal>;
 }
 
 export function prepareBillSignal(

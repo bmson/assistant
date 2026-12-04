@@ -82,6 +82,7 @@
     "recovery:postgres-restore-preflight": "tsx scripts/postgres-restore-drill.ts --check-target",
     "recovery:postgres-restore-profile-check": "tsx scripts/postgres-restore-drill.ts --check-profile",
     "recovery:goal-session": "tsx scripts/reconcile-goal-session-orphans.ts",
+    "workspace:anniversary-signal": "tsx scripts/workspace-anniversary-signal.ts",
     "workspace:export": "tsx scripts/workspace-migration-export.ts",
     "workspace:import": "tsx scripts/workspace-migration-import.ts",
     "workspace:assets-audit": "tsx scripts/workspace-asset-audit.ts",
