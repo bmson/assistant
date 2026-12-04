@@ -1010,6 +1010,7 @@ describe.each(['postgres', 'firestore'] as const)('normal household handoff on %
         'cancelled',
         'busy',
         'edited',
+        'owner-denied',
         'success',
       ] as const) {
         const invite = await configure();
@@ -1049,7 +1050,12 @@ describe.each(['postgres', 'firestore'] as const)('normal household handoff on %
         if (!pending) throw new Error('No durable text approval');
         const approvals = await persistence.approvals.listInbox(owner, { now: realNow });
         const review = approvals.pending.find(({ approval }) => approval.id === pending.approvalId);
-        expect(review?.approval.summary).toBe(`Send SMS to ${phone}: "${expectedBody}"`);
+        const displayedSummary = `Send SMS to ${phone}: "${expectedBody}"`;
+        expect(review).toMatchObject({
+          toolName: 'sms.send',
+          approval: { taskId, status: 'pending', summary: displayedSummary },
+        });
+        expect(fakeSend).not.toHaveBeenCalled();
         const remember = await decideApproval(
           mobile(`${site}/api/mobile/v1/approvals/${pending.approvalId}`, { action: 'remember' }),
           { params: Promise.resolve({ id: pending.approvalId }) },
@@ -1076,12 +1082,29 @@ describe.each(['postgres', 'firestore'] as const)('normal household handoff on %
             `${site}/api/mobile/v1/approvals/${id}`,
             scenario === 'edited'
               ? { action: 'edit', payload: { to: '+12025550188', body: 'Different draft' } }
-              : { decision: 'approved' },
+              : { decision: scenario === 'owner-denied' ? 'denied' : 'approved' },
           ),
           { params: Promise.resolve({ id }) },
         );
         expect(response.status).toBe(200);
+        expect(fakeSend).not.toHaveBeenCalled();
+        const reopened = await persistence.approvals.listInbox(owner, { now: realNow });
+        expect(reopened.resolved.find(({ approval }) => approval.id === id)).toMatchObject({
+          toolName: 'sms.send',
+          approval: {
+            taskId,
+            summary: displayedSummary,
+            status: scenario === 'owner-denied' ? 'denied' : 'approved',
+            edited: scenario === 'edited',
+          },
+        });
         const execute = () => executeTask(deps, taskId);
+        if (scenario === 'owner-denied') {
+          await execute();
+          expect(fakeSend).not.toHaveBeenCalled();
+          expect(await executeTask(deps, taskId)).toMatchObject({ outcome: 'not_claimable' });
+          continue;
+        }
         const delivery =
           scenario === 'consent-updated'
             ? await invalidateDuring('maps-token', execute, () => updateConsent(invite))

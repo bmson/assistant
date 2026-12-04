@@ -4,7 +4,7 @@ import {
   CARD_AUTO_MIN_IMPORTANCE,
 } from '@assistant/core/memory/consolidation';
 import type { MemoryHealth } from '@assistant/core/memory/health';
-import { detectOccasionInText } from '@assistant/core/memory/occasions';
+import { detectOccasionInText, isOccasionKind } from '@assistant/core/memory/occasions';
 import type { VoiceSampleStats } from '@assistant/core/memory/voice-ingest';
 import {
   createPostgresProfileLibraryRepository,
@@ -249,6 +249,50 @@ export interface PersonProfile {
   occasionSuggestions: Array<{ kind: 'birthday' | 'anniversary'; month: number; day: number }>;
   mergeOptions: Array<{ id: string; label: string }>;
   duplicate?: { targetId: string; reason: string };
+}
+
+/** The People dates view exposes saved dates only. The editor has its own review data. */
+export async function getConfirmedPersonOccasions(
+  store: Db | ProfilePeopleReadRepository,
+  ownerId: string,
+  personId: string,
+) {
+  const reads = isProfilePeopleReadRepository(store)
+    ? store
+    : createPostgresProfilePeopleReadRepository(store, ownerId, undefined, { browseOnly: true });
+  const person = await reads.getContact(personId);
+  if (!person || person.id !== personId || person.trust === 'owner') return null;
+  const occasions = (await reads.listOccasions(person.id)).flatMap((row) => {
+    if (
+      row.agentId !== ownerId ||
+      row.contactId !== person.id ||
+      row.quarantined ||
+      (!row.ownerConfirmed && row.originTrust !== 'owner') ||
+      !isOccasionKind(row.kind) ||
+      (row.kind === 'birthday' && row.deceased) ||
+      (row.recurrence !== 'annual' && row.recurrence !== 'once')
+    )
+      return [];
+    const { id, kind, label, month, day } = row;
+    const year = row.year ?? null;
+    if (
+      !Number.isInteger(month) ||
+      !Number.isInteger(day) ||
+      (year !== null && (!Number.isInteger(year) || year < 1 || year > 9999)) ||
+      (year === null && row.recurrence === 'once')
+    )
+      return [];
+    // A leap year validates a yearless February 29 without assigning it a year.
+    const date = new Date(0);
+    date.setUTCFullYear(year ?? 2000, month - 1, day);
+    if (date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return [];
+    return [{ id, kind, label, month, day, year }];
+  });
+  const current = await reads.getContact(person.id);
+  if (!current || current.trust === 'owner') return null;
+  if (current.identityRevision !== person.identityRevision)
+    throw new Error('Person changed during the occasion read');
+  return { personId: person.id, name: person.name, relationship: person.relationship, occasions };
 }
 
 export async function getPersonProfile(
