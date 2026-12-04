@@ -560,7 +560,7 @@ export class FirestorePulseRepository implements PulseRepository {
       const destination = await notices.prepareNoticeInTransaction(
         tx,
         input.taskId,
-        input.moment.kind === 'renewal',
+        input.moment.kind === 'renewal' ? 'notifications' : 'default',
       );
       const [byId, byKey] = await Promise.all([tx.get(ref), tx.get(imported)]);
       for (const existing of [byId, ...byKey.docs]) {

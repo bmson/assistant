@@ -55,12 +55,10 @@ it('applies the frozen tail through 154 on populated 150 and preserves earlier r
         const g4 = createPostgresHouseholdCalendarConsentRepository(db);
         const d3 = createPostgresHouseholdHandoffRepository(db);
         const school = createPostgresSchoolRhythmRepository(db);
-        await db.insert(schema.agents).values({
-          id: owner,
-          name: 'Fixture Owner',
-          email: 'owner@example.test',
-          workspacePrefix: 'fixture',
-        });
+        // Insert only columns installed in this historical prefix. The current
+        // Drizzle table would also emit defaults for columns added after 0154.
+        await client`insert into agents (id, name, email, workspace_prefix)
+          values (${owner}, 'Fixture Owner', 'owner@example.test', 'fixture')`;
         await db.insert(schema.googleCalendarConnections).values({
           agentId: owner,
           state: {

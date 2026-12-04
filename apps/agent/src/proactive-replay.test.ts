@@ -1189,7 +1189,7 @@ describe('frozen proactive replay', () => {
                               calendarId: 'fictional-calendar',
                               status: 'confirmed' as const,
                               location: 'Fictional civic center',
-                              organizerEmail: 'appointments@fictional-venue.example',
+                              organizer: 'appointments@fictional-venue.example',
                             }))
                           : [
                               {
@@ -1959,7 +1959,9 @@ describe('frozen proactive replay', () => {
             'delivery-today:' + overflowMail.channelMessageId,
           );
           expect(shipmentPushes).toHaveLength(beforeOverflow + 1);
-          const overflowPush = JSON.parse(shipmentPushes[beforeOverflow] ?? 'null');
+          const overflowBytes = shipmentPushes[beforeOverflow];
+          if (!overflowBytes) throw new Error('Missing generated overflow push');
+          const overflowPush = JSON.parse(overflowBytes);
           expect(overflowPush).toMatchObject({
             aps: {
               category: 'ASSISTANT_UPDATE',
@@ -1972,8 +1974,7 @@ describe('frozen proactive replay', () => {
           });
           expect(overflowPush.shipmentCardId).toBeUndefined();
           expect(overflowPush.snoozeOperationId).toBeUndefined();
-          expect(
-            await getChatConversationView(chat, overflowPush.conversationId, {
+          const overflowOpen = await getChatConversationView(chat, overflowPush.conversationId, {
               now: clock,
               savedMessageTarget: {
                 kind: 'briefing',
@@ -1981,8 +1982,15 @@ describe('frozen proactive replay', () => {
                 conversationId: overflowPush.conversationId,
                 messageId: overflow.outcome.messageId,
               },
-            }),
-          ).toMatchObject({ notificationMessageId: overflow.outcome.messageId });
+            }),;
+          expect(overflowOpen).toMatchObject({ notificationMessageId: overflow.outcome.messageId });
+          if (briefingEvidence) {
+            writeFileSync(join(briefingEvidence, `${driver}-overflow-briefing.apns`), overflowBytes);
+            writeFileSync(
+              join(briefingEvidence, `${driver}-overflow-briefing.json`),
+              JSON.stringify({ owner, saved: overflow.outcome, open: overflowOpen }),
+            );
+          }
           expect((await deliveryBriefing(overflowOptions, true, true)).outcome).toEqual(
             overflow.outcome,
           );
