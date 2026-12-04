@@ -4,11 +4,25 @@ import EventKit
 
 /// In-memory responses for explicit synthetic fixture routes. No request is forwarded.
 final class FixtureTransport: URLProtocol, @unchecked Sendable {
+    struct Reply {
+        let data: Data
+        let statusCode: Int
+
+        init(_ data: Data, statusCode: Int = 200) {
+            self.data = data
+            self.statusCode = statusCode
+        }
+    }
+
     final class State: @unchecked Sendable {
         private let lock = NSLock()
         private var data: Data?
         private var noticing: Data?
         private var count = 0
+        private var dailyCapScenario = false
+        private var savedDailyAlertCap: Int?
+        private var rejectedDailyAlertCap = false
+        private var dailyCapReads = 0
         private var householdCalendar = false
         private var choices: [String: String] = [:]
         private var revision: String?
@@ -22,32 +36,44 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
             (id: "holidays", name: "Holiday calendar", purpose: "holidays", title: "Local holiday")
         ]
 
-        func install(_ value: Data, householdCalendar: Bool, noticing: Data?) {
+        func install(_ value: Data, householdCalendar: Bool, noticing: Data?, dailyCapScenario: Bool) {
             lock.withLock {
                 data = value
                 self.householdCalendar = householdCalendar
                 self.noticing = noticing
+                self.dailyCapScenario = dailyCapScenario
+                savedDailyAlertCap = dailyCapScenario ? 0 : nil
+                rejectedDailyAlertCap = false
+                dailyCapReads = 0
             }
         }
 
-        func response(for request: URLRequest) -> Data? {
+        func response(for request: URLRequest) -> Reply? {
             lock.withLock {
                 if let url = request.url, url.scheme == "https", url.host == "fixture.invalid" {
                     if request.httpMethod == "GET", url.path == "/api/mobile/v1/overview", url.query == nil {
-                        return data
+                        return data.map { Reply($0) }
                     }
                     if request.httpMethod == "GET", url.path == "/api/mobile/v1/proactive-health",
                        url.query == nil, let noticing {
-                        return noticing
+                        return Reply(noticing)
                     }
                     if request.httpMethod == "GET", url.path == "/api/mobile/v1/settings/quiet-hours",
                        url.query == nil, noticing != nil {
-                        return Data("""
+                        return Reply(Data("""
                         {"timezone":"America/Los_Angeles","quietStartMin":null,"quietEndMin":null}
-                        """.utf8)
+                        """.utf8))
+                    }
+                    if noticing != nil, url.path == "/api/mobile/v1/settings/daily-alert-limit",
+                       url.query == nil, let reply = dailyCapResponse(for: request) {
+                        return reply
+                    }
+                    if dailyCapScenario, request.httpMethod == "GET", url.path == "/api/mobile/v1/bootstrap",
+                       url.query == nil, request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-only" {
+                        return Reply(bootstrapResponse())
                     }
                     if householdCalendar, let response = householdResponse(for: request, url: url) {
-                        return response
+                        return Reply(response)
                     }
                 }
                 count = min(count + 1, 999)
@@ -55,18 +81,55 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
             }
         }
 
-        private func householdResponse(for request: URLRequest, url: URL) -> Data? {
-            if url.path == calendarRoot + "/household",
-               !["2", "4"].contains(request.value(forHTTPHeaderField: "x-assistant-household-calendar-version") ?? "") { return nil }
-            switch (request.httpMethod, url.path) {
-            case ("GET", "/api/mobile/v1/bootstrap"):
-                return Data("""
+        private func bootstrapResponse() -> Data {
+            Data("""
                 {"generatedAt":"2026-11-19T08:00:00Z","identity":{"id":"synthetic-owner","name":"Assistant"},
                  "shell":{"dashboard":{"pendingApprovals":1,"needsAttention":0,"presence":"idle"},
                  "memoryHealth":{"totalUsable":0,"notYetOrganized":0,"awaitingReview":0,"ownerConfirmed":0}},
                  "conversation":{"conversation":{"id":"synthetic-main","isPrimary":true},"agentName":"Assistant",
                  "agentTimezone":"America/Los_Angeles","messages":[],"models":[],"canArchive":false}}
                 """.utf8)
+        }
+
+        private func dailyCapResponse(for request: URLRequest) -> Reply? {
+            guard request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-only" else {
+                return nil
+            }
+            switch request.httpMethod {
+            case "GET":
+                dailyCapReads += 1
+            case "PATCH" where dailyCapScenario:
+                guard let body = request.httpBody ?? request.httpBodyStream.map(readBody),
+                      let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                      object.count == 1, let submitted = object["ambientDailyCap"] else { return nil }
+                if submitted as? Int == 4, savedDailyAlertCap == 0 {
+                    if !rejectedDailyAlertCap {
+                        rejectedDailyAlertCap = true
+                        return Reply(Data(#"{"error":"Synthetic rejection"}"#.utf8), statusCode: 409)
+                    }
+                    savedDailyAlertCap = 4
+                } else if submitted is NSNull, savedDailyAlertCap == 4 {
+                    savedDailyAlertCap = nil
+                } else {
+                    return nil
+                }
+            default:
+                return nil
+            }
+            let value = savedDailyAlertCap.map(String.init) ?? "null"
+            return Reply(Data("""
+            {"timezone":"America/Los_Angeles","ambientDailyCap":\(value)}
+            """.utf8))
+        }
+
+        var dailyAlertCapReads: Int { lock.withLock { dailyCapReads } }
+
+        private func householdResponse(for request: URLRequest, url: URL) -> Data? {
+            if url.path == calendarRoot + "/household",
+               !["2", "4"].contains(request.value(forHTTPHeaderField: "x-assistant-household-calendar-version") ?? "") { return nil }
+            switch (request.httpMethod, url.path) {
+            case ("GET", "/api/mobile/v1/bootstrap"):
+                return bootstrapResponse()
             case ("GET", calendarRoot):
                 return try? JSONEncoder().encode(GoogleCalendarStatus(
                     configured: true, state: "connected",
@@ -143,14 +206,14 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        guard let data = Self.state.response(for: request), data.count <= 65_536,
+        guard let reply = Self.state.response(for: request), reply.data.count <= 65_536,
               let url = request.url,
-              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+              let response = HTTPURLResponse(url: url, statusCode: reply.statusCode, httpVersion: nil,
                   headerFields: ["Content-Type": "application/json"]) else {
             client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable)); return
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocol(self, didLoad: reply.data)
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}

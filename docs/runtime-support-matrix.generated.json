@@ -5,13 +5,8 @@
     "packages/config/src/index.ts": "2fdc77abb8d253869cd48e3ce6901d4e5d8b9121f02355f37929bddfaad76c6d",
     "apps/agent/src/deps.ts": "96781d69f07ca77f3bad139815451fb2d7673328a7416720585c3f08800efee7",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-<<<<<<< HEAD
-    "apps/web/lib/server.ts": "22f9dbcc12b7c087f53738a5e19d7da0467b9fe24859b6b5a087a465f5817742",
-    "apps/web/proxy.ts": "388c72a49c0158c75485f3c387ebc5cde273c04d38b331decca89087af2cfb1c",
-=======
-    "apps/web/lib/server.ts": "357e51ea32b0d172c0c1b2ec139e8e3cb2aa1b5cf0724aca82f9575b0bcbaeb3",
-    "apps/web/proxy.ts": "d4026835cc31edb363de0913c676ffc2d7a1212a81b55beade272bca6a425ecc",
->>>>>>> f2b71d0e60bda1444f8e970719110f9936aacd16
+    "apps/web/lib/server.ts": "3f1c4086606fb7b42306810b293ca195448e588726389ada9d64d8d5e1d85855",
+    "apps/web/proxy.ts": "0e4bafc9ff732123d8ff46e22daaa46b44d21de465c8cde09be9efdf66fc7aee",
     "packages/db/drizzle/meta/_journal.json": "e29f8cf5984d6bfcef855743f641c3e5d7c2d6a6f7e5a620c1712badf6e5d01e",
     "infra/gcp/release-contracts.json": "e7f6f2736b7bdafe6416be55e3181b17f97fb78242410d226a0d5863d4d801a8"
   },
@@ -80,7 +75,7 @@
     }
   },
   "agentWebSchemaCompatible": true,
-  "webApiRouteCount": 124,
+  "webApiRouteCount": 126,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {
       "methods": ["GET"],
@@ -453,6 +448,10 @@
     "apps/web/app/api/mobile/v1/security-reviews/route.ts": {
       "methods": ["GET"],
       "sha256": "82b3f14e5ca74baf8315c0d06d6b82e10497bbaa11f9b39ed162ef49b3a1fb4b"
+    },
+    "apps/web/app/api/mobile/v1/settings/daily-alert-limit/route.ts": {
+      "methods": ["GET", "PATCH"],
+      "sha256": "1f1420f501af255d34dd6f9d2f6f3ea7e17a76137a2da272fc235c16c93c45f3"
     },
     "apps/web/app/api/mobile/v1/settings/policies/[id]/route.ts": {
       "methods": ["DELETE", "POST"],

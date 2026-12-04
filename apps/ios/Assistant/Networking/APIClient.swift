@@ -249,6 +249,19 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         return try await perform(request, as: QuietHoursSettings.self)
     }
 
+    func dailyAlertLimit() async throws -> DailyAlertLimitSettings {
+        try await get("api/mobile/v1/settings/daily-alert-limit")
+    }
+
+    func updateDailyAlertLimit(_ cap: Int?) async throws -> DailyAlertLimitSettings {
+        var request = makeRequest(url: configuration.baseURL.appending(path: "api/mobile/v1/settings/daily-alert-limit"))
+        request.httpMethod = "PATCH"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // A nil value is an explicit JSON null and removes the saved limit.
+        request.httpBody = try JSONEncoder().encode(["ambientDailyCap": cap])
+        return try await perform(request, as: DailyAlertLimitSettings.self)
+    }
+
     func proactiveHealth() async throws -> NoticingHealth {
         try await get("api/mobile/v1/proactive-health")
     }

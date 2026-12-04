@@ -18,7 +18,7 @@ private struct FixtureArguments {
             values[key] = args[index + 1]
         }
         let scenes = ["approvals", "proactive", "household-calendar", "calendar-recovery", "calendar-race",
-                      "noticing-healthy", "noticing-attention", "noticing-unavailable"]
+                      "noticing-healthy", "noticing-attention", "noticing-unavailable", "noticing-cap"]
         guard let scene = values["--fixture-case"], scenes.contains(scene),
               let theme = values["--fixture-theme"], ["light", "dark"].contains(theme),
               let text = values["--fixture-text-size"], ["default", "AX1", "AX5"].contains(text),
@@ -62,6 +62,10 @@ private struct FixtureRoot: View {
                 TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                     Text(String(FixtureTransport.state.violations))
                         .font(.caption2).accessibilityIdentifier("fixture.transport.violations")
+                    if arguments.scene == "noticing-cap" {
+                        Text(String(FixtureTransport.state.dailyAlertCapReads))
+                            .font(.caption2).accessibilityIdentifier("fixture.daily-cap.reads")
+                    }
                 }
                 Text(String(registrations)).font(.caption2)
                     .accessibilityIdentifier("fixture.notifications.registrations")
@@ -71,6 +75,14 @@ private struct FixtureRoot: View {
                 } else if arguments.scene == "household-calendar", let model {
                     NavigationStack { GoogleCalendarConnectionView() }
                         .environment(model)
+                } else if arguments.scene == "noticing-cap", let model {
+                    NavigationStack {
+                        List {
+                            NavigationLink("Noticing") { NoticingHealthView() }
+                        }
+                        .navigationTitle("More")
+                    }
+                    .environment(model)
                 } else if arguments.scene.hasPrefix("noticing-"), let model {
                     NavigationStack { NoticingHealthView().environment(model) }
                 } else if arguments.isCalendar, let model, let defaults {
@@ -125,7 +137,8 @@ private struct FixtureRoot: View {
             FixtureTransport.state.install(
                 try JSONEncoder().encode(overview),
                 householdCalendar: arguments.scene == "household-calendar",
-                noticing: try noticingResponse()
+                noticing: try noticingResponse(),
+                dailyCapScenario: arguments.scene == "noticing-cap"
             )
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [FixtureTransport.self]
@@ -143,7 +156,7 @@ private struct FixtureRoot: View {
                     recordStore: FixtureCalendarRecords(), installationID: "synthetic-installation"),
                 captureCurrentPlace: { nil },
                 cardFormMobileSessionFactory: { _, _ in throw APIError.invalidResponse })
-            if arguments.scene == "household-calendar" {
+            if arguments.scene == "household-calendar" || arguments.scene == "noticing-cap" {
                 await model.refreshAll(reportFailure: false)
                 guard model.bootstrap?.identity.id == "synthetic-owner" else { throw APIError.invalidResponse }
             } else {
