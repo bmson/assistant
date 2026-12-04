@@ -203,6 +203,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             ...agent.config,
             EMAIL_INGEST_MODE: 'direct',
             GMAIL_SYNC_ENABLED: 'true',
+            SCHOOL_FORM_ISSUERS: [sender],
             ASSISTANT_MODULES: ['google'],
           },
           persistence,
@@ -311,13 +312,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
             item?.kind === 'school-form-deadline' &&
             item.sourceRefs.some(({ id }) => id === active.canonical.id),
         );
-        const oldProjection = active.row.dates.find(
-          (item) => item.kind === 'school-notice' && item.iso === cutoff.iso,
-        );
-        const settingsSaved = sql
-          ? await setPostgresSchoolDeadlinePreference(sql.db, ownerId, true)
-          : store && (await setFirestoreSchoolDeadlinePreference(store, ownerId, true));
-        expect(settingsSaved).toBe(true);
+        const oldProjection = Array.isArray(active.row.dates)
+          ? active.row.dates.find(
+              (item) => item?.kind === 'school-notice' && item.iso === cutoff.iso,
+            )
+          : undefined;
         expect(quoted.row).toMatchObject({ contentTrust: 'known', hasExternalOrUnknown: true });
         expect(untrusted.row.contentTrust).toBe('unknown');
 
@@ -367,6 +366,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
           nextRunAt: null,
         });
         expect(await repo.setOwnerEnabled(ownerId, schedule.id, true)).toBe(true);
+        const settingsSaved = sql
+          ? await setPostgresSchoolDeadlinePreference(sql.db, ownerId, true)
+          : store && (await setFirestoreSchoolDeadlinePreference(store, ownerId, true));
+        expect(settingsSaved).toBe(true);
+
         expect(await runDueSchedules(repo, zone, { now })).toEqual([]);
         now = new Date(scheduledAt);
         vi.setSystemTime(now);

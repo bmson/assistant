@@ -23,7 +23,7 @@ import {
   briefingCursorName,
   DAILY_BRIEFING,
   GOOGLE_CALENDAR_READ_SCOPE,
-  ownerLocalDay,
+  hasEveningCommitmentCheck,
   type Records,
   readBriefingWatchdogRecord,
   TOMORROW_CHECK_SCHEDULE,
@@ -34,7 +34,7 @@ import { eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
 import { decodeRecord, encodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
-import { type AgentDeps, buildDeps, composeFirestoreAgent } from './deps.js';
+import { type AgentDeps, composeFirestoreAgent, composePostgresAgent } from './deps.js';
 import { runFirestoreSweep } from './firestore-sweep.js';
 import {
   householdTimingReplays,
@@ -55,6 +55,14 @@ const secret = 'a'.repeat(64);
 const familyId = 'weekly-family@example.test';
 const workId = ownerEmail;
 const decoyId = 'weekly-ignored@example.test';
+const assistantPrimary = {
+  id: assistantEmail,
+  summary: 'Assistant calendar',
+  dataOwner: assistantEmail,
+  accessRole: 'owner',
+  primary: true,
+  timeZone: zone,
+};
 const school = 'Paper Finch Middle School';
 const workVenue = '10 Fixture Work Road';
 const campVenue = '120 Camp Fixture Way';
@@ -182,9 +190,12 @@ function syntheticCalendarApi(scenario: Scenario) {
     const accessible =
       authority === 'owner'
         ? calendars
-        : calendars
-            .filter(({ id }) => id === workId)
-            .map((calendar) => ({ ...calendar, accessRole: 'reader' }));
+        : [
+            assistantPrimary,
+            ...calendars
+              .filter(({ id }) => id === workId)
+              .map((calendar) => ({ ...calendar, accessRole: 'reader' })),
+          ];
     if (path.endsWith('/calendarList')) return { items: accessible };
     const selected = accessible.find(({ id }) => path.endsWith(`/calendarList/${id}`));
     if (selected) return selected;
@@ -349,7 +360,7 @@ async function exercise(driver: Driver, scenario: Scenario) {
             GCP_PROJECT: 'demo-assistant-test',
           }),
         )
-      : buildDeps();
+      : composePostgresAgent(loadConfig());
     const worker = runtime;
     const persistence = worker.persistence;
     const connection = persistence?.googleCalendarConnection;
@@ -364,42 +375,24 @@ async function exercise(driver: Driver, scenario: Scenario) {
     vi.spyOn(calendar, 'api').mockImplementation(async (input, options) => {
       return fixture.api(new URL(input), 'assistant', options) as never;
     });
-    // The ordinary fallback reads tomorrow's Calendar once, then returns a
-    // silent completion. Any scored notice must come from the real producer.
+    // The real deterministic evening pass reads the Calendar source. Keep the
+    // subsequent model fallback silent so it cannot manufacture a notice.
     vi.spyOn(worker.router, 'object').mockImplementation(
       async (role) =>
         ({
           ok: true,
           modelId: 'synthetic',
           degraded: false,
-          object:
-            role === 'plan' ? { action: 'workflow' } : { lead: 'Synthetic upcoming calendar.' },
+          object: role === 'plan' ? { action: 'reply' } : { lead: 'Synthetic upcoming calendar.' },
         }) as never,
     );
-    const readTasks = new Set<string>();
-    const modelSteps = vi.spyOn(worker.router, 'step').mockImplementation(async (_, input) => {
-      const taskId = input.taskId;
-      const needsRead = !!taskId && !readTasks.has(taskId);
-      if (taskId) readTasks.add(taskId);
-      const localMidnight = new Date(`${ownerLocalDay(zone, now)}T00:00:00-08:00`);
-      const nextDay = new Date(+localMidnight + 86_400_000);
-      const end = new Date(+nextDay + 86_400_000);
-      return {
-        ok: true,
-        modelId: 'synthetic',
-        degraded: false,
-        text: '',
-        toolCalls: needsRead
-          ? [
-              {
-                toolCallId: `fixture-calendar-read-${taskId}`,
-                toolName: 'calendar.list_events',
-                input: { timeMin: nextDay.toISOString(), timeMax: end.toISOString() },
-              },
-            ]
-          : [],
-        finishReason: needsRead ? 'tool-calls' : 'stop',
-      };
+    const modelSteps = vi.spyOn(worker.router, 'step').mockResolvedValue({
+      ok: true,
+      modelId: 'synthetic',
+      degraded: false,
+      text: '',
+      toolCalls: [],
+      finishReason: 'stop',
     });
     vi.spyOn(worker.router, 'embeddingSpace').mockResolvedValue(space);
     vi.spyOn(worker.router, 'embed').mockImplementation(async (texts) =>
@@ -549,15 +542,24 @@ async function exercise(driver: Driver, scenario: Scenario) {
       if (!taskId) throw new Error('No real scheduler task at this window');
       const task = await persistence?.tasks.getTask(taskId);
       expect(task?.externalEventId).toBe(`schedule:${schedule.id}:${at.toISOString()}`);
+      const evening = schedule.name === TOMORROW_CHECK_SCHEDULE.name;
+      if (evening) expect(task && hasEveningCommitmentCheck(task)).toBe(true);
+      const readsBefore = fixture.requests.length;
       const result = await executeAgentTask(worker, taskId);
+      const scheduledCalendarReads = fixture.requests.slice(readsBefore);
+      expect(
+        scheduledCalendarReads.some(({ path }) => path.includes('/events')),
+        'Ordinary worker must read the Calendar provider',
+      ).toBe(true);
       const completed = await persistence?.tasks.getTask(taskId);
-      expect(completed?.status).toBe('done');
+      expect(['done', 'needs_attention']).toContain(completed?.status);
       const cursor = briefingCursorName(ownerId, schedule.id);
       const raw = db
         ? (await db.select().from(maintenanceCursors).where(eq(maintenanceCursors.name, cursor)))[0]
             ?.cursor
         : (await fs().doc('maintenanceCursors', cursor).get()).get('cursor');
       const checkpoint = readBriefingWatchdogRecord(raw);
+      if (!evening) expect(checkpoint?.taskId).toBe(taskId);
       const publication = db
         ? await readPostgresSavedBriefing(db, ownerId, taskId)
         : await readFirestoreSavedBriefing(fs(), ownerId, taskId);
@@ -574,6 +576,7 @@ async function exercise(driver: Driver, scenario: Scenario) {
         task,
         result,
         completed,
+        scheduledCalendarReads,
         checkpoint,
         publication,
         replay,

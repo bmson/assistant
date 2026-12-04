@@ -580,7 +580,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
             current?.id === initial?.id,
           durableCard: message.id === published?.messageId,
           groundedCard: rsvpActionAvailable,
-          elapsedMinutes: (+message.createdAt - +receivedAt) / 60_000,
+          elapsedMinutes:
+            ((checkpoint?.outcome.kind === 'delivered' &&
+            checkpoint.outcome.messageId === message.id
+              ? checkpoint.recordedAtMs
+              : +message.createdAt) -
+              +receivedAt) /
+            60_000,
         }));
         const afterApproval = await restarted.approvals.listInbox(ownerId, { now });
         const initialPhone = phone.mock.calls.length;

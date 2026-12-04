@@ -29,6 +29,7 @@ import {
   PROACTIVE_AWARENESS_SCHEDULE,
   RENEWAL_DIGEST_MESSAGE_PART,
   RENEWAL_DIGEST_SCHEDULE,
+  renewalDigestMomentKey,
   renewalMomentKey,
 } from '@assistant/persistence';
 import { ToolRegistry } from '@assistant/tools/registry';
@@ -384,6 +385,7 @@ describe('monthly renewal digest through the scheduler', () => {
                   await store.collection('proactiveMoments').where('kind', '==', 'renewal').get()
                 ).docs.map((doc) => ({
                   key: doc.get('momentKey') as string,
+                  summary: doc.get('summary') as string,
                   at: doc.get('deliveredAt').toDate() as Date,
                   pinged: doc.get('pinged') as boolean,
                 }))
@@ -392,8 +394,9 @@ describe('monthly renewal digest through the scheduler', () => {
                     .select()
                     .from(proactiveMoments)
                     .where(eq(proactiveMoments.kind, 'renewal'))
-                ).map(({ momentKey, deliveredAt, pinged }) => ({
+                ).map(({ momentKey, deliveredAt, pinged, summary }) => ({
                   key: momentKey,
+                  summary,
                   at: deliveredAt,
                   pinged,
                 }));
@@ -433,21 +436,28 @@ describe('monthly renewal digest through the scheduler', () => {
               signal.renewalDate === '2026-12-30' &&
               signal.sourceRefs[0]?.id === storageSource?.id,
           );
+          const groupedKey = renewalDigestMomentKey(timeZone, new Date(renewalReplay.slot));
+          const findReceipt = (itemKey: string) =>
+            receipts.find(({ key, pinged, summary }) => {
+              if (pinged) return false;
+              if (key === itemKey) return true;
+              const prefix = 'renewal-items:v1:';
+              if (key !== groupedKey || !summary?.startsWith(prefix)) return false;
+              const keys: unknown = JSON.parse(summary.slice(prefix.length));
+              return Array.isArray(keys) && keys.includes(itemKey);
+            });
           const storageReceipt =
             storageSignal?.kind === 'renewal' && storageSource
-              ? receipts.find(
-                  ({ key, pinged }) =>
-                    !pinged &&
-                    key ===
-                      renewalMomentKey(agentId, {
-                        issuer,
-                        subscriptionReference: storageRef,
-                        renewalDate: '2026-12-30',
-                        signalId: storageSignal.id,
-                        sourceId: storageSource.id,
-                        providerMessageId: storageMail,
-                        revision: '',
-                      }),
+              ? findReceipt(
+                  renewalMomentKey(agentId, {
+                    issuer,
+                    subscriptionReference: storageRef,
+                    renewalDate: '2026-12-30',
+                    signalId: storageSignal.id,
+                    sourceId: storageSource.id,
+                    providerMessageId: storageMail,
+                    revision: '',
+                  }),
                 )
               : undefined;
           const domainSignal = activeSignals.find(
@@ -458,26 +468,23 @@ describe('monthly renewal digest through the scheduler', () => {
           );
           const domainReceipt =
             domainSignal && domainSource
-              ? receipts.find(
-                  ({ key, pinged }) =>
-                    !pinged &&
-                    key ===
-                      renewalMomentKey(agentId, {
-                        issuer,
-                        subscriptionReference: domainRef,
-                        renewalDate: null,
-                        priceChange: {
-                          effectiveDate: null,
-                          previousAmountMinor: 1200,
-                          newAmountMinor: 1500,
-                          currency: 'USD',
-                          cadence: 'year',
-                        },
-                        signalId: domainSignal.id,
-                        sourceId: domainSource.id,
-                        providerMessageId: domainMail,
-                        revision: '',
-                      }),
+              ? findReceipt(
+                  renewalMomentKey(agentId, {
+                    issuer,
+                    subscriptionReference: domainRef,
+                    renewalDate: null,
+                    priceChange: {
+                      effectiveDate: null,
+                      previousAmountMinor: 1200,
+                      newAmountMinor: 1500,
+                      currency: 'USD',
+                      cadence: 'year',
+                    },
+                    signalId: domainSignal.id,
+                    sourceId: domainSource.id,
+                    providerMessageId: domainMail,
+                    revision: '',
+                  }),
                 )
               : undefined;
           const current = saved.filter(({ taskId }) => taskId === first);
@@ -489,6 +496,8 @@ describe('monthly renewal digest through the scheduler', () => {
             reference: string,
             canonical: Awaited<ReturnType<typeof sourceFor>>,
             matchesFact: (text: string) => boolean,
+            signalId: string | undefined,
+            receipt: ReturnType<typeof findReceipt>,
           ): ReplayTick => {
             const attributed = current.filter(
               ({ text }) => text?.includes(reference) || text?.includes(link(mail)),
@@ -501,7 +510,24 @@ describe('monthly renewal digest through the scheduler', () => {
                 signals: attributed.map(({ parts, createdAt, text }) => ({
                   kind: 'renewal',
                   exactSource:
-                    canonical?.providerMessageId === mail && !!text?.includes(link(mail)),
+                    canonical?.providerMessageId === mail &&
+                    !!text?.includes(link(mail)) &&
+                    !!receipt &&
+                    +receipt.at === +createdAt &&
+                    (receipt.key !== groupedKey ||
+                      (Array.isArray(parts) &&
+                        parts.some(
+                          (part) =>
+                            part?.type === RENEWAL_DIGEST_MESSAGE_PART &&
+                            Array.isArray(part.data?.items) &&
+                            part.data.items.some(
+                              (item: Record<string, unknown>) =>
+                                item.signalId === signalId &&
+                                item.sourceId === canonical.id &&
+                                typeof item.revision === 'string' &&
+                                /^[a-f0-9]{64}$/u.test(item.revision),
+                            ),
+                        ))),
                   elapsedMinutes: (+createdAt - +new Date(renewalReplay.slot)) / 60_000,
                   durableCard: hasDigestPart(parts),
                   groundedCard: !!text?.includes(reference) && matchesFact(text),
@@ -517,6 +543,8 @@ describe('monthly renewal digest through the scheduler', () => {
             (text) =>
               text.includes('Stated price change: $12.00 USD to $15.00 USD per year') &&
               text.includes('Effective date not stated.'),
+            domainSignal?.id,
+            domainReceipt,
           );
           const storage = evidenceFor(
             renewalReplay.storage,
@@ -524,6 +552,8 @@ describe('monthly renewal digest through the scheduler', () => {
             storageRef,
             storageSource,
             (text) => text.includes('December 30, 2026'),
+            storageSignal?.id,
+            storageReceipt,
           );
           const foundIds = new Set([
             ...(domain.monthlyDigest?.messageIds ?? []),
@@ -623,6 +653,9 @@ describe('monthly renewal digest through the scheduler', () => {
                   resumedTaskId,
                   initialOutcome: initial.outcome,
                   resumedSameTask: resumedTaskId === first,
+                  retryPreservedIfSleeping:
+                    initial.outcome !== 'sleeping' || resumedTaskId === first,
+                  ledgerReadback: JSON.stringify(receipts),
                   firstAttemptMessageCount: firstMessages.length,
                   firstAttemptReceiptCount: firstReceipts.length,
                   firstAttemptReceiptKey: firstReceipts[0]?.key ?? null,
