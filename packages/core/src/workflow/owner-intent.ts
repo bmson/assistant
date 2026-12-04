@@ -955,7 +955,10 @@ export function extractOwnerIntent(input: {
   const authored = split.authored;
   const scopes = scopesFor(authored);
   const aliases = contactAliasChatTool(authored);
-  if (aliases === 'contacts.aliases' && !scopes.includes('private_read'))
+  if (
+    (aliases === 'contacts.aliases' || aliases === 'contacts.details') &&
+    !scopes.includes('private_read')
+  )
     scopes.push('private_read');
   if (
     (occasionMutationTool(authored) ||

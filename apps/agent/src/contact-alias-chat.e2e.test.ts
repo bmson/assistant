@@ -412,6 +412,134 @@ describe.each(['postgres', 'firestore'] as const)(
 
           const replacement = await change(replaceText, aliases);
           const clear = await change(clearText, []);
+
+          const personId = await owner.add('Mira Birch', ['M. Birch']);
+          const prior = await owner.read(personId);
+          async function identityEdit(
+            text: string,
+            args: { subject: string; newName?: string; relationship?: string },
+            expected: { name: string; relationship: string; aliases: string[] },
+          ) {
+            const turn = await owner.queue(text, args);
+            expect((await turn.run()).outcome).toBe('parked');
+            const confirmation = await turn.confirmation();
+            if (!confirmation?.approvalId) throw new Error('Missing People confirmation');
+            expect(confirmation.summary).toContain(args.subject);
+            expect(
+              (await owner.resolve(confirmation.approvalId, 'approved', other.agentId)).ok,
+            ).toBe(false);
+            expect((await owner.resolve(confirmation.approvalId, 'approved')).ok).toBe(true);
+            await turn.due();
+
+            const load = owner.persistence.toolExecution.load.bind(owner.persistence.toolExecution);
+            const interrupt = vi
+              .spyOn(owner.persistence.toolExecution, 'load')
+              .mockImplementation(async (...loadArgs) => {
+                const loaded = await load(...loadArgs);
+                if (loaded?.task.id === turn.taskId && loaded.toolCall.status === 'succeeded')
+                  throw new Error('synthetic stop after contact edit');
+                return loaded;
+              });
+            try {
+              expect(await turn.run()).toMatchObject({
+                outcome: 'failed',
+                detail: expect.stringContaining('synthetic stop after contact edit'),
+              });
+            } finally {
+              interrupt.mockRestore();
+            }
+            const committed = (await turn.receipts())[0];
+            const requestedFields =
+              args.newName === undefined
+                ? { relationship: args.relationship }
+                : { newName: args.newName };
+            expect(committed).toMatchObject({
+              args: {
+                _approvedContact: {
+                  agentId: owner.agentId,
+                  contactId: personId,
+                  name: args.subject,
+                  expectedVersion: expect.any(String),
+                  ...requestedFields,
+                },
+              },
+              result: { ok: true, outcome: 'updated', contact: { id: personId, ...expected } },
+            });
+            const canonical = await owner.read(personId);
+            expect(canonical).toEqual({ ...prior, ...expected, updatedAt: canonical?.updatedAt });
+            await turn.due();
+            expect((await turn.run()).outcome).toBe('done');
+            const resumed = await turn.receipts();
+            expect(resumed).toEqual([committed]);
+            expect(await owner.read(personId)).toEqual(canonical);
+            expect(await turn.reply()).toContain(
+              args.newName
+                ? `Renamed ${args.subject} to ${args.newName}`
+                : args.relationship
+                  ? `is ${args.relationship}`
+                  : 'is unset',
+            );
+            const fresh = await owner.queue(
+              `Show saved details for ${expected.name}.`,
+              { subject: expected.name },
+              'contacts.details',
+            );
+            expect((await fresh.run()).outcome).toBe('done');
+            expect(fresh.conversationId).not.toBe(turn.conversationId);
+            const lookup = (await fresh.receipts())[0];
+            const reply = await fresh.reply();
+            expect(lookup?.result).toEqual({
+              outcome: 'found',
+              contact: { id: personId, ...expected },
+            });
+            expect(reply).toBe(
+              `Saved in People as ${expected.name}. The saved relationship label for ${expected.name} is ${expected.relationship || 'unset'}.`,
+            );
+            return { confirmation, committed, resumed, canonical, fresh: { reply, lookup } };
+          }
+
+          const renamed = await identityEdit(
+            'Rename my saved contact Mira Birch to Mira Alder.',
+            { subject: 'Mira Birch', newName: 'Mira Alder' },
+            { name: 'Mira Alder', relationship: label, aliases: ['M. Birch', 'Mira Birch'] },
+          );
+          const labelSet = await identityEdit(
+            'Set my saved contact Mira Alder’s relationship label to reading partner.',
+            { subject: 'Mira Alder', relationship: 'reading partner' },
+            {
+              name: 'Mira Alder',
+              relationship: 'reading partner',
+              aliases: ['M. Birch', 'Mira Birch'],
+            },
+          );
+          const labelClear = await identityEdit(
+            'Clear my saved contact Mira Alder’s relationship label.',
+            { subject: 'Mira Alder', relationship: '' },
+            { name: 'Mira Alder', relationship: '', aliases: ['M. Birch', 'Mira Birch'] },
+          );
+
+          const staleLabel = await owner.queue(
+            'Set my saved contact Mira Alder’s relationship label to reading partner.',
+            { subject: 'Mira Alder', relationship: 'reading partner' },
+          );
+          expect((await staleLabel.run()).outcome).toBe('parked');
+          const labelApproval = await staleLabel.confirmation();
+          if (!labelApproval?.approvalId)
+            throw new Error('Missing relationship label confirmation');
+          await owner.changeRevision(personId);
+          const newerContact = await owner.read(personId);
+          expect((await owner.resolve(labelApproval.approvalId, 'approved')).ok).toBe(true);
+          await staleLabel.due();
+          expect((await staleLabel.run()).outcome).toBe('done');
+          const staleLabelReceipt = (await staleLabel.receipts())[0];
+          expect(staleLabelReceipt?.result).toMatchObject({ ok: false, outcome: 'stale_target' });
+          expect(await owner.read(personId)).toEqual(newerContact);
+
+          console.info(
+            'F1_CONTACT_IDENTITY_EVIDENCE',
+            JSON.stringify({ driver, prior, renamed, labelSet, labelClear, staleLabelReceipt }),
+          );
+
           expect(await owner.read(adjacentId)).toEqual(before.adjacent);
           expect(await other.read(foreignId)).toEqual(before.foreign);
           const foreign = await other.queue(readText, { subject }, 'contacts.aliases');
