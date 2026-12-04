@@ -12,6 +12,7 @@ import type {
   DocumentExtractionRepository,
   EmailThreadHeadReader,
   ExecutionPersistence,
+  HouseholdCalendarConsumerLink,
   ImportJobRepository,
   ReminderEventDependency,
 } from '@assistant/persistence';
@@ -108,6 +109,7 @@ export type CodeJobName =
   | 'reminder.notify'
   | 'briefing.compose'
   | 'renewal.digest'
+  | 'weekly-review.compose'
   | 'memory.consolidate'
   | 'memory.sweep_loops'
   | 'memory.graph_sync'
@@ -135,6 +137,7 @@ const CODE_JOBS: ReadonlySet<string> = new Set([
   'reminder.notify',
   'briefing.compose',
   'renewal.digest',
+  'weekly-review.compose',
   'memory.consolidate',
   'memory.sweep_loops',
   'memory.graph_sync',
@@ -187,6 +190,7 @@ const FIRESTORE_PORTABLE_CODE_JOBS: ReadonlySet<string> = new Set([
   'memory.graph_sync',
   'briefing.compose',
   'renewal.digest',
+  'weekly-review.compose',
   'chat.segment',
   'ambient.refresh',
   'health.monitor',
@@ -268,6 +272,7 @@ export async function runCodeJob(
     thanksgivingPackSources?: ThanksgivingPackSources;
     outdoorCalendarReader?: OutdoorCalendarReader;
     outdoorVenue?: OutdoorVenueDependencies;
+    householdCalendarLink?: HouseholdCalendarConsumerLink;
     householdAgendaReader?: BriefingHouseholdAgendaReader;
     householdHandoffReader?: HouseholdHandoffReader;
     calendarEventReader?: CalendarEventReader;
@@ -288,6 +293,7 @@ export async function runCodeJob(
     heartbeat?: () => Promise<void>;
     repairRepositoryReader?: RepairRepositoryReader;
     renewalDigestJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
+    weeklyReviewJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
     /**
      * Supplied by the composition root: returns a completion summary when the
      * module owning this job is not installed. A job queued before its module
@@ -640,6 +646,11 @@ export async function runCodeJob(
       return deps.renewalDigestJob
         ? deps.renewalDigestJob(task)
         : { done: true, summary: 'Renewal digest unavailable' };
+    }
+    case 'weekly-review.compose': {
+      await deps.heartbeat?.();
+      if (!deps.weeklyReviewJob) throw new Error('Weekly review job is unavailable');
+      return deps.weeklyReviewJob(task);
     }
     case 'briefing.compose': {
       await deps.heartbeat?.();

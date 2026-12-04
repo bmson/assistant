@@ -1044,6 +1044,34 @@
       "when": 1795717725181,
       "tag": "0148_google_household_attribution",
       "breakpoints": true
+    },
+    {
+      "idx": 149,
+      "version": "7",
+      "when": 1795719075266,
+      "tag": "0149_household_calendar_consents",
+      "breakpoints": true
+    },
+    {
+      "idx": 150,
+      "version": "7",
+      "when": 1795720739402,
+      "tag": "0150_school_rhythms",
+      "breakpoints": true
+    },
+    {
+      "idx": 151,
+      "version": "7",
+      "when": 1795748687154,
+      "tag": "0151_commitment_digest_mentions",
+      "breakpoints": true
+    },
+    {
+      "idx": 152,
+      "version": "7",
+      "when": 1795749565065,
+      "tag": "0152_weekly_care_plans",
+      "breakpoints": true
     }
   ]
 }

@@ -4,6 +4,7 @@ import {
   EmailObserverEffectFenceRejectedError,
   notificationDashboardMessageId,
   recallSurfaceRefs,
+  WeeklyCarePlanChanged,
 } from '@assistant/persistence';
 import { and, eq, sql } from 'drizzle-orm';
 import { postgresApplicationConfirmationNoticeIsCurrent } from './application-confirmation-notice-fence.js';
@@ -16,6 +17,7 @@ import {
   notificationOutbox,
   recallSurfaces,
 } from './schema.js';
+import { postgresWeeklyCareCurrent } from './weekly-care-plans.js';
 
 export function createPostgresMessageRepository(db: Db): MessageRepository {
   return {
@@ -103,9 +105,26 @@ export function createPostgresMessageRepository(db: Db): MessageRepository {
           )
             throw new EmailObserverEffectFenceRejectedError();
         }
+        if (input.weeklyCareFences?.length) {
+          const [parent] = await tx
+            .select({ agentId: conversations.agentId })
+            .from(conversations)
+            .where(eq(conversations.id, input.conversationId));
+          if (!parent || input.role !== 'assistant' || input.origin !== 'assistant')
+            throw new WeeklyCarePlanChanged();
+          await lockPostgresPrivacyObservationFence(tx as unknown as Db, parent.agentId);
+          for (const binding of input.weeklyCareFences) {
+            if (
+              binding.ownerId !== parent.agentId ||
+              !(await postgresWeeklyCareCurrent(tx as unknown as Db, binding, new Date()))
+            )
+              throw new WeeklyCarePlanChanged();
+          }
+        }
         const {
           notificationOutboxFence: _notificationOutboxFence,
           applicationConfirmationNoticeFence: _applicationConfirmationNoticeFence,
+          weeklyCareFences: _weeklyCareFences,
           ...messageInput
         } = input;
         const refs = input.role === 'assistant' ? recallSurfaceRefs(input.parts) : [];

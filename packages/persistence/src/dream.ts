@@ -1,4 +1,31 @@
+import { createHash } from 'node:crypto';
 import type { GroundedBill, GroundedBillWindow } from './grounded-bill.js';
+import type { Records } from './records.js';
+
+export function dreamPromiseNoteId(agentId: string, day: string): string {
+  const hex = createHash('sha256')
+    .update(JSON.stringify(['dream-promise', agentId, day]))
+    .digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+export function dreamPromiseNomination(
+  note: Records['dreamNotes'] | undefined,
+  agentId: string,
+  day: string,
+  now: Date,
+): string | null {
+  const revision = note?.refIds?.[0];
+  return note?.id === dreamPromiseNoteId(agentId, day) &&
+    note.agentId === agentId &&
+    note.kind === 'anticipation' &&
+    note.expiresAt instanceof Date &&
+    note.expiresAt > now &&
+    typeof revision === 'string' &&
+    /^[0-9a-f]{64}$/.test(revision)
+    ? revision
+    : null;
+}
 
 /** An owner-facing overnight observation, kept for a week of inspection. */
 export interface NewDreamNote {
@@ -41,6 +68,7 @@ export interface DreamRepository {
     window: GroundedBillWindow,
   ): Promise<GroundedBill | null>;
   billNomination(agentId: string, window: GroundedBillWindow): Promise<GroundedBill | null>;
+  promiseNomination(agentId: string, day: string, now: Date): Promise<string | null>;
   /** Record the night's notes once per dream task, so a retried run converges. */
   addNotes(agentId: string, taskId: string, notes: NewDreamNote[]): Promise<void>;
 }

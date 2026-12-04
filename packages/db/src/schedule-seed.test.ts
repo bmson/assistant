@@ -32,6 +32,21 @@ describe('schedule seed ownership', () => {
     ).toMatchObject({ kind: 'update', seedTemplateRevision: 2 });
   });
 
+  it('treats the school-form owner setting separately from the seeded job definition', () => {
+    const current = {
+      cron: desired.definition.cron,
+      taskTemplate: { ...desired.definition.taskTemplate, schoolDeadlineRevision: 'owner-setting' },
+      seedTemplateKey: desired.key,
+      seedTemplateRevision: desired.revision,
+      seedDefinition: desired.definition,
+      seedReviewRequired: false,
+    };
+    expect(decideScheduleSeed(current, desired)).toEqual({ kind: 'keep' });
+    expect(decideScheduleSeed(current, { ...desired, revision: 3 })).toMatchObject({
+      kind: 'update',
+    });
+  });
+
   it('preserves owner cadence/instructions and paused state by requiring review', () => {
     expect(
       decideScheduleSeed(

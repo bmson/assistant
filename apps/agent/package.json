@@ -7,6 +7,7 @@
     "build": "esbuild src/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/index.mjs --external:unpdf --external:@google-cloud/firestore --sourcemap --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.mjs",
+    "reconcile:school-deadlines": "tsx src/reconcile-school-deadlines.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

@@ -101,6 +101,7 @@ export * from './graph-recall.js';
 export * from './grounded-bill.js';
 export * from './history-recall.js';
 export * from './home-weather.js';
+export * from './household-calendar-consent.js';
 export * from './household-handoff.js';
 export * from './import-jobs.js';
 export * from './import-overview.js';
@@ -111,6 +112,7 @@ export {
   invitationReplyStatus,
   singleInvitationAddress,
 } from './invitation-email.js';
+export * from './invitation-reminder.js';
 export {
   type InvitationResponseCheckpoint,
   type InvitationResponseReadback,
@@ -198,12 +200,16 @@ export * from './research-assignment-repository.js';
 export * from './saved-places.js';
 export * from './schedule-retirement.js';
 export * from './schedules.js';
+export * from './school-deadline-reconciliation.js';
+export * from './school-deadline-reminder.js';
 export {
   admittedSchoolDeadlineDate,
   planSchoolDeadlineAdmission,
   prepareSchoolDeadline,
   type SchoolDeadlineSignal,
 } from './school-form-deadline.js';
+export * from './school-rhythm.js';
+export { extractSchoolFormDeadline } from './school-form-extraction.js';
 export * from './security-incidents.js';
 export * from './self-improvement.js';
 export * from './self-maintenance.js';
@@ -232,6 +238,8 @@ export * from './voice-context.js';
 export * from './voice-profile.js';
 export * from './voice-purge.js';
 export * from './watches.js';
+export * from './weekly-care-plan.js';
+export * from './weekly-review.js';
 export * from './workspace-anomalies.js';
 export * from './workspace-capabilities.js';
 export * from './workspace-files.js';

@@ -10,6 +10,7 @@ import {
 import type { Records } from './records.js';
 import { extractRenewalEvidence, renewalEvidenceFields } from './renewal-email.js';
 import { extractDeliveryEmailEvidence } from './rescheduled-delivery.js';
+import type { SchoolDeadlineCandidate } from './school-deadline-reminder.js';
 import {
   type SchoolDeadlineSignal,
   schoolDeadlineFields,
@@ -45,6 +46,11 @@ export type DeliverySignal = SignalFields & {
   replaces: string | null;
 };
 
+type LegacySchoolDeadlineSignal = SignalFields & {
+  kind: 'legacy-school-form-deadline';
+  cutoffDate: string;
+  ingestId: string;
+};
 const renewalSignalFields = {
   kind: z.literal('renewal'),
   issuer: z.string().min(1).max(320),
@@ -58,7 +64,8 @@ export type Signal =
   | DeliverySignal
   | InvitationSignal
   | RenewalSignal
-  | SchoolDeadlineSignal;
+  | SchoolDeadlineSignal
+  | LegacySchoolDeadlineSignal;
 
 const signalId = z.string().regex(/^[a-f0-9]{64}$/);
 const signalInstant = z.string().datetime({ precision: 3 });
@@ -95,6 +102,11 @@ const storedSignal = z.discriminatedUnion('kind', [
   signalFields.extend(invitationSignalFields),
   signalFields.extend(renewalSignalFields),
   signalFields.extend(schoolDeadlineFields),
+  signalFields.extend({
+    kind: z.literal('legacy-school-form-deadline'),
+    cutoffDate: z.iso.date(),
+    ingestId: z.string().min(1),
+  }),
 ]);
 
 export function parseSignal(value: unknown): Signal {
@@ -104,11 +116,13 @@ export function parseSignal(value: unknown): Signal {
       ? invitationSignalId(signal)
       : signal.kind === 'school-form-deadline'
         ? schoolDeadlineId(signal)
-        : signal.kind === 'delivery'
-          ? deliverySignalId(signal)
-          : signal.kind === 'renewal'
-            ? renewalSignalId(signal)
-            : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
+        : signal.kind === 'legacy-school-form-deadline'
+          ? legacySchoolDeadlineId(signal)
+          : signal.kind === 'delivery'
+            ? deliverySignalId(signal)
+            : signal.kind === 'renewal'
+              ? renewalSignalId(signal)
+              : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
   if (
     signal.id !== expectedId ||
     JSON.stringify(signal.subjectPersonIds) !==
@@ -119,6 +133,11 @@ export function parseSignal(value: unknown): Signal {
     (signal.kind === 'renewal' && !validRenewalSignal(signal)) ||
     (signal.kind === 'invitation' && !validInvitationSignal(signal)) ||
     (signal.kind === 'school-form-deadline' && !validSchoolDeadline(signal)) ||
+    (signal.kind === 'legacy-school-form-deadline' &&
+      (signal.at !== deliveryDayKey(signal.cutoffDate) ||
+        signal.validTo !== null ||
+        signal.subjectPersonIds.length !== 1 ||
+        signal.subjectPersonIds[0] !== signal.agentId)) ||
     (signal.kind === 'delivery' &&
       (signal.at !== deliveryDayKey(signal.deliveryDate) ||
         signal.previousDeliveryDate === signal.deliveryDate ||
@@ -289,6 +308,32 @@ export function deliveryShipmentIdentity(
   shipmentReference: string,
 ): string {
   return signalHash([agentId, fromEmail.toLowerCase(), shipmentReference]);
+}
+
+function legacySchoolDeadlineId(signal: LegacySchoolDeadlineSignal) {
+  return signalHash([signal.agentId, signal.kind, signal.sourceRefs[0].id, signal.cutoffDate]);
+}
+
+export function schoolDeadlineSignalFromCandidate(
+  ownerId: string,
+  candidate: SchoolDeadlineCandidate,
+) {
+  const signal: LegacySchoolDeadlineSignal = {
+    id: '',
+    version: 1,
+    agentId: ownerId,
+    kind: 'legacy-school-form-deadline',
+    subjectPersonIds: [ownerId],
+    sourceRefs: [{ kind: 'email', id: candidate.messageId }],
+    ingestId: candidate.ingestId,
+    cutoffDate: candidate.cutoff.iso,
+    // This is a civil-date index key. The source supplies no cutoff time.
+    at: deliveryDayKey(candidate.cutoff.iso),
+    validFrom: candidate.receivedAt.toISOString(),
+    validTo: null,
+    supersededBy: null,
+  };
+  return { ...signal, id: legacySchoolDeadlineId(signal) };
 }
 
 export function deliverySignalId(signal: DeliverySignal): string {
