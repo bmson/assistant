@@ -16,6 +16,7 @@ export {
 export {
   lockPostgresBirthdayGiftPreferences,
   readPostgresBirthdayGift,
+  readPostgresBirthdayGiftForPlan,
 } from './birthday-gift-idea.js';
 export { readPostgresBriefingHealth, readPostgresSavedBriefing } from './briefing-watchdog.js';
 export { resumePostgresBudgetWakes, updatePostgresBudgetCaps } from './budget-caps-repository.js';
@@ -51,6 +52,8 @@ export { createPostgresExecutionJobRepository } from './execution-jobs-repositor
 export { createPostgresExecutionPersistence } from './execution-repository.js';
 export { createPostgresFamilyOccasionWriter } from './family-occasion-review.js';
 export { createPostgresGeneratedCardRepository } from './generated-card-repository.js';
+export { readPostgresGiftArrivalSource } from './gift-arrival-source.js';
+export { readPostgresGiftThankYou } from './gift-thank-you.js';
 export { createPostgresGoalRuntimeRepository } from './goal-runtime-repository.js';
 export * from './google-calendar-connection-repository.js';
 export {

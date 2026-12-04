@@ -23,6 +23,7 @@ import {
   postgresSchoolPickupCurrent,
   proactiveMoments,
   readPostgresBirthdayGift,
+  readPostgresGiftThankYou,
   readPostgresGroundedBillNomination,
   readPostgresInvitationReminder,
   readPostgresSavedBriefing,
@@ -47,6 +48,8 @@ import type {
 import {
   alreadyPublishedEveningFindings,
   birthdayGiftPart,
+  birthdayGiftPlanProposal,
+  birthdayGiftPlanSuggestionPart,
   birthdayGiftReceipt,
   briefingDeliveryFromSource,
   briefingMessageKey,
@@ -60,6 +63,9 @@ import {
   eveningWeatherMomentKey,
   eveningWeatherScheduleIsCurrent,
   giftLocalDay,
+  giftThankYouIsDue,
+  giftThankYouPart,
+  giftThankYouReceiptKeys,
   groundedBillMorning,
   householdHandoffAction,
   householdHandoffNoticePart,
@@ -778,7 +784,8 @@ export async function postOwnerNoticeWithDecisionFence(
   const db = store as Db;
   const publication = db.transaction<OwnerNoticeDecisionFenceResult>(async (tx) => {
     const gift = input.birthdayGift;
-    if (gift) await lockPostgresBirthdayGiftPreferences(tx);
+    const thanks = input.giftThankYou;
+    if (gift || thanks) await lockPostgresBirthdayGiftPreferences(tx);
     const currentFence = await lockPostgresPrivacyObservationFence(tx, input.agentId);
     if (currentFence !== input.observationFence)
       throw new Error('Privacy erasure changed during owner notice composition');
@@ -1270,6 +1277,9 @@ export async function postOwnerNoticeWithDecisionFence(
       if (!(await postgresSchoolPickupCurrent(tx as unknown as Db, input.agentId, source)))
         inactiveSchoolChildIds.push(source.childId);
     }
+    const verifiedThanks = thanks
+      ? await readPostgresGiftThankYou(tx, input.agentId, new Date(), thanks)
+      : null;
     const publicationNow = new Date();
     const inactiveSchool =
       school && schoolEvidence
@@ -1279,6 +1289,9 @@ export async function postOwnerNoticeWithDecisionFence(
       if (deliveredSchool.some(({ key }) => key === schoolDeadlineMomentKey(item, school?.slot)))
         inactiveSchool.push(item.ingestId);
     }
+    const inactiveGiftThankYou =
+      thanks &&
+      (!verifiedThanks || !giftThankYouIsDue(thanks, publicationNow, verifiedThanks.timeZone));
     const inactiveBirthdayGift =
       gift && (!verifiedGift || !sameBirthdayGift(verifiedGift.reference, gift));
     for (const source of schoolPickups) {
@@ -1306,13 +1319,15 @@ export async function postOwnerNoticeWithDecisionFence(
       inactiveMorningCommitmentIds.length ||
       inactiveBirthdayGift ||
       inactiveGroundedBill ||
-      inactiveInvitationReminderKeys.length
+      inactiveInvitationReminderKeys.length ||
+      inactiveGiftThankYou
     )
       return {
         status: 'stale',
         ...(inactiveSchoolChildIds.length ? { inactiveSchoolChildIds } : {}),
         ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
         ...(inactiveInvitationReminderKeys.length ? { inactiveInvitationReminderKeys } : {}),
+        ...(inactiveGiftThankYou ? { inactiveGiftThankYou: true } : {}),
         inactiveSuggestionSourceRefs,
         inactiveSchoolDeadlineIds: inactiveSchool,
         inactiveSecurityIncidents,
@@ -1337,6 +1352,16 @@ export async function postOwnerNoticeWithDecisionFence(
             origin: 'household_handoff',
             expiresAt: handoff.deadline,
           })
+          .onConflictDoNothing({ target: [suggestions.agentId, suggestions.sourceRef] })
+          .returning({ id: suggestions.id })
+      : [];
+    const giftProposal = gift
+      ? birthdayGiftPlanProposal(input.agentId, gift, publicationNow)
+      : null;
+    const [createdGiftProposal] = giftProposal
+      ? await tx
+          .insert(suggestions)
+          .values({ agentId: input.agentId, conversationId, ...giftProposal })
           .onConflictDoNothing({ target: [suggestions.agentId, suggestions.sourceRef] })
           .returning({ id: suggestions.id })
       : [];
@@ -1366,8 +1391,11 @@ export async function postOwnerNoticeWithDecisionFence(
       nextCivilDay(ownerLocalDay(input.evening.timeZone, writeAt)) !== input.evening.tomorrow
         ? input.evening.delivery.momentKey
         : null;
+    const thanksExpired =
+      thanks && verifiedThanks && !giftThankYouIsDue(thanks, writeAt, verifiedThanks.timeZone);
     if (
       giftExpired ||
+      thanksExpired ||
       expiredInvitationKeys.length ||
       expiredEveningDelivery ||
       expiredSchoolIds.length
@@ -1377,6 +1405,7 @@ export async function postOwnerNoticeWithDecisionFence(
         inactiveSuggestionSourceRefs: [],
         inactiveSecurityIncidents: [],
         ...(expiredSchoolIds.length ? { inactiveSchoolChildIds: expiredSchoolIds } : {}),
+        ...(thanksExpired ? { inactiveGiftThankYou: true } : {}),
         ...(giftExpired ? { inactiveBirthdayGift: true } : {}),
         ...(expiredEveningDelivery ? { inactiveDeliveryKeys: [expiredEveningDelivery] } : {}),
         ...(expiredInvitationKeys.length
@@ -1397,6 +1426,10 @@ export async function postOwnerNoticeWithDecisionFence(
         { type: 'text', text: input.text },
         ...(input.extraParts ?? []),
         ...(gift ? [birthdayGiftPart(gift)] : []),
+        ...(giftProposal && createdGiftProposal
+          ? [birthdayGiftPlanSuggestionPart(createdGiftProposal.id, giftProposal)]
+          : []),
+        ...(thanks ? [giftThankYouPart(thanks)] : []),
         ...(handoff && createdHandoff
           ? [householdHandoffNoticePart(handoff, createdHandoff.id)]
           : []),
@@ -1421,6 +1454,14 @@ export async function postOwnerNoticeWithDecisionFence(
         })),
       );
     }
+    if (thanks)
+      await tx.insert(maintenanceCursors).values(
+        giftThankYouReceiptKeys(input.agentId, thanks).map((name) => ({
+          name,
+          cursor: message.id,
+          updatedAt: writeAt,
+        })),
+      );
     for (const candidate of securityIncidentsToCheck) {
       const accepted = await tx
         .update(securityIncidentAttention)

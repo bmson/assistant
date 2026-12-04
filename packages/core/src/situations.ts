@@ -5,10 +5,15 @@ import {
   emailBookingOccurrences,
   generatedCardRevisions,
   generatedCards,
+  readPostgresBirthdayGiftForPlan,
   situationPacks,
   situationPreviews,
 } from '@assistant/db';
-import type { PulseBookingSourceFence } from '@assistant/persistence';
+import {
+  birthdayGiftPlanContents,
+  birthdayGiftPlanTitle,
+  type PulseBookingSourceFence,
+} from '@assistant/persistence';
 import { and, desc, eq, gt, isNull, or } from 'drizzle-orm';
 import { isSensitiveCardFact, publicCardText } from './card-privacy.js';
 import { GenerativeCardSpecV1Schema } from './generative-card.js';
@@ -180,7 +185,11 @@ export async function commandSituationPack(
   db: Db,
   agentId: string,
   input: unknown,
-  options: { ownerConfirmed?: boolean; bookingSource?: PulseBookingSourceFence } = {},
+  options: {
+    ownerConfirmed?: boolean;
+    bookingSource?: PulseBookingSourceFence;
+    birthdayGiftTaskId?: string;
+  } = {},
 ): Promise<SituationResult> {
   const parsed = PackCommandSchema.safeParse(input);
   if (!parsed.success)
@@ -214,13 +223,33 @@ export async function commandSituationPack(
               error: 'This trip changed. Review the current booking before making a plan.',
             };
         }
+        let title = command.title;
+        let notes = command.initialNotes;
+        if (command.creationKey.startsWith('birthday-gift-plan:')) {
+          const gift =
+            options.birthdayGiftTaskId && title === birthdayGiftPlanTitle && !notes?.length
+              ? await readPostgresBirthdayGiftForPlan(
+                  tx,
+                  agentId,
+                  command.creationKey,
+                  options.birthdayGiftTaskId,
+                )
+              : null;
+          if (!gift)
+            return {
+              ok: false,
+              error:
+                'The confirmed birthday or gift preference is no longer available for this proposal.',
+            };
+          ({ title, notes } = birthdayGiftPlanContents(gift));
+        }
         const [row] = await tx
           .insert(situationPacks)
           .values({
             agentId,
-            title: command.title,
+            title,
             creationKey: command.creationKey,
-            data: initialSituationPackData(command.initialNotes),
+            data: initialSituationPackData(notes),
           })
           .onConflictDoNothing()
           .returning();
