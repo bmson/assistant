@@ -15,6 +15,7 @@ import {
   briefingDeliveryFromSource,
   briefingMessageKey,
   commitmentDueMomentKey,
+  eveningDelivery,
   eveningPublicationIsCurrent,
   eveningPublicationKey,
   eveningScheduleIsCurrent,
@@ -24,14 +25,16 @@ import {
   householdHandoffAction,
   householdHandoffNoticePart,
   householdHandoffPublicationCurrent,
-  inactiveSchoolDeadlineIds,
   INVITATION_REMINDER_LIMIT,
+  inactiveSchoolDeadlineIds,
   invitationReminderReceiptId,
   invitationReminderWindowOpen,
   matchesApplicationConfirmationNoticeLineage,
   matchesPreparedEmailObserverClaim,
   morningCommitmentIsCurrent,
   morningCommitmentSourceIds,
+  nextCivilDay,
+  ownerLocalDay,
   parseSignal,
   sameBirthdayGift,
   sameBriefingDelivery,
@@ -524,9 +527,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         if (saved) return { status: 'posted', ...saved, replayed: true };
       }
 
-      const eveningKey =
-        input.evening &&
-        eveningPublicationKey(this.agentId, input.evening.tomorrow, input.evening.calendar);
+      const eveningKey = input.evening && eveningPublicationKey(this.agentId, input.evening);
       if (input.evening && eveningKey) {
         const saved = await tx.get(this.store.doc('messages', eveningKey));
         if (saved.exists) {
@@ -676,21 +677,38 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       }
       const inactiveDeliveryKeys: string[] = [];
       const deliveryMoments: Records['proactiveMoments'][] = [];
-      for (const delivery of input.deliveries ?? []) {
+      const deliveries = (input.deliveries ?? []).map((delivery) => ({
+        delivery,
+        isEvening: false,
+      }));
+      if (input.evening?.delivery)
+        deliveries.push({ delivery: input.evening.delivery, isEvening: true });
+      for (const { delivery, isEvening } of deliveries) {
         const { momentKey } = delivery;
         const id = proactiveMomentDocumentId(this.agentId, momentKey);
         const [signal, source, existing] = await Promise.all([
           tx.get(this.store.doc('signals', delivery.signalId)),
           tx.get(this.store.doc('emailIngest', delivery.ingestId)),
-          tx.get(this.store.doc('proactiveMoments', id)),
+          isEvening ? null : tx.get(this.store.doc('proactiveMoments', id)),
         ]);
         const currentSignal = signal.exists ? parseSignal(decodeRecord(signal.data())) : null;
         const ingest = source.exists ? decodeRecord<Records['emailIngest']>(source.data()) : null;
-        if (existing.exists || !currentSignal || !ingest) {
+        if (
+          existing?.exists ||
+          !currentSignal ||
+          !ingest ||
+          (isEvening && !eveningDelivery(delivery, input.evening?.tomorrow ?? ''))
+        ) {
           inactiveDeliveryKeys.push(momentKey);
           continue;
         }
-        const text = await readFirestoreDeliveryText(this.store, this.agentId, ingest, tx);
+        const text = await readFirestoreDeliveryText(
+          this.store,
+          this.agentId,
+          ingest,
+          tx,
+          isEvening,
+        );
         if (
           text === null ||
           !sameBriefingDelivery(
@@ -700,7 +718,8 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
               text,
               this.agentId,
               delivery.deliveryDate,
-              input.now,
+              isEvening ? this.store.now() : input.now,
+              isEvening ? 'evening' : 'morning',
             ),
             delivery,
           )
@@ -708,15 +727,16 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           inactiveDeliveryKeys.push(momentKey);
           continue;
         }
-        deliveryMoments.push({
-          id,
-          agentId: this.agentId,
-          kind: 'delivery-today',
-          momentKey,
-          summary: 'Delivery expected today',
-          pinged: false,
-          deliveredAt: input.now,
-        });
+        if (!isEvening)
+          deliveryMoments.push({
+            id,
+            agentId: this.agentId,
+            kind: 'delivery-today',
+            momentKey,
+            summary: 'Delivery expected today',
+            pinged: false,
+            deliveredAt: input.now,
+          });
       }
       const school = input.schoolDeadlines;
       const schoolPref = school
@@ -888,6 +908,12 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         if (invitations && !invitationReminderWindowOpen(invitations.slot, item, publicationNow))
           inactiveInvitationReminderKeys.add(item.momentKey);
       }
+      if (
+        input.evening?.delivery &&
+        nextCivilDay(ownerLocalDay(input.evening.timeZone, publicationNow)) !==
+          input.evening.tomorrow
+      )
+        inactiveDeliveryKeys.push(input.evening.delivery.momentKey);
       for (const row of pendingSuggestionWindows) {
         if (
           row.expiresAt <= publicationNow ||

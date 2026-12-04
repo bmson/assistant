@@ -470,6 +470,7 @@ export async function fetchOutdoorCalendarPage(
           end: event.end,
           calendar: event.calendar,
           allDay: event.allDay,
+          status: event.status,
           eventId: event.eventId,
           calendarId: event.calendarId,
           iCalUID: event.iCalUID,

@@ -338,7 +338,8 @@ export class FirestoreScheduleRepository implements DigestScheduleRepository {
           : {}),
         ...(enabled ? { nextRunAt: null } : {}),
         ...((row.seedTemplateKey === RENEWAL_DIGEST_TEMPLATE_KEY ||
-          row.seedTemplateKey === WEEKLY_REVIEW_TEMPLATE_KEY) && row.enabled !== enabled
+          row.seedTemplateKey === WEEKLY_REVIEW_TEMPLATE_KEY) &&
+        row.enabled !== enabled
           ? { lastRunAt: null }
           : {}),
         updatedAt: now,

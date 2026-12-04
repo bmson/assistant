@@ -37,6 +37,8 @@ Seeded in `packages/db/src/seed.ts` (`scheduleSeed`, line 209); cron times are o
 - The job reads active, actionable promises from the owner’s retained chat evidence. It leaves quiet, incomplete and stale results without a commitment card. It rechecks the current schedule, commitment and cited owner messages when saving. The saved message is keyed by owner and target local day. It consumes neither morning briefing eligibility nor Pulse admission, and has no phone delivery leg.
 - The Calendar pass checks recurring exceptions updated in the past 30 days on the configured owner calendar. A current provider event read must confirm the original occurrence and, for moves, its replacement date. An unavailable, incomplete or changed result stays quiet. The Calendar card has its own daily publication key and preserves Pulse eligibility. The legacy prompt still covers other Calendar and mail inputs.
 
+- The staged mail component uses authenticated, admitted delivery updates for the owner’s next civil day. It rechecks the canonical body, current shipment signal, and owner decision before saving the old and new dates. Resolved, snoozed, withdrawn, and routine delivery mail stays quiet. The private evening receipt leaves morning and Pulse eligibility available. The built-in prompt stays in service while the remaining Calendar, mail and weather cases are qualified.
+
 ## 3. Sources
 
 ### 3.1 Calendar
@@ -102,6 +104,10 @@ There is no news source. `web.search` is registered as `autonomous` (`packages/t
 - **RSVP reminders.** The first eligible Daily Briefing at least 48 hours after the original invitation can include one source link for a still-authorized, unanswered invitation. The digest records the reminder with the published card. A reminder alone does not push or initiate a reply.
 - **Missing sections.** Bills, school, news, people and holidays.
 - **Times.** Card times come from `formatTime(value, timeZone?)` (`packages/core/src/workflow/response-cards.ts:200`); without a zone they render in UTC. iOS prints `item.time` verbatim (`apps/ios/Assistant/Components/BriefingCardView.swift:226-234`) (A13).
+
+**Weather impact (D5).** With D5 and B6 enabled, `weather-impact-evening` evaluates tomorrow at 19:30 owner-local. The ordinary `daily-briefing` evaluates today at 07:45 or on its earlier wake occurrence. Each reads a fresh forecast for the verified venue and start hour using B6's calendar and saved-place authority. Events with an unverified start or venue and events that have already started are ineligible. A morning event that starts before the ordinary briefing can receive the evening heads-up only.
+
+D5 uses the UK Met Office global 20 km ensemble via Open-Meteo. Each preceding-hour interval must have all 18 liquid-rain samples in millimeters. A member counts at 0.1 mm or more. The unrounded fraction must be at least 60%. Each saved card records the model, interval, member counts and both thresholds. This estimates the share of forecast runs with measurable rain. The estimate represents the forecast grid cell associated with the venue. The evening heads-up is saved in-app. The morning item is part of the existing briefing.
 
 ### 4.3 Occasions and others
 

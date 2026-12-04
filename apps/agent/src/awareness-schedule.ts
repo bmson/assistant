@@ -10,6 +10,7 @@ import {
   RENEWAL_DIGEST_SCHEDULE,
   RENEWAL_DIGEST_TEMPLATE_KEY,
   type Records,
+  WEATHER_IMPACT_EVENING_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
   WEEKLY_REVIEW_TEMPLATE_KEY,
 } from '@assistant/persistence';
@@ -23,6 +24,14 @@ export async function ensureAwarenessSchedule(
   return ensureSeededSchedule(store, agentId, PROACTIVE_AWARENESS_SCHEDULE, {
     enabled: true,
     key: `assistant.schedule.${PROACTIVE_AWARENESS_SCHEDULE.name}`,
+    now,
+  });
+}
+
+export function ensureWeatherImpactSchedule(store: InstallationStore, agentId: string, now: Date) {
+  return ensureSeededSchedule(store, agentId, WEATHER_IMPACT_EVENING_SCHEDULE, {
+    enabled: true,
+    key: `assistant.schedule.${WEATHER_IMPACT_EVENING_SCHEDULE.name}`,
     now,
   });
 }
