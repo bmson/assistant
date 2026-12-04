@@ -30,4 +30,4 @@ and the canonical mail and contact identities.
 A current reader rechecks the configured owner, current mailbox, readable
 canonical source, sender evidence, and unique confirmed contact. Mail intake
 does not turn a delivery, order, forward or quote into an owner confirmation.
-The private thank-you producer is reviewed separately.
+The private thank-you producer can use this signal alongside owner-saved People notes.
