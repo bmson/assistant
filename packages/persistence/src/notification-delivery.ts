@@ -20,6 +20,14 @@ export interface PulseMailNotificationTarget {
   messageId: string;
 }
 
+/** Identity of the saved Pulse due occurrence, carried only for Open. */
+export interface PulseCommitmentNotificationTarget {
+  agentId: string;
+  messageId: string;
+  commitmentId: string;
+  dueAt: string;
+}
+
 export const HEALTH_CANARY_PUSH_TEXT = 'Assistant needs attention. Open the app to review.';
 
 export function healthCanaryDeliveryDay(key: string): string | null {

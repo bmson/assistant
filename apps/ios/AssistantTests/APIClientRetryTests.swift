@@ -8700,6 +8700,27 @@ extension APIClientRetryTests {
         return try XCTUnwrap(manager.pendingDestination)
     }
 
+    func testCommitmentNotificationRequiresTheExactSavedDueOccurrence() throws {
+        let dueAt = "2026-12-20T19:30:00.000Z"
+        var data: [AnyHashable: Any] = [
+            "route": "chat", "agentId": notificationOwner, "conversationId": notificationSideID,
+            "commitmentMessageId": pulseNotificationMessageID,
+            "commitmentId": pulseNotificationSiblingID, "commitmentDueAt": dueAt,
+        ]
+        let destination = try XCTUnwrap(AssistantNotificationDestination(userInfo: data))
+        XCTAssertEqual(destination.messageID, pulseNotificationMessageID)
+        XCTAssertEqual(destination.commitmentOccurrence?.cardKey,
+                       "commitment-due:\(pulseNotificationSiblingID):\(dueAt)")
+        XCTAssertFalse(destination.belongsTo(ownerID: "other-owner"))
+        data["commitmentMessageId"] = nil
+        XCTAssertNil(AssistantNotificationDestination(userInfo: data))
+        data["commitmentId"] = nil
+        data["commitmentDueAt"] = nil
+        let generic = try XCTUnwrap(AssistantNotificationDestination(userInfo: data))
+        XCTAssertEqual(generic.conversationID, notificationSideID)
+        XCTAssertNil(generic.messageID)
+    }
+
     @MainActor
     func testPulseMailNotificationOpensExactSavedCardAfterBootstrapAndOnRepeat() async throws {
         let center = UNUserNotificationCenter.current()
