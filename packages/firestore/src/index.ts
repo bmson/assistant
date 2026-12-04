@@ -183,6 +183,8 @@ export {
 export { createFirestoreSavedPlacesRepository } from './saved-places.js';
 export { FirestoreScheduleRepository } from './schedules.js';
 export * from './school-rhythms.js';
+export * from './school-deadline-reconciliation.js';
+export * from './school-deadline-settings.js';
 export { FirestoreSelfImprovementRepository } from './self-improvement.js';
 export { FirestoreSelfMaintenanceRepository } from './self-maintenance.js';
 export { FirestoreSelfRepairRepository } from './self-repair.js';

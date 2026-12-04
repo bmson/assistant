@@ -16,6 +16,9 @@ import type { QueryDocumentSnapshot, Transaction } from '@google-cloud/firestore
 import { readFirestoreEmailBillStatus } from './bill-email-evidence.js';
 import { FirestoreOccasionToolRepository } from './occasion-tools.js';
 import { FirestoreOwnerContextRepository } from './owner-context.js';
+import { readFirestoreSchoolDeadlines } from './school-deadline-briefing.js';
+import { reconcileFirestoreSchoolDeadlines } from './school-deadline-reconciliation.js';
+import { readFirestoreSchoolDeadlinePreference } from './school-deadline-settings.js';
 import { createFirestoreSignalRepository } from './signals.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
@@ -77,6 +80,18 @@ export class FirestoreBriefingRepository implements BriefingRepository {
   readonly kind = 'briefing-repository' as const;
 
   constructor(readonly store: InstallationStore) {}
+
+  reconcileSchoolDeadlines(agentId: string, now: Date) {
+    return reconcileFirestoreSchoolDeadlines(this.store, agentId, { now });
+  }
+
+  schoolDeadlinePreference(agentId: string) {
+    return readFirestoreSchoolDeadlinePreference(this.store, agentId);
+  }
+
+  schoolDeadlines(agentId: string, cutoffDate: string, now: Date, recentSince?: Date) {
+    return readFirestoreSchoolDeadlines(this.store, agentId, cutoffDate, now, recentSince);
+  }
 
   async deliveries(agentId: string, now: Date, timeZone: string) {
     const morning = deliveryMorning(now, timeZone);

@@ -1,6 +1,7 @@
 import type { BriefingDelivery } from './briefing-delivery.js';
 import type { OccasionToolRow } from './builtin-tools.js';
 import type { Records } from './records.js';
+import type { SchoolDeadlineEvidence } from './school-deadline-reminder.js';
 
 export * from './briefing-delivery.js';
 
@@ -49,6 +50,16 @@ export interface BriefingInputs {
 /** The `briefing.compose` job's reads. Composing and posting stay in core. */
 export interface BriefingRepository {
   readonly kind: 'briefing-repository';
+  schoolDeadlines?(
+    agentId: string,
+    cutoffDate: string,
+    now: Date,
+    recentSince?: Date,
+  ): Promise<SchoolDeadlineEvidence>;
+  reconcileSchoolDeadlines?(agentId: string, now: Date): Promise<unknown>;
+  schoolDeadlinePreference?(
+    agentId: string,
+  ): Promise<import('./school-deadline-reminder.js').SchoolDeadlinePreference | null>;
   deliveries(agentId: string, now: Date, timeZone: string): Promise<BriefingDelivery[]>;
   inputs(
     agentId: string,

@@ -17,6 +17,7 @@ import {
 } from '@/lib/server';
 import { projectStandingApprovalPolicy } from '@/lib/standing-approval-view';
 import { btn, Card, PageHeader, PageShell, SectionHeading } from '@/lib/ui';
+import { getSchoolDeadlineSetting, setSchoolDeadlineSetting } from './actions';
 import { HomeWeatherForm } from './home-weather-form';
 import { HouseholdCalendarSharing } from './household-calendar-sharing';
 import { HouseholdHandoffPanel } from './household-handoff-panel';
@@ -36,7 +37,7 @@ export default async function SettingsPage() {
   const proto = requestHeaders.get('x-forwarded-proto') ?? 'http';
   const serverUrl = host ? `${proto}://${host}` : config.AUTH_URL;
   const token = authMode === 'passkey' ? '' : await getMobileAccessToken();
-  const [settings, homeWeather, householdHandoff, savedPlaces, householdCalendarSharing] =
+  const [settings, homeWeather, householdHandoff, savedPlaces, householdCalendarSharing, schoolDeadlines] =
     await Promise.all([
       getWorkspaceSettings(),
       homeWeatherSettingsPorts()
@@ -50,6 +51,7 @@ export default async function SettingsPage() {
         .then(({ repository, agentId }) => repository.list(agentId))
         .catch(() => undefined),
       householdCalendarProtectionEnabled(config) ? HouseholdCalendarSharing() : null,
+      getSchoolDeadlineSetting().catch(() => undefined),
     ]);
   let mcpConnections: ComponentProps<typeof McpConnectionsPanel>['connections'] | null = null;
   try {
@@ -110,6 +112,24 @@ export default async function SettingsPage() {
       {householdHandoff ? <HouseholdHandoffPanel initial={householdHandoff} /> : null}
       <HomeWeatherForm choice={homeWeather} />
       {householdCalendarSharing}
+      {schoolDeadlines !== undefined ? (
+        <section className="grid gap-3">
+          <SectionHeading title="School form reminders" />
+          <p className="text-sm text-muted">
+            Show verified school form deadlines in the Daily Briefing two days before they’re due.
+          </p>
+          <form action={setSchoolDeadlineSetting}>
+            <button
+              className={btn.outline}
+              type="submit"
+              name="schoolDeadlines"
+              value={schoolDeadlines ? 'off' : 'on'}
+            >
+              {schoolDeadlines ? 'Turn off school form reminders' : 'Turn on school form reminders'}
+            </button>
+          </form>
+        </section>
+      ) : null}
       <StandingApprovals policies={standingPolicies} />
     </PageShell>
   );

@@ -424,7 +424,13 @@ for (const s of scheduleSeed) {
       .update(schedules)
       .set({
         cron: s.cron,
-        taskTemplate: { ...s.taskTemplate },
+        taskTemplate:
+          s.name === 'daily-briefing'
+            ? sql`${JSON.stringify(s.taskTemplate)}::jsonb || CASE
+              WHEN ${schedules.taskTemplate} ? 'schoolDeadlineRevision'
+                THEN jsonb_build_object('schoolDeadlineRevision', ${schedules.taskTemplate}->'schoolDeadlineRevision')
+              ELSE '{}'::jsonb END`
+            : { ...s.taskTemplate },
         seedTemplateKey: decision.seedTemplateKey,
         seedTemplateRevision: decision.seedTemplateRevision,
         seedDefinition: decision.seedDefinition,
