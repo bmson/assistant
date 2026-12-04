@@ -368,24 +368,36 @@ beforeAll(async () => {
       tag: '0150_school_rhythms',
       when: expectedSchoolRhythmsTime,
     });
-    const expectedFinalHash = '6ae218468f39523cb9081d2e5d553a5d5a67e48e470897f9b7020e4ff5362ab4';
-    const expectedFinalTime = 1795748687154;
+    const expectedReceiptHash = '6ae218468f39523cb9081d2e5d553a5d5a67e48e470897f9b7020e4ff5362ab4';
+    const expectedReceiptTime = 1795748687154;
     expect(
       createHash('sha256')
         .update(await readFile(join(folder, '0151_commitment_digest_mentions.sql')))
         .digest('hex'),
-    ).toBe(expectedFinalHash);
-    expect(journal.entries.at(-1)).toMatchObject({
+    ).toBe(expectedReceiptHash);
+    expect(journal.entries[151]).toMatchObject({
       idx: 151,
       tag: '0151_commitment_digest_mentions',
-      when: expectedFinalTime,
+      when: expectedReceiptTime,
+    });
+    const expectedCarePlanHash = 'd39f313f6fd29ab38138a23d0cfe71a545dff6d86343fd08f22cc6e57a4094ad';
+    const expectedCarePlanTime = 1795749565065;
+    expect(
+      createHash('sha256')
+        .update(await readFile(join(folder, '0152_weekly_care_plans.sql')))
+        .digest('hex'),
+    ).toBe(expectedCarePlanHash);
+    expect(journal.entries.at(-1)).toMatchObject({
+      idx: 152,
+      tag: '0152_weekly_care_plans',
+      when: expectedCarePlanTime,
     });
     const [endpoint] = await client`
       SELECT hash, created_at::text AS "createdAt"
       FROM drizzle.__drizzle_migrations ORDER BY id DESC LIMIT 1`;
     expect(endpoint).toEqual({
-      hash: expectedFinalHash,
-      createdAt: String(expectedFinalTime),
+      hash: expectedCarePlanHash,
+      createdAt: String(expectedCarePlanTime),
     });
     const [ledgerCount] =
       await client`SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations`;
@@ -394,13 +406,14 @@ beforeAll(async () => {
       SELECT hash,created_at::text AS "createdAt"
       FROM drizzle.__drizzle_migrations ORDER BY id`;
     expect(ledgerBeforeRerun).toHaveLength(journal.entries.length);
-    expect(ledgerBeforeRerun.slice(-4)).toEqual([
+    expect(ledgerBeforeRerun.slice(-5)).toEqual([
       { hash: expectedAttributionHash, createdAt: String(expectedAttributionTime) },
       { hash: expectedCalendarConsentHash, createdAt: String(expectedCalendarConsentTime) },
       { hash: expectedSchoolRhythmsHash, createdAt: String(expectedSchoolRhythmsTime) },
-      { hash: expectedFinalHash, createdAt: String(expectedFinalTime) },
+      { hash: expectedReceiptHash, createdAt: String(expectedReceiptTime) },
+      { hash: expectedCarePlanHash, createdAt: String(expectedCarePlanTime) },
     ]);
-    expect(ledgerBeforeRerun.slice(-18).map(({ hash }) => hash)).toEqual([
+    expect(ledgerBeforeRerun.slice(-19).map(({ hash }) => hash)).toEqual([
       expectedOwnerMemoryHash,
       expectedWitnessHash,
       expectedCalendarHash,
@@ -418,7 +431,8 @@ beforeAll(async () => {
       expectedAttributionHash,
       expectedCalendarConsentHash,
       expectedSchoolRhythmsHash,
-      expectedFinalHash,
+      expectedReceiptHash,
+      expectedCarePlanHash,
     ]);
     await client.end();
     client = undefined;

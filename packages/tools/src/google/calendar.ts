@@ -1681,6 +1681,39 @@ export async function listEventsInWindow(
   );
 }
 
+type BusyInterval = { start: string; end: string };
+type FreeBusyEntry = { busy?: BusyInterval[]; errors?: unknown[] };
+
+function queryFreeBusy(
+  client: Pick<GoogleClient, 'api'>,
+  window: { timeMin: string; timeMax: string },
+  items: { id: string }[],
+) {
+  return client.api<{ calendars?: Record<string, FreeBusyEntry> }>(`${CAL}/freeBusy`, {
+    method: 'POST',
+    body: JSON.stringify({ ...window, items }),
+  });
+}
+
+/** Read only the explicitly selected work calendar, without roster or event-detail reads. */
+export async function readCalendarBusyIntervals(
+  client: Pick<GoogleClient, 'api'>,
+  calendarId: string,
+  window: { timeMin: string; timeMax: string },
+): Promise<BusyInterval[] | null> {
+  const { calendars } = await queryFreeBusy(client, window, [{ id: calendarId }]);
+  const entry =
+    calendars && Object.hasOwn(calendars, calendarId) ? calendars[calendarId] : undefined;
+  if (
+    !entry ||
+    (entry.errors !== undefined && (!Array.isArray(entry.errors) || entry.errors.length > 0)) ||
+    !Array.isArray(entry.busy) ||
+    !entry.busy.every((slot) => typeof slot?.start === 'string' && typeof slot.end === 'string')
+  )
+    return null;
+  return entry.busy.map(({ start, end }) => ({ start, end }));
+}
+
 export function registerCalendarTools(
   registry: ToolRegistry,
   deps: CalendarToolDeps,
@@ -1734,25 +1767,15 @@ export function registerCalendarTools(
         const res =
           items.length === 0
             ? { calendars: {} }
-            : await deps.client
-                .api<{
-                  calendars?: Record<
-                    string,
-                    { busy?: Array<{ start: string; end: string }>; errors?: unknown[] }
-                  >;
-                }>(`${CAL}/freeBusy`, {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    timeMin: args.timeMin,
-                    timeMax: args.timeMax,
-                    items,
-                  }),
-                })
-                .catch((error) => {
-                  if (!phone) throw error;
-                  calendarRosterComplete = false;
-                  return { calendars: {} };
-                });
+            : await queryFreeBusy(
+                deps.client,
+                { timeMin: args.timeMin, timeMax: args.timeMax },
+                items,
+              ).catch((error) => {
+                if (!phone) throw error;
+                calendarRosterComplete = false;
+                return { calendars: {} };
+              });
 
         await Promise.all(items.map(({ id }) => assertVerifiedCalendarSource(deps, id)));
         const calendars = res.calendars ?? {};

@@ -156,6 +156,7 @@ import { and, eq } from 'drizzle-orm';
 // The installation's composition file, at the repository root. Importing it
 // here is what bakes the chosen modules into the built image.
 import composition from '../../../assistant.config.js';
+import type { OwnerCareSources } from './care-coverage.js';
 import { firestoreMaintenanceReady as checkFirestoreMaintenanceReady } from './firestore-maintenance-ready.js';
 
 /**
@@ -166,6 +167,7 @@ export interface AgentDeps {
   config: Config;
   db: Db;
   persistence?: ExecutionPersistence;
+  careCoverageSources?: OwnerCareSources;
   firestoreStore?: InstallationStore;
   firestoreTasks?: FirestoreTaskRepository;
   documentExtractionRepository?: DocumentExtractionRepository;

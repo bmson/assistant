@@ -1580,6 +1580,7 @@ enum MessageResponseCard: Identifiable {
         let lead: String
         let title: String
         let presentation: Presentation?
+        let isWeeklyReview: Bool
         let compactCoverage: String?
         let offersPhoneCalendarSync: Bool
         let householdCalendarLink: URL?
@@ -1678,6 +1679,7 @@ enum MessageResponseCard: Identifiable {
             let lead = text(data, "lead")
             guard !lead.isEmpty || !sections.isEmpty else { return nil }
             self.id = id
+            self.isWeeklyReview = text(data, "review") == "weekly"
             self.date = text(data, "date")
             self.timeZone = TimeZone(identifier: text(data, "timeZone"))
             self.lead = lead

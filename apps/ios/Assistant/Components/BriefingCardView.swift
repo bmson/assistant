@@ -51,7 +51,7 @@ struct BriefingCardView: View {
         VStack(alignment: .leading, spacing: 14) {
             if stacksRows {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Briefing")
+                    Text(card.isWeeklyReview ? "Weekly review" : "Briefing")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(AssistantTheme.accent(for: colorScheme))
                         .accessibilityAddTraits(.isHeader)
@@ -64,7 +64,7 @@ struct BriefingCardView: View {
                 }
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("Briefing")
+                    Text(card.isWeeklyReview ? "Weekly review" : "Briefing")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(AssistantTheme.accent(for: colorScheme))
                         .accessibilityAddTraits(.isHeader)

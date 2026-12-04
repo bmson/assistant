@@ -8,10 +8,20 @@ import {
 import { readBoundedJson } from '@assistant/application/http-body';
 import { SchoolRhythmChanged } from '@assistant/application/school-rhythm';
 import { loadConfig } from '@assistant/config';
-import { schoolChildId, schoolRhythmInput } from '@assistant/persistence';
+import {
+  careWeekStart,
+  schoolChildId,
+  schoolRhythmInput,
+  WeeklyCarePlanChanged,
+  weeklyCarePlanInput,
+} from '@assistant/persistence';
 import { z } from 'zod';
 import { getGoogleHouseholdCalendarService } from '@/lib/google-calendar-connection-runtime';
-import { getSchoolRhythmService, householdCalendarConsentRuntime } from '@/lib/server';
+import {
+  getSchoolRhythmService,
+  getWeeklyCarePlanService,
+  householdCalendarConsentRuntime,
+} from '@/lib/server';
 import { authenticateMobileOwner, mobileJson, mobileUnauthorized } from '@/mobile-auth';
 
 const schoolMutation = z
@@ -23,10 +33,24 @@ const schoolMutation = z
   })
   .strict();
 
+const careMutation = z
+  .object({
+    schoolChildId,
+    careWeek: careWeekStart,
+    expectedRevision: z.string().uuid().nullable(),
+    schoolRevision: z.string().uuid().nullable(),
+    days: weeklyCarePlanInput.nullable(),
+  })
+  .strict();
+
 export const dynamic = 'force-dynamic';
 
 function unavailable(error: unknown) {
-  if (error instanceof HouseholdCalendarConflict || error instanceof SchoolRhythmChanged)
+  if (
+    error instanceof HouseholdCalendarConflict ||
+    error instanceof SchoolRhythmChanged ||
+    error instanceof WeeklyCarePlanChanged
+  )
     return mobileJson({ state: 'changed' }, { status: 409 });
   return mobileJson({ state: 'unavailable' }, { status: 503 });
 }
@@ -69,6 +93,13 @@ export async function GET(request: Request): Promise<Response> {
       if (!capabilities(request)[2]) return mobileJson({ state: 'unavailable' }, { status: 404 });
       const child = schoolChildId.safeParse(query.get('schoolChildId'));
       if (!child.success) return mobileJson({ error: 'Invalid child' }, { status: 400 });
+      if (query.has('careWeek')) {
+        const week = careWeekStart.safeParse(query.get('careWeek'));
+        if (!week.success) return mobileJson({ error: 'Invalid care week' }, { status: 400 });
+        return mobileJson(
+          await getWeeklyCarePlanService().setup(owner.ownerId, child.data, week.data),
+        );
+      }
       return mobileJson(await getSchoolRhythmService().setup(owner.ownerId, child.data));
     }
     const service = getGoogleHouseholdCalendarService();
@@ -100,6 +131,25 @@ export async function PUT(request: Request): Promise<Response> {
   const [supportsExtended, supportsBindings, supportsDriver] = capabilities(request);
   if (body.value && typeof body.value === 'object' && 'schoolChildId' in body.value) {
     if (!supportsDriver) return mobileJson({ state: 'unavailable' }, { status: 404 });
+    if ('careWeek' in body.value) {
+      const care = careMutation.safeParse(body.value);
+      if (!care.success) return mobileJson({ error: 'Invalid weekly care plan' }, { status: 400 });
+      try {
+        const { schoolChildId, careWeek, expectedRevision, schoolRevision, days } = care.data;
+        return mobileJson(
+          await getWeeklyCarePlanService().save(
+            owner.ownerId,
+            schoolChildId,
+            careWeek,
+            expectedRevision,
+            schoolRevision,
+            days,
+          ),
+        );
+      } catch (error) {
+        return unavailable(error);
+      }
+    }
     const school = schoolMutation.safeParse(body.value);
     if (!school.success)
       return mobileJson({ error: 'Invalid school hours or adjustments' }, { status: 400 });

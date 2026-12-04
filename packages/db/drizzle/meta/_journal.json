@@ -1065,6 +1065,13 @@
       "when": 1795748687154,
       "tag": "0151_commitment_digest_mentions",
       "breakpoints": true
+    },
+    {
+      "idx": 152,
+      "version": "7",
+      "when": 1795749565065,
+      "tag": "0152_weekly_care_plans",
+      "breakpoints": true
     }
   ]
 }
