@@ -47,8 +47,10 @@ import {
   birthdayGiftPartType,
   birthdayGiftReceipt,
   DAILY_BRIEFING,
+  giftThankYouPartType,
   notificationLeg,
   parseBirthdayGiftReference,
+  parseGiftThankYouReference,
   type Records,
 } from '@assistant/persistence';
 import { registerSituationTools, ToolDispatcher, ToolRegistry } from '@assistant/tools';
@@ -169,11 +171,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
           }
           return occasion;
         };
-        const note = async (subjectContactId: string, content: string) => {
+        const note = async (
+          subjectContactId: string,
+          content: string,
+          domain: 'preferences' | 'relationships' = 'preferences',
+        ) => {
           expect(
             await editor.createMemory({
               content,
-              domain: 'preferences',
+              domain,
               importance: '3',
               pinned: false,
               subjectContactId,
@@ -575,6 +581,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
           : await setPostgresSchoolDeadlinePreference(db, ownerId, true);
         expect(preference).toBe(true);
         const december = await fire('2031-12-20');
+        const arrivalNote = await note(
+          bird.contactId,
+          'Gift from Robin Fixture arrived on 2031-12-19.',
+          'relationships',
+        );
         const firstBird = await run(december);
         expect(firstBird.outcome?.kind, JSON.stringify(december.trigger)).toBe('delivered');
         const birds = await readback(december.id, {
@@ -583,6 +594,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
           noteId: birdNote,
           birthday: '2032-01-10',
         });
+        const thanks = birds.savedParts.find(({ type }) => type === giftThankYouPartType);
+        expect(parseGiftThankYouReference(thanks?.data)).toMatchObject({
+          contactId: bird.contactId,
+          memoryId: arrivalNote,
+          arrival: '2031-12-19',
+        });
+        expect(JSON.stringify(birds.message)).toContain('Thank Robin Fixture for the gift');
         const schoolCard = birds.savedParts.find(({ type }) => type === 'data-card');
         expect(schoolCard?.data).toMatchObject({
           sections: expect.arrayContaining([
@@ -631,16 +649,23 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const birdPlan = await parkPack(birds.proposal);
         expect(await packs()).toHaveLength(1);
         const lateOptOut = await note(bird.contactId, 'For 2032, no gifts.');
-        const withdrawn = await getChatConversationView(chat, birds.publication.conversationId, {
-          now,
-        });
-        expect(
-          JSON.stringify(
-            withdrawn?.messages.find(({ id }) => id === birds.publication.messageId) ?? {},
-          ),
-        ).not.toContain('Plan this birthday gift');
+        const reopenMixed = async () => {
+          const view = await getChatConversationView(chat, birds.publication.conversationId, {
+            now,
+          });
+          return JSON.stringify(
+            view?.messages.find(({ id }) => id === birds.publication.messageId),
+          );
+        };
+        const withoutPlan = await reopenMixed();
+        expect(withoutPlan).not.toContain('Plan this birthday gift');
+        expect(withoutPlan).toContain('Thank Robin Fixture for the gift');
         expect(await birdPlan.approve()).toMatchObject({ kind: 'executed', result: { ok: false } });
         expect(await packs()).toHaveLength(1);
+        await editor.forgetMemory(arrivalNote);
+        const withoutThanks = await reopenMixed();
+        expect(withoutThanks).not.toContain('Thank Robin Fixture for the gift');
+        expect(withoutThanks).toContain(SCHOOL_LINK);
         await editor.forgetMemory(lateOptOut);
         const nextYear = await fire('2032-12-20');
         expect(phone).not.toHaveBeenCalled();
