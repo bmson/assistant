@@ -108,7 +108,7 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | B7  | News profile and feeds; public reads without approval                  | 4     | M    | —          | open                                                                 |
 | B8  | HealthKit sleep and activity (opt-in)                                  | 4     | L    | G2         | open                                                                 |
 | B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | open                                                                 |
-| C1  | Typed `signals` store                                                  | 2     | L    | —          | invoice/payment contract in review                                   |
+| C1  | Typed `signals` store                                                  | 2     | L    | —          | anniversary reader bridge and operator admission in review           |
 | C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (invitation admission and response evidence)               |
 | C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | in progress (appointment and bounded sent-reply closure)            |
 | C4  | People cleanup                                                         | 1     | M    | —          | in review (birthday bounds; identity safeguards #1000)               |
@@ -144,7 +144,7 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 | F3  | Reply integrity                                                        | 2     | M    | A4         | open                                                                 |
 | F4  | Dictated email bodies stay verbatim                                    | 2     | S    | —          | open                                                                 |
 | F5  | Follow-up context and spoken register                                  | 5     | M    | A15        | open                                                                 |
-| F6  | Model evaluation for proactive jobs                                    | 4     | M    | H1         | open                                                                 |
+| F6  | Model evaluation for proactive jobs                                    | 4     | M    | H1         | Offline role evaluations verified, live model comparison pending     |
 | F7  | Relative dates in every calendar and mail path                         | 2     | S    | —          | done (holiday dates and school searches on both stores)              |
 | G1  | Sensitive-topic filter                                                 | 4     | M    | —          | booking lookup and routine briefing privacy implemented              |
 | G2  | Health data minimization                                               | 4     | M    | —          | open                                                                 |
