@@ -62,7 +62,13 @@ export interface OwnerNoticeDecisionFenceInput {
 }
 
 export type OwnerNoticeDecisionFenceResult =
-  | { status: 'posted'; conversationId: string; messageId?: string; replayed?: boolean }
+  | {
+      status: 'posted';
+      conversationId: string;
+      messageId?: string;
+      replayed?: boolean;
+      shipmentCardId?: string;
+    }
   | {
       status: 'stale';
       inactiveNewsBriefing?: boolean;

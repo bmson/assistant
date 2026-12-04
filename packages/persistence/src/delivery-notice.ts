@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { briefingMessageKey, savedBriefingMatches, scheduledBriefingIdentity } from './briefing.js';
-import { briefingDeliveryFromSource } from './briefing-delivery.js';
+import { type BriefingDelivery, briefingDeliveryFromSource } from './briefing-delivery.js';
 import type { Records } from './records.js';
 import { deliverySignalId, prepareDeliverySignal, type Signal } from './signals.js';
 
@@ -50,6 +50,33 @@ export type DeliveryNoticeTarget = {
   choice?: DeliveryNoticeChoice;
 };
 
+function readDeliveryNoticeCard(parts: readonly unknown[], cardId: string) {
+  const matches = parts.flatMap((part, index) => {
+    const parsed = cardSchema.safeParse(part);
+    return parsed.success && parsed.data.data.id === cardId
+      ? [{ data: parsed.data.data, index }]
+      : [];
+  });
+  const [match] = matches;
+  if (!match || matches.length !== 1) return null;
+  const { data, index } = match;
+  const dates = data.details.filter(({ label }) => label === 'Delivery date');
+  const date = z.iso.date().safeParse(dates[0]?.value);
+  if (dates.length !== 1 || !date.success) return null;
+  const decision = decisionSchema.safeParse(data.deliveryDecision);
+  if (data.deliveryDecision !== undefined && !decision.success) return null;
+  return { data, index, date: date.data, decision: decision.success ? decision.data : null };
+}
+
+/** Only the sole shipment with an exact actionable card in the published message gets buttons. */
+export function publishedShipmentCardId(parts: unknown, deliveries?: readonly BriefingDelivery[]) {
+  if (!Array.isArray(parts) || deliveries?.length !== 1) return;
+  const [delivery] = deliveries;
+  if (!delivery) return;
+  const card = readDeliveryNoticeCard(parts, delivery.momentKey);
+  if (card?.date === delivery.deliveryDate && !card.decision) return delivery.momentKey;
+}
+
 export function savedDeliveryNotice(
   message: Pick<
     Records['messages'],
@@ -68,28 +95,17 @@ export function savedDeliveryNotice(
     !Array.isArray(message.parts)
   )
     return null;
-  const matches = message.parts.flatMap((part, index) => {
-    const parsed = cardSchema.safeParse(part);
-    return parsed.success && parsed.data.data.id === target.cardId
-      ? [{ data: parsed.data.data, index }]
-      : [];
-  });
-  const [match] = matches;
-  if (!match || matches.length !== 1) return null;
-  const { data, index } = match;
-  const dates = data.details.filter(({ label }) => label === 'Delivery date');
-  const date = z.iso.date().safeParse(dates[0]?.value);
-  if (dates.length !== 1 || !date.success) return null;
-  const decision = decisionSchema.safeParse(data.deliveryDecision);
-  if (data.deliveryDecision !== undefined && !decision.success) return null;
+  const match = readDeliveryNoticeCard(message.parts, target.cardId);
+  if (!match) return null;
+  const { data, index, date, decision } = match;
   return {
     index,
     parts: message.parts as unknown[],
-    date: date.data,
+    date,
     title: data.title,
     channelMessageId: data.id.slice('delivery-today:'.length),
     momentKey: data.id,
-    decision: decision.success ? decision.data : null,
+    decision,
   };
 }
 

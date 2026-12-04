@@ -45,6 +45,7 @@ import {
   briefingMessageKey,
   expiredBirthdayPreparations,
   parseSignal,
+  publishedShipmentCardId,
   sameBriefingDelivery,
   sameNewsAuthority,
 } from '@assistant/persistence';
@@ -1038,7 +1039,13 @@ export async function postOwnerNoticeWithDecisionFence(
     // server clock again after any writes that could have waited on a lock.
     if (newsLeaseExpiry && !(newsLeaseExpiry > (await postgresNewsClock(tx)))) throw expiredNews;
     if (!message) throw new Error('Briefing publication could not be verified');
-    return { status: 'posted', conversationId, messageId: message.id } as const;
+    const shipmentCardId = publishedShipmentCardId(message.parts, input.deliveries);
+    return {
+      status: 'posted',
+      conversationId,
+      messageId: message.id,
+      ...(shipmentCardId ? { shipmentCardId } : {}),
+    };
   });
   return publication.catch((error) => {
     if (error === expiredNews) return staleNews;

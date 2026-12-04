@@ -17,6 +17,7 @@ import {
   matchesApplicationConfirmationNoticeLineage,
   matchesPreparedEmailObserverClaim,
   parseSignal,
+  publishedShipmentCardId,
   sameBriefingDelivery,
   sameNewsAuthority,
   securityIncidentId,
@@ -223,7 +224,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       extraParts: readonly unknown[];
       now: Date;
     },
-  ): void {
+  ) {
     const message = messageRecord(
       {
         conversationId: destination.row.id,
@@ -254,6 +255,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         ...(destination.row.archivedAt ? { archivedAt: null, archived: false } : {}),
       });
     tx.create(this.store.doc('messages', input.id), encodeRecord(message));
+    return message;
   }
 
   /**
@@ -715,7 +717,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       const conversationId = destination.row.id;
       const messageId =
         input.deduplicateBriefing && input.taskId ? briefingMessageKey(input.taskId) : randomUUID();
-      this.appendNoticeInTransaction(tx, destination, {
+      const message = this.appendNoticeInTransaction(tx, destination, {
         id: messageId,
         text: input.text,
         ...(input.taskId ? { taskId: input.taskId } : {}),
@@ -730,7 +732,13 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         tx.update(attention.ref, { deliveryStatus: 'accepted', updatedAt: publicationNow });
       for (const moment of deliveryMoments)
         tx.create(this.store.doc('proactiveMoments', moment.id), encodeRecord(moment));
-      return { status: 'posted', conversationId, messageId };
+      const shipmentCardId = publishedShipmentCardId(message.parts, input.deliveries);
+      return {
+        status: 'posted',
+        conversationId,
+        messageId,
+        ...(shipmentCardId ? { shipmentCardId } : {}),
+      };
     });
   }
 
