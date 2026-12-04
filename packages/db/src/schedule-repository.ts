@@ -19,6 +19,7 @@ import {
   scheduleMatches,
   scheduleTime,
   validateScheduleCreate,
+  WEEKLY_REVIEW_TEMPLATE_KEY,
 } from '@assistant/persistence';
 import { and, asc, eq, isNull, lte, notInArray, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
@@ -177,7 +178,8 @@ export function createPostgresScheduleRepository(db: Db): DigestScheduleReposito
           .set({
             enabled,
             ...(enabled ? { nextRunAt: null } : {}),
-            ...(current.seedTemplateKey === RENEWAL_DIGEST_TEMPLATE_KEY &&
+            ...((current.seedTemplateKey === RENEWAL_DIGEST_TEMPLATE_KEY ||
+              current.seedTemplateKey === WEEKLY_REVIEW_TEMPLATE_KEY) &&
             current.enabled !== enabled
               ? { lastRunAt: null }
               : {}),
@@ -301,7 +303,7 @@ export function createPostgresScheduleRepository(db: Db): DigestScheduleReposito
           .update(schedules)
           .set({
             enabled: input.enabled,
-            ...(input.mode !== 'rebase-missed-briefing' ? { lastRunAt: input.now } : {}),
+            ...(input.mode === 'due' || input.mode === 'early' ? { lastRunAt: input.now } : {}),
             nextRunAt: input.nextRunAt,
             updatedAt: input.now,
           })

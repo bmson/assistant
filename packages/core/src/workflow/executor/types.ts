@@ -7,6 +7,7 @@ import type {
   ExecutionPersistence,
   FinalChannelDeliveryReport,
   FinalChannelDeliveryResult,
+  HouseholdCalendarConsumerLink,
   ImportJobRepository,
   NotificationDeliveryResult,
   OwnerNoticePurpose,
@@ -20,6 +21,7 @@ import type { WorkspaceReader } from '../../memory/import.js';
 import type { CodeJobOutcome, ReminderSportsScoreboardReader } from '../../memory/jobs.js';
 import type { ModelRouter } from '../../model-router/router.js';
 import type { EveningCalendarReader } from '../../proactive/evening-calendar.js';
+import type { EveningDeliveryReader } from '../../proactive/evening-look-ahead.js';
 import type { ThanksgivingPackSources } from '../../proactive/thanksgiving-pack.js';
 import type {
   BriefingCalendarReader,
@@ -179,13 +181,18 @@ export interface ExecutorDeps {
   thanksgivingPackSources?: ThanksgivingPackSources;
   outdoorCalendarReader?: OutdoorCalendarReader;
   outdoorVenue?: OutdoorVenueDependencies;
+  householdCalendarLink?: HouseholdCalendarConsumerLink;
+  weeklyCareReader?: import('./care-read.js').WeeklyCareReader;
   householdAgendaReader?: BriefingHouseholdAgendaReader;
   householdHandoffReader?: HouseholdHandoffReader;
   calendarEventReader?: CalendarEventReader;
   eveningCalendarReader?: EveningCalendarReader;
+  /** Supplied when the deterministic evening delivery producer is composed. */
+  eveningDeliveryReader?: EveningDeliveryReader;
   emailThreadReader?: EmailThreadHeadReader;
   repairRepositoryReader?: RepairRepositoryReader;
   renewalDigestJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
+  weeklyReviewJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
   /** True only when the active dispatcher exposes the bound cancellation tool. */
   calendarCancellationEnabled?: boolean;
   /** Synthetic provider seam for event-completion reminder tests. */

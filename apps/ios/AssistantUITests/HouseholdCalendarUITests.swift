@@ -88,4 +88,57 @@ final class HouseholdCalendarUITests: XCTestCase {
         previewEvents(showExtended: false)
         XCTAssertEqual(app.staticTexts["fixture.transport.violations"].label, "0")
     }
+
+    func testSchoolSettingsSaveReopenAndClear() {
+        continueAfterFailure = false
+        executionTimeAllowance = 180
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchArguments = ["--fixture-case", "school-rhythm", "--fixture-theme", "light",
+                               "--fixture-text-size", "default", "--fixture-nonce", UUID().uuidString]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["fixture.ready"].waitForExistence(timeout: 12))
+        func reveal(_ element: XCUIElement, forward: Bool = true) {
+            for _ in 0..<7 {
+                if element.isHittable { return }
+                if forward { app.swipeUp() } else { app.swipeDown() }
+            }
+            XCTAssertTrue(element.isHittable, element.description)
+        }
+
+        let household = app.buttons["Household calendar"]
+        reveal(household)
+        household.tap()
+        let schoolLink = app.buttons["School and care for Fixture Child"]
+        reveal(schoolLink)
+        schoolLink.tap()
+        let name = app.textFields["School name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 7))
+        XCTAssertEqual(name.value as? String, "Oak School")
+        name.tap()
+        name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Oak School".count) + "Oak School Annex")
+        let save = app.buttons["Save school settings"]
+        reveal(save)
+        save.tap()
+        reveal(app.staticTexts["School settings saved."])
+
+        app.navigationBars["School and care"].buttons.firstMatch.tap()
+        reveal(schoolLink, forward: false)
+        schoolLink.tap()
+        XCTAssertTrue(name.waitForExistence(timeout: 7))
+        XCTAssertEqual(name.value as? String, "Oak School Annex")
+        let clear = app.buttons["Clear school settings"]
+        reveal(clear)
+        clear.tap()
+        app.buttons["Clear settings"].tap()
+        reveal(app.staticTexts["School settings cleared."])
+        XCTAssertFalse(clear.exists)
+
+        app.navigationBars["School and care"].buttons.firstMatch.tap()
+        reveal(schoolLink, forward: false)
+        schoolLink.tap()
+        XCTAssertTrue(name.waitForExistence(timeout: 7))
+        XCTAssertEqual(name.value as? String, "School name")
+        XCTAssertEqual(app.staticTexts["fixture.transport.violations"].label, "0")
+    }
 }

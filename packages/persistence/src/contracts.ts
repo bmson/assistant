@@ -171,6 +171,7 @@ export interface AppendMessageInput {
   parts: unknown[];
   text: string;
   channelMessageId?: string;
+  weeklyCareFences?: import('./weekly-care-plan.js').WeeklyCarePlanFence[];
   /** Present only for dashboard notification append; checked inside the message transaction. */
   notificationOutboxFence?: import('./generated-cards.js').NotificationOutboxAppendFence;
   /** A delayed application-confirmation task result; checked in the same append transaction. */

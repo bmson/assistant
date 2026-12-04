@@ -21,6 +21,34 @@ export function googleHouseholdExtendedPurposesReady(
   );
 }
 
+/** The local preview and its legacy read exclusions must move together. */
+export function householdCalendarProtectionEnabled(
+  config: Pick<Config, 'GOOGLE_HOUSEHOLD_CONSENT_PREVIEW_ENABLED'>,
+  mode = process.env.NODE_ENV,
+) {
+  return mode !== 'production' && config.GOOGLE_HOUSEHOLD_CONSENT_PREVIEW_ENABLED;
+}
+
+export function householdCalendarAuthority(
+  config: Pick<
+    Config,
+    | 'PERSISTENCE_DRIVER'
+    | 'ASSISTANT_WORKSPACE_ID'
+    | 'GCP_PROJECT'
+    | 'FIRESTORE_DATABASE_ID'
+    | 'GOOGLE_HOUSEHOLD_CONSENT_EPOCH'
+  >,
+) {
+  return JSON.stringify([
+    config.ASSISTANT_WORKSPACE_ID,
+    config.PERSISTENCE_DRIVER,
+    config.GOOGLE_HOUSEHOLD_CONSENT_EPOCH,
+    ...(config.PERSISTENCE_DRIVER === 'firestore'
+      ? [config.GCP_PROJECT, config.FIRESTORE_DATABASE_ID]
+      : []),
+  ]);
+}
+
 export function googleCalendarOAuthConfig(
   config: Pick<
     Config,

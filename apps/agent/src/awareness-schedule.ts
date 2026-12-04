@@ -1,14 +1,18 @@
 import { createHash } from 'node:crypto';
-import { nextRun } from '@assistant/core';
+import { careLeadWindow, nextRun } from '@assistant/core';
 import {
   assertPrivacyErasureInactiveInTransaction,
   type InstallationStore,
 } from '@assistant/firestore';
 import {
+  CARE_LEAD_SCHEDULE,
   PROACTIVE_AWARENESS_SCHEDULE,
   RENEWAL_DIGEST_SCHEDULE,
   RENEWAL_DIGEST_TEMPLATE_KEY,
   type Records,
+  WEATHER_IMPACT_EVENING_SCHEDULE,
+  WEEKLY_REVIEW_SCHEDULE,
+  WEEKLY_REVIEW_TEMPLATE_KEY,
 } from '@assistant/persistence';
 
 /** Create once on upgraded Firestore installations; owner edits and pauses always win. */
@@ -24,11 +28,35 @@ export async function ensureAwarenessSchedule(
   });
 }
 
+export function ensureWeatherImpactSchedule(store: InstallationStore, agentId: string, now: Date) {
+  return ensureSeededSchedule(store, agentId, WEATHER_IMPACT_EVENING_SCHEDULE, {
+    enabled: true,
+    key: `assistant.schedule.${WEATHER_IMPACT_EVENING_SCHEDULE.name}`,
+    now,
+  });
+}
+
 export function ensureRenewalDigestSchedule(store: InstallationStore, agentId: string) {
   return ensureSeededSchedule(store, agentId, RENEWAL_DIGEST_SCHEDULE, {
     enabled: false,
     key: RENEWAL_DIGEST_TEMPLATE_KEY,
     now: store.now(),
+  });
+}
+
+export function ensureCareLeadSchedule(store: InstallationStore, agentId: string, now: Date) {
+  return ensureSeededSchedule(store, agentId, CARE_LEAD_SCHEDULE, {
+    enabled: true,
+    key: `assistant.schedule.${CARE_LEAD_SCHEDULE.name}`,
+    now,
+  });
+}
+
+export function ensureWeeklyReviewSchedule(store: InstallationStore, agentId: string, now: Date) {
+  return ensureSeededSchedule(store, agentId, WEEKLY_REVIEW_SCHEDULE, {
+    enabled: WEEKLY_REVIEW_SCHEDULE.enabled,
+    key: WEEKLY_REVIEW_TEMPLATE_KEY,
+    now,
   });
 }
 
@@ -53,17 +81,22 @@ async function ensureSeededSchedule(
         .limit(1),
     );
     if (!previous.empty) return 0;
+    const timeZone = owner.get('timezone');
+    const due =
+      enabled && definition.name === CARE_LEAD_SCHEDULE.name
+        ? careLeadWindow(timeZone, now)?.dueAt
+        : undefined;
     const row: Records['schedules'] = {
       id,
       agentId,
       ...definition,
-      taskTemplate: definition.taskTemplate,
+      taskTemplate: { ...definition.taskTemplate },
       enabled,
       seedTemplateKey: key,
       seedTemplateRevision: 1,
       seedDefinition: { cron: definition.cron, taskTemplate: { ...definition.taskTemplate } },
       seedReviewRequired: false,
-      nextRunAt: enabled ? nextRun(definition.cron, owner.get('timezone'), now) : null,
+      nextRunAt: enabled ? (due ?? nextRun(definition.cron, timeZone, now)) : null,
       lastRunAt: null,
       createdAt: now,
       updatedAt: now,
