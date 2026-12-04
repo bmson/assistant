@@ -1,4 +1,5 @@
 import type {
+  CommitmentDueWindow,
   HomeWeatherRepository,
   HomeWeatherSettings,
   OwnerAmbientSnapshot,
@@ -7,6 +8,7 @@ import type {
   OwnerLocationPing,
 } from '@assistant/persistence';
 import {
+  commitmentDueInWindow,
   commitmentIsActive,
   isOwnerContextCommitmentSourceEligible,
   isOwnerContextFixtureConversationMetadata,
@@ -148,16 +150,18 @@ export class FirestoreOwnerContextRepository
     agentId,
     now,
     limit: requestedLimit,
+    dueWindow,
   }: {
     agentId: string;
     now: Date;
     limit: number;
+    dueWindow?: CommitmentDueWindow;
   }) {
     const limit = boundedCommitmentLimit(requestedLimit);
     const base = this.store.collection('commitments').where('agentId', '==', agentId);
     const [open, snoozed] = await Promise.all([
-      this.listOpenStatusCommitments(base, agentId, now, limit),
-      this.listElapsedSnoozes(base, agentId, now, limit),
+      this.listOpenStatusCommitments(base, agentId, now, limit, dueWindow),
+      this.listElapsedSnoozes(base, agentId, now, limit, dueWindow),
     ]);
     return [...open, ...snoozed]
       .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
@@ -169,6 +173,7 @@ export class FirestoreOwnerContextRepository
     agentId: string,
     now: Date,
     limit: number,
+    dueWindow?: CommitmentDueWindow,
   ): Promise<OwnerCommitment[]> {
     const eligible: OwnerCommitment[] = [];
     let cursor: QueryDocumentSnapshot | undefined;
@@ -190,7 +195,8 @@ export class FirestoreOwnerContextRepository
           row.agentId === agentId &&
           decodedIdentityMatches(doc, row) &&
           row.updatedAt instanceof Date &&
-          commitmentIsActive(row, now)
+          commitmentIsActive(row, now) &&
+          (!dueWindow || commitmentDueInWindow(row.dueAt, dueWindow))
         ) {
           candidates.push(row);
         }
@@ -319,6 +325,7 @@ export class FirestoreOwnerContextRepository
     agentId: string,
     now: Date,
     limit: number,
+    dueWindow?: CommitmentDueWindow,
   ): Promise<OwnerCommitment[]> {
     const eligible: OwnerCommitment[] = [];
     let cursor: QueryDocumentSnapshot | undefined;
@@ -343,7 +350,8 @@ export class FirestoreOwnerContextRepository
           row.snoozedUntil <= now &&
           row.updatedAt instanceof Date &&
           decodedIdentityMatches(doc, row) &&
-          commitmentIsActive(row, now)
+          commitmentIsActive(row, now) &&
+          (!dueWindow || commitmentDueInWindow(row.dueAt, dueWindow))
         ) {
           candidates.push(row);
         }

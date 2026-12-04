@@ -344,6 +344,7 @@ export function proxy(request: NextRequest) {
     ) &&
       request.method === 'GET') ||
     (path === '/api/mobile/v1/overview' && request.method === 'GET') ||
+    (path === '/api/mobile/v1/today' && request.method === 'GET') ||
     (path === '/api/mobile/v1/documents' && ['GET', 'POST'].includes(request.method)) ||
     (documentIdPath.test(path) && ['GET', 'DELETE'].includes(request.method)) ||
     (suggestionIdPath.test(path) && request.method === 'POST') ||
