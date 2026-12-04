@@ -3,7 +3,9 @@ import {
   type GoalOccurrenceGuard,
   isCareLeadSchedule,
   isWeeklyReviewSchedule,
+  newsSearchFromTemplate,
   REPAIR_POLL_INTERVAL_MS,
+  SAVED_NEWS_SEARCH,
   type ScheduleRecord,
   type ScheduleRepository,
   scheduleBatch,
@@ -132,6 +134,8 @@ export async function runScheduleBatch(
       (!weekly || reviewWindow?.dueAt.getTime() === row.nextRunAt.getTime());
     const enabled =
       preparation.action !== 'disable' && !(create && template.reminderKind === 'once');
+    const savedQuery =
+      row.name === SAVED_NEWS_SEARCH ? newsSearchFromTemplate(row.taskTemplate) : null;
     const event = create
       ? InboundEventSchema.parse({
           source: 'schedule',
@@ -151,6 +155,10 @@ export async function runScheduleBatch(
             ...(template.reminderKind ? { reminderKind: template.reminderKind } : {}),
             ...(template.reminderEventDependency
               ? { reminderEventDependency: template.reminderEventDependency }
+              : {}),
+            ...(savedQuery ? { newsSearchRevision: savedQuery.revision } : {}),
+            ...(savedQuery?.briefingConsent?.enabled
+              ? { newsBriefingConsentRevision: savedQuery.briefingConsent.revision }
               : {}),
             scheduleId: row.id,
             occurrenceId: `schedule:${row.id}:${row.nextRunAt.toISOString()}`,

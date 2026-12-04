@@ -15,7 +15,11 @@ export async function newsStoryFeedbackAction(
   let saved = false;
   if (change) {
     const command = newsStoryCommand.safeParse(change.command);
-    if (!command.success || typeof change.revision !== 'string' || !newsSettingsWritesAllowed())
+    if (
+      !command.success ||
+      (change.revision !== null && typeof change.revision !== 'string') ||
+      !newsSettingsWritesAllowed()
+    )
       return null;
     saved = await settings.edit(change.revision, {
       kind: 'story-feedback',

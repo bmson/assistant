@@ -26,6 +26,7 @@ vi.mock('@/lib/mobile-access-token', () => ({
   hasMobileTokenRotationCapability: () => true,
 }));
 vi.mock('@/lib/server', () => ({
+  savedNewsSearchSettings: async () => ({ view: async () => undefined }),
   newsSettingsService: async () => ({ view: async () => undefined }),
   newsSettingsWritesAllowed: () => true,
   getWorkspaceSettings: async () => ({ policies: [] }),

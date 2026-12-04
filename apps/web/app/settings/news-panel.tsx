@@ -3,13 +3,15 @@
 import type { NewsProfileView } from '@assistant/application/news-profile';
 import { useActionState } from 'react';
 import { btn, Card, SectionHeading } from '@/lib/ui';
-import { changeNewsSettings, type NewsSettingsResult } from './news-actions';
+import { changeNewsSettings, changeSavedNewsSearch, type NewsSettingsResult } from './news-actions';
 
 export function NewsPanel({
   profile,
+  search,
   writable,
 }: {
   profile?: NewsProfileView & { feedModuleEnabled: boolean };
+  search?: SavedNewsSearchView | null;
   writable: boolean;
 }) {
   const [result, action, pending] = useActionState(changeNewsSettings, null);
@@ -201,6 +203,7 @@ export function NewsPanel({
           )}
         </Card>
       )}
+      <SavedNewsSearch search={search} writable={writable} />
     </section>
   );
 }
@@ -227,5 +230,128 @@ export function NewsPreview({ feed }: { feed: NonNullable<NewsSettingsResult['fe
         ))}
       </ul>
     </section>
+  );
+}
+
+type SavedNewsSearchView = {
+  topic: string;
+  query: string;
+  count: number;
+  revision: string;
+  enabled: boolean;
+  briefingConsent?: { revision: string; enabled: boolean };
+};
+
+function SavedNewsSearch({
+  search,
+  writable,
+}: {
+  search?: SavedNewsSearchView | null;
+  writable: boolean;
+}) {
+  const [message, action, pending] = useActionState(changeSavedNewsSearch, null);
+  const disabled = pending || !writable;
+  return (
+    <Card className="grid gap-4">
+      <h3 className="font-medium">Scheduled public news search</h3>
+      {search === undefined ? (
+        <p role="status">Saved search settings are unavailable.</p>
+      ) : (
+        <>
+          <p className="text-sm text-muted">
+            Approve the exact query to send it once each morning. The assistant can read one public
+            article from its results.
+          </p>
+          <form action={action} className="grid gap-3">
+            <input type="hidden" name="revision" value={search?.revision ?? ''} />
+            <fieldset key={search?.revision ?? 'new'} disabled={disabled} className="grid gap-3">
+              <label className="grid gap-1 text-sm">
+                Topic
+                <input
+                  name="topic"
+                  maxLength={100}
+                  required
+                  defaultValue={search?.topic}
+                  className="rounded-lg border border-edge bg-surface p-2"
+                />
+              </label>
+              <label className="grid gap-1 text-sm">
+                Exact public query
+                <input
+                  name="query"
+                  minLength={2}
+                  maxLength={256}
+                  required
+                  defaultValue={search?.query}
+                  className="rounded-lg border border-edge bg-surface p-2"
+                />
+              </label>
+              <label className="grid gap-1 text-sm">
+                Maximum search results
+                <input
+                  type="number"
+                  name="count"
+                  min={1}
+                  max={5}
+                  required
+                  defaultValue={search?.count ?? 3}
+                  className="rounded-lg border border-edge bg-surface p-2"
+                />
+              </label>
+              <button type="submit" name="command" value="save" className={btn.outline}>
+                Save search
+              </button>
+            </fieldset>
+          </form>
+          {search && (
+            <form action={action} className="grid gap-2">
+              <input type="hidden" name="revision" value={search.revision} />
+              <p className="break-words text-sm">
+                {search.topic} · {search.query} · Up to {search.count} results
+              </p>
+              <p className="text-sm">
+                {search.enabled ? 'Scheduled search is enabled.' : 'Scheduled search is off.'}
+              </p>
+              <button
+                type="submit"
+                name="command"
+                value={search.enabled ? 'disable' : 'enable'}
+                className={btn.outline}
+                disabled={disabled}
+              >
+                {search.enabled ? 'Withdraw search permission' : 'Approve this exact search'}
+              </button>
+            </form>
+          )}
+          {search?.enabled && (
+            <form action={action} className="grid gap-2">
+              <input type="hidden" name="revision" value={search.revision} />
+              <input
+                type="hidden"
+                name="briefingRevision"
+                value={search.briefingConsent?.revision ?? ''}
+              />
+              <p className="text-sm text-muted">
+                When this search finds a matching article, the next morning briefing can show one.
+                Turn this off to stop using articles from this search in future briefings.
+              </p>
+              <button
+                type="submit"
+                name="command"
+                value={search.briefingConsent?.enabled ? 'briefing-off' : 'briefing-on'}
+                className={btn.outline}
+                disabled={disabled}
+              >
+                {search.briefingConsent?.enabled
+                  ? 'Stop using this search in my briefing'
+                  : 'Include a matching article in my next morning briefing'}
+              </button>
+            </form>
+          )}
+          {!search && <p className="text-sm">Scheduled search is off.</p>}
+          <p role="status">{pending ? 'Working…' : message}</p>
+        </>
+      )}
+    </Card>
   );
 }

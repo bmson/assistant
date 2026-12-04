@@ -3,7 +3,7 @@ import {
   createNewsProfileService,
   type NewsProfileEdit,
 } from '@assistant/application/news-profile';
-import { selectNewsStories } from '@assistant/application/news-selection';
+import { selectNewsStories, selectObservedNewsStory } from '@assistant/application/news-selection';
 import { leaveTripsEnabled } from '@assistant/config';
 import { isModuleEnabled } from '@assistant/config/modules';
 import {
@@ -24,6 +24,8 @@ import {
   type NewsBriefingRequest,
   type NewsBriefingResult,
   sameNewsAuthority,
+  savedNewsSearchChoice,
+  savedNewsSearchScope,
   supportedWeeklyAuditPulse,
   weeklyPulseAccountKey,
 } from '@assistant/persistence';
@@ -876,6 +878,100 @@ async function composeNewsProfile(interactive: boolean) {
   });
 }
 
+export async function savedNewsSearchSettings() {
+  const config = loadConfig();
+  const { authMode } = await import('@/auth');
+  const store = config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreInstallationStore() : null;
+  const db = store ? null : getDb();
+  const agentId = store
+    ? await assertFirestoreInstallationOwner(store, config.FIRESTORE_AGENT_ID)
+    : db && (await assertPostgresInstallationOwner(db));
+  if (!agentId) throw new Error('Saved news owner unavailable');
+  const repository = store
+    ? new FirestoreScheduleRepository(store)
+    : db && createPostgresScheduleRepository(db);
+  if (!repository) throw new Error('Saved news storage unavailable');
+  const scope = async () => {
+    if (
+      (authMode !== 'google' && authMode !== 'passkey') ||
+      authMode !== config.OWNER_AUTH_MODE ||
+      config.AUTH_SECRET.length < 32 ||
+      !newsSettingsWritesAllowed()
+    )
+      return null;
+    const ownerEpoch: string[] = [authMode];
+    let storage: string[];
+    if (store) {
+      if (!store.projectId || store.installationId !== config.ASSISTANT_WORKSPACE_ID) return null;
+      storage = ['firestore', store.projectId, store.databaseId ?? '(default)'];
+      if (authMode === 'passkey') {
+        const { currentOwnerSession } = await import('./owner-auth/runtime');
+        const [state, session] = await Promise.all([
+          new FirestoreOwnerAuthRepository(store).state(),
+          currentOwnerSession(),
+        ]);
+        if (!state.claimedAt || !session || session.gen !== state.sessionGeneration) return null;
+        ownerEpoch.push(state.claimedAt.toISOString(), String(state.sessionGeneration));
+      }
+    } else {
+      const database = new URL(config.DATABASE_URL);
+      storage = ['postgres', database.host, database.pathname];
+    }
+    return savedNewsSearchScope({
+      installationId: config.ASSISTANT_WORKSPACE_ID,
+      ownerEmail: config.OWNER_EMAIL,
+      storage,
+      ownerEpoch,
+    });
+  };
+
+  return {
+    async view() {
+      const grant = await repository.readSavedNewsSearch(agentId);
+      if (!grant) return null;
+      const { ownerScope, ...choice } = grant;
+      const current = await scope();
+      return {
+        ...choice,
+        enabled: current !== null && ownerScope === current,
+      };
+    },
+    async setBriefingConsent(revision: string, consentRevision: string | null, enabled: boolean) {
+      const [grant, ownerScope] = await Promise.all([
+        repository.readSavedNewsSearch(agentId),
+        scope(),
+      ]);
+      if (!ownerScope || grant?.ownerScope !== ownerScope || grant.revision !== revision)
+        return false;
+      return repository.setSavedNewsBriefingConsent(agentId, revision, consentRevision, {
+        revision: randomUUID(),
+        enabled,
+      });
+    },
+    async edit(
+      expectedRevision: string | null,
+      command: 'save' | 'enable' | 'disable',
+      input: unknown,
+    ) {
+      if (!newsSettingsWritesAllowed()) return false;
+      const current = await repository.readSavedNewsSearch(agentId);
+      if ((current?.revision ?? null) !== expectedRevision) return false;
+      const choice = command === 'save' ? savedNewsSearchChoice.parse(input) : current;
+      if (!choice) return false;
+      const ownerScope = command === 'enable' ? await scope() : null;
+      if (command === 'enable' && !ownerScope) return false;
+      const { topic, query, count } = choice;
+      return repository.saveNewsSearch(agentId, expectedRevision, {
+        topic,
+        query,
+        count,
+        ownerScope,
+        revision: randomUUID(),
+      });
+    },
+  };
+}
+
 function installedFeedReader(read: Awaited<ReturnType<typeof composeNewsProfile>>['read']) {
   const modules = installOwnerWebModules(composition, {
     config: loadConfig(),
@@ -918,8 +1014,8 @@ export async function readScheduledNews(
   if (request.installationId !== config.ASSISTANT_WORKSPACE_ID || !newsSettingsWritesAllowed())
     return null;
 
-  const read = await composeNewsProfile(false);
-  if (!installedFeedReader(read.read)) return null;
+  const read = request.source === 'query' ? null : await composeNewsProfile(false);
+  if (read && !installedFeedReader(read.read)) return null;
   const { authMode } = await import('@/auth');
   const store = config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreInstallationStore() : null;
   const db = store ? null : getDb();
@@ -945,6 +1041,35 @@ export async function readScheduledNews(
       : [];
   const prefetch = await current();
   if (!prefetch || !sameNewsAuthority(before.fence, prefetch.fence)) return null;
+  if (prefetch.query) {
+    if (
+      config.AUTH_SECRET.length < 32 ||
+      authMode !== config.OWNER_AUTH_MODE ||
+      (authMode !== 'google' && authMode !== 'passkey')
+    )
+      return null;
+    const epoch = prefetch.fence.passkey;
+    const database = store ? null : new URL(config.DATABASE_URL);
+    const scope = savedNewsSearchScope({
+      installationId: config.ASSISTANT_WORKSPACE_ID,
+      ownerEmail: config.OWNER_EMAIL,
+      storage: store
+        ? ['firestore', store.projectId ?? '', store.databaseId ?? '(default)']
+        : ['postgres', database?.host ?? '', database?.pathname ?? ''],
+      ownerEpoch: [
+        authMode,
+        ...(epoch ? [new Date(epoch.claimedAt).toISOString(), String(epoch.generation)] : []),
+      ],
+    });
+    if (!scope || scope !== prefetch.query.ownerScope) return null;
+    const stories = selectObservedNewsStory(
+      prefetch.query.story,
+      previous,
+      prefetch.query.feedback,
+    );
+    return stories.length ? { fence: prefetch.fence, stories } : null;
+  }
+  if (!read) return null;
   const result = await readSavedNewsFeed(request.revision);
   if (result.kind !== 'read') return null;
   const [profile, after] = await Promise.all([read.view(), current()]);

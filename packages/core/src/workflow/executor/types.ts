@@ -91,6 +91,8 @@ export interface DispatcherPort {
 
 export interface ToolContextLike {
   taskId: string;
+  /** Current lease token for an executor-bound dispatch. */
+  taskLeaseToken?: string | null;
   agentId: string;
   conversationId?: string;
   /** Text from the persisted admission of a direct owner dashboard chat turn. */
@@ -100,6 +102,8 @@ export interface ToolContextLike {
   /** Typed provenance and directly authored scope for this task's latest owner turn. */
   ownerIntent?: OwnerIntent;
   directOwnerMemorySource?: { id: string; text: string };
+  /** Current owner authorization for a single deterministic news read. */
+  savedNewsSearchRead?: import('@assistant/persistence').SavedNewsSearchRead;
   /** One executor-bound public research call for a source-grounded compound trip. */
   authorizedCompoundTripPublicRead?:
     | { taskId: string; toolName: 'web.search'; query: string }
@@ -139,6 +143,9 @@ export interface ToolContextLike {
 }
 
 export interface ExecutorDeps {
+  savedNewsSearch?: (
+    task: import('@assistant/persistence').TaskLease,
+  ) => Promise<import('../saved-news-search.js').SavedNewsSearchCoverage>;
   db: Db;
   /** Shared adapters for migrated executor operations; domain helpers still require Db. */
   persistence?: ExecutionPersistence;

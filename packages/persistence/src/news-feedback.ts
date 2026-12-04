@@ -9,7 +9,7 @@ export const newsStoryTarget = z
     conversationId: z.string().uuid(),
     messageId: z
       .string()
-      .max(80)
+      .max(100)
       .regex(/^(?:briefing:)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i),
     index: z.number().int().min(0).max(4),
   })
@@ -23,11 +23,11 @@ export const newsFeedbackRules = z
   .array(
     z.discriminatedUnion('kind', [
       z.object({ kind: z.literal('story'), key: ruleKey, label: z.string().min(1).max(300) }),
-      z.object({ kind: z.literal('topic'), key: ruleKey, label: z.string().min(1).max(80) }),
+      z.object({ kind: z.literal('topic'), key: ruleKey, label: z.string().min(1).max(100) }),
       z.object({
         kind: z.literal('prefer'),
         key: ruleKey,
-        label: z.string().min(1).max(80),
+        label: z.string().min(1).max(100),
         interest: z.enum(['topic', 'place']),
       }),
     ]),
