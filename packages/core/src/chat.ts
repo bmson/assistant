@@ -49,6 +49,7 @@ import {
   briefingDeliveryFromSource,
   briefingMessageKey,
   commitmentDueMomentKey,
+  eveningDelivery,
   eveningPublicationIsCurrent,
   eveningPublicationKey,
   eveningScheduleIsCurrent,
@@ -64,6 +65,8 @@ import {
   invitationReminderWindowOpen,
   morningCommitmentIsCurrent,
   morningCommitmentSourceIds,
+  nextCivilDay,
+  ownerLocalDay,
   parseSignal,
   sameBirthdayGift,
   sameBriefingDelivery,
@@ -786,9 +789,7 @@ export async function postOwnerNoticeWithDecisionFence(
       const saved = await readPostgresSavedBriefing(tx, input.agentId, input.taskId);
       if (saved) return { status: 'posted', ...saved, replayed: true };
     }
-    const eveningKey =
-      input.evening &&
-      eveningPublicationKey(input.agentId, input.evening.tomorrow, input.evening.calendar);
+    const eveningKey = input.evening && eveningPublicationKey(input.agentId, input.evening);
     if (input.evening && eveningKey) {
       const [saved] = await tx
         .select({ messageId: messages.id, conversationId: conversations.id })
@@ -949,30 +950,42 @@ export async function postOwnerNoticeWithDecisionFence(
       : [];
     // The owner lock above serializes these checks with mail admission and other briefings.
     const inactiveDeliveryKeys: string[] = [];
-    for (const delivery of input.deliveries ?? []) {
+    const deliveries = (input.deliveries ?? []).map((delivery) => ({
+      delivery,
+      isEvening: false,
+    }));
+    if (input.evening?.delivery)
+      deliveries.push({ delivery: input.evening.delivery, isEvening: true });
+    for (const { delivery, isEvening } of deliveries) {
+      const sourceQuery = tx
+        .select()
+        .from(emailIngest)
+        .where(and(eq(emailIngest.agentId, input.agentId), eq(emailIngest.id, delivery.ingestId)));
       const [[signal], [source], [alreadyDelivered]] = await Promise.all([
         tx
           .select({ record: signals.record })
           .from(signals)
           .where(and(eq(signals.agentId, input.agentId), eq(signals.id, delivery.signalId))),
-        tx
-          .select()
-          .from(emailIngest)
-          .where(
-            and(eq(emailIngest.agentId, input.agentId), eq(emailIngest.id, delivery.ingestId)),
-          ),
-        tx
-          .select({ id: proactiveMoments.id })
-          .from(proactiveMoments)
-          .where(
-            and(
-              eq(proactiveMoments.agentId, input.agentId),
-              eq(proactiveMoments.momentKey, delivery.momentKey),
-            ),
-          ),
+        isEvening ? sourceQuery.for('share') : sourceQuery,
+        isEvening
+          ? []
+          : tx
+              .select({ id: proactiveMoments.id })
+              .from(proactiveMoments)
+              .where(
+                and(
+                  eq(proactiveMoments.agentId, input.agentId),
+                  eq(proactiveMoments.momentKey, delivery.momentKey),
+                ),
+              ),
       ]);
       const currentSignal = signal ? parseSignal(signal.record) : null;
-      if (alreadyDelivered || !currentSignal || !source) {
+      if (
+        alreadyDelivered ||
+        !currentSignal ||
+        !source ||
+        (isEvening && !eveningDelivery(delivery, input.evening?.tomorrow ?? ''))
+      ) {
         inactiveDeliveryKeys.push(delivery.momentKey);
         continue;
       }
@@ -989,6 +1002,7 @@ export async function postOwnerNoticeWithDecisionFence(
                   eq(messages.id, sourceId),
                   eq(messages.channelMessageId, source.channelMessageId),
                   eq(conversations.agentId, input.agentId),
+                  isEvening ? isNull(messages.hiddenAt) : undefined,
                 ),
               )
               .for('share')
@@ -1012,7 +1026,8 @@ export async function postOwnerNoticeWithDecisionFence(
             canonical.text,
             input.agentId,
             delivery.deliveryDate,
-            input.now,
+            isEvening ? new Date() : input.now,
+            isEvening ? 'evening' : 'morning',
           ),
           delivery,
         )
@@ -1238,12 +1253,18 @@ export async function postOwnerNoticeWithDecisionFence(
           .filter((item) => !invitationReminderWindowOpen(invitations.slot, item, writeAt))
           .map(({ momentKey }) => momentKey)
       : [];
-    if (giftExpired || expiredInvitationKeys.length)
+    const expiredEveningDelivery =
+      input.evening?.delivery &&
+      nextCivilDay(ownerLocalDay(input.evening.timeZone, writeAt)) !== input.evening.tomorrow
+        ? input.evening.delivery.momentKey
+        : null;
+    if (giftExpired || expiredInvitationKeys.length || expiredEveningDelivery)
       throw new BriefingPublicationExpired({
         status: 'stale',
         inactiveSuggestionSourceRefs: [],
         inactiveSecurityIncidents: [],
         ...(giftExpired ? { inactiveBirthdayGift: true } : {}),
+        ...(expiredEveningDelivery ? { inactiveDeliveryKeys: [expiredEveningDelivery] } : {}),
         ...(expiredInvitationKeys.length
           ? { inactiveInvitationReminderKeys: expiredInvitationKeys }
           : {}),
