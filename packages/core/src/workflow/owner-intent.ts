@@ -9,6 +9,7 @@ import {
   isConversationLocalContext,
 } from './conversation-local-context.js';
 import { detectFutureWatchIntent, namedWatchCancellation } from './future-watch-intent.js';
+import { isMemoryForgetRequest } from './memory-forget.js';
 
 export {
   detectFutureWatchIntent,
@@ -947,7 +948,9 @@ export function extractOwnerIntent(input: {
   if (aliases === 'contacts.aliases' && !scopes.includes('private_read'))
     scopes.push('private_read');
   if (
-    (occasionMutationTool(authored) || aliases === 'contacts.update') &&
+    (occasionMutationTool(authored) ||
+      aliases === 'contacts.update' ||
+      isMemoryForgetRequest(authored)) &&
     !scopes.includes('memory_write')
   )
     scopes.push('memory_write');
