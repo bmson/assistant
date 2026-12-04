@@ -10,9 +10,9 @@ import {
   RENEWAL_DIGEST_SCHEDULE,
   RENEWAL_DIGEST_TEMPLATE_KEY,
   type Records,
+  WEATHER_IMPACT_EVENING_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
   WEEKLY_REVIEW_TEMPLATE_KEY,
-  WEATHER_IMPACT_EVENING_SCHEDULE,
 } from '@assistant/persistence';
 
 /** Create once on upgraded Firestore installations; owner edits and pauses always win. */

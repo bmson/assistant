@@ -28,8 +28,8 @@ import {
   ensureAwarenessSchedule,
   ensureCareLeadSchedule,
   ensureRenewalDigestSchedule,
-  ensureWeeklyReviewSchedule,
   ensureWeatherImpactSchedule,
+  ensureWeeklyReviewSchedule,
 } from './awareness-schedule.js';
 import {
   type AgentDeps,

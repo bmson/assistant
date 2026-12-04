@@ -131,19 +131,19 @@ export { assertPostgresRestoreRehearsalReadOnly } from './restore-readonly.js';
 export { createPostgresSavedPlacesRepository } from './saved-places.js';
 export { createPostgresScheduleRepository } from './schedule-repository.js';
 export * from './schema.js';
-export * from './school-rhythms.js';
 export * from './school-deadline-briefing.js';
 export * from './school-deadline-reconciliation.js';
 export * from './school-deadline-settings.js';
+export * from './school-rhythms.js';
 export { createPostgresSecurityIncidentRepository } from './security-incident-repository.js';
 export { createPostgresSelfRepairRepository } from './self-repair-repository.js';
 export { createPostgresSettingsRepository } from './settings-repository.js';
 export {
   createPostgresSignalRepository,
   listPostgresSignals,
-  readPostgresRenewalSource,
   readPostgresInvitationReminder,
   readPostgresInvitationReminders,
+  readPostgresRenewalSource,
 } from './signals.js';
 export { createPostgresSkillContextRepository } from './skill-context-repository.js';
 export { createPostgresSkillLibraryRepository } from './skill-library-repository.js';
