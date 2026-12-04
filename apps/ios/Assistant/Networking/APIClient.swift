@@ -926,8 +926,12 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         try await postCollectionAction(path: "chats", action: "archive-inactive")
     }
 
-    func conversation(id: String) async throws -> ConversationView {
-        try await get("api/mobile/v1/chats/\(id)")
+    func conversation(id: String, notificationMessageID: String? = nil) async throws -> ConversationView {
+        let path = "api/mobile/v1/chats/\(id)"
+        guard let notificationMessageID else { return try await get(path) }
+        let url = configuration.baseURL.appending(path: path)
+            .appending(queryItems: [URLQueryItem(name: "messageId", value: notificationMessageID)])
+        return try await perform(makeRequest(url: url), as: ConversationView.self)
     }
 
     func updateChat(id: String, action: String, modelId: String? = nil) async throws {
