@@ -59,6 +59,7 @@ export interface OwnerNoticeDecisionFenceInput {
   /** Bind one dashboard publication to this briefing task across retries. */
   deduplicateBriefing?: boolean;
   evening?: import('./evening-look-ahead.js').EveningPublicationFence;
+  eveningWeather?: import('./evening-look-ahead.js').EveningWeatherFence;
   extraParts?: readonly unknown[];
   now: Date;
   observationFence: string | null;
@@ -92,6 +93,9 @@ export type OwnerNoticeDecisionFenceResult =
       inactiveSchoolDeadlineIds?: string[];
       inactiveDeliveryKeys?: string[];
       inactiveMorningCommitmentIds?: string[];
+      inactiveEveningCommitment?: true;
+      inactiveEveningCalendar?: true;
+      inactiveWeatherOccurrences?: string[];
       inactiveGroundedBill?: true;
       inactiveSecurityIncidents: Array<{ incidentId: string; revision: number }>;
     };

@@ -233,6 +233,9 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
     householdAgendaReader: householdCalendarPersistence?.googleCalendarConnection
       ? selectedHouseholdAgendaReader(deps.config, householdCalendarPersistence)
       : undefined,
+    eveningSchoolCalendarReader: householdCalendarPersistence?.googleCalendarConnection
+      ? selectedHouseholdAgendaReader(deps.config, householdCalendarPersistence, 'school')
+      : undefined,
     householdHandoffReader:
       householdCalendarPersistence?.googleCalendarConnection && deps.registry?.get('sms.send')
         ? householdHandoffReader({
@@ -267,6 +270,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
       const client = deps.modules.requireExports(googleModule);
       return gmailThreadHeadReader(client)(input);
     },
+    builtInEveningLookAhead: true,
     outdoorCalendarReader: outdoorCalendarReader(deps),
     outdoorVenue: {
       credentials: mapKitCredentials(deps.config),

@@ -81,6 +81,7 @@ export interface SchoolDeadlinePublication {
   preference: SchoolDeadlinePreference;
   since?: Date;
   cutoffDate: string;
+  slot?: 'evening';
   ownerTimeZone: string;
   ownerDay: string;
   items: readonly SchoolDeadlineCandidate[];
@@ -250,9 +251,9 @@ function authenticatedCutoff(row: Ingest, message: CanonicalMail, signal: School
   return admittedSchoolDeadlineDate(signal)[0] as SchoolFormDeadline | undefined;
 }
 
-export function schoolDeadlineDay(ownerTimeZone: string, now: Date): string {
+export function schoolDeadlineDay(ownerTimeZone: string, now: Date, leadDays = 2): string {
   const day = new Date(`${ownerLocalDay(ownerTimeZone, now)}T00:00:00Z`);
-  day.setUTCDate(day.getUTCDate() + 2);
+  day.setUTCDate(day.getUTCDate() + leadDays);
   return day.toISOString().slice(0, 10);
 }
 
@@ -317,8 +318,11 @@ export function inactiveSchoolDeadlineIds(
   const current =
     ownerZone === batch.ownerTimeZone &&
     ownerLocalDay(batch.ownerTimeZone, at) === batch.ownerDay &&
-    schoolDeadlineDay(batch.ownerTimeZone, at) === batch.cutoffDate
-      ? schoolDeadlinesDue(evidence, batch.ownerTimeZone, at)
+    schoolDeadlineDay(batch.ownerTimeZone, at, batch.slot === 'evening' ? 1 : 2) ===
+      batch.cutoffDate
+      ? currentSchoolDeadlineCandidates(evidence, at).filter(
+          ({ cutoff }) => cutoff.iso === batch.cutoffDate,
+        )
       : [];
   return batch.items
     .filter((old) => !current.some((item) => isDeepStrictEqual(item, old)))
@@ -358,8 +362,9 @@ export function readSchoolDeadlinePreference(
   };
 }
 
-export function schoolDeadlineMomentKey(item: SchoolDeadlineCandidate) {
-  return `school-form-deadline:${createHash('sha256')
+export function schoolDeadlineMomentKey(item: SchoolDeadlineCandidate, slot?: 'evening') {
+  const prefix = slot === 'evening' ? 'school-form-deadline:evening' : 'school-form-deadline';
+  return `${prefix}:${createHash('sha256')
     .update(
       JSON.stringify([
         item.mailbox,
