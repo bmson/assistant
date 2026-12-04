@@ -1581,6 +1581,7 @@ enum MessageResponseCard: Identifiable {
         let title: String
         let presentation: Presentation?
         let compactCoverage: String?
+        let offersPhoneCalendarSync: Bool
         let sections: [Section]
 
         func agendaTimeLabel(for item: AgendaItem, ownerTimeZoneID: String?, locale: Locale = .current) -> String {
@@ -1682,6 +1683,7 @@ enum MessageResponseCard: Identifiable {
             self.title = text(data, "title")
             self.presentation = Presentation(rawValue: text(data, "presentation"))
             self.compactCoverage = data["compactCoverage"]?.string
+            self.offersPhoneCalendarSync = data["compactCoverageAction"]?.string == "phone-calendar-sync"
             self.sections = sections
         }
 
