@@ -9,7 +9,7 @@
   },
   "dependencies": {
     "@assistant/persistence": "workspace:*",
-    "playwright": "^1.65.1",
+    "playwright": "^1.65.2",
     "tsx": "^4.23.15"
   }
 }
