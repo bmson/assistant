@@ -1037,6 +1037,7 @@ struct PersonDetailsView: View {
     @State private var savedSuggestions: Set<String> = []
     @State private var editingContact: PersonProfileContact?
     @State private var contactFieldImport: ContactFieldDestination?
+    @State private var relationshipImport: ContactPeopleDestination?
 
     private struct ContactFieldDestination: Identifiable {
         let kind: ContactImportKind
@@ -1075,6 +1076,9 @@ struct PersonDetailsView: View {
                         }
                         Button("Import email address from iPhone Contacts", systemImage: "envelope.badge") {
                             contactFieldImport = .init(kind: .email, contact: profile.contact, connection: model.activityConnectionVersion)
+                        }
+                        Button("Import relationship from iPhone Contacts", systemImage: "person.2") {
+                            relationshipImport = .init(contact: profile.contact, connection: model.activityConnectionVersion)
                         }
                     }
                 }
@@ -1218,6 +1222,11 @@ struct PersonDetailsView: View {
         .sheet(item: $contactFieldImport) { destination in
             NavigationStack {
                 ContactFieldImportView(kind: destination.kind, destination: destination.contact, connection: destination.connection)
+            }
+        }
+        .sheet(item: $relationshipImport) { destination in
+            NavigationStack {
+                ContactPeopleImportView(kind: .relationship, destination: destination.contact, connection: destination.connection)
             }
         }
     }
@@ -1724,13 +1733,8 @@ struct PersonDatesScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var editing: PersonOccasion?
     @State private var adding = false
-    @State private var birthdayImport: BirthdayImportDestination?
-
-    private struct BirthdayImportDestination: Identifiable {
-        let contact: PersonProfileContact
-        let connection: Int
-        var id: String { contact.id }
-    }
+    @State private var birthdayImport: ContactPeopleDestination?
+    @State private var anniversaryImport: ContactPeopleDestination?
 
     var body: some View {
         AssistantForm {
@@ -1753,6 +1757,11 @@ struct PersonDatesScreen: View {
                         Button("Import birthday from iPhone Contacts", systemImage: "person.crop.circle.badge.plus") {
                             birthdayImport = .init(contact: profile.contact, connection: model.activityConnectionVersion)
                         }
+                        if profile.contact.identityRevision != nil, profile.contact.trust != "owner" {
+                            Button("Import anniversary from iPhone Contacts", systemImage: "calendar.badge.plus") {
+                                anniversaryImport = .init(contact: profile.contact, connection: model.activityConnectionVersion)
+                            }
+                        }
                     }
                     Button("Add birthday or occasion", systemImage: "calendar.badge.plus") { adding = true }
                 }
@@ -1771,6 +1780,11 @@ struct PersonDatesScreen: View {
         .sheet(item: $birthdayImport) { destination in
             NavigationStack {
                 ContactBirthdayImportView(destination: destination.contact, connection: destination.connection)
+            }
+        }
+        .sheet(item: $anniversaryImport) { destination in
+            NavigationStack {
+                ContactPeopleImportView(kind: .anniversary, destination: destination.contact, connection: destination.connection)
             }
         }
         .sheet(isPresented: $adding) { NavigationStack { OccasionEditor(personId: personId) } }

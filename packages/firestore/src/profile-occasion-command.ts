@@ -133,8 +133,8 @@ export class FirestoreProfileOccasionCommandRepository implements ProfileOccasio
         !contact.exists ||
         contact.get('id') !== input.contactId ||
         (contact.get('agentId') !== undefined && contact.get('agentId') !== agentId) ||
-        (input.kind === 'anniversary' && contact.get('trust') !== 'owner') ||
-        (operationId && (input.kind !== 'birthday' || contact.get('trust') === 'owner'))
+        (input.kind === 'anniversary' && !operationId && contact.get('trust') !== 'owner') ||
+        (operationId && contact.get('trust') === 'owner')
       )
         return null;
       if (page.size > MAX_CONTACT_OCCASIONS)
@@ -151,7 +151,14 @@ export class FirestoreProfileOccasionCommandRepository implements ProfileOccasio
             doc.get('day'),
           ),
         );
-      if (operationId && rows.length !== 0) return null;
+      if (
+        operationId &&
+        rows.some(
+          (row) =>
+            input.kind === 'birthday' || (row.month === input.month && row.day === input.day),
+        )
+      )
+        return null;
       if ('shippingLeadDays' in input) {
         const birthday = confirmedBirthday(rows);
         if (birthday?.id !== input.occasionId || shippingLeadRevision(birthday) !== input.expected)
@@ -172,7 +179,12 @@ export class FirestoreProfileOccasionCommandRepository implements ProfileOccasio
       )
         return null;
       const active = familyRows.filter((row) => !row.quarantined);
-      if (active.length === 1 && active[0] && matchesFamilyOccasionChoice(active[0], input))
+      if (
+        !operationId &&
+        active.length === 1 &&
+        active[0] &&
+        matchesFamilyOccasionChoice(active[0], input)
+      )
         return active[0];
       if (!contact.updateTime) throw new Error('Person identity revision is unavailable');
       const identityRevision = profileContactIdentityRevision({
@@ -184,12 +196,17 @@ export class FirestoreProfileOccasionCommandRepository implements ProfileOccasio
           nanoseconds: contact.updateTime.nanoseconds,
         },
       });
-      if (familyOccasionRevision(familyRows, identityRevision) !== input.expected) return null;
+      if (
+        familyOccasionRevision(operationId ? rows : familyRows, identityRevision) !== input.expected
+      )
+        return null;
 
       const sameDate = familyRows.filter(
         (row) => row.month === input.month && row.day === input.day,
       );
-      const winner = sameDate.find((row) => !row.quarantined) ?? sameDate[0];
+      const winner = operationId
+        ? undefined
+        : (sameDate.find((row) => !row.quarantined) ?? sameDate[0]);
       const id = winner?.id ?? operationId ?? randomUUID();
       const dateIdentity = {
         contactId: input.contactId,
@@ -198,7 +215,10 @@ export class FirestoreProfileOccasionCommandRepository implements ProfileOccasio
         day: input.day,
       };
       const dateKeyRef = occasionDateKeyRef(this.store, agentId, dateIdentity);
-      if (operationId && (await tx.get(dateKeyRef)).exists) return null;
+      if (operationId) {
+        const [dateKey, operation] = await tx.getAll(dateKeyRef, this.store.doc('occasions', id));
+        if (dateKey.exists || operation.exists) return null;
+      }
       const now = this.store.now();
       if (!canConfirmOccasionBirthday(input, winner, now)) return null;
       const accepted: Occasion = {
