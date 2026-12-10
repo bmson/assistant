@@ -47,6 +47,7 @@ export interface BriefingAgendaItem {
 export interface BriefingListItem {
   title: string;
   source?: { href: string };
+  birthdaySource?: { calendarId: string; eventId: string; start: string };
   detail?: string;
   /** A short right-aligned tag: an approval code, a date, a count. */
   meta?: string;
@@ -83,6 +84,7 @@ export type BriefingSection =
 
 export interface BriefingCard {
   kind: 'briefing';
+  modelDispatch?: 'briefing-model-not-dispatched-v1';
   householdCalendarLink?: string;
   id: string;
   /** The day the briefing is for, as the owner reads it. */
@@ -336,6 +338,7 @@ export function listSection(
       title: tidy(item.title),
       ...(item.detail && tidy(item.detail) ? { detail: brief(item.detail) } : {}),
       ...(item.meta && tidy(item.meta) ? { meta: tidy(item.meta) } : {}),
+      ...(item.birthdaySource ? { birthdaySource: item.birthdaySource } : {}),
     }))
     .filter((item) => item.title);
   return kept.length ? { type, title, items: kept } : undefined;
