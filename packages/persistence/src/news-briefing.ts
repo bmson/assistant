@@ -3,6 +3,12 @@ import { z } from 'zod';
 import { DAILY_BRIEFING, scheduledBriefingIdentity } from './briefing.js';
 import type { NewsProfileWithFeedback } from './news-profile.js';
 import type { Records } from './records.js';
+import {
+  newsSearchFromTemplate,
+  SAVED_NEWS_SEARCH,
+  type SavedNewsSearchGrant,
+  savedNewsSearchOccurrence,
+} from './saved-news-search.js';
 
 export const NEWS_BRIEFING_PATH = '/api/internal/briefing-news';
 export const newsBriefingRequest = z
@@ -12,13 +18,15 @@ export const newsBriefingRequest = z
     taskId: z.string().uuid(),
     leaseToken: z.string().uuid(),
     revision: z.string().uuid(),
+    source: z.literal('query').optional(),
   })
   .strict();
 
 export const newsBriefingStory = z.object({
   title: z.string().min(1).max(300),
   url: z.string().max(2048).nullable(),
-  reason: z.object({ kind: z.enum(['topic', 'place']), value: z.string().min(1).max(80) }),
+  source: z.literal('query').optional(),
+  reason: z.object({ kind: z.enum(['topic', 'place']), value: z.string().min(1).max(100) }),
 });
 
 export const newsBriefingFence = newsBriefingRequest.extend({
@@ -53,6 +61,138 @@ export function newsSourceAuthorityHash(profile: NewsProfileWithFeedback): strin
         ...(profile.feedback?.length ? [profile.feedback] : []),
       ]),
     )
+    .digest('hex');
+}
+
+export function briefingQueryGrant(
+  schedule: Records['schedules'] | undefined,
+  request: NewsBriefingRequest,
+  now: Date,
+): SavedNewsSearchGrant | null {
+  if (
+    !schedule?.enabled ||
+    !schedule.nextRunAt ||
+    schedule.nextRunAt <= now ||
+    !schedule.lastRunAt ||
+    schedule.lastRunAt > now ||
+    schedule.name !== SAVED_NEWS_SEARCH ||
+    schedule.agentId !== request.agentId
+  )
+    return null;
+  const grant = newsSearchFromTemplate(schedule.taskTemplate);
+  return grant?.briefingConsent?.enabled && grant.ownerScope && grant.revision === request.revision
+    ? grant
+    : null;
+}
+
+export function briefingQueryOccurrenceRange(scheduleId: string, now: Date) {
+  const prefix = `schedule:${scheduleId}:`;
+  // A previous 08:00 read can be 25 hours old across a clock change.
+  const from = new Date(+now - 27 * 60 * 60 * 1000);
+  return { from: prefix + from.toISOString(), until: prefix + now.toISOString() };
+}
+
+export function briefingQueryEvidence(
+  grant: SavedNewsSearchGrant,
+  scheduleId: string,
+  task: Records['tasks'],
+  calls: Records['toolCalls'][],
+) {
+  const occurrence = savedNewsSearchOccurrence(task.trigger);
+  const trigger = task.trigger as { agentId?: string; externalEventId?: string; trust?: string };
+  if (
+    task.status !== 'done' ||
+    task.type !== 'scheduled' ||
+    task.trust !== 'assistant' ||
+    task.parentTaskId ||
+    !occurrence ||
+    occurrence.scheduleId !== scheduleId ||
+    occurrence.newsSearchRevision !== grant.revision ||
+    occurrence.newsBriefingConsentRevision !== grant.briefingConsent?.revision ||
+    occurrence.occurrenceId !== task.externalEventId ||
+    trigger.agentId !== task.agentId ||
+    trigger.externalEventId !== task.externalEventId ||
+    trigger.trust !== 'assistant' ||
+    calls.length !== 2
+  )
+    return null;
+  const step = (number: number, name: string) =>
+    calls.find((call) => {
+      const decision = call.decision as { model?: string; modelToolCallId?: string } | null;
+      return (
+        call.taskId === task.id &&
+        call.step === number &&
+        call.toolName === name &&
+        call.status === 'succeeded' &&
+        call.approvalId === null &&
+        !!call.finishedAt &&
+        decision?.model === 'saved-news-search' &&
+        decision.modelToolCallId === `${task.id}:saved-news:${number}`
+      );
+    });
+  const search = step(1, 'web.search');
+  const article = step(2, 'web.fetch');
+  const searchArgs = search?.args as { query?: unknown; count?: unknown } | null;
+  const searchResult = search?.result as {
+    query?: unknown;
+    results?: Array<{ url?: unknown; title?: unknown }>;
+  } | null;
+  const result = Array.isArray(searchResult?.results) ? searchResult.results[0] : undefined;
+  const articleArgs = article?.args as { url?: unknown } | null;
+  const fetched = article?.result as { finalUrl?: unknown; status?: number; text?: unknown } | null;
+  if (
+    !search ||
+    !article ||
+    searchArgs?.query !== grant.query ||
+    searchArgs.count !== grant.count ||
+    searchResult?.query !== grant.query ||
+    !result ||
+    typeof result.title !== 'string' ||
+    typeof result.url !== 'string' ||
+    result.url !== articleArgs?.url ||
+    result.url !== fetched?.finalUrl ||
+    typeof fetched.status !== 'number' ||
+    fetched.status < 200 ||
+    fetched.status >= 300 ||
+    typeof fetched.text !== 'string' ||
+    !fetched.text.trim()
+  )
+    return null;
+  const url = URL.parse(result.url);
+  if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password)
+    return null;
+  const story = newsBriefingStory.safeParse({
+    title: result.title.trim(),
+    url: result.url,
+    reason: { kind: 'topic', value: grant.topic },
+    source: 'query',
+  });
+  if (!story.success) return null;
+  const authorityHash = createHash('sha256')
+    .update(
+      JSON.stringify([
+        'query',
+        scheduleId,
+        grant,
+        task.id,
+        occurrence.occurrenceId,
+        search.id,
+        article.id,
+        search.finishedAt,
+        article.finishedAt,
+        story.data,
+      ]),
+    )
+    .digest('hex');
+  return { story: story.data, ownerScope: grant.ownerScope, authorityHash };
+}
+
+export function newsQueryAuthorityHash(
+  hash: string,
+  feedback: NonNullable<NewsProfileWithFeedback['feedback']>,
+): string {
+  return createHash('sha256')
+    .update(JSON.stringify([hash, feedback]))
     .digest('hex');
 }
 
@@ -169,6 +309,7 @@ export function savedNewsStories(parts: unknown): NewsBriefingStory[] {
 
 export function sameNewsAuthority(a: NewsBriefingFence, b: NewsBriefingFence): boolean {
   return (
+    a.source === b.source &&
     a.authorityHash === b.authorityHash &&
     a.passkey?.claimedAt === b.passkey?.claimedAt &&
     a.passkey?.generation === b.passkey?.generation

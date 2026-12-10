@@ -1,11 +1,18 @@
 import { readBoundedJson } from '@assistant/application/http-body';
 import { isModuleEnabled } from '@assistant/config/modules';
-import { createPostgresNewsProfileRepository } from '@assistant/db';
-import { createFirestoreNewsProfileRepository } from '@assistant/firestore';
+import {
+  createPostgresNewsProfileRepository,
+  createPostgresScheduleRepository,
+} from '@assistant/db';
+import {
+  createFirestoreNewsProfileRepository,
+  FirestoreScheduleRepository,
+} from '@assistant/firestore';
 import { feedsModule } from '@assistant/modules';
 import {
   NEWS_BRIEFING_PATH,
   type NewsBriefingReader,
+  type NewsBriefingRequest,
   newsBriefingRequest,
   newsBriefingResult,
   scheduledBriefingIdentity,
@@ -19,7 +26,6 @@ export function scheduledNewsReader(deps: AgentDeps): NewsBriefingReader | undef
   const installed = () =>
     composition.modules.includes(feedsModule) && isModuleEnabled(config, 'feeds');
   if (
-    !installed() ||
     secret.length < 32 ||
     config.RESTORE_REHEARSAL ||
     config.ASSISTANT_RELEASE_WRITES_PAUSED ||
@@ -42,18 +48,13 @@ export function scheduledNewsReader(deps: AgentDeps): NewsBriefingReader | undef
   const profiles = deps.firestoreStore
     ? createFirestoreNewsProfileRepository(deps.firestoreStore)
     : createPostgresNewsProfileRepository(deps.db);
-  return async (task) => {
-    if (!installed() || !scheduledBriefingIdentity(task) || !task.leaseToken) return null;
+  const schedules = deps.firestoreStore
+    ? new FirestoreScheduleRepository(deps.firestoreStore)
+    : createPostgresScheduleRepository(deps.db);
+  async function read(input: NewsBriefingRequest) {
+    const request = newsBriefingRequest.safeParse(input);
+    if (!request.success) return null;
     try {
-      const profile = await profiles.read(task.agentId);
-      const request = newsBriefingRequest.safeParse({
-        installationId: config.ASSISTANT_WORKSPACE_ID,
-        agentId: task.agentId,
-        taskId: task.id,
-        leaseToken: task.leaseToken,
-        revision: profile?.revision,
-      });
-      if (!request.success || !profile?.sourceAuthority) return null;
       const response = await fetch(url, {
         method: 'POST',
         headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
@@ -64,11 +65,11 @@ export function scheduledNewsReader(deps: AgentDeps): NewsBriefingReader | undef
       });
       if (response.status !== 200) return null;
       const body = await readBoundedJson(response, 16_384, 2000);
-      const result = body.ok && newsBriefingResult.safeParse(body.value);
+      const result = body.ok ? newsBriefingResult.safeParse(body.value) : null;
       if (
-        !result ||
-        !result.success ||
-        !installed() ||
+        !result?.success ||
+        (input.source !== 'query' && !installed()) ||
+        result.data.fence.source !== input.source ||
         Object.entries(request.data).some(
           ([key, value]) => result.data.fence[key as keyof typeof request.data] !== value,
         )
@@ -78,5 +79,26 @@ export function scheduledNewsReader(deps: AgentDeps): NewsBriefingReader | undef
     } catch {
       return null;
     }
+  }
+
+  return async (task) => {
+    if (!scheduledBriefingIdentity(task) || !task.leaseToken) return null;
+    const claim = {
+      installationId: config.ASSISTANT_WORKSPACE_ID,
+      agentId: task.agentId,
+      taskId: task.id,
+      leaseToken: task.leaseToken,
+    };
+    if (installed()) {
+      const profile = await profiles.read(task.agentId).catch(() => null);
+      if (profile?.sourceAuthority) {
+        const feed = await read({ ...claim, revision: profile.revision });
+        if (feed) return feed;
+      }
+    }
+    const grant = await schedules.readSavedNewsSearch(task.agentId);
+    return grant?.ownerScope && grant.briefingConsent?.enabled
+      ? read({ ...claim, revision: grant.revision, source: 'query' })
+      : null;
   };
 }

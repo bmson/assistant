@@ -27,7 +27,7 @@ export function feedResponse(
   };
 }
 
-const serviceSecret = 'synthetic-d11-briefing-service-secret';
+export const serviceSecret = 'synthetic-d11-briefing-service-secret';
 const internalEndpoint = `${origin}/api/internal/briefing-news`;
 const newsFields = {
   topics: 'Robotics',
@@ -36,8 +36,14 @@ const newsFields = {
 };
 
 export async function qualifyScheduledNews(input: {
-  fixture: { get: ReturnType<typeof vi.fn>; omitFeeds: boolean };
+  fixture: {
+    get: ReturnType<typeof vi.fn>;
+    search: ReturnType<typeof vi.fn>;
+    article: ReturnType<typeof vi.fn>;
+    omitFeeds: boolean;
+  };
   ownerSecret: string;
+  deps: import('../../../agent/src/deps').AgentDeps;
   driver: 'postgres' | 'firestore';
   db: import('@assistant/db').Db | null;
   store: InstallationStore | null;
@@ -52,9 +58,8 @@ export async function qualifyScheduledNews(input: {
   settingsPage(): Promise<string>;
   resetConfig(): void;
 }) {
-  const { db, store, agentId, act, savedRevision, fixture, ownerSecret } = input;
+  const { db, store, agentId, act, savedRevision, fixture, ownerSecret, deps } = input;
   const [
-    { buildDeps },
     { executeAgentTask },
     { runScheduleBatch },
     postgres,
@@ -64,7 +69,6 @@ export async function qualifyScheduledNews(input: {
     { ResponseCards, responseCardPayloads, rendersAllCards },
     { eq },
   ] = await Promise.all([
-    import('../../../agent/src/deps'),
     import('../../../agent/src/task-runner'),
     import('@assistant/core/workflow/schedules'),
     import('@assistant/db'),
@@ -74,15 +78,6 @@ export async function qualifyScheduledNews(input: {
     import('../chat/[id]/response-card'),
     import('drizzle-orm'),
   ]);
-
-  vi.stubEnv('WEB_URL', origin);
-  vi.stubEnv('NEWS_BRIEFING_SERVICE_SECRET', serviceSecret);
-  vi.stubEnv('AUTH_SECRET', '');
-  input.resetConfig();
-  const deps = buildDeps();
-  expect(deps.config.AUTH_SECRET).toBe('');
-  vi.stubEnv('AUTH_SECRET', ownerSecret);
-  input.resetConfig();
 
   const tasks = deps.persistence?.tasks;
   const notices = deps.persistence?.ownerNotices;
@@ -101,6 +96,26 @@ export async function qualifyScheduledNews(input: {
       persistence.notificationLeg('out-of-band', 'skipped', 'synthetic-transport'),
     );
   const dispatch = vi.spyOn(deps.dispatcher, 'dispatch');
+  const { calendarModule } = await import('@assistant/modules');
+  const calendar = deps.modules.requireExports(calendarModule);
+  const calendarConfigured = vi.spyOn(calendar, 'configured').mockReturnValue(true);
+  const calendarApi = vi.spyOn(calendar, 'api').mockImplementation(async (url) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith('/users/me/calendarList'))
+      return {
+        items: [
+          {
+            id: 'news-fixture-calendar',
+            summary: 'Fictional primary calendar',
+            primary: true,
+            accessRole: 'owner',
+            dataOwner: deps.config.ASSISTANT_EMAIL,
+          },
+        ],
+      };
+    if (path.endsWith('/calendars/news-fixture-calendar/events')) return { items: [] };
+    throw new Error('Unexpected calendar fixture request');
+  });
   if (store) {
     await store.doc('coordination', 'budget-policy').set({
       dailyLimitMicros: 1_000_000,
@@ -120,13 +135,19 @@ export async function qualifyScheduledNews(input: {
       ? postgres.createPostgresScheduleRepository(db)
       : null;
   if (!schedules) throw new Error('Missing schedule store');
-  const clock = (day: number) => new Date(Date.UTC(2026, 10, 27 + day, 8));
+  // Keep these occurrences separate from the initial B7 qualification, and
+  // ahead of PostgreSQL's real task creation clock for watchdog readback.
+  const epoch = new Date();
+  const clock = (day: number) =>
+    new Date(
+      Date.UTC(epoch.getUTCFullYear(), epoch.getUTCMonth(), epoch.getUTCDate() + 30 + day, 7, 45),
+    );
   // Arm the ordinary seeded daily briefing. The following days are advanced by the scheduler itself.
   const template = { type: 'scheduled', job: 'briefing.compose', instruction: 'Daily briefing' };
   const schedule = await schedules.ensure({
     agentId,
     name: persistence.DAILY_BRIEFING,
-    cron: '0 8 * * *',
+    cron: '45 7 * * *',
     taskTemplate: template,
     enabled: true,
     nextRunAt: clock(0),
@@ -136,7 +157,7 @@ export async function qualifyScheduledNews(input: {
       .update(postgres.schedules)
       .set({
         enabled: true,
-        cron: '0 8 * * *',
+        cron: '45 7 * * *',
         nextRunAt: clock(0),
         lastRunAt: null,
         taskTemplate: template,
@@ -176,6 +197,7 @@ export async function qualifyScheduledNews(input: {
       'installationId',
       'leaseToken',
       'revision',
+      ...(body.source === 'query' ? ['source'] : []),
       'taskId',
     ]);
     if (verifyIngress) {
@@ -227,10 +249,26 @@ export async function qualifyScheduledNews(input: {
     if (!row) throw new Error('Missing daily briefing task');
     return row.taskId;
   }
+  const readPublication = (taskId: string) =>
+    db
+      ? postgres.readPostgresSavedBriefing(db, agentId, taskId)
+      : notices?.readBriefingPublication?.(agentId, taskId);
+  async function readCheckpoint(taskId: string, outcome: { kind: string; messageId?: string }) {
+    const name = persistence.briefingCursorName(agentId, schedule.id);
+    const raw = db
+      ? (
+          await db
+            .select()
+            .from(postgres.maintenanceCursors)
+            .where(eq(postgres.maintenanceCursors.name, name))
+        )[0]?.cursor
+      : (await store!.doc('maintenanceCursors', name).get()).get('cursor');
+    const checkpoint = persistence.readBriefingWatchdogRecord(raw);
+    expect(checkpoint).toMatchObject({ agentId, scheduleId: schedule.id, taskId, outcome });
+    return checkpoint;
+  }
   async function openSaved(taskId: string, name?: string) {
-    const receipt = db
-      ? await postgres.readPostgresSavedBriefing(db, agentId, taskId)
-      : await notices?.readBriefingPublication?.(agentId, taskId);
+    const receipt = await readPublication(taskId);
     if (!receipt) {
       const row = await tasks?.getTask(taskId);
       throw new Error(`No canonical briefing publication for ${name}: ${row?.progress}`);
@@ -262,6 +300,28 @@ export async function qualifyScheduledNews(input: {
         : { status, lockedUntil: null, leaseToken: null };
     if (db) await db.update(postgres.tasks).set(update).where(eq(postgres.tasks.id, taskId));
     else await store!.doc('tasks', taskId).update(update);
+  }
+  async function addAttention(day: number) {
+    const id = randomUUID();
+    const attention = {
+      id,
+      agentId,
+      type: 'adhoc',
+      trust: 'owner',
+      status: 'needs_attention',
+      title: `Independent reminder ${day}`,
+      progress: 'Owner review due.',
+      updatedAt: clock(day),
+      createdAt: clock(day),
+    };
+    if (db) await db.insert(postgres.tasks).values(attention);
+    else await store!.doc('tasks', id).set({ ...attention, lockedUntil: null, archivedAt: null });
+    return id;
+  }
+  async function finishAttention(id: string) {
+    if (db)
+      await db.update(postgres.tasks).set({ status: 'done' }).where(eq(postgres.tasks.id, id));
+    else await store!.doc('tasks', id).update({ status: 'done' });
   }
   try {
     vi.setSystemTime(clock(0));
@@ -300,6 +360,12 @@ export async function qualifyScheduledNews(input: {
       'Robotics',
     ]);
     expect(first.html.match(/Matches your saved/g)).toHaveLength(5);
+    const firstUrls = ['library', 'rail', 'fair', 'museum', 'workshop'].map(
+      (slug) => new URL(slug, endpoint).href,
+    );
+    expect(first.stories.map(({ url }) => url)).toEqual(firstUrls);
+    for (const url of firstUrls) expect(first.html).toContain(`href="${url}"`);
+    expect(first.html).not.toContain(`href="${new URL('sixth', endpoint).href}"`);
     expect(first.html).toContain('https://harbor-vale.invalid/library');
     expect(first.text).not.toContain('Harbor Vale Library');
     expect(fixture.get).toHaveBeenCalledTimes(1);
@@ -366,23 +432,7 @@ export async function qualifyScheduledNews(input: {
       const day = i + 3;
       const taskId = await scheduleDue(day);
       await resetSource();
-      const attention = {
-        agentId,
-        type: 'adhoc',
-        trust: 'owner',
-        status: 'needs_attention',
-        title: `Independent reminder ${day}`,
-        progress: 'Owner review due.',
-        updatedAt: clock(day),
-        createdAt: clock(day),
-      };
-      if (db) await db.insert(postgres.tasks).values(attention);
-      else {
-        const id = randomUUID();
-        await store!
-          .doc('tasks', id)
-          .set({ id, ...attention, lockedUntil: null, archivedAt: null });
-      }
+      const attentionId = await addAttention(day);
       mutateAfterRead = mutation;
       fixture.get.mockResolvedValueOnce(
         feedResponse(
@@ -409,6 +459,7 @@ export async function qualifyScheduledNews(input: {
       expect(saved.html).toContain(`Independent reminder ${day}`);
       expect(saved.html).not.toContain(`Robotics Race ${day}`);
       expect(JSON.stringify(router.mock.calls)).not.toContain('Robotics Race');
+      await finishAttention(attentionId);
     }
     expect(statuses).toEqual(Array(7).fill(200));
     expect(completedWithdrawals).toBe(4);
@@ -547,21 +598,7 @@ export async function qualifyScheduledNews(input: {
     ]);
 
     const raceId = await scheduleDue(9);
-    const attention = {
-      agentId,
-      type: 'adhoc',
-      trust: 'owner',
-      status: 'needs_attention',
-      title: 'Independent item after feedback',
-      progress: 'Review due.',
-      updatedAt: clock(9),
-      createdAt: clock(9),
-    };
-    if (db) await db.insert(postgres.tasks).values(attention);
-    else {
-      const id = randomUUID();
-      await store!.doc('tasks', id).set({ id, ...attention, lockedUntil: null, archivedAt: null });
-    }
+    const feedbackAttentionId = await addAttention(9);
     mutateAfterRead = async (_taskId, revision) => {
       expect(
         await newsStoryFeedbackAction(anchor(0), { command: 'prefer', revision }),
@@ -573,11 +610,341 @@ export async function qualifyScheduledNews(input: {
     await executeAgentTask(deps, raceId);
     const race = await openSaved(raceId, 'Preference changed before commit');
     expect(race.stories).toEqual([]);
-    expect(race.html).toContain('Independent item after feedback');
+    expect(race.html).toContain('Independent reminder 9');
     expect(completedWithdrawals).toBe(5);
     expect(statuses).toEqual(Array(10).fill(200));
     expect(fixture.get.mock.calls.map(([url]) => url)).toEqual(Array(10).fill(endpoint));
 
+    await finishAttention(feedbackAttentionId);
+    mutateAfterRead = undefined;
+    expect(await act('disable', await savedRevision())).toEqual({
+      message: 'This whole feed is muted.',
+    });
+    const { changeSavedNewsSearch } = await import('./news-actions');
+    const { savedNewsSearchSettings } = await import('@/lib/server');
+    const query = 'Harbor Vale robotics exhibition';
+    const queryChoice = async () => (await savedNewsSearchSettings()).view();
+    async function queryAction(command: 'enable' | 'briefing-on' | 'briefing-off') {
+      input.authenticate();
+      const current = await queryChoice();
+      if (!current) throw new Error('Missing saved query');
+      const form = new FormData();
+      form.set('command', command);
+      form.set('revision', current.revision);
+      if (current.briefingConsent) form.set('briefingRevision', current.briefingConsent.revision);
+      expect(await changeSavedNewsSearch(null, form)).toBe('Saved search settings updated.');
+      return queryChoice();
+    }
+    async function scheduledQuery(day: number, slug: string, title: string) {
+      expect(await runScheduleBatch(schedules!, 'UTC', { now: clock(day) })).toEqual([]);
+      const now = new Date(+clock(day) + 15 * 60_000);
+      vi.setSystemTime(now);
+      const [fired] = await runScheduleBatch(schedules!, 'UTC', { now });
+      expect(fired?.schedule).toBe(persistence.SAVED_NEWS_SEARCH);
+      if (!fired) throw new Error('Missing B7 occurrence');
+      const url = new URL(slug, endpoint).href;
+      fixture.search.mockResolvedValueOnce(Response.json({ web: { results: [{ url, title }] } }));
+      fixture.article.mockResolvedValueOnce(feedResponse('Fictional source article read by B7'));
+      expect(await executeAgentTask(deps, fired.taskId)).toMatchObject({
+        outcome: 'done',
+        detail: 'Read one article from the saved news search.',
+      });
+      const task = await tasks?.getTask(fired.taskId);
+      const occurrence = persistence.savedNewsSearchOccurrence(task?.trigger);
+      const consent = (await queryChoice())?.briefingConsent;
+      expect(occurrence?.newsBriefingConsentRevision).toBe(
+        consent?.enabled ? consent.revision : undefined,
+      );
+      const calls = deps.persistence?.toolExecution;
+      const read = (step: number) =>
+        calls?.findByModelToolCallId?.(agentId, fired.taskId, `${fired.taskId}:saved-news:${step}`);
+      const [search, article] = await Promise.all([read(1), read(2)]);
+      expect(search).toMatchObject({
+        toolCall: { status: 'succeeded', args: { query, count: 2 } },
+      });
+      expect(article).toMatchObject({ toolCall: { status: 'succeeded', args: { url } } });
+      const request = fixture.search.mock.calls.at(-1)?.[0];
+      expect(new URL(request).searchParams.get('q')).toBe(query);
+      expect(fixture.article.mock.calls.at(-1)).toEqual([url]);
+      return {
+        url,
+        title,
+        searchTaskId: fired.taskId,
+        searchReceipt: search?.toolCall.id,
+        articleReceipt: article?.toolCall.id,
+        scheduledAt: now,
+        consentRevision: occurrence?.newsBriefingConsentRevision,
+      };
+    }
+    const providerCalls = () => ({
+      query: fixture.search.mock.calls.length,
+      article: fixture.article.mock.calls.length,
+    });
+
+    const readOnly = await queryAction('enable');
+    expect(readOnly).toMatchObject({ enabled: true, query });
+    expect(readOnly?.briefingConsent).toBeUndefined();
+    expect(await input.settingsPage()).toContain(
+      'Include a matching article in my next morning briefing',
+    );
+    const legacyRead = await scheduledQuery(9, 'query-read-only', 'Robotics Read Only');
+    const afterLegacyRead = providerCalls();
+    const dispatchesAfterLegacyRead = dispatch.mock.calls.length;
+    const quietTaskId = await scheduleDue(10);
+    expect(await executeAgentTask(deps, quietTaskId)).toMatchObject({ outcome: 'done' });
+    expect(await readPublication(quietTaskId)).toBeNull();
+    const readOnlyCheckpoint = await readCheckpoint(quietTaskId, { kind: 'quiet' });
+    expect(providerCalls()).toEqual(afterLegacyRead);
+    expect(dispatch).toHaveBeenCalledTimes(dispatchesAfterLegacyRead);
+    expect(statuses).toHaveLength(10);
+
+    const searchSchedule = () => schedules?.getByName(agentId, persistence.SAVED_NEWS_SEARCH);
+    const beforeOptIn = await searchSchedule();
+    const optedIn = await queryAction('briefing-on');
+    expect(optedIn).toMatchObject({
+      enabled: true,
+      revision: readOnly?.revision,
+      briefingConsent: { enabled: true, revision: expect.any(String) },
+    });
+    expect(await searchSchedule()).toMatchObject({
+      nextRunAt: beforeOptIn?.nextRunAt,
+      lastRunAt: beforeOptIn?.lastRunAt,
+      enabled: true,
+    });
+    expect(await input.settingsPage()).toContain('Stop using this search in my briefing');
+    const eligible = await scheduledQuery(10, 'query-positive', 'Robotics Harbor Exhibition');
+    const afterEligibleRead = providerCalls();
+    await resetSource();
+    router.mockClear();
+    notify.mockClear();
+    const positiveId = await scheduleDue(11);
+    fixture.get.mockResolvedValueOnce(feedResponse(rss()));
+    expect(await executeAgentTask(deps, positiveId)).toMatchObject({ outcome: 'done' });
+    const positive = await openSaved(positiveId, 'Opted-in query after empty RSS');
+    await readCheckpoint(positiveId, { kind: 'delivered', messageId: positive.receipt.messageId });
+    expect(positive.stories).toEqual([
+      {
+        title: eligible.title,
+        url: eligible.url,
+        source: 'query',
+        reason: { kind: 'topic', value: 'Robotics' },
+      },
+    ]);
+    expect(positive.html).toContain('Matches your saved topic');
+    expect(positive.html).toContain(`href="${eligible.url}"`);
+    expect(positive.text).not.toContain(eligible.title);
+    expect(statuses.slice(10)).toEqual([204, 200]);
+    expect(router).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    const fetchesBeforeRetry = transport.mock.calls.length;
+    await loseLease(positiveId, 'pending');
+    expect(await executeAgentTask(deps, positiveId)).toMatchObject({ outcome: 'done' });
+    expect(await openSaved(positiveId)).toEqual(positive);
+    expect(transport).toHaveBeenCalledTimes(fetchesBeforeRetry);
+    expect(providerCalls()).toEqual(afterEligibleRead);
+    expect(fixture.get).toHaveBeenCalledTimes(11);
+
+    expect(await act('disable', await savedRevision())).toEqual({
+      message: 'This whole feed is muted.',
+    });
+    const repeat = await scheduledQuery(11, 'query-positive', 'Robotics Harbor Exhibition again');
+    const afterRepeatRead = providerCalls();
+    const repeatTaskId = await scheduleDue(12);
+    expect(await executeAgentTask(deps, repeatTaskId)).toMatchObject({ outcome: 'done' });
+    expect(await readPublication(repeatTaskId)).toBeNull();
+    expect(providerCalls()).toEqual(afterRepeatRead);
+    expect(statuses.at(-1)).toBe(204);
+
+    const queryOnly = await scheduledQuery(12, 'query-only', 'Robotics West Exhibition');
+    const afterQueryOnlyRead = providerCalls();
+    const queryOnlyId = await scheduleDue(13);
+    expect(await executeAgentTask(deps, queryOnlyId)).toMatchObject({ outcome: 'done' });
+    const queryOnlyCard = await openSaved(queryOnlyId, 'Opted-in query with RSS off');
+    expect(queryOnlyCard.stories).toEqual([
+      {
+        title: queryOnly.title,
+        url: queryOnly.url,
+        source: 'query',
+        reason: { kind: 'topic', value: 'Robotics' },
+      },
+    ]);
+    expect(queryOnlyCard.html).toContain(`href="${queryOnly.url}"`);
+    const queryOnlyCheckpoint = await readCheckpoint(queryOnlyId, {
+      kind: 'delivered',
+      messageId: queryOnlyCard.receipt.messageId,
+    });
+    expect(providerCalls()).toEqual(afterQueryOnlyRead);
+
+    const revoked = await scheduledQuery(13, 'query-withdrawal', 'Robotics South Exhibition');
+    const afterRevokedRead = providerCalls();
+    const revokeId = await scheduleDue(14);
+    const attentionId = await addAttention(14);
+    mutateAfterRead = async () => {
+      const scheduleBeforeStop = await searchSchedule();
+      expect(await queryAction('briefing-off')).toMatchObject({
+        enabled: true,
+        revision: readOnly?.revision,
+        briefingConsent: { enabled: false },
+      });
+      expect(await searchSchedule()).toMatchObject({
+        nextRunAt: scheduleBeforeStop?.nextRunAt,
+        lastRunAt: scheduleBeforeStop?.lastRunAt,
+        enabled: true,
+      });
+    };
+    expect(await executeAgentTask(deps, revokeId)).toMatchObject({ outcome: 'done' });
+    const withdrawn = await openSaved(revokeId, 'Query withdrawn after evidence read');
+    expect(withdrawn.stories).toEqual([]);
+    expect(withdrawn.html).toContain('Independent reminder 14');
+    expect(withdrawn.html).not.toContain(revoked.title);
+    expect(withdrawn.html).not.toContain(revoked.url);
+    expect(providerCalls()).toEqual(afterRevokedRead);
+    const withdrawalNotices = notify.mock.calls.filter(([notice]) => notice.taskId === revokeId);
+    expect(withdrawalNotices).toHaveLength(1);
+    expect(withdrawalNotices[0]?.[0]).toMatchObject({
+      savedMessageTarget: {
+        kind: 'briefing',
+        agentId,
+        conversationId: withdrawn.receipt.conversationId,
+        messageId: withdrawn.receipt.messageId,
+      },
+    });
+    expect(JSON.stringify(withdrawalNotices)).not.toContain(revoked.title);
+    expect(JSON.stringify(withdrawalNotices)).not.toContain(revoked.url);
+    await finishAttention(attentionId);
+    mutateAfterRead = undefined;
+
+    const readWhileOff = await scheduledQuery(14, 'query-while-off', 'Robotics East Exhibition');
+    const afterReadWhileOff = providerCalls();
+    const reenabled = await queryAction('briefing-on');
+    expect(reenabled?.briefingConsent?.revision).not.toBe(optedIn?.briefingConsent?.revision);
+    const reenabledTaskId = await scheduleDue(15);
+    expect(await executeAgentTask(deps, reenabledTaskId)).toMatchObject({ outcome: 'done' });
+    expect(await readPublication(reenabledTaskId)).toBeNull();
+    const reenabledCheckpoint = await readCheckpoint(reenabledTaskId, { kind: 'quiet' });
+    expect(providerCalls()).toEqual(afterReadWhileOff);
+    expect(fixture.get).toHaveBeenCalledTimes(11);
+    expect(completedWithdrawals).toBe(6);
+    expect(statuses.slice(10)).toEqual([204, 200, 204, 200, 200, 204]);
+
+    const queryAnchor = {
+      messageId: queryOnlyCard.receipt.messageId,
+      conversationId: queryOnlyCard.receipt.conversationId,
+      index: 0,
+    };
+    const beforeQueryFeedback = providerCalls();
+    expect(
+      await newsStoryFeedbackAction(queryAnchor, {
+        command: 'mute-topic',
+        revision: await savedRevision(),
+      }),
+    ).toMatchObject({
+      saved: true,
+      choices: expect.arrayContaining([{ command: 'mute-topic', active: true }]),
+    });
+    expect(providerCalls()).toEqual(beforeQueryFeedback);
+    const queryFeedback = (await (await newsSettingsService()).view()).feedback;
+    const queryMute = queryFeedback.find(
+      (choice) => choice.kind === 'topic' && choice.label === 'Robotics',
+    );
+    expect(queryMute).toBeDefined();
+    expect(await input.settingsPage()).toContain('Muted topic');
+
+    const mutedSource = await scheduledQuery(15, 'query-feedback', 'Robotics Concert');
+    const afterMutedRead = providerCalls();
+    const mutedQueryId = await scheduleDue(16);
+    expect(await executeAgentTask(deps, mutedQueryId)).toMatchObject({ outcome: 'done' });
+    expect(await readPublication(mutedQueryId)).toBeNull();
+    const mutedQueryCheckpoint = await readCheckpoint(mutedQueryId, { kind: 'quiet' });
+    expect(providerCalls()).toEqual(afterMutedRead);
+    if (!queryMute) throw new Error('Missing query topic mute receipt');
+    expect(await act('undo-feedback', await savedRevision(), { key: queryMute.key })).toEqual({
+      message: 'News settings saved.',
+    });
+    const restoredSource = await scheduledQuery(16, 'query-feedback', 'Robotics Concert');
+    const afterRestoredRead = providerCalls();
+    const restoredQueryId = await scheduleDue(17);
+    const independent = await addAttention(17);
+    const [{ capturePush }, { notifyOwnerByPush }, { GET: openChat }] = await Promise.all([
+      import('../../../agent/src/capture-push.fixture'),
+      import('../../../../packages/modules/src/push/channel'),
+      import('../api/mobile/v1/chats/[id]/route'),
+    ]);
+    const sent: string[] = [];
+    const apns = capturePush(sent);
+    const notificationOutbox = deps.persistence?.notificationOutbox;
+    if (!notificationOutbox) throw new Error('Missing fixture notification outbox');
+    notify.mockImplementationOnce((notice) =>
+      notifyOwnerByPush(
+        {
+          apns,
+          owner: async () => ({ id: agentId, name: 'Synthetic owner' }),
+          devices: {
+            listActive: async () => [{ token: 'synthetic-news-phone', environment: 'sandbox' }],
+            invalidate: async () => {},
+          },
+          notificationOutbox,
+        },
+        notice,
+      ),
+    );
+    expect(await executeAgentTask(deps, restoredQueryId)).toMatchObject({ outcome: 'done' });
+    const restoredQuery = await openSaved(restoredQueryId, 'Query topic mute undone');
+    expect(restoredQuery.stories).toEqual([
+      {
+        title: restoredSource.title,
+        url: restoredSource.url,
+        source: 'query',
+        reason: { kind: 'topic', value: 'Robotics' },
+      },
+    ]);
+    expect(await openSaved(queryOnlyId)).toEqual(queryOnlyCard);
+    expect(providerCalls()).toEqual(afterRestoredRead);
+    expect(restoredQuery.html).toContain('Independent reminder 17');
+    expect(sent).toHaveLength(1);
+    const envelope = sent[0];
+    if (!envelope) throw new Error('Missing mixed briefing push');
+    const wire = JSON.parse(envelope);
+    const mixedMessageId = restoredQuery.receipt.messageId;
+    expect(wire).toMatchObject({
+      aps: { category: 'ASSISTANT_UPDATE' },
+      route: 'chat',
+      agentId,
+      conversationId: restoredQuery.receipt.conversationId,
+      messageId: mixedMessageId,
+      messageKind: 'briefing',
+    });
+    expect(wire.shipmentCardId).toBeUndefined();
+    expect(wire.snoozeOperationId).toBeUndefined();
+    expect(envelope).not.toContain(restoredSource.title);
+    expect(envelope).not.toContain(restoredSource.url);
+    const chatUrl = new URL(`/api/mobile/v1/chats/${wire.conversationId}`, origin);
+    chatUrl.search = new URLSearchParams({
+      messageKind: wire.messageKind,
+      agentId: wire.agentId,
+      messageId: wire.messageId,
+    }).toString();
+    input.authenticate();
+    const response = await openChat(
+      new Request(chatUrl, { headers: { 'x-assistant-card-schema': '1' } }),
+      { params: Promise.resolve({ id: wire.conversationId }) },
+    );
+    expect(response.status).toBe(200);
+    const view = await response.json();
+    expect(view.notificationMessageId).toBe(mixedMessageId);
+    const opened = view.messages.find((message: { id: string }) => message.id === mixedMessageId);
+    expect(persistence.savedNewsStories(opened?.parts)).toEqual(restoredQuery.stories);
+    expect(JSON.stringify(opened?.parts)).toContain('Independent reminder 17');
+    const mixedReadsBeforeReplay = transport.mock.calls.length;
+    await loseLease(restoredQueryId, 'pending');
+    expect(await executeAgentTask(deps, restoredQueryId)).toMatchObject({ outcome: 'done' });
+    expect(await openSaved(restoredQueryId)).toEqual(restoredQuery);
+    expect(notify.mock.calls.filter(([notice]) => notice.taskId === restoredQueryId)).toHaveLength(
+      1,
+    );
+    expect(transport.mock.calls).toHaveLength(mixedReadsBeforeReplay);
+    expect(providerCalls()).toEqual(afterRestoredRead);
+    await finishAttention(independent);
     const { forgetLongTermMemoryAction } = await import('../profile/actions');
     await forgetLongTermMemoryAction();
     const afterErasure = await (await newsSettingsService()).view();
@@ -600,16 +967,47 @@ export async function qualifyScheduledNews(input: {
       expect((await store.doc('newsProfiles', agentId).get()).exists).toBe(false);
     }
     const evidencePath = process.env.D11_SCHEDULED_EVIDENCE_DIR;
-    if (evidencePath)
+    if (evidencePath) {
       await writeFile(
         join(evidencePath, `${input.driver}-messages.json`),
         JSON.stringify(messageEvidence, null, 2),
       );
+      await writeFile(
+        join(evidencePath, `${input.driver}-query-briefing.json`),
+        JSON.stringify(
+          {
+            readOnly: { ...legacyRead, quietTaskId, checkpoint: readOnlyCheckpoint },
+            optedIn,
+            eligible,
+            publication: positive.receipt,
+            afterRetry: positive.receipt,
+            repeat: { ...repeat, quietTaskId: repeatTaskId },
+            queryOnly: {
+              ...queryOnly,
+              publication: queryOnlyCard.receipt,
+              checkpoint: queryOnlyCheckpoint,
+            },
+            withdrawn: { ...revoked, publication: withdrawn.receipt },
+            mixedNotification: { payload: wire, openedMessageId: view.notificationMessageId },
+            reenabled: { ...readWhileOff, checkpoint: reenabledCheckpoint },
+            feedback: {
+              muted: { ...mutedSource, checkpoint: mutedQueryCheckpoint },
+              undone: { ...restoredSource, publication: restoredQuery.receipt },
+            },
+            providerCalls: providerCalls(),
+          },
+          null,
+          2,
+        ),
+      );
+    }
   } finally {
     vi.useRealTimers();
     transport.mockRestore();
     router.mockRestore();
     notify.mockRestore();
     dispatch.mockRestore();
+    calendarApi.mockRestore();
+    calendarConfigured.mockRestore();
   }
 }
