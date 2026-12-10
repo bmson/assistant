@@ -70,7 +70,7 @@ The A13 web Gmail review preserves literal calendar dates, displays explicit sen
 
 The local H1 replay at `2dda415724793cb713f7489baabbcd8fea8fd400` covered six of 28 synthetic scenarios on both PostgreSQL and Firestore. Five passed, and S08 recorded a missing revised-date stack item. Each driver measured 7/8 recall, 7/7 precision, and zero quiet violations. The remaining 22 scenarios are unimplemented. Production recall remains unmeasured. [H1 replay](https://github.com/bmson/assistant/pull/972), [D7 bill timing](https://github.com/bmson/assistant/pull/974), [scorecard and coverage](golden-signals.md#running-the-replay).
 
-G4 mail has a local Settings preview for a separately approved unread count. [Household mail](g4-household-mail.md).
+G4 Mail offers an optional Settings view for a separately approved unread count. [Household mail](g4-household-mail.md).
 
 The C2 renewal projection uses authenticated direct mail and retains the admitted owner-scoped source and sender-authored dates. A source that is no longer readable or trusted is ineligible for a renewal notice.
 

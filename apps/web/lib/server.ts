@@ -2741,7 +2741,6 @@ export async function householdMailRuntime() {
   const clientId = config.GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_ID;
   const clientSecret = config.GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_SECRET;
   if (
-    (process.env.NODE_ENV !== 'test' && process.env.NODE_ENV !== 'development') ||
     !config.GOOGLE_HOUSEHOLD_MAIL_PREVIEW_ENABLED ||
     config.RESTORE_REHEARSAL ||
     config.ASSISTANT_RELEASE_WRITES_PAUSED ||
