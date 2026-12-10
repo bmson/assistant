@@ -49,11 +49,11 @@ import {
   prepareRenewalSignal,
   type Records,
   type SavedMessageNotificationTarget,
-  type ShipmentNotificationTarget,
 } from '@assistant/persistence';
 import { ApnsClient } from '@assistant/tools/modules/push';
 import { and, eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
+import type { ProactiveNotifier } from '../../../packages/core/src/proactive/notify.js';
 import { postgresPulseRepository, runPulse } from '../../../packages/core/src/proactive/pulse.js';
 import {
   decodeRecord,
@@ -358,11 +358,8 @@ describe('frozen proactive replay', () => {
           // provider receipt and every subsequent tick are frozen independently.
           await setIngestClock(ingest.id, RECEIVED);
 
-          const notifyOwner = vi.fn(
-            async (_input: {
-              conversationId: string | null;
-              shipmentTarget?: ShipmentNotificationTarget;
-            }) => notificationLeg('push', 'delivered'),
+          const notifyOwner = vi.fn<ProactiveNotifier>(async () =>
+            notificationLeg('push', 'delivered'),
           );
           const pulseDeps = {
             db,
@@ -703,6 +700,30 @@ describe('frozen proactive replay', () => {
             dueDate: '2026-11-20',
           });
           clock = at(22 * 60);
+          const billPushes: string[] = [];
+          const billPush = capturePush(billPushes);
+          notifyOwner.mockImplementationOnce(async (input) => {
+            // Keep the outbox enqueue clock aligned with the replay store's lease clock.
+            vi.setSystemTime(clock);
+            try {
+              const receipt = await notifyOwnerByPush(
+                {
+                  apns: billPush,
+                  owner: async () => owner,
+                  devices: {
+                    listActive: async () => [{ token: 'fictional-device', environment: 'sandbox' }],
+                    invalidate: async () => {},
+                  },
+                  notificationOutbox: persistence.notificationOutbox,
+                },
+                input,
+              );
+              expect(receipt.legs).toMatchObject([notificationLeg('push', 'delivered').legs[0]]);
+              return receipt;
+            } finally {
+              vi.useRealTimers();
+            }
+          });
           const due = await billStatus(agentId, invoice.fact, clock);
           evidence[billId] = {
             beforePayment: due.kind,
@@ -722,6 +743,86 @@ describe('frozen proactive replay', () => {
             candidates: 1,
             delivered: 'bill-due',
           });
+          expect(billPushes).toHaveLength(1);
+          const [billPayload] = billPushes;
+          const billTarget = notifyOwner.mock.calls.at(-1)?.[0].savedMessageTarget;
+          if (!billTarget || !billPayload) throw new Error('Missing committed bill review target');
+          const billChat = store
+            ? new FirestoreApplicationChatPersistence(store, agentId)
+            : createPostgresApplicationChatPersistence(db);
+          if (!store) {
+            const [savedOwner] = await db.select().from(agents).where(eq(agents.id, agentId));
+            if (!savedOwner) throw new Error('Missing replay owner');
+            vi.spyOn(billChat, 'resolveAgent').mockResolvedValue(savedOwner);
+          }
+          const billConversation = billTarget.conversationId;
+          const openBill = (savedMessageTarget = billTarget, conversationId = billConversation) =>
+            getChatConversationView(billChat, conversationId, { now: clock, savedMessageTarget });
+          expect(JSON.parse(billPayload)).toMatchObject({
+            aps: { category: 'ASSISTANT_PULSE_REVIEW' },
+            route: 'chat',
+            agentId,
+            conversationId: billConversation,
+            messageId: billTarget.messageId,
+            messageKind: 'pulse-review',
+          });
+          const openedBill = await openBill();
+          expect(openedBill?.notificationMessageId).toBe(billTarget.messageId);
+          const reopenedBill = await openBill();
+          expect(reopenedBill?.notificationMessageId).toBe(billTarget.messageId);
+          expect(reopenedBill?.messages).toEqual(openedBill?.messages);
+          const savedBillParts = await readMessageParts(billTarget.messageId);
+          expect(savedBillParts).toContainEqual(
+            expect.objectContaining({
+              type: 'data-card',
+              data: expect.objectContaining({
+                title: 'Invoice SYN-104',
+                billSourceURL: `https://mail.google.com/mail/u/0/#all/${invoice.id}`,
+              }),
+            }),
+          );
+          expect(await openBill({ ...billTarget, agentId: randomUUID() })).toBeNull();
+          expect(await openBill({ ...billTarget, messageId: randomUUID() })).toBeNull();
+          expect(await openBill({ ...billTarget, kind: 'reminder' })).toBeNull();
+          const otherChat = {
+            id: randomUUID(),
+            agentId,
+            channel: 'chat' as const,
+            trust: 'owner' as const,
+            isPrimary: false,
+          };
+          if (store) await store.doc('conversations', otherChat.id).set(encodeRecord(otherChat));
+          else await db.insert(conversations).values(otherChat);
+          expect(
+            await openBill({ ...billTarget, conversationId: otherChat.id }, otherChat.id),
+          ).toBeNull();
+          const evidenceDirectory = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+          if (evidenceDirectory) {
+            writeFileSync(join(evidenceDirectory, `${driver}-bill-review.apns`), billPayload);
+            writeFileSync(
+              join(evidenceDirectory, `${driver}-bill-review-parts.json`),
+              JSON.stringify(savedBillParts, null, 2),
+            );
+            if (store) {
+              const records = await Promise.all(
+                (
+                  [
+                    ['agents', agentId],
+                    ['conversations', billConversation],
+                    ['messages', billTarget.messageId],
+                  ] as const
+                ).map(async ([collection, key]) => ({
+                  collection,
+                  key,
+                  data: decodeRecord((await store.doc(collection, key).get()).data()),
+                })),
+              );
+              writeFileSync(
+                join(evidenceDirectory, 'firestore-bill-review-fixture.json'),
+                serializeFirestoreFixture({ now: clock, target: billTarget, records }),
+              );
+            }
+          }
           expect(await readParts()).toEqual(
             expect.arrayContaining([
               expect.arrayContaining([
