@@ -6,11 +6,11 @@ The audit keeps a provider occurrence identity, including the original start for
 
 An evidenced miss requires a receipt proving lateness or a complete trace with a consistent first blocking stage. A complete trace can also establish intentional quiet, such as an existing pacing hold. Missing, inconsistent, or ambiguous execution evidence leaves an eligible opportunity unresolved. The report shows available opportunity counts and distinguishes a verified empty week from unavailable coverage. Misses are ranked by earliest deadline and then by opaque occurrence key. Improvements shows the first five, the total, and opaque source references.
 
-The weekly job uses an opt-in schedule grant and the existing improvement proposal ledger on both stores. The grant revision and current task lease are checked in the same transaction as filing. Each owner and local week has at most one durable report. Withdrawal removes the grant, prevents pending files, and suppresses reports at read time. New grants start prospectively. Improvements reads the report as an owner-only advisory with no proposal actions.
+The weekly job uses an opt-in schedule grant and the existing improvement proposal ledger on both stores. The grant revision and current task lease are checked in the same transaction as filing. Each active source grant has at most one durable report per owner-local week. Improvements ranks at most five confirmed misses across the enrolled sources for that civil week. Withdrawal removes the grant, prevents pending files, and suppresses reports at read time. New grants start prospectively. Improvements reads the report as an owner-only advisory with no proposal actions.
 
 ## Opening the report
 
-Sign in as the installation owner and select **Open weekly Improvements** from **Settings**. This opens the read-only weekly report page even with the development preview disabled. Reports are available only while their calendar grant is active.
+Sign in as the installation owner and select **Open weekly Improvements** from **Settings**. This opens the read-only weekly report page even with the development preview disabled. A report is available only while its source grant is active.
 
 ## Enrollment and prospective collection
 
@@ -19,6 +19,12 @@ In **Settings**, select the configured Pulse account’s primary calendar and co
 An independent 20-minute job reads only the granted calendar, up to two hours ahead. It records coverage and up to 30 opaque occurrence facts per observation. An oversized, truncated, failed, or missing read leaves coverage incomplete. Actual Pulse runs record bounded, revision-bound outcomes and any matching saved in-app notice. The Monday job reads that evidence without accessing the provider. A gap or conflicting trace leaves the affected outcome unresolved. Upcoming events Off counts as intentional quiet only when the contemporaneous Pulse evidence supports it across the lead window. Preference changes, unreadable settings, and older traces without preference evidence leave the outcome unresolved unless a verified on-time in-app notice establishes delivery. Filing never uses the current switch to explain a past week. Evidence expires after 21 days and the ordinary sweeps remove expired batches.
 
 **Withdraw weekly audit** clears the grant and disables both jobs. Every provider read and storage commit is fenced by current authority. Work already running discards the result if withdrawal wins. A fresh opt-in has a different revision and queued work from the earlier revision cannot use it. The report remains advisory and visible only under its current authority.
+
+## Commitment alerts and shipment notices
+
+Commitments and shipments have separate, default-off consent controls in Settings. Enable the commitment audit to include the owner’s commitments covered by Pulse’s 36-hour lead window. An exact scheduled morning commitment card can also satisfy delivery when it matches the shared delivery ledger. Complete matching Pulse evidence can establish a read or selection failure. A recorded, continuous hold or snooze can establish intentional quiet. An incomplete history, changing preference, or missing observation stays unresolved.
+
+Enable the shipment audit to use verified owner-admitted delivery dates already saved by the ordinary mail intake. The collector looks ahead one civil day and the audit binds to the existing Daily Briefing schedule. Its publication window is 04:00 to noon in the enrolled timezone. An observed replacement before the old window opens can retire the old date as quiet. An atomic write rejection following admission can establish a delivery failure when an exact saved retry did not succeed. Missing traces, an ambiguous write, and source changes without matching decision evidence stay unresolved. Shipment coverage is shown as partial when verified opportunities exist because those observations cannot establish a complete upstream denominator.
 
 ## Rehearsal and remaining scope
 

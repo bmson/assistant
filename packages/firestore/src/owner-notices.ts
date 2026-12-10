@@ -53,6 +53,7 @@ import {
   parseSignal,
   priorEveningPublicationKeys,
   publishedShipmentCardId,
+  ShipmentPublicationRolledBack,
   sameBirthdayGift,
   sameBriefingDelivery,
   sameEveningWeatherTask,
@@ -531,7 +532,9 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
     )
       throw new Error('Invalid owner notice decision fence');
     const fence = await readPrivacyErasureFence(this.store, this.agentId);
-    return this.store.db.runTransaction(async (tx) => {
+    let checkedShipment = false;
+    const publication = this.store.db.runTransaction<OwnerNoticeDecisionFenceResult>(async (tx) => {
+      checkedShipment = false;
       const owner = await this.owner(tx);
       const erasure = await tx.get(this.store.doc('privacyErasureJobs', this.agentId));
       let currentGeneration: string | null = null;
@@ -1218,6 +1221,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         (input.deduplicateBriefing && input.taskId
           ? briefingMessageKey(input.taskId)
           : randomUUID());
+      checkedShipment = deliveryMoments.length > 0;
       const message = this.appendNoticeInTransaction(tx, destination, {
         id: messageId,
         text: input.text,
@@ -1337,6 +1341,14 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         ...(shipmentCardId ? { shipmentCardId } : {}),
         ...(createdHandoff ? { householdHandoffPublished: true } : {}),
       };
+    });
+    return publication.catch((error: unknown) => {
+      const code = (error as { code?: unknown } | null)?.code;
+      if (checkedShipment && (code === 3 || code === 9))
+        throw new ShipmentPublicationRolledBack('Atomic shipment publication was rejected', {
+          cause: error,
+        });
+      throw error;
     });
   }
 

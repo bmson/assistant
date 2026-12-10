@@ -76,10 +76,13 @@ export function decideOwnerImprovement(
 export async function listWeeklyMissedSignalReports() {
   const firestore = firestoreReviews();
   if (firestore) {
-    return createFirestoreWeeklySignalAudit(getFirestoreInstallationStore()).listReports(
-      firestore.agentId,
-      weeklyAuditConfiguredAccountKey(),
-    );
+    const audit = createFirestoreWeeklySignalAudit(getFirestoreInstallationStore());
+    const reports = await Promise.all([
+      audit.listReports(firestore.agentId, weeklyAuditConfiguredAccountKey()),
+      audit.listReports(firestore.agentId, undefined, 'commitment'),
+      audit.listReports(firestore.agentId, undefined, 'shipment'),
+    ]);
+    return reports.flat().sort((a, b) => b.startDate.localeCompare(a.startDate));
   }
   return listPostgresWeeklyMissedSignalReports();
 }

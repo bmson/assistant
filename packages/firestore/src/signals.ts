@@ -160,11 +160,24 @@ export function createFirestoreSignalRepository(
   };
 }
 
+/** A partial source scan cannot establish the candidate set for an audit. */
+export async function listBoundedFirestoreAuditSignals(
+  store: InstallationStore,
+  query: SignalQuery,
+  limit: number,
+): Promise<Signal[]> {
+  const fence = await readPrivacyErasureFence(store, query.agentId);
+  const rows = await listFirestoreSignals(store, query, undefined, limit);
+  await assertPrivacyErasureFenceUnchanged(store, query.agentId, fence);
+  return rows;
+}
+
 /** Use the admission transaction when rechecking the matched revision. */
 export async function listFirestoreSignals(
   store: InstallationStore,
   query: SignalQuery,
   tx?: Transaction,
+  limit?: number,
 ) {
   const { from, to, asOf } = signalQueryTimes(query);
   let scoped = store.collection('signals').where('agentId', '==', query.agentId);
@@ -174,7 +187,9 @@ export async function listFirestoreSignals(
   if (from !== undefined && to !== undefined)
     scoped = scoped.where('at', '>=', from).where('at', '<', to);
   const ordered = scoped.orderBy('at');
-  const rows = await (tx ? tx.get(ordered) : ordered.get());
+  const scan = limit !== undefined ? ordered.limit(limit + 1) : ordered;
+  const rows = await (tx ? tx.get(scan) : scan.get());
+  if (limit !== undefined && rows.size > limit) return [];
   const valid = signalsValidAt(
     rows.docs.flatMap((doc) => readSignal(doc, query.agentId) ?? []),
     asOf,
