@@ -1851,7 +1851,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
             )
           : null;
       const delivery = prepareDeliverySignal(stored, canonicalText, sourceId);
-      if (delivery) {
+      if (delivery && (input.extendedMailSignals || !delivery.window)) {
         const history = await tx.get(
           this.store
             .collection('signals')
@@ -1911,7 +1911,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
         signalSource,
         canonicalText,
         sourceId,
-        input.c2MailNotice,
+        input.extendedMailSignals?.notice,
       );
       if (c2Notice) {
         const rows = await tx.get(

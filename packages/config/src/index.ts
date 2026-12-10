@@ -357,6 +357,7 @@ const ConfigSchema = z.object({
    * The google module is an additional hard gate.
    */
   GMAIL_SYNC_ENABLED: z.enum(['true', 'false']).optional(),
+  GMAIL_EXTENDED_SIGNAL_READERS_CONFIRMED: booleanString,
   /** Rollout gate for draining durable email observer work; deliberately off until acceptance closes. */
   EMAIL_OBSERVER_WORKER_ENABLED: booleanString,
   /**

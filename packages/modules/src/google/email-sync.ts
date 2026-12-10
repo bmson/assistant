@@ -2406,9 +2406,11 @@ async function processDirectAdmission(
       preparedClassification: classification,
     },
     ...(invitation ? { invitation } : {}),
-    ...(typedMailAddressed
+    ...(deps.config.GMAIL_EXTENDED_SIGNAL_READERS_CONFIRMED
       ? {
-          c2MailNotice: { inReplyTo: noticeReply, schoolAuthorized: schoolAuthority !== null },
+          extendedMailSignals: typedMailAddressed
+            ? { notice: { inReplyTo: noticeReply, schoolAuthorized: schoolAuthority !== null } }
+            : {},
         }
       : {}),
     ...(giftArrivalAuthorized ? { giftArrivalOwnerEmail } : {}),

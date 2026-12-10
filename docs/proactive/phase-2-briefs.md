@@ -72,3 +72,9 @@ unverifiable forward is ineligible. Current admission also checks prepared
 scores before saving their category. Already completed historical admissions
 are outside this slice. The 200 owner-labelled email accuracy observation
 remains open.
+
+### Extended mail signal reader compatibility
+
+Initial Gmail intake continues to record legacy date-only deliveries, renewals, school forms and other previously supported facts. Before enabling `GMAIL_EXTENDED_SIGNAL_READERS_CONFIRMED=true`, qualify all serving, in-flight, rollback and recovery readers for statements, appointments, school notices and windowed deliveries on the installation's database. The previous reader at `0ae1d966` rejects all four shapes. After any extended write, keep rollback on a reader that accepts those saved records. Closing admission leaves those records readable on the new version. Messages previously completed with admission closed retain their original results.
+
+A portable PostgreSQL export can contain these records. Preview the bundle and use `--confirm-extended-mail-signal-readers` with the Firestore import's `--write` after qualifying the destination. An import containing only legacy records continues to use the existing command. Security evidence and owner-chat watch consent remain independent from extended signal writes.

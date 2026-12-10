@@ -2724,7 +2724,7 @@ export function createPostgresEmailSyncRepository(
           }
         }
         const delivery = prepareDeliverySignal(ingest, sourceText, sourceId);
-        if (delivery) {
+        if (delivery && (input.extendedMailSignals || !delivery.window)) {
           const history = await txDb
             .select({ record: signals.record })
             .from(signals)
@@ -2810,7 +2810,7 @@ export function createPostgresEmailSyncRepository(
           signalSource,
           sourceText,
           sourceId,
-          input.c2MailNotice,
+          input.extendedMailSignals?.notice,
         );
         if (c2Notice) {
           const rows = await txDb

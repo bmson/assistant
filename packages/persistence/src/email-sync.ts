@@ -462,7 +462,7 @@ export interface EmailAdmissionCommitInput {
   source: EmailAdmissionSource;
   finalizedIngest: NewEmailIngest;
   schoolDeadline?: SchoolDeadlineAdmission;
-  c2MailNotice?: C2MailAdmission;
+  extendedMailSignals?: { notice?: C2MailAdmission };
   giftArrivalOwnerEmail?: string;
   invitation?: InvitationAdmission;
   trackReplyRequest?: true;

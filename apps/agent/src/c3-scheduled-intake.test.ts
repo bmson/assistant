@@ -19,6 +19,7 @@ import {
   messages,
   readPostgresGiftArrivalSource,
 } from '@assistant/db';
+import { exportWorkspaceSnapshot } from '@assistant/db/workspace-migration';
 import {
   createFirestoreExecutionPersistence,
   createFirestoreSignalRepository,
@@ -27,6 +28,7 @@ import {
   getFirestoreCommitmentOverview,
   readFirestoreGiftArrivalSource,
 } from '@assistant/firestore';
+import { importWorkspaceBundle } from '@assistant/firestore/workspace-migration';
 import { noopOwnerNotifier, watchesModule } from '@assistant/modules';
 import type { GiftArrivalSignal, Records, WatchCreateInput } from '@assistant/persistence';
 import { ToolRegistry } from '@assistant/tools/registry';
@@ -165,7 +167,10 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
   };
 
   const connections: (() => Promise<unknown>)[] = [];
-  async function worker(mode: 'direct' | 'forwarded' = 'direct', legacySecurity = false) {
+  async function worker(
+    mode: 'direct' | 'forwarded' = 'direct',
+    options: { legacySecurity?: boolean; extendedMailSignals?: boolean } = {},
+  ) {
     const db = local ? createDb(local.databaseUrl) : null;
     const store = originalStore
       ? new InstallationStore(
@@ -183,7 +188,7 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
         }
       : store && createFirestoreExecutionPersistence(store, owner.id, space);
     if (!persistence) throw new Error('Missing storage adapter');
-    if (legacySecurity && persistence.emailSync) {
+    if (options.legacySecurity && persistence.emailSync) {
       const sync = persistence.emailSync;
       const prepare = sync.prepareIngestScore.bind(sync);
       // Exercise admission of a previously scored record without rewriting any historical mail.
@@ -203,6 +208,9 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
     const service = {
       config: {
         ...loadConfig(),
+        ...(options.extendedMailSignals === undefined
+          ? {}
+          : { GMAIL_EXTENDED_SIGNAL_READERS_CONFIRMED: options.extendedMailSignals }),
         ...(withWatches ? { OWNER_EMAIL: giftAuthor } : {}),
         ASSISTANT_MODULES: ['google'],
         EMAIL_INGEST_MODE: mode,
@@ -351,6 +359,8 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
     stage,
     worker,
     email: owner.email,
+    ownerId: owner.id,
+    databaseUrl: local?.databaseUrl,
     threadReads: () => threadReads,
     stop: async () => {
       await Promise.all(connections.splice(0).map((close) => close()));
@@ -797,6 +807,56 @@ describe('C3 through the scheduled Gmail intake handler', () => {
 describe('C2 remaining supported taxonomy through scheduled Gmail intake', () => {
   for (const driver of ['postgres', 'firestore'] as const) {
     it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+      `keeps legacy delivery dates and holds all extended shapes until readers are confirmed on ${driver}`,
+      async () => {
+        const home = await installation(driver);
+        try {
+          let worker = await home.worker();
+          await worker.sweep();
+          const body = [
+            'Statement L-100 dated 2026-11-16 has a balance of USD 40.25.',
+            'Dental appointment L-101 is confirmed for 2026-12-03T17:00:00Z.',
+            'Delivery L-102 is scheduled from 2026-11-20T09:00:00-08:00 to 2026-11-20T12:00:00-08:00.',
+          ];
+          const sources = body.map((text, i) => home.stage(text, `closed-mail-${i}`));
+          sources.push(
+            home.stage(
+              'School notice L-103: school is closed on 2026-11-24.',
+              'closed-school',
+              'Synthetic school notice',
+              [],
+              ['INBOX'],
+              'school@example.test',
+              undefined,
+              'mx.google.com; dkim=pass header.d=example.test',
+            ),
+          );
+          const legacy = home.stage(
+            'Store delivery L-104 is scheduled for 2026-11-20.',
+            'legacy-date',
+          );
+          await worker.sweep();
+          await home.stop();
+          worker = await home.worker();
+          for (const source of sources)
+            expect((await worker.ingest(source))?.admittedSourceId).toEqual(expect.any(String));
+          const saved = await worker.signals();
+          expect(saved).toMatchObject([
+            {
+              kind: 'delivery',
+              deliveryDate: '2026-11-20',
+              sourceRefs: [{ kind: 'email', id: (await worker.ingest(legacy))?.admittedSourceId }],
+            },
+          ]);
+          expect(saved[0]).not.toHaveProperty('window');
+          retain(`${driver}-default-mail-signals.json`, { saved, withheld: sources });
+        } finally {
+          await home.close();
+        }
+      },
+      90_000,
+    );
+    it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
       `reopens statements, delivery windows, appointments, school notices and security on ${driver}`,
       async () => {
         const home = await installation(driver);
@@ -821,7 +881,7 @@ describe('C2 remaining supported taxonomy through scheduled Gmail intake', () =>
           { name: 'In-Reply-To', value: `<${key.slice(6)}@example.test>` },
         ];
         try {
-          let worker = await home.worker();
+          let worker = await home.worker('direct', { extendedMailSignals: true });
           expect(await worker.sweep()).toMatchObject({ status: 200 });
           const statement = home.stage(
             'Statement ST-123 dated 2026-11-16 has a balance of USD 40.25.',
@@ -904,7 +964,7 @@ describe('C2 remaining supported taxonomy through scheduled Gmail intake', () =>
           expect(await worker.sweep()).toMatchObject({ status: 200 });
           expect(await worker.sweep()).toMatchObject({ status: 200 });
           await home.stop();
-          worker = await home.worker();
+          worker = await home.worker('direct', { extendedMailSignals: true });
           const first = await worker.signals();
           expect(first.filter((fact) => fact.kind === 'statement')).toMatchObject([
             {
@@ -1024,7 +1084,7 @@ describe('C2 remaining supported taxonomy through scheduled Gmail intake', () =>
           );
           expect(await worker.sweep()).toMatchObject({ status: 200 });
           await home.stop();
-          worker = await home.worker('direct', true);
+          worker = await home.worker('direct', { legacySecurity: true });
           const previousScore = home.stage('Log in to see the school schedule.', 'previous-score');
           expect(await worker.sweep()).toMatchObject({ status: 200 });
           expect(await worker.ingest(previousScore)).toMatchObject({
@@ -1033,7 +1093,7 @@ describe('C2 remaining supported taxonomy through scheduled Gmail intake', () =>
           });
           expect(await worker.security(previousScore)).toBeNull();
           await home.stop();
-          worker = await home.worker('forwarded');
+          worker = await home.worker('forwarded', { extendedMailSignals: true });
           const forwarded = home.stage(
             'We detected a new sign-in to owner@example.test.',
             'forwarded-alert',
@@ -1081,6 +1141,50 @@ describe('C2 remaining supported taxonomy through scheduled Gmail intake', () =>
           });
           expect(await worker.sweep()).toMatchObject({ status: 200 });
           expect(await worker.signals()).toEqual(current);
+          if (home.databaseUrl && process.env.FIRESTORE_EMULATOR_HOST) {
+            const destination = emulatorStore(now);
+            try {
+              const target = {
+                projectId: 'demo-assistant-test',
+                databaseId: '(default)',
+                installationId: destination.installationId,
+              };
+              const bundle = await exportWorkspaceSnapshot({
+                agentId: home.ownerId,
+                databaseUrl: home.databaseUrl,
+                target,
+              });
+              const options = { sourceAgentId: home.ownerId, target, mode: 'write' as const };
+              await expect(importWorkspaceBundle(destination, bundle, options)).rejects.toThrow(
+                'Extended mail signal writes require compatible readers',
+              );
+              expect((await destination.doc('coordination', 'migration').get()).exists).toBe(false);
+              const imported = await importWorkspaceBundle(destination, bundle, {
+                ...options,
+                allowExtendedMailSignals: true,
+              });
+              expect(imported.verified).toBe(true);
+              const signals = createFirestoreSignalRepository(destination);
+              const query = {
+                agentId: home.ownerId,
+                from: new Date('2026-11-01'),
+                to: new Date('2027-02-01'),
+              };
+              expect(
+                await signals.list({ ...query, asOf: new Date('2026-11-19T00:00:00Z') }),
+              ).toEqual(current);
+              expect(
+                await signals.list({ ...query, asOf: new Date('2026-11-18T23:00:17Z') }),
+              ).toEqual(old);
+              retain('portable-c2-mail-signals.json', {
+                verified: imported.verified,
+                current: current.map((fact) => fact.id),
+                old: old.map((fact) => fact.id),
+              });
+            } finally {
+              await disposeStore(destination);
+            }
+          }
           retain(`${driver}-c2-supported-taxonomy.json`, {
             current,
             old,
