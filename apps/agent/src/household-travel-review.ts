@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { leaveTripsEnabled } from '@assistant/config';
+import {
+  calendarDisplayProjection,
+  hasPrivateCalendarTopic,
+} from '@assistant/core/calendar-disclosure';
 import { householdAgendaEvents } from '@assistant/core/household-conflict';
 import { mapKitCredentials } from '@assistant/core/maps';
 import type { HouseholdTravelReviewReader } from '@assistant/core/proactive/household-travel-review';
@@ -129,8 +133,32 @@ export function householdTravelReviewReader(
           ? preceding[0]
           : undefined;
     };
-    const event = selectConflict(await readEvents());
-    if (!event) return null;
+    const displayConflict = (events: ReturnType<typeof householdAgendaEvents>) => {
+      const event = selectConflict(events);
+      if (!events || !event) return null;
+      const targetEvent = {
+        summary: target.title,
+        location: target.location,
+        eventId: target.eventId,
+        iCalUID: target.uid,
+        originalStartTime: target.originalStart,
+        start: target.start,
+      };
+      const privacy = calendarDisplayProjection<object>([...events, targetEvent]);
+      const privateTarget = privacy.isPrivate(targetEvent);
+      return {
+        event,
+        eventLabel: privacy.isPrivate(event) ? 'Busy' : event.summary,
+        targetLabel: privateTarget ? 'Busy' : target.title,
+        venueLabel:
+          privateTarget || hasPrivateCalendarTopic(endpoints.destination.details.label)
+            ? null
+            : endpoints.destination.details.label,
+      };
+    };
+    const conflict = displayConflict(await readEvents());
+    if (!conflict) return null;
+    const { event, targetLabel, venueLabel } = conflict;
 
     let travel: { driveMinutes: number; leaveBy: number } | undefined;
     if (Date.parse(event.end) <= start) {
@@ -154,7 +182,7 @@ export function householdTravelReviewReader(
       };
     }
     const eventTitle =
-      event.summary.replace(/\s+/g, ' ').trim().slice(0, 100) || 'Calendar commitment';
+      conflict.eventLabel.replace(/\s+/g, ' ').trim().slice(0, 100) || 'Calendar commitment';
     const time = new Intl.DateTimeFormat('en-US', {
       timeZone: plan.destinationZone,
       timeStyle: 'short',
@@ -164,8 +192,8 @@ export function householdTravelReviewReader(
         ? 'Tomorrow’s trip overlaps another commitment'
         : 'Household conflict proposal';
     const summary = travel
-      ? `${eventTitle} ends at ${time.format(Date.parse(event.end))}. To reach ${target.title} at ${time.format(start)}, the current drive estimate of ${travel.driveMinutes} minutes plus a 10-minute buffer calls for leaving by ${time.format(travel.leaveBy)}. Confirm coverage for the earlier commitment or adjust the appointment.`
-      : `${eventTitle} overlaps ${target.title} at ${time.format(start)} (${endpoints.destination.details.label}). ${!event.location?.trim() ? `Confirm the location for ${eventTitle} and who can cover each commitment.` : 'Confirm who can cover each commitment.'}`;
+      ? `${eventTitle} ends at ${time.format(Date.parse(event.end))}. To reach ${targetLabel} at ${time.format(start)}, the current drive estimate of ${travel.driveMinutes} minutes plus a 10-minute buffer calls for leaving by ${time.format(travel.leaveBy)}. Confirm coverage for the earlier commitment or adjust the appointment.`
+      : `${eventTitle} overlaps ${targetLabel} at ${time.format(start)}${venueLabel ? ` (${venueLabel})` : ''}. ${!event.location?.trim() ? `Confirm the location for ${eventTitle} and who can cover each commitment.` : 'Confirm who can cover each commitment.'}`;
     const key = createHash('sha256')
       .update(
         JSON.stringify([
@@ -195,7 +223,7 @@ export function householdTravelReviewReader(
       async stillCurrent() {
         if (!(await readTrip())) return false;
         const current = await readEvents();
-        return Boolean(isDeepStrictEqual(selectConflict(current), event) && (await readTrip()));
+        return Boolean(isDeepStrictEqual(displayConflict(current), conflict) && (await readTrip()));
       },
     };
   };
