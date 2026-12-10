@@ -884,6 +884,23 @@ describe('Evening look-ahead through the ordinary scheduler', () => {
           calendarList.mockResolvedValue({ events: [], complete: false });
           const readSchool = vi.fn<NonNullable<ExecutorDeps['eveningSchoolCalendarReader']>>();
           deps.eveningSchoolCalendarReader = readSchool;
+          deps.eveningSchoolWeekReader = async ({ now }) => ({
+            plan: {
+              revision: 'school-week',
+              expiresAt: new Date(+now + 3600_000),
+              children: [
+                {
+                  id: 'synthetic-child',
+                  school: 'google:fixture-school',
+                  schoolRevision: 'school-rhythm',
+                  days: {
+                    '2026-11-05': { start: '2026-11-05T16:00:00Z', end: '2026-11-06T01:00:00Z' },
+                  },
+                },
+              ],
+            },
+            grants: { revision: 'school-grants', sources: { 'google:fixture-school': 'school' } },
+          });
           const closure = {
             calendarId: 'fixture-school',
             eventId: 'one-closure',
@@ -952,15 +969,26 @@ describe('Evening look-ahead through the ordinary scheduler', () => {
               status: 'assessed',
               days: [
                 {
-                  date: '2026-11-05',
+                  date: '2026-11-06',
                   childId: 'synthetic-child',
-                  timeZone: TIMEZONE,
+                  timeZone: 'Asia/Tokyo',
                   school: 'early-dismissal',
-                  pickupAt: '2026-11-05T20:00:00Z',
+                  pickupAt: '2026-11-06T04:00:00Z',
                   holidays: [],
                   camp: 'none',
                   coverage: 'uncovered',
-                  gaps: [{ start: '2026-11-05T20:00:00Z', end: '2026-11-05T21:00:00Z' }],
+                  gaps: [{ start: '2026-11-06T04:00:00Z', end: '2026-11-06T09:00:00Z' }],
+                },
+                {
+                  date: '2026-11-06',
+                  childId: 'pickup-after-owner-midnight',
+                  timeZone: 'Asia/Tokyo',
+                  school: 'early-dismissal',
+                  pickupAt: '2026-11-06T08:00:00Z',
+                  holidays: [],
+                  camp: 'none',
+                  coverage: 'unverified',
+                  gaps: [],
                 },
               ],
             };
@@ -970,6 +998,7 @@ describe('Evening look-ahead through the ordinary scheduler', () => {
           const schoolReadback = (await readCards()).slice(7);
           expect(schoolReadback).toHaveLength(1);
           expect(JSON.stringify(schoolReadback)).not.toContain('Private reservation');
+          expect(JSON.stringify(schoolReadback)).not.toContain('pickup-after-owner-midnight');
           expect(schoolReadback[0]?.parts).toEqual(
             expect.arrayContaining([
               expect.objectContaining({
@@ -980,6 +1009,10 @@ describe('Evening look-ahead through the ordinary scheduler', () => {
               expect.objectContaining({
                 data: expect.objectContaining({
                   title: 'Care coverage gap tomorrow',
+                  details: [
+                    { label: 'Pickup', value: 'Tomorrow 8:00 PM' },
+                    { label: 'Uncovered', value: 'Tomorrow 8:00 PM to Fri, Nov 6 12:00 AM' },
+                  ],
                 }),
               }),
               expect.objectContaining({

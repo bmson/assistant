@@ -348,6 +348,15 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
     householdAgendaReader: householdCalendarPersistence?.googleCalendarConnection
       ? selectedHouseholdAgendaReader(deps.config, householdCalendarPersistence)
       : undefined,
+    eveningSchoolWeekReader: careSources
+      ? async (request) => {
+          const [plan, grants] = await Promise.all([
+            careSources.readPlan(request),
+            careSources.readGrants(request),
+          ]);
+          return { plan, grants };
+        }
+      : undefined,
     eveningSchoolCalendarReader: householdCalendarPersistence?.googleCalendarConnection
       ? selectedHouseholdAgendaReader(deps.config, householdCalendarPersistence, 'school')
       : undefined,
