@@ -2721,7 +2721,7 @@ async function composeBriefing(
         card = buildCard();
         parts[0] = { type: 'data-card', data: card };
       }
-      if (!hasBriefingContent(claimedSecurity.length)) {
+      if (!news && !hasBriefingContent(claimedSecurity.length)) {
         await settleSecurity('unknown');
         result.outcome = quietOutcome;
         return result;
