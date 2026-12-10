@@ -101,12 +101,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const target = await fixture.contact(person.id);
         if (!target) throw new Error('Missing fictional People target');
         const operationId = randomUUID();
-        const b4 = await fixture.phoneImport({
+        const b4 = await fixture.importField({ kind: "phone",
           contactId: person.id,
           operationId,
-          selection: { phone: sender, expectedContactRevision: target.identityRevision },
+          selection: { value: sender, expectedContactRevision: target.identityRevision },
         });
-        expect(b4).toMatchObject({ outcome: 'saved', phone: sender });
+        expect(b4).toMatchObject({ outcome: 'saved', value: sender });
         expect(await detail()).toContain('Select one synthetic inbound text receipt');
         const initial = await setting();
         const [first, second] = initial?.choices ?? [];
@@ -194,7 +194,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(offline?.confirmed?.active).toBe(false);
         expect((await post({ action: 'withdraw', revision: offline?.revision })).status).toBe(200);
         expect((await setting())?.confirmed).toBeNull();
-        expect(await fixture.phoneImport({ contactId: person.id, operationId })).toEqual(b4);
+        expect(await fixture.importField({ kind: "phone", contactId: person.id, operationId })).toEqual(b4);
         vi.stubEnv('WEB_APP_PREVIEW_ENABLED', 'true');
         resetConfigForTest();
         const withdrawn = (await setting())?.choices[0];

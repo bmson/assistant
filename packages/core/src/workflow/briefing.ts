@@ -2492,6 +2492,7 @@ async function composeBriefing(
           : undefined,
       ].filter((section): section is BriefingSection => section !== undefined);
     let sections = await buildSections();
+    let lighterDay: BriefingSection | undefined;
     const deliveryParts = () =>
       (morningStack ? [] : deliveries).map(({ momentKey, shipmentReference, deliveryDate }) => ({
         type: 'data-card',
@@ -2703,7 +2704,7 @@ async function composeBriefing(
         await settleSecurity('unknown', claimedAtDraft);
         return { ...result, deferredUntil };
       }
-      sections = sections.filter(section => section.title !== 'Plan your day');
+      if (lighterDay) sections = sections.filter(section => section !== lighterDay);
       if (intendedDate && opts.taskId && deps.shortNightSource) {
         const optedIn = async () => {
           if (portable) return (await portable.briefing.shortNightEnabled?.(agent.id)) === true;
@@ -2711,7 +2712,7 @@ async function composeBriefing(
           return prefs?.shortNightEnabled === true;
         };
         if (await shouldOfferLighterDay(deps.shortNightSource, agent, intendedDate, now, optedIn)) {
-          sections.push({
+          lighterDay = {
             type: 'upcoming',
             title: 'Plan your day',
             items: [
@@ -2720,7 +2721,8 @@ async function composeBriefing(
                 detail: 'Consider moving one flexible item to another day.',
               },
             ],
-          });
+          };
+          sections.push(lighterDay);
         }
       }
       body = buildBody();

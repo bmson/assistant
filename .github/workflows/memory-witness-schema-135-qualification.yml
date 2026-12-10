@@ -103,7 +103,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]]
-          schema="$(jq -er '.entries[-1].idx | select(. == 161 or . == 162 or . == 163 or . == 165 or . == 166 or . == 167 or . == 168 or . == 169 or . == 170)' packages/db/drizzle/meta/_journal.json)"
+          schema="$(jq -er '.entries[-1].idx | select(. == 161 or . == 162 or . == 163 or . == 165 or . == 166 or . == 167 or . == 168 or . == 169 or . == 170 or . == 177)' packages/db/drizzle/meta/_journal.json)"
           printf 'schema=%s\n' "$schema" >> "$GITHUB_OUTPUT"
           printf 'CANDIDATE_SCHEMA=%s\n' "$schema" >> "$GITHUB_ENV"
       - name: Prepare credential-free local Docker client
@@ -681,20 +681,29 @@ jobs:
           path: .qualification-0169
           fetch-depth: 1
           persist-credentials: false
+      - name: Check out the 0170 predecessor for a local migration-image rebuild
+        if: needs.build.outputs.schema == '177'
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        timeout-minutes: 3
+        with:
+          ref: 6a07df4987fb4e3f98be3f2f506e174d72f5ed35
+          path: .qualification-0170
+          fetch-depth: 1
+          persist-credentials: false
       - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
-        if: needs.build.outputs.schema == '162' || needs.build.outputs.schema == '163' || needs.build.outputs.schema == '165' || needs.build.outputs.schema == '166' || needs.build.outputs.schema == '167' || needs.build.outputs.schema == '168' || needs.build.outputs.schema == '169' || needs.build.outputs.schema == '170'
+        if: needs.build.outputs.schema == '162' || needs.build.outputs.schema == '163' || needs.build.outputs.schema == '165' || needs.build.outputs.schema == '166' || needs.build.outputs.schema == '167' || needs.build.outputs.schema == '168' || needs.build.outputs.schema == '169' || needs.build.outputs.schema == '170' || needs.build.outputs.schema == '177'
         timeout-minutes: 3
         with:
           distribution: temurin
           java-version: "21"
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db
-        if: needs.build.outputs.schema == '162' || needs.build.outputs.schema == '163' || needs.build.outputs.schema == '165' || needs.build.outputs.schema == '166' || needs.build.outputs.schema == '167' || needs.build.outputs.schema == '168' || needs.build.outputs.schema == '169' || needs.build.outputs.schema == '170'
+        if: needs.build.outputs.schema == '162' || needs.build.outputs.schema == '163' || needs.build.outputs.schema == '165' || needs.build.outputs.schema == '166' || needs.build.outputs.schema == '167' || needs.build.outputs.schema == '168' || needs.build.outputs.schema == '169' || needs.build.outputs.schema == '170' || needs.build.outputs.schema == '177'
         timeout-minutes: 5
         with:
           version: "576.0.0"
           install_components: cloud-firestore-emulator
       - name: Qualify the populated upgrade from the pinned predecessor migration image
-        if: needs.build.outputs.schema == '162' || needs.build.outputs.schema == '163' || needs.build.outputs.schema == '165' || needs.build.outputs.schema == '166' || needs.build.outputs.schema == '167' || needs.build.outputs.schema == '168' || needs.build.outputs.schema == '169' || needs.build.outputs.schema == '170'
+        if: needs.build.outputs.schema == '162' || needs.build.outputs.schema == '163' || needs.build.outputs.schema == '165' || needs.build.outputs.schema == '166' || needs.build.outputs.schema == '167' || needs.build.outputs.schema == '168' || needs.build.outputs.schema == '169' || needs.build.outputs.schema == '170' || needs.build.outputs.schema == '177'
         timeout-minutes: 35
         env:
           ASSISTANT_TEST_NO_EXTERNAL_CREDENTIALS: "1"
@@ -715,7 +724,9 @@ jobs:
             sleep 1
           done
           [[ "$emulator_ready" == true ]]
-          bash infra/ci/qualify-weekly-audit-0162.sh "$PROOF" ".qualification-0$((CANDIDATE_SCHEMA - 1))"
+          predecessor=$((CANDIDATE_SCHEMA - 1))
+          if [[ "$CANDIDATE_SCHEMA" == 177 ]]; then predecessor=170; fi
+          bash infra/ci/qualify-weekly-audit-0162.sh "$PROOF" ".qualification-0${predecessor}"
       - name: Drain registered qualification containers before PostgreSQL cleanup
         if: always()
         timeout-minutes: 4

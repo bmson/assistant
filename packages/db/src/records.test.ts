@@ -65,7 +65,11 @@ it('keeps portable record types compatible with all PostgreSQL tables', () => {
   expectTypeOf<Records['generatedCardRevisions']>().toEqualTypeOf<
     typeof schema.generatedCardRevisions.$inferSelect
   >();
-  expectTypeOf<Records['commitments']>().toEqualTypeOf<typeof schema.commitments.$inferSelect>();
+  type SqlCommitment = typeof schema.commitments.$inferSelect;
+  type PortableCommitment = Records['commitments'];
+  expectTypeOf<Omit<PortableCommitment, 'personContactId' | 'notificationResolveReceipt'>>().toEqualTypeOf<Omit<SqlCommitment, 'personContactId' | 'notificationResolveReceipt'>>();
+  expectTypeOf<PortableCommitment['notificationResolveReceipt']>().toEqualTypeOf<SqlCommitment['notificationResolveReceipt'] | undefined>();
+  expectTypeOf<PortableCommitment['personContactId']>().toEqualTypeOf<SqlCommitment['personContactId'] | undefined>();
   expectTypeOf<Records['conversationSegments']>().toEqualTypeOf<
     typeof schema.conversationSegments.$inferSelect
   >();
