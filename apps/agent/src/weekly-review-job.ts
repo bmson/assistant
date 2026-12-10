@@ -15,6 +15,7 @@ import {
   maintenanceCursors,
   messages,
   postgresSchoolCareCurrent,
+  postgresSchoolPickupCurrent,
   postgresWeeklyCareCurrent,
   schedules,
   type TaskRow,
@@ -23,6 +24,7 @@ import {
   decodeRecord,
   FirestoreOwnerNoticeRepository,
   firestoreSchoolCareCurrent,
+  firestoreSchoolPickupCurrent,
   firestoreWeeklyCareCurrent,
   readPrivacyErasureFence,
 } from '@assistant/firestore';
@@ -37,6 +39,7 @@ import {
 } from '@assistant/persistence';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { AgentDeps } from './deps.js';
+import type { WeeklySchoolReader } from './school-dismissal.js';
 
 /** C7 supplies assessed intervals and a current, owner-scoped evidence witness. */
 export interface WeeklyCareCoverage {
@@ -83,12 +86,15 @@ async function staleChildren<T extends { childId: string }>(
   return stale;
 }
 
+class WeeklyPickupExpired extends Error {}
+
 export async function weeklyReviewJob(
   deps: Pick<AgentDeps, 'config' | 'db' | 'firestoreStore'>,
   task: TaskRow,
   clock: () => Date,
   calendarReader: BriefingCalendarReader | undefined,
   readCare?: ReadCare,
+  readSchool?: WeeklySchoolReader,
 ) {
   const trigger = task.trigger as {
     source?: string;
@@ -326,6 +332,16 @@ export async function weeklyReviewJob(
     ),
   ];
 
+  // The final provider read precedes the transaction, which fences local authority and evidence age.
+  const school = lead
+    ? []
+    : ((await readSchool?.({ ownerId: agentId, weekStart: monday, timeZone, now: clock() }).catch(
+        () => [],
+      )) ?? []);
+  const schoolEvidence = school.filter(
+    (item) => item.ownerId === agentId && item.weekStart === monday,
+  );
+
   let rejectedCareWrite = false;
   function prepare(
     previous: Decision | null,
@@ -333,6 +349,7 @@ export async function weeklyReviewJob(
     staleCare: Set<string>,
     staleSchools: Set<string>,
     received: Set<string>,
+    boundSchool: Awaited<ReturnType<WeeklySchoolReader>>,
   ) {
     const seen = new Set(previous?.delivered ?? []);
     const expiredCare = Boolean(care && care.expiresAt <= at);
@@ -355,7 +372,39 @@ export async function weeklyReviewJob(
               ]
             : [];
         });
-    const fresh = [...calendarFindings, ...currentCare];
+    const currentSchool = boundSchool.filter(
+      ({ expiresAt, occurrences }) =>
+        expiresAt > at && occurrences.every(({ pickupAt }) => Date.parse(pickupAt) > +at),
+    );
+    const stalePickup = schoolEvidence.length !== currentSchool.length;
+    rejectedCareWrite ||= stalePickup;
+    const schoolFindings = currentSchool.flatMap((item): Finding[] => {
+      const first = item.occurrences[0];
+      if (!first) return [];
+      const localTime = new Intl.DateTimeFormat('en-US', {
+        timeZone: item.timeZone,
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZoneName: 'short',
+      }).format(new Date(first.pickupAt));
+      return [
+        {
+          key: findingKey([
+            'school-dismissal',
+            item.childId,
+            item.schoolId,
+            item.schoolRevision,
+            item.calendarId,
+            monday,
+            item.timeZone,
+            item.occurrences,
+          ]),
+          title: `Early dismissal all week, pickups at ${localTime}`,
+          detail: item.childLabel.replace(/\s+/g, ' ').trim().slice(0, 80),
+        },
+      ];
+    });
+    const fresh = [...schoolFindings, ...calendarFindings, ...currentCare];
     const items = [...new Map(fresh.map((finding) => [finding.key, finding])).values()].filter(
       ({ key }) => !seen.has(key) && !received.has(key),
     );
@@ -394,8 +443,9 @@ export async function weeklyReviewJob(
         : [card]
     ).map((data) => ({ type: 'data-card', data }));
     return {
+      schoolExpiresAt: currentSchool.map(({ expiresAt }) => expiresAt),
       receiptKeys: items.filter(({ careGap, closure }) => careGap || closure).map(({ key }) => key),
-      complete: complete && !expiredSources,
+      complete: complete && !expiredSources && !stalePickup,
       decision: {
         week: scope,
         messageId: items.length ? randomUUID() : null,
@@ -408,8 +458,8 @@ export async function weeklyReviewJob(
     };
   }
 
-  const decision = store
-    ? await store.db.runTransaction(async (tx) => {
+  const publication = store
+    ? store.db.runTransaction(async (tx) => {
         const ownerRef = store.doc('agents', agentId);
         const scheduleRef = store.doc('schedules', scheduleId);
         const cursorRef = store.doc('maintenanceCursors', cursor);
@@ -456,14 +506,30 @@ export async function weeklyReviewJob(
         const received = new Set(
           receiptKeys.filter((key) => receivedNames.has(careReceiptName(agentId, key))),
         );
+        const boundSchool = [];
+        for (const item of schoolEvidence) {
+          if (
+            await firestoreSchoolPickupCurrent(tx, store, agentId, {
+              ...item,
+              source: { calendarId: item.calendarId },
+            })
+          )
+            boundSchool.push(item);
+        }
         at = clock();
         if (windowFor(timeZone, at)?.scope !== scope) return null;
-        const draft = prepare(previous, at, staleCare, staleSchools, received);
+        const draft = prepare(previous, at, staleCare, staleSchools, received, boundSchool);
         const { decision: next, text, parts } = draft;
         if (!next.messageId && !draft.complete) return null;
         if (next.messageId) {
           const notices = new FirestoreOwnerNoticeRepository(store, agentId);
           const destination = await notices.prepareNoticeInTransaction(tx, task.id);
+          const writeAt = clock();
+          if (
+            windowFor(timeZone, writeAt)?.scope !== scope ||
+            draft.schoolExpiresAt.some((expiresAt) => expiresAt <= writeAt)
+          )
+            throw new WeeklyPickupExpired();
           notices.appendNoticeInTransaction(tx, destination, {
             id: next.messageId,
             text,
@@ -485,7 +551,7 @@ export async function weeklyReviewJob(
         tx.set(cursorRef, { name: cursor, cursor: JSON.stringify(next), updatedAt: at });
         return next;
       })
-    : await deps.db.transaction(async (tx) => {
+    : deps.db.transaction(async (tx) => {
         if ((await lockPostgresPrivacyObservationFence(tx, agentId)) !== fence) return null;
         const [ownerRow] = await tx.select().from(agents).where(eq(agents.id, agentId));
         const [scheduleRow] = await tx
@@ -527,9 +593,19 @@ export async function weeklyReviewJob(
         const received = new Set(
           receiptKeys.filter((key) => receivedNames.has(careReceiptName(agentId, key))),
         );
+        const boundSchool = [];
+        for (const item of schoolEvidence) {
+          if (
+            await postgresSchoolPickupCurrent(tx as unknown as Db, agentId, {
+              ...item,
+              source: { calendarId: item.calendarId },
+            })
+          )
+            boundSchool.push(item);
+        }
         at = clock();
         if (windowFor(timeZone, at)?.scope !== scope) return null;
-        const draft = prepare(previous, at, staleCare, staleSchools, received);
+        const draft = prepare(previous, at, staleCare, staleSchools, received, boundSchool);
         const { decision: next, text, parts } = draft;
         if (!next.messageId && !draft.complete) return null;
         if (next.messageId) {
@@ -559,6 +635,12 @@ export async function weeklyReviewJob(
                 .returning({ id: conversations.id })
             )[0];
           if (!destination) throw new Error('Weekly review conversation unavailable');
+          const writeAt = clock();
+          if (
+            windowFor(timeZone, writeAt)?.scope !== scope ||
+            draft.schoolExpiresAt.some((expiresAt) => expiresAt <= writeAt)
+          )
+            throw new WeeklyPickupExpired();
           await tx.insert(messages).values({
             id: next.messageId,
             conversationId: destination.id,
@@ -593,6 +675,11 @@ export async function weeklyReviewJob(
           });
         return next;
       });
+  const decision = await publication.catch((error: unknown) => {
+    if (!(error instanceof WeeklyPickupExpired)) throw error;
+    rejectedCareWrite = true;
+    return null;
+  });
   if (decision) return result(decision);
   const retryAt = new Date(clock().getTime() + 15 * 60_000);
   if ((!complete || rejectedCareWrite) && windowFor(timeZone, retryAt)?.scope === scope)

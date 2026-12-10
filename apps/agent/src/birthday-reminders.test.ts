@@ -143,16 +143,19 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const brief = async (
           task: Pick<Records['tasks'], 'id' | 'trigger'>,
           afterInputs?: () => Promise<void>,
-          heartbeat?: () => Promise<void>,
         ) => {
-          const router = {
-            async object() {
-              await afterInputs?.();
-              return draft();
-            },
-          } as unknown as Parameters<typeof runBriefing>[0]['router'];
+          const router = { object: draft } as unknown as Parameters<
+            typeof runBriefing
+          >[0]['router'];
+          // The scheduled path takes this heartbeat after source selection, including model-free mornings.
           return runBriefing(
-            { db, persistence, router, notifyOwner, ...(heartbeat ? { heartbeat } : {}) },
+            {
+              db,
+              persistence,
+              router,
+              notifyOwner,
+              ...(afterInputs ? { heartbeat: afterInputs } : {}),
+            },
             {
               agentId,
               now,
@@ -307,8 +310,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
           await ready;
         };
         const preparationRuns = await Promise.all([
-          brief(preparationTask, undefined, bothSelected),
-          brief(parallelPreparation, undefined, bothSelected),
+          brief(preparationTask, bothSelected),
+          brief(parallelPreparation, bothSelected),
         ]);
         const preparationWinner = preparationRuns.find((run) => run.delivered);
         if (!preparationWinner) throw new Error('No day-before briefing persisted');
@@ -418,7 +421,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         await update(unconfirmed.id, { ownerConfirmed: false, originTrust: 'assistant' });
         expect(
           (
-            await brief(await fire('2031-01-04T15:45:00Z'), undefined, async () => {
+            await brief(await fire('2031-01-04T15:45:00Z'), async () => {
               await update(withdraw.id, { ownerConfirmed: false });
               await update(quarantine.id, { quarantined: true });
               await update(deceasedNow.id, { deceased: true });
@@ -439,9 +442,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
 
         const late = await seed('Late Fixture', 1, 8, null);
         const staleTask = await fire('2031-01-08T07:59:00Z');
-        const expired = await brief(staleTask, undefined, async () =>
-          setClock('2031-01-08T08:00:00Z'),
-        );
+        const expired = await brief(staleTask, async () => setClock('2031-01-08T08:00:00Z'));
         expect(expired.outcome).toEqual({ kind: 'quiet' });
         expect((await readOccasion(late.id))?.preparationReminderOccurrence ?? null).toBeNull();
         expect((await brief(staleTask)).outcome).toEqual({ kind: 'aborted' });

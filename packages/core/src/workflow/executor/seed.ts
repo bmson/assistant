@@ -1,7 +1,9 @@
 import { createPostgresExecutionContextRepository, type Db, type TaskRow } from '@assistant/db';
 import {
   type ExecutionContextRepository,
+  emailBodyFromChat,
   MAX_EXECUTION_SEED_MESSAGES,
+  parseEmailBodyRequest,
 } from '@assistant/persistence';
 import type { ModelMessage } from 'ai';
 import { BACKGROUND_NOTICE_MARKER } from '../../chat.js';
@@ -176,10 +178,15 @@ export async function seedContextWithEvidence(
         } as ModelMessage,
       ]);
     }
-    const pinnedOwnerRequest =
+    const persistedOwnerRequest =
       task.trust === 'owner' && task.type === 'chat_turn' && trigger?.source === 'chat'
         ? triggerInstruction(task)
         : undefined;
+    const emailBody = persistedOwnerRequest
+      ? emailBodyFromChat(persistedOwnerRequest, task.trigger)
+      : null;
+    const pinnedOwnerRequest =
+      emailBody && emailBody !== 'ambiguous' ? emailBody.instruction : persistedOwnerRequest;
     const throughMessageId =
       pinnedOwnerRequest && typeof trigger?.payload?.triggerMessageId === 'string'
         ? trigger.payload.triggerMessageId
@@ -211,7 +218,11 @@ export async function seedContextWithEvidence(
       (message) => message.historicalEvidenceTainted,
     );
     const conversationWindow = recent.map((m) => {
-      const text = context.get(m.id)?.text || m.text || '(empty)';
+      const email = m.role === 'user' ? parseEmailBodyRequest(m.text) : null;
+      const text =
+        email && email !== 'ambiguous'
+          ? email.instruction
+          : context.get(m.id)?.text || m.text || '(empty)';
       return {
         role: m.role as 'user' | 'assistant',
         content: notices.has(m.id) ? `${BACKGROUND_NOTICE_MARKER}\n${text}` : text,
@@ -220,7 +231,7 @@ export async function seedContextWithEvidence(
     const initialInstruction = triggerInstruction(task);
     if (pinnedOwnerRequest && throughMessageId) {
       const clarificationContinuation =
-        boundaryIndex >= 0
+        !emailBody && boundaryIndex >= 0
           ? await precedingClarification(
               repository,
               task,
@@ -246,7 +257,25 @@ export async function seedContextWithEvidence(
         );
       }
       return seeded(
-        [...conversationWindow, { role: 'user', content: pinnedOwnerRequest } as ModelMessage],
+        [
+          ...conversationWindow,
+          ...(emailBody && emailBody !== 'ambiguous'
+            ? [
+                {
+                  role: 'system' as const,
+                  content: [
+                    `The owner confirmed an email body. Use ${emailBody.tool} and put a placeholder in the body field. The server supplies the confirmed wording.`,
+                    emailBody.address
+                      ? `The server resolved the recipient to ${emailBody.address}. Use it in the To field. Choose a brief neutral subject if none was requested.`
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' '),
+                },
+              ]
+            : []),
+          { role: 'user', content: pinnedOwnerRequest },
+        ],
         historicalEvidenceTainted,
       );
     }

@@ -219,6 +219,11 @@ export interface SituationToolRepository {
     input: unknown,
     bookingSource?: PulseBookingSourceFence,
   ): Promise<SituationCommandResult>;
+  commandBirthdayGiftPlan?(
+    agentId: string,
+    input: unknown,
+    taskId: string,
+  ): Promise<SituationCommandResult>;
 }
 
 /** Read-only situation choices used to ground owner chat before planning. */

@@ -146,6 +146,8 @@ describe.skipIf(!localEmulator)('Firestore owner settings page with PostgreSQL o
     const html = await new Response(await renderToReadableStream(await page.default())).text();
     expect(html).toContain('Mobile app connection');
     expect(html).toContain('href="/improvements/weekly"');
+    expect(html).toContain('id="connected-tools"');
+    expect(html).toContain('Connect Streamable HTTP MCP servers here.');
     expect(html).toContain('https://assistant.test');
     expect(html).not.toContain('Recurring jobs');
   });

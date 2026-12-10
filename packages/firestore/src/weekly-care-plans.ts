@@ -1,5 +1,9 @@
 import {
-  type SchoolCareAuthority,
+  canConfirmHouseholdRole,
+  type ProfileContact,
+  profileContactIdentityRevision,
+  type SchoolPickupAuthority,
+  type SchoolRhythmFence,
   schoolRhythmKey,
   type WeeklyCarePlanFence,
   type WeeklyCarePlanRepository,
@@ -18,7 +22,7 @@ const key = ({ ownerId, childId, weekStart }: WeeklyCarePlanFence) =>
 export async function firestoreSchoolCareCurrent(
   tx: Transaction,
   store: InstallationStore,
-  input: SchoolCareAuthority,
+  input: SchoolRhythmFence,
 ) {
   const school = await tx.get(
     store.doc('schoolRhythms', schoolRhythmKey(input.ownerId, input.childId)),
@@ -32,6 +36,32 @@ export async function firestoreSchoolCareCurrent(
     school.get('agentId') === input.ownerId &&
     school.get('revision') === input.schoolRevision &&
     weeklyCareSchoolPermissionCurrent(input, decodeRecord(school.get('record')), base, household)
+  );
+}
+
+export async function firestoreSchoolPickupCurrent(
+  tx: Transaction,
+  store: InstallationStore,
+  ownerId: string,
+  input: SchoolPickupAuthority,
+) {
+  if (input.ownerId !== ownerId || !(await firestoreSchoolCareCurrent(tx, store, input)))
+    return false;
+  const row = await tx.get(store.doc('contacts', input.childId));
+  const contact = decodeRecord<ProfileContact | undefined>(row.data());
+  return Boolean(
+    contact &&
+      contact.id === input.childId &&
+      row.updateTime &&
+      (row.get('agentId') === undefined || row.get('agentId') === ownerId) &&
+      canConfirmHouseholdRole(contact) &&
+      contact.name === input.childLabel &&
+      profileContactIdentityRevision({
+        driver: 'firestore',
+        ownerId,
+        id: row.id,
+        updateTime: { seconds: row.updateTime.seconds, nanoseconds: row.updateTime.nanoseconds },
+      }) === input.childRevision,
   );
 }
 

@@ -101,6 +101,7 @@ interface HouseholdCalendarProvider {
     calendar: CalendarSource,
     window: PreviewWindow,
     includeAttendees?: boolean,
+    preserveCivilDates?: boolean,
   ): Promise<PreviewResult>;
   busy(calendars: CalendarSource[], window: PreviewWindow): Promise<PreviewResult>;
 }
@@ -635,6 +636,60 @@ export function createGoogleHouseholdCalendarService(
         unresolved,
         events: [...events.values()].sort((a, b) => a.start.localeCompare(b.start)),
       } as const;
+    },
+    /** Owner-selected Calendar coverage for a civil day, with no account fallback. */
+    async selectedDay(
+      ownerId: string,
+      window: PreviewWindow,
+      supportsExtended: boolean,
+      attribution: boolean,
+    ) {
+      const state = await readState(ownerId, attribution);
+      const connection = state?.connection;
+      if (!connection) return { state: 'not_configured', rows: [] } as const;
+      if (connection.status !== 'connected') return { state: 'unavailable', rows: [] } as const;
+      const selected = state.household?.choices.filter(({ purpose }) => purpose !== 'ignore') ?? [];
+      if (!selected.length) return { state: 'not_configured', rows: [] } as const;
+      const current = await open(
+        ownerId,
+        { connectionId: connection.id, revision: state.household?.revision ?? null },
+        false,
+        attribution,
+      );
+      if (!current.roster.complete) return { state: 'unavailable', rows: [] } as const;
+      const { details, busy } = selectHouseholdCalendarSources(
+        current.roster.calendars,
+        current.household,
+        current.accountEmail,
+        supportsExtended,
+      );
+      const reads = details.map(
+        (calendar) => () => current.provider.details(calendar, window, false, true),
+      );
+      if (busy.length) reads.push(() => current.provider.busy(busy, window));
+      const results: PromiseSettledResult<PreviewResult>[] = [];
+      // Keep sibling source reads independent while bounding provider fan-out.
+      for (let offset = 0; offset < reads.length; offset += 4) {
+        results.push(
+          ...(await Promise.allSettled(reads.slice(offset, offset + 4).map((read) => read()))),
+        );
+      }
+      await current.assertCurrent();
+      const successful = results.flatMap((result) =>
+        result.status === 'fulfilled' ? [result.value] : [],
+      );
+      if (!successful.some((result) => result.complete || result.rows.length))
+        return { state: 'unavailable', rows: [] } as const;
+      const complete =
+        details.length + busy.length === selected.length &&
+        successful.length === results.length &&
+        successful.every((result) => result.complete);
+      return {
+        state: complete ? ('complete' as const) : ('partial' as const),
+        rows: [
+          ...new Map(successful.flatMap(({ rows }) => rows).map((row) => [row.id, row])).values(),
+        ],
+      };
     },
     async preview(
       ownerId: string,

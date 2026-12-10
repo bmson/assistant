@@ -46,14 +46,19 @@ import type {
 } from '@assistant/persistence';
 import {
   approvalPolicyFingerprint,
+  birthdayGiftPlanTitle,
   budgetRetry,
+  EMAIL_BODY_BINDING,
+  emailBodyFromChat,
   hasAmbiguousOrWithdrawnPhoneCallOwnerAction,
+  hasEmailBodyBinding,
   ownerPhoneProposalNeedsApproval,
   PROACTIVE_AWARENESS_SCHEDULE,
   parsePhoneCallOwnerActionGrantMatch,
   parsePhoneCallOwnerActionIntent,
   parsePhoneCallToOwnerNumberGrantMatch,
   phoneCallOwnerNumberReviewSourceFingerprint,
+  savedNewsSearchOccurrence,
 } from '@assistant/persistence';
 import { approvalFallbackSummary } from './approval-summaries.js';
 import { isAmbiguousGoogleMutationError } from './google/client.js';
@@ -460,6 +465,52 @@ function isMissionSession(
 
 function missionRootToolRejection(toolName: string): string {
   return `tool ${toolName} cannot create separate work from inside an existing mission session`;
+}
+
+async function savedNewsSearchIsCurrent(input: DispatchInput): Promise<boolean> {
+  const saved = input.ctx.savedNewsSearchRead;
+  const occurrence = savedNewsSearchOccurrence(input.task.trigger);
+  if (
+    !saved ||
+    !occurrence ||
+    input.task.type !== 'scheduled' ||
+    input.task.trust !== 'assistant' ||
+    input.ctx.trust !== 'assistant' ||
+    input.task.parentTaskId ||
+    saved.taskId !== input.task.id ||
+    input.ctx.taskId !== input.task.id ||
+    input.ctx.agentId !== input.task.agentId ||
+    !input.task.leaseToken ||
+    input.ctx.taskLeaseToken !== input.task.leaseToken ||
+    occurrence.occurrenceId !== input.task.externalEventId ||
+    occurrence.newsSearchRevision !== saved.revision ||
+    saved.tool !== input.toolName ||
+    input.ctx.signal.aborted
+  )
+    return false;
+  return saved.isCurrent().catch(() => false);
+}
+
+async function authorizedSavedNewsSearch(
+  repository: ToolExecutionRepository,
+  input: DispatchInput,
+): Promise<boolean> {
+  const saved = input.ctx.savedNewsSearchRead;
+  if (!saved || !(await savedNewsSearchIsCurrent(input))) return false;
+  if (saved.tool === 'web.search')
+    return isDeepStrictEqual(input.args, { query: saved.query, count: saved.count });
+  if (!isDeepStrictEqual(input.args, { url: saved.url })) return false;
+  const loaded = await repository.load(input.task.agentId, input.task.id, saved.searchCallId);
+  const call = loaded?.toolCall;
+  const result = call?.result as { query?: unknown; results?: Array<{ url?: unknown }> } | null;
+  return (
+    call?.toolName === 'web.search' &&
+    call.status === 'succeeded' &&
+    isDeepStrictEqual(call.args, { query: saved.query, count: saved.count }) &&
+    result?.query === saved.query &&
+    Array.isArray(result.results) &&
+    result.results[0]?.url === saved.url
+  );
 }
 
 /** The read may only reuse an exact URL already disclosed by a search the owner requested. */
@@ -1316,6 +1367,10 @@ export class ToolDispatcher {
   }
 
   async dispatch(input: DispatchInput): Promise<DispatchOutcome> {
+    const savedNewsRead = !!input.ctx.savedNewsSearchRead;
+    if (savedNewsRead && !(await authorizedSavedNewsSearch(this.executionRepository, input))) {
+      return { kind: 'rejected', reason: 'Saved news source authorization is no longer current' };
+    }
     const registered = this.registry.get(input.toolName);
     const allowedForTrust = this.registry
       .toolsForTask(input.ctx.trust)
@@ -1676,6 +1731,19 @@ export class ToolDispatcher {
           ? requiredScopes.filter((scope) => scope !== 'private_read' && scope !== 'external_read')
           : requiredScopes;
       const authorizedScopes = new Set(input.ctx.ownerIntent?.authorizedScopes ?? []);
+      if (savedNewsRead) authorizedScopes.add('external_read');
+      if (
+        input.ctx.trust === 'owner' &&
+        input.toolName === 'situations.change' &&
+        args.action === 'create' &&
+        args.title === birthdayGiftPlanTitle &&
+        typeof input.ctx.acceptedBirthdayGiftPlan === 'string' &&
+        args.creationKey === input.ctx.acceptedBirthdayGiftPlan &&
+        (!Array.isArray(args.initialNotes) || args.initialNotes.length === 0)
+      ) {
+        authorizedScopes.add('memory_write');
+        authorizedScopes.add('private_write');
+      }
       const missing = guardedScopes.filter((scope) => !authorizedScopes.has(scope));
       if (
         missing.length > 0 &&
@@ -1692,6 +1760,29 @@ export class ToolDispatcher {
       }
     }
 
+    const trigger = input.task.trigger as { source?: string; payload?: { text?: unknown } } | null;
+    const emailRequest =
+      input.task.type === 'chat_turn' &&
+      input.task.trust === 'owner' &&
+      input.ctx.trust === 'owner' &&
+      trigger?.source === 'chat' &&
+      typeof trigger.payload?.text === 'string'
+        ? emailBodyFromChat(trigger.payload.text, trigger)
+        : null;
+    if (emailRequest && (emailRequest === 'ambiguous' || emailRequest.tool !== input.toolName)) {
+      return {
+        kind: 'rejected',
+        reason: 'Use the explicitly requested email action with a complete, confirmed body.',
+      };
+    }
+    if (emailRequest) {
+      // Only the persisted owner turn may supply literal wording and the rewrite opt-in.
+      args.body = emailRequest.body;
+      if (emailRequest.address) args.to = [emailRequest.address];
+      args[EMAIL_BODY_BINDING] = { version: 1, proposed: null };
+      delete args.voiceFlag;
+    }
+
     // Prepare hook (e.g. voice rewrite) — runs BEFORE the approval card is
     // built so what the owner approves is exactly what executes. It is
     // best-effort: today's only hook is the voice rewrite, which is explicitly
@@ -1700,7 +1791,12 @@ export class ToolDispatcher {
     // or dead-letter the owner's outbound message itself instead of sending it.
     if (tool.prepare) {
       try {
-        args = (await tool.prepare(args, input.ctx)) as Record<string, unknown>;
+        args = (await tool.prepare(
+          args,
+          emailRequest
+            ? { ...input.ctx, emailBodyRewriteRequested: emailRequest.rewrite }
+            : input.ctx,
+        )) as Record<string, unknown>;
       } catch (err) {
         console.error(
           `tool ${input.toolName} prepare hook failed; dispatching with un-prepared args`,
@@ -1949,7 +2045,9 @@ export class ToolDispatcher {
     // a private-data lookup, or an outward mutation. URL/redirect SSRF checks
     // and explicit policy denies still apply in their existing layers.
     const sourceRead =
-      privilegedTaint && (await authorizedPublicSourceRead(this.executionRepository, input, args));
+      savedNewsRead ||
+      (privilegedTaint &&
+        (await authorizedPublicSourceRead(this.executionRepository, input, args)));
     // A tool flagged blanketAllowIneligible may never be downgraded to
     // autonomous by a standing "always allow" policy, except for explicitly
     // registered bounded templates. Otherwise its risk must always be
@@ -1959,8 +2057,10 @@ export class ToolDispatcher {
     const personalCalendarCreation =
       input.toolName === 'calendar.create_event' && args.account === 'personal';
     const householdHandoff = input.toolName === 'sms.send' && !!input.ctx.householdHandoff;
+    const emailNeedsReview = input.toolName === 'gmail.send' && hasEmailBodyBinding(args);
     const policyAllows =
       !householdHandoff &&
+      !emailNeedsReview &&
       !personalCalendarCreation &&
       policyMatch?.effect === 'allow' &&
       (registered.flags.blanketAllowIneligible !== true ||
@@ -1997,8 +2097,9 @@ export class ToolDispatcher {
         : [];
     const recipientUnverified = unverifiedRecipients.length > 0;
     const computedTier: RiskTier =
-      (reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) ||
+      emailNeedsReview ||
       householdHandoff ||
+      (reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) ||
       taintNeedsApproval
         ? 'approval'
         : policyAllows
@@ -2015,6 +2116,7 @@ export class ToolDispatcher {
     const grant = computedTier === 'approval' ? activeAutonomyGrant(input.task, Date.now()) : null;
     const grantApplied =
       !householdHandoff &&
+      !emailNeedsReview &&
       !personalCalendarCreation &&
       !(reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) &&
       grant !== null &&
@@ -2040,7 +2142,9 @@ export class ToolDispatcher {
             : recipientUnverified
               ? `owner approval required: unverified recipient (${unverifiedRecipients.join(', ')}) — not in this conversation or your contacts`
               : sourceRead
-                ? 'read of an unchanged URL returned by this owner-requested public search'
+                ? savedNewsRead
+                  ? 'exact owner-approved saved news source'
+                  : 'read of an unchanged URL returned by this owner-requested public search'
                 : `tool default (${baseTier})`,
       policyId: policyMatch?.policy.id,
       policyVersion: policyMatch?.policy.version,
@@ -2057,6 +2161,7 @@ export class ToolDispatcher {
     };
 
     if (tier === 'approval') {
+      if (savedNewsRead) return { kind: 'rejected', reason: 'Saved news tool requires approval' };
       return this.parkForApproval({ input, args, decision, registered });
     }
 
@@ -2069,7 +2174,7 @@ export class ToolDispatcher {
 
     // Cache
     const key = cacheKey(input.task.agentId, input.toolName, args);
-    if (tool.cacheTtlSeconds) {
+    if (tool.cacheTtlSeconds && !savedNewsRead) {
       const hit = await this.executionRepository.cacheGet(key);
       if (hit) {
         const row = await this.executionRepository.cached({
@@ -2346,6 +2451,11 @@ export class ToolDispatcher {
     let providerCompleted = false;
     let completedResult: unknown;
     try {
+      const assertSavedNewsCurrent = async () => {
+        if (input.ctx.savedNewsSearchRead && !(await savedNewsSearchIsCurrent(input)))
+          throw new Error('Saved news source authorization is no longer current');
+      };
+      if (input.ctx.savedNewsSearchRead) await assertSavedNewsCurrent();
       // The span brackets only the provider call itself — risk gating, budget
       // reservation, and ledger writes are the dispatcher's own fast work.
       const result = await withSpan(
@@ -2376,6 +2486,7 @@ export class ToolDispatcher {
             ),
           ),
       );
+      if (input.ctx.savedNewsSearchRead) await assertSavedNewsCurrent();
       if (registered.tool.transactionalOutcome) {
         const persisted = await this.executionRepository.load(
           input.task.agentId,
@@ -2430,7 +2541,7 @@ export class ToolDispatcher {
           reason: 'tool success could not be persisted; retry suppressed',
         };
 
-      if (registered.tool.cacheTtlSeconds) {
+      if (registered.tool.cacheTtlSeconds && !input.ctx.savedNewsSearchRead) {
         await this.executionRepository.cachePut({
           cacheKey: cacheKey(input.task.agentId, input.toolName, args),
           toolName: input.toolName,

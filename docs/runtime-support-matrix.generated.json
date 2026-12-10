@@ -2,11 +2,11 @@
   "format": 1,
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
-    "packages/config/src/index.ts": "916a41ab7bd4eee280e28d26bca416d64a25418faed3732036cd4fb71fc0771d",
+    "packages/config/src/index.ts": "a057213eb37848f66217ba2ce5468efa4346d0a1b5143f6f418529e4eb0a66c7",
     "apps/agent/src/deps.ts": "0a4263f12b415b4e5d70d11305886d7c1fe6489f21e3f3d5525ed96a41db4873",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "280b621e464cb1955e8f817ad76f3c4c1a3a9306c0d2b5080a8c5e69cb645f2b",
-    "apps/web/proxy.ts": "39c1b899bb57b5dede428055abda992b26eed52f214c550e85f513119e3c2f9c",
+    "apps/web/lib/server.ts": "340e33af2a29e55fd22f19de5e8ab5fa01b7670f02bde2b0755eda6fb8d20d6b",
+    "apps/web/proxy.ts": "f9d6f27d81c13c025b016b33834bf6f62d26c600e888da4b7c6ddbfda1b1896b",
     "packages/db/drizzle/meta/_journal.json": "a1dc7f8d4120a475e22c7a9a1a9b9c48c57e223ff9f7c9fd53d2696f020660ae",
     "infra/gcp/release-contracts.json": "a6d18cffee3de2ec41627761d33eb0a8cd699279ae12e979ff1685e023254082"
   },
@@ -75,7 +75,7 @@
     }
   },
   "agentWebSchemaCompatible": true,
-  "webApiRouteCount": 133,
+  "webApiRouteCount": 135,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {
       "methods": ["GET"],
@@ -171,7 +171,7 @@
     },
     "apps/web/app/api/mobile/v1/approvals/[id]/route.ts": {
       "methods": ["POST"],
-      "sha256": "684773f4eaf138adb84e0f4fdad8da55677d7c6d9997e3e8704a758adecb44c2"
+      "sha256": "176ebc090bb03496a7802eab35ec37501bbf53a3dc87df17bd63a5cc15517923"
     },
     "apps/web/app/api/mobile/v1/bootstrap/route.ts": {
       "methods": ["GET"],
@@ -183,7 +183,7 @@
     },
     "apps/web/app/api/mobile/v1/calendars/route.ts": {
       "methods": ["DELETE", "GET", "POST", "PUT"],
-      "sha256": "25f1c93c91adbce3edb75c03f1634485998d6f5e518578f4c986af9d71a0ad3a"
+      "sha256": "d6cb093e09b030f9dd09819eb1d89630d39563d61b4e2d7f57d8957ddf66c47c"
     },
     "apps/web/app/api/mobile/v1/calls/[id]/route.ts": {
       "methods": ["GET", "POST"],
@@ -393,13 +393,17 @@
       "methods": ["DELETE", "PATCH", "POST"],
       "sha256": "ff31fd84fa32f18d02460dab63b8a2952301479a4d1a07eaaf0b60eec89ed011"
     },
+    "apps/web/app/api/mobile/v1/memory/people/[id]/contact-birthday/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "321104322a9e1fa62d01252c4d597b1ab1457155093c028572144a4f72f87135"
+    },
     "apps/web/app/api/mobile/v1/memory/people/[id]/occasions/route.ts": {
       "methods": ["POST"],
       "sha256": "785020333747698e78e936fb688006a6d9e090c8990795560354cb581f99412a"
     },
     "apps/web/app/api/mobile/v1/memory/people/[id]/route.ts": {
       "methods": ["DELETE", "GET", "PATCH", "POST"],
-      "sha256": "1f7ba8ffe258d7136ef8ab91db843fb339c204aa7eb6a6d07e2655f58cb38a1d"
+      "sha256": "278d465ef192116dcb0c8ca31c3c48589a2eedd730e13ddfa8b191ba6f45c061"
     },
     "apps/web/app/api/mobile/v1/memory/people/route.ts": {
       "methods": ["POST"],
@@ -508,6 +512,10 @@
     "apps/web/app/api/mobile/v1/suggestions/[id]/route.ts": {
       "methods": ["POST"],
       "sha256": "2860be63c4b4de45de077d57a008331000cf2a06b922eef7837ae07915d0ee3a"
+    },
+    "apps/web/app/api/mobile/v1/today/route.ts": {
+      "methods": ["GET"],
+      "sha256": "70291d547d7da66c522c07c5334dd38f27f03e14aa3183090e966f98d61e4a95"
     },
     "apps/web/app/api/mobile/v1/workspace/route.ts": {
       "methods": ["GET"],

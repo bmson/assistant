@@ -125,6 +125,9 @@ struct ApprovalsView: View {
             Divider()
                 .overlay(AssistantTheme.warning(for: colorScheme).opacity(0.18))
             approvalMetadata(item)
+            if let review = item.emailReview {
+                EmailApprovalContent(review: review, expanded: true)
+            }
             if item.ownerNumberGrantAvailable == true {
                 OwnerCallNumberPermissionReview(approvalID: item.id, source: item.approval.payload, sourceFingerprint: item.ownerCallSourceFingerprint, connectionRevision: model.activityConnectionRevision)
                     .id(OwnerCallReviewSourceIdentity(approvalID: item.id, source: item.approval.payload, sourceFingerprint: item.ownerCallSourceFingerprint, connectionRevision: model.activityConnectionRevision))
@@ -179,15 +182,26 @@ struct ApprovalsView: View {
     /// open a review that describes exactly which future actions they cover.
     @ViewBuilder
     private func approvalActions(_ item: PendingApproval) -> some View {
-        approvalActionButton(
-            "Approve",
-            confirmationTitle: "Approve?",
-            systemImage: "checkmark",
-            decision: "approved",
-            kind: .primary,
-            hint: "Approves this request and resumes the task.",
-            item: item
-        )
+        if item.emailReview?.requiresChoice == true {
+            if let review = item.emailReview, let revision = review.revision {
+                approveEmailButton(item, revision: revision, choice: "original", title: "Send original", kind: .primary)
+                if review.diff != nil {
+                    approveEmailButton(item, revision: revision, choice: "rewrite", title: "Send rewrite", kind: .secondary)
+                }
+            } else {
+                Text("This email review is unavailable.").font(.subheadline)
+            }
+        } else {
+            approvalActionButton(
+                "Approve",
+                confirmationTitle: "Approve?",
+                systemImage: "checkmark",
+                decision: "approved",
+                kind: .primary,
+                hint: "Approves this request and resumes the task.",
+                item: item
+            )
+        }
 
         approvalActionButton(
             "Deny",
@@ -212,16 +226,33 @@ struct ApprovalsView: View {
             .accessibilityIdentifier("assistant.approvals.\(item.id).alwaysApprove")
         }
 
-        Menu {
-            Button("Edit request", systemImage: "pencil") {
-                editingApproval = item
+        if item.emailReview == nil {
+            Menu {
+                Button("Edit request", systemImage: "pencil") {
+                    editingApproval = item
+                }
+            } label: {
+                Label("More", systemImage: "ellipsis.circle")
+                    .font(.subheadline.weight(.medium))
             }
-        } label: {
-            Label("More", systemImage: "ellipsis.circle")
-                .font(.subheadline.weight(.medium))
+            .buttonStyle(AssistantActionButtonStyle(kind: .secondary))
+            .controlSize(.small)
+            .disabled(decisionInFlightID != nil)
         }
-        .buttonStyle(AssistantActionButtonStyle(kind: .secondary))
-        .controlSize(.small)
+    }
+
+    private func approveEmailButton(
+        _ item: PendingApproval, revision: String, choice: String, title: String, kind: AssistantActionButtonKind
+    ) -> some View {
+        AssistantConfirmationButton(title, confirmationTitle: "\(title)?", systemImage: "envelope",
+            kind: kind, hint: "Approves this exact wording for sending.", compact: false) {
+            guard decisionInFlightID == nil else { return }
+            decisionInFlightID = item.id
+            let succeeded = await model.approveReviewedEmail(item, revision: revision, choice: choice)
+            decisionInFlightID = nil
+            if succeeded { decisionSuccessFeedback += 1 }
+            else { decisionErrorFeedback += 1 }
+        }
         .disabled(decisionInFlightID != nil)
     }
 
@@ -1081,3 +1112,52 @@ extension ApprovalsView {
     }
 }
 #endif
+
+struct EmailApprovalContent: View {
+    let review: EmailApprovalReview
+    var expanded = false
+
+    var body: some View {
+        if expanded {
+            details
+        } else {
+            DisclosureGroup("Email wording") { details }
+        }
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            field("To", review.to.joined(separator: ", "))
+            field("Subject", review.subject)
+            if !review.attachmentNames.isEmpty {
+                field("Attachments", review.attachmentNames.joined(separator: ", "))
+            }
+            field("Message", review.body)
+            if let diff = review.diff {
+                field("Proposed rewrite", diff.after)
+                field("Removed", visibleChange(diff.removed), strike: true)
+                field("Added", visibleChange(diff.added))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func field(_ label: String, _ value: String, strike: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.caption.weight(.semibold))
+            Text(verbatim: value)
+                .font(.subheadline)
+                .strikethrough(strike)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func visibleChange(_ text: String) -> String {
+        text.isEmpty ? "None" : text
+            .replacingOccurrences(of: "\r", with: "␍")
+            .replacingOccurrences(of: "\n", with: "↵\n")
+            .replacingOccurrences(of: "\t", with: "⇥")
+            .replacingOccurrences(of: " ", with: "·")
+    }
+}
