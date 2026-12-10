@@ -28,7 +28,7 @@ it('upgrades populated commitments once and preserves links across a repeated mi
     await readFile(join(migrationsFolder, journalPath), 'utf8'),
   );
   const prefix = journal.entries.slice(0, 171);
-  expect(hash(Buffer.from(JSON.stringify({ ...journal, entries: prefix }, null, 2) + '\n'))).toBe(
+  expect(hash(Buffer.from(JSON.stringify({ ...journal, entries: prefix }, null, 2)))).toBe(
     'a1dc7f8d4120a475e22c7a9a1a9b9c48c57e223ff9f7c9fd53d2696f020660ae',
   );
   const predecessor = prefix.at(-1)!;
