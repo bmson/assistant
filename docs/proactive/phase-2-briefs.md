@@ -49,3 +49,26 @@ When the address or body boundary is unclear, the iPhone opens Confirm email bod
 **Verification.** Script the ordinary chat entry point against disposable PostgreSQL and Firestore stores. Decode the inert Gmail capture and compare it with the confirmed body, including punctuation and line breaks. Verify a rewrite, stale and rejected edits, decline, and reopening by approval ID. Render the allowlisted review on web and iPhone.
 
 **Scope.** The boundary begins at confirmed text. Speech recognizer accuracy and Gmail delivery are outside the synthetic fixture.
+
+## C2 · Typed mail notices and affirmative Security
+
+The dated USD statement, medical/dental/vehicle appointment, and school
+pickup/closure/break readers use explicit standalone sender-authored evidence.
+School changes share the school-form sender authority. Other notices require
+an authenticated known sender or owner and the exact addressed mailbox.
+A changed or withdrawn notice must cite the current source using the same
+issuer, thread and printed reference. C2 reuses the C3 time parser for an
+explicit appointment move. C3 continues to own commitment closure.
+
+The existing renewal reader retains separately stated statement, effective
+and renewal dates and currency/amounts. Delivery accepts existing date-only
+dispatches and a same-day window with explicit offsets. A carrier and
+signature requirement must name that shipment. A date-only notice carries
+no inferred window.
+
+Gmail admission requires an affirmative event in a complete authenticated
+sender line for the Security category. A generic login footer, quote or
+unverifiable forward is ineligible. Current admission also checks prepared
+scores before saving their category. Already completed historical admissions
+are outside this slice. The 200 owner-labelled email accuracy observation
+remains open.
