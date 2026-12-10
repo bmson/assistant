@@ -498,11 +498,36 @@ export type MigrationRuntimeExclusionsV4 = {
   maintenanceCursorPrefixes: ['owner-editor-epoch:'];
 };
 
+export const DERIVED_HEALTH_RUNTIME_TABLE = 'derived_health';
+
+export type MigrationRuntimeExclusionsV5 = {
+  version: 5;
+  tables: [...MigrationRuntimeExclusionsV4['tables'], typeof DERIVED_HEALTH_RUNTIME_TABLE];
+  maintenanceCursorPrefixes: ['owner-editor-epoch:'];
+};
+
+// These owner records have no destination representation yet. An empty source
+// table can be accounted for without discarding any records.
+export const EMPTY_ONLY_MIGRATION_TABLES = [
+  'news_feedback',
+  'news_profiles',
+  'payroll_sources',
+  'weekly_signal_evidence',
+] as const;
+export type EmptyOnlyMigrationTable = (typeof EMPTY_ONLY_MIGRATION_TABLES)[number];
+
+export type MigrationRuntimeExclusionsV6 = Omit<MigrationRuntimeExclusionsV5, 'version'> & {
+  version: 6;
+  verifiedEmptyTables: EmptyOnlyMigrationTable[];
+};
+
 export type MigrationRuntimeExclusions =
   | MigrationRuntimeExclusionsV1
   | MigrationRuntimeExclusionsV2
   | MigrationRuntimeExclusionsV3
-  | MigrationRuntimeExclusionsV4;
+  | MigrationRuntimeExclusionsV4
+  | MigrationRuntimeExclusionsV5
+  | MigrationRuntimeExclusionsV6;
 
 export const INSTALLATION_RUNTIME_EXCLUSIONS_V2: MigrationRuntimeExclusionsV2 = {
   version: 2,
@@ -521,6 +546,30 @@ export const INSTALLATION_RUNTIME_EXCLUSIONS_V4: MigrationRuntimeExclusionsV4 = 
   tables: [...INSTALLATION_RUNTIME_EXCLUSIONS_V3.tables, LEAVE_TRIP_RUNTIME_TABLE],
   maintenanceCursorPrefixes: ['owner-editor-epoch:'],
 };
+
+export const INSTALLATION_RUNTIME_EXCLUSIONS_V5: MigrationRuntimeExclusionsV5 = {
+  version: 5,
+  tables: [...INSTALLATION_RUNTIME_EXCLUSIONS_V4.tables, DERIVED_HEALTH_RUNTIME_TABLE],
+  maintenanceCursorPrefixes: ['owner-editor-epoch:'],
+};
+
+export function migrationExclusionsWithEmptyTables(
+  emptyTables: readonly EmptyOnlyMigrationTable[],
+): MigrationRuntimeExclusionsV5 | MigrationRuntimeExclusionsV6 {
+  const verifiedEmptyTables = EMPTY_ONLY_MIGRATION_TABLES.filter((table) =>
+    emptyTables.includes(table),
+  );
+  return verifiedEmptyTables.length
+    ? { ...INSTALLATION_RUNTIME_EXCLUSIONS_V5, version: 6, verifiedEmptyTables }
+    : INSTALLATION_RUNTIME_EXCLUSIONS_V5;
+}
+
+function accountedMigrationTables(exclusions?: MigrationRuntimeExclusions): Set<string> {
+  return new Set([
+    ...(exclusions?.tables ?? []),
+    ...(exclusions?.version === 6 ? exclusions.verifiedEmptyTables : []),
+  ]);
+}
 
 export type MigrationManifest = {
   format: 'assistant-workspace-migration';
@@ -574,7 +623,7 @@ export function migrationCoverageOmittedTables(
   runtimeExclusions?: MigrationRuntimeExclusions,
 ): string[] {
   const selected = new Set(selectedTables);
-  const excluded = new Set<string>(runtimeExclusions?.tables ?? []);
+  const excluded = accountedMigrationTables(runtimeExclusions);
   return sourceTables.filter((table) => !selected.has(table) && !excluded.has(table));
 }
 
@@ -609,12 +658,20 @@ export function migrationBundleChecksum(
 function validateRuntimeExclusions(value: unknown): value is MigrationRuntimeExclusions {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const exclusion = value as Record<string, unknown>;
+  const { version, verifiedEmptyTables } = exclusion;
   const keys = Object.keys(exclusion).sort();
+  const expectedKeys = ['maintenanceCursorPrefixes', 'tables', 'version'];
+  if (version === 6) {
+    if (!Array.isArray(verifiedEmptyTables) || verifiedEmptyTables.length === 0) return false;
+    const ordered = EMPTY_ONLY_MIGRATION_TABLES.filter((table) =>
+      verifiedEmptyTables.includes(table),
+    );
+    if (JSON.stringify(ordered) !== JSON.stringify(verifiedEmptyTables)) return false;
+    expectedKeys.push('verifiedEmptyTables');
+    expectedKeys.sort();
+  }
   return (
-    keys.length === 3 &&
-    keys[0] === 'maintenanceCursorPrefixes' &&
-    keys[1] === 'tables' &&
-    keys[2] === 'version' &&
+    JSON.stringify(keys) === JSON.stringify(expectedKeys) &&
     ((exclusion.version === 1 &&
       JSON.stringify(exclusion.tables) ===
         JSON.stringify(OWNER_EDITOR_RUNTIME_EXCLUSIONS_V1.tables)) ||
@@ -626,7 +683,10 @@ function validateRuntimeExclusions(value: unknown): value is MigrationRuntimeExc
           JSON.stringify(INSTALLATION_RUNTIME_EXCLUSIONS_V3.tables)) ||
       (exclusion.version === 4 &&
         JSON.stringify(exclusion.tables) ===
-          JSON.stringify(INSTALLATION_RUNTIME_EXCLUSIONS_V4.tables))) &&
+          JSON.stringify(INSTALLATION_RUNTIME_EXCLUSIONS_V4.tables)) ||
+      ((version === 5 || version === 6) &&
+        JSON.stringify(exclusion.tables) ===
+          JSON.stringify(INSTALLATION_RUNTIME_EXCLUSIONS_V5.tables))) &&
     Array.isArray(exclusion.maintenanceCursorPrefixes) &&
     exclusion.maintenanceCursorPrefixes.length === 1 &&
     exclusion.maintenanceCursorPrefixes[0] === 'owner-editor-epoch:'
@@ -916,7 +976,7 @@ export function validateMigrationBundle(
     !validateRuntimeExclusions(manifest.coverage.runtimeExclusions)
   )
     throw new Error('Invalid migration runtime exclusions');
-  const excludedRuntimeTables = new Set<string>(manifest.coverage.runtimeExclusions?.tables ?? []);
+  const excludedRuntimeTables = accountedMigrationTables(manifest.coverage.runtimeExclusions);
   if (
     manifest.coverage.runtimeExclusions &&
     manifest.coverage.omittedTables.some((table) => excludedRuntimeTables.has(table))
