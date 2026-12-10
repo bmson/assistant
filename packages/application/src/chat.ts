@@ -26,11 +26,14 @@ import type {
 } from '@assistant/persistence';
 import {
   birthdayGiftPartType,
+  hasEmailBodyBinding,
+  isEmailApprovalTool,
   isPulseCardVerdict,
   isSavedNotificationMessageId,
   isSavedNotificationMessageKind,
   PULSE_MAIL_RESOLUTION_PART,
   parseBirthdayGiftReference,
+  projectEmailApproval,
   pulseMailSource,
   watchDashboardMessageText,
 } from '@assistant/persistence';
@@ -797,6 +800,11 @@ export async function hydrateChatApprovals(
       }
       if (!isApprovalPart(part)) return part;
       const approval = approvalById.get(part.approvalId);
+      const emailReview =
+        approval &&
+        (isEmailApprovalTool(approval.toolName) || hasEmailBodyBinding(approval.payload))
+          ? projectEmailApproval(approval.id, approval.payload, approval.resolutionPayload)
+          : null;
       return approval
         ? {
             ...part,
@@ -805,13 +813,15 @@ export async function hydrateChatApprovals(
                 ? 'expired'
                 : approval.status,
             rememberLabel:
-              settled(approval) === 'pending'
+              !emailReview?.requiresChoice && settled(approval) === 'pending'
                 ? (approvalRule(approval.toolName ?? '', approval.payload)?.label ?? null)
                 : null,
-            details:
-              approval.payload &&
-              typeof approval.payload === 'object' &&
-              !Array.isArray(approval.payload)
+            ...(emailReview ? { emailReview: { ...emailReview, revision: null } } : {}),
+            details: emailReview
+              ? []
+              : approval.payload &&
+                  typeof approval.payload === 'object' &&
+                  !Array.isArray(approval.payload)
                 ? Object.entries(approval.payload).map(([key, value]) => ({
                     label: detailLabel(key),
                     value: detailValue(value),

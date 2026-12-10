@@ -1,9 +1,10 @@
 import {
+  type CommitmentDueWindow,
   type HomeWeatherRepository,
   type OwnerContextRepository,
   readHomeWeatherSettings,
 } from '@assistant/persistence';
-import { and, desc, eq, gte, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { lockPostgresPrivacyObservationFence } from './privacy-erasure-repository.js';
 import {
@@ -35,7 +36,13 @@ type CommitmentVisibility = 'open' | 'resolvable' | 'closed';
 /** Shared owner-visible commitment filter for chat, resolution and closed-loop views. */
 export async function listEligibleOwnerCommitments(
   db: Db,
-  input: { agentId: string; limit: number; visibility: CommitmentVisibility; now?: Date },
+  input: {
+    agentId: string;
+    limit: number;
+    visibility: CommitmentVisibility;
+    now?: Date;
+    dueWindow?: CommitmentDueWindow;
+  },
 ) {
   const visibility =
     input.visibility === 'closed'
@@ -100,6 +107,12 @@ export async function listEligibleOwnerCommitments(
       and(
         eq(commitments.agentId, input.agentId),
         visibility,
+        input.dueWindow
+          ? and(
+              gte(commitments.dueAt, input.dueWindow.start),
+              lt(commitments.dueAt, input.dueWindow.endExclusive),
+            )
+          : undefined,
         sql`jsonb_typeof(${conversations.metadata}) = 'object'`,
         sql`jsonb_typeof(${conversations.metadata}->'visualQaRunId') is null`,
         eligibleSource,
@@ -187,12 +200,13 @@ export function createPostgresOwnerContextRepository(db: Db): OwnerContextReposi
       return row ?? null;
     },
 
-    async listOpenCommitments({ agentId, now, limit }) {
+    async listOpenCommitments({ agentId, now, limit, dueWindow }) {
       return listEligibleOwnerCommitments(db, {
         agentId,
         now,
         limit: boundedOpenCommitmentLimit(limit),
         visibility: 'open',
+        dueWindow,
       });
     },
   };

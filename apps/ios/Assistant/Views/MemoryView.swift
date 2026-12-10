@@ -1696,6 +1696,13 @@ struct PersonDatesScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var editing: PersonOccasion?
     @State private var adding = false
+    @State private var birthdayImport: BirthdayImportDestination?
+
+    private struct BirthdayImportDestination: Identifiable {
+        let contact: PersonProfileContact
+        let connection: Int
+        var id: String { contact.id }
+    }
 
     var body: some View {
         AssistantForm {
@@ -1714,6 +1721,11 @@ struct PersonDatesScreen: View {
                             }.frame(minHeight: 44)
                         }.buttonStyle(.plain)
                     }
+                    if UUID(uuidString: personId) != nil, profile.contact.id == personId {
+                        Button("Import birthday from iPhone Contacts", systemImage: "person.crop.circle.badge.plus") {
+                            birthdayImport = .init(contact: profile.contact, connection: model.activityConnectionVersion)
+                        }
+                    }
                     Button("Add birthday or occasion", systemImage: "calendar.badge.plus") { adding = true }
                 }
             } else {
@@ -1727,6 +1739,11 @@ struct PersonDatesScreen: View {
         .task { await model.loadPersonProfile(id: personId) }
         .sheet(item: $editing) { occasion in
             NavigationStack { OccasionEditor(personId: personId, occasion: occasion) }
+        }
+        .sheet(item: $birthdayImport) { destination in
+            NavigationStack {
+                ContactBirthdayImportView(destination: destination.contact, connection: destination.connection)
+            }
         }
         .sheet(isPresented: $adding) { NavigationStack { OccasionEditor(personId: personId) } }
     }
