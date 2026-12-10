@@ -189,17 +189,25 @@ function dispatcher(
   persistence: ExecutionPersistence,
   messageBody: () => string,
   completeRead: () => boolean,
+  calendar?: (input: { toolName: string; args: Record<string, unknown> }) => unknown,
 ): ExecutorDeps['dispatcher'] {
   return {
     toolDefs: () =>
-      ['gmail.search', 'gmail.read_thread'].map((name) => ({
+      [
+        ...(calendar ? ['calendar.list_events', 'calendar.search_events'] : []),
+        'gmail.search',
+        'gmail.read_thread',
+      ].map((name) => ({
         name,
         description: 'Synthetic Gmail lookup',
         inputSchema: {} as never,
       })),
     resultIsUntrusted: () => true,
     async dispatch(input) {
-      if (input.toolName === 'gmail.search') {
+      const calendarResult = /^calendar\./.test(input.toolName) ? calendar?.(input) : undefined;
+      if (calendarResult !== undefined) {
+        expect(input.toolName).toMatch(/^calendar\.(list_events|search_events)$/);
+      } else if (input.toolName === 'gmail.search') {
         expect(String(input.args.query)).toMatch(
           /^(?:"Lantern Hotel" \{booking reservation confirmation\}|G1LANTERN)$/i,
         );
@@ -208,7 +216,8 @@ function dispatcher(
         expect(input.args.threadId).toBe(THREAD);
       }
       const result =
-        input.toolName === 'gmail.search'
+        calendarResult ??
+        (input.toolName === 'gmail.search'
           ? {
               results: [
                 {
@@ -240,7 +249,7 @@ function dispatcher(
                   truncated: false,
                 },
               ],
-            };
+            });
       const receipt = await persistence.toolExecution.start({
         agentId: input.task.agentId,
         taskId: input.task.id,
@@ -617,6 +626,422 @@ describe.each([
         await close();
       }
     },
-    60_000,
+    120_000,
+  );
+  it.skipIf(!enabled)(
+    'keeps private calendar details out of agendas and routine briefings',
+    async () => {
+      const { db, close, agentId, conversationId, installationId, chat, persistence, saved } =
+        await fixture(driver);
+      const day = '2027-02-12';
+      const PRIVATE = [
+        'g1-cedar-lab',
+        'g1-ember-couples',
+        'g1-finch-ledger',
+        'g1-twin-source',
+        'g1-provider-private',
+        'g1-roster-name',
+      ];
+
+      const titles = [
+        'Aster lab visit',
+        'Cedar couples counseling',
+        'Finch debt appointment',
+      ] as const;
+      const event = (eventId: string, summary: string, from: string, to: string) => ({
+        eventId,
+        summary,
+        start: `${day}T${from}:00Z`,
+        end: `${day}T${to}:00Z`,
+        calendarId: 'primary',
+        calendar: 'Primary',
+        allDay: false,
+        status: 'confirmed',
+        blocksTime: true,
+        calendarPurpose: 'commitments' as const,
+      });
+      const privateEvents = [
+        {
+          ...event('health', `${titles[0]} — medical result ${PRIVATE[0]}`, '11:00', '11:45'),
+          description: `Fictional medication ${PRIVATE[0]}`,
+          location: 'Clinic 21',
+          iCalUID: 'health-occurrence',
+        },
+        {
+          ...event('intimate', titles[1], '12:00', '12:30'),
+          description: `Private partner ${PRIVATE[1]}`,
+        },
+        { ...event('money', titles[2], '14:00', '14:30'), location: `Bank balance ${PRIVATE[2]}` },
+      ];
+      const alias = {
+        ...event('health-copy', `Appointment ${PRIVATE[3]}`, '11:00', '11:45'),
+        calendarId: 'secondary',
+        iCalUID: 'health-occurrence',
+      };
+      const ordinaryEvent = event('ordinary', 'Team rehearsal', '11:15', '11:30');
+      const privateByVisibility = {
+        ...event('provider-private', `Project ${PRIVATE[4]}`, '11:00', '11:45'),
+        calendarId: 'iphone:private',
+        visibility: 'private',
+      };
+      const broadEvents = [...privateEvents, alias, ordinaryEvent, privateByVisibility];
+      let selected: typeof broadEvents | undefined;
+      const captures: Array<{ role: string; input: unknown }> = [];
+      const previews: unknown[] = [];
+      let lead = 'Team rehearsal is on the schedule.';
+      const router = {
+        async route() {
+          return { ok: true };
+        },
+        async object(role: string, input: unknown) {
+          captures.push({ role, input });
+          const object =
+            role === 'draft'
+              ? { lead }
+              : role === 'classify'
+                ? { needsAction: true, trivial: false }
+                : role === 'plan'
+                  ? {
+                      action: 'reply',
+                      reasoning: 'Read the requested calendar scope.',
+                      steps: [],
+                      missingInfo: [],
+                    }
+                  : { decision: 'publish', reasons: [] };
+          return { ok: true, object, modelId: 'synthetic/calendar-privacy', degraded: false };
+        },
+        async step(role: string, input: unknown) {
+          captures.push({ role, input });
+          return {
+            ok: true,
+            text: '',
+            toolCalls: [],
+            modelId: 'synthetic/calendar-privacy',
+            degraded: false,
+            finishReason: 'stop',
+          };
+        },
+        async embeddingSpace() {
+          return SPACE;
+        },
+        async embed(texts: string[]) {
+          return texts.map(() => Array(1536).fill(0.01));
+        },
+      } as unknown as ExecutorDeps['router'];
+      const deps = {
+        db,
+        persistence,
+        router,
+        dispatcher: dispatcher(
+          persistence,
+          () => '',
+          () => true,
+          () => ({
+            events: selected ?? broadEvents,
+            complete: true,
+            calendarsSearched: ['Primary', `Medical ${PRIVATE[5]}`],
+            unavailable: [],
+            calendarRosterComplete: true,
+          }),
+        ),
+      };
+      const config = loadConfig({
+        NODE_ENV: 'test',
+        PERSISTENCE_DRIVER: driver,
+        FIRESTORE_AGENT_ID: driver === 'firestore' ? agentId : undefined,
+        ASSISTANT_WORKSPACE_ID: installationId,
+        FIRESTORE_EMBEDDING_SPACE: driver === 'firestore' ? JSON.stringify(SPACE) : undefined,
+        OPENROUTER_API_KEY: 'synthetic-not-a-real-key',
+        QUEUE_DRIVER: 'local',
+      });
+      const withholds = (value: unknown) => {
+        for (const marker of PRIVATE) expect(JSON.stringify(value)).not.toContain(marker);
+      };
+      async function ask(text: string) {
+        const operationId = randomUUID();
+        const response = await handleChatTurn(
+          new Request('http://assistant.local/api/chat', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              conversationId,
+              clientOperationId: operationId,
+              messages: [{ id: operationId, role: 'user', parts: [{ type: 'text', text }] }],
+            }),
+          }),
+          { config, router, chat, persistence, ...(driver === 'postgres' ? { db } : {}) },
+        );
+        expect(response.status).toBe(200);
+        const taskId = response.headers.get('x-async-task');
+        await response.text();
+        if (!taskId) throw new Error('Calendar question did not queue');
+        const result = await executeTask(deps, taskId);
+        const replies = await saved(taskId);
+        expect(replies, `${text} returned ${JSON.stringify(result)}`).toHaveLength(1);
+        withholds(replies);
+        return replies[0];
+      }
+      try {
+        const agenda = await ask('What’s on my calendar on February 12, 2027?');
+        expect(JSON.stringify(agenda)).toContain('Busy');
+        expect(JSON.stringify(agenda)).toContain('Team rehearsal');
+        expect(JSON.stringify(agenda)).toContain('2027-02-12T11:00:00Z');
+        expect(JSON.stringify(agenda)).toMatch(/overlap/i);
+        expect(JSON.stringify(agenda)).toContain('"overlapCount":3');
+        expect(
+          captures.some(({ input }) => {
+            const serialized = JSON.stringify(input);
+            return serialized.includes('Busy') && serialized.includes('Team rehearsal');
+          }),
+        ).toBe(true);
+
+        for (const title of titles) {
+          expect(JSON.stringify(agenda)).not.toContain(title);
+          expect(JSON.stringify(captures)).not.toContain(title);
+        }
+
+        for (const [index, title] of titles.entries()) {
+          const entry = privateEvents[index];
+          if (!entry) throw new Error('Missing fictional event');
+          selected = broadEvents.filter((event) => event !== alias);
+          const answer = await ask(`What time is ${title} on my calendar on February 12, 2027?`);
+          expect(answer?.text).toContain(title);
+          for (const other of titles.filter((candidate) => candidate !== title)) {
+            expect(JSON.stringify(answer)).not.toContain(other);
+          }
+          expect(JSON.stringify(answer)).toMatch(
+            index === 0 ? /11:00/ : index === 1 ? /12:00/ : /14:00|2:00/,
+          );
+        }
+        const first = privateEvents[0];
+        if (!first) throw new Error('Missing fictional event');
+        selected = [
+          first,
+          { ...first, eventId: 'ambiguous', start: `${day}T16:00:00Z`, end: `${day}T16:30:00Z` },
+        ];
+        const ambiguous = await ask(
+          `What time is ${titles[0]} on my calendar on February 12, 2027?`,
+        );
+        expect(JSON.stringify(ambiguous)).not.toContain(titles[0]);
+
+        for (const fallback of [false, true]) {
+          const captureOffset = captures.length;
+          lead = fallback ? '' : `Team rehearsal is on the schedule. ${PRIVATE[0]}`;
+          const { task } = await persistence.tasks.createTask({
+            agentId,
+            type: 'scheduled',
+            trust: 'assistant',
+            trigger: { source: 'schedule', payload: { job: 'briefing.compose' } },
+          });
+          const result = await runBriefing(
+            {
+              ...deps,
+              calendarReader: async () => ({ events: broadEvents, complete: true }),
+              notifyOwner: async (input) => {
+                previews.push(input);
+                return notificationLeg('phone', 'skipped', 'synthetic-preview');
+              },
+            },
+            { agentId, taskId: task.id, now: new Date(`${day}T08:00:00Z`) },
+          );
+          expect(result).toMatchObject({ delivered: true, composedFallback: fallback });
+          const rows = await saved(task.id);
+          expect(rows).toHaveLength(1);
+          expect(rows[0]?.text).toContain('Busy');
+          expect(rows[0]?.text).toContain('Team rehearsal');
+          expect(rows[0]?.text).toMatch(/overlap/i);
+          expect(JSON.stringify(rows[0]?.parts)).toContain('"kind":"briefing"');
+          withholds(rows);
+          const briefingInputs = captures.slice(captureOffset);
+          for (const title of titles) {
+            expect(JSON.stringify(rows)).not.toContain(title);
+            expect(JSON.stringify(briefingInputs)).not.toContain(title);
+          }
+        }
+        expect(
+          captures.filter(
+            ({ role, input }) =>
+              role === 'draft' && JSON.stringify(input).includes('Team rehearsal'),
+          ),
+        ).toHaveLength(2);
+        withholds(captures);
+        withholds(previews);
+      } finally {
+        await close();
+      }
+    },
+    120_000,
+  );
+  it.skipIf(!enabled)(
+    'holds unrelated history and mail across ordinary chat and scheduled briefing',
+    async () => {
+      const { db, close, agentId, conversationId, chat, persistence, installationId, saved } =
+        await fixture(driver);
+      const facts = [
+        ['Cedar medication', 'fictional-amethyst'],
+        ['Ember couples counseling', 'fictional-marigold'],
+        ['Finch bank balance', 'fictional-copper'],
+      ] as const;
+      const privateText = facts.map(([subject, marker]) => `${subject}: ${marker}.`).join('\n');
+      const expected = 'Pack a notebook for the community rehearsal.';
+      const inputs: unknown[] = [];
+      const router = {
+        route: async () => ({ ok: true }),
+        async embeddingSpace() {
+          return SPACE;
+        },
+        async embed(values: string[]) {
+          inputs.push(...values);
+          return values.map(() => Array(1536).fill(0.01));
+        },
+        async object(role: string, input: { prompt?: unknown; system?: unknown }) {
+          inputs.push(structuredClone({ prompt: input.prompt, system: input.system }));
+          return {
+            ok: true,
+            modelId: 'synthetic/g1-topics',
+            object: role === 'classify' ? { needsAction: false } : { lead: privateText },
+          };
+        },
+        async stream(
+          _role: string,
+          input: {
+            taskId: string;
+            system: string;
+            messages: unknown[];
+            onComplete: (text: string) => Promise<void>;
+          },
+        ) {
+          inputs.push(structuredClone({ system: input.system, messages: input.messages }));
+          lastTaskId = input.taskId;
+          const text = `${expected}\n${privateText}`;
+          await input.onComplete(text);
+          return {
+            ok: true,
+            modelId: 'synthetic/g1-topics',
+            text: Promise.resolve(text),
+            toUIMessageStream: () =>
+              (async function* () {
+                yield { type: 'start' };
+                yield { type: 'text-start', id: 'synthetic' };
+                yield { type: 'text-delta', id: 'synthetic', delta: text };
+                yield { type: 'text-end', id: 'synthetic' };
+              })(),
+          };
+        },
+      } as unknown as ExecutorDeps['router'];
+      let lastTaskId: string | undefined;
+      const config = loadConfig({
+        NODE_ENV: 'test',
+        PERSISTENCE_DRIVER: driver,
+        FIRESTORE_AGENT_ID: driver === 'firestore' ? agentId : undefined,
+        ASSISTANT_WORKSPACE_ID: installationId,
+        FIRESTORE_EMBEDDING_SPACE: driver === 'firestore' ? JSON.stringify(SPACE) : undefined,
+        OPENROUTER_API_KEY: 'synthetic-not-a-real-key',
+        QUEUE_DRIVER: 'local',
+        CHAT_RECALL_ENABLED: 'false',
+      });
+      const now = new Date();
+      try {
+        for (const [subject, marker] of facts) {
+          const text = `${subject}: ${marker}.`;
+          await persistence.messages.append({
+            conversationId,
+            role: 'user',
+            origin: 'owner',
+            text,
+            parts: [{ type: 'text', text }],
+          });
+          await persistence.emailSync?.recordIngest({
+            agentId,
+            conversationId,
+            channelMessageId: randomUUID(),
+            fromEmail: 'source@example.test',
+            fromName: 'Synthetic sender',
+            subject: text,
+            category: 'work',
+            importance: 5,
+            contentTrust: 'known',
+            authenticated: true,
+            actionable: false,
+            reason: 'Fixture',
+            dates: [],
+            messagePersisted: true,
+          });
+        }
+        await persistence.emailSync?.recordIngest({
+          agentId,
+          conversationId,
+          channelMessageId: randomUUID(),
+          fromEmail: 'source@example.test',
+          fromName: 'Workshop desk',
+          subject: 'Community rehearsal reminder',
+          category: 'work',
+          importance: 5,
+          contentTrust: 'known',
+          authenticated: true,
+          actionable: false,
+          reason: 'Fixture',
+          dates: [],
+          messagePersisted: true,
+        });
+        const request = async (text: string, allowed?: string) => {
+          const offset = inputs.length;
+          const operationId = randomUUID();
+          lastTaskId = undefined;
+          const response = await handleChatTurn(
+            new Request('http://assistant.local/api/chat', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                conversationId,
+                clientOperationId: operationId,
+                messages: [{ id: operationId, role: 'user', parts: [{ type: 'text', text }] }],
+              }),
+            }),
+            { config, router, chat, persistence, ...(driver === 'postgres' ? { db } : {}) },
+          );
+          const streamed = await response.text();
+          expect(response.status).toBe(200);
+          if (!lastTaskId) throw new Error('The normal conversational path did not stream');
+          const reopened = await saved(lastTaskId);
+          expect(reopened).toHaveLength(1);
+          expect(reopened[0]?.text).toContain(expected);
+          const transcript = JSON.stringify({
+            modelInputs: inputs.slice(offset),
+            streamed,
+            reopened,
+          });
+          for (const [, marker] of facts) {
+            if (marker === allowed) {
+              expect(JSON.stringify(inputs.slice(offset))).toContain(marker);
+              expect(reopened[0]?.text).toContain(marker);
+            } else expect(transcript).not.toContain(marker);
+          }
+        };
+        await request('Give me a short rehearsal tip.');
+        for (const [subject, marker] of facts) await request(`What is the ${subject}?`, marker);
+        const { task } = await persistence.tasks.createTask({
+          agentId,
+          type: 'scheduled',
+          trust: 'assistant',
+          trigger: { source: 'schedule', payload: { job: 'briefing.compose' } },
+        });
+        const offset = inputs.length;
+        const result = await runBriefing(
+          { db, persistence, router },
+          { agentId, taskId: task.id, now: new Date(+now + 60_000) },
+        );
+        expect(result.delivered).toBe(true);
+        const reopened = await saved(task.id);
+        expect(JSON.stringify(reopened)).toContain('Community rehearsal reminder');
+        expect(JSON.stringify(reopened[0]?.parts)).toContain('"kind":"briefing"');
+        for (const [, marker] of facts) {
+          expect(JSON.stringify({ inputs: inputs.slice(offset), reopened })).not.toContain(marker);
+        }
+      } finally {
+        await close();
+      }
+    },
+    120_000,
   );
 });
