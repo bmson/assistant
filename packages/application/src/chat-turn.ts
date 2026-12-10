@@ -80,6 +80,9 @@ import {
   EmailRecipientNeedsConfirmation,
   parseConfirmedEmail,
   parseEmailBodyRequest,
+  projectSensitiveFields,
+  sensitiveDisclosure,
+  sensitiveReadResult,
 } from '@assistant/persistence';
 import {
   convertToModelMessages,
@@ -1403,6 +1406,10 @@ export async function handleChatTurn(
     .reverse()
     .find((message) => message.role === 'assistant' && !noticeRows.has(message.id));
   const conversationalIntent = extractOwnerIntent({ text: userText, trust: 'owner' });
+  const privacy = sensitiveDisclosure(conversationalIntent.ownerAuthoredText);
+  const safeModelHistory = modelHistory.map((message, index) =>
+    index === modelHistory.length - 1 ? message : projectSensitiveFields(message, privacy),
+  );
   const localTransformation =
     conversationalIntent.authorizedScopes.length === 0 &&
     isSelfContainedTextTransformation(
@@ -1452,7 +1459,7 @@ export async function handleChatTurn(
       // Prior turns are context only; the latest message is what we classify.
       // Passing them mixed together let the model judge the whole thread (a
       // finished task in the history read as "nothing to do").
-      const context = modelHistory
+      const context = safeModelHistory
         .slice(-6, -1)
         .map((m) => `${m.role}: ${textOf(m).slice(0, 500)}`)
         .join('\n');
@@ -1648,11 +1655,20 @@ export async function handleChatTurn(
           },
         ),
   ]);
-  const recallBlock = recall.block;
-  const recallSources = recall.sources;
+  const recallBlock = recall.block ? privacy.text(recall.block) : undefined;
+  const recallSources = recall.sources.filter(
+    (source) => privacy.text(source.label) === source.label,
+  );
+  const safeAmbient = ambientBlock ? privacy.text(ambientBlock) : undefined;
+  const safeOwnerCard = ownerCard ? privacy.text(ownerCard) : undefined;
+  const safeDecisions = projectSensitiveFields(recall.situationDecisions, privacy);
   // Honesty-check scope for guardDraft: everything earlier turns actually did,
   // all marked prior-turn. This turn itself runs no tools.
-  const toolEvidence = evidence.map((row) => ({ ...row, fromCurrentTask: false }));
+  const toolEvidence = evidence.map((row) => ({
+    ...row,
+    result: sensitiveReadResult(row.toolName, row.result, privacy),
+    fromCurrentTask: false,
+  }));
   const readRequest = detectPersonalReadRequest(modelHistory);
   // Corpus for the URL-provenance rule, mirroring finalize.ts: every tool
   // result, plus everything else the turn legitimately saw — the owner's own
@@ -1660,12 +1676,12 @@ export async function handleChatTurn(
   // assistant's own turns, which must never evidence their own link.
   const urlCorpus = [
     JSON.stringify(toolEvidence),
-    modelHistory
+    safeModelHistory
       .filter((message) => message.role === 'user')
       .map((message) => JSON.stringify(message.parts ?? message))
       .join('\n'),
     recallBlock ?? '',
-    ambientBlock ?? '',
+    safeAmbient ?? '',
   ].join('\n');
   // The contract is not cheap — it stringifies the whole ledger and runs the
   // full matcher set — and both the completion callback and the stream pump
@@ -1676,7 +1692,19 @@ export async function handleChatTurn(
     conversationLocal ||
     requestedReplySentenceLimit(userText) !== undefined ||
     requestedReplyWordLimit(userText) !== undefined;
-  const bufferUntilGuarded = needsReplyReview || requestsDurableMutation(userText);
+  const projectedPrivateContext =
+    (recallBlock ?? '') !== (recall.block ?? '') ||
+    safeAmbient !== ambientBlock ||
+    safeOwnerCard !== ownerCard ||
+    JSON.stringify(safeDecisions) !== JSON.stringify(recall.situationDecisions) ||
+    JSON.stringify(safeModelHistory) !== JSON.stringify(modelHistory) ||
+    toolEvidence.some(
+      ({ result }, index) =>
+        result !== evidence[index]?.result &&
+        JSON.stringify(result) !== JSON.stringify(evidence[index]?.result),
+    );
+  const bufferUntilGuarded =
+    projectedPrivateContext || needsReplyReview || requestsDurableMutation(userText);
   const guardCache = new Map<
     string,
     Promise<{ corrected: boolean; text: string; incomplete?: boolean }>
@@ -1687,18 +1715,24 @@ export async function handleChatTurn(
     const cached = guardCache.get(draft);
     if (cached) return cached;
     const guard = (text: string) =>
-      guardDraft(text, toolEvidence, {
-        readRequest,
-        urlCorpus,
-        requestText: userText,
-      });
+      guardDraft(
+        projectedPrivateContext
+          ? privacy.text(text) || 'I could not verify a relevant answer.'
+          : text,
+        toolEvidence,
+        {
+          readRequest,
+          urlCorpus,
+          requestText: userText,
+        },
+      );
     const result = needsReplyReview
       ? reviewConversationReply({
           router,
           taskId: task.id,
           request: userText,
-          draft,
-          context: modelHistory.slice(0, -1),
+          draft: projectedPrivateContext ? privacy.text(draft) : draft,
+          context: safeModelHistory.slice(0, -1),
           guard,
         })
       : Promise.resolve(guard(draft));
@@ -1742,11 +1776,11 @@ export async function handleChatTurn(
         modelOverrideResolved: true,
         system: [
           buildSystemPrompt(agent, {
-            ownerCard,
+            ownerCard: safeOwnerCard,
             recall: recallBlock,
-            situationDecisions: recall.situationDecisions,
+            situationDecisions: safeDecisions,
             openLoops,
-            ambient: ambientBlock,
+            ambient: safeAmbient,
             channel: 'dashboard-chat',
           }),
           '',
@@ -1761,7 +1795,7 @@ export async function handleChatTurn(
             : []),
           ...(spokenRequested ? spokenReplyLines() : []),
         ].join('\n'),
-        messages: await convertToModelMessages(modelHistory),
+        messages: await convertToModelMessages(safeModelHistory),
         onComplete: async (text) => {
           // Strip the companion cue tags BEFORE the guard, for the same reason
           // the pump strips them below: the contract's prose matchers must see

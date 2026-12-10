@@ -887,11 +887,12 @@ export async function qualifyScheduledNews(input: {
     const restoredQueryId = await scheduleDue(17);
     rankedStart = new Date(clock(17).getTime() + 90 * 60_000);
     const independent = await addAttention(17);
-    const [{ capturePush }, { notifyOwnerByPush }, { GET: openChat }] = await Promise.all([
-      import('../../../agent/src/capture-push.fixture'),
-      import('../../../../packages/modules/src/push/channel'),
-      import('../api/mobile/v1/chats/[id]/route'),
-    ]);
+    const [{ capturePush, replayAmbientSleepAdmission }, { notifyOwnerByPush }, { GET: openChat }] =
+      await Promise.all([
+        import('../../../agent/src/capture-push.fixture'),
+        import('../../../../packages/modules/src/push/channel'),
+        import('../api/mobile/v1/chats/[id]/route'),
+      ]);
     const sent: string[] = [];
     const apns = capturePush(sent);
     const notificationOutbox = deps.persistence?.notificationOutbox;
@@ -906,6 +907,11 @@ export async function qualifyScheduledNews(input: {
             invalidate: async () => {},
           },
           notificationOutbox,
+          admitAmbientSleepWindow: replayAmbientSleepAdmission(
+            deps.persistence?.nudgePolicy,
+            { id: agentId, timezone: 'UTC' },
+            () => new Date(),
+          ),
         },
         notice,
       ),
