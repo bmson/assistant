@@ -3,7 +3,6 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getChatConversationView } from '@assistant/application/chat';
 import { decideOwnerEmailObligation } from '@assistant/application/email-obligations';
-import { createPostgresNudgePolicyRepository } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
   FirestoreApplicationChatPersistence,
@@ -14,7 +13,6 @@ import type { EmailSyncRepository, PulseMailResolutionTarget } from '@assistant/
 import { PULSE_MAIL_RESOLUTION_PART, type Records } from '@assistant/persistence';
 import { expect, it, vi } from 'vitest';
 import { runPulse } from '../../packages/core/src/proactive/pulse.js';
-import { FirestoreNudgePolicyRepository } from '../../packages/firestore/src/nudge-policy.js';
 import { decodeRecord, encodeRecord } from '../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../packages/firestore/src/test-store.js';
 import { notifyOwnerByPush } from '../../packages/modules/src/push/channel.js';
@@ -137,6 +135,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const outbox = postgres
           ? postgres.outbox
           : new FirestoreNotificationOutboxRepository(firestore!, agentId);
+        const firestorePersistence =
+          firestore && createFirestoreExecutionPersistence(firestore, agentId, SPACE);
         const chat = postgres
           ? postgres.db
           : new FirestoreApplicationChatPersistence(firestore!, agentId);
@@ -163,9 +163,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const pushed = await runPulse(
           {
             db: postgres?.db ?? ({} as PulseDatabase),
-            ...(firestore
-              ? { persistence: createFirestoreExecutionPersistence(firestore, agentId, SPACE) }
-              : {}),
+            ...(firestorePersistence ? { persistence: firestorePersistence } : {}),
             emailThreadReader: async ({ threadId }) => ({
               threadId,
               latestMessageId: providerMessageId,
@@ -177,9 +175,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
                   owner: async () => ({ id: agentId, name: 'Fictional owner' }),
                   notificationOutbox: outbox,
                   admitAmbientSleepWindow: replayAmbientSleepAdmission(
-                    postgres
-                      ? createPostgresNudgePolicyRepository(postgres.db)
-                      : new FirestoreNudgePolicyRepository(firestore!, agentId),
+                    postgres?.nudgePolicy ?? firestorePersistence?.nudgePolicy,
                     { id: agentId, timezone: 'UTC' },
                     () => now,
                   ),
