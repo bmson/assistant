@@ -1311,7 +1311,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
                 expect(prompt).toContain(`${INVOICE_ID}: USD 24.00`);
                 return {
                   ok: true,
-                  object: { footnotes: [], hypotheses: [], anticipations: [], billAnticipation: 1 },
+                  object: {
+                    footnotes: [],
+                    hypotheses: [],
+                    anticipations: [],
+                    morningAnticipations: [1],
+                  },
                 };
               }
               return { ok: true, object: { lead: 'Your synthetic schedule.' } };
