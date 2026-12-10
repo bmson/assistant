@@ -220,6 +220,7 @@ export * from './repair-outcome.js';
 export * from './rescheduled-delivery.js';
 export * from './research-assignment.js';
 export * from './research-assignment-repository.js';
+export * from './saved-news-search.js';
 export * from './saved-places.js';
 export * from './schedule-retirement.js';
 export * from './schedules.js';
