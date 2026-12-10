@@ -60,6 +60,7 @@ const PORTABLE_TOOLS = [
   'calendar.update_event',
   'code.execute',
   'contacts.aliases',
+  'contacts.details',
   'contacts.lookup',
   'contacts.update',
   'conversations.search',

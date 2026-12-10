@@ -54,6 +54,10 @@ The [mobile route test](../apps/web/proxy.ios-routes.test.ts) resolves the URLs 
 iOS Today uses `GET /api/mobile/v1/today` for the signed-in owner's civil day.
 It reads selected Google Calendar coverage and explicitly shared iPhone snapshots,
 confirmed occasions, and dated open commitments. Each source reports its coverage.
+On iOS, People → Open items uses `GET /api/mobile/v1/memory/commitments?personId=<UUID>`.
+The owner links or unlinks saved commitments through the existing POST handler.
+The read uses the selected People ID and the existing owner-visible commitment rules.
+It also reads the current opt-in weekly reconnect suggestion through the existing People repository.
 
 ## September 26 snapshot
 
@@ -78,7 +82,7 @@ Classification:
 
 | Surface                                            | Total | Ready | Degraded | Gated | SQL |
 | -------------------------------------------------- | ----: | ----: | -------: | ----: | --: |
-| Mobile API handlers (`/api/mobile/v1`, per method) |    82 |    82 |        0 |     0 |   0 |
+| Mobile API handlers (`/api/mobile/v1`, per method) |    88 |    88 |        0 |     0 |   0 |
 | Web API handlers (`/api`, per method)              |    27 |    27 |        0 |     0 |   0 |
 | Pages (30 `page.tsx`)                              |    30 |    30 |        0 |     0 |   0 |
 | Server Action modules (17)                         |    17 |    17 |        0 |     0 |   0 |
@@ -89,7 +93,7 @@ Nothing is Degraded, Gated, or SQL. No web route reaches SQL in Firestore mode.
 
 Calendar background refresh uses `calendars` GET with `verifySnapshot=1` to confirm snapshot availability from the same consent and cache read. The response contains sharing metadata and an availability flag. Event data stays on the server.
 
-Ready (84 handlers): `activity` GET/POST, `activity/[id]` POST, `activity/foreground` POST, `anomalies/[id]` POST, `approvals/[id]` POST, `bootstrap` GET, `cards` GET, `cards/[id]` POST, `chat` POST, `chat/status` GET, `chats` POST, `chats/[id]` GET/POST, `chats/[id]/messages/[messageId]` POST, `costs` PATCH, `devices` POST, `documents` GET/POST, `documents/[id]` GET/DELETE, `goals` GET/POST, `goals/[id]` GET/PATCH/POST, `imports` POST, `improvements/[id]` POST, `knowledge` GET/POST, `knowledge/[id]` GET/PATCH, `knowledge/cleanup` GET/POST, `knowledge/graph` GET, `knowledge/relations/[id]` GET/POST/DELETE, `knowledge/sources/[id]` GET/PATCH/DELETE, `knowledge/workspace` GET, `live/scoreboard` GET, `location` POST, `mcp` GET/POST, `mcp/[id]` POST/DELETE, `memory` POST, `memory/[id]` PATCH/POST, `memory/commitments` GET/POST, `memory/export` GET, `memory/library` GET, `memory/occasions/[id]` POST/PATCH/DELETE, `memory/people` POST, `memory/people/[id]` GET/PATCH/POST/DELETE, `memory/people/[id]/contact-birthday` GET/POST, `memory/people/[id]/occasions` POST, `memory/profile` GET/POST, `overview` GET, `packs` GET/POST, `people` GET, `people/[id]` GET, `settings` PATCH, `settings/policies/[id]` POST/DELETE, `settings/reminders/[id]` DELETE, `settings/schedules/[id]` POST, `skills` POST, `skills/[id]` PATCH/POST/DELETE, `suggestions/[id]` POST, `workspace` GET.
+Ready (88 handlers): `activity` GET/POST, `activity/[id]` POST, `activity/foreground` POST, `anomalies/[id]` POST, `approvals/[id]` POST, `bootstrap` GET, `cards` GET, `cards/[id]` POST, `chat` POST, `chat/status` GET, `chats` POST, `chats/[id]` GET/POST, `chats/[id]/messages/[messageId]` POST, `costs` PATCH, `devices` POST, `documents` GET/POST, `documents/[id]` GET/DELETE, `goals` GET/POST, `goals/[id]` GET/PATCH/POST, `imports` POST, `improvements/[id]` POST, `knowledge` GET/POST, `knowledge/[id]` GET/PATCH, `knowledge/cleanup` GET/POST, `knowledge/graph` GET, `knowledge/relations/[id]` GET/POST/DELETE, `knowledge/sources/[id]` GET/PATCH/DELETE, `knowledge/workspace` GET, `live/scoreboard` GET, `location` POST, `mcp` GET/POST, `mcp/[id]` POST/DELETE, `memory` POST, `memory/[id]` PATCH/POST, `memory/commitments` GET/POST, `memory/export` GET, `memory/library` GET, `memory/occasions/[id]` POST/PATCH/DELETE, `memory/people` POST, `memory/people/[id]` GET/PATCH/POST/DELETE, `memory/people/[id]/contact-birthday` GET/POST, `memory/people/[id]/contact-email` GET/POST, `memory/people/[id]/contact-phone` GET/POST, `memory/people/[id]/occasions` POST, `memory/profile` GET/POST, `overview` GET, `packs` GET/POST, `people` GET, `people/[id]` GET, `settings` PATCH, `settings/policies/[id]` POST/DELETE, `settings/reminders/[id]` DELETE, `settings/schedules/[id]` POST, `skills` POST, `skills/[id]` PATCH/POST/DELETE, `suggestions/[id]` POST, `workspace` GET.
 
 Handlers that were SQL, Gated, or Degraded in the 2026-09-23 snapshot, and what serves them now:
 
@@ -121,6 +125,8 @@ Handlers that were SQL, Gated, or Degraded in the 2026-09-23 snapshot, and what 
 | `files` GET                                                                                                                                                                                           | Ready | `downloadOwnerArtifact()` gates on `FirestoreWorkspaceFileLookup`.                                                        |
 | `people/family-occasions` POST                                                                                                                                                                        | Ready | Owner preview, date confirmation and optional birthday shipping lead through the portable occasion repositories.          |
 | `people/reconnect-cadence` POST                                                                                                                                                                       | Ready | Same-origin owner opt-in or removal of contact cadence preferences.                                                       |
+| `people/reconnect-encounter` POST                                                                                                                                                                     | Ready | Same-origin owner review, confirmation and withdrawal of an exact past encounter.                                         |
+| `people/reconnect-text-receipt` POST                                                                                                                                                                  | Ready | Same-origin owner decisions for the opted-in loopback synthetic receipt fixture.                                          |
 | `people/weekly-reconnect` POST                                                                                                                                                                        | Ready | Same-origin signed-in owner consent and reconnect decisions with persisted readback.                                      |
 | `profile-export` GET                                                                                                                                                                                  | Ready | `FirestorePrivacyExportRepository`                                                                                        |
 | `shell/status` GET                                                                                                                                                                                    | Ready |                                                                                                                           |

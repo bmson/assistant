@@ -1036,6 +1036,14 @@ struct PersonDetailsView: View {
     /// the next fetch, so without this a just-saved date stays on offer.
     @State private var savedSuggestions: Set<String> = []
     @State private var editingContact: PersonProfileContact?
+    @State private var contactFieldImport: ContactFieldDestination?
+
+    private struct ContactFieldDestination: Identifiable {
+        let kind: ContactImportKind
+        let contact: PersonProfileContact
+        let connection: Int
+        var id: String { contact.id + kind.rawValue }
+    }
     @State private var mergeTarget = ""
     @State private var isWorking = false
 
@@ -1051,8 +1059,23 @@ struct PersonDetailsView: View {
                     if !profile.contact.aliases.isEmpty {
                         LabeledContent("Aliases", value: profile.contact.aliases.joined(separator: ", "))
                     }
+                    if let phones = profile.contact.phones, !phones.isEmpty {
+                        LabeledContent("Phone numbers", value: phones.joined(separator: "\n"))
+                    }
+                    if let emails = profile.contact.emails, !emails.isEmpty {
+                        LabeledContent("Email addresses", value: emails.joined(separator: "\n"))
+                    }
                     Button("Edit name and relationship", systemImage: "pencil") {
                         editingContact = profile.contact
+                    }
+                    if profile.contact.id == personId, UUID(uuidString: personId) != nil,
+                       profile.contact.identityRevision != nil, profile.contact.trust != "owner" {
+                        Button("Import phone number from iPhone Contacts", systemImage: "phone.badge.plus") {
+                            contactFieldImport = .init(kind: .phone, contact: profile.contact, connection: model.activityConnectionVersion)
+                        }
+                        Button("Import email address from iPhone Contacts", systemImage: "envelope.badge") {
+                            contactFieldImport = .init(kind: .email, contact: profile.contact, connection: model.activityConnectionVersion)
+                        }
                     }
                 }
 
@@ -1191,6 +1214,11 @@ struct PersonDetailsView: View {
         }
         .sheet(item: $editingContact) { contact in
             NavigationStack { PersonEditor(contact: contact) }
+        }
+        .sheet(item: $contactFieldImport) { destination in
+            NavigationStack {
+                ContactFieldImportView(kind: destination.kind, destination: destination.contact, connection: destination.connection)
+            }
         }
     }
 

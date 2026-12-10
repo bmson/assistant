@@ -1,5 +1,4 @@
 import {
-  type ProfileContact,
   type ProfileContactSnapshot,
   type ProfilePeopleReadRepository,
   profileContactIdentityRevision,
@@ -24,7 +23,7 @@ export function createPostgresProfilePeopleReadRepository(
   opts: { browseOnly?: boolean } = {},
 ): ProfilePeopleReadRepository {
   const snapshot = (
-    contact: ProfileContact,
+    { phoneImportReceipts: _receipt, ...contact }: typeof contacts.$inferSelect,
     native: Record<string, unknown>,
   ): ProfileContactSnapshot => ({
     ...contact,
