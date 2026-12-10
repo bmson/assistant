@@ -1196,6 +1196,12 @@ final class AppModel {
         case .topicWatch:
             return view.notificationMessageId == message.id && message.role == .assistant &&
                 !message.textBubbles.isEmpty
+        case .pulseReview:
+            return view.notificationMessageId == message.id && message.role == .assistant &&
+                message.parts.contains { part in
+                    if case .proactiveAlert? = MessageResponseCard(part: part) { return true }
+                    return false
+                }
         case nil:
             if let cardID = destination.shipmentCardID {
                 return view.notificationShipmentCardId == cardID && message.matchesNotificationCard(shipmentCardID: cardID)
