@@ -52,7 +52,7 @@ const ownerEmail = 'owner@example.test';
 const space = { provider: 'synthetic', model: 'pulse-test', dimensions: 1536, revision: '1' };
 const hour = 3_600_000;
 const titleMarker = 'Private fixture source marker';
-const deliveryRegion = 'Pulse in-app deliveries';
+const deliveryRegion = 'Proactive in-app deliveries';
 
 async function expectTotals(
   page: Page,
@@ -888,7 +888,7 @@ globalThis.Date = new Proxy(RealDate, {
             url,
             4,
             { 'Upcoming events': 1, 'Mail actions': 1, 'Bills due': 2 },
-            { 'Other Pulse kinds': 1 },
+            { 'Other proactive kinds': 1 },
           );
           await expectPhoneHolds(page, { ...categorized, 'Commitments due': 'Quiet hours' });
           if (store) await historical('window-start', at(-24));
@@ -902,7 +902,7 @@ globalThis.Date = new Proxy(RealDate, {
             url,
             4,
             { 'Upcoming events': 1, 'Mail actions': 1, 'Bills due': 2 },
-            { 'Other Pulse kinds': 1 },
+            { 'Other proactive kinds': 1 },
           );
           expect(await page.getByText('legacy-fixture-kind', { exact: true }).count()).toBe(0);
           const task = page

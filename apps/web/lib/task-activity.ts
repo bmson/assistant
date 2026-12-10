@@ -19,11 +19,12 @@ import {
   getActivityStatusWithRepository,
   getActivityStatus as getPostgresActivityStatus,
   getPostgresPlanReviewDismissals,
-  getPostgresPulseDeliveries,
+  getPostgresProactivePublicationReaders,
   getTaskDetail,
   getTaskDetailWithRepository,
   listActivity,
   listActivityWithRepository,
+  proactivePublishingCostsView,
   raiseTaskBudget,
   raiseTaskBudgetWithRepository,
   restoreActivity,
@@ -43,6 +44,7 @@ import { loadConfig } from '@assistant/config';
 import {
   FirestoreTaskActivityCommandRepository,
   FirestoreTaskActivityRepository,
+  firestoreBriefingCostPublications,
   firestorePlanReviewDismissals,
   firestorePulseCardRatings,
   firestorePulsePhoneHoldClaims,
@@ -223,19 +225,37 @@ export async function getActivityPlanReviewDismissals(asOf: Date) {
   }
 }
 
-export async function getActivityPulseDeliveries(asOf: Date) {
+export async function getActivityProactivePublications(asOf: Date) {
   try {
-    if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-      const { id } = await getAgentIdentity();
-      return await savedPulseDeliveriesView(
-        firestoreSavedPulseDeliveryClaims(getFirestoreInstallationStore()),
-        id,
-        asOf,
-      );
+    const firestore = loadConfig().PERSISTENCE_DRIVER === 'firestore';
+    const store = firestore ? getFirestoreInstallationStore() : null;
+    const {
+      id,
+      claims: readClaims,
+      briefings: readBriefings,
+    } = store
+      ? {
+          id: (await getAgentIdentity()).id,
+          claims: firestoreSavedPulseDeliveryClaims(store),
+          briefings: firestoreBriefingCostPublications(store),
+        }
+      : await getPostgresProactivePublicationReaders(getDb());
+    const [claims, briefings] = await Promise.allSettled([
+      readClaims(id, asOf),
+      readBriefings(id, asOf),
+    ]);
+    if (claims.status !== 'fulfilled') return { deliveries: null, publishingCosts: null };
+    const deliveries = await savedPulseDeliveriesView(async () => claims.value, id, asOf);
+    let publishingCosts: ReturnType<typeof proactivePublishingCostsView> | null = null;
+    try {
+      if (briefings.status === 'fulfilled')
+        publishingCosts = proactivePublishingCostsView(claims.value, briefings.value);
+    } catch {
+      // An invalid amount leaves the cost panel unavailable. Delivery is independently verified.
     }
-    return await getPostgresPulseDeliveries(getDb(), asOf);
+    return { deliveries, publishingCosts };
   } catch {
-    return null;
+    return { deliveries: null, publishingCosts: null };
   }
 }
 

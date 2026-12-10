@@ -121,6 +121,7 @@ export {
 } from './privacy-erasure-repository.js';
 export { createPostgresPrivacyExportRepository } from './privacy-export-repository.js';
 export { createPostgresProactiveCanaryRepository } from './proactive-canaries.js';
+export * from './proactive-publishing-costs.js';
 export { createPostgresProfileOverviewRepository } from './profile-full-overview-repository.js';
 export { createPostgresProfileLibraryRepository } from './profile-library-repository.js';
 export { createPostgresProfileMemoryHubRepository } from './profile-memory-hub-repository.js';

@@ -37,6 +37,7 @@ import {
   birthdayGiftTarget,
   birthdayReminders,
   briefingDeliveryFromSource,
+  briefingModelNotDispatched,
   type CalendarOccurrenceIdentity,
   type CalendarOwnerParticipation,
   type CalendarPurpose,
@@ -2451,6 +2452,7 @@ async function composeBriefing(
       : null;
     const buildCard = (): BriefingCard => ({
       kind: 'briefing',
+      ...(!shouldDraft ? { modelDispatch: briefingModelNotDispatched } : {}),
       ...(householdCalendarLink ? { householdCalendarLink } : {}),
       id: `briefing-${opts.taskId ?? now.toISOString()}`,
       date: new Intl.DateTimeFormat('en-US', {
