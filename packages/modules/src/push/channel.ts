@@ -1,8 +1,11 @@
 import { truncateAtBoundary } from '@assistant/core/owner-text';
+import { leaveTripPushDeadline } from '@assistant/core/proactive/leave-trip';
 import type {
   ActiveDeviceToken,
   DeviceTokenRepository,
   ExecutionContextRepository,
+  LeaveTripCalendarReader,
+  LeaveTripRepository,
   NotificationOutboxLeg,
   NotificationOutboxRepository,
   NotificationOutboxSendResult,
@@ -26,6 +29,7 @@ import {
   isSavedNotificationMessageId,
   isSavedNotificationMessageKind,
   isWatchdogOutageDeliveryKey,
+  LEAVE_TRIP_PUSH_TEXT,
   type NotificationDeliveryResult,
   type NotificationLegResult,
   notificationDeliveryKey,
@@ -50,6 +54,11 @@ export interface PushChannelDeps {
   loadTask?: ExecutionContextRepository['getTask'];
   admitAnswerReady?: (deliveryKey: string, now: Date) => Promise<PingDecision>;
   admitHealthCanary?: (deliveryKey: string, day: string, now: Date) => Promise<PingDecision | null>;
+  admitLeaveTrip?: (
+    agentId: string,
+    deliveryKey: string,
+    now: Date,
+  ) => Promise<{ expiresAt: number; decision: PingDecision } | null>;
   admitWatchdog?: (deliveryKey: string, now: Date) => Promise<PingDecision>;
 }
 
@@ -77,6 +86,28 @@ export function healthCanaryAdmission(
       channel: notificationDeliveryKey('health-canary', deliveryKey),
       now,
     });
+  };
+}
+
+export function leaveTripPushAdmission(
+  owner: () => Promise<{ id: string; timezone: string }>,
+  policy: NudgePolicyRepository,
+  trips: LeaveTripRepository,
+  calendar: LeaveTripCalendarReader,
+): NonNullable<PushChannelDeps['admitLeaveTrip']> {
+  return async (agentId, deliveryKey, now) => {
+    const agent = await owner();
+    if (agent.id !== agentId) return null;
+    const expiresAt = await leaveTripPushDeadline(trips, calendar, agentId, deliveryKey, now);
+    const policyTime = new Date(Math.max(+now, Date.now()));
+    if (expiresAt === null || +policyTime >= expiresAt) return null;
+    const decision = await policy.evaluate(agent, {
+      urgency: 'ambient',
+      channel: notificationDeliveryKey('leave-by', deliveryKey),
+      now: policyTime,
+    });
+    if (decision.deliver && !(await trips.deliveryRecord(agentId, deliveryKey))) return null;
+    return { decision, expiresAt };
   };
 }
 
@@ -111,7 +142,7 @@ async function deliver(
     body: string;
     category: string;
     data?: Record<string, string>;
-    purpose?: 'answer-ready' | 'watchdog-outage' | 'health-canary';
+    purpose?: 'answer-ready' | 'watchdog-outage' | 'health-canary' | 'leave-by';
     healthCanaryDay?: string;
   },
   applicationConfirmationNoticeFence?: import('@assistant/persistence').ApplicationConfirmationNoticeFence,
@@ -222,10 +253,36 @@ async function sendPushOutboxLeg(
       };
     }
   }
+  const leaveTrip = alert.purpose === 'leave-by';
+  // Earlier local previews wrote generic push rows. They have no grant-bound key.
+  if (alert.purpose === undefined && alert.body === LEAVE_TRIP_PUSH_TEXT)
+    return { status: 'skipped', reason: 'leave-trip-authority-unavailable' };
+  let leaveTripExpiry: number | undefined;
+  if (leaveTrip) {
+    if (!deps.admitLeaveTrip)
+      return { status: 'skipped', reason: 'leave-trip-authority-unavailable' };
+    try {
+      const admission = await deps.admitLeaveTrip(row.agentId, row.deliveryKey, now);
+      if (!admission)
+        return { status: 'skipped', reason: 'leave-trip-authority-changed-or-expired' };
+      if (!admission.decision.deliver)
+        return { status: 'skipped', reason: admission.decision.reason ?? 'leave-trip-held' };
+      leaveTripExpiry = admission.expiresAt;
+    } catch {
+      return {
+        status: 'failed',
+        retryable: true,
+        retryAt: retryAt(now, row.attempts),
+        reason: 'leave-trip-authority-read-failed',
+      };
+    }
+  }
   const privateNotice = watchdog || healthCanary;
   const answerReady = alert.purpose === 'answer-ready';
-  const expiresAt = answerReady ? row.createdAt.getTime() + ANSWER_READY_TTL_MS : undefined;
-  if (expiresAt !== undefined && now.getTime() >= expiresAt)
+  const expiresAt = answerReady ? row.createdAt.getTime() + ANSWER_READY_TTL_MS : leaveTripExpiry;
+  if (leaveTripExpiry !== undefined && Math.max(+now, Date.now()) >= leaveTripExpiry)
+    return { status: 'skipped', reason: 'leave-trip-expired' };
+  if (answerReady && expiresAt !== undefined && +now >= expiresAt)
     return { status: 'skipped', reason: 'answer-ready-expired' };
   if (answerReady) {
     if (!deps.admitAnswerReady)
@@ -334,6 +391,12 @@ export async function notifyOwnerByPush(
     return notificationLeg('push', 'skipped', 'health-canary-day-invalid');
   const privateNotice = watchdog || healthCanary;
   const answerReady = input.purpose === 'answer-ready';
+  const leaveTrip = input.purpose === 'leave-by';
+  if (
+    leaveTrip &&
+    (!uuid(input.conversationId) || !input.deliveryKey?.startsWith('leave-by-push:'))
+  )
+    return notificationLeg('push', 'skipped', 'leave-trip-destination-invalid');
   if (answerReady && (!uuid(input.conversationId) || !input.deliveryKey))
     return notificationLeg('push', 'skipped', 'answer-ready-destination-invalid');
   const agent = await deps.owner();
@@ -442,7 +505,7 @@ export async function notifyOwnerByPush(
         input.text,
       ),
     {
-      title: answerReady || privateNotice ? 'Assistant' : agent.name,
+      title: answerReady || leaveTrip || privateNotice ? 'Assistant' : agent.name,
       body: healthCanary
         ? HEALTH_CANARY_PUSH_TEXT
         : watchdog
@@ -453,6 +516,7 @@ export async function notifyOwnerByPush(
       ...(healthCanaryDay ? { purpose: 'health-canary' as const, healthCanaryDay } : {}),
       ...(watchdog ? { purpose: 'watchdog-outage' as const } : {}),
       ...(answerReady ? { purpose: 'answer-ready' as const } : {}),
+      ...(leaveTrip ? { purpose: 'leave-by' as const } : {}),
       category: shipmentData
         ? SHIPMENT_CATEGORY
         : snoozeOperationId

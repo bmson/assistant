@@ -12,7 +12,8 @@ import { leaveTripSettingsPorts } from '@/lib/server';
 export async function listLeaveTripEvents() {
   await requireOwner();
   try {
-    const { agentId, calendar } = await leaveTripSettingsPorts();
+    const { agentId, calendar, enabled } = await leaveTripSettingsPorts();
+    if (!enabled) return { error: 'Leave alerts are unavailable.' };
     return { events: await calendar.list(agentId, new Date()) };
   } catch {
     return {
@@ -25,8 +26,19 @@ export async function confirmLeaveTrip(input: unknown) {
   await requireOwner();
   try {
     const ports = await leaveTripSettingsPorts();
+    if (!ports.enabled) return { error: 'Leave alerts are unavailable.' };
     const result = await saveLeaveTrip({ ...ports, calendar: ports.calendar.read }, input);
     if (!result.record) return { error: result.error };
+    const { revision, nextWakeAt } = result.record;
+    if (ports.enqueue && nextWakeAt) {
+      try {
+        if (await ports.trips.alertsEnabled(ports.agentId))
+          await ports.enqueue(revision, nextWakeAt);
+      } catch {
+        // The saved wake is recovered by the agent sweep.
+        console.warn('Leave trip wake enqueue deferred to maintenance');
+      }
+    }
     revalidatePath('/settings');
     return { trip: leaveTripSettingsView(result.record) };
   } catch {
