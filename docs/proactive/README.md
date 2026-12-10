@@ -138,7 +138,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | in review (birthday logistics, gift idea and thank-you merged)               |
 | D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | in progress (bill timing, paid bills, payroll contract)                      |
 | D8  | School: early dismissal, closures, breaks, forms                       | 3     | M    | C2, C6, C7 | Explicit Sunday and daily pickup, school forms and care gaps                 |
-| D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | rescheduled delivery and local Sunday maintenance review                          |
+| D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | rescheduled delivery and local Sunday maintenance review                     |
 | D10 | Weekly reconnect suggestions                                           | 4     | S    | C8         | in review (weekly delivery and saved owner decisions)                        |
 | D11 | Personal news digest                                                   | 4     | M    | B7         | scheduled section in review, story feedback separate                         |
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8         | in review (overnight window, wind-down and lighter-day options)              |
