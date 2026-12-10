@@ -265,6 +265,8 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           notificationLeg('phone', 'delivered'),
         );
         let ordinaryNews = false;
+        let repeatedCalendarChanges = false;
+        let calendarReads = 0;
         const setClock = (iso: string) => {
           clock = new Date(iso);
           vi.setSystemTime(clock);
@@ -318,7 +320,9 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                   end: new Date(
                     +clock + (index < 2 ? 180 + 15 * index : 150 + 45 * index) * 60_000,
                   ).toISOString(),
-                }))
+                })).slice(
+                  repeatedCalendarChanges ? Math.min(2, Math.floor(++calendarReads / 2)) : 0,
+                )
               : [],
           }),
         } as unknown as ExecutorDeps;
@@ -471,6 +475,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             'mixed gift withdrawn',
             'mixed handoff withdrawn at commit',
             'mixed handoff withdrawn before publication',
+            'mixed repeated Calendar changes',
           ] as const;
           for (const [index, scenario] of cases.entries()) {
             const day = 10 + index;
@@ -492,7 +497,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               ? birthdayGiftReceipt(agentId, {
                   contactId: birthday.contactId,
                   occasionId: birthday.id,
-                  birthday: `2027-02-0${birthday.day}`,
+                  birthday: `2027-02-${String(birthday.day).padStart(2, '0')}`,
                   due: `2027-01-${day}`,
                 })
               : undefined;
@@ -548,7 +553,12 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                   return read(...args);
                 });
             }
-            ordinaryNews = scenario === 'mixed' || scenario === 'mixed gift withdrawn';
+            repeatedCalendarChanges = scenario === 'mixed repeated Calendar changes';
+            calendarReads = 0;
+            ordinaryNews =
+              scenario === 'mixed' ||
+              scenario === 'mixed gift withdrawn' ||
+              repeatedCalendarChanges;
             readHandoff = undefined;
             householdEvents = [];
             const revokeHandoff =
@@ -558,7 +568,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                   ? 'before'
                   : null;
             const handoffKey =
-              mixed && scenario !== 'mixed invoice withdrawn'
+              mixed && scenario !== 'mixed invoice withdrawn' && !repeatedCalendarChanges
                 ? await stageHandoff(day, revokeHandoff)
                 : null;
             const publishesHandoff = Boolean(handoffKey && !revokeHandoff);
@@ -616,7 +626,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               ).flatMap(({ data }) => (data?.kind === 'proactive-alert' ? [data] : []));
               const expectedTitles = [
                 ...(publishesInvoice ? [`Invoice ${invoiceId}`] : []),
-                ...(ordinaryNews ? CALENDAR_TITLES : []),
+                ...(ordinaryNews ? CALENDAR_TITLES.slice(repeatedCalendarChanges ? 2 : 0) : []),
               ].slice(0, 7);
               expect(receipt.morningStackCount).toBe(expectedTitles.length);
               expect(ranked.map(({ title }) => title)).toEqual(expectedTitles);
@@ -631,7 +641,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                   .sort(),
               ).toEqual(
                 [
-                  'text',
+                  ...(store && !saved.text ? [] : ['text']),
                   'data-card',
                   ...ranked.map(() => 'data-card'),
                   ...(publishesGift ? [birthdayGiftPartType, birthdayGiftPlanOrigin] : []),
@@ -719,7 +729,25 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                   }),
                 );
               }
-              if (ordinaryNews) {
+              if (repeatedCalendarChanges) {
+                expect(calendarReads).toBe(4);
+                for (const withdrawn of CALENDAR_TITLES.slice(0, 2)) {
+                  expect(JSON.stringify(reopened)).not.toContain(withdrawn);
+                }
+                expect(saved.text).toContain('Some Calendar items changed');
+                const replay = await runBriefing(executor, {
+                  agentId,
+                  now: clock,
+                  taskId: task.id,
+                  trigger: task.trigger,
+                });
+                expect(replay).toMatchObject({
+                  outcome: { kind: 'delivered', messageId: receipt.messageId },
+                  morningStackCount: 7,
+                  pinged: false,
+                });
+                expect(calendarReads).toBe(4);
+              } else if (ordinaryNews) {
                 expect(saved?.text).toContain('Studio rehearsal');
                 expect(saved?.text).toContain('Library orientation');
               } else if (!mixed) {
@@ -760,7 +788,9 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             if (ordinaryNews)
               expect(notifyOwner).toHaveBeenLastCalledWith(
                 expect.objectContaining({
-                  text: 'Briefing: 1 calendar conflict, 8 events worth a look.',
+                  text: repeatedCalendarChanges
+                    ? 'Briefing: 6 events worth a look.'
+                    : 'Briefing: 1 calendar conflict, 8 events worth a look.',
                   urgency: 'ambient',
                 }),
               );

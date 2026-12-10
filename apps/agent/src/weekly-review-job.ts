@@ -49,6 +49,14 @@ import {
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { AgentDeps } from './deps.js';
 import type { WeeklySchoolReader } from './school-dismissal.js';
+import {
+  firestoreWeeklyBirthdays,
+  postgresWeeklyBirthdays,
+  type WeeklyBirthdayShippingFinding,
+  weeklyBirthdayShippingFindings,
+  weeklyBirthdayShippingReceipt,
+} from './weekly-birthday-shipping.js';
+import { holidayShippingAuthority, readHolidayShipping } from './weekly-holiday-shipping.js';
 import { weeklyOnCallFindings } from './weekly-on-call.js';
 import {
   firestoreVehicleCards,
@@ -381,6 +389,49 @@ export async function weeklyReviewJob(
     (item) => item.ownerId === agentId && item.weekStart === monday,
   );
 
+  const initialHolidayAuthority =
+    !lead && calendarReader
+      ? holidayShippingAuthority(
+          (store
+            ? await store.db.runTransaction((tx) =>
+                readFirestoreHouseholdCalendarInTransaction(tx, store, agentId),
+              )
+            : await deps.db.transaction((tx) =>
+                readLockedPostgresHouseholdCalendar(tx as unknown as Db, agentId),
+              )
+          ).base,
+        )
+      : null;
+  const holiday =
+    initialHolidayAuthority && calendarReader
+      ? await readHolidayShipping(
+          calendarReader,
+          initialHolidayAuthority,
+          agentId,
+          timeZone,
+          clock(),
+        )
+      : null;
+  const holidayCurrent = (state: Parameters<typeof holidayShippingAuthority>[0]) => {
+    const fresh = holidayShippingAuthority(state);
+    return Boolean(
+      fresh &&
+        fresh.connection === initialHolidayAuthority?.connection &&
+        fresh.revision === initialHolidayAuthority.revision &&
+        holiday &&
+        fresh.holidays.includes(holiday.source.holiday.calendarId) &&
+        fresh.carriers.includes(holiday.source.cutoff.calendarId),
+    );
+  };
+  const shippingReceipt = (key: string) => weeklyBirthdayShippingReceipt(agentId, key);
+  const shippingFindings = (
+    rows: Parameters<typeof weeklyBirthdayShippingFindings>[0],
+    at: Date,
+  ) => {
+    const today = ownerLocalDay(timeZone, at);
+    return weeklyBirthdayShippingFindings(rows, today > monday ? today : monday, lastDay);
+  };
+
   // The final remote read detects provider cancellations and corrections.
   // The store can fence local consent and expiry, but cannot lock Google.
   const rotaReceipt =
@@ -405,6 +456,7 @@ export async function weeklyReviewJob(
       rota: Boolean(
         rotaReceipt && onCallBindingCurrent(state?.household ?? null, rotaReceipt.binding),
       ),
+      holiday: Boolean(holiday && holidayCurrent(state?.base ?? null)),
       calendar:
         !calendar?.selection ||
         (calendar.selection.connectionId === selection.connectionId &&
@@ -419,6 +471,7 @@ export async function weeklyReviewJob(
     received: Set<string>,
     bindings: ReturnType<typeof currentBindings>,
     boundSchool: Awaited<ReturnType<WeeklySchoolReader>>,
+    shipping: readonly WeeklyBirthdayShippingFinding[],
   ) {
     const seen = new Set(previous?.delivered ?? []);
     const expiredCare = Boolean(care && care.expiresAt <= at);
@@ -496,6 +549,11 @@ export async function weeklyReviewJob(
       ({ key }) => !seen.has(key) && !received.has(key),
     );
     if (!lead) items.splice(7);
+    const covered = complete && bindings.calendar && !expiredSources && !stalePickup;
+    const birthdays =
+      covered || items.length ? shipping.filter(({ key }) => !seen.has(key)).slice(0, 6) : [];
+    const holidayItem =
+      bindings.holiday && holiday?.leadDay === ownerLocalDay(timeZone, at) ? holiday : null;
     const title = `${lead ? 'School break coverage' : 'Weekly review'} · ${monday} to ${lastDay}`;
     const limitations = [
       partialCalendar || !bindings.calendar ? 'Some calendars could not be checked.' : '',
@@ -517,6 +575,30 @@ export async function weeklyReviewJob(
           title: 'Week-ahead logistics',
           items: items.map(({ title, detail }) => ({ title, detail })),
         },
+        ...(holidayItem
+          ? [
+              {
+                type: 'upcoming',
+                title: 'Holiday shipping',
+                items: [
+                  {
+                    title: holidayItem.title,
+                    detail: holidayItem.detail,
+                    source: holidayItem.source,
+                  },
+                ],
+              },
+            ]
+          : []),
+        ...(birthdays.length
+          ? [
+              {
+                type: 'upcoming',
+                title: 'Birthday shipping',
+                items: birthdays.map(({ title, detail, source }) => ({ title, detail, source })),
+              },
+            ]
+          : []),
       ],
     };
     const parts = (
@@ -531,20 +613,51 @@ export async function weeklyReviewJob(
         : [card]
     ).map((data) => ({ type: 'data-card', data }));
     return {
+      birthdays,
+      holidayItem,
       schoolExpiresAt: currentSchool.map(({ expiresAt }) => expiresAt),
       receiptKeys: items.filter(({ careGap, closure }) => careGap || closure).map(({ key }) => key),
-      complete: complete && bindings.calendar && !expiredSources && !partialRota && !stalePickup,
+      complete: covered && !partialRota,
       itemCount: items.length,
       decision: {
         week: scope,
-        messageId: items.length ? randomUUID() : null,
-        delivered: [...seen, ...items.map(({ key }) => key)].slice(-84),
+        messageId: items.length || birthdays.length || holidayItem ? randomUUID() : null,
+        delivered: [
+          ...seen,
+          ...items.map(({ key }) => key),
+          ...birthdays.map(({ key }) => key),
+        ].slice(-84),
       },
-      text: [title, limitations, ...items.map((item) => `${item.title}. ${item.detail}`)]
+      text: [
+        title,
+        limitations,
+        ...[...items, ...birthdays, ...(holidayItem ? [holidayItem] : [])].map(
+          (item) => `${item.title}. ${item.detail}`,
+        ),
+      ]
         .filter(Boolean)
         .join('\n'),
       parts,
     };
+  }
+
+  function assertWriteCurrent(
+    draft: ReturnType<typeof prepare>,
+    bindings: ReturnType<typeof currentBindings>,
+    at: Date,
+  ) {
+    const writeAt = clock();
+    const day = ownerLocalDay(timeZone, writeAt);
+    const rotaExpiry = rotaReceipt ? Date.parse(rotaReceipt.expiresAt) : 0;
+    if (
+      windowFor(timeZone, writeAt)?.scope !== scope ||
+      (careCurrent && care && care.expiresAt > at && care.expiresAt <= writeAt) ||
+      (bindings.rota && rotaExpiry > +at && rotaExpiry <= +writeAt) ||
+      draft.schoolExpiresAt.some((expiresAt) => expiresAt <= writeAt) ||
+      (draft.holidayItem && draft.holidayItem.leadDay !== day) ||
+      draft.birthdays.some(({ source }) => source.due < day)
+    )
+      throw new WeeklyReviewEvidenceExpired();
   }
 
   const publication = store
@@ -605,8 +718,18 @@ export async function weeklyReviewJob(
           )
             boundSchool.push(item);
         }
+        const birthdayRows = lead ? [] : await firestoreWeeklyBirthdays(store, tx, agentId);
+        const candidates = shippingFindings(birthdayRows, clock());
+        const shipping = [];
+        for (let start = 0; start < candidates.length; start += 200) {
+          const batch = candidates.slice(start, start + 200);
+          const prior = await tx.getAll(
+            ...batch.map(({ key }) => store.doc('maintenanceCursors', shippingReceipt(key))),
+          );
+          shipping.push(...batch.filter((_, index) => !prior[index]?.exists));
+        }
         const bindings = currentBindings(
-          rotaReceipt || calendar?.selection
+          rotaReceipt || calendar?.selection || holiday
             ? await readFirestoreHouseholdCalendarInTransaction(tx, store, agentId)
             : null,
         );
@@ -618,6 +741,7 @@ export async function weeklyReviewJob(
           received,
           bindings,
           boundSchool,
+          shipping,
         );
         const service = !checkVehicle
           ? []
@@ -637,6 +761,7 @@ export async function weeklyReviewJob(
           received,
           bindings,
           boundSchool,
+          shipping,
         );
         const { decision: next, text, parts } = draft;
         const vehicle = service.slice(0, 7 - draft.itemCount);
@@ -644,6 +769,7 @@ export async function weeklyReviewJob(
         if (!next.messageId && !draft.complete) return null;
         if (next.messageId) {
           if (!destination) throw new Error('Weekly review conversation unavailable');
+          assertWriteCurrent(draft, bindings, at);
           notices.appendNoticeInTransaction(tx, destination, {
             id: next.messageId,
             text,
@@ -653,6 +779,14 @@ export async function weeklyReviewJob(
           });
         }
         if (next.messageId) {
+          for (const { key } of draft.birthdays) {
+            const name = shippingReceipt(key);
+            tx.create(store.doc('maintenanceCursors', name), {
+              name,
+              cursor: next.messageId,
+              updatedAt: at,
+            });
+          }
           for (const key of draft.receiptKeys) {
             const name = careReceiptName(agentId, key);
             tx.create(store.doc('maintenanceCursors', name), {
@@ -724,8 +858,23 @@ export async function weeklyReviewJob(
           )
             boundSchool.push(item);
         }
+        const birthdayRows = lead ? [] : await postgresWeeklyBirthdays(tx, agentId);
+        const candidates = shippingFindings(birthdayRows, clock());
+        const prior = candidates.length
+          ? await tx
+              .select({ name: maintenanceCursors.name })
+              .from(maintenanceCursors)
+              .where(
+                inArray(
+                  maintenanceCursors.name,
+                  candidates.map(({ key }) => shippingReceipt(key)),
+                ),
+              )
+          : [];
+        const saved = new Set(prior.map(({ name }) => name));
+        const shipping = candidates.filter(({ key }) => !saved.has(shippingReceipt(key)));
         const bindings = currentBindings(
-          rotaReceipt || calendar?.selection
+          rotaReceipt || calendar?.selection || holiday
             ? await readLockedPostgresHouseholdCalendar(tx as unknown as Db, agentId)
             : null,
         );
@@ -737,6 +886,7 @@ export async function weeklyReviewJob(
           received,
           bindings,
           boundSchool,
+          shipping,
         );
         const service = !checkVehicle
           ? []
@@ -766,6 +916,7 @@ export async function weeklyReviewJob(
           received,
           bindings,
           boundSchool,
+          shipping,
         );
         const { decision: next, text, parts } = draft;
         const vehicle = service.slice(0, 7 - draft.itemCount);
@@ -786,15 +937,7 @@ export async function weeklyReviewJob(
                 .returning({ id: conversations.id })
             )[0];
           if (!destination) throw new Error('Weekly review conversation unavailable');
-          const writeAt = clock();
-          const rotaExpiry = rotaReceipt ? Date.parse(rotaReceipt.expiresAt) : 0;
-          if (
-            windowFor(timeZone, writeAt)?.scope !== scope ||
-            (careCurrent && care && care.expiresAt > at && care.expiresAt <= writeAt) ||
-            (bindings.rota && rotaExpiry > +at && rotaExpiry <= +writeAt) ||
-            draft.schoolExpiresAt.some((expiresAt) => expiresAt <= writeAt)
-          )
-            throw new WeeklyReviewEvidenceExpired();
+          assertWriteCurrent(draft, bindings, at);
           await tx.insert(messages).values({
             id: next.messageId,
             conversationId: destination.id,
@@ -809,6 +952,15 @@ export async function weeklyReviewJob(
             .update(conversations)
             .set({ updatedAt: at })
             .where(eq(conversations.id, destination.id));
+        }
+        if (draft.birthdays.length && next.messageId) {
+          await tx.insert(maintenanceCursors).values(
+            draft.birthdays.map(({ key }) => ({
+              name: shippingReceipt(key),
+              cursor: next.messageId,
+              updatedAt: at,
+            })),
+          );
         }
         if (draft.receiptKeys.length && next.messageId) {
           await tx.insert(maintenanceCursors).values(

@@ -648,15 +648,16 @@ vi.mock('@assistant/application/tasks', () => ({
 }));
 vi.mock('@/lib/task-activity', () => ({
   listTaskActivity: async () => data().activity,
-  getActivityPulseDeliveries: vi.fn(async () =>
-    state.empty
+  getActivityProactivePublications: vi.fn(async () => ({
+    publishingCosts: null,
+    deliveries: state.empty
       ? { delivered: 0, recordOnly: 0, byKind: [] }
       : {
           delivered: 1,
           recordOnly: 0,
           byKind: [{ label: 'Commitments due', delivered: 1, recordOnly: 0 }],
         },
-  ),
+  })),
   getActivityPulsePhoneHolds: async () => ({ total: 0, byKind: [] }),
   getActivityPulseCardRatings: async () => [],
   getActivityPlanReviewDismissals: async () =>
@@ -1068,7 +1069,7 @@ it.each(fixtureStates)(
     const html = renderToString(await fixtureLayout(child));
     if (page.productName === 'activity') {
       expect(html).toContain('Plan needs review suggestions');
-      expect(html).toContain('Pulse in-app deliveries');
+      expect(html).toContain('Proactive in-app deliveries');
       expect(html).toContain(
         page.empty ? 'saved Chat notice in the last 24 hours.' : 'Commitments due',
       );
@@ -1264,8 +1265,11 @@ it('accounts for all 37 source routes and asserts the legacy person redirect', a
 it('keeps unavailable Pulse delivery data separate from zero in Activity', async () => {
   state.path = '/tasks';
   state.empty = true;
-  const { getActivityPulseDeliveries } = await import('@/lib/task-activity');
-  vi.mocked(getActivityPulseDeliveries).mockResolvedValueOnce(null);
+  const { getActivityProactivePublications } = await import('@/lib/task-activity');
+  vi.mocked(getActivityProactivePublications).mockResolvedValueOnce({
+    deliveries: null,
+    publishingCosts: null,
+  });
   const { default: Page } = await import('./tasks/page');
   const html = renderToString(await Page({ searchParams: Promise.resolve({}) }));
   expect(html).toContain('Pulse delivery counts are unavailable.');
