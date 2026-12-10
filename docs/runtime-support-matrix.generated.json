@@ -5,7 +5,7 @@
     "packages/config/src/index.ts": "6366c5857ed72528ccbbb648e13c3a56bc77c97f153538f941dcd6d8fd702f0f",
     "apps/agent/src/deps.ts": "28621bcfe1d8d8b55765bce7bd01b44701365c85b24e9d188d9be0b20825b769",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "a31b3e47447adfafcc3e0240b736fac2d4240e77e9972150e3cdad8f46708c3d",
+    "apps/web/lib/server.ts": "d716fc4bc4190e7c65df6847d6a04d3fd7a60929901684702de7a862258309b7",
     "apps/web/proxy.ts": "f9d6f27d81c13c025b016b33834bf6f62d26c600e888da4b7c6ddbfda1b1896b",
     "packages/db/drizzle/meta/_journal.json": "a1dc7f8d4120a475e22c7a9a1a9b9c48c57e223ff9f7c9fd53d2696f020660ae",
     "infra/gcp/release-contracts.json": "a6d18cffee3de2ec41627761d33eb0a8cd699279ae12e979ff1685e023254082"
@@ -135,7 +135,7 @@
     },
     "apps/web/app/api/household-mail-sharing/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "b678be071847204fa47c00ad750b04380b98e1e70a0d513d9160f71651fda9f7"
+      "sha256": "4db8c3a59aaf64ad863d00a47bb453514510235b18e7e317dde4dcc2d1160579"
     },
     "apps/web/app/api/import/upload/route.ts": {
       "methods": ["POST"],

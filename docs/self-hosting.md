@@ -118,6 +118,30 @@ bash infra/gcp/deploy.sh
 
 The second provision updates the refresh-token secret and activates Google tools.
 
+## Optional household Mail sharing
+
+A signed-in installation with the G4 schema can offer **Settings → Household mail sharing**.
+The Compose quickstart stays off. Use a trusted HTTPS reverse proxy for the web origin and disable
+`AUTH_LOCALHOST_BYPASS` when setting the HTTPS `AUTH_URL`. Use the installation's normal Google or
+passkey owner login.
+
+Configure the following on the web service. For Compose, the variables are read from its ordinary
+environment. Store the OAuth secret and the existing stable encryption key as secrets.
+
+| Setting | Value |
+| --- | --- |
+| `GOOGLE_HOUSEHOLD_MAIL_PREVIEW_ENABLED` | `true` to offer the Settings feature |
+| `GOOGLE_HOUSEHOLD_MAIL_EPOCH` | A fresh installation UUID kept outside database backups |
+| `GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_ID` and `GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_SECRET` | A mail-only client separate from dashboard login and Calendar OAuth |
+| `GOOGLE_HOUSEHOLD_MAIL_OAUTH_CALLBACK_URL` | `https://YOUR_WEB_HOST/api/household-mail-sharing`, registered on the mail client and matching the exact `AUTH_URL` origin |
+| `MCP_ENC_KEY` | The installation's stable 64-hex-character encryption key |
+
+The owner creates an invitation in Settings. The invited adult signs in independently and chooses
+whether to share one label's unread count. The feature starts off for that adult and they can
+withdraw from the participant page, including after losing their browser session. The owner sees
+only the count in Settings. See [Household mail consent](proactive/g4-household-mail.md) for the
+storage and restore boundaries.
+
 ## Releases
 
 After the first provision:

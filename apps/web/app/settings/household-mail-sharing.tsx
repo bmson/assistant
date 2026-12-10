@@ -6,7 +6,7 @@ import { HouseholdMailCount } from './household-mail-count';
 
 export async function inviteMailParticipant(form: FormData) {
   'use server';
-  if (authMode === 'dev-bypass') throw new Error('Sign in first.');
+  if (authMode !== 'passkey' && authMode !== 'google') throw new Error('Sign in first.');
   await requireOwner();
   const service = await householdMailRuntime();
   if (!service) throw new Error('Mail sharing is unavailable.');
@@ -15,7 +15,7 @@ export async function inviteMailParticipant(form: FormData) {
 }
 
 export async function HouseholdMailSharing() {
-  if (authMode === 'dev-bypass') return null;
+  if (authMode !== 'passkey' && authMode !== 'google') return null;
   const service = await householdMailRuntime().catch(() => undefined);
   if (service === null) return null;
   const settings = await service?.ownerSettings().catch(() => null);
