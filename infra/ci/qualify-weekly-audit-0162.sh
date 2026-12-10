@@ -12,9 +12,11 @@ case "$schema" in
   168) predecessor_source=84e1f93e0cc23f8f82a547e4a5d110dd5a172285 ;;
   169) predecessor_source=02a164b4c029dafba73599d29e7dc19cdb985e86 ;;
   170) predecessor_source=8993f59aa2149495ccf4d738c91a9fc3fa23f66e ;;
+  177) predecessor_source=6a07df4987fb4e3f98be3f2f506e174d72f5ed35 ;;
   *) printf 'Unsupported audit qualification schema: %s\n' "$schema" >&2; exit 1 ;;
 esac
 predecessor_schema=$((schema - 1))
+if [[ "$schema" == 177 ]]; then predecessor_schema=170; fi
 saved=sha256:6ad75e8d75284c9e627e47a7756d977d5f88e7c4f620d5d96fa9fbf7ee96015a
 if [[ "$schema" == 162 ]] && docker image inspect "$saved" >/dev/null 2>&1; then
   image="$saved"

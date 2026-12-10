@@ -38,6 +38,7 @@
     "./person-agenda": "./src/person-agenda.ts",
     "./people-graph-projection": "./src/people-graph-projection.ts",
     "./people-presentation": "./src/people-presentation.ts",
+    "./people-relationship-review": "./src/people-relationship-review.ts",
     "./people-view": "./src/people-view.ts",
     "./proactive-health": "./src/proactive-health.ts",
     "./profile": "./src/profile.ts",

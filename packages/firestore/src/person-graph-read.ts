@@ -4,7 +4,7 @@ import {
   type Records,
   snapshotEmbeddingSpace,
 } from '@assistant/persistence';
-import { predicateSpec } from '@assistant/persistence/predicate-vocabulary';
+import { canonicalPredicate, predicateSpec } from '@assistant/persistence/predicate-vocabulary';
 import type { DocumentSnapshot, QueryDocumentSnapshot } from '@google-cloud/firestore';
 import { graphSourceEligible } from './graph-source-eligibility.js';
 import { decodeMemoryRecord } from './memory-record.js';
@@ -140,7 +140,7 @@ function activeEdge(
   const outbound = row.subjectEntityId === entityId;
   const other = outbound ? object : subject;
   const assertionTiming =
-    predicateSpec(row.predicate)?.group === 'family' &&
+    predicateSpec(canonicalPredicate(row.predicate).id)?.group === 'family' &&
     subject.kind === 'person' &&
     object.kind === 'person' &&
     row.assertion != null &&

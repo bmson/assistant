@@ -48,6 +48,7 @@ import {
   type OwnerEditorDomainStorage,
   type PreparedOwnerEditor,
 } from '../owner-editor-domain.js';
+import { refreshOwnerMemoryCreation } from '../owner-memory-create.js';
 import {
   type CreateProfileMemoryInput,
   createProfileMemoryCommands,
@@ -821,6 +822,8 @@ export async function createPostgresOwnerEditorDomain(input: {
     postgresOwnerEditorEntity,
     readPostgresOwnerMemoryEditorSnapshot,
     commitPostgresOwnerMemoryCorrection,
+    readPostgresOwnerMemoryRemovalSnapshot,
+    commitPostgresOwnerMemoryRemoval,
     readPostgresOwnerMemoryCreationTarget,
     commitPostgresOwnerMemoryCreation,
     readPostgresOwnerEditorIssuanceContext,
@@ -852,6 +855,7 @@ export async function createPostgresOwnerEditorDomain(input: {
       return commitPreparedOwnerKnowledgeGraphFactPostgres(input.db, prepared);
     },
   };
+  const memoryFollowup = createPostgresProfileMemoryCommandPersistence(input.db);
   const storage: OwnerEditorDomainStorage = {
     graph,
     context,
@@ -878,7 +882,23 @@ export async function createPostgresOwnerEditorDomain(input: {
       }),
     commitMemory: (claim, prepared, now) =>
       commitPostgresOwnerMemoryCorrection(input.db, claim, prepared, now),
-    memoryFollowup: createPostgresProfileMemoryCommandPersistence(input.db),
+    memoryRemovalSnapshot: (ownerId, id, scope) =>
+      input.db.transaction(async (tx) => {
+        const current = await readPostgresOwnerEditorIssuanceContext(tx, ownerId);
+        if (
+          !current ||
+          current.epoch !== scope.epoch ||
+          current.privacyGeneration !== scope.privacyGeneration
+        )
+          return null;
+        return readPostgresOwnerMemoryRemovalSnapshot(tx, ownerId, id);
+      }),
+    commitMemoryRemoval: (claim, prepared, now) =>
+      commitPostgresOwnerMemoryRemoval(input.db, claim, prepared, now),
+    // The commit already pruned the exact reviewed graph items.
+    refreshMemoryRemoval: (ownerId) =>
+      refreshOwnerMemoryCreation(memoryFollowup.ownerCards, ownerId),
+    memoryFollowup,
     contact: (ownerId, id) => postgresOwnerEditorContact(input.db, ownerId, id),
     async family(ownerId, fields, targetId) {
       const state = await readPostgresOwnerEditorFamily(input.db, ownerId, fields, targetId);

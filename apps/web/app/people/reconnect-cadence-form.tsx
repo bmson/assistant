@@ -1,5 +1,6 @@
 'use client';
 
+import type { SavedEncounterView, TextReceiptView } from '@assistant/persistence';
 import {
   CLOSENESS_TIERS,
   type RelationshipCadencePreference,
@@ -7,17 +8,25 @@ import {
 } from '@assistant/persistence/relationship-cadence';
 import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
+import { ConfirmedEncounter } from '@/app/people/reconnect-encounter';
+import { ReconnectTextReceipt } from '@/app/people/reconnect-text-receipt';
 
 export function ReconnectCadenceForm({
   personId,
   mailbox,
   emails,
   saved,
+  encounter,
+  textReceipt,
+  timeZone,
 }: {
   personId: string;
   mailbox: string | null;
   emails: string[];
   saved: RelationshipCadencePreference | null;
+  encounter?: SavedEncounterView | null;
+  textReceipt?: TextReceiptView | null;
+  timeZone?: string;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -169,6 +178,22 @@ export function ReconnectCadenceForm({
         </fieldset>
         {status ? <p role={status.error ? 'alert' : 'status'}>{status.text}</p> : null}
       </form>
+      {encounter ? (
+        <ConfirmedEncounter
+          key={encounter.revision}
+          personId={personId}
+          encounter={encounter}
+          timeZone={timeZone}
+        />
+      ) : null}
+      {textReceipt ? (
+        <ReconnectTextReceipt
+          key={textReceipt.revision}
+          personId={personId}
+          initial={textReceipt}
+          timeZone={timeZone ?? 'UTC'}
+        />
+      ) : null}
     </section>
   );
 }
