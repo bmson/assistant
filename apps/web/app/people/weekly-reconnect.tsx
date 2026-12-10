@@ -81,7 +81,9 @@ export function WeeklyReconnect({ initial }: { initial: WeeklyReconnectView | nu
                         {person.sourceKind === 'calendar'
                           ? 'You confirmed meeting'
                           : person.sourceKind === 'message'
-                            ? 'Last text you confirmed was'
+                            ? person.ownerReported
+                              ? 'You reported a direct text exchange'
+                              : 'Last text you confirmed was'
                             : 'Last observed email was'}{' '}
                         {person.elapsedDays} {person.elapsedDays === 1 ? 'day' : 'days'} ago. Your
                         reconnect interval is {person.reconnectEveryDays}{' '}

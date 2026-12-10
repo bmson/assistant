@@ -5,11 +5,7 @@ import {
   GOOGLE_CALENDAR_READ_SCOPE,
   type GoogleCalendarConnectionState,
 } from './google-calendar-connection.js';
-import {
-  type CadenceContact,
-  cadencePreference,
-  cadenceSenderIsConfirmed,
-} from './relationship-cadence.js';
+import { type CadenceContact, cadenceSenderIsConfirmed } from './relationship-cadence.js';
 
 /** A server-resolved occurrence from a current, previously authorized detail source. */
 export interface AuthorizedEncounterEvent {
@@ -353,7 +349,6 @@ export function cadenceEncounters(
   >();
   const unavailablePersonIds = new Set<string>();
   for (const person of people) {
-    if (!cadencePreference(person)) continue;
     const saved = savedEncounter(person);
     if (!saved || saved.withdrawnAt) continue;
     const observed = authorizedSavedEncounter(saved, person, people, state, ownerId, now);
