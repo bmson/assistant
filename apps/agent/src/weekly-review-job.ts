@@ -126,8 +126,8 @@ export async function weeklyReviewJob(
   clock: () => Date,
   calendarReader: WeeklyCalendarReader | undefined,
   readCare?: ReadCare,
-  readOnCall?: GoogleOnCallReader,
   readSchool?: WeeklySchoolReader,
+  readOnCall?: GoogleOnCallReader,
 ) {
   const trigger = task.trigger as {
     source?: string;

@@ -217,6 +217,7 @@ describe('D2 through the normal schedule and code job', () => {
             seedTemplateRevision: 2,
           });
 
+          let rosterAuthority: 'owner' | 'foreign' | 'missing' = 'owner';
           let version = 1;
           let addSecondPage = true;
           const availabilityAt = initial + 1;
@@ -234,14 +235,17 @@ describe('D2 through the normal schedule and code job', () => {
             const url = new URL(request instanceof Request ? request.url : request.toString());
             if (decodeURIComponent(url.pathname).includes(work))
               throw new Error('Work details were requested');
-            if (url.pathname.includes('/calendarList/'))
+            if (url.pathname.includes('/calendarList/')) {
+              if (rosterAuthority === 'missing') return new Response(null, { status: 404 });
               return Response.json({
                 id: school,
                 primary: false,
-                dataOwner: owner.email,
+                dataOwner:
+                  rosterAuthority === 'owner' ? owner.email : 'different-owner@example.test',
                 accessRole: 'owner',
                 timeZone: 'UTC',
               });
+            }
             if (url.pathname.endsWith('/events/practice')) return Response.json(practice());
             if (!url.pathname.endsWith('/events')) throw new Error('Unexpected provider request');
             if (url.searchParams.get('pageToken') === 'overflow') {
@@ -465,6 +469,31 @@ describe('D2 through the normal schedule and code job', () => {
               expect(await after.getByText(/South Field|North Field/).count()).toBe(0);
             });
           } else await withdraw();
+
+          const withdrawnSelection = (await calendar.get(id))?.household?.revision;
+          expect(typeof withdrawnSelection).toBe('string');
+          expect(
+            await calendar.saveHousehold(id, sourceId, withdrawnSelection ?? null, {
+              revision: randomUUID(),
+              choices: [{ id: school, purpose: 'school' }],
+            }),
+          ).toBe(true);
+          for (const [index, authority] of (['foreign', 'missing'] as const).entries()) {
+            rosterAuthority = authority;
+            const before = provider.mock.calls.length;
+            await run(initial + (50 + index * 10) * minute);
+            const paths = provider.mock.calls
+              .slice(before)
+              .map(
+                ([request]) =>
+                  new URL(request instanceof Request ? request.url : request.toString()).pathname,
+              );
+            expect(paths).toHaveLength(1);
+            expect(paths[0]).toContain('/calendarList/');
+            expect((await read(id))?.state).toEqual({ baseline: [], changes: [] });
+            expect(openNotifications).toHaveBeenCalledExactlyOnceWith(id);
+            expect(notifyOwner).not.toHaveBeenCalled();
+          }
         } finally {
           resolver.mockReset();
           vi.useRealTimers();
