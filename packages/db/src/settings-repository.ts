@@ -39,6 +39,10 @@ export function createPostgresSettingsRepository(db: Db): SettingsRepository {
         .select({
           quietStartMin: notificationPrefs.quietStartMin,
           quietEndMin: notificationPrefs.quietEndMin,
+          sleepStartMin: notificationPrefs.sleepStartMin,
+          sleepEndMin: notificationPrefs.sleepEndMin,
+          windDownEnabled: notificationPrefs.windDownEnabled,
+          shortNightEnabled: notificationPrefs.shortNightEnabled,
           ambientDailyCap: notificationPrefs.ambientDailyCap,
         })
         .from(notificationPrefs)
@@ -103,6 +107,7 @@ export function createPostgresSettingsRepository(db: Db): SettingsRepository {
     updateQuietHours: patchNotificationPrefs,
     updateDailyAlertCap: (agentId, ambientDailyCap) =>
       patchNotificationPrefs(agentId, { ambientDailyCap }),
+    updateSleepWindow: patchNotificationPrefs,
     async updateOwner(agentId, input) {
       const [updated] = await db
         .update(agents)

@@ -105,6 +105,7 @@ export {
   createPostgresOwnerContextRepository,
   listEligibleOwnerCommitments,
   readPostgresHomeWeather,
+  setPostgresCommitmentPerson,
 } from './owner-context-repository.js';
 export * from './owner-editor-graph.js';
 export * from './owner-editor-memory.js';
@@ -124,6 +125,7 @@ export {
 } from './privacy-erasure-repository.js';
 export { createPostgresPrivacyExportRepository } from './privacy-export-repository.js';
 export { createPostgresProactiveCanaryRepository } from './proactive-canaries.js';
+export { postgresContactFieldImport } from './profile-contact-field.js';
 export { createPostgresProfileOverviewRepository } from './profile-full-overview-repository.js';
 export { createPostgresProfileLibraryRepository } from './profile-library-repository.js';
 export { createPostgresProfileMemoryHubRepository } from './profile-memory-hub-repository.js';

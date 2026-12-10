@@ -8,6 +8,8 @@ import type {
   ScheduleRecord,
   ScheduleRepository,
   SettingsRepository,
+  SleepDeliveryOptions,
+  SleepWindow,
 } from '@assistant/persistence';
 import {
   isPulseMomentKind,
@@ -79,10 +81,21 @@ function validQuietMinute(value: number): boolean {
   return Number.isInteger(value) && value >= 0 && value < 1440;
 }
 
+export interface SleepWindowInput {
+  sleepStart: string;
+  sleepEnd: string;
+  windDownEnabled?: boolean;
+  shortNightEnabled?: boolean;
+}
+
 export interface NotificationPrefsView {
   quietStart: string;
   quietEnd: string;
   ambientDailyCap: string;
+  sleepStart: string;
+  sleepEnd: string;
+  windDownEnabled: boolean;
+  shortNightEnabled: boolean;
   heldLast24h: { quietHours: number; dailyCap: number };
 }
 
@@ -264,9 +277,54 @@ export function createSettingsFacade(
           quietStart: minutesToHHMM(prefs?.quietStartMin ?? null),
           quietEnd: minutesToHHMM(prefs?.quietEndMin ?? null),
           ambientDailyCap: prefs?.ambientDailyCap == null ? '' : String(prefs.ambientDailyCap),
+          sleepStart: minutesToHHMM(prefs?.sleepStartMin ?? null),
+          sleepEnd: minutesToHHMM(prefs?.sleepEndMin ?? null),
+          windDownEnabled: prefs?.windDownEnabled === true,
+          shortNightEnabled: prefs?.shortNightEnabled === true,
           heldLast24h,
         },
       };
+    },
+    async updateSleepWindow(agentId: string, input: SleepWindowInput): Promise<{ error?: string }> {
+      const start = typeof input.sleepStart === 'string' && parseHHMM(input.sleepStart);
+      const end = typeof input.sleepEnd === 'string' && parseHHMM(input.sleepEnd);
+      if (
+        !start ||
+        !end ||
+        !start.ok ||
+        !end.ok ||
+        (!(start.minutes === null && end.minutes === null) &&
+          (start.minutes === null || end.minutes === null || start.minutes <= end.minutes))
+      ) {
+        return { error: 'Choose an overnight window that crosses midnight, or clear both times.' };
+      }
+      const agent = await owner();
+      const { windDownEnabled, shortNightEnabled } = input;
+      if (
+        (windDownEnabled !== undefined && typeof windDownEnabled !== 'boolean') ||
+        (shortNightEnabled !== undefined && typeof shortNightEnabled !== 'boolean')
+      )
+        return { error: 'Choose whether to turn each sleep option on or off.' };
+      const window: SleepWindow & SleepDeliveryOptions = {
+        sleepStartMin: start.minutes,
+        sleepEndMin: end.minutes,
+        ...(windDownEnabled !== undefined ? { windDownEnabled } : {}),
+        ...(shortNightEnabled !== undefined ? { shortNightEnabled } : {}),
+      };
+      if (
+        agent.id !== agentId ||
+        !isValidTimezone(agent.timezone) ||
+        !(await persistence.settings.updateSleepWindow(agentId, window))
+      ) {
+        return { error: 'The sleep window could not be saved.' };
+      }
+      const saved = await persistence.settings.getNotificationPrefs(agentId);
+      return saved?.sleepStartMin === window.sleepStartMin &&
+        saved?.sleepEndMin === window.sleepEndMin &&
+        (windDownEnabled === undefined || saved?.windDownEnabled === windDownEnabled) &&
+        (shortNightEnabled === undefined || saved?.shortNightEnabled === shortNightEnabled)
+        ? {}
+        : { error: 'The saved sleep window could not be confirmed.' };
     },
     async updateNotificationPrefs(input: {
       quietStart: string;

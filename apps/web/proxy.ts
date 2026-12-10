@@ -128,6 +128,8 @@ export function proxy(request: NextRequest) {
     [
       '/api/people/family-occasions',
       '/api/people/reconnect-cadence',
+      '/api/people/reconnect-encounter',
+      '/api/people/reconnect-text-receipt',
       '/api/people/weekly-reconnect',
     ].includes(path)
   )
@@ -222,6 +224,8 @@ export function proxy(request: NextRequest) {
     /^\/api\/mobile\/v1\/memory\/people\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/occasions$/i;
   const contactBirthdayPath =
     /^\/api\/mobile\/v1\/memory\/people\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/contact-birthday$/i;
+  const contactFieldPath =
+    /^\/api\/mobile\/v1\/memory\/people\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/contact-(?:phone|email)$/i;
   const memoryPersonPath =
     /^\/api\/mobile\/v1\/memory\/people\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   const memoryOccasionPath =
@@ -395,6 +399,7 @@ export function proxy(request: NextRequest) {
     (repairIdPath.test(path) && request.method === 'POST') ||
     (path === '/api/mobile/v1/memory/profile' && ['GET', 'POST'].includes(request.method)) ||
     (path === '/api/mobile/v1/memory/people' && request.method === 'POST') ||
+    (contactFieldPath.test(path) && ['GET', 'POST'].includes(request.method)) ||
     (memoryPersonPath.test(path) && ['GET', 'PATCH', 'POST', 'DELETE'].includes(request.method)) ||
     // Owner memory commands: create, correct, confirm, forget, and review.
     (path === '/api/mobile/v1/memory' && request.method === 'POST') ||

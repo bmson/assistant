@@ -1,15 +1,18 @@
 import {
   type ContactAliasChatRepository,
   type ContactAliasEditResult,
-  contactAliasCollision,
+  contactEditFields,
+  contactEditProjection,
   runConfirmedOwnerChatWrite,
   sameContactAliasName,
 } from '@assistant/persistence';
 import { eq, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { assertPostgresInstallationOwner } from './installation-owner.js';
+import { OWNER_CARD_ADVISORY_LOCK } from './owner-card-compilation-repository.js';
 import { postgresOwnerChatWrite } from './owner-chat-write.js';
 import { postgresOwnerEditorContact } from './owner-editor-people.js';
+import { invalidatePostgresProfileOwnerCard } from './profile-memory-management-repository.js';
 import { contacts } from './schema.js';
 
 const contactLimit = 5000;
@@ -37,24 +40,32 @@ export function createPostgresContactAliasChatRepository(db: Db): ContactAliasCh
             return { outcome: 'contact_not_found' };
           return {
             outcome: 'found',
-            contact: { id: row.id, name: row.name, aliases: row.aliases, revision: row.revision },
+            contact: {
+              id: row.id,
+              name: row.name,
+              aliases: row.aliases,
+              relationship: row.relationship,
+              revision: row.revision,
+            },
           };
         },
         { isolationLevel: 'repeatable read', accessMode: 'read only' },
       );
     },
 
-    async applyAliases({ agentId, subject, binding }, operation) {
+    async applyEdit({ agentId, subject, binding }, operation) {
+      const fields = contactEditFields(binding);
       if (binding.agentId !== agentId) throw new Error('Alias confirmation has the wrong owner');
       return runConfirmedOwnerChatWrite(postgresOwnerChatWrite(db), {
         agentId,
         operation,
-        args: { subject, aliases: binding.aliases, _approvedContact: binding },
+        args: { subject, ...fields, _approvedContact: binding },
         tool: 'contacts.update',
         expectedTarget: binding.contactId,
         resultTarget: (result: ContactAliasEditResult) =>
           'contact' in result ? result.contact.id : undefined,
         async apply(tx): Promise<ContactAliasEditResult> {
+          if (!('aliases' in fields)) await tx.execute(sql`select ${OWNER_CARD_ADVISORY_LOCK}`);
           // Alias uniqueness spans contacts. Serialize this check with contact inserts and edits.
           await tx.execute(sql`lock table contacts in share row exclusive mode`);
           const current = await postgresOwnerEditorContact(tx, agentId, binding.contactId, true);
@@ -70,18 +81,15 @@ export function createPostgresContactAliasChatRepository(db: Db): ContactAliasCh
           const others = people.filter((person) => person.id !== current.id);
           if (others.some((person) => sameContactAliasName(person.name, subject)))
             return { outcome: 'ambiguous_contact' };
-          if (contactAliasCollision(binding.aliases, others)) return { outcome: 'alias_collision' };
-
-          const contact = { id: current.id, name: current.name, aliases: binding.aliases };
-          if (JSON.stringify(current.aliases) === JSON.stringify(binding.aliases))
-            return { outcome: 'unchanged', contact };
-          const [saved] = await tx
-            .update(contacts)
-            .set({ aliases: binding.aliases, identityAuthority: 'owner', updatedAt: sql`now()` })
-            .where(eq(contacts.id, current.id))
-            .returning({ id: contacts.id, name: contacts.name, aliases: contacts.aliases });
-          if (!saved) throw new Error('Bound alias update lost its contact');
-          return { outcome: 'updated', contact: saved };
+          const { patch, ...result } = contactEditProjection(current, fields, others);
+          if (patch) {
+            await tx
+              .update(contacts)
+              .set({ ...patch, updatedAt: sql`now()` })
+              .where(eq(contacts.id, current.id));
+            if (!('aliases' in fields)) await invalidatePostgresProfileOwnerCard(tx);
+          }
+          return result;
         },
       });
     },

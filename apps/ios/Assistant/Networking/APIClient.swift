@@ -1905,6 +1905,18 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         }
     }
 
+    func personOpenItems(id: String) async throws -> PersonOpenItems {
+        var components = URLComponents(
+            url: configuration.baseURL.appending(path: "api/mobile/v1/memory/commitments"),
+            resolvingAgainstBaseURL: false
+        )
+        components?.queryItems = [URLQueryItem(name: "personId", value: id)]
+        guard let url = components?.url else { throw APIError.invalidResponse }
+        let result = try await perform(makeRequest(url: url), as: PersonOpenItems.self)
+        guard result.personId == id else { throw APIError.invalidResponse }
+        return result
+    }
+
     func updateCommitment(_ mutation: CommitmentMutation) async throws {
         var request = makeRequest(
             url: configuration.baseURL.appending(path: "api/mobile/v1/memory/commitments")
@@ -2028,6 +2040,19 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
 
     func personCard(id: String) async throws -> PersonCard {
         try await get("api/mobile/v1/people/\(id)")
+    }
+
+    func importContactField(submission: ContactFieldSubmission, checking: Bool) async throws -> ContactFieldImportResult {
+        let url = configuration.baseURL.appending(path: "api/mobile/v1/memory/people/\(submission.destinationId)/contact-\(submission.kind.rawValue)")
+        if checking {
+            let statusURL = url.appending(queryItems: [URLQueryItem(name: "operationId", value: submission.operationId)])
+            return try await perform(makeRequest(url: statusURL), as: ContactFieldImportResult.self)
+        }
+        var request = makeRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = try JSONEncoder().encode(submission)
+        return try await perform(request, as: ContactFieldImportResult.self)
     }
 
     func importContactBirthday(

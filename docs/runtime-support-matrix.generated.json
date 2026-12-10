@@ -3,15 +3,15 @@
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
     "packages/config/src/index.ts": "a057213eb37848f66217ba2ce5468efa4346d0a1b5143f6f418529e4eb0a66c7",
-    "apps/agent/src/deps.ts": "0a4263f12b415b4e5d70d11305886d7c1fe6489f21e3f3d5525ed96a41db4873",
+    "apps/agent/src/deps.ts": "48a1e599c0486f4312c7455b5eff665c8dda9cf0c642d8fd34551d0af9ae4930",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "a516ac18a162878252c41897c7b3d95f810d729d9c316747ef91a2d5f72ca984",
-    "apps/web/proxy.ts": "36c26bbfc1d2034cc0c345c9e893b682f2e533ccfed768660d54f7d3e3f12b5b",
-    "packages/db/drizzle/meta/_journal.json": "a1dc7f8d4120a475e22c7a9a1a9b9c48c57e223ff9f7c9fd53d2696f020660ae",
-    "infra/gcp/release-contracts.json": "a6d18cffee3de2ec41627761d33eb0a8cd699279ae12e979ff1685e023254082"
+    "apps/web/lib/server.ts": "515270e2add578cdfce1bb17390a4e027146a871f3f3468f14ef875e8c1df2ed",
+    "apps/web/proxy.ts": "6ebb20e891378dabe5594782c77673a66e181b37a8784128eeeb318e478ba1d0",
+    "packages/db/drizzle/meta/_journal.json": "89d02000bec1d8b1e15ca9bd16748af2291f2af90ef5820d63bce1d374aff434",
+    "infra/gcp/release-contracts.json": "5726030513595468bda31652a04bcdfc6af46427eda1e29b2ba7fb29db1539d5"
   },
-  "latestPostgresMigration": "0170_commitment_notification_snooze",
-  "postgresSchemaVersion": 170,
+  "latestPostgresMigration": "0177_e7_commitment_person",
+  "postgresSchemaVersion": 177,
   "releaseContracts": {
     "agent": {
       "apiContract": 3,
@@ -20,8 +20,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 170,
-        "max": 170
+        "min": 177,
+        "max": 177
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -32,8 +32,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 170,
-        "max": 170
+        "min": 177,
+        "max": 177
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -44,8 +44,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 170,
-        "max": 170
+        "min": 177,
+        "max": 177
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -56,8 +56,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 170,
-        "max": 170
+        "min": 177,
+        "max": 177
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -68,14 +68,14 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 170,
-        "max": 170
+        "min": 177,
+        "max": 177
       },
       "currentPostgresSchemaCompatible": true
     }
   },
   "agentWebSchemaCompatible": true,
-  "webApiRouteCount": 137,
+  "webApiRouteCount": 141,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {
       "methods": ["GET"],
@@ -387,7 +387,7 @@
     },
     "apps/web/app/api/mobile/v1/memory/commitments/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "6f496ece42618502b5067257617eefbd374892b9e24f759dbb507da2abbdd4d9"
+      "sha256": "faaf47b2c991680df0e7a72e00c6aa2d57eef8b63b16efb45d1489a8168d18e1"
     },
     "apps/web/app/api/mobile/v1/memory/export/route.ts": {
       "methods": ["GET"],
@@ -404,6 +404,14 @@
     "apps/web/app/api/mobile/v1/memory/people/[id]/contact-birthday/route.ts": {
       "methods": ["GET", "POST"],
       "sha256": "321104322a9e1fa62d01252c4d597b1ab1457155093c028572144a4f72f87135"
+    },
+    "apps/web/app/api/mobile/v1/memory/people/[id]/contact-email/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "9ef12852a68237e485243dff088a1551c5d0e9e0442b592ece421a3050e20535"
+    },
+    "apps/web/app/api/mobile/v1/memory/people/[id]/contact-phone/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "02de784ae30cac5bfab143f2cc1606968fcc41e40924e638f9c62d91d60e56bd"
     },
     "apps/web/app/api/mobile/v1/memory/people/[id]/occasions/route.ts": {
       "methods": ["POST"],
@@ -592,6 +600,14 @@
     "apps/web/app/api/people/reconnect-cadence/route.ts": {
       "methods": ["POST"],
       "sha256": "7c7226e4d568e9d35f370c5be7fc8d9cb054c9f39cbbecfacc3f52cddbf360c1"
+    },
+    "apps/web/app/api/people/reconnect-encounter/route.ts": {
+      "methods": ["POST"],
+      "sha256": "abaca0d428bd659f16cfa0005ef13e9fee837c23dc371eee7215b92612107ec3"
+    },
+    "apps/web/app/api/people/reconnect-text-receipt/route.ts": {
+      "methods": ["POST"],
+      "sha256": "9a183414e82d89e73294f93ea45c09e016bde4c8fde42e01dd83af9146aa45d9"
     },
     "apps/web/app/api/people/weekly-reconnect/route.ts": {
       "methods": ["POST"],

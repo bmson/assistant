@@ -48,6 +48,7 @@ export interface PushChannelDeps {
   /** The owner the notices belong to: their id selects devices, their name titles the alert. */
   owner: () => Promise<{ id: string; name: string }>;
   loadTask?: ExecutionContextRepository['getTask'];
+  admitAmbientSleepWindow?: (agentId: string, now: Date) => Promise<PingDecision>;
   admitAnswerReady?: (deliveryKey: string, now: Date) => Promise<PingDecision>;
   admitHealthCanary?: (deliveryKey: string, day: string, now: Date) => Promise<PingDecision | null>;
   admitWatchdog?: (deliveryKey: string, now: Date) => Promise<PingDecision>;
@@ -114,6 +115,7 @@ async function deliver(
     data?: Record<string, string>;
     purpose?: 'answer-ready' | 'watchdog-outage' | 'health-canary';
     healthCanaryDay?: string;
+    urgency?: 'ambient';
   },
   applicationConfirmationNoticeFence?: import('@assistant/persistence').ApplicationConfirmationNoticeFence,
 ): Promise<NotificationDeliveryResult> {
@@ -169,6 +171,7 @@ async function sendPushOutboxLeg(
     data?: unknown;
     purpose?: unknown;
     healthCanaryDay?: unknown;
+    urgency?: unknown;
   } | null;
   if (
     !destination ||
@@ -244,9 +247,27 @@ async function sendPushOutboxLeg(
         Object.entries(data ?? {}).filter(([key]) => key !== 'commitmentSnoozeOperationId'),
       )
     : data;
+  const ambient = alert.urgency === 'ambient' || privateNotice || answerReady;
+  if (ambient && !privateNotice && !answerReady) {
+    if (!deps.admitAmbientSleepWindow)
+      return { status: 'skipped', reason: 'ambient-sleep-window-policy-unavailable' };
+    try {
+      const decision = await deps.admitAmbientSleepWindow(row.agentId, now);
+      if (!decision.deliver)
+        return { status: 'skipped', reason: decision.reason ?? 'sleep-window' };
+    } catch {
+      return {
+        status: 'failed',
+        retryable: true,
+        retryAt: retryAt(now, row.attempts),
+        reason: 'ambient-sleep-window-policy-read-failed',
+      };
+    }
+  }
   const attemptsRemain = !answerReady || row.attempts < ANSWER_READY_MAX_ATTEMPTS;
   try {
     const result = await deps.apns.send({
+      ...(ambient ? { retryBeforeDispatch: false } : {}),
       token: device.token,
       environment: device.environment,
       title: privateNotice ? 'Assistant' : alert.title,
@@ -314,6 +335,7 @@ export async function notifyOwnerByPush(
   deps: PushChannelDeps,
   input: {
     purpose?: OwnerNoticePurpose;
+    urgency?: 'ambient' | 'interrupt';
     taskId?: string;
     conversationId?: string | null;
     pulseMailTarget?: PulseMailNotificationTarget;
@@ -453,6 +475,7 @@ export async function notifyOwnerByPush(
             : plain(shipmentData ? `Delivery today. ${input.text}` : input.text),
       ...(healthCanaryDay ? { purpose: 'health-canary' as const, healthCanaryDay } : {}),
       ...(watchdog ? { purpose: 'watchdog-outage' as const } : {}),
+      ...(input.urgency === 'ambient' ? { urgency: 'ambient' as const } : {}),
       ...(answerReady ? { purpose: 'answer-ready' as const } : {}),
       category: shipmentData
         ? SHIPMENT_CATEGORY

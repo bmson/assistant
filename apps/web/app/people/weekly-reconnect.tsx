@@ -78,9 +78,13 @@ export function WeeklyReconnect({ initial }: { initial: WeeklyReconnectView | nu
                   {person.actionable ? (
                     <>
                       <p className="text-sm text-muted">
-                        Last observed email was {person.elapsedDays}{' '}
-                        {person.elapsedDays === 1 ? 'day' : 'days'} ago. Your reconnect interval is{' '}
-                        {person.reconnectEveryDays}{' '}
+                        {person.sourceKind === 'calendar'
+                          ? 'You confirmed meeting'
+                          : person.sourceKind === 'message'
+                            ? 'Last text you confirmed was'
+                            : 'Last observed email was'}{' '}
+                        {person.elapsedDays} {person.elapsedDays === 1 ? 'day' : 'days'} ago. Your
+                        reconnect interval is {person.reconnectEveryDays}{' '}
                         {person.reconnectEveryDays === 1 ? 'day' : 'days'}.
                       </p>
                       <div className="mt-2 flex flex-wrap gap-2">
