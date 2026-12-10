@@ -59,6 +59,7 @@ import type {
   TaskActivityCommandOutcome,
   TaskDiscoveryInput,
 } from '@assistant/persistence';
+import { savedScheduledPublicationClaims } from '@assistant/persistence';
 import {
   getAgentIdentity,
   getDb,
@@ -245,7 +246,13 @@ export async function getActivityProactivePublications(asOf: Date) {
       readBriefings(id, asOf),
     ]);
     if (claims.status !== 'fulfilled') return { deliveries: null, publishingCosts: null };
-    const deliveries = await savedPulseDeliveriesView(async () => claims.value, id, asOf);
+    const scheduled =
+      briefings.status === 'fulfilled' ? savedScheduledPublicationClaims(briefings.value) : [];
+    const deliveries = await savedPulseDeliveriesView(
+      async () => [...claims.value, ...scheduled],
+      id,
+      asOf,
+    );
     let publishingCosts: ReturnType<typeof proactivePublishingCostsView> | null = null;
     try {
       if (briefings.status === 'fulfilled')
@@ -253,7 +260,11 @@ export async function getActivityProactivePublications(asOf: Date) {
     } catch {
       // An invalid amount leaves the cost panel unavailable. Delivery is independently verified.
     }
-    return { deliveries, publishingCosts };
+    return {
+      deliveries,
+      publishingCosts,
+      scheduledCoverageUnavailable: briefings.status !== 'fulfilled',
+    };
   } catch {
     return { deliveries: null, publishingCosts: null };
   }

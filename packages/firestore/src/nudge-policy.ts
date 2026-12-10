@@ -12,6 +12,7 @@ import {
   type PingDecision,
   type Records,
   stableNudgePingId,
+  watchdogHoldMomentKey,
 } from '@assistant/persistence';
 import { isEmulatorClosedTransaction } from './emulator-transaction.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
@@ -147,6 +148,28 @@ export class FirestoreNudgePolicyRepository implements NudgePolicyRepository {
             if (claim.exists && claim.id === documentKey(origin.momentId)) {
               const moment = decodeRecord<Records['proactiveMoments']>(claim.data());
               if (matchesPulsePingOrigin(origin, moment, agent.id)) pulseMomentId = moment.id;
+            }
+          }
+
+          if (!decision.deliver && decision.reason && !pulseMomentId) {
+            const key = watchdogHoldMomentKey(opts, agent.timezone, now);
+            if (key) {
+              const matches = await tx.get(
+                this.store
+                  .collection('proactiveMoments')
+                  .where('agentId', '==', agent.id)
+                  .where('momentKey', '==', key)
+                  .limit(2),
+              );
+              const [claim] = matches.docs;
+              const moment = claim?.data();
+              if (
+                matches.size === 1 &&
+                typeof moment?.id === 'string' &&
+                claim?.id === documentKey(moment.id) &&
+                moment.kind === 'watchdog-outage'
+              )
+                pulseMomentId = moment.id;
             }
           }
 

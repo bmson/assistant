@@ -67,7 +67,7 @@ async function expectTotals(
   await card.waitFor();
   const text = await card.textContent();
   expect(text).toContain(
-    `${delivered} ${delivered === 1 ? 'card' : 'cards'} with a saved Chat notice in the last 24 hours.`,
+    `${delivered} ${delivered === 1 ? 'saved Chat delivery' : 'saved Chat deliveries'} in the last 24 hours.`,
   );
   const unmatched = Object.values(recordOnly).reduce((total, count) => total + count, 0);
   if (unmatched) {

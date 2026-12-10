@@ -146,15 +146,38 @@ Ordinary Activity groups recorded proactive occurrences by kind over a rolling
 24 hours. A saved Pulse card must have the exact occurrence ID and admission
 timestamp in an owned Chat. A shipment needs its saved card and an owned
 shipment claim. Recovery and watchdog need the exact notice ID and timestamp
-in the owned Chat. Each occurrence counts once. Older and unmatched claims
-appear separately. A complete empty read and an unavailable read have
-distinct states. A visible saved message verifies in-app delivery. Passive
-viewing has no receipt. Phone holds are grouped by policy reason and may
-coexist with in-app delivery.
+in the owned Chat. Older and unmatched claims appear separately. A complete
+empty read and an unavailable read have distinct states.
 
-The publishing-cost section links the saved Morning Briefing message to its
-owned scheduled task and the task's model cost receipts. It counts the
-Briefing once. Embedded shipment and bill cards share that cost. Individual
-cost remains unknown for cards without attributable receipts. The known-cost
-average excludes unsettled attempts. New Briefings that skip the composition
-model can record a verified zero. Older empty ledgers stay unknown.
+Whole Morning Briefings and combined Evening look-aheads have their own
+publication keys. Activity checks the owned scheduled task, the canonical
+message identity and the attached cards. A combined evening is one publication
+even when its findings span multiple source kinds or its task is retried.
+Verified standalone ranked calendar and evening finding cards have separate
+kind counts. A save verifies both production and in-app delivery for this
+cohort. Passive views and candidates suppressed before a durable record have
+no count here. Older standalone evening lanes are outside the combined cohort.
+
+A phone policy receipt can coexist with in-app delivery. Linked occurrences
+are deduplicated and grouped by quiet hours, sleep window and daily cap.
+Watchdog records link through the exact episode identity and owner-local
+policy channel. Unlinked policy receipts show reason counts with no moment
+denominator. Transport failures and the absence of a receipt have no hold
+reason. The owner-granted weekly audit retains its own opportunity, source
+revision and missed-stage evidence.
+
+Publishing model cost is attributed once to the owned scheduled task that
+produced the exact canonical Morning Briefing or combined Evening look-ahead.
+Provider-reported amounts and token-rate estimates retain separate subtotals.
+The average covers publications with settled attributable evidence. The cost of
+a shared operation stays on the whole publication, including when individual
+cards can be tied to it. Cards with multiple possible parents or no proven link
+have unknown individual cost. Historical empty ledgers, unresolved attempts
+and older publications without an exact link stay unknown. A Briefing with
+durable no-dispatch evidence can record zero model cost. The amounts exclude
+intake, phone transport and infrastructure charges.
+
+Explicit dismissal coverage remains the linked Plan needs review suggestion.
+Explicit Useful coverage remains the eligible delivered Upcoming events and
+Bills due cards. Archived tasks, protocol acknowledgements and unmarked cards
+add no positive feedback.

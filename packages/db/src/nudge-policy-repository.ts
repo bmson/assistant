@@ -10,6 +10,7 @@ import {
   type PingDecision,
   type ReadPulsePhoneHoldClaims,
   stableNudgePingId,
+  watchdogHoldMomentKey,
 } from '@assistant/persistence';
 import { and, count, eq, gte, lt, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
@@ -125,6 +126,23 @@ export function createPostgresNudgePolicyRepository(db: Db): NudgePolicyReposito
             )
             .for('key share');
           if (moment && matchesPulsePingOrigin(origin, moment, agent.id)) pulseMomentId = moment.id;
+        }
+        if (!decision.deliver && decision.reason && !pulseMomentId) {
+          const key = watchdogHoldMomentKey(opts, agent.timezone, now);
+          if (key) {
+            const [moment] = await tx
+              .select({ id: proactiveMoments.id })
+              .from(proactiveMoments)
+              .where(
+                and(
+                  eq(proactiveMoments.agentId, agent.id),
+                  eq(proactiveMoments.kind, 'watchdog-outage'),
+                  eq(proactiveMoments.momentKey, key),
+                ),
+              )
+              .for('key share');
+            pulseMomentId = moment?.id;
+          }
         }
         await tx.insert(proactivePings).values({
           ...(id ? { id } : {}),
