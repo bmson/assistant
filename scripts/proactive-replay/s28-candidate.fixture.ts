@@ -29,8 +29,10 @@ export async function newsSource(input: NewsSourceFixtureInput) {
   let withdraw = false;
   const disable = async () => {
     const result = await change('disable');
-    expect(result.receipt).toEqual({ message: 'News settings saved.' });
-    expect(result.saved?.sourceAuthority).toBeNull();
+    expect(result).toMatchObject({
+      receipt: { message: 'This whole feed is muted.' },
+      saved: { enabled: false, sourceAuthority: null },
+    });
     return result;
   };
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
