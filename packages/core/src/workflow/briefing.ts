@@ -1468,14 +1468,14 @@ async function composeBriefing(
     const deferredUntil = await checkWakeDeferral();
     if (deferredUntil) return { ...result, deferredUntil };
 
-    // Payroll is a separate private in-app item from the ordinary scheduled job.
+    // Financial signals are separate private in-app items from the ordinary scheduled job.
     // Its transaction selects and rechecks current evidence without exposing it
     // to briefing notes, the model, or the push publisher.
     if (intendedDate && opts.taskId && deps.persistence?.payrollSource) {
       try {
         await deps.persistence.payrollSource(agent.id).publish(opts.taskId, now, agent.timezone);
       } catch {
-        console.error('briefing: private payroll publication unavailable');
+        console.error('briefing: private transaction publication unavailable');
       }
     }
     const billWindow =
