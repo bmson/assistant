@@ -4,6 +4,7 @@ import {
   GOOGLE_CALENDAR_READ_SCOPE,
   type GoogleCalendarConnectionState,
 } from './google-calendar-connection.js';
+import { notificationDeliveryKey, notificationOutboxDeliveryKey } from './notification-delivery.js';
 import type { ActiveSavedPlace } from './saved-places.js';
 
 export const LEAVE_TRIP_BUFFER_MS = 600_000;
@@ -57,6 +58,8 @@ export const leaveTripSetup = leaveTripOccurrenceRef
     destinationZone: leaveTripZone,
     approved: z.literal(true),
     expectedGrantId: z.string().uuid().nullable(),
+    expectedConnectionId: z.string().uuid(),
+    expectedSelectionRevision: z.string().uuid(),
     expectedStart: instant,
     expectedLocation: z.string().trim().min(1).max(300),
     expectedVenueZone: leaveTripZone,
@@ -100,6 +103,10 @@ export const leaveTripRecord = z.object({
 export type LeaveTripRecord = z.infer<typeof leaveTripRecord>;
 export type LeaveTripPlan = z.infer<typeof plan>;
 export type LeaveTripOccurrence = z.infer<typeof occurrence>;
+export type LeaveTripOption = LeaveTripOccurrence & {
+  connectionId: string;
+  selectionRevision: string;
+};
 export type LeaveTripOccurrenceRef = z.infer<typeof leaveTripOccurrenceRef>;
 export type LeaveTripRead = {
   connectionId: string;
@@ -114,6 +121,8 @@ export type LeaveTripCalendarReader = (
 ) => Promise<LeaveTripRead | null>;
 
 export interface LeaveTripRepository {
+  alertsEnabled(agentId: string): Promise<boolean>;
+  deliveryRecord(agentId: string, deliveryKey: string): Promise<LeaveTripRecord | null>;
   read(agentId: string): Promise<{ record: LeaveTripRecord | null; generation: string | null }>;
   change(
     input: {
@@ -186,6 +195,13 @@ export type FixedLeaveLead = {
   originalStartTime?: string;
 };
 
+export function leaveTripSupersedesFixedLead(record: LeaveTripRecord): boolean {
+  return (
+    (record.status === 'checking' || record.status === 'scheduled') &&
+    record.outcome !== 'traffic-unavailable'
+  );
+}
+
 export function isLeaveTripOccurrence(plan: LeaveTripPlan, event: FixedLeaveLead) {
   const expected = plan.occurrence;
   if (event.calendarId === expected.calendarId && event.eventId === expected.eventId) return true;
@@ -225,6 +241,29 @@ export function leaveTripMomentKey(agentId: string, plan: LeaveTripPlan) {
   });
   if (!prefix) throw new Error('Invalid leave trip occurrence');
   return prefix + plan.destinationAddressHash;
+}
+
+export const LEAVE_TRIP_PUSH_TEXT = 'It’s time to leave. Open Assistant for your trip details.';
+
+export function leaveTripPushKey(record: Pick<LeaveTripRecord, 'agentId' | 'plan' | 'leaveBy'>) {
+  if (!record.leaveBy) throw new Error('Leave trip push requires a saved deadline');
+  return notificationDeliveryKey(
+    'leave-by-push',
+    leaveTripMomentKey(record.agentId, record.plan),
+    record.plan.grantId,
+    record.leaveBy,
+  );
+}
+
+export function matchesLeaveTripPush(
+  record: LeaveTripRecord | null,
+  deliveryKey: string,
+): record is LeaveTripRecord & { leaveBy: string } {
+  return (
+    record?.status === 'published' &&
+    !!record.leaveBy &&
+    notificationOutboxDeliveryKey(record.agentId, leaveTripPushKey(record)) === deliveryKey
+  );
 }
 
 export type LeaveTripAdmission = {

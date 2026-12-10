@@ -2056,9 +2056,11 @@ export class ToolDispatcher {
     // fails closed. The taint gate below still overrides ordinary policy allow.
     const personalCalendarCreation =
       input.toolName === 'calendar.create_event' && args.account === 'personal';
+    const invitationRsvp = input.toolName === 'gmail.send' && !!input.ctx.invitationRsvp;
     const householdHandoff = input.toolName === 'sms.send' && !!input.ctx.householdHandoff;
     const emailNeedsReview = input.toolName === 'gmail.send' && hasEmailBodyBinding(args);
     const policyAllows =
+      !invitationRsvp &&
       !householdHandoff &&
       !emailNeedsReview &&
       !personalCalendarCreation &&
@@ -2100,6 +2102,7 @@ export class ToolDispatcher {
       emailNeedsReview ||
       householdHandoff ||
       (reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) ||
+      invitationRsvp ||
       taintNeedsApproval
         ? 'approval'
         : policyAllows
@@ -2117,6 +2120,7 @@ export class ToolDispatcher {
     const grantApplied =
       !householdHandoff &&
       !emailNeedsReview &&
+      !invitationRsvp &&
       !personalCalendarCreation &&
       !(reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) &&
       grant !== null &&

@@ -1048,6 +1048,7 @@ async function collectEvents(
   opts: {
     calendarIds?: string[];
     calendarIdsOnly?: boolean;
+    excludeCalendarIds?: readonly string[];
     agentId: string;
     timeMin?: string;
     timeMax?: string;
@@ -1087,7 +1088,10 @@ async function collectEvents(
     ...googleRoster,
     calendars: [...googleRoster.calendars, ...phoneRoster(phone)],
   };
-  const available = restrictCalendarRoster(roster, deps).calendars;
+  const exclusions = new Set(opts.excludeCalendarIds);
+  const available = restrictCalendarRoster(roster, deps).calendars.filter(
+    ({ id }) => !exclusions.has(id),
+  );
   const explicit = opts.calendarIdsOnly === true || Boolean(opts.calendarIds?.length);
   const requestedNames = opts.calendarIds ?? [];
   const resolved: CalendarEntry[] = [];
@@ -1842,6 +1846,7 @@ export async function listEventsInWindow(
     agentId?: string;
     household?: CalendarToolDeps['household'];
     calendarIds?: string[];
+    excludeCalendarIds?: readonly string[];
     phoneCalendars?: (agentId: string) => Promise<PhoneCalendarSnapshot | null>;
   } = {},
 ) {
@@ -1865,6 +1870,7 @@ export async function listEventsInWindow(
         : { calendarIds: [...opts.calendarIds], calendarIdsOnly: true }),
       maxResults,
       queryKey: `events:${timeMin}:${timeMax}:singleEvents=true:orderBy=startTime${opts.query ? `:q=${opts.query}` : ''}`,
+      excludeCalendarIds: context.excludeCalendarIds,
       query: (calendarId, pageSize, pageToken) => {
         const params = new URLSearchParams({
           timeMin,

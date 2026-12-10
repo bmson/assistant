@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { createHouseholdMailConsentService } from '@assistant/application/household-mail-consent';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import {
   createFirestoreHouseholdCalendarConsentRepository,
@@ -17,14 +16,39 @@ import { GET, POST } from '@/app/api/household-mail-sharing/route';
 import { HouseholdMailSharing, inviteMailParticipant } from '@/app/settings/household-mail-sharing';
 import { createIsolatedTestDatabase } from '../../../scripts/isolated-test-database.fixture.js';
 import { recoverHouseholdMail } from '../../../scripts/recover-household-mail.js';
+import { householdMailRuntime } from './household-mail-runtime';
 
-const fixture = vi.hoisted(() => ({ runtime: vi.fn(), owner: vi.fn(), requireOwner: vi.fn() }));
-vi.mock('@/auth', () => ({
+const fixture = vi.hoisted(() => ({
+  fetcher: vi.fn(),
+  verifyIdentity: vi.fn(),
+  now: vi.fn(),
   authMode: 'passkey',
+  owner: vi.fn(),
+  requireOwner: vi.fn(),
+}));
+vi.mock('@/auth', () => ({
+  get authMode() {
+    return fixture.authMode;
+  },
   isAuthed: fixture.owner,
   requireOwner: fixture.requireOwner,
 }));
-vi.mock('./household-mail-runtime', () => ({ householdMailRuntime: fixture.runtime }));
+vi.mock('@assistant/application/household-mail-consent', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@assistant/application/household-mail-consent')>();
+  return {
+    ...actual,
+    createHouseholdMailConsentService: (
+      options: Parameters<typeof actual.createHouseholdMailConsentService>[0],
+    ) =>
+      actual.createHouseholdMailConsentService({
+        ...options,
+        fetcher: fixture.fetcher,
+        verifyIdentity: fixture.verifyIdentity,
+        now: fixture.now,
+      }),
+  };
+});
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 
 const origin = 'https://assistant.example.test';
@@ -59,6 +83,7 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
       await cleanup?.();
     } finally {
       vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
       resetConfigForTest();
     }
   });
@@ -76,6 +101,7 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
     let sideEffects: () => Promise<unknown>;
     let restoreRow: (state: HouseholdMailConsent) => Promise<unknown>;
     if (db) {
+      vi.stubGlobal('__assistantDb', db);
       const {
         createPostgresHouseholdMailConsentRepository,
         createPostgresHouseholdCalendarConsentRepository,
@@ -100,6 +126,7 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
         projectId: 'demo-g4-household',
         installationId,
       });
+      vi.stubGlobal('__assistantFirestoreStore', store);
       cleanup = async () => {
         await store.db.recursiveDelete(store.root);
         await store.db.terminate();
@@ -215,25 +242,48 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
       });
     };
     let clock = Date.parse('2030-01-01T12:00:00Z');
-    const serviceFor = (epoch: string) =>
-      createHouseholdMailConsentService({
-        ownerId,
-        ownerEmail: owner,
-        assistantEmail: 'assistant@example.test',
-        installation: installationId,
-        epoch,
-        secret: 'b'.repeat(64),
-        repository,
-        oauth: { clientId: 'mock-mail-client', clientSecret: 'mock-mail-secret', callbackUrl: url },
-        now: () => clock,
-        fetcher: provider,
-        verifyIdentity: async (id, audience) => {
-          expect([id, audience]).toEqual(['synthetic-id', 'mock-mail-client']);
-          return { sub: `subject-for-${user}`, email: user, email_verified: true, nonce };
-        },
-      });
+    fixture.now.mockImplementation(() => clock);
+    fixture.fetcher.mockImplementation(provider);
+    fixture.verifyIdentity.mockImplementation(async (id, audience) => {
+      expect([id, audience]).toEqual(['synthetic-id', 'mock-mail-client']);
+      return { sub: `subject-for-${user}`, email: user, email_verified: true, nonce };
+    });
     const initialEpoch = randomUUID();
-    let service = serviceFor(initialEpoch);
+    const setRuntime = (values: Record<string, string>) => {
+      for (const [key, value] of Object.entries(values)) vi.stubEnv(key, value);
+      resetConfigForTest();
+    };
+    setRuntime({
+      NODE_ENV: 'production',
+      AUTH_URL: origin,
+      OWNER_EMAIL: owner,
+      ASSISTANT_EMAIL: 'assistant@example.test',
+      ASSISTANT_WORKSPACE_ID: installationId,
+      PERSISTENCE_DRIVER: driver,
+      FIRESTORE_AGENT_ID: ownerId,
+      FIRESTORE_DATABASE_ID: '(default)',
+      FIRESTORE_EMBEDDING_SPACE: JSON.stringify({
+        provider: 'synthetic',
+        model: 'mail-fixture',
+        dimensions: 1536,
+        revision: '1',
+      }),
+      GCP_PROJECT: 'demo-g4-household',
+      ASSISTANT_MODULES: 'minimal',
+      QUEUE_DRIVER: 'local',
+      RESTORE_REHEARSAL: 'false',
+      ASSISTANT_RELEASE_WRITES_PAUSED: 'false',
+      CANARY_ENABLED: 'false',
+      GOOGLE_HOUSEHOLD_MAIL_EPOCH: initialEpoch,
+      GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_ID: 'mock-mail-client',
+      GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_SECRET: 'mock-mail-secret',
+      GOOGLE_HOUSEHOLD_MAIL_OAUTH_CALLBACK_URL: url,
+    });
+    const ownerSettings = async () => {
+      const runtime = await householdMailRuntime();
+      if (!runtime) throw new Error('Expected installed mail runtime');
+      return runtime.ownerSettings();
+    };
     const recoveryConfig = (epoch: string) => ({
       ...loadConfig(),
       PERSISTENCE_DRIVER: driver,
@@ -247,7 +297,6 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
       FIRESTORE_DATABASE_ID: '(default)',
     });
     let authed = true;
-    fixture.runtime.mockResolvedValue(service);
     fixture.owner.mockImplementation(async () => authed);
     fixture.requireOwner.mockImplementation(async () => {
       if (!authed) throw new Error('Sign in first.');
@@ -275,7 +324,7 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
       return GET(new Request(callback, { headers: { cookie: cookieOf(begin) } }));
     };
     const signIn = async () => {
-      const invitation = new URL((await service.ownerSettings()).invitation ?? '');
+      const invitation = new URL((await ownerSettings()).invitation ?? '');
       const token = invitation.searchParams.get('invite') ?? '';
       const response = await finish('begin', token);
       expect(response.status).toBe(303);
@@ -290,24 +339,35 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
         ),
       );
     const baseline = await sideEffects();
-    expect(await (await ownerCall('count')).json()).toEqual({ state: 'unavailable' });
+    setRuntime({ GOOGLE_HOUSEHOLD_MAIL_PREVIEW_ENABLED: 'false' });
+    expect((await ownerCall('count')).status).toBe(404);
+    expect(await ownerPanel()).toBe('');
+    expect(await repository.read(ownerId)).toBeNull();
     expect(calls).toEqual([]);
-    await expect(
-      recoverHouseholdMail(
-        {
-          ...recoveryConfig(initialEpoch),
-          ASSISTANT_RELEASE_WRITES_PAUSED: false,
-        },
-        ownerId,
-      ),
-    ).rejects.toThrow(/keep ingress paused/i);
-    await expect(recoverHouseholdMail(recoveryConfig(initialEpoch), ownerId)).resolves.toEqual({
-      confirmed: true,
-    });
-    await expect(recoverHouseholdMail(recoveryConfig(initialEpoch), ownerId)).rejects.toThrow(
-      /fresh mail epoch/i,
-    );
 
+    setRuntime({ GOOGLE_HOUSEHOLD_MAIL_PREVIEW_ENABLED: 'true' });
+    for (const authMode of ['disabled', 'dev-bypass']) {
+      fixture.authMode = authMode;
+      expect((await ownerCall('count')).status).toBe(404);
+      expect(await ownerPanel()).toBe('');
+    }
+    fixture.authMode = 'passkey';
+    setRuntime({ ASSISTANT_RELEASE_WRITES_PAUSED: 'true' });
+    expect((await ownerCall('count')).status).toBe(404);
+    setRuntime({ ASSISTANT_RELEASE_WRITES_PAUSED: 'false' });
+    setRuntime({
+      GOOGLE_HOUSEHOLD_MAIL_OAUTH_CALLBACK_URL:
+        'https://other.example.test/api/household-mail-sharing',
+    });
+    expect((await ownerCall('count')).status).toBe(404);
+    setRuntime({
+      GOOGLE_HOUSEHOLD_MAIL_OAUTH_CALLBACK_URL: url,
+      AUTH_GOOGLE_ID: 'mock-mail-client',
+    });
+    expect((await ownerCall('count')).status).toBe(404);
+    setRuntime({ AUTH_GOOGLE_ID: '' });
+    const staleRuntime = await householdMailRuntime();
+    expect(staleRuntime).not.toBeNull();
     expect(await (await ownerCall('count')).json()).toEqual({ state: 'off' });
     expect(await ownerPanel()).toContain('Household mail sharing is off.');
     expect(calls).toEqual([]);
@@ -315,8 +375,12 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
     await expect(invite(adult)).rejects.toThrow('Sign in first.');
     authed = true;
     await invite(adult);
+    expect(await repository.read(ownerId)).toMatchObject({
+      epoch: initialEpoch,
+      participant: null,
+    });
     const expired =
-      new URL((await service.ownerSettings()).invitation ?? '').searchParams.get('invite') ?? '';
+      new URL((await ownerSettings()).invitation ?? '').searchParams.get('invite') ?? '';
     clock += 24 * 3600_000;
     expect((await POST(request({ action: 'begin', invite: expired }))).status).toBe(409);
     await invite(adult);
@@ -371,7 +435,7 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
 
     await invite(replacement);
     const nextInvitation =
-      new URL((await service.ownerSettings()).invitation ?? '').searchParams.get('invite') ?? '';
+      new URL((await ownerSettings()).invitation ?? '').searchParams.get('invite') ?? '';
     expect((await finish('begin', nextInvitation)).status).toBe(400);
     expect((await (await ownerCall('count')).json()).state).toBe('active');
     user = replacement;
@@ -456,13 +520,20 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
     await restoreRow(prior);
     expect(await repository.read(ownerId)).toEqual(prior);
     const restoredEpoch = randomUUID();
-    service = serviceFor(restoredEpoch);
-    fixture.runtime.mockResolvedValue(service);
+    setRuntime({ GOOGLE_HOUSEHOLD_MAIL_EPOCH: restoredEpoch });
     expect(await (await ownerCall('count')).json()).toEqual({ state: 'unavailable' });
     expect(calls).toEqual([]);
+    await expect(recoverHouseholdMail(recoveryConfig(restoredEpoch), ownerId)).rejects.toThrow(
+      /keep ingress paused/i,
+    );
+    setRuntime({ NODE_ENV: 'test' });
     await expect(recoverHouseholdMail(recoveryConfig(restoredEpoch), ownerId)).resolves.toEqual({
       confirmed: true,
     });
+    await expect(recoverHouseholdMail(recoveryConfig(restoredEpoch), ownerId)).rejects.toThrow(
+      /fresh mail epoch/i,
+    );
+    setRuntime({ NODE_ENV: 'production' });
     expect(await repository.read(ownerId)).toMatchObject({
       epoch: restoredEpoch,
       invitation: null,
@@ -473,7 +544,7 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
     expect(await (await ownerCall('permission', active.reference)).json()).toEqual({
       state: 'unavailable',
     });
-    expect(await await serviceFor(initialEpoch).count()).toEqual({ state: 'unavailable' });
+    expect(await staleRuntime?.count()).toEqual({ state: 'unavailable' });
     expect((await GET(new Request(url, { headers: { cookie: newSession } }))).status).toBe(401);
     expect(calls).toEqual([]);
     expect(await sideEffects()).toEqual(baseline);
@@ -481,7 +552,7 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
   }
 
   it.skipIf(!enabled)(
-    'enforces independent Settings consent before metadata and discards stale data',
+    'runs installed Settings with independent consent, private readback and withdrawal',
     async () => {
       if (driver === 'firestore') return runJourney();
       const installation = await createIsolatedTestDatabase();

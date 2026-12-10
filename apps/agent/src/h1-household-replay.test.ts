@@ -24,6 +24,7 @@ import {
   DAILY_BRIEFING,
   GOOGLE_CALENDAR_READ_SCOPE,
   hasEveningCommitmentCheck,
+  leaveTripMomentKey,
   type Records,
   readBriefingWatchdogRecord,
   TOMORROW_CHECK_SCHEDULE,
@@ -34,6 +35,7 @@ import { eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
 import { decodeRecord, encodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import { approvedTripFixture } from './approved-trip.fixture.js';
 import { type AgentDeps, composeFirestoreAgent, composePostgresAgent } from './deps.js';
 import { runFirestoreSweep } from './firestore-sweep.js';
 import {
@@ -42,6 +44,7 @@ import {
   householdTimingTicks as ticks,
 } from './h1-household-replay-cases.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+import { configuredLeaveTripWake } from './leave-trip-wake.js';
 import { runPostgresSweep } from './postgres-sweep.js';
 import { type ReplayTick, scoreReplayCase } from './proactive-replay-score.js';
 import { executeAgentTask } from './task-runner.js';
@@ -231,7 +234,7 @@ async function exercise(driver: Driver, scenario: Scenario) {
     const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
     for (const [key, value] of Object.entries({
       PERSISTENCE_DRIVER: driver,
-      QUEUE_DRIVER: 'inert',
+      QUEUE_DRIVER: 'local',
       ASSISTANT_MODULES: 'calendar,push',
       METADATA_SERVER_DETECTION: 'none',
       OWNER_EMAIL: ownerEmail,
@@ -243,6 +246,7 @@ async function exercise(driver: Driver, scenario: Scenario) {
       GOOGLE_CALENDAR_OAUTH_CALLBACK_URL:
         'https://assistant.example.test/api/oauth/google-calendar/callback',
       GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED: 'true',
+      PROACTIVE_LEAVE_TRIPS_ENABLED: 'true',
       GOOGLE_HOUSEHOLD_CONSENT_PREVIEW_ENABLED: 'true',
       MCP_ENC_KEY: secret,
       MAPKIT_TEAM_ID: 'fixture-team',
@@ -312,6 +316,22 @@ async function exercise(driver: Driver, scenario: Scenario) {
       if (url.hostname === 'maps-api.apple.com') {
         if (url.pathname.endsWith('/token'))
           return Response.json({ accessToken: 'synthetic-maps', expiresInSeconds: 3600 });
+        if (url.pathname === '/v1/geocode') {
+          const address = url.searchParams.get('q');
+          const from = address === routeInput.origin;
+          expect([routeInput.origin, routeInput.destination]).toContain(address);
+          return Response.json({
+            results: [
+              {
+                formattedAddressLines: [address],
+                structuredAddress: { subThoroughfare: '10', thoroughfare: 'Fixture Road' },
+                coordinate: from
+                  ? { latitude: 42.1, longitude: -103.1 }
+                  : { latitude: 42.2, longitude: -102.8 },
+              },
+            ],
+          });
+        }
         expect(url.pathname).toBe('/v1/directions');
         mapReads.push({
           at: now,
@@ -319,8 +339,10 @@ async function exercise(driver: Driver, scenario: Scenario) {
           destination: url.searchParams.get('destination'),
         });
         if (
-          url.searchParams.get('origin') !== routeInput.origin ||
-          url.searchParams.get('destination') !== routeInput.destination
+          ![routeInput.origin, '42.1,-103.1'].includes(url.searchParams.get('origin') ?? '') ||
+          ![routeInput.destination, '42.2,-102.8'].includes(
+            url.searchParams.get('destination') ?? '',
+          )
         ) {
           return Response.json({}, { status: 404 });
         }
@@ -466,6 +488,21 @@ async function exercise(driver: Driver, scenario: Scenario) {
             (item.location ?? '') === (('location' in source && source.location) || ''),
         ),
       ) && !selected.some((item) => item.calendarId === decoyId);
+
+    let expectedTripKey: string | undefined;
+    if (scenario !== 'S06') {
+      const approve = await approvedTripFixture(worker, ownerId).prepare({
+        calendarId: familyId,
+        eventId: scenario === 'S07' ? 'school-conference' : 'specialist',
+        start: routeInput.arriveBy,
+        zone,
+        origin: routeInput.origin,
+        originLabel: routeInput.origin,
+        venue: routeInput.destination,
+        address: routeInput.destination,
+      });
+      expectedTripKey = leaveTripMomentKey(ownerId, (await approve(now)).plan);
+    }
 
     let routeCalibration: unknown = null;
     if (scenario !== 'S06') {
@@ -714,9 +751,19 @@ async function exercise(driver: Driver, scenario: Scenario) {
 
     if (scenario === 'S07') {
       await scheduler.setOwnerEnabled(ownerId, schedule.id, false);
-      const early = await sweepTick(date(1, 14, 4));
-      const due = await sweepTick(date(1, 14, 5));
-      const retry = await sweepTick(date(1, 14, 5));
+      const wake = configuredLeaveTripWake(worker);
+      if (!wake) throw new Error('Ordinary leave-trip wake unavailable');
+      const beforeEarly = await snapshot();
+      clock(date(1, 14, 4));
+      await wake();
+      const early = { ...(await sweepTick(date(1, 14, 4))), before: beforeEarly };
+      const beforeDeparture = await snapshot();
+      clock(date(1, 14, 5));
+      await wake();
+      const due = { ...(await sweepTick(date(1, 14, 5))), before: beforeDeparture };
+      const beforeRetry = await snapshot();
+      await wake();
+      const retry = { ...(await sweepTick(date(1, 14, 5))), before: beforeRetry };
       sweeps.push(early, due, retry);
       samples.push(
         observed(ticks.earlyDeparture, reasons.earlyDeparture, delta(early.before, early.after)),
@@ -724,7 +771,6 @@ async function exercise(driver: Driver, scenario: Scenario) {
       const departure = delta(due.before, due.after);
       const interrupt = observed(ticks.departure, null, departure);
       for (const row of departure.ledger.filter(({ kind }) => kind === 'leave-by')) {
-        const summary = JSON.stringify(row);
         const card = departure.messages.find((message) =>
           JSON.stringify(message.parts).includes(row.momentKey),
         );
@@ -733,7 +779,7 @@ async function exercise(driver: Driver, scenario: Scenario) {
           kind: 'leave-by',
           exactSource:
             calendarSourcesReopened &&
-            [summary, JSON.stringify(card)].join(' ').includes('school-conference'),
+            Boolean(expectedTripKey && row.momentKey === expectedTripKey),
           elapsedMinutes: (+row.deliveredAt - +due.at) / 60_000,
           durableCard: Boolean(card),
           durablePushAcknowledged: interrupt.pushAcknowledged,

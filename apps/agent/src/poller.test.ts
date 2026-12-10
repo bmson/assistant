@@ -20,6 +20,7 @@ const configureLeaveTrip = vi.hoisted(() => vi.fn<() => (() => Promise<void>) | 
 vi.mock('@assistant/db', async (original) => ({
   ...(await original<typeof import('@assistant/db')>()),
   resumePostgresBudgetWakes: vi.fn(async () => []),
+  createPostgresWeeklySignalCollection: () => ({ prune: async () => 0 }),
 }));
 vi.mock('@assistant/core', () => ({
   findDueTasks,
@@ -52,7 +53,7 @@ const { runPostgresSweep } = await import('./postgres-sweep.js');
 
 /** Just enough of AgentDeps for the loop; everything it touches is mocked. */
 const deps = {
-  config: { PERSISTENCE_DRIVER: 'postgres' as const },
+  config: { PERSISTENCE_DRIVER: 'postgres', QUEUE_DRIVER: 'local' },
   db: {},
   router: {},
   registry: {} as never,
@@ -264,6 +265,19 @@ describe('startPoller', () => {
       failedSteps: ['getAgent'],
       skippedSteps: ['repairMissionReports', 'runDueSchedules', 'emitBudgetNotices'],
     });
+  });
+
+  it('recovers a saved leave-trip wake through the hosted sweep only', async () => {
+    const wake = vi.fn(async () => {});
+    configureLeaveTrip.mockReturnValue(wake);
+    await runPostgresSweep(deps);
+    expect(wake).not.toHaveBeenCalled();
+    await runPostgresSweep({
+      config: { PERSISTENCE_DRIVER: 'postgres', QUEUE_DRIVER: 'cloudtasks' },
+      db: {},
+      modules: { sweepSteps: [] },
+    } as never);
+    expect(wake).toHaveBeenCalledTimes(1);
   });
 
   it('returns the same failure receipt to HTTP callers and continues the queue backstop', async () => {

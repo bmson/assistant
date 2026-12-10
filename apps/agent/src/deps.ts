@@ -664,7 +664,8 @@ export function policyGatedOutOfBand(
       if (
         input.purpose === 'answer-ready' ||
         input.purpose === 'watchdog-outage' ||
-        input.purpose === 'health-canary'
+        input.purpose === 'health-canary' ||
+        input.purpose === 'leave-by'
       )
         return inner.notifyOwner(input);
       const decision = await evaluateOutOfBandPing(policy, await owner(), {

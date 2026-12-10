@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
-import { executeTask, runDueSchedules } from '@assistant/core';
+import { executeTask, resolveApproval, runDueSchedules } from '@assistant/core';
+import {
+  currentInvitationRsvpDraft,
+  readInvitationRsvp,
+  requestInvitationRsvp,
+} from '@assistant/core/workflow/invitation-rsvp';
 import { extractOwnerIntent } from '@assistant/core/workflow/owner-intent';
 import {
   agents,
@@ -31,10 +36,13 @@ import {
   briefingCursorName,
   DAILY_BRIEFING,
   emailIngestReadable,
+  invitationRsvpEventId,
   notificationLeg,
   type Records,
+  savedInvitationRsvpAnchor,
   scheduledBriefingIdentity,
 } from '@assistant/persistence';
+import { ToolDispatcher } from '@assistant/tools/dispatcher';
 import { GoogleClient } from '@assistant/tools/modules/google';
 import { ToolRegistry } from '@assistant/tools/registry';
 import { eq } from 'drizzle-orm';
@@ -42,10 +50,12 @@ import { expect, it, vi } from 'vitest';
 import { decodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import {
+  checkCurrentInvitationResponse,
   type EmailSyncDeps,
   processMessage,
 } from '../../../packages/modules/src/google/email-sync.js';
 import { googleModule } from '../../../packages/modules/src/google/module.js';
+import { registerGmailTools } from '../../../packages/tools/src/google/gmail.js';
 import { buildDeps, composeFirestoreAgent } from './deps.js';
 import { executorDeps } from './executor-deps.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
@@ -61,6 +71,7 @@ const declinedAt = new Date('2026-11-18T17:00:00.000Z');
 const observedDeclineAt = new Date('2026-11-18T18:00:00.000Z');
 const pendingQuote = 'We are still awaiting your RSVP.';
 const party = 'Fixture winter party';
+const providerRsvpURL = 'https://calendar.google.com/calendar/event?eid=synthetic-event-18';
 const observer = {
   key: 'google.direct-email-routing',
   version: 1,
@@ -120,9 +131,13 @@ const savedCards = (parts: unknown): SavedCard[] =>
     : [];
 
 for (const driver of ['postgres', 'firestore'] as const) {
-  it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
-    `replays the pending party invitation at 48 hours on ${driver}`,
-    async () => {
+  it
+    .skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)
+    .each(['frozen', 'email reply', 'provider link'] as const)(
+    `replays the %s pending party invitation at 48 hours on ${driver}`,
+    async (scenario) => {
+      const emailReply = scenario === 'email reply';
+      const providerLink = scenario === 'provider link';
       let now = receivedAt;
       const sql = driver === 'postgres' ? await createIsolatedTestDatabase() : null;
       const store = driver === 'firestore' ? emulatorStore(() => now) : null;
@@ -212,7 +227,31 @@ for (const driver of ['postgres', 'firestore'] as const) {
           inbox.set(id, row);
           return row;
         };
-        const pending = add('s18-pending', party, invitation('WINTER-18', party));
+        const emailReplyProof = '\nPlease RSVP by replying to this email.';
+        const pending = add(
+          's18-pending',
+          party,
+          invitation('WINTER-18', party) +
+            (emailReply
+              ? emailReplyProof
+              : providerLink
+                ? `\nPlease RSVP at ${providerRsvpURL}`
+                : ''),
+        );
+        const forRejection = emailReply
+          ? add(
+              's18-rejection',
+              'Fixture second party',
+              invitation('REJECTION-18', 'Fixture second party') + emailReplyProof,
+            )
+          : null;
+        const forRevocation = emailReply
+          ? add(
+              's18-revocation',
+              'Fixture third party',
+              invitation('REVOCATION-18', 'Fixture third party') + emailReplyProof,
+            )
+          : null;
         const answered = add(
           's18-companion',
           'Fixture lantern party',
@@ -249,11 +288,44 @@ for (const driver of ['postgres', 'firestore'] as const) {
           },
         });
         const outbound = vi.fn();
+        let permitInertMail = false;
+        const sent = vi.fn((request: RequestInit) => {
+          const { raw, threadId } = JSON.parse(String(request.body)) as {
+            raw: string;
+            threadId: string;
+          };
+          expect(threadId).toBe(pending.threadId);
+          const text = Buffer.from(raw, 'base64url').toString('utf8');
+          expect(text.toLowerCase()).toContain(ownerEmail);
+          expect(text.toLowerCase()).toContain(organizer);
+          expect(text).toContain(`In-Reply-To: ${pending.rfc}`);
+          expect(text).toContain('Content-Type: text/plain; charset=UTF-8');
+          expect(text).toContain('Content-Transfer-Encoding: base64');
+          const wireBody = text.split('\r\n\r\n').at(1);
+          const body = wireBody && Buffer.from(wireBody, 'base64').toString('utf8');
+          expect(body).toBe('RSVP for WINTER-18: declined.\n\n> Event ID: WINTER-18');
+          if (!body) throw new Error('Missing approved reply body');
+          const reply = add(threadId, pending.subject, body, {
+            sent: true,
+            from: ownerEmail,
+            to: organizer,
+            replyTo: pending.rfc,
+            at: new Date(now.getTime() - 1),
+          });
+          return { id: reply.id, threadId };
+        });
         const provider = vi.fn(async (path: string, init?: RequestInit) => {
           const { pathname } = new URL(path);
           if (init?.method && init.method !== 'GET') {
             outbound(pathname, init.method);
-            throw new Error('The synthetic provider permits reads only');
+            if (
+              emailReply &&
+              permitInertMail &&
+              pathname.endsWith('/messages/send') &&
+              init.method === 'POST'
+            )
+              return sent(init);
+            throw new Error('The synthetic provider permits no other writes');
           }
           if (pathname.endsWith('/profile')) return { emailAddress: ownerEmail };
           const threadId = /\/threads\/([^/]+)$/.exec(pathname)?.[1];
@@ -274,6 +346,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           persistence,
           config: {
             ...agent.config,
+            ...(emailReply || providerLink ? { ASSISTANT_EMAIL: ownerEmail } : {}),
             EMAIL_INGEST_MODE: 'direct',
             GMAIL_SYNC_ENABLED: 'true',
             ASSISTANT_MODULES: ['google'],
@@ -333,7 +406,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
           });
           return { row, message };
         };
-        for (const mail of [pending, answered, decoy]) {
+        for (const mail of [
+          pending,
+          answered,
+          decoy,
+          ...(forRejection ? [forRejection] : []),
+          ...(forRevocation ? [forRevocation] : []),
+        ]) {
           expect(await processMessage(admission, ownerId, ownerEmail, known, mail.id)).toBe(
             'triaged',
           );
@@ -564,7 +643,16 @@ for (const driver of ['postgres', 'firestore'] as const) {
           ...(Array.isArray(card.actions) ? card.actions : []),
           ...(Array.isArray(card.spec?.actions) ? card.spec.actions : []),
         ]);
-        // A source link or generic Open action cannot submit the owner's RSVP.
+        // The briefing renderer supports source links only. An “Open source
+        // message” link and a generic generated prompt cannot submit an RSVP.
+        // Stop if the saved contract changes so action support can be exercised
+        // through its actual entry point instead of awarding guessed credit.
+        expect(rawActions).toEqual([]);
+        if (!emailReply && !providerLink && current) {
+          expect(
+            notices.every((message) => !savedInvitationRsvpAnchor(message.parts, current.id)),
+          ).toBe(true);
+        }
         const rsvpActionAvailable = rawActions.some((action) => {
           if (typeof action !== 'object' || action === null) return false;
           const record = action as Record<string, unknown>;
@@ -604,6 +692,226 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(restarted.emailSync).toBeDefined();
         expect(await readMail(pending, restarted.emailSync)).toEqual(source);
         expect(outbound).not.toHaveBeenCalled();
+
+        if (providerLink) {
+          const delivery = notices.find((message) => message.id === published?.messageId);
+          if (!delivery || !current) throw new Error('Missing saved provider invitation');
+          const scope = {
+            conversationId: delivery.conversationId,
+            messageId: delivery.id,
+            signalId: current.id,
+          };
+          expect(savedInvitationRsvpAnchor(delivery.parts, current.id)).toMatchObject({
+            channel: 'provider',
+            providerRsvpURL,
+          });
+          const readback = await readInvitationRsvp(restarted, ownerId, scope, false);
+          expect(readback).toMatchObject({ status: 'provider_available', providerRsvpURL });
+          expect(
+            await requestInvitationRsvp(restarted, ownerId, { scope, choice: 'declined' }, now),
+          ).toEqual(readback);
+          expect(afterApproval.pending).toEqual(beforeApproval.pending);
+          expect(outbound).not.toHaveBeenCalled();
+          const changedText = pending.body.replace('synthetic-event-18', 'synthetic-event-19');
+          if (sql) {
+            await sql.db
+              .update(messages)
+              .set({ text: changedText })
+              .where(eq(messages.id, source.message.id));
+          } else {
+            await store?.doc('messages', source.message.id).update({ text: changedText });
+          }
+          expect(await readInvitationRsvp(restarted, ownerId, scope)).toMatchObject({
+            status: 'unavailable',
+          });
+          return;
+        }
+
+        if (emailReply) {
+          expect(current).toBeDefined();
+          const rejected = await readInvitation('REJECTION-18');
+          const delivery = notices.find((message) => message.id === published?.messageId);
+          if (!delivery || !current || !rejected || !forRejection)
+            throw new Error('Missing companion deliveries');
+          expect(savedInvitationRsvpAnchor(delivery.parts, current.id)?.threadId).toBe(
+            pending.threadId,
+          );
+          expect(savedInvitationRsvpAnchor(delivery.parts, rejected.id)?.threadId).toBe(
+            forRejection.threadId,
+          );
+          expect(
+            await readInvitationRsvp(restarted, randomUUID(), {
+              conversationId: delivery.conversationId,
+              messageId: delivery.id,
+              signalId: current.id,
+            }),
+          ).toBeNull();
+          expect(beforeApproval.pending).toEqual(afterApproval.pending);
+          expect(inertDispatcher).not.toHaveBeenCalled();
+          expect(phone).not.toHaveBeenCalled();
+
+          // The action worker has one mail registry and no Calendar credentials or tools.
+          const registry = new ToolRegistry();
+          const reconciled = vi.fn((input: Parameters<typeof checkCurrentInvitationResponse>[1]) =>
+            checkCurrentInvitationResponse(
+              {
+                config: admission.config,
+                persistence: restarted,
+                googleClient: admission.googleClient,
+              },
+              input,
+            ),
+          );
+          registerGmailTools(registry, {
+            botEmail: ownerEmail,
+            botName: 'Synthetic owner',
+            client: { configured: () => true, api: provider } as unknown as GoogleClient,
+            invitationRsvpEnabled: () => true,
+            invitationResponse: reconciled,
+          });
+          expect(registry.get('gmail.send')).toBeDefined();
+          expect(registry.get('calendar.respond_to_event')).toBeUndefined();
+          const dispatcher = new ToolDispatcher(
+            sql?.db ?? agent.db,
+            registry,
+            restarted.toolExecution,
+            restarted.costs,
+            restarted.approvals,
+            restarted.approvalPolicies,
+          );
+          const actionDeps = { ...executorDeps(runDeps(restarted), () => now), dispatcher };
+          const choose = async (signalId: string) => {
+            const scope = {
+              conversationId: delivery.conversationId,
+              messageId: delivery.id,
+              signalId,
+            };
+            const choice = { scope, choice: 'declined' } as const;
+            expect(await readInvitationRsvp(restarted, ownerId, scope)).toMatchObject({
+              status: 'available',
+              mailbox: ownerEmail,
+              organizer,
+            });
+            expect(await readInvitationRsvp(restarted, ownerId, scope, false)).toMatchObject({
+              status: 'unavailable',
+            });
+            expect(await currentInvitationRsvpDraft(restarted, ownerId, choice, now)).toMatchObject(
+              {
+                source: { mailbox: ownerEmail, organizer },
+              },
+            );
+            expect(await requestInvitationRsvp(restarted, ownerId, choice, now)).toMatchObject({
+              status: 'preparing',
+              choice: 'declined',
+            });
+            const eventId = invitationRsvpEventId(ownerId, scope);
+            const task = await restarted.tasks.findOwnerTaskByExternalEvent?.(ownerId, eventId);
+            if (!task) throw new Error('Missing RSVP task');
+            expect(await executeTask(actionDeps, task.id)).toMatchObject({ outcome: 'parked' });
+            const state = await readInvitationRsvp(restarted, ownerId, scope);
+            expect(state).toMatchObject({
+              status: 'approval_pending',
+              approval: { status: 'pending' },
+            });
+            if (!state || !('approval' in state) || !state.approval)
+              throw new Error('Missing approval');
+            expect(await requestInvitationRsvp(restarted, ownerId, choice, now)).toEqual(state);
+            return { taskId: task.id, approvalId: state.approval.id, scope, choice };
+          };
+
+          const rejection = await choose(rejected.id);
+          expect(
+            (
+              await resolveApproval(restarted.approvals, {
+                approvalId: rejection.approvalId,
+                expectedAgentId: ownerId,
+                decision: 'denied',
+                via: 'web',
+              })
+            ).ok,
+          ).toBe(true);
+          expect(await executeTask(actionDeps, rejection.taskId)).toMatchObject({
+            outcome: 'done',
+          });
+          expect(await readInvitationRsvp(restarted, ownerId, rejection.scope)).toMatchObject({
+            status: 'not_approved',
+            receipt: null,
+          });
+          expect(await readInvitation('REJECTION-18')).toEqual(rejected);
+          expect(sent).not.toHaveBeenCalled();
+
+          const revocable = await readInvitation('REVOCATION-18');
+          if (!revocable || !forRevocation) throw new Error('Missing revocable invitation');
+          const revocation = await choose(revocable.id);
+          expect(
+            (
+              await resolveApproval(restarted.approvals, {
+                approvalId: revocation.approvalId,
+                expectedAgentId: ownerId,
+                decision: 'approved',
+                via: 'web',
+              })
+            ).ok,
+          ).toBe(true);
+          const revokedMail = await readMail(forRevocation);
+          if (sql) await sql.db.delete(messages).where(eq(messages.id, revokedMail.message.id));
+          else await store?.doc('messages', revokedMail.message.id).delete();
+          expect(
+            await currentInvitationRsvpDraft(restarted, ownerId, revocation.choice, now),
+          ).toBeNull();
+          expect(await executeTask(actionDeps, revocation.taskId)).toMatchObject({
+            outcome: 'needs_attention',
+          });
+          expect(outbound).not.toHaveBeenCalled();
+
+          const accepted = await choose(current.id);
+          expect(outbound).not.toHaveBeenCalled();
+          expect(
+            (
+              await resolveApproval(restarted.approvals, {
+                approvalId: accepted.approvalId,
+                expectedAgentId: ownerId,
+                decision: 'approved',
+                via: 'web',
+              })
+            ).ok,
+          ).toBe(true);
+          permitInertMail = true;
+          setClock(new Date(now.getTime() + 1000));
+          expect(await executeTask(actionDeps, accepted.taskId)).toMatchObject({ outcome: 'done' });
+          expect(reconciled).toHaveBeenCalledTimes(1);
+          expect(await reconciled.mock.results[0]?.value).toMatchObject({
+            responseStatus: 'declined',
+          });
+          const reopened = persistenceFor();
+          if (!reopened) throw new Error('Missing reopened stores');
+          const readback = await readInvitationRsvp(reopened, ownerId, accepted.scope);
+          expect(readback).toMatchObject({
+            status: 'declined',
+            choice: 'declined',
+            mailbox: ownerEmail,
+            organizer,
+            threadId: pending.threadId,
+            approval: { id: accepted.approvalId, status: 'approved' },
+            receipt: { messageId: expect.any(String), threadId: pending.threadId },
+          });
+          expect(await requestInvitationRsvp(reopened, ownerId, accepted.choice, now)).toEqual(
+            readback,
+          );
+          expect(await executeTask(actionDeps, accepted.taskId)).toMatchObject({
+            outcome: 'not_claimable',
+          });
+          expect(await readInvitation('WINTER-18')).toMatchObject({
+            responseStatus: 'declined',
+            reply: { inReplyTo: pending.rfc },
+          });
+          expect(sent).toHaveBeenCalledTimes(1);
+          expect(outbound).toHaveBeenCalledExactlyOnceWith(
+            '/gmail/v1/users/me/messages/send',
+            'POST',
+          );
+          return;
+        }
 
         const closedTargets = pendingRows.filter(
           ({ wording, item }) =>

@@ -453,7 +453,9 @@ export async function runCodeJobPhase(
       summary = await runEveningLookAhead(
         {
           calendarReader: deps.eveningCalendarReader,
+          householdTravelReader: deps.householdTravelReviewReader,
           schoolCalendarReader: deps.eveningSchoolCalendarReader,
+          schoolWeekReader: deps.eveningSchoolWeekReader,
           deliveryReader,
           composed:
             useBuiltInJob && scheduleReader
@@ -545,6 +547,7 @@ export async function runCodeJobPhase(
         outdoorCalendarReader: deps.outdoorCalendarReader,
         outdoorVenue: deps.outdoorVenue,
         householdCalendarLink: deps.householdCalendarLink,
+        householdTravelReviewReader: deps.householdTravelReviewReader,
         calendarEventReader: deps.calendarEventReader,
         observeCalendarDigest: deps.observeCalendarDigest,
         emailThreadReader: deps.emailThreadReader,
