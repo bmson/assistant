@@ -15,7 +15,11 @@ import type {
   RecoverableDirectIngest,
 } from '@assistant/persistence';
 import {
+  activeAppointmentCommitmentId,
   admittedSchoolDeadlineDate,
+  appointmentCommitmentObservation,
+  bindGiftArrivalContact,
+  committedEmailImportance,
   emailBookingKey,
   emailBookingObservationIsNewer,
   emailBookingOccurrenceId,
@@ -23,25 +27,35 @@ import {
   emailObserverDeliveryKey,
   emailObserverSourceId,
   emailObserverWorkId,
+  emailReplyCommitmentPrefix,
+  emailReplyScanAfter,
+  emailReplyScanCheckpoint,
+  encodeEmailReplyScanAfter,
   invitationProviderSource,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
   notificationDashboardMessageId,
+  openEmailReplyCommitment,
   parseSignal,
+  planAppointmentCommitment,
   planDeliveryAdmission,
   planInvitationAdmission,
   planInvitationResponse,
   planSchoolDeadlineAdmission,
   prepareDeliverySignal,
+  prepareGiftArrivalEvidence,
   prepareInvitationObservation,
   prepareRenewalSignal,
   prepareSchoolDeadline,
+  readEmailReplyBinding,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
+  sentReplyResolution,
 } from '@assistant/persistence';
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, not, or, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { emailIngestReadableSql } from './email-ingest-readiness.js';
+import { findPostgresGiftContact } from './gift-arrival-source.js';
 import {
   lockPostgresPrivacyObservationFence,
   postgresPrivacyObservationFence,
@@ -49,6 +63,7 @@ import {
 import {
   agents,
   channelBindings,
+  commitments,
   contacts,
   conversations,
   emailBookingOccurrences,
@@ -57,6 +72,7 @@ import {
   emailObserverSources,
   emailObserverWork,
   gmailSyncState,
+  maintenanceCursors,
   messages,
   notificationOutbox,
   signals,
@@ -189,6 +205,130 @@ export function createPostgresEmailSyncRepository(
     claimSecurityAttention: securityIncidents.claimAttention,
     completeSecurityAttention: securityIncidents.completeAttention,
     decideSecurityIncident: securityIncidents.decide,
+    async listLinkedEmailReplies(scope, limit) {
+      const { agentId, mailbox } = scope;
+      if (ownerAgentId && agentId !== ownerAgentId)
+        return { bindings: [], after: null, nextAfter: null };
+      const [checkpoint] = await db
+        .select({ cursor: maintenanceCursors.cursor })
+        .from(maintenanceCursors)
+        .where(eq(maintenanceCursors.name, emailReplyScanCheckpoint(scope)));
+      const after = emailReplyScanAfter(checkpoint?.cursor, scope);
+      const rows = await db
+        .select({ row: commitments, source: emailIngest })
+        .from(commitments)
+        .innerJoin(messages, eq(messages.id, commitments.sourceMessageId))
+        .innerJoin(
+          emailIngest,
+          and(
+            eq(emailIngest.channelMessageId, messages.channelMessageId),
+            eq(emailIngest.agentId, commitments.agentId),
+          ),
+        )
+        .where(
+          and(
+            eq(commitments.agentId, agentId),
+            eq(emailIngest.mailbox, mailbox),
+            inArray(commitments.status, ['open', 'snoozed', 'stale']),
+            after
+              ? gt(commitments.sourceOccurrenceKey, after)
+              : gte(commitments.sourceOccurrenceKey, emailReplyCommitmentPrefix),
+            lt(commitments.sourceOccurrenceKey, `${emailReplyCommitmentPrefix}g`),
+          ),
+        )
+        .orderBy(asc(commitments.sourceOccurrenceKey))
+        .limit(limit);
+      return {
+        bindings: rows.flatMap(({ row, source }) => {
+          const binding = readEmailReplyBinding(source, row);
+          return binding ? [binding] : [];
+        }),
+        after,
+        nextAfter: rows.length === limit ? (rows.at(-1)?.row.sourceOccurrenceKey ?? null) : null,
+      };
+    },
+    async saveLinkedEmailReplyScan(scope, after, lease) {
+      const { agentId, mailbox, expectedPrivacyGeneration } = scope;
+      if (ownerAgentId && agentId !== ownerAgentId) return;
+      await lease.assertCurrent();
+      await db.transaction(async (tx) => {
+        const fence = await lockPostgresPrivacyObservationFence(tx as unknown as Db, agentId);
+        if (fence !== expectedPrivacyGeneration) return;
+        const [owner] = await tx
+          .select({ email: agents.email })
+          .from(agents)
+          .where(eq(agents.id, agentId));
+        if (owner?.email.toLowerCase() !== mailbox) return;
+        const now = new Date();
+        const [current] = await tx
+          .select({ mailbox: gmailSyncState.mailbox })
+          .from(gmailSyncState)
+          .where(
+            and(
+              eq(gmailSyncState.mailbox, owner.email),
+              eq(gmailSyncState.leaseHolder, lease.holder),
+              eq(gmailSyncState.leaseGeneration, lease.generation),
+              gt(gmailSyncState.leaseExpiresAt, now),
+            ),
+          )
+          .for('update');
+        if (!current) throw new Error('Gmail sync lease is no longer current');
+        const name = emailReplyScanCheckpoint(scope);
+        const cursor = encodeEmailReplyScanAfter(after, scope);
+        await tx
+          .insert(maintenanceCursors)
+          .values({ name, cursor, updatedAt: now })
+          .onConflictDoUpdate({ target: maintenanceCursors.name, set: { cursor, updatedAt: now } });
+      });
+    },
+    async settleSentReply(input) {
+      const { agentId, mailbox, commitmentId, originalProviderId } = input.binding;
+      if (ownerAgentId && agentId !== ownerAgentId) return false;
+      return db.transaction(async (tx) => {
+        const fence = await lockPostgresPrivacyObservationFence(tx as unknown as Db, agentId);
+        if (fence !== input.expectedPrivacyGeneration) return false;
+        const [owner] = await tx
+          .select({ email: agents.email })
+          .from(agents)
+          .where(eq(agents.id, agentId));
+        if (owner?.email.toLowerCase() !== mailbox) return false;
+        const [leaseRow] = await tx
+          .select({ mailbox: gmailSyncState.mailbox })
+          .from(gmailSyncState)
+          .where(
+            and(
+              eq(gmailSyncState.mailbox, mailbox),
+              eq(gmailSyncState.leaseHolder, input.lease.holder),
+              eq(gmailSyncState.leaseGeneration, input.lease.generation),
+              gt(gmailSyncState.leaseExpiresAt, new Date()),
+            ),
+          )
+          .for('update');
+        if (!leaseRow) throw new Error('Gmail sync lease is no longer current');
+        const [source] = await tx
+          .select()
+          .from(emailIngest)
+          .where(
+            and(
+              eq(emailIngest.agentId, agentId),
+              eq(emailIngest.channelMessageId, `gmail:${originalProviderId}`),
+            ),
+          )
+          .for('update');
+        const [row] = await tx
+          .select()
+          .from(commitments)
+          .where(and(eq(commitments.agentId, agentId), eq(commitments.id, commitmentId)))
+          .for('update');
+        if (!isDeepStrictEqual(readEmailReplyBinding(source ?? null, row ?? null), input.binding))
+          return false;
+        await tx
+          .update(commitments)
+          .set(sentReplyResolution(input, new Date()))
+          .where(eq(commitments.id, commitmentId));
+        return true;
+      });
+    },
     async mailbox() {
       const [agent] = await db
         .select({ id: agents.id, name: agents.name, email: agents.email })
@@ -1785,6 +1925,7 @@ export function createPostgresEmailSyncRepository(
           ingestMode: ingest.ingestMode as 'direct' | 'forwarded',
           sourceVerification:
             ingest.ingestMode === 'forwarded' ? 'forwarded_unverified' : 'authenticated',
+          committedImportance: committedEmailImportance(ingest),
           hasExternalOrUnknown: ingest.hasExternalOrUnknown,
         };
       });
@@ -2558,12 +2699,94 @@ export function createPostgresEmailSyncRepository(
                 .where(and(eq(signals.agentId, input.agentId), eq(signals.id, change.close.id)));
           }
         }
+        const giftEvidence =
+          sourceKind === 'message'
+            ? prepareGiftArrivalEvidence(
+                signalSource,
+                sourceText,
+                sourceId,
+                input.giftArrivalOwnerEmail,
+              )
+            : null;
+        if (giftEvidence) {
+          const [owner] = await txDb
+            .select({ email: agents.email })
+            .from(agents)
+            .where(eq(agents.id, input.agentId))
+            .for('share');
+          const contact =
+            owner?.email.toLowerCase() === giftEvidence.mailbox
+              ? await findPostgresGiftContact(txDb, giftEvidence.contactEmail)
+              : null;
+          const gift = contact && bindGiftArrivalContact(giftEvidence, contact.id);
+          if (gift) await txDb.insert(signals).values({ ...gift, record: gift });
+        }
         const renewal =
           sourceKind === 'message'
             ? prepareRenewalSignal(signalSource, sourceText, sourceId)
             : null;
         if (renewal) {
           await txDb.insert(signals).values({ ...renewal, record: renewal });
+        }
+        const appointment = appointmentCommitmentObservation(
+          ingest,
+          input,
+          ingest.emailContentProvenance ?? input.finalizedIngest.emailContentProvenance ?? null,
+        );
+        if (appointment) {
+          const [booking] = await txDb
+            .select()
+            .from(emailBookingOccurrences)
+            .where(eq(emailBookingOccurrences.id, appointment.id))
+            .for('update');
+          const activeId = activeAppointmentCommitmentId(booking ?? null, appointment.id);
+          const [commitment] = activeId
+            ? await txDb
+                .select()
+                .from(commitments)
+                .where(eq(commitments.id, activeId))
+                .for('update')
+            : [];
+          const plan = planAppointmentCommitment(
+            input.agentId,
+            appointment,
+            booking ?? null,
+            commitment ?? null,
+            {
+              id: sourceId,
+              conversationId:
+                input.source.kind === 'message' ? input.source.message.conversationId : null,
+            },
+            new Date(),
+          );
+          if (plan?.close) {
+            await txDb
+              .update(emailBookingOccurrences)
+              .set(plan.booking)
+              .where(eq(emailBookingOccurrences.id, appointment.id));
+            await txDb
+              .update(commitments)
+              .set(plan.close.patch)
+              .where(eq(commitments.id, plan.close.id));
+          } else if (plan?.open) {
+            await txDb.insert(emailBookingOccurrences).values(plan.booking);
+          }
+          if (plan?.open) await txDb.insert(commitments).values(plan.open);
+        }
+        if (
+          input.trackReplyRequest &&
+          sourceKind === 'message' &&
+          input.source.kind === 'message'
+        ) {
+          const reply = openEmailReplyCommitment(
+            ingest,
+            {
+              id: sourceId,
+              conversationId: input.source.message.conversationId,
+            },
+            new Date(),
+          );
+          if (reply) await txDb.insert(commitments).values(reply).onConflictDoNothing();
         }
         const observerIds: string[] = [];
         for (const observer of snapshot) {

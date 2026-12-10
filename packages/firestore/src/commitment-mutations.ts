@@ -1,4 +1,5 @@
 import { createHash, createHash as hashBytes } from 'node:crypto';
+import { commitmentWasRescheduled } from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import { privacyErasureIsActive } from './privacy-erasure.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
@@ -203,6 +204,7 @@ export class FirestoreCommitmentMutationRepository {
       if (
         !closed ||
         !['resolved', 'dismissed'].includes(closed.status) ||
+        commitmentWasRescheduled(closed.resolution) ||
         !(closed.resolvedAt instanceof Date) ||
         !(closed.updatedAt instanceof Date) ||
         closed.updatedAt.getTime() !== expectedUpdatedAt.getTime()

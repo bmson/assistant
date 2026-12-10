@@ -92,7 +92,7 @@ describe('compareIndexInventory', () => {
       compareIndexInventory(candidate, composites, overrides, complete, 'release-candidate'),
     ).resolves.toMatchObject({
       status: 'exact_manifest_parity',
-      compositeCount: 204,
+      compositeCount: 205,
       fieldOverrideCount: 20,
       explicitFieldOverrideCount: 19,
       globalReadiness: 'not_established',
@@ -119,6 +119,23 @@ describe('compareIndexInventory', () => {
         'release-candidate-pre-signals',
       ),
     ).resolves.toMatchObject({ status: 'unknown', reason: 'manifest_not_pinned' });
+
+    const scanIndex = composites.find(
+      ({ name, fields }) =>
+        name.includes('/commitments/indexes/') &&
+        fields.map(({ fieldPath }) => fieldPath).join(',') ===
+          'agentId,status,sourceOccurrenceKey,__name__',
+    );
+    if (!scanIndex) throw new Error('Missing sent-reply scan index');
+    await expect(
+      compareIndexInventory(
+        candidate,
+        composites.filter((index) => index.name !== scanIndex.name),
+        overrides,
+        complete,
+        'release-candidate',
+      ),
+    ).resolves.toMatchObject({ status: 'unknown', reason: 'inventory_not_exact' });
 
     const signals = candidateSpec.indexes.filter((index) => index.collectionGroup === 'signals');
     const owner = { fieldPath: 'agentId', order: 'ASCENDING' };

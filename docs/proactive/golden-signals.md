@@ -126,6 +126,8 @@ Modelled on one real week. Production on Nov 18, 2026 raised one of them (S17).
 | S27 | Wake at 06:42 (sleep data)                                                                           | Morning stack after wake                                                   | Within 15 minutes of wake              |
 | S28 | Personal news: home city, home country abroad, technology                                            | `news-digest`, at most 5 items                                             | Morning stack                          |
 
+S04 Sunday review uses the exact eligible Google calendar selected for the child. The current source format is a confirmed all-day event titled “School-wide early dismissal — pickup 1:00 PM”. The dates must cover all configured school days and agree on an explicit time earlier than normal dismissal in the saved school time zone. Incomplete or conflicting evidence withholds the grouped finding. The job reads the current events again before saving the Sunday card. If the provider changes after the final read, a later read can see the change. The saved Sunday decision is idempotent and is not automatically revised by a retry. Each eligible morning, the Daily Briefing reads only the child's school-local day and rechecks the selected calendar before publication. An early pickup appears in the in-app briefing even when it is the only item. That pickup alone does not trigger a push or a model call.
+
 S14 tests quiet; S19 tests both an action and restraint; S23 checks data. The remaining 25 scenarios each expect a delivered moment.
 
 ## Running the replay

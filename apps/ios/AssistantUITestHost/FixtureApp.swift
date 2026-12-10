@@ -18,7 +18,8 @@ private struct FixtureArguments {
             values[key] = args[index + 1]
         }
         let scenes = ["approvals", "email-review", "email-compose", "email-talk", "email-compose-rewrite", "email-talk-rewrite", "email-ambiguous", "email-ambiguous-rewrite", "email-recipient", "proactive", "household-calendar", "calendar-recovery", "calendar-race",
-                      "noticing-healthy", "noticing-attention", "noticing-unavailable", "noticing-cap", "school-rhythm", "school-rhythm-screen"]
+                      "noticing-healthy", "noticing-attention", "noticing-unavailable", "noticing-cap", "school-rhythm", "school-rhythm-screen",
+                      "commitments", "reschedule", "reschedule-reopen"]
         guard let scene = values["--fixture-case"], scenes.contains(scene),
               let theme = values["--fixture-theme"], ["light", "dark"].contains(theme),
               let text = values["--fixture-text-size"], ["default", "AX1", "AX5"].contains(text),
@@ -52,6 +53,8 @@ private struct FixtureRoot: View {
     @State private var registrations = 0
     @State private var defaults: UserDefaults?
     @State private var session: URLSession?
+    @State private var showCommitments = false
+    @State private var commitmentsVisible = false
 
     private var emailIntake: Bool { ["email-compose", "email-talk", "email-compose-rewrite", "email-talk-rewrite", "email-ambiguous", "email-ambiguous-rewrite", "email-recipient"].contains(arguments.scene) }
     private var spokenEmail: Bool { arguments.scene.hasPrefix("email-talk") }
@@ -133,6 +136,27 @@ private struct FixtureRoot: View {
                         MoreView(phoneCalendarStore: PhoneCalendarStore(source: calendarSource, defaults: defaults))
                     }
                     .environment(model)
+                } else if ["commitments", "reschedule", "reschedule-reopen"].contains(arguments.scene), let model {
+                    NavigationStack {
+                        VStack {
+                            Button(arguments.scene == "commitments" ? "Admit cancellation" : "Apply reschedule") {
+                                FixtureTransport.state.applyAppointmentUpdate()
+                            }
+                            .frame(minHeight: 44)
+                            Button("Open loops") { showCommitments = true }
+                                .frame(minHeight: 44)
+                        }
+                        .navigationTitle("Fixture")
+                        .navigationDestination(isPresented: $showCommitments) {
+                            CommitmentsScreen()
+                                .environment(model)
+                                .onAppear { commitmentsVisible = true }
+                                .onDisappear { commitmentsVisible = false }
+                        }
+                    }
+                    .task {
+                        if arguments.scene == "reschedule-reopen" { await exerciseReschedule(model) }
+                    }
                 } else if let model {
                     NavigationStack { ApprovalsView().environment(model) }
                         .accessibilityIdentifier("fixture.surface.approvals")
@@ -161,6 +185,36 @@ private struct FixtureRoot: View {
         var view = ChatView(safeAreaTopInset: 0, safeAreaBottomInset: 0, safeAreaLeadingInset: 0, safeAreaTrailingInset: 0)
         view.fixtureTranscript = transcript
         return view
+    }
+
+    /// Runs the same navigation when the simulator can launch apps but XCTest cannot attach.
+    @MainActor private func exerciseReschedule(_ model: AppModel) async {
+        showCommitments = true
+        guard await awaitFixtureState({
+            commitmentsVisible && model.cachedCommitments?.map(\.id) == ["old", "camp"]
+        }) else { failed = true; return }
+        print("C3 opened original appointment and camp")
+        showCommitments = false
+        guard await awaitFixtureState({ !commitmentsVisible }) else { failed = true; return }
+        FixtureTransport.state.applyAppointmentUpdate()
+        showCommitments = true
+        guard await awaitFixtureState({
+            commitmentsVisible &&
+            model.cachedCommitments?.map(\.id) == ["new", "camp"] &&
+            model.cachedClosedCommitments.map(\.id) == ["old"] &&
+            model.cachedClosedCommitments.first?.rescheduled == true &&
+            model.cachedCommitments?.first?.dueAt?.assistantDate != nil &&
+            model.cachedClosedCommitments.first?.dueAt?.assistantDate != nil
+        }), FixtureTransport.state.violations == 0 else { failed = true; return }
+        print("C3 reopened with exactly one replacement, camp and rescheduled history")
+    }
+
+    @MainActor private func awaitFixtureState(_ ready: () -> Bool) async -> Bool {
+        for _ in 0..<100 {
+            if ready() { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return ready()
     }
 
     @MainActor private func prepare() async {
@@ -207,6 +261,35 @@ private struct FixtureRoot: View {
                     noticing: try noticingResponse(),
                     dailyCapScenario: arguments.scene == "noticing-cap"
                 )
+            }
+            if arguments.scene == "commitments" {
+                let target = Commitment(id: "RX-314", kind: "waiting_on", title: "Appointment RX-314",
+                    details: "", nextAction: "Attend the appointment.", dueAt: "2026-11-26T19:00:00Z", status: "open")
+                let control = Commitment(id: "RX-315", kind: "waiting_on", title: "Appointment RX-315",
+                    details: "", nextAction: "Attend the appointment.", dueAt: "2026-11-26T19:00:00Z", status: "open")
+                let encoder = JSONEncoder()
+                FixtureTransport.state.installCommitments(
+                    open: try encoder.encode(CommitmentsResponse(commitments: [target, control])),
+                    afterUpdate: try encoder.encode(CommitmentsResponse(commitments: [control])))
+            }
+            if ["reschedule", "reschedule-reopen"].contains(arguments.scene) {
+                var original = Commitment(id: "old", kind: "waiting_on", title: "Appointment RX-314",
+                    details: "", nextAction: "Attend the appointment.", dueAt: "2026-12-03T17:00:00.000Z",
+                    status: "open", appointment: true)
+                let camp = Commitment(id: "camp", kind: "promise", title: "Camp drop-off",
+                    details: "", nextAction: "", dueAt: "2026-12-03T16:45:00.000Z", status: "open")
+                let replacement = Commitment(id: "new", kind: "waiting_on", title: "Appointment RX-314",
+                    details: "", nextAction: "Attend the appointment.", dueAt: "2026-12-04T19:00:00.000Z",
+                    status: "open", appointment: true)
+                let encoder = JSONEncoder()
+                let before = try encoder.encode(CommitmentsResponse(commitments: [original, camp]))
+                original.status = "resolved"
+                original.rescheduled = true
+                FixtureTransport.state.installCommitments(
+                    open: before,
+                    afterUpdate: try encoder.encode(
+                        CommitmentsResponse(commitments: [replacement, camp], closedCommitments: [original])
+                    ))
             }
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [FixtureTransport.self]
