@@ -678,7 +678,7 @@ async function exercise(driver: Driver, scenario: Scenario, firstOpen = false) {
       );
       if (!wake) throw new Error('Missing real first-open briefing task');
       const result = await executeAgentTask(worker, wake.id);
-      expect(result.outcome, result.detail).toBe('done');
+      expect(result).toMatchObject({ outcome: 'done' });
       const saved = db
         ? await readPostgresSavedBriefing(db, ownerId, wake.id)
         : await readFirestoreSavedBriefing(fs(), ownerId, wake.id);
