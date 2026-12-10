@@ -375,41 +375,53 @@ describe('C3 through the scheduled Gmail intake handler', () => {
           const withdrawn = home.stage(body, 'clinic', 'Withdrawn copy');
           const earlier = home.stage(body, 'clinic', 'Prepare the reply');
           const parent = home.stage(body, 'clinic', 'Send the reply');
-          expect(await worker.sweep()).toMatchObject({ status: 200, json: { processed: 7 } });
+          const secondThread = 'withdrawn-parent-thread';
+          const secondEarlier = home.stage(body, secondThread, 'Other thread earlier request');
+          const secondParent = home.stage(body, secondThread, 'Other thread parent request');
+          expect(await worker.sweep()).toMatchObject({ status: 200, json: { processed: 9 } });
           const active = await worker.open();
-          expect(active).toHaveLength(7);
+          expect(active).toHaveLength(9);
           const sourceIds = await Promise.all(
-            [earlier, parent, withdrawn].map(async (key) => {
+            [earlier, parent, withdrawn, secondParent].map(async (key) => {
               const ingest = await worker.ingest(key);
               if (!ingest?.admittedSourceId) throw new Error('Expected admitted reply request');
               return ingest.admittedSourceId;
             }),
           );
-          const [earlierId, parentId, withdrawnId] = sourceIds;
-          if (!earlierId || !parentId || !withdrawnId) throw new Error('Missing source identities');
+          const [earlierId, parentId, withdrawnId, secondParentId] = sourceIds;
+          if (!earlierId || !parentId || !withdrawnId || !secondParentId)
+            throw new Error('Missing source identities');
           const untouchedIds = active
             .filter(({ id }) => id !== earlierId && id !== parentId)
             .map(({ id }) => id);
           const untouched = await Promise.all(untouchedIds.map((id) => worker.commitment(id)));
-          home.onNextThreadRead(() => worker.hideSourceMessage(withdrawnId));
+          home.onNextThreadRead(async () => {
+            await worker.hideSourceMessage(withdrawnId);
+            await worker.hideSourceMessage(secondParentId);
+          });
           const messageId = (key: string) => `<${key.slice(6)}@example.test>`;
-          const reply = home.stage(
-            'Please reschedule appointment SYN-314 from Tuesday to Thursday.',
-            'clinic',
-            'Re: Send the reply',
-            [
-              { name: 'To', value: sender },
-              { name: 'In-Reply-To', value: messageId(parent) },
-              {
-                name: 'References',
-                value: [other, differentTime, receiptRequest, withdrawn, earlier, parent]
-                  .map(messageId)
-                  .join(' '),
-              },
-            ],
-            ['SENT'],
-            home.email,
-          );
+          const send = (thread: string, parentKey: string, references: string[]) =>
+            home.stage(
+              'Please reschedule appointment SYN-314 from Tuesday to Thursday.',
+              thread,
+              'Re: appointment',
+              [
+                { name: 'To', value: sender },
+                { name: 'In-Reply-To', value: messageId(parentKey) },
+                { name: 'References', value: references.map(messageId).join(' ') },
+              ],
+              ['SENT'],
+              home.email,
+            );
+          const reply = send('clinic', parent, [
+            other,
+            differentTime,
+            receiptRequest,
+            withdrawn,
+            earlier,
+            parent,
+          ]);
+          send(secondThread, secondParent, [secondEarlier, secondParent]);
           expect(await worker.sweep()).toMatchObject({ status: 200 });
           await home.stop();
           worker = await home.worker();
@@ -442,6 +454,7 @@ describe('C3 through the scheduled Gmail intake handler', () => {
             earlierId,
             parentId,
             withdrawnId,
+            secondParentId,
             settled,
             closed,
             untouched,

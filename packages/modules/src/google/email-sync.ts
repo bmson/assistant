@@ -32,6 +32,7 @@ import type {
   PreparedEmailScore,
   Records,
   RecoverableDirectIngest,
+  ReferencedReplyParent,
 } from '@assistant/persistence';
 import {
   completeSenderLines,
@@ -1024,13 +1025,13 @@ function earlierAppointmentReply(
   parentId: string,
   sentAt: Date,
   replyLines: readonly string[],
-): boolean {
+) {
   const parents = thread.filter(
     ({ payload }) => exactEmailMessageId(singleHeader(payload, 'message-id')) === parentId,
   );
   const [parent] = parents;
   if (!parent || parents.length !== 1 || parent.id === sent.id || parent.id === original.id)
-    return false;
+    return null;
   const parentAt = gmailReceivedAt(parent);
   if (
     gmailReceivedAt(original)?.getTime() !== binding.originalReceivedAt.getTime() ||
@@ -1038,7 +1039,7 @@ function earlierAppointmentReply(
     parentAt <= binding.originalReceivedAt ||
     parentAt >= sentAt
   )
-    return false;
+    return null;
 
   const requests: string[] = [];
   for (const { payload, labelIds, threadId } of [original, parent]) {
@@ -1052,17 +1053,19 @@ function earlierAppointmentReply(
       (replyTo.length > 0 &&
         (replyTo.length !== 1 || singleAddress(replyTo[0]) !== binding.correspondent))
     )
-      return false;
+      return null;
     const body = extractGmailText(payload);
     if (
       !body ||
       body.length > 2_000 ||
       emailQuotesExternalContent(payload, gmailHeader(payload, 'subject'), body)
     )
-      return false;
+      return null;
     requests.push(body);
   }
-  return repeatedAppointmentReply(requests, replyLines);
+  return repeatedAppointmentReply(requests, replyLines)
+    ? { originalProviderId: parent.id, originalMessageId: parentId, originalReceivedAt: parentAt }
+    : null;
 }
 
 function providerSentReply(
@@ -1109,9 +1112,9 @@ function providerSentReply(
     },
     true,
   );
-  if (
-    lineage.parent !== binding.originalMessageId &&
-    !earlierAppointmentReply(
+  let referencedParent: ReferencedReplyParent | null = null;
+  if (lineage.parent !== binding.originalMessageId) {
+    referencedParent = earlierAppointmentReply(
       binding,
       original,
       message,
@@ -1119,9 +1122,9 @@ function providerSentReply(
       lineage.parent,
       sentAt,
       completeSenderLines(fullBody, provenance),
-    )
-  )
-    return null;
+    );
+    if (!referencedParent) return null;
+  }
 
   const authored = provenance.spans
     .filter((span) => span.author === 'sender')
@@ -1143,7 +1146,9 @@ function providerSentReply(
       break;
     }
   }
-  return substantive ? { sentProviderId: id, sentMessageId } : null;
+  return substantive
+    ? { sentProviderId: id, sentMessageId, ...(referencedParent ? { referencedParent } : {}) }
+    : null;
 }
 
 /** Preserve MIME structure as bounded metadata and bind spans to stored text. */
