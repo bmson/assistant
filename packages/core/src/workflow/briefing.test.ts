@@ -1543,7 +1543,8 @@ describe('runBriefing — richer inputs', () => {
     expect(result.calendarConflicts).toBe(1);
     expect(result.delivered).toBe(true);
     const prompt = prompts[0] ?? '';
-    expect(prompt).toContain(`${MARKER} Dentist`);
+    expect(prompt).toContain('Busy');
+    expect(prompt).not.toContain(`${MARKER} Dentist`);
     expect(prompt).toContain('overlaps');
     expect(prompt).toContain(
       'Calendar overlaps in the next day or two (1 distinct conflict pair; showing 1 detail):',
@@ -1574,17 +1575,18 @@ describe('runBriefing — richer inputs', () => {
     );
     expect(
       agenda?.items
-        ?.filter((item) => String(item.title).startsWith(MARKER))
+        ?.filter((item) => item.title === 'Busy' || String(item.title).startsWith(MARKER))
         .map((item) => item.flag),
     ).toEqual(['conflict', 'conflict']);
     expect(
       agenda?.items
-        ?.filter((item) => String(item.title).startsWith(MARKER))
+        ?.filter((item) => item.title === 'Busy' || String(item.title).startsWith(MARKER))
         .map((item) => item.note),
     ).toEqual([undefined, undefined]);
     expect(overlaps?.items).toHaveLength(1);
+    expect(JSON.stringify(briefing)).not.toContain(`${MARKER} Dentist`);
     expect(overlaps?.items?.[0]?.title).toBe(
-      `${MARKER} Dentist (primary) overlaps ${MARKER} Interview (primary)`,
+      `Busy (Calendar) overlaps ${MARKER} Interview (primary)`,
     );
     expect(overlaps?.items?.[0]?.detail).toContain(
       'You accepted one invitation; attendance at the other is unconfirmed.',

@@ -130,7 +130,6 @@ interface RawEvent {
   /** 'confirmed' | 'tentative' | 'cancelled'. Not every provider populates it. */
   status?: string;
   transparency?: string;
-  visibility?: string;
   summary?: string;
   description?: string;
   location?: string;
@@ -457,7 +456,7 @@ export async function fetchOutdoorCalendarPage(
   });
   if (input.pageToken) params.set('pageToken', input.pageToken);
   const page = await client.api<{
-    items?: RawEvent[];
+    items?: Array<RawEvent & { visibility?: string }>;
     nextPageToken?: string;
   }>(`${CAL}/calendars/${encodeURIComponent(calendar.id)}/events?${params}`, {
     signal: input.signal,
@@ -988,9 +987,6 @@ function normalizeEvent(raw: RawEvent, calendar: CalendarEntry, ownerEmail = '')
     // downstream can recognize an explicit cancellation when the provider
     // sends one, rather than inferring it purely from the event's absence.
     status: raw.status,
-    ...(raw.visibility === 'private' || raw.visibility === 'confidential'
-      ? { visibility: raw.visibility }
-      : {}),
     blocksTime: raw.transparency !== 'transparent',
     ownerResponse: raw.attendees?.find((attendee) => attendee.self === true)?.responseStatus,
     ownerParticipation,

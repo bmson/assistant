@@ -233,7 +233,6 @@ export interface BriefingCalendarEvent {
    * of only ever inferring one from the event going missing on a later read.
    */
   status?: string;
-  visibility?: string;
   /** Explicit provider policy; missing response does not establish personal attendance. */
   blocksTime?: boolean;
   ownerParticipation?: CalendarOwnerParticipation;
