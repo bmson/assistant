@@ -1,16 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import {
+  boundedWeeklyCommitmentFacts,
   collectorScheduleTemplate,
   type Records,
   sameWeeklyAuditAuthority,
-  WEEKLY_SIGNAL_AUDIT,
-  WEEKLY_SIGNAL_COLLECTOR,
   WEEKLY_SIGNAL_RETENTION_MS,
+  type WeeklyAuditFamily,
   type WeeklySignalCollectionRepository,
   type WeeklySignalEvidence,
   weeklyAuditAuthority,
+  weeklyAuditDefinition,
   weeklyAuditHash,
   weeklyAuditManagementRevision,
+  weeklyCollectorDefinition,
   weeklyScheduleTemplate,
 } from '@assistant/persistence';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
@@ -23,8 +25,11 @@ function scheduleId(agentId: string, name: string) {
 
 export function createFirestoreWeeklySignalCollection(
   store: InstallationStore,
+  family?: WeeklyAuditFamily,
 ): WeeklySignalCollectionRepository {
-  const query = (agentId: string, name: string = WEEKLY_SIGNAL_AUDIT.name) =>
+  const auditDefinition = weeklyAuditDefinition(family);
+  const collectorDefinition = weeklyCollectorDefinition(family);
+  const query = (agentId: string, name: string = auditDefinition.name) =>
     store
       .collection('schedules')
       .where('agentId', '==', agentId)
@@ -37,6 +42,49 @@ export function createFirestoreWeeklySignalCollection(
   };
   const ledger = store.collection('weeklySignalEvidence');
   return {
+    readCommitments(lease, authority, from, until) {
+      const { agentId } = lease;
+      return store.db.runTransaction(async (tx) => {
+        await assertPrivacyErasureInactiveInTransaction(tx, store, agentId);
+        const [schedule, task] = await tx.getAll(
+          store.doc('schedules', authority.scheduleId),
+          store.doc('tasks', lease.taskId),
+        );
+        if (
+          authority.grant.family !== 'commitment' ||
+          !schedule?.exists ||
+          !sameWeeklyAuditAuthority(authorityFor([schedule], agentId), authority) ||
+          task?.get('agentId') !== agentId ||
+          task.get('status') !== 'running' ||
+          task.get('leaseToken') !== lease.leaseToken ||
+          !(task.get('lockedUntil')?.toMillis() > store.now().getTime())
+        )
+          return { complete: false, facts: [] };
+        const snapshot = await tx.get(
+          store
+            .collection('commitments')
+            .where('agentId', '==', agentId)
+            .where('status', 'in', ['open', 'stale', 'snoozed'])
+            .where('dueAt', '>=', from)
+            .where('dueAt', '<=', until)
+            .orderBy('dueAt')
+            .orderBy('id')
+            .select('id', 'agentId', 'dueAt', 'status', 'resolvedAt', 'snoozedUntil')
+            .limit(31),
+        );
+        const rows = snapshot.docs.map((doc) => {
+          const row = decodeRecord<Records['commitments']>(doc.data());
+          if (
+            typeof row.id !== 'string' ||
+            documentKey(row.id) !== doc.id ||
+            row.agentId !== agentId
+          )
+            throw new Error('Commitment audit source identity mismatch');
+          return row;
+        });
+        return boundedWeeklyCommitmentFacts(rows);
+      });
+    },
     async current(agentId) {
       return authorityFor((await query(agentId).get()).docs, agentId);
     },
@@ -46,12 +94,13 @@ export function createFirestoreWeeklySignalCollection(
         docs[0] ? decodeRecord<Records['schedules']>(docs[0].data()) : undefined,
       );
     },
-    change(agentId, expectedRevision, grant, now) {
+    async change(agentId, expectedRevision, grant, now) {
+      if (grant && weeklyAuditDefinition(grant.family).name !== auditDefinition.name) return false;
       return store.db.runTransaction(async (tx) => {
         await assertPrivacyErasureInactiveInTransaction(tx, store, agentId);
         const [audit, collector] = await Promise.all([
           tx.get(query(agentId)),
-          tx.get(query(agentId, WEEKLY_SIGNAL_COLLECTOR.name)),
+          tx.get(query(agentId, collectorDefinition.name)),
         ]);
         if (
           audit.size > 1 ||
@@ -63,12 +112,8 @@ export function createFirestoreWeeklySignalCollection(
           return false;
         if (!grant && audit.empty) return true;
         for (const [rows, definition, taskTemplate] of [
-          [
-            audit,
-            WEEKLY_SIGNAL_AUDIT,
-            weeklyScheduleTemplate(grant, grant?.revision ?? randomUUID()),
-          ],
-          [collector, WEEKLY_SIGNAL_COLLECTOR, collectorScheduleTemplate(grant)],
+          [audit, auditDefinition, weeklyScheduleTemplate(grant, grant?.revision ?? randomUUID())],
+          [collector, collectorDefinition, collectorScheduleTemplate(grant)],
         ] as const) {
           const doc = rows.docs[0];
           const patch = {
@@ -155,9 +200,9 @@ export function createFirestoreWeeklySignalCollection(
             .where('grantRevision', '==', authority.grant.revision)
             .where('observedAt', '>=', from)
             .where('observedAt', '<=', until)
-            .limit(1701),
+            .limit(family === 'commitment' ? 2201 : 1701),
         );
-        if (snapshot.size > 1700) return [];
+        if (snapshot.size > (family === 'commitment' ? 2200 : 1700)) return [];
         return snapshot.docs.flatMap((doc) => {
           const row = decodeRecord<{ expiresAt: Date; evidence: WeeklySignalEvidence }>(doc.data());
           return row.expiresAt > now ? [row.evidence] : [];

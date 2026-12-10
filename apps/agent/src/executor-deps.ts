@@ -6,7 +6,11 @@ import {
   householdCalendarProtectionEnabled,
 } from '@assistant/config/google-calendar';
 import { isModuleEnabled } from '@assistant/config/modules';
-import { type ExecutorDeps, firestoreCodeJobUnavailable } from '@assistant/core';
+import {
+  type ExecutorDeps,
+  firestoreCodeJobUnavailable,
+  readPostgresShipmentAuditSource,
+} from '@assistant/core';
 import { mapKitCredentials } from '@assistant/core/maps';
 import { createScheduledNewsSearch } from '@assistant/core/workflow/saved-news-search';
 import {
@@ -24,6 +28,7 @@ import {
   createFirestoreHouseholdHandoffRepository,
   createFirestoreSavedPlacesRepository,
   createFirestoreWeeklySignalCollection,
+  FirestoreBriefingRepository,
   FirestoreOwnerAuthRepository,
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
@@ -35,6 +40,8 @@ import {
   readPhoneCalendars,
   savedNewsSearchOccurrence,
   savedNewsSearchScope,
+  WEEKLY_COMMITMENT_SOURCE,
+  WEEKLY_SHIPMENT_SOURCE,
   weeklyPulseAccountKey,
 } from '@assistant/persistence';
 import {
@@ -159,6 +166,13 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
     GOOGLE_OAUTH_CLIENT_ID,
     BOT_GOOGLE_REFRESH_TOKEN,
   );
+  const weeklyAuditWritesAllowed =
+    !deps.config.RESTORE_REHEARSAL && !deps.config.ASSISTANT_RELEASE_WRITES_PAUSED;
+  const pulseSchedule = (agentId: string) =>
+    (deps.firestoreStore
+      ? new FirestoreScheduleRepository(deps.firestoreStore)
+      : createPostgresScheduleRepository(deps.db)
+    ).getByName(agentId, 'pulse');
   const epoch = deps.config.GOOGLE_HOUSEHOLD_CONSENT_EPOCH;
   const oauth =
     verifiedOwnedOnly &&
@@ -247,19 +261,44 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
   };
   return {
     db: deps.db,
+    ...(weeklyAuditWritesAllowed
+      ? {
+          weeklyShipmentRuntime: {
+            family: 'shipment' as const,
+            accountKey: WEEKLY_SHIPMENT_SOURCE,
+            now: clock,
+            pulseSchedule,
+            shipmentSource: (agentId, day, now) =>
+              deps.firestoreStore
+                ? new FirestoreBriefingRepository(deps.firestoreStore).shipmentAuditSource(
+                    agentId,
+                    now,
+                    day,
+                  )
+                : readPostgresShipmentAuditSource(deps.db, agentId, now, day),
+            collection: deps.firestoreStore
+              ? createFirestoreWeeklySignalCollection(deps.firestoreStore, 'shipment')
+              : createPostgresWeeklySignalCollection(deps.db, 'shipment'),
+          },
+          weeklyCommitmentRuntime: {
+            family: 'commitment' as const,
+            accountKey: WEEKLY_COMMITMENT_SOURCE,
+            now: clock,
+            pulseSchedule,
+            collection: deps.firestoreStore
+              ? createFirestoreWeeklySignalCollection(deps.firestoreStore, 'commitment')
+              : createPostgresWeeklySignalCollection(deps.db, 'commitment'),
+          },
+        }
+      : {}),
     ...(accountKey &&
-    !deps.config.RESTORE_REHEARSAL &&
-    !deps.config.ASSISTANT_RELEASE_WRITES_PAUSED &&
+    weeklyAuditWritesAllowed &&
     (isModuleEnabled(deps.config, 'google') || isModuleEnabled(deps.config, 'calendar'))
       ? {
           weeklySignalRuntime: {
             accountKey,
             now: clock,
-            pulseSchedule: (agentId: string) =>
-              (deps.firestoreStore
-                ? new FirestoreScheduleRepository(deps.firestoreStore)
-                : createPostgresScheduleRepository(deps.db)
-              ).getByName(agentId, 'pulse'),
+            pulseSchedule,
             collection: deps.firestoreStore
               ? createFirestoreWeeklySignalCollection(deps.firestoreStore)
               : createPostgresWeeklySignalCollection(deps.db),

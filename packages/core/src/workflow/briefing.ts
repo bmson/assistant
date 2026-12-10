@@ -63,6 +63,7 @@ import {
   resolveBookingLocalDateTime,
   type SchoolDeadlineCandidate,
   type SecurityIncidentAttentionCandidate,
+  ShipmentPublicationRolledBack,
   schoolDeadlineDay,
   schoolDeadlinesDue,
 } from '@assistant/persistence';
@@ -99,6 +100,7 @@ import {
 import { isFlightLikeCalendarEvent } from '../proactive/flight-calendar.js';
 import { briefingLifeContext } from '../proactive/life-context.js';
 import { type ProactiveNotifier, pingOwner } from '../proactive/notify.js';
+import type { ShipmentAuditObserver } from '../proactive/weekly-shipment-audit.js';
 import {
   bookingDisclosure,
   bookingMailTitle,
@@ -1175,6 +1177,10 @@ async function briefingDeliveriesFromSql(db: Db, agentId: string, now: Date, tim
   return morning ? readPostgresDeliveryCandidates(db, agentId, now, morning) : [];
 }
 
+export function readPostgresShipmentAuditSource(db: Db, agentId: string, now: Date, date: string) {
+  return readPostgresDeliveryCandidates(db, agentId, now, deliveryDateWindow(date), false, true);
+}
+
 export function readPostgresEveningDeliveries(db: Db, agentId: string, now: Date, date: string) {
   return readPostgresDeliveryCandidates(db, agentId, now, deliveryDateWindow(date), true);
 }
@@ -1185,6 +1191,7 @@ async function readPostgresDeliveryCandidates(
   now: Date,
   window: ReturnType<typeof deliveryDateWindow>,
   evening = false,
+  audit = false,
 ) {
   const query = db
     .select({
@@ -1208,7 +1215,7 @@ async function readPostgresDeliveryCandidates(
         eq(emailIngest.admittedSourceKind, 'message'),
         eq(sql`${messages.id}::text`, emailIngest.admittedSourceId),
         eq(messages.channelMessageId, emailIngest.channelMessageId),
-        evening ? isNull(messages.hiddenAt) : undefined,
+        evening || audit ? isNull(messages.hiddenAt) : undefined,
       ),
     )
     .leftJoin(conversations, eq(conversations.id, messages.conversationId))
@@ -1229,7 +1236,12 @@ async function readPostgresDeliveryCandidates(
         lt(signals.at, window.to.toISOString()),
       ),
     );
-  const rows = await (evening ? query.limit(EVENING_DELIVERY_SCAN_LIMIT + 1) : query);
+  const rows = await (audit
+    ? query.limit(31)
+    : evening
+      ? query.limit(EVENING_DELIVERY_SCAN_LIMIT + 1)
+      : query);
+  if (audit && rows.length > 30) return [];
   if (evening && rows.length > EVENING_DELIVERY_SCAN_LIMIT) return [];
   return rows
     .map(({ signal, source, messageText, messageOwner, observerBody }) => {
@@ -1345,6 +1357,7 @@ export async function runBriefing(
     now?: Date;
     agentId?: string;
     trigger?: unknown;
+    shipmentAudit?: ShipmentAuditObserver;
     readNews?: () => Promise<NewsBriefingResult | null> | undefined;
     weatherImpact?: boolean;
   } = {},
@@ -2896,6 +2909,11 @@ async function composeBriefing(
         result.outcome = { kind: 'aborted' };
         return result;
       }
+      const auditShipment = (verdict: Parameters<ShipmentAuditObserver>[0], at: Date) =>
+        deliveries.length
+          ? opts.shipmentAudit?.(verdict, deliveries, at).catch(() => undefined)
+          : undefined;
+      await auditShipment('eligible', new Date());
       let publication: OwnerNoticeDecisionFenceResult;
       try {
         publication = await postOwnerNoticeWithDecisionFence(noticeStore, {
@@ -2960,10 +2978,13 @@ async function composeBriefing(
           })),
         });
       } catch (error) {
+        if (error instanceof ShipmentPublicationRolledBack)
+          await auditShipment('rollback', new Date());
         await settleSecurity('unknown', claimedAtDraft);
         throw error;
       }
       if (publication.status === 'posted') {
+        if (!publication.replayed) await auditShipment('posted', new Date());
         conversationId = publication.conversationId;
         if (publication.householdHandoffPublished) result.suggested += 1;
         publicationReceipt = publication;
@@ -2983,6 +3004,14 @@ async function composeBriefing(
       const inactiveSchoolChildren = new Set(publication.inactiveSchoolChildIds);
       schoolPickups = schoolPickups.filter(({ childId }) => !inactiveSchoolChildren.has(childId));
       const inactiveDeliveries = new Set(publication.inactiveDeliveryKeys);
+      if (opts.shipmentAudit && inactiveDeliveries.size)
+        await opts
+          .shipmentAudit(
+            'suppressed',
+            deliveries.filter(({ momentKey }) => inactiveDeliveries.has(momentKey)),
+            new Date(),
+          )
+          .catch(() => undefined);
       deliveries = deliveries.filter((delivery) => !inactiveDeliveries.has(delivery.momentKey));
       const inactiveInvitations = new Set(publication.inactiveInvitationReminderKeys);
       invitationReminders = invitationReminders.filter(
