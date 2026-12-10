@@ -1,6 +1,7 @@
 import { detectOccasionInText } from '@assistant/core/memory/occasions';
 import {
   belongsToFamilyOccasion,
+  confirmedBirthday,
   FAMILY_OCCASION_SOURCE,
   type FamilyOccasionKind,
   type FamilyOccasionWriter,
@@ -9,6 +10,7 @@ import {
   type ProfileFact,
   type ProfileOccasion,
   type ProfilePeopleReadRepository,
+  shippingLeadRevision,
   validBirthdayDate,
 } from '@assistant/persistence';
 import { z } from 'zod';
@@ -152,6 +154,7 @@ export interface FamilyOccasionReviewRow {
   expected: string;
   deceased: boolean;
   alreadyConfirmed: boolean;
+  shipping?: { occasionId: string; leadDays: number | null; expected: string };
   saved: Array<MonthDay & { year: number | null; confirmed: boolean }>;
   candidates: Array<MonthDay & { sources: ClaimSource[]; details: string[] }>;
 }
@@ -260,7 +263,17 @@ export async function reviewFamilyOccasions(
       if (detail && !choice.details.includes(detail)) choice.details.push(detail);
       candidates.set(key, choice);
     }
+    const birthday = confirmedBirthday(active);
     rows.push({
+      ...(birthday && !markedDeceased(facts, person.name)
+        ? {
+            shipping: {
+              occasionId: birthday.id,
+              leadDays: birthday.shippingLeadDays ?? null,
+              expected: shippingLeadRevision(birthday),
+            },
+          }
+        : {}),
       person: personView(person),
       kind,
       expected: familyOccasionRevision(existing, person.identityRevision),
@@ -342,6 +355,13 @@ export const familyOccasionReviewInputSchema = z.discriminatedUnion('action', [
     action: z.literal('review'),
     includeCalendar: z.boolean().default(false),
     vcard: z.string().max(250_000).default(''),
+  }),
+  z.strictObject({
+    action: z.literal('shipping-lead'),
+    contactId: z.uuid(),
+    occasionId: z.uuid(),
+    expected: z.string().regex(/^[a-f0-9]{64}$/u),
+    shippingLeadDays: z.number().int().min(1).max(60).nullable(),
   }),
   z.strictObject({
     action: z.literal('confirm'),

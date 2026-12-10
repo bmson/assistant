@@ -12,6 +12,7 @@ import {
 import { and, asc, eq, gt, inArray, like, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { resetPostgresHouseholdCalendarConsent } from './household-calendar-consent.js';
+import { scrubPostgresHouseholdMailConsent } from './household-mail-consent.js';
 import {
   erasePostgresEditorReceiptPage,
   rotateExistingPostgresEditorForErasure,
@@ -20,6 +21,9 @@ import { erasePostgresPhoneCalendarSharing } from './phone-calendar-compatibilit
 import {
   agents,
   ambientSnapshots,
+  calendarChangeDigests,
+  commitmentSnoozeReceipts,
+  commitments,
   conversations,
   documentChunks,
   documents,
@@ -36,14 +40,18 @@ import {
   knowledgeGraphEntities,
   knowledgeGraphEntityAliases,
   knowledgeGraphRelations,
+  leaveTrips,
   maintenanceCursors,
   memories,
   memoryTombstones,
   messages,
   missionReports,
+  newsProfiles,
   notificationOutbox,
   occasions,
   ownerCard,
+  payrollSources,
+  pulseCardRatings,
   recallSurfaces,
   savedPlaces,
   schoolRhythms,
@@ -295,14 +303,25 @@ async function ensureActiveErasure(db: Db, agentId: string): Promise<void> {
     if (current) {
       parseActiveErasure(current.cursor);
       await resetPostgresHouseholdCalendarConsent(tx, agentId);
+      await scrubPostgresHouseholdMailConsent(tx, agentId);
       return;
     }
-    await tx.update(agents).set({ homeWeather: null }).where(eq(agents.id, agentId));
+    // Earlier schema qualification runs against their frozen migration target.
+    const [digestTable] = await tx.execute<{ present: boolean }>(
+      sql`select to_regclass('calendar_change_digests') is not null as present`,
+    );
+    if (digestTable?.present)
+      await tx.delete(calendarChangeDigests).where(eq(calendarChangeDigests.agentId, agentId));
+    await tx
+      .update(agents)
+      .set({ homeWeather: null, weeklyReconnect: null })
+      .where(eq(agents.id, agentId));
     await tx
       .delete(googleHouseholdAttribution)
       .where(eq(googleHouseholdAttribution.agentId, agentId));
     await tx.delete(householdHandoffs).where(eq(householdHandoffs.agentId, agentId));
     await tx.delete(savedPlaces).where(eq(savedPlaces.agentId, agentId));
+    await tx.delete(leaveTrips).where(eq(leaveTrips.agentId, agentId));
     await tx.delete(weeklyCarePlans).where(eq(weeklyCarePlans.agentId, agentId));
     await tx.delete(schoolRhythms).where(eq(schoolRhythms.agentId, agentId));
     await tx
@@ -318,6 +337,7 @@ async function ensureActiveErasure(db: Db, agentId: string): Promise<void> {
     // The active erasure fence prevents both new claims and late worker commits.
     await rotateExistingPostgresEditorForErasure(tx, agentId);
     await resetPostgresHouseholdCalendarConsent(tx, agentId);
+    await scrubPostgresHouseholdMailConsent(tx, agentId);
     await tx.insert(maintenanceCursors).values({
       name: activeName(agentId),
       cursor: JSON.stringify(state),
@@ -767,6 +787,18 @@ export function createPostgresPrivacyErasureRepository(db: Db): PrivacyErasureRe
           });
         await tx.delete(selfRepairIssues).where(eq(selfRepairIssues.agentId, agentId));
         await tx.delete(recallSurfaces).where(eq(recallSurfaces.agentId, agentId));
+        await tx.delete(pulseCardRatings).where(eq(pulseCardRatings.agentId, agentId));
+        await tx
+          .delete(commitmentSnoozeReceipts)
+          .where(
+            inArray(
+              commitmentSnoozeReceipts.commitmentId,
+              tx
+                .select({ id: commitments.id })
+                .from(commitments)
+                .where(eq(commitments.agentId, agentId)),
+            ),
+          );
         await tx.delete(toolCallReceipts).where(eq(toolCallReceipts.agentId, agentId));
         await tx.delete(toolCallReceiptKeys).where(eq(toolCallReceiptKeys.agentId, agentId));
         // Drop resumable source-deletion progress with the owner source rows.
@@ -941,6 +973,8 @@ export function createPostgresPrivacyErasureRepository(db: Db): PrivacyErasureRe
         await tx.delete(memories).where(eq(memories.agentId, agentId));
         await tx.delete(occasions).where(eq(occasions.agentId, agentId));
         await erasePostgresPhoneCalendarSharing(tx, agentId, new Date());
+        await tx.delete(newsProfiles).where(eq(newsProfiles.agentId, agentId));
+        await tx.delete(payrollSources).where(eq(payrollSources.agentId, agentId));
         const samples = await tx.delete(writingSamples).returning({ id: writingSamples.id });
         const now = new Date();
         await tx

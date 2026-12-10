@@ -1,15 +1,17 @@
 import {
   curiosityNudgePingId,
   insideQuietHours,
+  matchesPulsePingOrigin,
   type NudgePolicyRepository,
   ownerLocalMidnightUtc,
   ownerLocalMinutes,
   type PingDecision,
+  type ReadPulsePhoneHoldClaims,
   stableNudgePingId,
 } from '@assistant/persistence';
-import { and, count, eq, gte, sql } from 'drizzle-orm';
+import { and, count, eq, gte, lt, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
-import { notificationPrefs, proactivePings } from './schema.js';
+import { notificationPrefs, proactiveMoments, proactivePings } from './schema.js';
 
 /** The nudge-policy evaluation core has always issued, behind the port. */
 export function createPostgresNudgePolicyRepository(db: Db): NudgePolicyRepository {
@@ -95,6 +97,27 @@ export function createPostgresNudgePolicyRepository(db: Db): NudgePolicyReposito
           if (reserved) return decision;
         }
 
+        const origin = opts.pulseOrigin;
+        let pulseMomentId: string | undefined;
+        if (
+          !decision.deliver &&
+          decision.reason &&
+          origin &&
+          /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(origin.momentId)
+        ) {
+          const [moment] = await tx
+            .select({
+              id: proactiveMoments.id,
+              agentId: proactiveMoments.agentId,
+              momentKey: proactiveMoments.momentKey,
+            })
+            .from(proactiveMoments)
+            .where(
+              and(eq(proactiveMoments.agentId, agent.id), eq(proactiveMoments.id, origin.momentId)),
+            )
+            .for('key share');
+          if (moment && matchesPulsePingOrigin(origin, moment, agent.id)) pulseMomentId = moment.id;
+        }
         await tx.insert(proactivePings).values({
           ...(id ? { id } : {}),
           agentId: agent.id,
@@ -102,6 +125,7 @@ export function createPostgresNudgePolicyRepository(db: Db): NudgePolicyReposito
           channel,
           delivered: decision.deliver,
           reason: decision.reason ?? null,
+          ...(pulseMomentId ? { pulseMomentId } : {}),
           // The evaluation's own clock, not insert time: a caller pinning `now`
           // (tests, a replayed sweep) must land its row inside the day it judged.
           createdAt: now,
@@ -110,4 +134,32 @@ export function createPostgresNudgePolicyRepository(db: Db): NudgePolicyReposito
       });
     },
   };
+}
+
+export function postgresPulsePhoneHoldClaims(db: Db): ReadPulsePhoneHoldClaims {
+  return ({ agentId, since, until, limit }) =>
+    db
+      .select({
+        id: proactivePings.id,
+        createdAt: proactivePings.createdAt,
+        reason: proactivePings.reason,
+        moment: { momentKey: proactiveMoments.momentKey, kind: proactiveMoments.kind },
+      })
+      .from(proactivePings)
+      .leftJoin(
+        proactiveMoments,
+        and(
+          eq(proactiveMoments.id, proactivePings.pulseMomentId),
+          eq(proactiveMoments.agentId, proactivePings.agentId),
+        ),
+      )
+      .where(
+        and(
+          eq(proactivePings.agentId, agentId),
+          eq(proactivePings.delivered, false),
+          gte(proactivePings.createdAt, since),
+          lt(proactivePings.createdAt, until),
+        ),
+      )
+      .limit(limit);
 }

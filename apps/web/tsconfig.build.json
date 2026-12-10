@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "exclude": [
+    "node_modules",
+    "app/settings/news-settings.integration.test.tsx",
+    "app/settings/news-scheduled.fixture.tsx",
+    "pulse-mail-resolution.integration.test.ts"
+  ]
+}

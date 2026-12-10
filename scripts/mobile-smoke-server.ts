@@ -7,7 +7,7 @@ import path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import type { APIRequestContext } from 'playwright';
-import { allocateTestTarget } from './test-target.js';
+import { type AllocatedTestTarget, allocateTestTarget } from './test-target.js';
 
 export function mobileSmokeRequest(
   context: APIRequestContext,
@@ -54,7 +54,7 @@ export async function stopMobileSmokeServer(child: ChildProcess, exited: Promise
 }
 
 export async function withMobileSmokeServer(
-  run: (origin: string, serverRunning: () => boolean) => Promise<void>,
+  run: (origin: string, serverRunning: () => boolean, target: AllocatedTestTarget) => Promise<void>,
 ) {
   if (process.env.SMOKE_BASE_URL !== undefined)
     throw new Error(
@@ -140,7 +140,7 @@ export async function withMobileSmokeServer(
           signal: AbortSignal.timeout(1_000),
         }).catch(() => null);
         if (health?.ok) {
-          await run(origin, serverRunning);
+          await run(origin, serverRunning, target);
           return;
         }
       }
