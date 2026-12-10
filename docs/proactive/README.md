@@ -114,7 +114,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | B1  | Calendar connection health and warning                                 | 1     | S    | —          | in progress (read-only reconnect merged, owner warning open)                 |
 | B2  | Household calendar setup and classification                            | 1     | M    | B1         | Household, Work, School, Activity, Holidays and Ignore                       |
 | B3  | Reliable iPhone calendar snapshots                                     | 1     | M    | —          | Publisher recovery and controlled background refresh                         |
-| B4  | iPhone Contacts import (opt-in)                                        | 4     | M    | C4         | Selected iPhone birthday, phone and email import                                      |
+| B4  | iPhone Contacts import (opt-in)                                        | 4     | M    | C4         | Selected iPhone birthday, phone and email import                             |
 | B5  | Places and home-place weather fallback                                 | 1     | M    | —          | in progress (Home and Saved places local)                                    |
 | B6  | Weather at each outdoor event's place and time                         | 1     | S    | B5         | in review (owner-selected calendars and saved venues)                        |
 | B7  | News profile and feeds; public reads without approval                  | 4     | M    | —          | open                                                                         |
@@ -123,11 +123,11 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | C1  | Typed `signals` store                                                  | 2     | L    | —          | anniversary reader bridge and operator admission in review                   |
 | C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (including confirmed owner gift-arrival mail)                      |
 | C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | in progress (appointment and bounded sent-reply closure)                     |
-| C4  | People cleanup                                                         | 1     | M    | —          | in review (namesake identity and family claim review)                       |
+| C4  | People cleanup                                                         | 1     | M    | —          | in review (namesake identity and family claim review)                        |
 | C5  | Rebuild occasions                                                      | 1     | M    | C4         | in progress (family date review merged, owner check open)                    |
 | C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | Selected household school sources and attribution in Settings                |
 | C7  | Time-off and coverage model                                            | 2     | M    | C6         | Saved school care plans and Sunday coverage gaps                             |
-| C8  | Relationship cadence                                                   | 4     | M    | C4         | in review (People opt-in, encounter and text receipt review)                           |
+| C8  | Relationship cadence                                                   | 4     | M    | C4         | in review (People opt-in, encounter and text receipt review)                 |
 | D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1, C2     | Ordinary morning brief carries eligible 48-hour RSVP reminders               |
 | D2  | 14-day change detection and change digest                              | 3     | M    | D1         | [local preview](d2-calendar-change-digest.md)                                |
 | D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | in review (ordinary briefing and approved handoff)                           |
@@ -139,7 +139,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | in progress (rescheduled store deliveries verified)                          |
 | D10 | Weekly reconnect suggestions                                           | 4     | S    | C8         | in review (weekly delivery and saved owner decisions)                        |
 | D11 | Personal news digest                                                   | 4     | M    | B7         | scheduled section in review, story feedback separate                         |
-| D12 | Sleep-aware delivery                                                   | 4     | M    | B8         | in review (overnight window, wind-down and lighter-day options)                                                                         |
+| D12 | Sleep-aware delivery                                                   | 4     | M    | B8         | in review (overnight window, wind-down and lighter-day options)              |
 | D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (birthday pack and trip reschedule)                                |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | Due invoices and source-backed owner promises in the morning stack           |
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked morning stack on first open and scheduled fallback                    |
@@ -151,7 +151,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | E7  | Per-person and per-day views                                           | 4     | M    | C6         | Person agenda, confirmed occasions and iPhone Today view                     |
 | E8  | Actionable push notifications                                          | 4     | M    | E4         | in review (exact Open and owner-scoped actions for supported notifications)  |
 | E9  | More shows only meaningful automations                                 | 3     | S    | A10        | in review (native Automations list)                                          |
-| F1  | Tools: `memory.forget`, `contacts.update`, `occasions.update`/`delete` | 2     | M    | —          | in review (owner-confirmed People and saved-note corrections)                 |
+| F1  | Tools: `memory.forget`, `contacts.update`, `occasions.update`/`delete` | 2     | M    | —          | in review (owner-confirmed People and saved-note corrections)                |
 | F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in progress (inbox watches, confirmed reminders and digests)                 |
 | F3  | Reply integrity                                                        | 2     | M    | A4         | open                                                                         |
 | F4  | Dictated email bodies stay verbatim                                    | 2     | S    | —          | Dictated text and approval of wording changes                                |
@@ -160,7 +160,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | F7  | Relative dates in every calendar and mail path                         | 2     | S    | —          | done (holiday dates and school searches on both stores)                      |
 | G1  | Sensitive-topic filter                                                 | 4     | M    | —          | booking lookup and routine briefing privacy implemented                      |
 | G2  | Health data minimization                                               | 4     | M    | —          | open                                                                         |
-| G3  | Permissions live in policy, not memory                                 | 5     | S    | —          | in review (owner-reviewed saved-note removal)                                                                         |
+| G3  | Permissions live in policy, not memory                                 | 5     | S    | —          | in review (owner-reviewed saved-note removal)                                |
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Per-person Calendar sharing](g4-household-consent.md) for briefings         |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | in progress (6 of 28 measured on both drivers)                               |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | local settings and weekly audit verified, actual week open                   |
