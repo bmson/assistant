@@ -19,7 +19,6 @@ import {
   readPostgresBirthdayGift,
   readPostgresEmailBillStatus,
   readPostgresGiftThankYou,
-  readPostgresGroundedBillNomination,
   readPostgresInvitationReminders,
   readPostgresSavedBriefing,
   readPostgresSchoolDeadlinePreference,
@@ -54,6 +53,7 @@ import {
   deliveryMorning,
   EVENING_DELIVERY_SCAN_LIMIT,
   type ExecutionPersistence,
+  eligibleRankedPromise,
   groundedBillMorning,
   type HouseholdHandoffPublication,
   hasSchoolFormDeadline,
@@ -315,6 +315,7 @@ interface UpcomingDate {
   category: string;
   dateRole: string;
   sourceRef: string;
+  source?: { href: string; label: 'Open booking email' | 'Open bill email' };
   bookingKey?: string;
   bookingVersion?: number;
   bookingIdentity?: string;
@@ -451,6 +452,16 @@ function calendarHasExactBooking(
   });
 }
 
+function upcomingMailSource(
+  channelMessageId: string,
+  label: 'Open booking email' | 'Open bill email',
+) {
+  const messageId = /^gmail:([A-Za-z0-9_-]{1,180})$/.exec(channelMessageId)?.[1];
+  return messageId
+    ? { href: `https://mail.google.com/mail/u/0/#all/${messageId}`, label }
+    : undefined;
+}
+
 function matchesBookingOccurrence(entry: UpcomingDate, event: BriefingCalendarEvent): boolean {
   if (!entry.bookingIdentity) return false;
   const identity = collapseWhitespace(entry.bookingIdentity).toLocaleLowerCase();
@@ -547,15 +558,16 @@ export type CalendarConflictResults = CalendarConflict[] & {
   detailsOmitted: boolean;
 };
 
-function findHouseholdSetupConflict(
-  agenda: unknown,
-  timeZone: string,
-): BriefingListItem | undefined {
+function findHouseholdSetupConflict(agenda: unknown, timeZone: string) {
   const events = householdAgendaEvents(agenda);
   if (!events) return undefined;
   const privacy = calendarDisplayProjection<BriefingCalendarEvent>(events);
   const timed = events.filter(
-    ({ start, end }) => /(?:Z|[+-]\d{2}:\d{2})$/.test(start) && /(?:Z|[+-]\d{2}:\d{2})$/.test(end),
+    ({ start, end, status, blocksTime }) =>
+      status === 'confirmed' &&
+      blocksTime === true &&
+      /(?:Z|[+-]\d{2}:\d{2})$/.test(start) &&
+      /(?:Z|[+-]\d{2}:\d{2})$/.test(end),
   );
   function subject(group: BriefingCalendarEvent[]) {
     const people = group.map((event) => {
@@ -573,11 +585,25 @@ function findHouseholdSetupConflict(
     const left = subject(pair.a);
     const right = subject(pair.b);
     if (!left || !right || left.id === right.id) continue;
-    return {
-      title: `${calendarConflictSummarySideLabel(pair.a.map(privacy.display))} overlaps ${calendarConflictSummarySideLabel(pair.b.map(privacy.display))}`,
-      detail:
-        'Open Settings → Household driving to confirm the appointments, shared availability and trip origins.',
+    const displaySide = (side: BriefingCalendarEvent[]) =>
+      calendarConflictSummarySideLabel(side.map(privacy.display));
+    const missingLocations = [pair.a, pair.b]
+      .filter((side) => !side.every((event) => event.location?.trim()))
+      .map(displaySide);
+    const time = new Intl.DateTimeFormat('en-US', { timeZone, timeStyle: 'short' });
+    const overlap = `${time.format(new Date(pair.overlapStart))}–${time.format(new Date(pair.overlapEnd))}`;
+    const item: BriefingListItem = {
+      title: `${displaySide(pair.a)} overlaps ${displaySide(pair.b)}`,
+      detail: [
+        `${overlap}.`,
+        ...(missingLocations.length
+          ? [`Confirm the location for ${missingLocations.join(' and ')}.`]
+          : []),
+        'Review who can cover each appointment in Settings → Household driving.',
+      ].join(' '),
     };
+    const sources = [...pair.a, ...pair.b];
+    return { item, events: sources, privateSource: sources.some(privacy.isPrivate) };
   }
   return undefined;
 }
@@ -900,6 +926,7 @@ function upcomingFrom(
         dateRole: 'event_start',
         bookingKey: booking.bookingKey,
         bookingVersion: booking.version,
+        source: upcomingMailSource(booking.sourceChannelMessageId, 'Open booking email'),
         ...(typeof date.bookingIdentity === 'string'
           ? { bookingIdentity: date.bookingIdentity }
           : {}),
@@ -944,6 +971,10 @@ function upcomingFrom(
         from: bookingMail ? 'your booking' : readableSender(row.fromName, row.fromEmail),
         category: row.category,
         dateRole: 'payment_due',
+        source: upcomingMailSource(
+          row.channelMessageId,
+          bookingMail ? 'Open booking email' : 'Open bill email',
+        ),
         sourceRef: `${row.channelMessageId}:payment_due:${civilDate ?? iso}:${collapseWhitespace(what).toLowerCase()}`,
       });
     }
@@ -1335,6 +1366,7 @@ export async function runBriefing(
     outdoorVenue?: OutdoorVenueDependencies;
     householdCalendarLink?: HouseholdCalendarConsumerLink;
     householdAgendaReader?: BriefingHouseholdAgendaReader;
+    householdTravelReviewReader?: import('../proactive/household-travel-review.js').HouseholdTravelReviewReader;
     householdHandoffReader?: HouseholdHandoffReader;
     calendarCancellationEnabled?: boolean;
     notifyOwner?: ProactiveNotifier;
@@ -1469,39 +1501,33 @@ async function composeBriefing(
     const deferredUntil = await checkWakeDeferral();
     if (deferredUntil) return { ...result, deferredUntil };
 
-    // Payroll is a separate private in-app item from the ordinary scheduled job.
+    // Financial signals are separate private in-app items from the ordinary scheduled job.
     // Its transaction selects and rechecks current evidence without exposing it
     // to briefing notes, the model, or the push publisher.
     if (intendedDate && opts.taskId && deps.persistence?.payrollSource) {
       try {
         await deps.persistence.payrollSource(agent.id).publish(opts.taskId, now, agent.timezone);
       } catch {
-        console.error('briefing: private payroll publication unavailable');
+        console.error('briefing: private transaction publication unavailable');
       }
     }
     const billWindow =
       intendedDate && opts.taskId ? { day: intendedDate, timeZone: agent.timezone, now } : null;
-    let groundedBill =
-      billWindow && groundedBillMorning(billWindow)
-        ? await (portable
-            ? (deps.persistence?.dream?.billNomination(agent.id, billWindow) ??
-              Promise.resolve(null))
-            : readPostgresGroundedBillNomination(db, agent.id, billWindow)
-          ).catch(() => {
-            console.error('briefing: verified morning anticipation unavailable');
-            return null;
-          })
-        : null;
-
-    const promiseNomination =
-      billWindow && groundedBillMorning(billWindow)
-        ? await (portable ? deps.persistence?.dream : postgresDream(db))
-            ?.promiseNomination(agent.id, billWindow.day, now)
-            .catch(() => {
+    const dreamStore = portable ? deps.persistence?.dream : postgresDream(db);
+    const [initialGroundedBill, promiseNomination] =
+      dreamStore && billWindow && groundedBillMorning(billWindow)
+        ? await Promise.all([
+            dreamStore.billNomination(agent.id, billWindow).catch(() => {
+              console.error('briefing: verified invoice anticipation unavailable');
+              return null;
+            }),
+            dreamStore.promiseNomination(agent.id, billWindow.day, now).catch(() => {
               console.error('briefing: saved promise nomination unavailable');
               return null;
-            })
-        : null;
+            }),
+          ])
+        : [null, null];
+    let groundedBill = initialGroundedBill;
 
     // The calendar read is the one input that can fail noisily (an expired
     // grant, a provider outage): it degrades to no section rather than
@@ -1525,13 +1551,14 @@ async function composeBriefing(
       timeMax: new Date(now.getTime() + OUTDOOR_FORECAST_HOURS * 3600 * 1000),
       agentId: agent.id,
     };
-    const householdAgendaPromise = deps
-      .householdAgendaReader?.({
-        timeMin: now,
-        timeMax: new Date(now.getTime() + CALENDAR_WINDOW_HOURS * 3600 * 1000),
-        agentId: agent.id,
-      })
-      .catch(() => null);
+    const readHouseholdAgenda = () =>
+      deps
+        .householdAgendaReader?.({
+          timeMin: now,
+          timeMax: new Date(now.getTime() + CALENDAR_WINDOW_HOURS * 3600 * 1000),
+          agentId: agent.id,
+        })
+        .catch(() => null);
     const outdoorCalendarPromise = deps
       .outdoorCalendarReader?.(outdoorWindow)
       .catch(() => ({ events: [], complete: false }));
@@ -1565,7 +1592,7 @@ async function composeBriefing(
       portable
         ? portable.briefing.deliveries(agent.id, now, agent.timezone)
         : briefingDeliveriesFromSql(db, agent.id, now, agent.timezone),
-      householdAgendaPromise,
+      readHouseholdAgenda(),
     ]);
     let calendar = observedCalendar;
     let calendarTrimmed = false;
@@ -1681,6 +1708,14 @@ async function composeBriefing(
       visible(row.title, row.nextAction),
     );
     const visibleOccasions = inputs.occasions?.filter((row) => visible(row.label, row.contactName));
+    const dueAfterToday = (row: (typeof stackCommitments)[number]) =>
+      row.dueAt instanceof Date &&
+      Number.isFinite(row.dueAt.getTime()) &&
+      zonedParts(agent.timezone, row.dueAt).date > zonedParts(agent.timezone, now).date;
+    const legacyCommitments = (rows: typeof stackCommitments) =>
+      morningStack
+        ? rows.filter((row) => !(dueAfterToday(row) && eligibleRankedPromise(row, now)))
+        : rows;
     const birthdayRows = new Map<string, NonNullable<BriefingInputs['occasions']>>();
     if (opts.taskId && intendedDate) {
       for (const row of visibleOccasions ?? []) {
@@ -1766,14 +1801,14 @@ async function composeBriefing(
       (row) => !reminderOccasionIds.has(row.id) && (!morningStack || row.kind !== 'birthday'),
     );
     let life = briefingLifeContext(
-      { occasions: lifeOccasions, commitments: stackCommitments },
+      { occasions: lifeOccasions, commitments: legacyCommitments(stackCommitments) },
       now,
       agent.timezone,
     );
     const retainCommitments = (rows: typeof stackCommitments) => {
       stackCommitments = rows;
       life = briefingLifeContext(
-        { ...inputs, commitments: rows, occasions: lifeOccasions },
+        { occasions: lifeOccasions, commitments: legacyCommitments(rows) },
         now,
         agent.timezone,
       );
@@ -1921,10 +1956,11 @@ async function composeBriefing(
     upcoming = upcoming.map(discloseBooking);
     cancelledBookingProposals = cancelledBookingProposals.map(discloseBooking);
     const householdOverlap = findHouseholdSetupConflict(householdAgenda, agent.timezone);
-    let handoff = householdOverlap
-      ? await deps.householdHandoffReader?.(agent.id, agent.timezone, now).catch(() => null)
-      : null;
-    const householdSetupConflict = handoff ? null : householdOverlap;
+    let handoff =
+      householdOverlap && !householdOverlap.privateSource
+        ? await deps.householdHandoffReader?.(agent.id, agent.timezone, now).catch(() => null)
+        : null;
+    let householdSetupConflict = handoff ? null : householdOverlap;
     // Salience is judged against the owner's own addresses so an unanswered
     // invitation can be told from one they already accepted, and an in-house
     // organizer from an outside one.
@@ -2132,17 +2168,34 @@ async function composeBriefing(
         ? { kind: 'unavailable', reason: 'calendar_unavailable' }
         : { kind: 'quiet' };
 
-    const hasOtherNews = (securityIncidents: number, includeBirthdayReminders = true) =>
+    const hasOtherNews = (
+      securityIncidents: number,
+      includeBirthdayReminders = true,
+      calendarConflicts = result.calendarConflicts,
+    ) =>
       briefingHasNews({
         ...result,
+        calendarConflicts,
         securityIncidents,
         outdoorEvents: outdoorEventCount,
         outdoorCoverageIncomplete,
         personalOccasions: occasionItems(includeBirthdayReminders).length,
       });
+    let householdTravel = morningStack
+      ? await deps
+          .householdTravelReviewReader?.({
+            agentId: agent.id,
+            timeZone: agent.timezone,
+            now,
+            slot: 'morning',
+          })
+          .catch(() => null)
+      : null;
     const readNews = intendedDate && opts.taskId ? opts.readNews : undefined;
     schoolPickups = await readSchoolPickups();
     const hasBriefingContent = (securityIncidents: number) =>
+      Boolean(householdTravel) ||
+      selected.some(({ data }) => data.urgencyLabel === 'Upcoming') ||
       schoolPickups.length > 0 ||
       deliveries.length > 0 ||
       schoolDeadlines.length > 0 ||
@@ -2358,7 +2411,9 @@ async function composeBriefing(
       );
     };
     const hasRankedLead = selected.some(
-      ({ data }) => data.category === 'calendar' || data.category === 'commitment',
+      ({ data }) =>
+        data.category === 'calendar' ||
+        (data.category === 'commitment' && data.urgencyLabel !== 'Upcoming'),
     );
     const leadOptions = hasRankedLead
       ? selected.map(({ data }) => truncateAtBoundary(`${data.title}. ${data.summary}`, 240))
@@ -2531,7 +2586,7 @@ async function composeBriefing(
             )
           : undefined,
         householdSetupConflict
-          ? listSection('attention', 'Household driving', [householdSetupConflict])
+          ? listSection('attention', 'Household driving', [householdSetupConflict.item])
           : undefined,
         weatherSection(weatherResponseCards(ambient)[0]),
         schoolPickups.length
@@ -2580,14 +2635,19 @@ async function composeBriefing(
           ? {
               type: 'attention' as const,
               title: 'RSVP reminders',
-              items: invitationReminders.map(({ title, deadline, providerMessageId }) => ({
-                title,
-                detail: 'RSVP requested · no confirmed response on record',
-                ...(deadline ? { meta: `Reply by ${deadline}` } : {}),
-                source: {
-                  href: `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(providerMessageId)}`,
-                },
-              })),
+              items: invitationReminders.map(
+                ({ title, deadline, providerMessageId, emailReply, providerRsvp }) => ({
+                  title,
+                  detail: 'RSVP requested · no confirmed response on record',
+                  ...(emailReply ? { invitationEmailReply: emailReply } : {}),
+                  ...(providerRsvp ? { invitationProviderRsvp: providerRsvp } : {}),
+                  ...(deadline ? { meta: `Reply by ${deadline}` } : {}),
+                  source: {
+                    label: 'Review invitation',
+                    href: `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(providerMessageId)}`,
+                  },
+                }),
+              ),
             }
           : undefined,
         listSection('attention', 'Commitments to follow through', life.commitments),
@@ -2616,6 +2676,7 @@ async function composeBriefing(
             title: entry.what,
             detail: `from ${entry.from}`,
             meta: ownerDate(entry.iso, agent.timezone, now),
+            ...(entry.source ? { source: entry.source } : {}),
           })),
         ),
         listSection(
@@ -2800,8 +2861,23 @@ async function composeBriefing(
       }
       const refreshPickup = publishAttempt === 0 && schoolPickups.length > 0;
       if (refreshPickup) schoolPickups = await readSchoolPickups();
+      if (householdSetupConflict) {
+        const current = findHouseholdSetupConflict(await readHouseholdAgenda(), agent.timezone);
+        if (!isDeepStrictEqual(current, householdSetupConflict)) {
+          householdSetupConflict = null;
+          discardHandoff();
+        }
+      }
       if (handoff && !(await handoff.isPublicationCurrent().catch(() => false))) {
         discardHandoff();
+        if (!news && !hasBriefingContent(claimedSecurity.length)) {
+          await settleSecurity('unknown');
+          result.outcome = quietOutcome;
+          return result;
+        }
+      }
+      if (householdTravel && !(await householdTravel.stillCurrent().catch(() => false))) {
+        householdTravel = null;
         if (!news && !hasBriefingContent(claimedSecurity.length)) {
           await settleSecurity('unknown');
           result.outcome = quietOutcome;
@@ -2961,7 +3037,13 @@ async function composeBriefing(
           agentId: agent.id,
           text: body,
           ...(opts.taskId ? { taskId: opts.taskId, deduplicateBriefing: true } : {}),
-          extraParts: [parts[0], ...selected, ...parts.slice(1), ...deliveryParts()],
+          extraParts: [
+            parts[0],
+            ...selected,
+            ...(householdTravel ? [householdTravel.part] : []),
+            ...parts.slice(1),
+            ...deliveryParts(),
+          ],
           ...(deliveries.length ? { deliveries } : {}),
           ...(schoolDeadlines.length && preference && cutoffDate && intendedDate
             ? {
@@ -2977,6 +3059,7 @@ async function composeBriefing(
             : {}),
           ...(morningStack
             ? {
+                commitmentDigestIds: stackCommitments.filter(dueAfterToday).map(({ id }) => id),
                 morningCommitments: stackCommitments.filter((row) =>
                   selected.some(
                     ({ data }) =>
@@ -3082,6 +3165,7 @@ async function composeBriefing(
       result.upcoming = upcoming.length;
       result.bookingCancellations = cancelledBookingProposals.length;
       result.securityIncidents = claimedSecurity.length;
+      selected = selectStack();
       if (!news && !hasBriefingContent(claimedSecurity.length)) {
         result.outcome = quietOutcome;
         await settleSecurity(
@@ -3094,7 +3178,6 @@ async function composeBriefing(
       // The old model lead may mention a now-dismissed source. Rebuild the
       // final card and plain-text fallback deterministically from what remains.
       result.composedFallback = true;
-      selected = selectStack();
       lead = fallbackLead();
       if (!outdoorCalendar) {
         sections = await buildSections();
@@ -3127,7 +3210,17 @@ async function composeBriefing(
         : selected.length;
     if (publicationReceipt.messageId)
       result.outcome = { kind: 'delivered', messageId: publicationReceipt.messageId };
-    if (publicationReceipt.replayed || !hasOtherNews(claimedSecurity.length, false)) return result;
+    // A household coverage review belongs in the scheduled stack. An independently
+    // eligible owner item may still notify, and the approved trip has its own wake.
+    if (
+      publicationReceipt.replayed ||
+      !hasOtherNews(
+        claimedSecurity.length,
+        false,
+        morningStack ? overlaps.conflictCount : result.calendarConflicts,
+      )
+    )
+      return result;
 
     // The dashboard copy is posted; this is the buzz that makes it findable
     // without opening the app. Deliberately a deterministic headline rather

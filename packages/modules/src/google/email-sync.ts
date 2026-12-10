@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { type Config, isModuleEnabled } from '@assistant/config';
+import { type Config, isModuleEnabled, vehicleServicePreviewEnabled } from '@assistant/config';
 import type { ModelRouter, Trust } from '@assistant/core';
 import {
   buildEmailContentProvenance,
@@ -63,7 +63,11 @@ import {
   applicationPersistence,
   routeApplicationConfirmation,
 } from './application-confirmations.js';
-import { bulkByHeaders, scoreEmailImportanceOutcome } from './email-importance.js';
+import {
+  affirmedSecurityEvidence,
+  bulkByHeaders,
+  scoreEmailImportanceOutcome,
+} from './email-importance.js';
 import { observableMailLabels } from './email-observation-scope.js';
 import { repeatedAppointmentReply } from './referenced-appointment-reply.js';
 import { emailIngestForwarded, gmailSyncEnabled } from './runtime.js';
@@ -1371,6 +1375,14 @@ export async function processForwardedIngest(
         cardCandidate: prepared.cardCandidate === true,
         nextStep: prepared.nextStep ?? null,
         securityEvidence: prepared.securityEvidence ?? null,
+        ...securityAdmission(
+          {
+            category: prepared.category,
+            importance: prepared.importance,
+            securityEvidence: prepared.securityEvidence ?? null,
+          },
+          [],
+        ),
       };
       if (outcome.kind === 'fallback_unknown') {
         await sync.prepareIngestScoreFallbackUnknown(
@@ -1410,6 +1422,7 @@ export async function processForwardedIngest(
     record.scoreStatus === 'prepared' ||
     (record.scoreStatus === 'unknown' && record.scoreOutcome === 'fallback_committed_unknown');
   if (!scoreIsCommittable) return 'skipped';
+  record = { ...record, ...securityAdmission(record, []) };
 
   const score = {
     category: record.category,
@@ -1683,6 +1696,27 @@ async function enqueueIngestTriage(
     input.lease,
   );
   return true;
+}
+
+/** A score cannot authorize the Security lane. Recheck recovered scores against current mail. */
+function securityAdmission(
+  score: Pick<Records['emailIngest'], 'category' | 'importance' | 'securityEvidence'>,
+  senderLines: readonly string[],
+) {
+  if (score.category !== 'security') return {};
+  const securityEvidence = affirmedSecurityEvidence(senderLines, score.securityEvidence);
+  return securityEvidence
+    ? { securityEvidence }
+    : {
+        category: 'other' as const,
+        securityEvidence: null,
+        importance: Math.min(score.importance, 3),
+        actionable: false,
+        reason: 'The source does not substantiate a security event.',
+        dates: [],
+        cardCandidate: false,
+        nextStep: null,
+      };
 }
 
 interface DirectIngestInput {
@@ -2278,6 +2312,14 @@ async function processDirectAdmission(
         cardCandidate: outcome.score.cardCandidate === true,
         nextStep: outcome.score.nextStep ?? null,
         securityEvidence: outcome.score.securityEvidence ?? null,
+        ...securityAdmission(
+          {
+            category: outcome.score.category,
+            importance: outcome.score.importance,
+            securityEvidence: outcome.score.securityEvidence ?? null,
+          },
+          completeSenderLines(input.text, input.provenance),
+        ),
         ...(billEvidence ? { billEvidence } : {}),
       } satisfies PreparedEmailScore;
       if (outcome.kind === 'fallback_unknown') {
@@ -2316,6 +2358,11 @@ async function processDirectAdmission(
     record.scoreStatus === 'prepared' ||
     (record.scoreStatus === 'unknown' && record.scoreOutcome === 'fallback_committed_unknown');
   if (!scoreReady || !record.scoreClaimToken) return 'skipped';
+  const scoreClaimToken = record.scoreClaimToken;
+  record = {
+    ...record,
+    ...securityAdmission(record, completeSenderLines(input.text, input.provenance)),
+  };
 
   const automated = classification.automated;
   const directRouting =
@@ -2387,13 +2434,20 @@ async function processDirectAdmission(
     singleInvitationAddress(soleGmailHeader(input.message, 'to')) === mailbox.email.toLowerCase() &&
     invitationMessageId(soleGmailHeader(input.message, 'message-id')) === input.rfcMessageId &&
     gmailSenderAuthenticated(input.message.payload, input.from, 'dkim');
+  const noticeReply =
+    replyHeaders.length === 1 ? exactEmailMessageId(replyHeaders[0]?.value ?? '') : null;
+  const typedMailAddressed =
+    singleInvitationAddress(soleGmailHeader(input.message, 'to')) === mailbox.email.toLowerCase() &&
+    singleInvitationAddress(soleGmailHeader(input.message, 'from')) === input.from &&
+    exactEmailMessageId(soleGmailHeader(input.message, 'message-id')) === input.rfcMessageId &&
+    (replyHeaders.length === 0 || Boolean(noticeReply));
   const invitation = await readInvitationAdmission(deps, input, mailbox.email, contentTrust);
   await input.lease?.assertCurrent();
   await assertOperationalReady(deps);
   await sync.commitEmailAdmission({
     agentId: input.agentId,
     ingestId: record.id,
-    scoreClaimToken: record.scoreClaimToken,
+    scoreClaimToken,
     source,
     ...(schoolAuthority && uniqueSchoolSource && replyHeaders.length <= 1
       ? {
@@ -2425,7 +2479,7 @@ async function processDirectAdmission(
       pipelineStage: 'score_prepared',
       scoreStatus: record.scoreStatus,
       scoreOutcome: record.scoreOutcome,
-      scoreClaimToken: record.scoreClaimToken,
+      scoreClaimToken,
       messagePersisted: false,
       ingestMode: 'direct',
       hasExternalOrUnknown: input.provenance.hasExternalOrUnknown,
@@ -2436,6 +2490,14 @@ async function processDirectAdmission(
       preparedClassification: classification,
     },
     ...(invitation ? { invitation } : {}),
+    ...(deps.config.GMAIL_EXTENDED_SIGNAL_READERS_CONFIRMED
+      ? {
+          extendedMailSignals: typedMailAddressed
+            ? { notice: { inReplyTo: noticeReply, schoolAuthorized: schoolAuthority !== null } }
+            : {},
+        }
+      : {}),
+    ...(vehicleServicePreviewEnabled(deps.config) ? { recordVehicleService: true } : {}),
     ...(giftArrivalAuthorized ? { giftArrivalOwnerEmail } : {}),
     ...(!automated && directRouting === 'email_triage' && tracksReplyRequest(input)
       ? { trackReplyRequest: true }

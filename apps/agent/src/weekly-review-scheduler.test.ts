@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
@@ -6,11 +6,13 @@ import { type BriefingCalendarReader, executeTask, getAgent } from '@assistant/c
 import type { CareWeekRequest } from '@assistant/core/proactive/care-coverage';
 import {
   agents,
+  contacts,
   createPostgresApplicationChatPersistence,
   createPostgresExecutionPersistence,
   createPostgresScheduleRepository,
   type Db,
   maintenanceCursors,
+  occasions,
   schedules,
   tasks,
 } from '@assistant/db';
@@ -79,6 +81,49 @@ describe('E3 scheduled weekly review', () => {
               .set({ enabled: true, nextRunAt: null })
               .where(eq(schedules.name, WEEKLY_REVIEW_SCHEDULE.name));
           }
+          const saveBirthday = async (name: string, ownerConfirmed: boolean) => {
+            const contact = { id: randomUUID(), name };
+            const occasion = {
+              id: randomUUID(),
+              contactId: contact.id,
+              agentId,
+              kind: 'birthday',
+              month: 3,
+              day: 12,
+              recurrence: 'annual',
+              shippingLeadDays: 7,
+              ownerConfirmed,
+              quarantined: false,
+              deceased: false,
+            };
+            if (store) {
+              await store.doc('contacts', contact.id).set(contact);
+              await store.doc('occasions', occasion.id).set(occasion);
+            } else {
+              await db.insert(contacts).values(contact);
+              await db.insert(occasions).values(occasion);
+            }
+            return occasion.id;
+          };
+          const birthdayId = await saveBirthday('Confirmed birthday fixture', true);
+          const unconfirmedId = await saveBirthday('Unconfirmed birthday fixture', false);
+          const birthdayReceiptName = (id: string) => {
+            const key = createHash('sha256')
+              .update(JSON.stringify(['weekly-birthday-ship', id, '2026-03-12']))
+              .digest('hex');
+            return `weekly-birthday-ship:${agentId}:${key}`;
+          };
+          const birthdayReceipt = async (id: string) => {
+            const name = birthdayReceiptName(id);
+            return store
+              ? (await store.doc('maintenanceCursors', name).get()).get('cursor')
+              : (
+                  await db
+                    .select()
+                    .from(maintenanceCursors)
+                    .where(eq(maintenanceCursors.name, name))
+                )[0]?.cursor;
+          };
           resetConfigForTest();
           const config = loadConfig({
             PERSISTENCE_DRIVER: driver,
@@ -282,6 +327,20 @@ describe('E3 scheduled weekly review', () => {
                       }),
                     ],
                   }),
+                  expect.objectContaining({
+                    title: 'Birthday shipping',
+                    items: [
+                      expect.objectContaining({
+                        title: 'Ship by March 5 · Confirmed birthday fixture’s birthday',
+                        source: expect.objectContaining({
+                          kind: 'gift-ship-by',
+                          occasionId: birthdayId,
+                          occurrence: '2026-03-12',
+                          due: '2026-03-05',
+                        }),
+                      }),
+                    ],
+                  }),
                 ],
               }),
             }),
@@ -292,6 +351,8 @@ describe('E3 scheduled weekly review', () => {
           });
           await reopen(initialMessage);
           expect((await saved()).map(({ id }) => id)).toEqual(initial.map(({ id }) => id));
+          expect(await birthdayReceipt(birthdayId)).toBe(initialMessage.id);
+          expect(await birthdayReceipt(unconfirmedId)).toBeUndefined();
 
           // Sunday 18:00 moves an hour in UTC as daylight saving starts.
           expect(await nextDue()).toBe('2026-03-09T01:00:00.000Z');

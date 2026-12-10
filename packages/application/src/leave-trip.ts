@@ -32,6 +32,8 @@ export async function saveLeaveTrip(ports: SetupPorts, input: unknown, now = new
   if (
     !source ||
     typeof source.event === 'string' ||
+    source.connectionId !== selected.expectedConnectionId ||
+    source.selectionRevision !== selected.expectedSelectionRevision ||
     Date.parse(source.event.start) <= +now ||
     source.event.start !== selected.expectedStart ||
     source.event.location !== selected.expectedLocation ||

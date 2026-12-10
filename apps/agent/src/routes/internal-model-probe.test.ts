@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   buildDeps: vi.fn(),
   firestoreMaintenanceReady: vi.fn(),
   generate: vi.fn(),
+  wake: vi.fn(),
 }));
 
 vi.mock('@assistant/config', () => ({
@@ -32,6 +33,8 @@ vi.mock('../google-oidc.js', () => ({
   ),
 }));
 vi.mock('../canaries.js', () => ({ latestCanaryRun: vi.fn(), runCanaries: vi.fn() }));
+
+vi.mock('../leave-trip-wake.js', () => ({ configuredLeaveTripWake: () => mocks.wake }));
 
 const { internal } = await import('./internal.js');
 
@@ -141,5 +144,47 @@ describe('private Vertex model probe', () => {
       matched: false,
       modelId: 'vertex/test-model',
     });
+  });
+});
+
+describe('authenticated leave wake delivery', () => {
+  const revision = '00000000-0000-4000-8000-000000000001';
+  const request = (body: object, authenticated = true) =>
+    internal.request('/tasks/execute', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      headers: {
+        'content-type': 'application/json',
+        ...(authenticated ? { authorization: 'Bearer internal-test-token' } : {}),
+      },
+    });
+  const wake = { kind: 'leave-trip-wake', revision };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.config = {
+      INTERNAL_AUTH_MODE: 'oidc',
+      INTERNAL_OIDC_AUDIENCE: 'https://agent.example',
+      PERSISTENCE_DRIVER: 'firestore',
+    };
+    mocks.buildDeps.mockReturnValue({ config: mocks.config });
+    mocks.firestoreMaintenanceReady.mockResolvedValue(true);
+  });
+
+  it('authenticates, validates and respects activation before handing off a revision', async () => {
+    expect((await request(wake, false)).status).toBe(401);
+    expect((await request({ ...wake, revision: 'wrong' })).status).toBe(400);
+    expect((await request({ ...wake, agentId: 'untrusted' })).status).toBe(400);
+    mocks.firestoreMaintenanceReady.mockResolvedValue(false);
+    expect((await request(wake)).status).toBe(503);
+    expect(mocks.wake).not.toHaveBeenCalled();
+    mocks.firestoreMaintenanceReady.mockResolvedValue(true);
+    mocks.wake.mockResolvedValue('early');
+    expect((await request(wake)).status).toBe(503);
+    expect(mocks.wake).toHaveBeenCalledWith(revision);
+    mocks.wake.mockResolvedValue('idle');
+    const response = await request(wake);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ outcome: 'idle' });
   });
 });

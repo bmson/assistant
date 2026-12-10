@@ -1,7 +1,11 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { googleCalendarTokenRequest as googleTokenRequest } from '@assistant/core/google-calendar-oauth';
 import { decryptStoredCredential, encryptStoredCredential } from '@assistant/core/mcp-secrets';
-import type { HouseholdMailConsent, HouseholdMailConsentRepository } from '@assistant/persistence';
+import {
+  emptyHouseholdMailConsent,
+  type HouseholdMailConsent,
+  type HouseholdMailConsentRepository,
+} from '@assistant/persistence';
 import { OAuth2Client } from 'google-auth-library';
 import { z } from 'zod';
 
@@ -72,7 +76,7 @@ export function createHouseholdMailConsentService({
     createHmac('sha256', secret).update(boundary).update(id).digest('base64url');
   const read = async () => {
     const record = await repository.read(ownerId);
-    if (record?.epoch !== epoch) throw new Error('Mail sharing needs recovery.');
+    if (record && record.epoch !== epoch) throw new Error('Mail sharing needs recovery.');
     return record;
   };
   const save = async (prior: HouseholdMailConsent | null, next: HouseholdMailConsent) => {
@@ -198,7 +202,7 @@ export function createHouseholdMailConsentService({
         throw new Error('Choose the other adult’s account.');
       const record = await read();
       await save(record, {
-        ...record,
+        ...(record ?? emptyHouseholdMailConsent(epoch)),
         invitation: { id: randomUUID(), email: invited, audience, expires: now() + 24 * 3600_000 },
       });
     },

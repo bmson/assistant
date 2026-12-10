@@ -49,8 +49,22 @@ internal.post('/tasks/execute', async (c) => {
   const body = await c.req.json<unknown>().catch(() => null);
   if (!body || typeof body !== 'object' || Array.isArray(body))
     return c.json({ error: 'invalid task delivery' }, 400);
-  const { taskId, generation } = body as { taskId?: unknown; generation?: unknown };
-  if (typeof taskId !== 'string' || !taskId) return c.json({ error: 'taskId required' }, 400);
+  const { taskId, generation, kind, revision } = body as {
+    taskId?: unknown;
+    generation?: unknown;
+    kind?: unknown;
+    revision?: unknown;
+  };
+  const leaveTrip = kind === 'leave-trip-wake';
+  if (leaveTrip) {
+    if (
+      typeof revision !== 'string' ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(revision) ||
+      Object.keys(body).length !== 2
+    )
+      return c.json({ error: 'invalid leave trip wake' }, 400);
+  } else if (typeof taskId !== 'string' || !taskId)
+    return c.json({ error: 'taskId required' }, 400);
   if (
     generation !== undefined &&
     (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 0)
@@ -67,8 +81,19 @@ internal.post('/tasks/execute', async (c) => {
     });
     if (!ready) return c.json({ error: 'Firestore installation is not ready for tasks' }, 503);
   }
+  if (kind === 'leave-trip-wake' && typeof revision === 'string') {
+    const { configuredLeaveTripWake } = await import('../leave-trip-wake.js');
+    const wake = configuredLeaveTripWake(deps);
+    if (!wake) return c.json({ outcome: 'inactive' });
+    try {
+      const outcome = await wake(revision);
+      return c.json({ outcome }, outcome === 'early' || outcome === 'retry' ? 503 : 200);
+    } catch {
+      return c.json({ error: 'Leave trip wake could not be completed' }, 503);
+    }
+  }
   const { executeAgentTask } = await import('../task-runner.js');
-  const result = await executeAgentTask(deps, taskId, generation as number | undefined);
+  const result = await executeAgentTask(deps, taskId as string, generation as number | undefined);
   return c.json(result);
 });
 

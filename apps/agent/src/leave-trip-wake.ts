@@ -7,10 +7,12 @@ import {
   type Point,
 } from '@assistant/core/maps';
 import {
+  dispatchLeaveTripWake,
   type LeaveTripRouteReader,
   type LeaveTripWakeDeps,
   runLeaveTripWake,
 } from '@assistant/core/proactive/leave-trip';
+import { getTaskQueue } from '@assistant/core/queue';
 import {
   assertPostgresInstallationOwner,
   createPostgresLeaveTripRepository,
@@ -75,13 +77,33 @@ export function leaveTripDirections(
   };
 }
 
-export function configuredLeaveTripWake(deps: AgentDeps) {
+type LeaveTripWorkerDeps = Pick<AgentDeps, 'config' | 'firestoreStore'> & {
+  db?: AgentDeps['db'];
+  persistence?: Pick<
+    NonNullable<AgentDeps['persistence']>,
+    'googleCalendarConnection' | 'listHouseholdCalendarContacts'
+  >;
+  outOfBandNotifier: Pick<AgentDeps['outOfBandNotifier'], 'notifyOwner'>;
+};
+
+export function configuredLeaveTripWake(
+  deps: LeaveTripWorkerDeps,
+  clock?: () => Date,
+  schedule = deps.config.QUEUE_DRIVER === 'cloudtasks'
+    ? (revision: string, dueAt: string) => getTaskQueue().enqueueLeaveTrip(revision, dueAt)
+    : undefined,
+  fetchImpl?: MapsFetch,
+) {
   if (!leaveTripsEnabled(deps.config) || !deps.persistence) return undefined;
   const calendar = leaveTripCalendar(deps.config, deps.persistence);
   const credentials = mapKitCredentials(deps.config);
   if (!credentials) return undefined;
-  const route = leaveTripDirections(credentials);
+  const route = leaveTripDirections(credentials, fetchImpl);
   const notify: LeaveTripWakeDeps['notify'] = (input) => deps.outOfBandNotifier.notifyOwner(input);
+  const run = (ports: LeaveTripWakeDeps, agentId: string, revision?: string) =>
+    schedule
+      ? dispatchLeaveTripWake(ports, agentId, schedule, clock, revision)
+      : runLeaveTripWake(ports, agentId, clock, revision);
   const store = deps.firestoreStore;
   if (deps.config.PERSISTENCE_DRIVER === 'firestore') {
     if (!store) return undefined;
@@ -94,16 +116,18 @@ export function configuredLeaveTripWake(deps: AgentDeps) {
       route,
       notify,
     };
-    return () => runLeaveTripWake(ports, agentId);
+    return (revision?: string) => run(ports, agentId, revision);
   }
-  const owner = () => assertPostgresInstallationOwner(deps.db);
+  const db = deps.db;
+  if (!db) return undefined;
+  const owner = () => assertPostgresInstallationOwner(db);
   const ports = {
-    trips: createPostgresLeaveTripRepository(deps.db),
-    places: createPostgresSavedPlacesRepository(deps.db),
-    pulse: createPostgresPulseAdmissionRepository(deps.db),
+    trips: createPostgresLeaveTripRepository(db),
+    places: createPostgresSavedPlacesRepository(db),
+    pulse: createPostgresPulseAdmissionRepository(db),
     calendar: calendar.read,
     route,
     notify,
   };
-  return async () => runLeaveTripWake(ports, await owner());
+  return async (revision?: string) => run(ports, await owner(), revision);
 }
