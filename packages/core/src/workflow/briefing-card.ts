@@ -83,6 +83,7 @@ export type BriefingSection =
 
 export interface BriefingCard {
   kind: 'briefing';
+  modelDispatch?: 'briefing-model-not-dispatched-v1';
   householdCalendarLink?: string;
   id: string;
   /** The day the briefing is for, as the owner reads it. */
