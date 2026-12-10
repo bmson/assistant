@@ -15,6 +15,13 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
         private var data: Data?
         private var email: EmailIntakeFixture?
         private var noticing: Data?
+        private var derivedHealth = false
+        private var healthEnabled = false
+        private var healthOperation: String?
+        private var healthRevision: String?
+        private var healthLatest: [String: Any]?
+        private let healthPath = "/api/mobile/v1/derived-health"
+        private let healthScope = String(repeating: "a", count: 64)
         private var count = 0
         private var dailyCapScenario = false
         private var savedDailyAlertCap: Int?
@@ -52,12 +59,13 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
             (id: "holidays", name: "Holiday calendar", purpose: "holidays", title: "Local holiday")
         ]
 
-        func install(_ value: Data, householdCalendar: Bool, schoolRhythm: Bool, phoneHealth: Bool = false, noticing: Data?, dailyCapScenario: Bool) {
+        func install(_ value: Data, householdCalendar: Bool, schoolRhythm: Bool, phoneHealth: Bool = false, noticing: Data?, dailyCapScenario: Bool, derivedHealth: Bool = false) {
             lock.withLock {
                 data = value
                 self.householdCalendar = householdCalendar
                 self.phoneHealth = phoneHealth
                 self.noticing = noticing
+                self.derivedHealth = derivedHealth
                 self.dailyCapScenario = dailyCapScenario
                 savedDailyAlertCap = dailyCapScenario ? 0 : nil
                 rejectedDailyAlertCap = false
@@ -119,6 +127,13 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
                        url.query == nil, request.value(forHTTPHeaderField: "authorization") == "Bearer synthetic-only" {
                         return Reply(body: syntheticWorkspace)
                     }
+                    if derivedHealth,
+                       request.value(forHTTPHeaderField: "Authorization") == "Bearer asd1_synthetic-g2-device" {
+                        if url.path == healthPath, let response = healthResponse(request) { return Reply(body: response) }
+                        if request.httpMethod == "GET", url.path == "/api/mobile/v1/bootstrap", url.query == nil {
+                            return Reply(body: bootstrapResponse())
+                        }
+                    }
                     if householdCalendar, let response = householdResponse(for: request, url: url) {
                         return Reply(body: response)
                     }
@@ -139,6 +154,43 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
                       "bySource":[],"byModel":[],"held":[],"topTasks":[],"recent":[]},
              "anomalies":[],"improvements":[]}
             """.utf8)
+        }
+
+        private func healthResponse(_ request: URLRequest) -> Data? {
+            if request.httpMethod == "GET" {
+                let controls: [[String: Any]] = ["sleepWake", "steps", "workouts"].map { kind in
+                    let isSteps = kind == "steps"
+                    return ["kind": kind, "enabled": isSteps && healthEnabled,
+                            "revision": isSteps ? (healthRevision as Any? ?? NSNull()) : NSNull(),
+                            "operationId": isSteps ? (healthOperation as Any? ?? NSNull()) : NSNull(),
+                            "latest": isSteps ? (healthLatest as Any? ?? NSNull()) : NSNull()]
+                }
+                return try? JSONSerialization.data(withJSONObject: [
+                    "ownerId": "synthetic-owner", "scope": healthScope, "timeZone": "UTC",
+                    "revision": healthRevision as Any? ?? NSNull(), "kinds": controls
+                ])
+            }
+            guard let body = request.httpBody ?? request.httpBodyStream.map(readBody),
+                  let fields = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+                  fields["ownerId"] as? String == "synthetic-owner",
+                  fields["scope"] as? String == healthScope,
+                  fields["revision"] as? String == healthRevision else { return nil }
+            if request.httpMethod == "POST", fields["kind"] as? String == "steps",
+               let enabled = fields["enabled"] as? Bool, let operation = fields["operationId"] as? String {
+                healthEnabled = enabled
+                healthOperation = operation
+                let revision = UUID().uuidString.lowercased()
+                healthRevision = revision
+                healthLatest = nil
+                return try? JSONSerialization.data(withJSONObject: ["revision": revision, "operationId": operation])
+            }
+            if request.httpMethod == "PUT", healthEnabled,
+               let date = fields["date"] as? String, let summary = fields["summary"] as? [String: Any],
+               Set(summary.keys) == ["kind", "count"], summary["kind"] as? String == "steps", summary["count"] as? Int == 0 {
+                healthLatest = ["date": date, "expiresAt": "2099-12-31T00:00:00.000Z", "summary": summary]
+                return Data("{\"saved\":true}".utf8)
+            }
+            return nil
         }
 
         private func bootstrapResponse() -> Data {

@@ -251,6 +251,7 @@ import {
   mcpConnections,
   type PostgresAgentResolutionStageObserver,
   postgresDeliveryNotice,
+  postgresDerivedHealth,
   readPostgresBriefingHealth,
   readPostgresSchoolDeadlinePreference,
   setPostgresSchoolDeadlinePreference,
@@ -316,6 +317,7 @@ import {
   FirestoreWorkspaceFileLookup,
   FirestoreWorkspaceImprovementRepository,
   firestoreDeliveryNotice,
+  firestoreDerivedHealth,
   getFirestoreClosedCommitmentOverview,
   getFirestoreMobilePeopleDirectoryPage,
   readFirestoreBriefingHealth,
@@ -465,6 +467,19 @@ export async function getPhoneCalendarPorts() {
     timeZone: owner.timezone,
     cache: createPostgresToolExecutionRepository(getDb()),
   };
+}
+
+/** Scope the isolated G2 store to the same verified owner as the phone. */
+export async function getDerivedHealthPorts(ownerId: string, authenticatedDeviceId?: string) {
+  const { agentId, timeZone } = await getPhoneCalendarPorts();
+  if (agentId !== ownerId) throw new Error('Owner unavailable');
+  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
+    const store = getFirestoreInstallationStore();
+    await assertFirestoreInstallationOwner(store, ownerId);
+    return { timeZone, repository: firestoreDerivedHealth(store, authenticatedDeviceId) };
+  }
+  if (authenticatedDeviceId !== undefined) throw new Error('Device authorization unavailable');
+  return { timeZone, repository: postgresDerivedHealth(getDb()) };
 }
 
 /** Phone calls for the owner, on whichever driver this installation runs. */

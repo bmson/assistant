@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./g2-activation": "./src/g2-activation.ts",
     "./google-calendar": "./src/google-calendar.ts",
     "./modules": "./src/modules.ts"
   },

@@ -60,6 +60,8 @@ function optionalSourceList(value: z.ZodType<string, string>, limit: number) {
  * environment variables and Secret Manager bindings.
  */
 const ConfigSchema = z.object({
+  G2_SYNTHETIC_SANDBOX: z.uuid().optional(),
+  G2_ACTIVATION_DIRECTORY: z.string().optional(),
   // Safe generic identity defaults. Real installations write explicit values.
   ASSISTANT_NAME: z.string().trim().min(1).default('Assistant'),
   ASSISTANT_EMAIL: z.string().trim().email().default('assistant@example.com'),
