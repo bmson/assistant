@@ -37,10 +37,12 @@ import {
 } from '@assistant/firestore';
 import { calendarModule } from '@assistant/modules';
 import {
+  briefingCursorName,
   CARE_LEAD_SCHEDULE,
   DAILY_BRIEFING,
   GOOGLE_CALENDAR_READ_SCOPE,
   type PhoneCalendarSnapshotInput,
+  readBriefingWatchdogRecord,
   savedBriefingMatches,
   scheduledBriefingIdentity,
   WEEKLY_REVIEW_SCHEDULE,
@@ -848,6 +850,15 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                 taskId: morningTask.id,
               });
               expect(morningTask.externalEventId).toBe(`schedule:${daily.id}:${at}`);
+              // The disposable PostgreSQL queue uses the host creation clock.
+              // Use the fixture clock for this task so the real worker can
+              // persist a valid historical checkpoint for the frozen episode.
+              if (sql)
+                await sql.db
+                  .update(tasks)
+                  .set({ createdAt: morning })
+                  .where(eq(tasks.id, morningTask.id));
+
               const sourceReadsBefore = exactCalendarReads;
               const primaryReadsBefore = primaryCalendarReads;
               const pushesBefore = push.mock.calls.length;
@@ -874,7 +885,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                 note?: string;
                 date?: string;
                 pickupAt?: string;
-                source?: { calendarId: string; eventId: string; revision: string };
+                schoolOccurrence?: { calendarId: string; eventId: string; revision: string };
               };
               const items = savedBriefings.flatMap((message) =>
                 (
@@ -893,16 +904,28 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                   );
                 }),
               );
-              const cards = items.map(({ item, message }) => ({
-                kind: 'school-day-change',
-                exactSource:
-                  item.source?.calendarId === selected &&
-                  item.source?.eventId === occurrence.eventId &&
-                  item.source?.revision === occurrence.revision,
-                elapsedMinutes: (+message.createdAt - +morning) / 60_000,
-                durableCard: savedPublication?.messageId === message.id,
-                groundedCard: item.date === date && item.pickupAt === occurrence.pickupAt,
-              }));
+              const checkpoint = readBriefingWatchdogRecord(
+                await readCursor(briefingCursorName(ownerId, daily.id)),
+              );
+              const cards = items.map(({ item, message }) => {
+                const exactCheckpoint =
+                  checkpoint?.taskId === morningTask.id &&
+                  checkpoint.scheduleId === daily.id &&
+                  checkpoint.outcome.kind === 'delivered' &&
+                  checkpoint.outcome.messageId === message.id;
+                return {
+                  kind: 'school-day-change',
+                  exactSource:
+                    item.schoolOccurrence?.calendarId === selected &&
+                    item.schoolOccurrence.eventId === occurrence.eventId &&
+                    item.schoolOccurrence.revision === occurrence.revision,
+                  elapsedMinutes:
+                    ((exactCheckpoint ? checkpoint.recordedAtMs : +message.createdAt) - +morning) /
+                    60_000,
+                  durableCard: savedPublication?.messageId === message.id && exactCheckpoint,
+                  groundedCard: item.date === date && item.pickupAt === occurrence.pickupAt,
+                };
+              });
               ticks.push({
                 name: tick,
                 elapsedMinutes: 0,
@@ -930,6 +953,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                 completedStatus: reopened?.status,
                 completedProgress: reopened?.progress,
                 savedPublication,
+                checkpoint,
                 savedBriefings: savedBriefings.map(({ id, createdAt, parts, text }) => ({
                   id,
                   createdAt,
