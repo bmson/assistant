@@ -484,6 +484,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
           ...overrides,
         });
         const pages: unknown[] = [];
+        let sundayPage: { items: unknown[] } = { items: [] };
         let activeMorningEvent: ReturnType<typeof notice> | undefined;
         const botCalendar =
           scenario === 'Sunday dismissal' ? agent.modules.requireExports(calendarModule) : null;
@@ -528,7 +529,9 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               expect(request.searchParams.get('timeMax')).toBe('2026-11-30T05:00:00.000Z');
               expect(request.searchParams.get('showDeleted')).toBe('true');
             }
-            return pages.shift() ?? { items: activeMorningEvent ? [activeMorningEvent] : [] };
+            return (
+              pages.shift() ?? (activeMorningEvent ? { items: [activeMorningEvent] } : sundayPage)
+            );
           }
           if (path.includes(`/calendars/${encodeURIComponent(decoyId)}/events?`)) {
             return {
@@ -626,13 +629,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               occurrences,
               expiresAt,
             };
-            const dismissalReader = (
-              school as OwnerCareSources & {
-                readDismissals?: (
-                  scope: typeof request,
-                ) => Promise<Array<typeof expectedPublication>>;
-              }
-            ).readDismissals?.bind(school);
+            const dismissalReader = school.readDismissals.bind(school);
             if (dismissalReader) {
               pages.push({ items: [] }, { items: [] });
               expect(await dismissalReader(request)).toEqual([]);
@@ -720,7 +717,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             const run = executor.weeklyReviewJob;
             if (!run) throw new Error('Missing Sunday job');
             const cancellation = { items: [{ id: 'school-break-hours', status: 'cancelled' }] };
-            pages.push(...Array.from({ length: 4 }, () => ({ items: [corrected] })));
+            sundayPage = { items: [corrected] };
             const sundayResult = await executeTask(executor, task.id);
             const cursor = await readCursor(cursorKey);
             const decision = JSON.parse(cursor ?? 'null') as {
@@ -774,7 +771,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             expect(push).not.toHaveBeenCalled();
             // A new source read sees the cancellation, while the committed Sunday
             // occurrence is stable across retries.
-            pages.push(cancellation, cancellation);
+            sundayPage = cancellation;
             if (dismissalReader) expect(await dismissalReader(request)).toEqual([]);
             quiet('cancelled school notice', 'event cancelled');
             const proof = process.env.ASSISTANT_D8_DISMISSAL_PROOF_DIR;
