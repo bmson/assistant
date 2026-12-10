@@ -3,7 +3,6 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getChatConversationView } from '@assistant/application/chat';
 import { decideOwnerEmailObligation } from '@assistant/application/email-obligations';
-import { createPostgresNudgePolicyRepository } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
   FirestoreApplicationChatPersistence,
@@ -162,9 +161,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const persistence = firestore
           ? createFirestoreExecutionPersistence(firestore, agentId, SPACE)
           : undefined;
-        const nudgePolicy = postgres
-          ? createPostgresNudgePolicyRepository(postgres.db)
-          : persistence?.nudgePolicy;
+        const nudgePolicy = postgres?.nudgePolicy ?? persistence?.nudgePolicy;
         if (!nudgePolicy) throw new Error('Missing installation notification policy');
         const pushed = await runPulse(
           {
