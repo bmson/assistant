@@ -98,7 +98,8 @@ export function createFirestoreRelationshipCadenceRepository(
           'identityAuthority',
           'emails',
           'relationshipCadence',
-          ...(textSource ? ['phones', 'phoneImportReceipts'] : []),
+          'phones',
+          'phoneImportReceipts',
           'relationshipTextReceipt',
           'relationshipEncounter',
         )
@@ -161,10 +162,7 @@ export function createFirestoreRelationshipCadenceRepository(
       texts: cadenceTextReceipts(contacts, agentId, textSource, asOf),
       encounters: cadenceEncounters(
         contacts,
-        contacts.some(
-          (person) =>
-            person.relationshipCadence && person.relationshipEncounter?.withdrawnAt === null,
-        )
+        contacts.some((person) => person.relationshipEncounter?.withdrawnAt === null)
           ? await calendarState(tx)
           : null,
         agentId,
@@ -307,7 +305,7 @@ export function createFirestoreRelationshipCadenceRepository(
     },
     decideTextReceipt(personId, command, now) {
       return store.db.runTransaction(async (tx) => {
-        await loadOwner(tx);
+        const owner = await loadOwner(tx);
         const ref = store.doc('contacts', personId);
         const person = contact(await tx.get(ref));
         if (!person || person.trust === 'owner') return null;
@@ -319,6 +317,7 @@ export function createFirestoreRelationshipCadenceRepository(
           textSource,
           command,
           now,
+          owner.timeZone,
         );
         if (decision.outcome === 'conflict') return null;
         if (decision.outcome === 'unchanged') return decision.state.revision;
