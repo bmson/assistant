@@ -596,6 +596,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         },
       });
       const tomorrow = nextCivilDay(ownerLocalDay('UTC', now));
+      let verifiedSchoolWeek = false;
       const school = async () => ({
         complete: true,
         events: [
@@ -619,6 +620,32 @@ for (const driver of ['postgres', 'firestore'] as const) {
             executionContext: persistence.executionContext,
             ownerContext: persistence.ownerContext,
             schoolCalendarReader: school,
+            schoolWeekReader: async ({ now }) =>
+              verifiedSchoolWeek
+                ? {
+                    plan: {
+                      revision: 'synthetic-school-week',
+                      expiresAt: new Date(+now + hour),
+                      children: [
+                        {
+                          id: 'synthetic-child',
+                          school: 'google:synthetic-school-calendar',
+                          schoolRevision: 'synthetic-school-rhythm',
+                          days: {
+                            [tomorrow]: {
+                              start: `${tomorrow}T08:00:00Z`,
+                              end: `${tomorrow}T15:00:00Z`,
+                            },
+                          },
+                        },
+                      ],
+                    },
+                    grants: {
+                      revision: 'synthetic-school-grants',
+                      sources: { 'google:synthetic-school-calendar': 'school' },
+                    },
+                  }
+                : { plan: null, grants: null },
             composed: {
               readSchedule: async () => savedSchedule,
               prepareWeather: async () => null,
@@ -632,6 +659,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
           },
           eveningTask,
         );
+      expect(await evening()).toBe('evening: no verified findings');
+      verifiedSchoolWeek = true;
       expect(await evening()).toBe('evening: saved');
       expect(await evening()).toBe('evening: already saved');
       expect(await persistence.tasks.completeTask(eveningLease, { status: 'done' })).toBe(true);
