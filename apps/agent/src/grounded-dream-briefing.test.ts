@@ -312,28 +312,28 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           calendarReader: async () => ({
             complete: true,
             events: ordinaryNews
-              ? [...CALENDAR_TITLES, confidentialTitle].map((summary, index) => ({
-                  summary,
-                  eventId: `event-${index}`,
-                  calendarId: 'fixture-calendar',
-                  calendar: 'Personal',
-                  allDay: false,
-                  status: 'confirmed',
-                  blocksTime: true,
-                  calendarPurpose: 'commitments',
-                  ...(summary === confidentialTitle
-                    ? { visibility: 'confidential', location: confidentialVenue }
-                    : { location: index === 0 ? 'Alder rehearsal room' : 'Example library' }),
-                  organizer: 'organizer@studio.example.test',
-                  start: new Date(
-                    +clock + (index < 2 ? 120 + 15 * index : 120 + 45 * index) * 60_000,
-                  ).toISOString(),
-                  end: new Date(
-                    +clock + (index < 2 ? 180 + 15 * index : 150 + 45 * index) * 60_000,
-                  ).toISOString(),
-                })).slice(
-                  repeatedCalendarChanges ? Math.min(2, Math.floor(++calendarReads / 2)) : 0,
-                )
+              ? [...CALENDAR_TITLES, confidentialTitle]
+                  .map((summary, index) => ({
+                    summary,
+                    eventId: `event-${index}`,
+                    calendarId: 'fixture-calendar',
+                    calendar: 'Personal',
+                    allDay: false,
+                    status: 'confirmed',
+                    blocksTime: true,
+                    calendarPurpose: 'commitments',
+                    ...(summary === confidentialTitle
+                      ? { visibility: 'confidential', location: confidentialVenue }
+                      : { location: index === 0 ? 'Alder rehearsal room' : 'Example library' }),
+                    organizer: 'organizer@studio.example.test',
+                    start: new Date(
+                      +clock + (index < 2 ? 120 + 15 * index : 120 + 45 * index) * 60_000,
+                    ).toISOString(),
+                    end: new Date(
+                      +clock + (index < 2 ? 180 + 15 * index : 150 + 45 * index) * 60_000,
+                    ).toISOString(),
+                  }))
+                  .slice(repeatedCalendarChanges ? Math.min(2, Math.floor(++calendarReads / 2)) : 0)
               : [],
           }),
         } as unknown as ExecutorDeps;

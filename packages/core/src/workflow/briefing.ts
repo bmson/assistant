@@ -1678,7 +1678,9 @@ async function composeBriefing(
             return null;
           })
         : null;
-    let stackCommitments = (inputs.commitments ?? []).filter((row) => visible(row.title, row.nextAction));
+    let stackCommitments = (inputs.commitments ?? []).filter((row) =>
+      visible(row.title, row.nextAction),
+    );
     const visibleOccasions = inputs.occasions?.filter((row) => visible(row.label, row.contactName));
     const birthdayRows = new Map<string, NonNullable<BriefingInputs['occasions']>>();
     if (opts.taskId && intendedDate) {
@@ -1696,12 +1698,16 @@ async function composeBriefing(
       ...dueReminders.filter(({ stage }) => stage !== 'prepare'),
       ...dueReminders.filter(({ stage }) => stage === 'prepare'),
     ].slice(0, 6);
+    const calendarPrivacy = calendarDisplayProjection([
+      ...(calendar?.events ?? []),
+      ...(outdoorCalendar?.events ?? []),
+    ]);
     const calendarBirthdayItems = (window: BriefingCalendarWindow | null | undefined) =>
       morningStack && window?.complete
         ? window.events.flatMap((event) => {
             const title = collapseWhitespace(event.summary);
             if (
-              calendarDisplayProjection(window.events).isPrivate(event) ||
+              calendarPrivacy.isPrivate(event) ||
               !event.allDay ||
               event.status !== 'confirmed' ||
               !event.calendarId ||
@@ -1760,7 +1766,11 @@ async function composeBriefing(
     const lifeOccasions = visibleOccasions?.filter(
       (row) => !reminderOccasionIds.has(row.id) && (!morningStack || row.kind !== 'birthday'),
     );
-    let life = briefingLifeContext({ occasions: lifeOccasions, commitments: stackCommitments }, now, agent.timezone);
+    let life = briefingLifeContext(
+      { occasions: lifeOccasions, commitments: stackCommitments },
+      now,
+      agent.timezone,
+    );
     const retainCommitments = (rows: typeof stackCommitments) => {
       stackCommitments = rows;
       life = briefingLifeContext(
@@ -1848,10 +1858,6 @@ async function composeBriefing(
         calendarBookingInstances.some((entry) => matchesBookingOccurrence(entry, event)),
       ),
     );
-    const calendarPrivacy = calendarDisplayProjection([
-      ...(calendar?.events ?? []),
-      ...(outdoorCalendar?.events ?? []),
-    ]);
     const hasPrivateCalendar = (calendar?.events ?? []).some(calendarPrivacy.isPrivate);
     const displayCalendarEvent = (event: BriefingCalendarEvent): BriefingCalendarEvent =>
       bookingCalendarEvents.has(event)
@@ -1930,7 +1936,12 @@ async function composeBriefing(
     const projectCalendar = (calendar: BriefingCalendarWindow | null) => {
       const agendaEvents = (calendar?.events ?? []).filter(
         (event) =>
-          !(morningStack && event.allDay && /['’]s birthday$/iu.test(event.summary.trim())),
+          !(
+            morningStack &&
+            event.allDay &&
+            !calendarPrivacy.isPrivate(event) &&
+            /['’]s birthday$/iu.test(event.summary.trim())
+          ),
       );
       const overlaps = findConflicts(calendar?.events ?? [], agent.timezone);
       const displayOverlaps = overlaps.map((overlap) => ({
@@ -1950,7 +1961,11 @@ async function composeBriefing(
               timeZone: agent.timezone,
               selfEmails: [ownerEmail, agent.email],
             }).filter((scored) => {
-              if (calendarPrivacy.isPrivate(scored.event) && !bookingCalendarEvents.has(scored.event)) return false;
+              if (
+                calendarPrivacy.isPrivate(scored.event) &&
+                !bookingCalendarEvents.has(scored.event)
+              )
+                return false;
               if (!isFlightLikeCalendarEvent(scored.event)) return true;
               // Flight times may lead the briefing only when a complete calendar
               // read and a current confirmed booking agree on exact start +
