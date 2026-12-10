@@ -66,14 +66,17 @@ async function runSearch(
   query: string,
   count: number,
   signal: AbortSignal,
+  exactDestination: boolean,
 ): Promise<SearchResult[]> {
   const doFetch = deps.fetchImpl ?? fetch;
+  const redirect = exactDestination ? { redirect: 'error' as const } : {};
   let response: Response;
   if (deps.provider === 'brave') {
     const url = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${count}`;
     response = await doFetch(url, {
       headers: { Accept: 'application/json', 'X-Subscription-Token': deps.apiKey },
       signal,
+      ...redirect,
     });
   } else if (deps.provider === 'tavily') {
     response = await doFetch('https://api.tavily.com/search', {
@@ -81,6 +84,7 @@ async function runSearch(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ api_key: deps.apiKey, query, max_results: count }),
       signal,
+      ...redirect,
     });
   } else {
     response = await doFetch('https://google.serper.dev/search', {
@@ -88,6 +92,7 @@ async function runSearch(
       headers: { 'Content-Type': 'application/json', 'X-API-KEY': deps.apiKey },
       body: JSON.stringify({ q: query, num: count }),
       signal,
+      ...redirect,
     });
   }
   if (!response.ok) {
@@ -138,6 +143,7 @@ export function registerSearchTools(registry: ToolRegistry, deps: SearchToolDeps
           query,
           count,
           AbortSignal.any([ctx.signal, AbortSignal.timeout(15000)]),
+          !!ctx.savedNewsSearchRead,
         );
         // Fractions of a cent — record after the fact, no pre-flight reservation.
         await recordCostEvent(deps.costs ?? ctx.db, {
