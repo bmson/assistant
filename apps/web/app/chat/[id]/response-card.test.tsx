@@ -11,6 +11,50 @@ import {
   visibleCalendarAgendaItems,
 } from './response-card.js';
 
+describe('saved Drive modification time', () => {
+  function render(modifiedTime: string | undefined, timeZone = 'America/Los_Angeles') {
+    const card = {
+      kind: 'drive-results',
+      id: 'drive-synthetic',
+      files: [
+        {
+          id: 'file-synthetic',
+          name: 'Fictional file',
+          url: 'https://drive.google.com/open?id=fictional-file',
+          modifiedTime,
+        },
+      ],
+    };
+    expect(rendersAllCards([card])).toBe(true);
+    return renderToStaticMarkup(<ResponseCards cards={[card]} timeZone={timeZone} />);
+  }
+
+  it.each([
+    ['2026-11-26T07:45:00.000Z', 'Nov 25, 11:45 PM GMT-8'],
+    ['2026-11-26T08:15:00Z', 'Nov 26, 12:15 AM GMT-8'],
+    ['2026-11-01T01:30:00-07:00', 'Nov 1, 1:30 AM GMT-7'],
+    ['2026-11-01T01:30:00-08:00', 'Nov 1, 1:30 AM GMT-8'],
+  ])('renders %s in the named owner zone', (value, expected) => {
+    expect(render(value)).toContain(expected);
+  });
+
+  it.each([
+    [undefined, 'America/Los_Angeles'],
+    ['2026-11-26', 'America/Los_Angeles'],
+    ['2026-11-26T07:45:00', 'America/Los_Angeles'],
+    ['2026-11-26T07:45:00+25:00', 'America/Los_Angeles'],
+    ['2026-02-30T07:45:00Z', 'America/Los_Angeles'],
+    ['2026-11-26T07:45:00Z', ''],
+    ['2026-11-26T07:45:00Z', 'Not/AZone'],
+  ])('keeps the file and link when %s in %s supplies no trustworthy clock', (value, zone) => {
+    const html = render(value, zone);
+    expect(html).toContain('Fictional file');
+    expect(html).toContain('href="https://drive.google.com/open?id=fictional-file"');
+    expect(html).not.toContain('class="shrink-0 text-xs text-muted"');
+    if (value) expect(html).not.toContain(value);
+  });
+});
+
 describe('reminder next-run time', () => {
   function render(nextFires: string, timeZone: string) {
     return renderToStaticMarkup(

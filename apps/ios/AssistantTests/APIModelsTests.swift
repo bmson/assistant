@@ -3157,6 +3157,43 @@ final class APIModelsTests: XCTestCase {
         )
     }
 
+    func testDriveModificationTimeUsesOwnerZoneAndKeepsUnresolvedFiles() throws {
+        let raw = "2026-11-26T07:45:00.000Z"
+        let part = MessagePart(type: "data-card", data: .object([
+            "kind": .string("drive-results"), "id": .string("drive-fixture"),
+            "files": .array([
+                .object(["id": .string("valid"), "name": .string("Fictional file"), "modifiedTime": .string(raw)]),
+                .object(["id": .string("invalid"), "name": .string("File with unknown time"),
+                         "mimeType": .string("application/pdf"), "size": .string("123"),
+                         "url": .string("https://drive.google.com/open?id=fictional-file"),
+                         "modifiedTime": .string("2026-11-26T07:45:00+25:00")]),
+            ]),
+        ]))
+        guard case let .drive(_, _, _, files)? = MessageResponseCard(part: part) else {
+            return XCTFail("Expected a Drive results card")
+        }
+        func label(_ value: String, zone: String? = "America/Los_Angeles") -> String? {
+            CardText.driveModifiedTimeLabel(value, ownerTimeZoneID: zone, locale: Locale(identifier: "en_US_POSIX"))?
+                .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+        XCTAssertEqual(files.map(\.id), ["valid", "invalid"])
+        XCTAssertEqual(files[0].modifiedTime, raw)
+        XCTAssertEqual(files[1].name, "File with unknown time")
+        XCTAssertEqual(files[1].size, "123")
+        XCTAssertEqual(files[1].url, "https://drive.google.com/open?id=fictional-file")
+        XCTAssertEqual(label(raw), "Nov 25, 2026 at 11:45 PM GMT-8")
+        XCTAssertEqual(label("2026-11-26T08:15:00Z"), "Nov 26, 2026 at 12:15 AM GMT-8")
+        XCTAssertEqual(label("2026-11-01T01:30:00-07:00"), "Nov 1, 2026 at 1:30 AM GMT-7")
+        XCTAssertEqual(label("2026-11-01T01:30:00-08:00"), "Nov 1, 2026 at 1:30 AM GMT-8")
+        XCTAssertEqual(label(raw, zone: "Asia/Tokyo"), "Nov 26, 2026 at 4:45 PM GMT+9")
+        XCTAssertNil(label(files[1].modifiedTime))
+        XCTAssertNil(label(raw, zone: nil))
+        XCTAssertNil(label(raw, zone: "Not/AZone"))
+        for value in ["", "2026-11-26", "2026-11-26T07:45:00", "2026-02-30T07:45:00Z"] {
+            XCTAssertNil(label(value))
+        }
+    }
+
     func testReminderNextRunUsesConfirmedOwnerZoneWithoutChangingSavedCard() throws {
         let part = MessagePart(
             type: "data-card",
