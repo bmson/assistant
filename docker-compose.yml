@@ -17,6 +17,7 @@ x-runtime-environment: &runtime-environment
   INTERNAL_AUTH_MODE: shared-secret
   INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-local-compose-only}
   AUTH_SECRET: ${AUTH_SECRET:-local-compose-auth-secret-change-before-sharing}
+  CALENDAR_CHANGE_DIGEST_PREVIEW_ENABLED: ${CALENDAR_CHANGE_DIGEST_PREVIEW_ENABLED:-false}
   AUTH_DEV_BYPASS: "false"
   AUTH_LOCALHOST_BYPASS: ${AUTH_LOCALHOST_BYPASS:-true}
   OTEL_EXPORTER: none
