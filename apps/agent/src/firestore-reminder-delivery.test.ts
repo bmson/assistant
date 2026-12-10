@@ -19,7 +19,7 @@ import type { InstallationStore } from '../../../packages/firestore/src/store.js
 import { decodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { notifyOwnerByPush } from '../../../packages/modules/src/push/channel.js';
-import { capturePush } from './capture-push.fixture.js';
+import { capturePush, replayAmbientSleepAdmission } from './capture-push.fixture.js';
 
 const TIMEZONE = 'America/Los_Angeles';
 const CHAT_ID = randomUUID();
@@ -154,7 +154,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         created,
         CHAT_ID,
       );
-      const [taskId] = await fire(new Date('2026-09-23T16:16:00.000Z'));
+      const firedAt = new Date('2026-09-23T16:16:00.000Z');
+      const [taskId] = await fire(firedAt);
       if (!taskId) throw new Error('reminder did not fire');
 
       const pushes: string[] = [];
@@ -179,6 +180,11 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
               invalidate: async () => {},
             },
             notificationOutbox: deps.persistence.notificationOutbox,
+            admitAmbientSleepWindow: replayAmbientSleepAdmission(
+              deps.persistence.nudgePolicy,
+              { id: agentId, timezone: TIMEZONE },
+              () => firedAt,
+            ),
           },
           input,
         );

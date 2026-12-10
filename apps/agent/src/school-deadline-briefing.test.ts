@@ -629,17 +629,18 @@ for (const driver of ['postgres', 'firestore'] as const) {
           outOfBandNotifier: { notifyOwner: phone, notifyApprovals: phone },
         };
         expect(await runDueSchedules(repo, zone, { now })).toEqual([]);
-        const alignPostgresCreationTime = async (taskId: string) => {
-          // SQL defaults use the real server clock, while this historical replay fixes Date.
-          if (sql) await sql.db.update(tasks).set({ createdAt: now }).where(eq(tasks.id, taskId));
-        };
         now = new Date(scheduledAt);
         vi.setSystemTime(now);
         const fired = await runDueSchedules(repo, zone, { now });
         expect(fired).toHaveLength(1);
         const [due] = fired;
         if (!due) throw new Error('Missing T−2 occurrence');
-        await alignPostgresCreationTime(due.taskId);
+        // PostgreSQL uses its server clock for task creation, while this fixture
+        // advances the worker clock through past school dates.
+        const alignTaskClock = async (taskId: string) => {
+          if (sql) await sql.db.update(tasks).set({ createdAt: now }).where(eq(tasks.id, taskId));
+        };
+        await alignTaskClock(due.taskId);
         const task = await persistence.executionContext.getTask(ownerId, due.taskId);
         if (!task) throw new Error('Missing persisted task');
         expect(task.externalEventId).toBe(`schedule:${schedule.id}:${scheduledAt}`);
@@ -708,7 +709,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const saved = notice?.[0];
         if (!saved) throw new Error('Missing ordinary readback');
         expect(saved.taskId).toBe(task.id);
-        expect(checkpoint?.outcome).toEqual({ kind: 'delivered', messageId: saved.id });
+        expect(checkpoint).toMatchObject({
+          agentId: ownerId,
+          scheduleId: schedule.id,
+          taskId: task.id,
+          recordedAtMs: Date.parse(scheduledAt),
+          outcome: { kind: 'delivered', messageId: saved.id },
+        });
         const items = briefingItems(saved.parts);
         expect(items.filter((item) => item.detail === 'Urgent water shutoff')).toHaveLength(
           scenario === 'school-only' ? 0 : 1,
@@ -778,7 +785,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             vi.setSystemTime(now);
             const [run] = await runDueSchedules(repo, zone, { now });
             if (!run) throw new Error('Missing follow-up occurrence');
-            await alignPostgresCreationTime(run.taskId);
+            await alignTaskClock(run.taskId);
             expect((await executeTask(executor, run.taskId)).outcome).toBe('done');
             const after = sql
               ? await readPostgresSavedBriefing(sql.db, ownerId, run.taskId)

@@ -2,6 +2,7 @@ import { getAgent } from '@assistant/core/chat';
 import {
   createPostgresEmailSyncRepository,
   createPostgresNotificationOutboxRepository,
+  createPostgresNudgePolicyRepository,
   emailIngest,
 } from '@assistant/db';
 import type { Records } from '@assistant/persistence';
@@ -17,6 +18,7 @@ export async function createPulseMailPostgresFixture() {
       db: postgres.db,
       email: createPostgresEmailSyncRepository(postgres.db, agentId),
       outbox: createPostgresNotificationOutboxRepository(postgres.db),
+      nudgePolicy: createPostgresNudgePolicyRepository(postgres.db),
       seedSource: (row: typeof emailIngest.$inferInsert) =>
         postgres.db.insert(emailIngest).values(row),
       setSource: (id: string, patch: Partial<Records['emailIngest']>) =>

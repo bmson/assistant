@@ -153,8 +153,8 @@ jobs:
 
   firestore:
     runs-on: ubuntu-latest
-    # The documented ~13m emulator suite plus 8m59s observed setup leaves about 8m for owned cleanup and headroom.
-    timeout-minutes: 30
+    # The expanded serial emulator suite reached 30 minutes before writing its scorecard.
+    timeout-minutes: 45
     env:
       FIRESTORE_EMULATOR_HOST: 127.0.0.1:8789
       GCLOUD_PROJECT: demo-assistant-test
@@ -264,14 +264,19 @@ jobs:
         if: always()
         run: bash infra/ci/postgres-service.sh cleanup
 
+      - name: Stage synthetic proactive replay scorecard
+        if: ${{ always() }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/proactive-replay"
+          cp .artifacts/proactive-replay/benchmark-result.{json,md} "$RUNNER_TEMP/proactive-replay/"
+
       - name: Preserve synthetic proactive replay scorecard
         if: ${{ always() }}
         uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4
         with:
           name: proactive-replay-${{ github.sha }}
-          path: .artifacts/proactive-replay/
-          include-hidden-files: true
-          if-no-files-found: warn
+          path: ${{ runner.temp }}/proactive-replay/
+          if-no-files-found: error
 
   build-smoke:
     runs-on: ubuntu-latest
