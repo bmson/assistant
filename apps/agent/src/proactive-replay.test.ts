@@ -70,6 +70,7 @@ import {
 } from '../../../packages/modules/src/google/email-sync.js';
 import { notifyOwnerByPush } from '../../../packages/modules/src/push/channel.js';
 import { ensureWeeklyReviewSchedule } from './awareness-schedule.js';
+import { replayAmbientSleepAdmission } from './capture-push.fixture.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 import { replayAnniversary } from './proactive-replay-anniversary.fixture.js';
 import {
@@ -237,8 +238,6 @@ describe('frozen proactive replay', () => {
             await store.doc('agents', agentId).set(encodeRecord(owner));
             persistence = createFirestoreExecutionPersistence(store, agentId, SPACE);
           }
-          const nudgePolicy = persistence.nudgePolicy;
-          if (!nudgePolicy) throw new Error('Missing replay notification policy');
           const pushChannel = (apns: ApnsClient) => ({
             apns,
             owner: async () => owner,
@@ -249,14 +248,11 @@ describe('frozen proactive replay', () => {
               invalidate: async () => {},
             },
             notificationOutbox: persistence.notificationOutbox,
-            admitAmbientSleepWindow: async (pushOwnerId: string) => {
-              if (pushOwnerId !== owner.id) throw new Error('Push outbox owner changed');
-              return nudgePolicy.evaluate(owner, {
-                urgency: 'ambient',
-                sleepWindowOnly: true,
-                now: clock,
-              });
-            },
+            admitAmbientSleepWindow: replayAmbientSleepAdmission(
+              persistence.nudgePolicy,
+              owner,
+              () => clock,
+            ),
           });
           const route = {
             key: 'google.direct-email-routing',

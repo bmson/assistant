@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getChatConversationView } from '@assistant/application/chat';
 import { decideOwnerEmailObligation } from '@assistant/application/email-obligations';
+import { createPostgresNudgePolicyRepository } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
   FirestoreApplicationChatPersistence,
@@ -13,9 +14,11 @@ import type { EmailSyncRepository, PulseMailResolutionTarget } from '@assistant/
 import { PULSE_MAIL_RESOLUTION_PART, type Records } from '@assistant/persistence';
 import { expect, it, vi } from 'vitest';
 import { runPulse } from '../../packages/core/src/proactive/pulse.js';
+import { FirestoreNudgePolicyRepository } from '../../packages/firestore/src/nudge-policy.js';
 import { decodeRecord, encodeRecord } from '../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../packages/firestore/src/test-store.js';
 import { notifyOwnerByPush } from '../../packages/modules/src/push/channel.js';
+import { replayAmbientSleepAdmission } from '../agent/src/capture-push.fixture.js';
 import { createPulseMailPostgresFixture } from '../agent/src/pulse-mail-postgres.fixture.js';
 
 import { GET as readChat } from './app/api/mobile/v1/chats/[id]/route.js';
@@ -173,6 +176,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
                 {
                   owner: async () => ({ id: agentId, name: 'Fictional owner' }),
                   notificationOutbox: outbox,
+                  admitAmbientSleepWindow: replayAmbientSleepAdmission(
+                    postgres
+                      ? createPostgresNudgePolicyRepository(postgres.db)
+                      : new FirestoreNudgePolicyRepository(firestore!, agentId),
+                    { id: agentId, timezone: 'UTC' },
+                    () => now,
+                  ),
                   apns: { configured: () => true, send } as unknown as ApnsClient,
                   devices: {
                     listActive: async () => [{ token: 'synthetic', environment: 'sandbox' }],
