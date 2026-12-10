@@ -1,10 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import { handleChatTurn } from '@assistant/application';
+import { GRAPH_EXTRACTION_VERSION } from '@assistant/application/knowledge-graph';
+import { getPersonDossier } from '@assistant/application/people';
+import { projectPersonGraph } from '@assistant/application/people-graph-projection';
+import { groupPersonRelationships } from '@assistant/application/people-relationship-review';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import type { ModelRouter } from '@assistant/core';
+import {
+  createOwnerKnowledgeGraphFact,
+  createOwnerKnowledgeGraphFactWithRepository,
+} from '@assistant/core/memory/knowledge-graph';
 import { contacts, createPostgresApplicationChatPersistence, tasks } from '@assistant/db';
 import { assertAllocatedTestTarget } from '@assistant/db/test-target';
-import { FirestoreApplicationChatPersistence } from '@assistant/firestore';
+import {
+  FirestoreApplicationChatPersistence,
+  FirestoreOwnerKnowledgeGraphFactRepository,
+  getFirestorePersonGraph,
+} from '@assistant/firestore';
 import { isContactAliasApproval } from '@assistant/persistence';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
@@ -20,6 +32,9 @@ const replaceText = 'Replace saved aliases for Mira Vale with Mimi, M. Vale, mim
 const clearText = 'Clear saved aliases for Mira Vale.';
 const readText = 'What are the saved aliases for Mira Vale?';
 const label = 'neighbor';
+const SPACE = { provider: 'offline-test', model: 'contact-alias', dimensions: 1536, revision: '1' };
+const embed = async (values: string[]) =>
+  values.map(() => Array.from({ length: SPACE.dimensions }, (_, i) => (i === 0 ? 1 : 0)));
 
 function scriptedRouter(tool: string, args: object): ModelRouter {
   const model = { ok: true, modelId: 'synthetic/contact-alias', degraded: false };
@@ -53,11 +68,9 @@ function scriptedRouter(tool: string, args: object): ModelRouter {
       };
     },
     async embeddingSpace() {
-      return { provider: 'offline-test', model: 'contact-alias', dimensions: 1536, revision: '1' };
+      return SPACE;
     },
-    async embed(values: string[]) {
-      return values.map(() => Array.from({ length: 1536 }, (_, i) => (i === 0 ? 1 : 0)));
-    },
+    embed,
     async step(_role: string, opts: { tools?: Record<string, unknown> }) {
       if (!invoked && opts.tools?.[tool]) {
         invoked = true;
@@ -93,12 +106,7 @@ async function household(driver: 'postgres' | 'firestore', databaseUrl = process
       ? {
           GCP_PROJECT: 'demo-assistant-test',
           FIRESTORE_AGENT_ID: firestoreAgentId,
-          FIRESTORE_EMBEDDING_SPACE: JSON.stringify({
-            provider: 'offline-test',
-            model: 'contact-alias',
-            dimensions: 1536,
-            revision: '1',
-          }),
+          FIRESTORE_EMBEDDING_SPACE: JSON.stringify(SPACE),
           ASSISTANT_WORKSPACE_ID: `contact-alias-${randomUUID()}`,
         }
       : {}),
@@ -157,6 +165,79 @@ async function household(driver: 'postgres' | 'firestore', databaseUrl = process
         .where(eq(contacts.id, id));
   }
 
+  async function addFamilyClaims(personId: string, otherId: string) {
+    const input = {
+      subject: { label: 'Mira Birch', contactId: personId, kind: 'person' as const },
+      object: { label: 'Rowan Reed', contactId: otherId, kind: 'person' as const },
+      predicate: 'daughter_of',
+      note: 'The blue folio records the parent and child relationship.',
+      validity: { validFrom: null, validUntil: null },
+      timing: 'present' as const,
+    };
+    const router = { embed, embeddingSpace: async () => SPACE };
+    const save = (claim: Parameters<typeof createOwnerKnowledgeGraphFact>[1]) =>
+      store
+        ? createOwnerKnowledgeGraphFactWithRepository(
+            {
+              agentId,
+              router,
+              repository: new FirestoreOwnerKnowledgeGraphFactRepository(store, SPACE, agentId),
+            },
+            claim,
+          )
+        : createOwnerKnowledgeGraphFact({ agentId, router, db: deps.db }, claim);
+    const selected = await save(input);
+    if (!selected.relationId || !selected.memoryId)
+      throw new Error('Could not seed the selected family claim');
+    const equivalent = await save({
+      ...input,
+      subject: input.object,
+      object: input.subject,
+      predicate: 'parent_of',
+      note: 'The green ledger independently records the parent and child relationship.',
+    });
+    const independent = await save({
+      ...input,
+      predicate: 'niece_of',
+      note: 'The red index separately describes a niece relationship.',
+    });
+    if (!equivalent.relationId || !independent.relationId)
+      throw new Error('Could not seed the retained family claims');
+
+    async function readClaims(savedName: string) {
+      const relations = store
+        ? projectPersonGraph(
+            savedName,
+            (
+              await getFirestorePersonGraph(
+                store,
+                agentId,
+                personId,
+                GRAPH_EXTRACTION_VERSION,
+                new Date(),
+                SPACE,
+              )
+            )?.edges ?? [],
+          ).relations
+        : ((await getPersonDossier(deps.db, personId))?.relations ?? []);
+      return groupPersonRelationships(relations)
+        .flatMap((section) =>
+          section.groups.map((claims) =>
+            claims
+              .map(({ id, sourceMemoryId, otherContactId, reviewStatus }) => ({
+                id,
+                sourceMemoryId,
+                otherContactId,
+                reviewStatus,
+              }))
+              .sort((a, b) => a.id.localeCompare(b.id)),
+          ),
+        )
+        .sort((a, b) => (a[0]?.id ?? '').localeCompare(b[0]?.id ?? ''));
+    }
+    return { selected, equivalent, independent, readClaims };
+  }
+
   async function queue(text: string, args: object, tool = 'contacts.update') {
     const { id: conversationId } = await chat.createConversation(agentId);
     const router = scriptedRouter(tool, args);
@@ -213,6 +294,7 @@ async function household(driver: 'postgres' | 'firestore', databaseUrl = process
     add,
     removeFixture,
     changeRevision,
+    addFamilyClaims,
     queue,
     resolve(approvalId: string, decision: 'approved' | 'denied', expectedAgentId = agentId) {
       return persistence.approvals.resolve({
@@ -414,6 +496,17 @@ describe.each(['postgres', 'firestore'] as const)(
           const clear = await change(clearText, []);
 
           const personId = await owner.add('Mira Birch', ['M. Birch']);
+          const family = await owner.addFamilyClaims(personId, adjacentId);
+          const claimsBefore = await family.readClaims('Mira Birch');
+          expect(claimsBefore.map((claims) => claims.length).sort()).toEqual([1, 2]);
+          expect(
+            claimsBefore
+              .flat()
+              .every(
+                ({ otherContactId, reviewStatus }) =>
+                  otherContactId === adjacentId && reviewStatus === 'confirmed',
+              ),
+          ).toBe(true);
           const prior = await owner.read(personId);
           async function identityEdit(
             text: string,
@@ -518,6 +611,49 @@ describe.each(['postgres', 'firestore'] as const)(
             { name: 'Mira Alder', relationship: '', aliases: ['M. Birch', 'Mira Birch'] },
           );
 
+          const claimsAfterEdits = await family.readClaims('Mira Alder');
+          expect(claimsAfterEdits).toEqual(claimsBefore);
+          const forget = await owner.queue(
+            'Forget my saved note about "blue folio".',
+            { selector: 'blue folio' },
+            'memory.forget',
+          );
+          expect((await forget.run()).outcome).toBe('parked');
+          const forgetApproval = await forget.confirmation();
+          if (!forgetApproval?.approvalId) throw new Error('Missing saved-note confirmation');
+          expect(await family.readClaims('Mira Alder')).toEqual(claimsBefore);
+          expect((await owner.resolve(forgetApproval.approvalId, 'approved')).ok).toBe(true);
+          await forget.due();
+          expect((await forget.run()).outcome).toBe('done');
+          const forgetReceipt = (await forget.receipts())[0];
+          expect(forgetReceipt?.result).toMatchObject({
+            outcome: 'forgotten',
+            memoryId: family.selected.memoryId,
+          });
+          expect(await forget.reply()).toContain('I removed that item from saved Memory.');
+          const claimsAfterForget = await family.readClaims('Mira Alder');
+          expect(
+            claimsAfterForget
+              .flat()
+              .map(({ id }) => id)
+              .sort(),
+          ).toEqual([family.equivalent.relationId, family.independent.relationId].sort());
+          const afterForget = await owner.queue(
+            'Show saved details for Mira Alder.',
+            { subject: 'Mira Alder' },
+            'contacts.details',
+          );
+          expect((await afterForget.run()).outcome).toBe('done');
+          expect((await afterForget.receipts())[0]?.result).toMatchObject({
+            outcome: 'found',
+            contact: {
+              id: personId,
+              name: 'Mira Alder',
+              relationship: '',
+              aliases: ['M. Birch', 'Mira Birch'],
+            },
+          });
+
           const staleLabel = await owner.queue(
             'Set my saved contact Mira Alder’s relationship label to reading partner.',
             { subject: 'Mira Alder', relationship: 'reading partner' },
@@ -537,7 +673,21 @@ describe.each(['postgres', 'firestore'] as const)(
 
           console.info(
             'F1_CONTACT_IDENTITY_EVIDENCE',
-            JSON.stringify({ driver, prior, renamed, labelSet, labelClear, staleLabelReceipt }),
+            JSON.stringify({
+              driver,
+              prior,
+              renamed,
+              labelSet,
+              labelClear,
+              staleLabelReceipt,
+              peopleReview: {
+                claimsBefore,
+                claimsAfterEdits,
+                forgetReceipt,
+                claimsAfterForget,
+                freshAfterForget: await afterForget.reply(),
+              },
+            }),
           );
 
           expect(await owner.read(adjacentId)).toEqual(before.adjacent);
