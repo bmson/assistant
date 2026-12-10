@@ -52,7 +52,7 @@ const ownerEmail = 'owner@example.test';
 const space = { provider: 'synthetic', model: 'pulse-test', dimensions: 1536, revision: '1' };
 const hour = 3_600_000;
 const titleMarker = 'Private fixture source marker';
-const deliveryRegion = 'Pulse in-app deliveries';
+const deliveryRegion = 'Proactive in-app deliveries';
 
 async function expectTotals(
   page: Page,
@@ -582,24 +582,40 @@ globalThis.Date = new Proxy(RealDate, {
             await waitForVerdict(page, titleMarker, 'Useful');
 
             const billTitle = 'Invoice H3-INVOICE-A';
-            const tabOne = ratingShell(page, billTitle);
-            const tabTwo = ratingShell(otherTab, billTitle);
             await Promise.all([
               waitForVerdict(page, billTitle, 'Useful', false),
               waitForVerdict(otherTab, billTitle, 'Not useful', false),
             ]);
+            const choose = async (tab: Page, label: string, verdict: string) => {
+              const [response] = await Promise.all([
+                tab.waitForResponse((candidate) => {
+                  const sent = candidate.request();
+                  return (
+                    sent.method() === 'POST' &&
+                    sent.postData()?.includes(firstBill.messageId) === true &&
+                    sent.postData()?.includes(`"${verdict}"`) === true
+                  );
+                }),
+                ratingShell(tab, billTitle)
+                  .getByRole('button', { name: label, exact: true })
+                  .click(),
+              ]);
+              expect(response.ok()).toBe(true);
+              await response.body();
+            };
             await Promise.all([
-              tabOne.getByRole('button', { name: 'Useful', exact: true }).click(),
-              tabTwo.getByRole('button', { name: 'Not useful', exact: true }).click(),
+              choose(page, 'Useful', 'useful'),
+              choose(otherTab, 'Not useful', 'not_useful'),
             ]);
-            await expect
-              .poll(
-                async () =>
-                  (await readRatings()).find(({ messageId }) => messageId === firstBill.messageId)
-                    ?.revision,
-                { timeout: 20_000 },
-              )
-              .toBe(1);
+            const winner = (await readRatings()).find(
+              ({ messageId }) => messageId === firstBill.messageId,
+            );
+            expect(winner).toMatchObject({ revision: 1 });
+            const winningLabel = winner?.verdict === 'useful' ? 'Useful' : 'Not useful';
+            await Promise.all([
+              waitForVerdict(page, billTitle, winningLabel),
+              waitForVerdict(otherTab, billTitle, winningLabel),
+            ]);
             const target = {
               agentId,
               conversationId: primary.id,
@@ -620,8 +636,8 @@ globalThis.Date = new Proxy(RealDate, {
 
             await otherTab.close();
             await page.reload({ waitUntil: 'domcontentloaded' });
-            const billControl = ratingShell(page, billTitle);
-            await billControl.getByRole('button', { name: 'Not useful', exact: true }).click();
+            await waitForVerdict(page, billTitle, winningLabel);
+            await choose(page, 'Not useful', 'not_useful');
             await waitForVerdict(page, billTitle, 'Not useful');
             await page.goto(`${url}/tasks`, { waitUntil: 'domcontentloaded' });
             const ratingsPanel = page.getByRole('region', { name: 'Pulse card usefulness' });
@@ -888,7 +904,7 @@ globalThis.Date = new Proxy(RealDate, {
             url,
             4,
             { 'Upcoming events': 1, 'Mail actions': 1, 'Bills due': 2 },
-            { 'Other Pulse kinds': 1 },
+            { 'Other proactive kinds': 1 },
           );
           await expectPhoneHolds(page, { ...categorized, 'Commitments due': 'Quiet hours' });
           if (store) await historical('window-start', at(-24));
@@ -902,7 +918,7 @@ globalThis.Date = new Proxy(RealDate, {
             url,
             4,
             { 'Upcoming events': 1, 'Mail actions': 1, 'Bills due': 2 },
-            { 'Other Pulse kinds': 1 },
+            { 'Other proactive kinds': 1 },
           );
           expect(await page.getByText('legacy-fixture-kind', { exact: true }).count()).toBe(0);
           const task = page

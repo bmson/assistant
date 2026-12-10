@@ -7,30 +7,57 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { loadConfig } from '@assistant/config';
+import { runBriefing } from '@assistant/core';
 import { getAgent } from '@assistant/core/chat';
 import {
   agents,
   conversations,
   createDb,
+  createPostgresEmailSyncRepository,
+  createPostgresExecutionPersistence,
+  createPostgresNotificationOutboxRepository,
   createPostgresPulseAdmissionRepository,
+  emailIngest,
   messages,
+  notificationPrefs,
   postgresPlanReviewDismissals,
   postgresPrivacyObservationFence,
   postgresSavedPulseDeliveryClaims,
   proactiveMoments,
   suggestions,
+  tasks,
 } from '@assistant/db';
 import { assertAllocatedTestTarget } from '@assistant/db/test-target';
 import {
+  createFirestoreExecutionPersistence,
   createInstallationStore,
+  FirestoreNotificationOutboxRepository,
   FirestorePulseRepository,
   FirestoreSuggestionDecisionRepository,
   firestorePlanReviewDismissals,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
+import {
+  ownerLocalMinutes,
+  pulseNoticeMessageId,
+  shipmentNoticeKeys,
+  WATCHDOG_OUTAGE_TEXT,
+  watchdogOutageNudgeChannel,
+} from '@assistant/persistence';
+import type { ApnsClient } from '@assistant/tools/modules/push';
 import { eq } from 'drizzle-orm';
 import { chromium } from 'playwright';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import {
+  publishFirestoreSweepRecovery,
+  publishPostgresSweepRecovery,
+  publishSweepOutage,
+} from '../apps/agent/src/sweep-recovery.js';
+import {
+  recordFirestoreWatchdogEpisode,
+  recordPostgresWatchdogEpisode,
+} from '../apps/agent/src/watchdog-episode.js';
 import { decideSuggestion } from '../packages/application/src/suggestions.js';
 import { savedPulseDeliveriesView } from '../packages/application/src/tasks/pulse-deliveries.js';
 import {
@@ -39,6 +66,9 @@ import {
   persistNextPulseMoment,
   situationChangeMoment,
 } from '../packages/core/src/proactive/pulse.js';
+import { decodeRecord } from '../packages/firestore/src/store.js';
+import { type EmailSyncDeps, processMessage } from '../packages/modules/src/google/email-sync.js';
+import { notifyOwnerByPush } from '../packages/modules/src/push/channel.js';
 import {
   basic5IsolatedWebEnvironment,
   createBasic5AuthCookie,
@@ -46,6 +76,9 @@ import {
 
 const ownerEmail = 'h3-fixture@example.test';
 const hour = 3_600_000;
+const retainedMeeting = 'Synthetic consultation';
+const withdrawnBirthday = 'Fixture Cousin’s birthday';
+const withdrawnMeetings = ['Synthetic intake', 'Synthetic workshop'];
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const emulator = process.env.FIRESTORE_EMULATOR_HOST ?? '';
 const safeEmulator = /^(127\.0\.0\.1|localhost):\d+$/.test(emulator);
@@ -63,7 +96,15 @@ async function dismissInChat(input: {
   messageId: string;
   storeId: string | undefined;
   readStatus: () => Promise<unknown>;
+  settleBriefingCost: () => Promise<void>;
   commitment: { momentId: string; messageId: string; cardId: string };
+  extraDeliveries: {
+    shipment: { messageId: string; conversationId: string; keys: string[]; savedAt: Date };
+    briefing: { taskId: string; messageId: string; lateReservationId: string };
+    recovery: { messageId: string; momentId: string; key: string };
+    outage: { messageId: string; key: string; held: string };
+    removedOutage: { messageId: string; key: string; providerCalls: number };
+  };
 }) {
   const port = await new Promise<number>((resolvePort, reject) => {
     const server = createServer().once('error', reject);
@@ -162,7 +203,7 @@ async function dismissInChat(input: {
     });
     const anonymousBody = await anonymous.text();
     expect(anonymousBody).not.toContain('Plan needs review suggestions');
-    expect(anonymousBody).not.toContain('Pulse in-app deliveries');
+    expect(anonymousBody).not.toContain('Proactive Chat deliveries');
     const cookie = await createBasic5AuthCookie({
       email: ownerEmail,
       subject: input.owner,
@@ -173,12 +214,41 @@ async function dismissInChat(input: {
     const activity = page.getByRole('region', { name: 'Plan needs review suggestions' });
     await page.goto(`${origin}/tasks`, { timeout: 120_000 });
     await activity.getByText(/0 of 2 dismissed/).waitFor();
-    const deliveries = page.getByRole('region', { name: 'Pulse in-app deliveries' });
-    await deliveries.getByText(/4 cards with a saved Chat notice/).waitFor();
+    const deliveries = page.getByRole('region', { name: 'Proactive in-app deliveries' });
+    await deliveries.getByText(/8 cards with a saved Chat notice/).waitFor();
     await deliveries.getByText(/Commitments due · 1 delivered/).waitFor();
     await deliveries.getByText(/Plan needs review · 3 delivered/).waitFor();
-    await deliveries.getByText(/Other Pulse kinds · 0 delivered · 1 record-only/).waitFor();
+    await deliveries.getByText(/Other proactive kinds · 0 delivered · 1 record-only/).waitFor();
+    await deliveries.getByText('Delivery expected today · 2 delivered').waitFor();
+    const usefulness = page.getByRole('region', { name: 'Pulse card usefulness' });
+    // A saved ranked Calendar card has no Pulse rating of its own.
+    await expect
+      .poll(() =>
+        usefulness
+          .getByRole('row', { name: /Upcoming events/ })
+          .getByRole('cell')
+          .allTextContents(),
+      )
+      .toEqual(['0', '0', '0', '—']);
+    await deliveries.getByText('Scheduled checks resumed · 1 delivered · 1 record-only').waitFor();
+    await deliveries.getByText('Watchdog outage · 1 delivered · 1 record-only').waitFor();
     const priorDeliveries = await deliveries.textContent();
+    const cost = page.getByRole('region', { name: 'Proactive publishing model cost' });
+    const briefingCost = cost.getByRole('row', { name: /Morning Briefing/ });
+    const shipmentCost = cost.getByRole('row', { name: /Delivery expected today/ });
+    await expect
+      .poll(() => briefingCost.getByRole('cell').allTextContents())
+      .toEqual(['1', '0', '0', '1', '—']);
+    await expect
+      .poll(() => shipmentCost.getByRole('cell').allTextContents())
+      .toEqual(['2', '0', '2', '0', '—']);
+    await cost.getByText('Partial Briefing totals · $0.012000 provider-reported').waitFor();
+    const priorCost = await cost.textContent();
+    await input.settleBriefingCost();
+    await page.goto(`${origin}/tasks`, { waitUntil: 'domcontentloaded' });
+    await expect
+      .poll(() => briefingCost.getByRole('cell').allTextContents())
+      .toEqual(['1', '1', '0', '0', '$0.017000']);
 
     const chatUrl = `${origin}/chat/${input.conversationId}`;
     // Chat starts polling after the interactive client has hydrated.
@@ -195,6 +265,25 @@ async function dismissInChat(input: {
     await page.goto(chatUrl, { timeout: 120_000, waitUntil: 'domcontentloaded' });
     await clientStarted;
     await page.getByText('Synthetic due commitment', { exact: true }).first().waitFor();
+    const savedBriefing = page.locator(
+      `[id="message-${input.extraDeliveries.briefing.messageId}"]`,
+    );
+    await savedBriefing.getByText(/^\d+ more results?$/).click();
+    for (const title of [
+      retainedMeeting,
+      'Delivery SYN-DELIVERY-01 expected today',
+      'Delivery SYN-DELIVERY-02 expected today',
+    ]) {
+      await savedBriefing.getByText(title, { exact: true }).first().waitFor();
+    }
+    for (const title of [...withdrawnMeetings, withdrawnBirthday]) {
+      expect(await savedBriefing.getByText(title, { exact: true }).count()).toBe(0);
+    }
+    await page
+      .getByText(/Scheduled checks resumed after a gap/)
+      .first()
+      .waitFor();
+    await page.getByText(WATCHDOG_OUTAGE_TEXT.sweep, { exact: true }).first().waitFor();
 
     const dismiss = page
       .getByRole('listitem')
@@ -234,13 +323,14 @@ async function dismissInChat(input: {
       .waitFor();
     await page.goto(`${origin}/tasks`, { waitUntil: 'domcontentloaded' });
     await activity.getByText(/1 of 2 dismissed/).waitFor();
-    await deliveries.getByText(/4 cards with a saved Chat notice/).waitFor();
+    await deliveries.getByText(/8 cards with a saved Chat notice/).waitFor();
     expect(await deliveries.textContent()).toBe(priorDeliveries);
 
     const evidence = process.env.H3_PLAN_REVIEW_EVIDENCE;
     if (evidence) {
       const driver = input.storeId ? 'firestore' : 'postgres';
       await deliveries.screenshot({ path: resolve(evidence, `${driver}-deliveries.png`) });
+      await cost.screenshot({ path: resolve(evidence, `${driver}-cost.png`) });
       await activity.screenshot({ path: resolve(evidence, `${driver}-activity.png`) });
       await writeFile(
         resolve(evidence, `${driver}-signed-in.json`),
@@ -256,7 +346,11 @@ async function dismissInChat(input: {
             saved,
             activity: await activity.textContent(),
             deliveries: priorDeliveries,
+            priorCost,
+            cost: await cost.textContent(),
+            usefulness: await usefulness.textContent(),
             commitment: input.commitment,
+            extraDeliveries: input.extraDeliveries,
           },
           null,
           2,
@@ -291,7 +385,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
     const store = storeId
       ? createInstallationStore({ projectId: 'demo-assistant-test', installationId: storeId })
       : undefined;
-    const owner = db ? (await getAgent(db)).id : randomUUID();
+    const sqlOwner = db ? await getAgent(db) : null;
+    const owner = sqlOwner?.id ?? randomUUID();
     const foreign = randomUUID();
     const pulse = db
       ? createPostgresPulseAdmissionRepository(db)
@@ -379,6 +474,498 @@ for (const driver of ['postgres', 'firestore'] as const) {
       if (!id) throw new Error('Delivered card lacked its inline suggestion');
       issued.suggestions.push(id);
       return id;
+    }
+
+    async function extendedPublishers() {
+      if (db) await db.update(agents).set({ timezone: 'UTC' }).where(eq(agents.id, owner));
+      const persistence = store
+        ? createFirestoreExecutionPersistence(store, owner, {
+            provider: 'synthetic',
+            model: 'h3-fixture',
+            dimensions: 1536,
+            revision: '1',
+          })
+        : {
+            ...createPostgresExecutionPersistence(required(db)),
+            emailSync: createPostgresEmailSyncRepository(required(db), owner),
+          };
+      const morning = new Date();
+      morning.setUTCHours(8, 5, 0, 0);
+      if (morning.getTime() >= Date.now()) morning.setUTCDate(morning.getUTCDate() - 1);
+      const day = morning.toISOString().slice(0, 10);
+      const receivedAt = new Date(morning.getTime() - hour);
+      const sender = 'dispatch@example.test';
+      const provider = vi.fn(async (path: string) => {
+        const id = providerIds.find((candidate) => path.includes(`/messages/${candidate}`));
+        if (!id) throw new Error('Unexpected synthetic provider request');
+        const shipment = providerIds.indexOf(id) + 1;
+        return {
+          id,
+          threadId: `synthetic-shipment-${shipment}`,
+          internalDate: String(receivedAt.getTime()),
+          labelIds: ['INBOX'],
+          payload: {
+            headers: [
+              { name: 'From', value: `Fixture Sender <${sender}>` },
+              { name: 'Subject', value: `Synthetic shipment ${shipment}` },
+              {
+                name: 'Authentication-Results',
+                value: 'mx.google.com; dmarc=pass header.from=example.test',
+              },
+            ],
+            mimeType: 'text/plain',
+            body: {
+              data: Buffer.from(
+                `Store delivery SYN-DELIVERY-0${shipment} is scheduled for ${day}.`,
+              ).toString('base64url'),
+            },
+          },
+        };
+      });
+      const providerIds = [randomUUID(), randomUUID()];
+      const noPhone = vi.fn(async () => {
+        throw new Error('Unexpected briefing phone send');
+      });
+      const mailDeps = {
+        persistence,
+        config: {
+          ...loadConfig(),
+          EMAIL_INGEST_MODE: 'direct',
+          GMAIL_SYNC_ENABLED: 'true',
+          ASSISTANT_MODULES: ['google'],
+        },
+        durableEmailObservers: [
+          {
+            identity: {
+              key: 'google.direct-email-routing',
+              version: 1,
+              workClass: 'idempotent_db',
+            },
+          },
+        ],
+        googleClient: { configured: () => true, api: provider },
+        router: {
+          object: async () => ({
+            ok: true,
+            object: {
+              category: 'transactional',
+              actionable: false,
+              importance: 3,
+              dates: [],
+              reason: 'Synthetic delivery',
+            },
+          }),
+        },
+        notifyOwner: noPhone,
+        operationalReady: async () => true,
+      } as unknown as EmailSyncDeps;
+      const keys = providerIds.map((id) => `delivery-today:gmail:${id}`);
+      for (const id of providerIds) {
+        expect(
+          await processMessage(mailDeps, owner, ownerEmail, new Map([[sender, 'known']]), id),
+        ).toBe('triaged');
+        const pointer = required(await persistence.emailSync?.ingestRecord(`gmail:${id}`));
+        if (store) await store.doc('emailIngest', pointer.id).update({ createdAt: receivedAt });
+        else
+          await required(db)
+            .update(emailIngest)
+            .set({ createdAt: receivedAt })
+            .where(eq(emailIngest.id, pointer.id));
+      }
+
+      const scheduleId = randomUUID();
+      const occurrenceId = `schedule:${scheduleId}:${morning.toISOString()}`;
+      const trigger = {
+        source: 'schedule',
+        externalEventId: occurrenceId,
+        payload: { job: 'briefing.compose', schedule: 'daily-briefing', scheduleId, occurrenceId },
+      };
+      const { task: briefingTask } = await persistence.tasks.createTask({
+        agentId: owner,
+        type: 'scheduled',
+        trust: 'assistant',
+        title: 'Synthetic morning briefing',
+        trigger,
+      });
+      if (store) {
+        await store.doc('coordination', 'budget-policy').set({
+          dailyLimitMicros: 1_000_000,
+          monthlyLimitMicros: 10_000_000,
+          softPct: 80,
+        });
+      }
+      const meetings = [...withdrawnMeetings, retainedMeeting].map((summary, index) => ({
+        eventId: `synthetic-meeting-${index}`,
+        calendarId: `synthetic-calendar-${index}`,
+        calendarPurpose: 'commitments' as const,
+        status: 'confirmed',
+        blocksTime: true,
+        summary,
+        start: new Date(morning.getTime() + (index + 1) * hour).toISOString(),
+        end: new Date(morning.getTime() + (index + 1.5) * hour).toISOString(),
+        calendar: 'Fixture calendar',
+        allDay: false,
+        location: 'Synthetic clinic',
+        organizer: 'clinic@example.test',
+        attendees: [`${ownerEmail} (needsAction)`],
+      }));
+      const birthday = {
+        eventId: 'same-day-birthday',
+        calendarId: 'synthetic-birthdays',
+        summary: withdrawnBirthday,
+        status: 'confirmed',
+        calendar: 'Birthdays',
+        allDay: true,
+        start: day,
+        end: new Date(morning.getTime() + 24 * hour).toISOString().slice(0, 10),
+      };
+      let readableBirthday = true;
+      let readableMeetings = [...meetings];
+      const pendingWithdrawals = meetings.slice(0, 2).map(({ calendarId }) => calendarId);
+      const calendarReads: string[][] = [];
+      const ledger = persistence.costs;
+      const draft = vi.fn(async (role: string, { prompt }: { prompt: string }) => {
+        expect(role).toBe('draft');
+        const events = [
+          { usd: 0.012, basis: 'provider_reported' as const, key: 'reported' },
+          { usd: 0.003, basis: 'token_rate' as const, key: 'retry' },
+        ];
+        for (const event of events) {
+          const receipt = {
+            source: 'model' as const,
+            taskId: briefingTask.id,
+            usd: event.usd,
+            idempotencyKey: `h3-test:${briefingTask.id}:${event.key}`,
+            evidence: { basis: event.basis },
+          };
+          await ledger.record(receipt);
+          await ledger.record(receipt);
+        }
+        const options = JSON.parse(prompt) as string[];
+        const lead = required(
+          options.find((option) => option.includes(required(withdrawnMeetings[0]))),
+        );
+        return { ok: true, object: { lead } };
+      });
+      const briefing = () =>
+        runBriefing(
+          {
+            db: db as NonNullable<typeof db>,
+            persistence,
+            router: { object: draft } as unknown as Parameters<typeof runBriefing>[0]['router'],
+            calendarReader: async ({ calendarIds }) => {
+              if (calendarIds) {
+                expect(calendarIds).toEqual([birthday.calendarId]);
+                const events = readableBirthday ? [birthday] : [];
+                // On the second attempt this source disappears just after the birthday-only read.
+                if (!pendingWithdrawals.length) readableBirthday = false;
+                calendarReads.push(events.map(({ calendarId }) => calendarId));
+                return { complete: true, events };
+              }
+              const events = [...readableMeetings, ...(readableBirthday ? [birthday] : [])];
+              calendarReads.push(events.map(({ calendarId }) => calendarId));
+              return { complete: true, events };
+            },
+            heartbeat: async () => {
+              // Each composition loses a different source after reading the owner's calendars.
+              const withdrawnId = pendingWithdrawals.shift();
+              if (withdrawnId) {
+                readableMeetings = readableMeetings.filter(
+                  ({ calendarId }) => calendarId !== withdrawnId,
+                );
+              }
+            },
+          },
+          { agentId: owner, now: morning, taskId: briefingTask.id, trigger },
+        );
+      const result = await briefing();
+      expect(result.outcome).toMatchObject({ kind: 'delivered' });
+      expect(result.morningStackCount).toBe(3);
+      expect(result.composedFallback).toBe(true);
+      const sourceIds = meetings.map(({ calendarId }) => calendarId);
+      expect(calendarReads).toEqual([
+        [...sourceIds, birthday.calendarId],
+        [birthday.calendarId],
+        [...sourceIds.slice(1), birthday.calendarId],
+        [...sourceIds.slice(1), birthday.calendarId],
+        [birthday.calendarId],
+        sourceIds.slice(2),
+      ]);
+      expect(pendingWithdrawals).toEqual([]);
+      expect((await briefing()).outcome).toEqual(result.outcome);
+      expect(draft).toHaveBeenCalledTimes(1);
+      expect(draft.mock.calls[0]?.[1].prompt).toContain(required(withdrawnMeetings[0]));
+
+      const attempt = await ledger.reserve({
+        source: 'model',
+        estimatedUsd: 0.01,
+        taskId: briefingTask.id,
+      });
+      if (!attempt.ok) throw new Error('Could not reserve the synthetic late attempt');
+      expect(
+        await ledger.beginAttempt(attempt.reservationId, {
+          provider: 'synthetic',
+          model: 'h3-fixture',
+          role: 'draft',
+          requestDigest: 'a'.repeat(64),
+          inputTokenEstimate: 10,
+          outputTokenLimit: 10,
+          reasoning: 'disabled',
+        }),
+      ).toBe(true);
+      await ledger.markAttemptUnknown(attempt.reservationId, 'synthetic delayed receipt');
+      if (store) await store.doc('tasks', briefingTask.id).update({ status: 'done' });
+      else
+        await required(db)
+          .update(tasks)
+          .set({ status: 'done' })
+          .where(eq(tasks.id, briefingTask.id));
+      const settleBriefingCost = async () => {
+        const actual = { usd: 0.002, evidence: { basis: 'provider_reported' as const } };
+        await ledger.reconcile(attempt.reservationId, actual);
+        await ledger.reconcile(attempt.reservationId, actual);
+      };
+
+      const savedMessages = store
+        ? (await store.collection('messages').get()).docs.map((doc) =>
+            decodeRecord<typeof messages.$inferSelect>(doc.data()),
+          )
+        : await required(db).select().from(messages);
+      const shipment = savedMessages.filter((row) => shipmentNoticeKeys(row.parts).length);
+      expect(shipment).toHaveLength(1);
+      const shipmentMessage = required(shipment[0]);
+      expect(result.outcome).toMatchObject({ kind: 'delivered', messageId: shipmentMessage.id });
+      expect(shipmentNoticeKeys(shipmentMessage.parts).sort()).toEqual(keys.toSorted());
+      expect(shipmentMessage.parts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: 'data-card',
+            data: expect.objectContaining({
+              kind: 'proactive-alert',
+              category: 'calendar',
+              title: retainedMeeting,
+            }),
+          }),
+        ]),
+      );
+      for (const title of [...withdrawnMeetings, withdrawnBirthday])
+        expect(JSON.stringify(shipmentMessage)).not.toContain(title);
+      const lastInside = new Date(shipmentMessage.createdAt.getTime() + 24 * hour - 1);
+      const justOutside = new Date(shipmentMessage.createdAt.getTime() + 24 * hour + 1);
+      expect((await deliveryView(lastInside)).byKind).toContainEqual({
+        label: 'Delivery expected today',
+        delivered: 2,
+        recordOnly: 0,
+      });
+      expect((await deliveryView(justOutside)).byKind).not.toContainEqual(
+        expect.objectContaining({
+          label: 'Delivery expected today',
+        }),
+      );
+      issued.messages.push(shipmentMessage.id);
+
+      const noticeAt = new Date();
+      const gap = { fromMs: base - 2 * hour, toMs: base - hour };
+      const recover = () =>
+        store
+          ? publishFirestoreSweepRecovery(store, owner, gap, noticeAt)
+          : publishPostgresSweepRecovery(required(db), gap, noticeAt);
+      const recoveries = await Promise.all([recover(), recover()]);
+      expect(recoveries.map(({ status }) => status).sort()).toEqual(['already-said', 'persisted']);
+      const recovered = required(recoveries.find((outcome) => outcome.status === 'persisted'));
+      if (recovered.status !== 'persisted') throw new Error('Missing saved recovery');
+      const recoveryKey = `sweep-recovery:${gap.fromMs}`;
+      expect(recovered.messageId).toBe(pulseNoticeMessageId(owner, recoveryKey));
+      issued.moments.push(recovered.momentId);
+      issued.messages.push(recovered.messageId);
+
+      const stale = {
+        kind: 'stale',
+        reason: 'sweep',
+        sweepCompletedAt: new Date(base - 4 * hour).toISOString(),
+      } as const;
+      const episode = required(
+        store
+          ? await recordFirestoreWatchdogEpisode(store, owner, stale, noticeAt)
+          : await recordPostgresWatchdogEpisode(required(db), owner, stale, noticeAt),
+      );
+      expect(
+        (await deliveryView(new Date())).byKind.some(({ label }) => label === 'Watchdog outage'),
+      ).toBe(false);
+      const outbox = store
+        ? new FirestoreNotificationOutboxRepository(store, owner)
+        : createPostgresNotificationOutboxRepository(required(db));
+      const providerAck = vi.fn(async () => ({ ok: true as const, apnsId: 'synthetic-apns' }));
+      const policy = required(persistence.nudgePolicy);
+      const send = vi.fn((input: Parameters<Parameters<typeof publishSweepOutage>[3]>[0]) =>
+        notifyOwnerByPush(
+          {
+            apns: { configured: () => true, send: providerAck } as unknown as ApnsClient,
+            devices: {
+              listActive: async () => [{ token: 'synthetic-device', environment: 'sandbox' }],
+              invalidate: async () => {},
+            },
+            notificationOutbox: outbox,
+            owner: async () => ({ id: owner, name: 'Synthetic owner' }),
+            admitWatchdog: (deliveryKey, now) =>
+              policy.evaluate(
+                { id: owner, timezone: 'UTC' },
+                {
+                  urgency: 'ambient',
+                  channel: watchdogOutageNudgeChannel(deliveryKey, 'UTC', now),
+                  now,
+                },
+              ),
+          },
+          input,
+        ),
+      );
+      const setQuietHours = async (quietStartMin: number | null, quietEndMin: number | null) => {
+        const prefs = { quietStartMin, quietEndMin, ambientDailyCap: null };
+        if (store) await store.doc('notificationPrefs', owner).set({ agentId: owner, ...prefs });
+        else
+          await required(db)
+            .insert(notificationPrefs)
+            .values({ agentId: owner, ...prefs })
+            .onConflictDoUpdate({ target: notificationPrefs.agentId, set: prefs });
+      };
+      const minute = ownerLocalMinutes('UTC', new Date());
+      await setQuietHours((minute + 1435) % 1440, (minute + 5) % 1440);
+      const outage = () => publishSweepOutage(pulse, owner, episode, send, noticeAt);
+      expect(await outage()).toBe('persisted');
+      expect(await outage()).toBe('already-said');
+      expect(send).toHaveBeenCalledTimes(2);
+      const held = (await send.mock.results[0]?.value)?.legs;
+      expect(held).toEqual([{ channel: 'push', status: 'skipped', reason: 'quiet-hours' }]);
+      expect(providerAck).not.toHaveBeenCalled();
+
+      await setQuietHours(null, null);
+      const ackKey = `watchdog-outage:${base - 5 * hour}`;
+      expect(
+        await publishSweepOutage(pulse, owner, { key: ackKey, reason: 'sweep' }, send, noticeAt),
+      ).toBe('persisted');
+      expect(
+        await publishSweepOutage(pulse, owner, { key: ackKey, reason: 'sweep' }, send, noticeAt),
+      ).toBe('already-said');
+      expect(providerAck).toHaveBeenCalledTimes(1);
+      const accepted = (await send.mock.results[2]?.value)?.legs;
+      expect(accepted).toEqual([{ channel: 'push', status: 'delivered' }]);
+      const ackId = pulseNoticeMessageId(owner, ackKey);
+      const outageId = pulseNoticeMessageId(owner, episode.key);
+      const savedOutage = store
+        ? (await store.doc('messages', outageId).get()).data()
+        : (await required(db).select().from(messages).where(eq(messages.id, outageId)))[0];
+      expect(savedOutage).toMatchObject({
+        id: outageId,
+        role: 'assistant',
+        origin: 'assistant',
+        text: WATCHDOG_OUTAGE_TEXT.sweep,
+      });
+      if (store) await store.doc('messages', ackId).delete();
+      else await required(db).delete(messages).where(eq(messages.id, ackId));
+      issued.messages.push(outageId);
+
+      // A legacy recovery row with a near-identical message in another owner's
+      // chat cannot be resolved by text, time or even the expected ID.
+      const olderKey = `sweep-recovery:${base - 8 * hour}`;
+      const older = {
+        id: randomUUID(),
+        agentId: owner,
+        kind: 'sweep-recovery',
+        momentKey: olderKey,
+        deliveredAt: noticeAt,
+        summary: 'Scheduled checks resumed',
+        pinged: false,
+      };
+      const foreignChat = {
+        id: randomUUID(),
+        agentId: foreign,
+        channel: 'chat',
+        trust: 'owner',
+        title: 'Foreign fixture',
+        updatedAt: noticeAt,
+      };
+      const foreignNotice = {
+        id: pulseNoticeMessageId(owner, olderKey),
+        conversationId: foreignChat.id,
+        role: 'assistant',
+        origin: 'assistant',
+        text: 'Scheduled checks resumed',
+        parts: [],
+        createdAt: noticeAt,
+      };
+      issued.moments.push(older.id);
+      issued.messages.push(foreignNotice.id);
+      if (store) {
+        await store.doc('conversations', foreignChat.id).set(foreignChat);
+        await store.doc('messages', foreignNotice.id).set(foreignNotice);
+        await store.doc('proactiveMoments', older.id).set(older);
+      } else {
+        await required(db)
+          .insert(agents)
+          .values({
+            id: foreign,
+            name: 'Foreign fixture',
+            email: 'foreign@example.test',
+            workspacePrefix: `test/${foreign}`,
+          });
+        await required(db).insert(conversations).values(foreignChat);
+        await required(db).insert(messages).values(foreignNotice);
+        const legacy = {
+          ...foreignNotice,
+          id: randomUUID(),
+          conversationId: recovered.conversationId,
+        };
+        await required(db).insert(messages).values(legacy);
+        issued.messages.push(legacy.id);
+        await required(db).insert(proactiveMoments).values(older);
+      }
+
+      const asOfAfter = new Date(Date.now() + 1);
+      expect((await deliveryView(asOfAfter)).byKind).toEqual(
+        expect.arrayContaining([
+          { label: 'Delivery expected today', delivered: 2, recordOnly: 0 },
+          { label: 'Scheduled checks resumed', delivered: 1, recordOnly: 1 },
+          { label: 'Watchdog outage', delivered: 1, recordOnly: 1 },
+        ]),
+      );
+      expect(await readDeliveries(foreign, asOfAfter)).toEqual([]);
+      if (db) {
+        // The ordinary SQL Activity read requires one installation owner.
+        await db.delete(messages).where(eq(messages.id, foreignNotice.id));
+        await db.delete(conversations).where(eq(conversations.id, foreignChat.id));
+        await db.delete(agents).where(eq(agents.id, foreign));
+      }
+      expect(await read(owner, asOfAfter)).toEqual({ dismissed: 0, eligible: 2 });
+      return {
+        settleBriefingCost,
+        briefing: {
+          taskId: briefingTask.id,
+          messageId: shipmentMessage.id,
+          lateReservationId: attempt.reservationId,
+          calendarReads,
+          retainedMeeting,
+          withdrawnMeetings,
+          withdrawnBirthday,
+        },
+        shipment: {
+          messageId: shipmentMessage.id,
+          conversationId: shipmentMessage.conversationId,
+          keys,
+          savedAt: shipmentMessage.createdAt,
+        },
+        recovery: {
+          messageId: recovered.messageId,
+          momentId: recovered.momentId,
+          key: recoveryKey,
+        },
+        outage: { messageId: outageId, key: episode.key, held: 'quiet-hours' },
+        removedOutage: {
+          messageId: ackId,
+          key: ackKey,
+          providerCalls: providerAck.mock.calls.length,
+        },
+      };
     }
 
     try {
@@ -500,10 +1087,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
         byKind: [
           { label: 'Commitments due', delivered: 1, recordOnly: 0 },
           { label: 'Plan needs review', delivered: 3, recordOnly: 0 },
-          { label: 'Other Pulse kinds', delivered: 0, recordOnly: 1 },
+          { label: 'Other proactive kinds', delivered: 0, recordOnly: 1 },
         ],
       });
 
+      const { settleBriefingCost, ...extraDeliveries } = await extendedPublishers();
+      trace('saved shipment, recovery, outage and transport controls verified');
       if (process.env.H3_PLAN_REVIEW_BROWSER === '1') {
         await dismissInChat({
           owner,
@@ -513,6 +1102,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
           momentId: notice.momentId,
           messageId: notice.messageId,
           readStatus: () => savedRow(selected),
+          extraDeliveries,
+          settleBriefingCost,
           commitment: {
             momentId: published.momentId,
             messageId: published.messageId,
@@ -548,6 +1139,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
         for (const id of issued.moments)
           await db.delete(proactiveMoments).where(eq(proactiveMoments.id, id));
         await db.delete(conversations).where(eq(conversations.agentId, foreign));
+        if (sqlOwner)
+          await db.update(agents).set({ timezone: sqlOwner.timezone }).where(eq(agents.id, owner));
         await db.delete(agents).where(eq(agents.id, foreign));
         await db.$client.end();
       }

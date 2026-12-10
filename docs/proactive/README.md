@@ -133,7 +133,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | in review (ordinary briefing and approved handoff)                           |
 | D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | [local preview](d4-leave-times.md)                                           |
 | D5  | Weather impact on outdoor events                                       | 3     | M    | B6, D1     | Forecasts for outdoor events in morning and evening briefs                   |
-| D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | in review (private thank-you; T−21 gift card merged)                         |
+| D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | in review (birthday logistics, gift idea and thank-you merged)               |
 | D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | in progress (bill timing, paid bills, payroll contract)                      |
 | D8  | School: early dismissal, closures, breaks, forms                       | 3     | M    | C2, C6, C7 | Explicit Sunday and daily pickup, school forms and care gaps                 |
 | D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | in progress (rescheduled store deliveries verified)                          |
@@ -142,7 +142,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8         | in review (overnight window, wind-down and lighter-day options)              |
 | D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (birthday pack and trip reschedule)                                |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | Due invoices and source-backed owner promises in the morning stack           |
-| E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked morning stack on first open and scheduled fallback                    |
+| E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked stack retains confirmed items when sources change                     |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review               |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics and opt-in monthly renewal digest                           |
 | E4  | Card actions                                                           | 3     | M    | —          | in review (Pulse mail actions and private reason feedback)                   |
@@ -164,5 +164,5 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Per-person Calendar sharing](g4-household-consent.md) for briefings         |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | local settings and weekly audit verified, actual week open                   |
-| H3  | Proactive telemetry                                                    | 5     | M    | —          | open · Pulse deliveries and Plan needs review dismissals                     |
+| H3  | Proactive telemetry                                                    | 5     | M    | —          | in review · Activity outcomes, usefulness and attributable model costs       |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |

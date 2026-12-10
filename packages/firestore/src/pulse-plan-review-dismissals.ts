@@ -5,10 +5,10 @@ import {
   planReviewDeliveryStart,
   planReviewMomentKind,
   planReviewReadLimit,
+  pulseNoticeMessageId,
   type ReadPlanReviewDismissals,
   type Records,
 } from '@assistant/persistence';
-import { pulseNoticeMessageId } from './pulse.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
 export function firestorePlanReviewDismissals(store: InstallationStore): ReadPlanReviewDismissals {

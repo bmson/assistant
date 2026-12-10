@@ -386,8 +386,11 @@ async function exercise(fixture: Fixture) {
       return { occurrence, result, clock };
     }
 
-    const quiet = await dispatch(1);
+    const quietNotify = vi.fn(async () => undefined);
+    const quiet = await dispatch(1, { ...deps, notifyOwner: quietNotify });
     expect(quiet.result.outcome, quiet.result.detail).toBe('done');
+    expect(await fixture.countSaved(quiet.occurrence.taskId)).toBe(0);
+    expect(quietNotify).not.toHaveBeenCalled();
     const health = await fixture.health(new Date(Date.now() + 10_000));
     expect(health).toMatchObject({ ok: true, state: 'quiet' });
     if (!health.recordedAt) throw new Error('Missing quiet outcome timestamp');
@@ -494,11 +497,16 @@ async function exerciseRankedStack(fixture: Fixture) {
     let events = [...calendarEvents].reverse();
     let prompts: string[] = [];
     let withdraw = false;
+    const pendingWithdrawals: Array<() => Promise<void>> = [];
     const ping = vi.fn(async () => undefined);
     const stackDeps: ExecutorDeps = {
       ...deps,
       notifyOwner: ping,
       calendarReader: async () => ({ complete: true, events }),
+      schoolPickupReader: async () => {
+        await pendingWithdrawals.shift()?.();
+        return [];
+      },
       router: {
         object: async (_role: string, input: { prompt: string }) => {
           prompts.push(input.prompt);
@@ -588,6 +596,10 @@ async function exerciseRankedStack(fixture: Fixture) {
     fixture.setClock(clock);
     due.setUTCDate(due.getUTCDate() + 1);
     await fixture.seedCommitment(new Date(clock.getTime() + 2 * HOUR));
+    for (const title of ['Withdrawn source A', 'Withdrawn source B']) {
+      const promise = await fixture.seedCommitment(new Date(clock.getTime() + 2 * HOUR), title);
+      pendingWithdrawals.push(() => promise.withdraw(clock));
+    }
     events = calendarEvents.slice(0, 2).map((event) => ({
       ...event,
       start: new Date(Date.parse(event.start) + 24 * HOUR).toISOString(),
@@ -600,7 +612,8 @@ async function exerciseRankedStack(fixture: Fixture) {
     const nextResult = await executeTask(stackDeps, next.taskId);
     expect(nextResult.outcome, nextResult.detail).toBe('done');
     const short = await readStack(next.taskId, ['Call the library', 'Ranked event 1']);
-    expect(JSON.stringify(short)).not.toContain('Ranked event 0');
+    expect(JSON.stringify(short)).not.toMatch(/Ranked event 0|Withdrawn source [AB]/);
+    expect(pendingWithdrawals).toHaveLength(0);
     expect((await deps.persistence?.tasks.getTask(next.taskId))?.progress).toContain(
       'below target',
     );
