@@ -99,8 +99,10 @@ export async function qualifyScheduledNews(input: {
   const { calendarModule } = await import('@assistant/modules');
   const calendar = deps.modules.requireExports(calendarModule);
   const calendarConfigured = vi.spyOn(calendar, 'configured').mockReturnValue(true);
+  const rankedTitle = 'Library volunteer orientation';
+  let rankedStart: Date | undefined;
   const calendarApi = vi.spyOn(calendar, 'api').mockImplementation(async (url) => {
-    const path = new URL(url).pathname;
+    const { pathname: path, searchParams } = new URL(url);
     if (path.endsWith('/users/me/calendarList'))
       return {
         items: [
@@ -113,7 +115,26 @@ export async function qualifyScheduledNews(input: {
           },
         ],
       };
-    if (path.endsWith('/calendars/news-fixture-calendar/events')) return { items: [] };
+    if (path.endsWith('/calendars/news-fixture-calendar/events')) {
+      const from = Date.parse(searchParams.get('timeMin') ?? '');
+      const to = Date.parse(searchParams.get('timeMax') ?? '');
+      if (!rankedStart || !(from <= rankedStart.getTime() && rankedStart.getTime() < to))
+        return { items: [] };
+      return {
+        items: [
+          {
+            id: 'library-orientation',
+            summary: rankedTitle,
+            status: 'confirmed',
+            location: 'Fictional civic library',
+            organizer: { email: 'organizer@fictional-venue.example' },
+            attendees: [{ email: deps.config.OWNER_EMAIL, responseStatus: 'accepted' }],
+            start: { dateTime: rankedStart.toISOString() },
+            end: { dateTime: new Date(rankedStart.getTime() + 60 * 60_000).toISOString() },
+          },
+        ],
+      };
+    }
     throw new Error('Unexpected calendar fixture request');
   });
   if (store) {
@@ -864,6 +885,7 @@ export async function qualifyScheduledNews(input: {
     const restoredSource = await scheduledQuery(16, 'query-feedback', 'Robotics Concert');
     const afterRestoredRead = providerCalls();
     const restoredQueryId = await scheduleDue(17);
+    rankedStart = new Date(clock(17).getTime() + 90 * 60_000);
     const independent = await addAttention(17);
     const [{ capturePush }, { notifyOwnerByPush }, { GET: openChat }] = await Promise.all([
       import('../../../agent/src/capture-push.fixture'),
@@ -900,6 +922,8 @@ export async function qualifyScheduledNews(input: {
     ]);
     expect(await openSaved(queryOnlyId)).toEqual(queryOnlyCard);
     expect(providerCalls()).toEqual(afterRestoredRead);
+    expect(restoredQuery.receipt.morningStackCount).toBe(1);
+    expect(restoredQuery.html).toContain(rankedTitle);
     expect(restoredQuery.html).toContain('Independent reminder 17');
     expect(sent).toHaveLength(1);
     const envelope = sent[0];
@@ -934,6 +958,15 @@ export async function qualifyScheduledNews(input: {
     expect(view.notificationMessageId).toBe(mixedMessageId);
     const opened = view.messages.find((message: { id: string }) => message.id === mixedMessageId);
     expect(persistence.savedNewsStories(opened?.parts)).toEqual(restoredQuery.stories);
+    expect(opened?.parts).toContainEqual({
+      type: 'data-card',
+      data: expect.objectContaining({
+        kind: 'proactive-alert',
+        id: expect.stringMatching(/^morning-calendar:/),
+        category: 'calendar',
+        title: rankedTitle,
+      }),
+    });
     expect(JSON.stringify(opened?.parts)).toContain('Independent reminder 17');
     const mixedReadsBeforeReplay = transport.mock.calls.length;
     await loseLease(restoredQueryId, 'pending');
@@ -988,7 +1021,12 @@ export async function qualifyScheduledNews(input: {
               checkpoint: queryOnlyCheckpoint,
             },
             withdrawn: { ...revoked, publication: withdrawn.receipt },
-            mixedNotification: { payload: wire, openedMessageId: view.notificationMessageId },
+            mixedNotification: {
+              payload: wire,
+              openedMessageId: view.notificationMessageId,
+              rankedCards: restoredQuery.receipt.morningStackCount,
+              rankedTitle,
+            },
             reenabled: { ...readWhileOff, checkpoint: reenabledCheckpoint },
             feedback: {
               muted: { ...mutedSource, checkpoint: mutedQueryCheckpoint },
