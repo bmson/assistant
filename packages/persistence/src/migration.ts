@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isC2MailNoticeReplacement } from './c2-mail-notice.js';
 import { ExactTimestamp, parseExactTimestamp } from './exact-timestamp.js';
 import {
   householdAttributionAfterRestore,
@@ -1225,22 +1226,27 @@ export function validateMigrationReferences(
         const next = target && portableSignal(target);
         const valid =
           next?.validFrom === signal.validTo &&
-          (signal.kind === 'occasion'
-            ? next?.kind === 'occasion' && isOwnerOccasionReplacement(signal, next)
-            : signal.kind === 'delivery'
-              ? next?.kind === 'delivery' && isDeliveryReplacement(signal, next)
-              : signal.kind === 'school-form-deadline'
-                ? next?.kind === 'school-form-deadline' && isSchoolDeadlineReplacement(signal, next)
-                : signal.kind === 'invitation'
-                  ? next?.kind === 'invitation' && isInvitationReplacement(signal, next)
-                  : signal.kind === 'bill' &&
-                    next?.kind === 'payment' &&
-                    next.agentId === signal.agentId &&
-                    next.billIdentity === signal.billIdentity &&
-                    next.amountMinor === signal.amountMinor &&
-                    next.validFrom > signal.validFrom &&
-                    JSON.stringify(next.subjectPersonIds) ===
-                      JSON.stringify(signal.subjectPersonIds));
+          ('noticeIdentity' in signal
+            ? next !== undefined &&
+              'noticeIdentity' in next &&
+              isC2MailNoticeReplacement(signal, next)
+            : signal.kind === 'occasion'
+              ? next?.kind === 'occasion' && isOwnerOccasionReplacement(signal, next)
+              : signal.kind === 'delivery'
+                ? next?.kind === 'delivery' && isDeliveryReplacement(signal, next)
+                : signal.kind === 'school-form-deadline'
+                  ? next?.kind === 'school-form-deadline' &&
+                    isSchoolDeadlineReplacement(signal, next)
+                  : signal.kind === 'invitation'
+                    ? next?.kind === 'invitation' && isInvitationReplacement(signal, next)
+                    : signal.kind === 'bill' &&
+                      next?.kind === 'payment' &&
+                      next.agentId === signal.agentId &&
+                      next.billIdentity === signal.billIdentity &&
+                      next.amountMinor === signal.amountMinor &&
+                      next.validFrom > signal.validFrom &&
+                      JSON.stringify(next.subjectPersonIds) ===
+                        JSON.stringify(signal.subjectPersonIds));
         if (!valid) throw new Error('Invalid signal migration supersession');
       }
       if (
@@ -1261,6 +1267,17 @@ export function validateMigrationReferences(
           !isOwnerOccasionReplacement(prior, signal)
         )
           throw new Error('Invalid anniversary migration predecessor');
+      }
+      if ('noticeIdentity' in signal && signal.replaces !== null) {
+        const predecessor = linked('signals', signal.replaces);
+        const prior = predecessor && portableSignal(predecessor);
+        if (
+          !prior ||
+          !('noticeIdentity' in prior) ||
+          prior.supersededBy !== signal.id ||
+          !isC2MailNoticeReplacement(prior, signal)
+        )
+          throw new Error('Invalid typed mail notice migration predecessor');
       }
       if (signal.kind === 'invitation' && signal.replaces !== null) {
         const predecessor = linked('signals', signal.replaces);

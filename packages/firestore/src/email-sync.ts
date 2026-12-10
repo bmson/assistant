@@ -51,10 +51,12 @@ import {
   openEmailReplyCommitment,
   parseSignal,
   planAppointmentCommitment,
+  planC2MailNotice,
   planDeliveryAdmission,
   planInvitationAdmission,
   planInvitationResponse,
   planSchoolDeadlineAdmission,
+  prepareC2MailNotice,
   prepareDeliverySignal,
   prepareGiftArrivalEvidence,
   prepareInvitationObservation,
@@ -1812,6 +1814,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
       };
       const signalChanges: Array<
         NonNullable<
+          | ReturnType<typeof planC2MailNotice>
           | ReturnType<typeof planDeliveryAdmission>
           | ReturnType<typeof planInvitationAdmission>
           | ReturnType<typeof planSchoolDeadlineAdmission>
@@ -1900,6 +1903,26 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
         giftMailbox.toLowerCase() === giftEvidence.mailbox
           ? await findFirestoreGiftContact(this.store, tx, input.agentId, giftEvidence.contactEmail)
           : null;
+      const c2Notice = prepareC2MailNotice(
+        signalSource,
+        canonicalText,
+        sourceId,
+        input.c2MailNotice,
+      );
+      if (c2Notice) {
+        const rows = await tx.get(
+          this.store.collection('signals').where('noticeIdentity', '==', c2Notice.noticeIdentity),
+        );
+        const history = rows.docs
+          .map((doc) => {
+            const signal = parseSignal(decodeRecord(doc.data()));
+            if (documentKey(signal.id) !== doc.id) throw new Error('Signal identity mismatch');
+            return signal;
+          })
+          .filter((signal) => 'noticeIdentity' in signal);
+        const change = planC2MailNotice(c2Notice, history);
+        if (change) signalChanges.push(change);
+      }
       if (schoolChange) signalChanges.push(schoolChange);
       // Firestore requires all reads before the first write, including when
       // the same canonical email qualifies for more than one signal kind.
@@ -2007,6 +2030,17 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
       }
       const updatedIngest: Records['emailIngest'] = {
         ...stored,
+        ...(stored.category === 'security'
+          ? {
+              category: input.finalizedIngest.category,
+              importance: input.finalizedIngest.importance,
+              actionable: input.finalizedIngest.actionable,
+              reason: input.finalizedIngest.reason,
+              cardCandidate: input.finalizedIngest.cardCandidate ?? false,
+              nextStep: input.finalizedIngest.nextStep ?? null,
+              securityEvidence: input.finalizedIngest.securityEvidence ?? null,
+            }
+          : {}),
         dates: [
           ...(Array.isArray(stored.dates) ? stored.dates : []),
           ...admittedSchoolDeadlineDate(schoolChange?.next),

@@ -38,10 +38,12 @@ import {
   openEmailReplyCommitment,
   parseSignal,
   planAppointmentCommitment,
+  planC2MailNotice,
   planDeliveryAdmission,
   planInvitationAdmission,
   planInvitationResponse,
   planSchoolDeadlineAdmission,
+  prepareC2MailNotice,
   prepareDeliverySignal,
   prepareGiftArrivalEvidence,
   prepareInvitationObservation,
@@ -2721,6 +2723,36 @@ export function createPostgresEmailSyncRepository(
           const gift = contact && bindGiftArrivalContact(giftEvidence, contact.id);
           if (gift) await txDb.insert(signals).values({ ...gift, record: gift });
         }
+        const c2Notice = prepareC2MailNotice(
+          signalSource,
+          sourceText,
+          sourceId,
+          input.c2MailNotice,
+        );
+        if (c2Notice) {
+          const rows = await txDb
+            .select({ record: signals.record })
+            .from(signals)
+            .where(
+              and(
+                eq(signals.agentId, input.agentId),
+                eq(signals.kind, c2Notice.kind),
+                sql`${signals.record}->>'noticeIdentity' = ${c2Notice.noticeIdentity}`,
+              ),
+            );
+          const history = rows
+            .map(({ record }) => parseSignal(record))
+            .filter((signal) => 'noticeIdentity' in signal);
+          const change = planC2MailNotice(c2Notice, history);
+          if (change) {
+            await txDb.insert(signals).values({ ...change.next, record: change.next });
+            if (change.close)
+              await txDb
+                .update(signals)
+                .set({ record: change.close })
+                .where(and(eq(signals.agentId, input.agentId), eq(signals.id, change.close.id)));
+          }
+        }
         const renewal =
           sourceKind === 'message'
             ? prepareRenewalSignal(signalSource, sourceText, sourceId)
@@ -2837,6 +2869,17 @@ export function createPostgresEmailSyncRepository(
           .set({
             conversationId: sourceKind === 'message' ? input.source.message.conversationId : null,
             messagePersisted: sourceKind === 'message',
+            ...(ingest.category === 'security'
+              ? {
+                  category: input.finalizedIngest.category,
+                  importance: input.finalizedIngest.importance,
+                  actionable: input.finalizedIngest.actionable,
+                  reason: input.finalizedIngest.reason,
+                  cardCandidate: input.finalizedIngest.cardCandidate,
+                  nextStep: input.finalizedIngest.nextStep,
+                  securityEvidence: input.finalizedIngest.securityEvidence,
+                }
+              : {}),
             dates: [
               ...(Array.isArray(ingest.dates) ? ingest.dates : []),
               ...admittedSchoolDeadlineDate(schoolChange?.next),
