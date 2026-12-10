@@ -63,6 +63,7 @@ import {
   briefingDeliveryFromSource,
   briefingMessageKey,
   briefingSchoolPickupIsCurrent,
+  commitmentDigestMomentKey,
   commitmentDueMomentKey,
   EVENING_WEATHER_RECEIPT_TASK_LIMIT,
   earlyBriefingGrant,
@@ -85,8 +86,9 @@ import {
   householdHandoffPublicationCurrent,
   INVITATION_REMINDER_LIMIT,
   inactiveSchoolDeadlineIds,
-  invitationReminderReceiptId,
+  inMomentHorizon,
   invitationReminderWindowOpen,
+  momentReceiptId,
   morningCommitmentIsCurrent,
   morningCommitmentSourceIds,
   nextCivilDay,
@@ -1305,6 +1307,8 @@ export async function postOwnerNoticeWithDecisionFence(
       : [];
     const inactiveMorningCommitmentIds: string[] = [];
     const commitmentMomentKeys: string[] = [];
+    const commitmentDigestIds = new Set(input.commitmentDigestIds);
+    const commitmentDigests: Array<{ id: string; dueAt: Date; momentKey: string }> = [];
     for (const expected of input.morningCommitments ?? []) {
       if (!expected.dueAt) {
         inactiveMorningCommitmentIds.push(expected.id);
@@ -1320,7 +1324,21 @@ export async function postOwnerNoticeWithDecisionFence(
             eq(proactiveMoments.momentKey, momentKey),
           ),
         );
-      if (previous) {
+      const digestKey = commitmentDigestIds.has(expected.id)
+        ? commitmentDigestMomentKey(expected.id, expected.dueAt)
+        : null;
+      const [previousDigest] = digestKey
+        ? await tx
+            .select({ id: commitmentDigestMentions.id })
+            .from(commitmentDigestMentions)
+            .where(
+              and(
+                eq(commitmentDigestMentions.agentId, input.agentId),
+                eq(commitmentDigestMentions.momentKey, digestKey),
+              ),
+            )
+        : [];
+      if (digestKey ? previousDigest : previous) {
         inactiveMorningCommitmentIds.push(expected.id);
         continue;
       }
@@ -1361,6 +1379,8 @@ export async function postOwnerNoticeWithDecisionFence(
         })
       ) {
         inactiveMorningCommitmentIds.push(expected.id);
+      } else if (digestKey) {
+        commitmentDigests.push({ id: expected.id, dueAt: expected.dueAt, momentKey: digestKey });
       } else {
         commitmentMomentKeys.push(momentKey);
       }
@@ -1528,6 +1548,9 @@ export async function postOwnerNoticeWithDecisionFence(
           .filter((item) => !invitationReminderWindowOpen(invitations.slot, item, writeAt))
           .map(({ momentKey }) => momentKey)
       : [];
+    const expiredCommitmentDigests = commitmentDigests
+      .filter(({ dueAt }) => !inMomentHorizon(dueAt, writeAt, 'digest'))
+      .map(({ id }) => id);
     const expiredEveningDelivery =
       input.evening?.delivery &&
       nextCivilDay(ownerLocalDay(input.evening.timeZone, writeAt)) !== input.evening.tomorrow
@@ -1539,6 +1562,7 @@ export async function postOwnerNoticeWithDecisionFence(
       giftExpired ||
       thanksExpired ||
       expiredInvitationKeys.length ||
+      expiredCommitmentDigests.length ||
       expiredEveningDelivery ||
       expiredSchoolIds.length ||
       expiredPreparations.length
@@ -1547,6 +1571,9 @@ export async function postOwnerNoticeWithDecisionFence(
         status: 'stale',
         inactiveSuggestionSourceRefs: [],
         inactiveSecurityIncidents: [],
+        ...(expiredCommitmentDigests.length
+          ? { inactiveMorningCommitmentIds: expiredCommitmentDigests }
+          : {}),
         ...(expiredSchoolIds.length ? { inactiveSchoolChildIds: expiredSchoolIds } : {}),
         ...(expiredPreparations.length
           ? { inactiveBirthdayReminderKeys: expiredPreparations }
@@ -1594,10 +1621,11 @@ export async function postOwnerNoticeWithDecisionFence(
         cursor: message.id,
         updatedAt: writeAt,
       });
-    if (invitations?.items.length) {
+    const digestReceipts = [...(invitations?.items ?? []), ...commitmentDigests];
+    if (digestReceipts.length) {
       await tx.insert(commitmentDigestMentions).values(
-        invitations.items.map(({ momentKey }) => ({
-          id: invitationReminderReceiptId(input.agentId, momentKey),
+        digestReceipts.map(({ momentKey }) => ({
+          id: momentReceiptId(input.agentId, momentKey),
           agentId: input.agentId,
           momentKey,
           messageId: message.id,

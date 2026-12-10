@@ -1008,6 +1008,28 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         }
     }
 
+    func savedCommitmentCard(conversationId: String, messageId: String, cardId: String,
+                             action: CommitmentReminderDecision.Action?) async throws -> SavedCommitmentCardState? {
+        let endpoint = configuration.baseURL.appending(path: "api/mobile/v1/chat/commitment-card")
+            .appending(queryItems: [
+                URLQueryItem(name: "conversationId", value: conversationId),
+                URLQueryItem(name: "messageId", value: messageId),
+                URLQueryItem(name: "cardId", value: cardId)
+            ])
+        var request = makeRequest(url: endpoint)
+        if let action {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            let body: [String: String] = action == .snooze ? ["action": "snooze"] : [:]
+            request.httpBody = try JSONEncoder().encode(body)
+        }
+        do {
+            return try await perform(request, as: SavedCommitmentCardState.self)
+        } catch APIError.server(status: 404, message: _) {
+            return nil
+        }
+    }
+
     func deliveryNotice(conversationId: String, messageId: String, cardId: String,
                         choice: DeliveryNoticeChoice?) async throws -> DeliveryNoticeState? {
         let endpoint = configuration.baseURL.appending(path: "api/mobile/v1/chat/delivery-notice")
@@ -1603,6 +1625,7 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
     private func googleHouseholdCalendarRequest(url: URL) -> URLRequest {
         var request = makeRequest(url: url)
         request.setValue("4", forHTTPHeaderField: "X-Assistant-Household-Calendar-Version")
+        request.setValue("1", forHTTPHeaderField: "X-Assistant-On-Call-Rota-Version")
         return request
     }
 
@@ -1649,6 +1672,32 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
 
     func googleHouseholdCalendar() async throws -> GoogleHouseholdCalendarSetup {
         try await perform(googleHouseholdCalendarRequest(url: googleHouseholdCalendarURL), as: GoogleHouseholdCalendarSetup.self)
+    }
+
+    func saveGoogleOnCallCalendar(_ input: GoogleOnCallCalendarSave) async throws -> String {
+        struct Receipt: Decodable { let revision: String }
+        var request = googleHouseholdCalendarRequest(url: googleHouseholdCalendarURL)
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(input)
+        return try await perform(request, as: Receipt.self).revision
+    }
+
+    func googleOnCallCalendar(week: DateInterval) async throws -> GoogleOnCallReadback {
+        let url = googleHouseholdCalendarURL.appending(queryItems: [
+            .init(name: "onCall", value: "1"),
+            .init(name: "timeMin", value: week.start.ISO8601Format()),
+            .init(name: "timeMax", value: week.end.ISO8601Format())
+        ])
+        return try await perform(googleHouseholdCalendarRequest(url: url), as: GoogleOnCallReadback.self)
+    }
+
+    func googleHouseholdCalendarSharing() async throws -> GoogleHouseholdCalendarSetup.ParticipantSharing? {
+        struct SharingResponse: Decodable {
+            let participantSharing: GoogleHouseholdCalendarSetup.ParticipantSharing?
+        }
+        let url = googleHouseholdCalendarURL.appending(queryItems: [.init(name: "sharing", value: "1")])
+        return try await perform(googleHouseholdCalendarRequest(url: url), as: SharingResponse.self).participantSharing
     }
 
     func saveGoogleHouseholdCalendar(_ input: GoogleHouseholdCalendarSave) async throws -> GoogleHouseholdCalendarSetup {
@@ -2533,6 +2582,19 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
             }
         }
         return receipt
+    }
+
+    func invitationRsvp(conversationId: String, messageId: String, signalId: String, choice: String?) async throws -> InvitationRsvpReadback {
+        let url = configuration.baseURL
+            .appending(path: "api/mobile/v1/chats/\(conversationId)/messages/\(messageId)/invitation-rsvp")
+            .appending(queryItems: [URLQueryItem(name: "signalId", value: signalId)])
+        var request = makeRequest(url: url)
+        if let choice {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            request.httpBody = try JSONEncoder().encode(["choice": choice])
+        }
+        return try await perform(request, as: InvitationRsvpReadback.self)
     }
 
     func acknowledgeMessageDelivery(conversationId: String, messageId: String) async throws {

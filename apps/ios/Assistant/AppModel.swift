@@ -1235,6 +1235,12 @@ final class AppModel {
         case .topicWatch:
             return view.notificationMessageId == message.id && message.role == .assistant &&
                 !message.textBubbles.isEmpty
+        case .pulseReview:
+            return view.notificationMessageId == message.id && message.role == .assistant &&
+                message.parts.contains { part in
+                    if case .proactiveAlert? = MessageResponseCard(part: part) { return true }
+                    return false
+                }
         case nil:
             if let cardID = destination.shipmentCardID {
                 return view.notificationShipmentCardId == cardID && message.matchesNotificationCard(shipmentCardID: cardID)
@@ -3361,6 +3367,43 @@ final class AppModel {
         guard connectionIsCurrent(client, version: version), self.conversationId == conversationId,
               bootstrap?.identity.id == owner else { throw CancellationError() }
         return state
+    }
+
+    func savedCommitmentCard(messageId: String, cardId: String,
+                             action: CommitmentReminderDecision.Action?) async throws -> SavedCommitmentCardState? {
+        guard let client, let conversationId, let owner = bootstrap?.identity.id,
+              messages.contains(where: { $0.id == messageId && $0.isDurableLogRow }) else {
+            throw CancellationError()
+        }
+        let version = connectionVersion
+        let state = try await client.savedCommitmentCard(conversationId: conversationId,
+            messageId: messageId, cardId: cardId, action: action)
+        guard connectionIsCurrent(client, version: version), self.conversationId == conversationId,
+              bootstrap?.identity.id == owner else { throw CancellationError() }
+        return state
+    }
+
+    func invitationRsvp(messageId: String, signalId: String, choice: String? = nil) async -> InvitationRsvpReadback? {
+        guard let client, let conversationId,
+              messages.contains(where: { $0.id == messageId && $0.isDurableLogRow }) else { return nil }
+        let version = connectionVersion
+        let ownerId = bootstrap?.identity.id
+        let result: InvitationRsvpReadback?
+        do {
+            result = try await client.invitationRsvp(
+                conversationId: conversationId, messageId: messageId, signalId: signalId, choice: choice
+            )
+        } catch {
+            guard choice != nil, !Task.isCancelled,
+                  connectionIsCurrent(client, version: version),
+                  self.conversationId == conversationId, bootstrap?.identity.id == ownerId else { return nil }
+            result = try? await client.invitationRsvp(
+                conversationId: conversationId, messageId: messageId, signalId: signalId, choice: nil
+            )
+        }
+        guard connectionIsCurrent(client, version: version),
+              self.conversationId == conversationId, bootstrap?.identity.id == ownerId else { return nil }
+        return result
     }
 
     func hideMessage(_ message: ChatMessage) async {

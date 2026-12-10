@@ -205,16 +205,24 @@ for (const { name, setup, skip } of cases) {
           notifyOwner: (input) => notifyOwnerByPush(push, input),
           notifyApprovals: async () => {},
         });
+        const conversationId = randomUUID();
+        const messageId = randomUUID();
         const pending = {
           urgency: 'ambient' as const,
-          text: 'Synthetic retry',
+          text: 'Synthetic invoice review',
           deliveryKey: 'd12:retry',
+          conversationId,
+          savedMessageTarget: { kind: 'pulse-review' as const, agentId, conversationId, messageId },
         };
         const evening = new Date('2026-08-25T21:59:50Z');
         const start = new Date('2026-08-25T22:00:00Z');
         vi.useFakeTimers({ toFake: ['Date'], now: evening });
         await expect(phone.notifyOwner(pending)).resolves.toMatchObject({
           legs: [{ status: 'failed' }],
+        });
+        expect(send.mock.calls[0]?.[0]).toMatchObject({
+          category: 'ASSISTANT_PULSE_REVIEW',
+          data: { agentId, conversationId, messageId, messageKind: 'pulse-review' },
         });
         // Before the upgrade, ordinary push intents did not encode urgency.
         const legacy = { text: 'Synthetic unclassified notice', deliveryKey: 'd12:legacy' };
@@ -264,6 +272,10 @@ for (const { name, setup, skip } of cases) {
           phone.notifyOwner({ ...pending, deliveryKey: 'd12:morning' }),
         ).resolves.toMatchObject({
           legs: [{ status: 'delivered' }],
+        });
+        expect(send.mock.calls.at(-1)?.[0]).toMatchObject({
+          category: 'ASSISTANT_PULSE_REVIEW',
+          data: { agentId, conversationId, messageId, messageKind: 'pulse-review' },
         });
         vi.setSystemTime(new Date('2026-08-26T08:00:00Z'));
         await expect(

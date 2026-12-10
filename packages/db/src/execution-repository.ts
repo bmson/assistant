@@ -23,6 +23,7 @@ import { createPostgresHistoryRecallRepository } from './history-recall-reposito
 import { readPostgresAcceptedHouseholdSuggestion } from './household-handoffs.js';
 import { assertPostgresInstallationOwner } from './installation-owner.js';
 import { createPostgresKnowledgeGraphSyncRepository } from './knowledge-graph-sync-repository.js';
+import { createPostgresLeaveTripRepository } from './leave-trips.js';
 import { createPostgresMemorySupersedeRepository } from './memory-supersede-repository.js';
 import { createPostgresMemoryToolRepository } from './memory-tool-repository.js';
 import { createPostgresMessageRepository } from './message-repository.js';
@@ -91,6 +92,7 @@ export function createPostgresExecutionPersistence(
     recallSurfacing: createPostgresRecallSurfacingRepository(db),
     watches: createPostgresWatchRepository(db),
     notifications: createPostgresNotificationsConversationRepository(db),
+    leaveTrips: createPostgresLeaveTripRepository(db),
     notificationOutbox: createPostgresNotificationOutboxRepository(db),
     goals: createPostgresGoalRuntimeRepository(db),
     missions: createPostgresMissionRepository(db),

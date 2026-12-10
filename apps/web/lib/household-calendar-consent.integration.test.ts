@@ -1,32 +1,52 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createGoogleHouseholdCalendarService } from '@assistant/application/google-household-calendar';
 import { createHouseholdCalendarConsentService } from '@assistant/application/household-calendar-consent';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import {
+  createFirestoreGoogleCalendarConnectionRepository,
   createFirestoreHouseholdCalendarConsentRepository,
   createInstallationStore,
   FirestorePrivacyErasureRepository,
 } from '@assistant/firestore';
 import {
   GOOGLE_CALENDAR_READ_SCOPE,
+  type GoogleCalendarConnectionRepository,
   type HouseholdCalendarConsentRepository,
   type PrivacyErasureRepository,
 } from '@assistant/persistence';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GET, POST } from '@/app/api/household-calendar-sharing/route';
+import {
+  GET as pickerGET,
+  PUT as pickerPUT,
+} from '@/app/api/mobile/v1/connections/google-calendar/household/route';
 import { GET as callback } from '@/app/api/oauth/google-calendar/callback/route';
 import { HouseholdCalendarSharing } from '@/app/settings/household-calendar-sharing';
+import { savedEveningCoverageReview } from '../../../scripts/household-evening-review.fixture.js';
 import { createIsolatedTestDatabase } from '../../../scripts/isolated-test-database.fixture.js';
 import { recoverHouseholdCalendar } from '../../../scripts/recover-household-calendar.js';
 
 const fixture = vi.hoisted(() => ({
   service: vi.fn(),
   owner: vi.fn(),
+  mobileOwner: vi.fn(),
+  picker: vi.fn(),
 }));
 vi.mock('@/auth', () => ({ authMode: 'passkey', isAuthed: fixture.owner }));
 vi.mock('./server', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./server')>()),
   householdCalendarConsentRuntime: fixture.service,
+}));
+
+vi.mock('./google-calendar-connection-runtime', () => ({
+  getGoogleHouseholdCalendarService: fixture.picker,
+}));
+vi.mock('@/mobile-auth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/mobile-auth')>()),
+  authenticateMobileOwner: fixture.mobileOwner,
 }));
 
 const origin = 'https://assistant.example.test';
@@ -36,6 +56,8 @@ const adult = 'adult-b@example.test';
 const replacement = 'adult-c@example.test';
 const ownId = 'calendar-owned@example.test';
 const copiedId = 'calendar-copy@example.test';
+const agendaId = 'calendar-agenda@example.test';
+const decoyId = 'calendar-agenda-copy@example.test';
 const marker = 'DO NOT DISCLOSE';
 const interval = { start: '2026-11-26T18:00:00Z', end: '2026-11-26T19:00:00Z' };
 const postRequest = (body: Record<string, string>, cookie = '', requestOrigin = origin) =>
@@ -70,7 +92,7 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
       vi.unstubAllEnvs();
       resetConfigForTest();
     }
-  });
+  }, 30_000);
 
   it.skipIf(!enabled)(
     'enforces consent through separate browser sessions and a fresh Settings readback',
@@ -78,13 +100,16 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
       vi.stubEnv('MCP_ENC_KEY', 'a'.repeat(64));
       vi.stubEnv('PERSISTENCE_DRIVER', 'postgres');
       resetConfigForTest();
+      let eveningBackend: Parameters<typeof savedEveningCoverageReview>[1];
       let openRepository: (epoch: string) => HouseholdCalendarConsentRepository;
       let privacy: PrivacyErasureRepository;
+      let pickerRepository: GoogleCalendarConnectionRepository;
       let ownerId = randomUUID() as string;
       const installationId = `g4-${ownerId}`;
       if (driver === 'postgres') {
         const {
           assertPostgresInstallationOwner,
+          createPostgresGoogleCalendarConnectionRepository,
           createPostgresHouseholdCalendarConsentRepository,
           createPostgresPrivacyErasureRepository,
         } = await import('@assistant/db');
@@ -92,6 +117,7 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
         // HTTP runtime and recovery CLI the same private, disposable installation.
         const target = await createIsolatedTestDatabase();
         const { db } = target;
+        eveningBackend = { db };
         cleanup = target.close;
         vi.stubEnv('DATABASE_URL', target.databaseUrl);
         vi.stubEnv('TEST_DATABASE_URL', target.databaseUrl);
@@ -100,17 +126,26 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
         vi.stubGlobal('__assistantDb', db);
         resetConfigForTest();
         ownerId = await assertPostgresInstallationOwner(db);
+        const { agents } = await import('@assistant/db');
+        const { eq } = await import('drizzle-orm');
+        await db
+          .update(agents)
+          .set({ timezone: 'America/Los_Angeles' })
+          .where(eq(agents.id, ownerId));
         openRepository = (epoch) => createPostgresHouseholdCalendarConsentRepository(db, epoch);
         privacy = createPostgresPrivacyErasureRepository(db);
+        pickerRepository = createPostgresGoogleCalendarConnectionRepository(db);
       } else {
         const store = createInstallationStore({ projectId: 'demo-g4-household', installationId });
+        eveningBackend = { store };
         cleanup = async () => {
           await store.db.recursiveDelete(store.root);
           await store.db.terminate();
         };
         openRepository = (epoch) => createFirestoreHouseholdCalendarConsentRepository(store, epoch);
-        await store.doc('agents', ownerId).set({ id: ownerId });
+        await store.doc('agents', ownerId).set({ id: ownerId, timezone: 'America/Los_Angeles' });
         privacy = new FirestorePrivacyErasureRepository(store);
+        pickerRepository = createFirestoreGoogleCalendarConnectionRepository(store);
       }
       let epoch = randomUUID();
       const recoveryConfig = (nextEpoch: string) => ({
@@ -177,7 +212,11 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
       let identity = { sub: 'synthetic-adult-b', email: adult, email_verified: true, nonce: '' };
       let ownsCalendar = true;
       let anotherConnection: { subject: string; email: string } | null = null;
+      let pickerIdentity: { subject: string; email: string } | null = null;
       const calls: string[] = [];
+      const sourceReads: string[] = [];
+      let providerDown = false;
+      let sharedBusy = interval;
       const pauseEvent = Promise.withResolvers<void>();
       const eventStarted = Promise.withResolvers<void>();
       let blockEvent = false;
@@ -189,6 +228,10 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
       let blockWrite = false;
       const fetcher: typeof fetch = async (input, init) => {
         const url = new URL(String(input));
+        if (providerDown) {
+          calls.push('unexpected-provider-request-during-outage');
+          throw new Error('Synthetic participant provider unavailable');
+        }
         if (url.hostname === 'oauth2.googleapis.com') {
           const body = new URLSearchParams(String(init?.body));
           if (body.get('grant_type') === 'authorization_code') {
@@ -233,14 +276,28 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
                 dataOwner: 'adult-x@example.test',
                 summary: 'Copied calendar',
               },
+              {
+                id: agendaId,
+                accessRole: 'owner',
+                dataOwner: identity.email,
+                summary: 'Weekend plans',
+              },
+              {
+                id: decoyId,
+                accessRole: 'owner',
+                dataOwner: 'adult-x@example.test',
+                summary: 'Weekend plans',
+              },
             ],
           });
         }
         if (url.pathname.includes('/calendarList/')) {
           calls.push('ownership');
-          expect(decodeURIComponent(url.pathname)).toContain(ownId);
+          const id = decodeURIComponent(url.pathname.split('/').at(-1) ?? '');
+          expect([ownId, agendaId]).toContain(id);
+          sourceReads.push(`ownership:${id}`);
           return Response.json({
-            id: ownId,
+            id,
             accessRole: 'owner',
             dataOwner: ownsCalendar ? identity.email : 'adult-x@example.test',
           });
@@ -248,11 +305,14 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
         if (url.pathname.endsWith('/freeBusy')) {
           calls.push('busy');
           expect(JSON.parse(String(init?.body)).items).toEqual([{ id: ownId }]);
+          sourceReads.push(`busy:${ownId}`);
           return Response.json({
-            calendars: { [ownId]: { busy: [{ ...interval, summary: marker }] } },
+            calendars: { [ownId]: { busy: [{ ...sharedBusy, summary: marker }] } },
           });
         }
-        expect(decodeURIComponent(url.pathname)).toContain(ownId);
+        const id = decodeURIComponent(url.pathname.split('/').at(-2) ?? '');
+        expect([ownId, agendaId]).toContain(id);
+        sourceReads.push(`events:${id}`);
         expect(url.pathname).toMatch(/\/events$/);
         expect(url.searchParams.get('fields')).toBe(
           'nextPageToken,items(summary,start(date,dateTime),end(date,dateTime),visibility,status)',
@@ -282,18 +342,25 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
         });
       };
 
-      const service = (ownerEmail = 'adult-a@example.test', authority: string = epoch) =>
+      const service = (
+        ownerEmail = 'adult-a@example.test',
+        authority: string = epoch,
+        clock = () => new Date('2026-11-26T17:00:00Z'),
+      ) =>
         createHouseholdCalendarConsentService({
           ownerId,
           authority,
           repository,
           ownerEmail,
           assistantEmail: 'assistant@example.test',
-          ownerCalendarIdentity: async () => anotherConnection,
+          ownerCalendarIdentity: async () => anotherConnection ?? pickerIdentity,
+          ownerCalendar: pickerRepository,
+          readOwnerWorkBusy: (expected, window) =>
+            fixture.picker().workBusy(ownerId, expected, window),
           oauth: { clientId: 'synthetic-client', clientSecret: 'synthetic-secret', callbackUrl },
           sealKey: 'a'.repeat(64),
           fetcher,
-          now: () => new Date('2026-11-26T17:00:00Z'),
+          now: clock,
           verifyIdentity: async (token, aud) => {
             expect(token).toBe('synthetic-id-token');
             expect(aud).toBe('synthetic-client');
@@ -437,6 +504,240 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
         fixture.owner.mockResolvedValueOnce({ user: { email: 'adult-a@example.test' } });
         return GET(getRequest(url.href));
       };
+      // Use the same installation owner for the real B2 and G4 repositories.
+      const connectionId = randomUUID();
+      const now = new Date();
+      const flowHash = 'b'.repeat(64);
+      await pickerRepository.begin(ownerId, {
+        id: connectionId,
+        stateHash: flowHash,
+        nonce: 'synthetic-owner',
+        verifierEncrypted: 'opaque',
+        expiresAt: new Date(+now + 60_000).toISOString(),
+        outcome: 'pending',
+      });
+      const claim = await pickerRepository.consume(ownerId, connectionId, flowHash, now);
+      if (!claim) throw new Error('Expected the synthetic owner picker connection');
+      expect(
+        await pickerRepository.finish(
+          ownerId,
+          connectionId,
+          claim.revision,
+          'connected',
+          {
+            id: connectionId,
+            credentialVersion: 0,
+            refreshLease: null,
+            status: 'connected',
+            account: { subject: 'synthetic-adult-a', email: 'adult-a@example.test' },
+            refreshTokenEncrypted: 'fixture-owner-sealed',
+            accessTokenEncrypted: null,
+            accessTokenExpiresAt: null,
+            scopes: [GOOGLE_CALENDAR_READ_SCOPE],
+            connectedAt: now.toISOString(),
+          },
+          now,
+        ),
+      ).toBe(true);
+
+      pickerIdentity = (await pickerRepository.get(ownerId))?.connection?.account ?? null;
+      expect(pickerIdentity).toMatchObject({ subject: 'synthetic-adult-a' });
+      const work = {
+        id: 'owner-work',
+        name: 'Work',
+        accessRole: 'owner',
+        primary: false,
+        dataOwner: 'adult-a@example.test',
+      };
+      const sharedCopy = {
+        ...work,
+        id: agendaId,
+        name: 'Shared roster copy',
+        accessRole: 'reader',
+        dataOwner: adult,
+      };
+      const ownerReads: string[] = [];
+      let workSlots = [interval];
+      let ownsWork = true;
+      fixture.picker.mockReturnValue(
+        createGoogleHouseholdCalendarService(
+          pickerRepository,
+          () => ({
+            roster: async () => {
+              ownerReads.push('roster');
+              return {
+                complete: true,
+                calendars: [
+                  ownsWork ? work : { ...work, primary: true, dataOwner: adult },
+                  sharedCopy,
+                ],
+              };
+            },
+            details: async () => {
+              throw new Error('Owner Work and the shared copy must never request details');
+            },
+            busy: async (sources) => {
+              expect(sources.map(({ id }) => id)).toEqual([work.id]);
+              ownerReads.push(`busy:${work.id}`);
+              return {
+                complete: true,
+                rows: workSlots.map((slot) => ({
+                  ...slot,
+                  id: 'owner-work-busy',
+                  title: 'Busy',
+                  calendar: 'Work',
+                  allDay: false,
+                })),
+              };
+            },
+          }),
+          true,
+          undefined,
+          true,
+        ),
+      );
+      const pickerURL = `${origin}/api/mobile/v1/connections/google-calendar/household`;
+      const pickerRequest = (query = '', body?: object) =>
+        new Request(`${pickerURL}${query}`, {
+          method: body ? 'PUT' : 'GET',
+          headers: {
+            authorization: 'Bearer synthetic-owner-phone',
+            'content-type': 'application/json',
+            'x-assistant-household-calendar-version': '2',
+          },
+          body: body && JSON.stringify(body),
+        });
+      fixture.mobileOwner.mockImplementation((request: Request) =>
+        request.headers.get('authorization') === 'Bearer synthetic-owner-phone'
+          ? { ownerId }
+          : null,
+      );
+      const sharing = async () => {
+        const previousCalls = calls.slice();
+        const previousOwnerReads = ownerReads.slice();
+        const response = await pickerGET(pickerRequest('?sharing=1'));
+        expect(response.status).toBe(200);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        expect(calls).toEqual(previousCalls);
+        expect(ownerReads).toEqual(previousOwnerReads);
+        const body = await response.json();
+        expect(JSON.stringify(body)).not.toMatch(/@example.test|synthetic-private-refresh/);
+        return body.participantSharing;
+      };
+      expect((await pickerGET(new Request(`${pickerURL}?sharing=1`))).status).toBe(401);
+      const ownerChoices = [
+        { id: work.id, purpose: 'work_free_busy' },
+        { id: agendaId, purpose: 'ignore' },
+      ];
+      const pickerSaved = await pickerPUT(
+        pickerRequest('', { connectionId, revision: null, choices: ownerChoices }),
+      );
+      expect(pickerSaved.status).toBe(200);
+      const { revision: pickerRevision } = await pickerSaved.json();
+      async function expectPickerReopened() {
+        expect(await (await pickerGET(pickerRequest())).json()).toMatchObject({
+          revision: pickerRevision,
+          remaining: 0,
+          calendars: ownerChoices,
+        });
+        expect((await pickerRepository.get(ownerId))?.household).toEqual({
+          revision: pickerRevision,
+          choices: ownerChoices,
+        });
+      }
+      await expectPickerReopened();
+      expect(await sharing()).toMatchObject({
+        agenda: { state: 'off' },
+        briefing: { state: 'off' },
+      });
+      expect((await save(session, 'busy', ownId)).status).toBe(303);
+      expect((await save(session, 'titles', decoyId, 'agenda')).status).toBe(409);
+      expect((await save(session, 'titles', agendaId, 'agenda')).status).toBe(303);
+      expect(await sharing()).toEqual({
+        state: 'busy',
+        calendar: 'Owned calendar',
+        agenda: { state: 'titles', calendar: 'Weekend plans' },
+        briefing: { state: 'off', calendar: null },
+      });
+      sourceReads.length = 0;
+      expect(await service().preview()).toEqual({ visibility: 'busy', rows: [interval] });
+      const distinctAgenda = await service().consumerLink('agenda', upcoming);
+      const agendaRows = await (await readLink(distinctAgenda, 'agenda', true)).json();
+      expect(agendaRows).toEqual({
+        visibility: 'titles',
+        rows: [
+          { ...interval, title: '<Trip>' },
+          { ...interval, title: 'Busy' },
+        ],
+      });
+      expect(sourceReads).toEqual([
+        `ownership:${ownId}`,
+        `busy:${ownId}`,
+        `ownership:${agendaId}`,
+        `events:${agendaId}`,
+      ]);
+      expect(await service().consumerLink('briefing', upcoming)).toBeNull();
+      ownerReads.length = 0;
+      const ownerPreview = await (
+        await pickerGET(
+          pickerRequest(
+            `?${new URLSearchParams({
+              ...upcoming,
+              connectionId,
+              revision: pickerRevision,
+            })}`,
+          ),
+        )
+      ).json();
+      expect(ownerPreview).toMatchObject({
+        complete: true,
+        rows: [{ title: 'Busy', calendar: 'Work' }],
+      });
+      expect(ownerReads).toEqual(['roster', `busy:${work.id}`]);
+
+      providerDown = true;
+      sourceReads.length = 0;
+      calls.length = 0;
+      const revoke = (action: 'revoke-use' | 'off') =>
+        settings(session).then((html) =>
+          POST(postRequest({ action, use: 'agenda', revision: revisionOf(html) }, session)),
+        );
+      expect((await revoke('revoke-use')).status).toBe(303);
+      expect(await sharing()).toMatchObject({ state: 'busy', agenda: { state: 'off' } });
+      expect(await (await readLink(distinctAgenda, 'agenda', true)).json()).toEqual({
+        visibility: 'off',
+        rows: [],
+      });
+      await expectPickerReopened();
+      expect((await revoke('off')).status).toBe(303);
+      expect(await sharing()).toMatchObject({
+        state: 'off',
+        agenda: { state: 'off' },
+        briefing: { state: 'off' },
+      });
+      await expectPickerReopened();
+      expect(calls).toEqual([]);
+      expect(sourceReads).toEqual([]);
+      fixture.service.mockRejectedValueOnce(new Error('Synthetic consent read failure'));
+      expect(await sharing()).toEqual({ state: 'unavailable' });
+      fixture.service.mockResolvedValueOnce(null);
+      expect(await sharing()).toBeUndefined();
+      providerDown = false;
+      pickerIdentity = null;
+      expect((await save(session, 'titles')).status).toBe(303);
+      console.info(
+        'B2_G4_SAME_SOURCE',
+        JSON.stringify({
+          driver,
+          ownerRevisionPreserved: true,
+          participantSources: [ownId, agendaId],
+          decoyExcluded: decoyId,
+          work: 'freeBusy only',
+          privateTitleMasked: true,
+          revokedReads: 0,
+        }),
+      );
+
       calls.length = 0;
       expect(await service().consumerLink('agenda', upcoming)).toBeNull();
       expect(await service().consumerLink('briefing', upcoming)).toBeNull();
@@ -455,6 +756,72 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
       expect((await save(session, 'titles', ownId, 'briefing')).status).toBe(303);
       const agenda = await service().consumerLink('agenda', upcoming);
       const briefing = await service().consumerLink('briefing', upcoming);
+      calls.length = 0;
+      ownerReads.length = 0;
+      const review = await savedEveningCoverageReview(ownerId, eveningBackend, (input) =>
+        service(undefined, undefined, () => new Date()).consumerLink(
+          input.use,
+          input,
+          input.compareWork,
+        ),
+      );
+      expect(review).toBeTruthy();
+      expect(calls).toEqual([]);
+      expect(ownerReads).toEqual([]);
+      expect(await service().consumerLink('agenda', upcoming, true)).toBeNull();
+      sharedBusy = { start: '2026-11-26T17:45:00-08:00', end: '2026-11-26T21:15:00-08:00' };
+      const workEvening = { start: '2026-11-26T20:05:00-08:00', end: '2026-11-26T20:45:00-08:00' };
+      workSlots = [workEvening];
+      const opened = await readLink(review, 'briefing', true);
+      expect(opened.status).toBe(200);
+      const readback = await opened.json();
+      expect(readback).toEqual({
+        comparison: 'work',
+        visibility: 'busy',
+        rows: [
+          {
+            start: new Date(workEvening.start).toISOString(),
+            end: new Date(workEvening.end).toISOString(),
+          },
+        ],
+      });
+      const output = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+      if (output)
+        writeFileSync(
+          join(output, `${driver}-signed-in-evening.json`),
+          JSON.stringify(
+            {
+              driver,
+              referenceHash: createHash('sha256').update(review).digest('hex'),
+              readback,
+              ownerProviderReads: ownerReads.slice(),
+              participantProviderReads: calls.slice(),
+              ownerLocalZone: 'America/Los_Angeles',
+            },
+            null,
+            2,
+          ),
+          { flag: 'wx' },
+        );
+      expect(ownerReads).toEqual(['roster', `busy:${work.id}`]);
+      expect(calls).toEqual(['refresh', 'ownership', 'busy']);
+      expect(await (await readLink(review)).text()).toContain('Confirm whether you need coverage');
+      workSlots = [{ start: sharedBusy.end, end: '2026-11-26T22:00:00-08:00' }];
+      expect(await (await readLink(review, 'briefing', true)).json()).toMatchObject({ rows: [] });
+      workSlots = [];
+      calls.length = 0;
+      expect(await (await readLink(review, 'briefing', true)).json()).toEqual({
+        comparison: 'work',
+        visibility: 'busy',
+        rows: [],
+      });
+      expect(calls).toEqual([]);
+      ownsWork = false;
+      expect((await readLink(review, 'briefing', true)).status).toBe(409);
+      expect(calls).toEqual([]);
+      ownsWork = true;
+      workSlots = [interval];
+      sharedBusy = interval;
       expect(await (await readLink(briefing)).text()).toContain('&lt;Trip&gt;');
       expect(await (await readLink(briefing, 'briefing', true)).json()).toEqual({
         visibility: 'titles',
@@ -499,6 +866,32 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
         visibility: 'off',
         rows: [],
       });
+      expect(calls).toEqual([]);
+      ownerReads.length = 0;
+      expect(await (await readLink(review, 'briefing', true)).json()).toEqual({
+        visibility: 'off',
+        rows: [],
+      });
+      expect(ownerReads).toEqual([]);
+      expect(calls).toEqual([]);
+      const changedWork = await service().consumerLink('briefing', upcoming, true);
+      expect(changedWork).toBeTruthy();
+      const deselect = await pickerPUT(
+        pickerRequest('', {
+          connectionId,
+          revision: pickerRevision,
+          choices: ownerChoices.map(({ id }) => ({ id, purpose: 'ignore' })),
+        }),
+      );
+      expect(deselect.status).toBe(200);
+      ownerReads.length = 0;
+      expect(await (await permission(changedWork)).json()).toEqual({ active: false });
+      expect(await (await readLink(changedWork, 'briefing', true)).json()).toEqual({
+        visibility: 'off',
+        rows: [],
+      });
+      expect(await service().consumerLink('briefing', upcoming, true)).toBeNull();
+      expect(ownerReads).toEqual([]);
       expect(calls).toEqual([]);
       const liveBriefing = await service().consumerLink('briefing', upcoming);
       expect(liveBriefing).toBeTruthy();

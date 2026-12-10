@@ -111,6 +111,16 @@ describe('additional saved approval scopes', () => {
 
   it.each([
     ['gmail.modify', { archive: true, addLabels: ['TRASH'] }],
+    [
+      'gmail.send',
+      {
+        to: ['organizer@example.test'],
+        subject: 'Re: Fixture invitation',
+        body: 'RSVP for WINTER-18: declined.',
+        invitationRsvpMailbox: 'owner@example.test',
+        threadId: 'fixture-thread',
+      },
+    ],
     ['calendar.respond_to_event', { response: 'accepted', comment: 'My address' }],
     ['docs.share', { documentId: 'document-123456', email: 'a@example.com', role: 'owner' }],
     ['phone.call', { brief: { ...brief, maxMinutes: NaN } }],

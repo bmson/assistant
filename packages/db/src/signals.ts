@@ -16,10 +16,12 @@ import {
   previewOwnerOccasionSignal,
   type Signal,
   type SignalQuery,
+  selectInvitationReminder,
   signalQueryTimes,
   signalsValidAt,
+  withInvitationResponseChannel,
 } from '@assistant/persistence';
-import { and, arrayContains, asc, eq, gte, isNull, lt, sql } from 'drizzle-orm';
+import { and, arrayContains, asc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import {
   lockPostgresPrivacyObservationFence,
@@ -256,7 +258,7 @@ export async function readPostgresInvitationReminder(
   const [canonical] =
     source.admittedSourceKind === 'message'
       ? await tx
-          .select({ id: messages.id })
+          .select({ id: messages.id, text: messages.text })
           .from(messages)
           .innerJoin(conversations, eq(messages.conversationId, conversations.id))
           .where(
@@ -269,7 +271,7 @@ export async function readPostgresInvitationReminder(
           )
           .for('share')
       : await tx
-          .select({ id: emailObserverSources.id })
+          .select({ id: emailObserverSources.id, text: emailObserverSources.body })
           .from(emailObserverSources)
           .where(
             and(
@@ -280,16 +282,23 @@ export async function readPostgresInvitationReminder(
           )
           .for('share');
   if (!canonical) return null;
-  const [prior] = await tx
-    .select({ id: commitmentDigestMentions.id })
+  const keys = [
+    ...new Set([candidate.firstKey, ...candidate.eligible.map(({ momentKey }) => momentKey)]),
+  ];
+  const receipts = await tx
+    .select({
+      momentKey: commitmentDigestMentions.momentKey,
+      deliveredAt: commitmentDigestMentions.deliveredAt,
+    })
     .from(commitmentDigestMentions)
     .where(
       and(
         eq(commitmentDigestMentions.agentId, owner.id),
-        eq(commitmentDigestMentions.momentKey, candidate.momentKey),
+        inArray(commitmentDigestMentions.momentKey, keys),
       ),
     );
-  return prior ? null : candidate;
+  const selected = selectInvitationReminder(candidate, receipts, slot);
+  return selected ? withInvitationResponseChannel(selected, signal, source, canonical.text) : null;
 }
 
 export async function readPostgresInvitationReminders(

@@ -14,6 +14,8 @@ export const commitmentReminderDecision = z.object({
   operationId: z.uuid(),
 });
 
+export const commitmentCardBinding = commitmentReminderDecision.omit({ operationId: true });
+
 export type CommitmentReminderDecision = z.infer<typeof commitmentReminderDecision>;
 
 export function commitmentReminderOperationId(

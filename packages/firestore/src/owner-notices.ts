@@ -21,6 +21,7 @@ import {
   briefingDeliveryFromSource,
   briefingMessageKey,
   briefingSchoolPickupIsCurrent,
+  commitmentDigestMomentKey,
   commitmentDueMomentKey,
   EVENING_WEATHER_RECEIPT_TASK_LIMIT,
   earlyBriefingGrant,
@@ -43,10 +44,11 @@ import {
   householdHandoffPublicationCurrent,
   INVITATION_REMINDER_LIMIT,
   inactiveSchoolDeadlineIds,
-  invitationReminderReceiptId,
+  inMomentHorizon,
   invitationReminderWindowOpen,
   matchesApplicationConfirmationNoticeLineage,
   matchesPreparedEmailObserverClaim,
+  momentReceiptId,
   morningCommitmentIsCurrent,
   morningCommitmentSourceIds,
   nextCivilDay,
@@ -952,6 +954,8 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         : [];
       const inactiveMorningCommitmentIds: string[] = [];
       const commitmentMomentKeys: string[] = [];
+      const commitmentDigestIds = new Set(input.commitmentDigestIds);
+      const commitmentDigests: Array<{ id: string; dueAt: Date; momentKey: string }> = [];
       for (const expected of input.morningCommitments ?? []) {
         if (!expected.dueAt) {
           inactiveMorningCommitmentIds.push(expected.id);
@@ -965,7 +969,15 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             .where('momentKey', '==', momentKey)
             .limit(1),
         );
-        if (!prior.empty) {
+        const digestKey = commitmentDigestIds.has(expected.id)
+          ? commitmentDigestMomentKey(expected.id, expected.dueAt)
+          : null;
+        const previousDigest = digestKey
+          ? await tx.get(
+              this.store.doc('commitmentDigestMentions', momentReceiptId(this.agentId, digestKey)),
+            )
+          : null;
+        if (digestKey ? previousDigest?.exists : !prior.empty) {
           inactiveMorningCommitmentIds.push(expected.id);
           continue;
         }
@@ -991,6 +1003,8 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           })
         ) {
           inactiveMorningCommitmentIds.push(expected.id);
+        } else if (digestKey) {
+          commitmentDigests.push({ id: expected.id, dueAt: expected.dueAt, momentKey: digestKey });
         } else {
           commitmentMomentKeys.push(momentKey);
         }
@@ -1113,6 +1127,10 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       }
       // Recheck the clock after the last source and destination read, before any writes.
       const publicationNow = this.store.now();
+      for (const { id, dueAt } of commitmentDigests) {
+        if (!inMomentHorizon(dueAt, publicationNow, 'digest'))
+          inactiveMorningCommitmentIds.push(id);
+      }
       inactiveBirthdayReminderKeys.push(
         ...expiredBirthdayPreparations(reminders, publicationNow, owner.timezone),
       );
@@ -1273,8 +1291,8 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           updatedAt: publicationNow,
         });
       }
-      for (const { momentKey } of invitations?.items ?? []) {
-        const id = invitationReminderReceiptId(this.agentId, momentKey);
+      for (const { momentKey } of [...(invitations?.items ?? []), ...commitmentDigests]) {
+        const id = momentReceiptId(this.agentId, momentKey);
         const row: Records['commitmentDigestMentions'] = {
           id,
           agentId: this.agentId,

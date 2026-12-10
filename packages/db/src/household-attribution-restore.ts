@@ -1,10 +1,15 @@
 import {
   googleCalendarConnectionAfterMigration,
   householdAttributionAfterRestore,
+  householdCalendarChoicesAfterRestore,
 } from '@assistant/persistence';
 import { eq, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
-import { googleCalendarConnections, googleHouseholdAttribution } from './schema.js';
+import {
+  googleCalendarConnections,
+  googleHouseholdAttribution,
+  googleHouseholdCalendarChoices,
+} from './schema.js';
 
 /** Run on a quiescent restored database before admitting Calendar traffic. */
 export async function prepareRestoredHouseholdAttribution(db: Db, ownerId: string) {
@@ -17,6 +22,17 @@ export async function prepareRestoredHouseholdAttribution(db: Db, ownerId: strin
       .from(googleCalendarConnections)
       .where(eq(googleCalendarConnections.agentId, ownerId));
     if (!owner) return;
+    const [choices] = await tx
+      .select({ settings: googleHouseholdCalendarChoices.settings })
+      .from(googleHouseholdCalendarChoices)
+      .where(eq(googleHouseholdCalendarChoices.agentId, ownerId));
+    const restoredChoices = choices && householdCalendarChoicesAfterRestore(choices.settings);
+    if (restoredChoices) {
+      await tx
+        .update(googleHouseholdCalendarChoices)
+        .set({ settings: restoredChoices })
+        .where(eq(googleHouseholdCalendarChoices.agentId, ownerId));
+    }
     const [extension] = await tx
       .select({ settings: googleHouseholdAttribution.settings })
       .from(googleHouseholdAttribution)

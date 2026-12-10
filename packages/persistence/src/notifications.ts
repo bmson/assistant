@@ -82,6 +82,8 @@ export interface OwnerNoticeDecisionFenceInput {
   securityIncidents: readonly { incidentId: string; revision: number }[];
   newsBriefing?: NewsBriefingFence;
   morningCommitments?: readonly MorningCommitment[];
+  /** Future stack cards use their own receipt and do not consume the interrupt. */
+  commitmentDigestIds?: readonly string[];
   birthdayGift?: BirthdayGiftReference;
   giftThankYou?: GiftThankYouReference;
   groundedBill?: { bill: GroundedBill; window: GroundedBillWindow };
