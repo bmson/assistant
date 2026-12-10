@@ -10,6 +10,7 @@ export * from '../google/household-handoff.js';
 export * from '../google/leave-trip-calendar.js';
 export * from '../google/on-call-rota.js';
 export * from '../google/personal-calendar-account.js';
+export * from '../google/relationship-encounter.js';
 export * from '../google/sheets.js';
 export * from '../google/slides.js';
 export * from '../google/thread-head.js';

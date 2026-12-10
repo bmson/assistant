@@ -7,6 +7,8 @@ import {
   type Records,
   readDisabledPulseKinds,
   type SettingsRepository,
+  type SleepDeliveryOptions,
+  type SleepWindow,
 } from '@assistant/persistence';
 import { Timestamp } from '@google-cloud/firestore';
 import {
@@ -90,6 +92,10 @@ export class FirestoreSettingsRepository implements SettingsRepository {
     return {
       quietStartMin: row.quietStartMin,
       quietEndMin: row.quietEndMin,
+      sleepStartMin: row.sleepStartMin ?? null,
+      sleepEndMin: row.sleepEndMin ?? null,
+      windDownEnabled: row.windDownEnabled === true,
+      shortNightEnabled: row.shortNightEnabled === true,
       ambientDailyCap: row.ambientDailyCap,
     };
   }
@@ -163,6 +169,10 @@ export class FirestoreSettingsRepository implements SettingsRepository {
   }
 
   updateQuietHours(agentId: string, window: QuietHoursWindow): Promise<boolean> {
+    return this.patchNotificationPrefs(agentId, window);
+  }
+
+  updateSleepWindow(agentId: string, window: SleepWindow & SleepDeliveryOptions): Promise<boolean> {
     return this.patchNotificationPrefs(agentId, window);
   }
 

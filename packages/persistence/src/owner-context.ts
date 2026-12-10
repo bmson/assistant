@@ -39,6 +39,7 @@ export interface OwnerContextRepository {
     now: Date;
     limit: number;
     dueWindow?: CommitmentDueWindow;
+    personId?: string;
   }): Promise<OwnerCommitment[]>;
 }
 

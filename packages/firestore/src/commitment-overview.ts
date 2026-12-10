@@ -14,7 +14,7 @@ const OVERVIEW_LIMIT = 30;
 export type FirestoreCommitmentOverviewRow = Pick<
   OwnerCommitment,
   'id' | 'kind' | 'title' | 'details' | 'nextAction' | 'dueAt' | 'status'
-> & { appointment?: true };
+> & { appointment?: true; personContactId?: string };
 
 async function assertConfiguredOwner(store: InstallationStore, agentId: string): Promise<void> {
   const agents = await store.collection('agents').limit(2).get();
@@ -83,16 +83,31 @@ export async function getFirestoreCommitmentOverview(
   await assertPrivacyErasureFenceUnchanged(store, configuredAgentId, fence);
   return active
     .slice(0, OVERVIEW_LIMIT)
-    .map(({ id, kind, title, details, nextAction, dueAt, status, sourceOccurrenceKey }) => ({
-      id,
-      kind,
-      title,
-      details,
-      nextAction,
-      dueAt,
-      status,
-      ...(commitmentIsLinkedAppointment(sourceOccurrenceKey) ? { appointment: true as const } : {}),
-    }));
+    .map(
+      ({
+        id,
+        kind,
+        title,
+        details,
+        nextAction,
+        dueAt,
+        status,
+        personContactId,
+        sourceOccurrenceKey,
+      }) => ({
+        id,
+        kind,
+        title,
+        details,
+        nextAction,
+        dueAt,
+        status,
+        ...(commitmentIsLinkedAppointment(sourceOccurrenceKey)
+          ? { appointment: true as const }
+          : {}),
+        ...(typeof personContactId === 'string' ? { personContactId } : {}),
+      }),
+    );
 }
 
 export async function getFirestoreClosedCommitmentOverview(

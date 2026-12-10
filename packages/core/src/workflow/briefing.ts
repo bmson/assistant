@@ -7,6 +7,7 @@ import {
   createPostgresEmailSyncRepository,
   createPostgresOccasionToolReadRepository,
   createPostgresOwnerContextRepository,
+  createPostgresSettingsRepository,
   type Db,
   emailBookingOccurrences,
   emailIngest,
@@ -135,11 +136,13 @@ import {
 } from './outdoor-event-weather.js';
 import { weatherResponseCards } from './response-cards.js';
 import { startOfZonedDay, zonedParts } from './schedule-time.js';
+import { type ShortNightBriefingSource, shouldOfferLighterDay } from './short-night-briefing.js';
 import {
   createSuggestion,
   inactiveSuggestionSourceRefs,
   listOpenSuggestions,
 } from './suggestions.js';
+import { type WakeBriefAuthorization, wakeBriefDeferral } from './wake-brief-authorization.js';
 import { currentWeatherImpact, weatherImpactEligible } from './weather-impact.js';
 
 /**
@@ -468,6 +471,7 @@ export function briefingTaskSummary(progress: string | null): string {
 }
 
 export interface BriefingResult {
+  deferredUntil?: Date;
   outcome?: BriefingRunOutcome;
   delivered: boolean;
   /** Whether the phone leg was attempted and accepted (not held by the policy). */
@@ -1309,6 +1313,8 @@ export async function runBriefing(
     householdHandoffReader?: HouseholdHandoffReader;
     calendarCancellationEnabled?: boolean;
     notifyOwner?: ProactiveNotifier;
+    isWakeBriefAuthorized?: WakeBriefAuthorization;
+    shortNightSource?: ShortNightBriefingSource;
     heartbeat?: () => Promise<void>;
     persistence?: BriefingPersistence;
   },
@@ -1432,6 +1438,11 @@ async function composeBriefing(
       result.outcome = { kind: 'aborted' };
       return result;
     }
+
+    const checkWakeDeferral = () =>
+      wakeBriefDeferral(opts.trigger, agent.id, opts.now ?? new Date(), deps.isWakeBriefAuthorized);
+    const deferredUntil = await checkWakeDeferral();
+    if (deferredUntil) return { ...result, deferredUntil };
 
     // Payroll is a separate private in-app item from the ordinary scheduled job.
     // Its transaction selects and rechecks current evidence without exposing it
@@ -2493,6 +2504,7 @@ async function composeBriefing(
           : undefined,
       ].filter((section): section is BriefingSection => section !== undefined);
     let sections = await buildSections();
+    let lighterDay: BriefingSection | undefined;
     const deliveryParts = () =>
       (morningStack ? [] : deliveries).map(({ momentKey, shipmentReference, deliveryDate }) => ({
         type: 'data-card',
@@ -2702,6 +2714,40 @@ async function composeBriefing(
           return result;
         }
       }
+      if (occurrenceExpired()) {
+        await settleSecurity('unknown');
+        result.outcome = { kind: 'aborted' };
+        return result;
+      }
+      const deferredUntil = await checkWakeDeferral();
+      if (deferredUntil) {
+        await settleSecurity('unknown', claimedAtDraft);
+        return { ...result, deferredUntil };
+      }
+      if (lighterDay) sections = sections.filter((section) => section !== lighterDay);
+      if (intendedDate && opts.taskId && deps.shortNightSource) {
+        const optedIn = async () => {
+          if (portable) return (await portable.briefing.shortNightEnabled?.(agent.id)) === true;
+          const prefs = await createPostgresSettingsRepository(db).getNotificationPrefs(agent.id);
+          return prefs?.shortNightEnabled === true;
+        };
+        if (await shouldOfferLighterDay(deps.shortNightSource, agent, intendedDate, now, optedIn)) {
+          lighterDay = {
+            type: 'upcoming',
+            title: 'Plan your day',
+            items: [
+              {
+                title: 'Short night, lighter day?',
+                detail: 'Consider moving one flexible item to another day.',
+              },
+            ],
+          };
+          sections.push(lighterDay);
+        }
+      }
+      body = buildBody();
+      card = buildCard();
+      parts[0] = { type: 'data-card', data: card };
       if (occurrenceExpired()) {
         await settleSecurity('unknown');
         result.outcome = { kind: 'aborted' };

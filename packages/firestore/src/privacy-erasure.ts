@@ -1514,6 +1514,33 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
       });
       if (!removed) break;
     }
+    for (const [field, selector, minimum] of [
+      ['relationshipEncounter', 'confirmedAt', ''],
+      ['relationshipTextReceipt', 'revision', 0],
+    ] as const) {
+      for (;;) {
+        const cleared = await this.store.db.runTransaction(async (tx) => {
+          await this.activeJob(tx, agentId, job.generation);
+          const page = await tx.get(
+            this.store
+              .collection('contacts')
+              .where(`${field}.${selector}`, '>=', minimum)
+              .limit(PAGE_SIZE),
+          );
+          for (const doc of page.docs) {
+            if (
+              (doc.get('agentId') !== undefined && doc.get('agentId') !== agentId) ||
+              typeof doc.get('id') !== 'string' ||
+              documentKey(doc.get('id')) !== doc.id
+            )
+              throw new Error('Cadence contact owner or identity mismatch');
+            tx.update(doc.ref, { [field]: FieldValue.delete() });
+          }
+          return page.size;
+        });
+        if (!cleared) break;
+      }
+    }
     await this.deleteOwned(agentId, job.generation, 'watchFireEffects');
     await this.deleteOwned(agentId, job.generation, 'watchFires');
     await this.deleteOwned(agentId, job.generation, 'signals');

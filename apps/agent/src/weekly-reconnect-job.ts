@@ -1,6 +1,7 @@
+import { googleCalendarOAuthConfig } from '@assistant/config/google-calendar';
 import { createPostgresRelationshipCadenceRepository, type TaskRow } from '@assistant/db';
 import { createFirestoreRelationshipCadenceRepository } from '@assistant/firestore';
-import { WEEKLY_RECONNECT_SCHEDULE } from '@assistant/persistence';
+import { syntheticTextReceiptSource, WEEKLY_RECONNECT_SCHEDULE } from '@assistant/persistence';
 import type { AgentDeps } from './deps.js';
 
 export async function weeklyReconnectJob(
@@ -39,10 +40,29 @@ export async function weeklyReconnectJob(
     (!firestoreStore || owner !== config.FIRESTORE_AGENT_ID)
   )
     return skipped;
+  const calendarEnabled = Boolean(googleCalendarOAuthConfig(config));
+  const textSource = syntheticTextReceiptSource({
+    environment: process.env.NODE_ENV,
+    previewEnabled: config.WEB_APP_PREVIEW_ENABLED,
+    authUrl: config.AUTH_URL,
+    secret: config.AUTH_SECRET,
+  });
   const repository =
     firestoreStore && config.PERSISTENCE_DRIVER === 'firestore'
-      ? createFirestoreRelationshipCadenceRepository(firestoreStore, owner, directMail)
-      : createPostgresRelationshipCadenceRepository(db, owner, directMail);
+      ? createFirestoreRelationshipCadenceRepository(
+          firestoreStore,
+          owner,
+          directMail,
+          calendarEnabled,
+          textSource,
+        )
+      : createPostgresRelationshipCadenceRepository(
+          db,
+          owner,
+          directMail,
+          calendarEnabled,
+          textSource,
+        );
   const result = await repository.produce({ scheduleId, occurrenceId, dueAt }, now);
   return { done: true, summary: `Weekly reconnect ${result}` };
 }

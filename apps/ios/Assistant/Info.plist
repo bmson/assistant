@@ -42,7 +42,9 @@
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Display events from calendars you choose on this iPhone. If you separately turn on calendar sharing, selected event titles, times and locations are sent to your assistant server for the reviewed date range; a matching response from your own calendar invitation may also be included. Assistant only reads events and never changes them.</string>
 	<key>NSContactsUsageDescription</key>
-	<string>Choose an iPhone contact and review its birthday before saving it to a person in your assistant.</string>
+	<string>Choose a contact and review the birthday or contact detail you want to save to People.</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>Read the Apple Health categories you select: sleep analysis for your sleep window and estimated wake, steps for your daily count, and workouts for your daily count and duration. Summaries stay on this iPhone.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to your Assistant server on your local network.</string>
 	<key>NSMicrophoneUsageDescription</key>

@@ -34,6 +34,7 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
             commitments = afterUpdate
         }
         private var householdCalendar = false
+        private var phoneHealth = false
         private var choices: [String: String] = [:]
         private var revision: String?
         private var sharingScenario = false
@@ -55,10 +56,11 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
             (id: "holidays", name: "Holiday calendar", purpose: "holidays", title: "Local holiday")
         ]
 
-        func install(_ value: Data, householdCalendar: Bool, schoolRhythm: Bool, householdRota: Bool, householdSharing: Bool, noticing: Data?, dailyCapScenario: Bool) {
+        func install(_ value: Data, householdCalendar: Bool, schoolRhythm: Bool, householdRota: Bool, householdSharing: Bool, phoneHealth: Bool = false, noticing: Data?, dailyCapScenario: Bool) {
             lock.withLock {
                 data = value
                 self.householdCalendar = householdCalendar
+                self.phoneHealth = phoneHealth
                 self.noticing = noticing
                 sharingScenario = householdSharing
                 sharingReads = 0
@@ -124,6 +126,14 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
                        url.query == nil, let commitments {
                         return Reply(body: commitments)
                     }
+                    if request.httpMethod == "GET", url.path == "/api/mobile/v1/bootstrap", url.query == nil,
+                       phoneHealth, request.value(forHTTPHeaderField: "authorization") == "Bearer synthetic-only" {
+                        return Reply(body: bootstrapResponse())
+                    }
+                    if phoneHealth, request.httpMethod == "GET", url.path == "/api/mobile/v1/workspace",
+                       url.query == nil, request.value(forHTTPHeaderField: "authorization") == "Bearer synthetic-only" {
+                        return Reply(body: syntheticWorkspace)
+                    }
                     if householdCalendar, let response = householdResponse(for: request, url: url) {
                         return Reply(body: response)
                     }
@@ -131,6 +141,19 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
                 count = min(count + 1, 999)
                 return nil
             }
+        }
+
+        private var syntheticWorkspace: Data {
+            Data("""
+            {"generatedAt":"2026-11-19T08:00:00Z","chats":{"current":[],"archived":[]},
+             "memory":{"health":{"totalUsable":0,"notYetOrganized":0,"awaitingReview":0,"ownerConfirmed":0},
+                       "facts":[],"awaitingReview":[],"peopleCount":0},
+             "skills":[],"settings":{"agent":{"name":"Assistant","timezone":"America/Los_Angeles","locale":"en-US","signature":""},
+                                    "schedules":[],"policies":[],"goalAutomationCount":0},
+             "costs":{"dailySpentUsd":0,"monthlySpentUsd":0,"heldUsd":0,"parkedTasks":0,
+                      "bySource":[],"byModel":[],"held":[],"topTasks":[],"recent":[]},
+             "anomalies":[],"improvements":[]}
+            """.utf8)
         }
 
         private func bootstrapResponse() -> Data {

@@ -79,6 +79,8 @@ import { createHostedRepairWorker } from '../workflow/repair-hosted.js';
 import { createRepairPatchReviewer } from '../workflow/repair-review.js';
 import { runSelfMaintenance } from '../workflow/self-maintenance.js';
 import { type RepairRepositoryReader, runRepairCycle } from '../workflow/self-repair.js';
+import type { ShortNightBriefingSource } from '../workflow/short-night-briefing.js';
+import type { WakeBriefAuthorization } from '../workflow/wake-brief-authorization.js';
 import { runWatchSuggest } from '../workflow/watch-suggest.js';
 import { prepareEveningWeather, runWeatherImpactEvening } from '../workflow/weather-impact.js';
 import { refreshAmbientSnapshot } from './ambient.js';
@@ -389,6 +391,8 @@ export async function runCodeJob(
      * open the app to find it, which is exactly the silence this exists to fix.
      */
     notifyOwner?: ProactiveNotifier;
+    isWakeBriefAuthorized?: WakeBriefAuthorization;
+    shortNightSource?: ShortNightBriefingSource;
     persistence?: ExecutionPersistence;
     documentExtractionRepository?: DocumentExtractionRepository;
     /** Firestore-backed import lifecycle selected by the Firestore agent composition. */
@@ -810,6 +814,13 @@ export async function runCodeJob(
         ...(deps.newsBriefingReader ? { readNews: () => deps.newsBriefingReader?.(task) } : {}),
         weatherImpact: isCodeJobEnabled('weather-impact.evening'),
       });
+      if (result.deferredUntil) {
+        return {
+          done: false,
+          summary: 'Waiting for the ordinary briefing time.',
+          runAfter: result.deferredUntil,
+        };
+      }
       return { done: true, summary: briefingSummary(result), briefingOutcome: result.outcome };
     }
     case 'memory.consolidate': {

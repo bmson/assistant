@@ -171,6 +171,18 @@ export function createFirestoreGoogleCalendarConnectionRepository(
   };
 }
 
+export async function readFirestoreEncounterCalendar(
+  tx: Transaction,
+  store: InstallationStore,
+  ownerId: string,
+) {
+  const [connection, settings] = await tx.getAll(
+    store.doc('googleCalendarConnections', ownerId),
+    store.doc('googleHouseholdCalendarChoices', ownerId),
+  );
+  return connection?.exists ? readState(connection.data(), settings?.data(), ownerId) : null;
+}
+
 function readState(value: unknown, settingsValue: unknown, ownerId: string) {
   const row = decodeRecord<{ agentId?: unknown; state?: unknown }>(value);
   if (row?.agentId !== ownerId) throw new Error('Google Calendar owner mismatch');

@@ -783,6 +783,7 @@ export async function isVerifiedOwnedGoogleCalendar(
   client: GoogleClient,
   email: string,
   calendarId: string,
+  signal?: AbortSignal,
 ) {
   if (calendarId === '.' || calendarId === '..') return false;
   const calendar = await client.api<{
@@ -793,6 +794,7 @@ export async function isVerifiedOwnedGoogleCalendar(
     dataOwner?: string;
   }>(
     `${CAL}/users/me/calendarList/${encodeURIComponent(calendarId)}?fields=id,deleted,accessRole,primary,dataOwner`,
+    { signal },
   );
   return (
     calendar.id === calendarId &&

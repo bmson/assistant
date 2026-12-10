@@ -135,6 +135,7 @@ function row(overrides: Partial<CommitmentRow> = {}): CommitmentRow {
     reopenedFromId: null,
     reopenOperationId: null,
     notificationResolveReceipt: null,
+    personContactId: null,
     kind: 'question',
     title: 'Confirm the travel dates',
     details: '',

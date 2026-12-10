@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   type OwnerEditorClaim,
+  type OwnerEditorMemoryRemovalImpact,
   type OwnerEditorReply,
   type OwnerMemoryCorrectionEligibilityInput,
   type OwnerMemoryEditorSnapshot,
@@ -10,7 +11,7 @@ import {
   parseOwnerCorrection,
   validSingleOwnerMemoryImportUnit,
 } from '@assistant/persistence';
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { assertPostgresInstallationOwner } from './installation-owner.js';
 import {
@@ -20,6 +21,7 @@ import {
 import { lockPostgresPrivacyObservationFence } from './privacy-erasure-repository.js';
 import {
   correctPostgresProfileMemoryInTransaction,
+  forgetPostgresMemoryInTransaction,
   invalidatePostgresProfileOwnerCard,
 } from './profile-memory-management-repository.js';
 import {
@@ -27,6 +29,11 @@ import {
   conversations,
   emailIngest,
   importSources,
+  knowledgeGraphAssertionEvidence,
+  knowledgeGraphEntities,
+  knowledgeGraphEntityAliases,
+  knowledgeGraphRelations,
+  knowledgeGraphSources,
   memories,
   memoryImportLineage,
   memoryTombstones,
@@ -279,6 +286,207 @@ export function commitPostgresOwnerMemoryCorrection(
       if (changed.status !== 'updated')
         return finish({ outcome: 'conflict', reason: `memory_${changed.status}` });
       await invalidatePostgresProfileOwnerCard(tx);
+      return finish({
+        outcome: 'saved',
+        ids,
+        revision: ownerEditorCommitRevision(claim, ids),
+        refreshPending: true,
+      });
+    },
+    { isolationLevel: 'serializable' },
+  );
+}
+
+const REMOVAL_CONNECTION_LIMIT = 100;
+const REMOVAL_EVIDENCE_LIMIT = 500;
+const REMOVAL_ALIAS_LIMIT = 450;
+
+const noSurvivingMapConnection = (memoryId: string) => sql`
+  NOT EXISTS (
+    SELECT 1 FROM knowledge_graph_relations AS relation
+    WHERE relation.source_memory_id <> ${memoryId}
+      AND (relation.subject_entity_id = ${knowledgeGraphEntities.id}
+        OR relation.object_entity_id = ${knowledgeGraphEntities.id})
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM knowledge_graph_assertions AS assertion
+    WHERE assertion.subject_entity_id = ${knowledgeGraphEntities.id}
+       OR assertion.object_entity_id = ${knowledgeGraphEntities.id}
+  )
+`;
+
+async function readMemoryRemovalImpact(
+  tx: Read,
+  snapshot: OwnerMemoryEditorSnapshot,
+  lockEndpoints = false,
+): Promise<OwnerEditorMemoryRemovalImpact | null> {
+  const { memoryId, ownerId } = snapshot;
+  const [source, relations, evidence] = await Promise.all([
+    tx
+      .select({ native: sql`to_jsonb(${knowledgeGraphSources})` })
+      .from(knowledgeGraphSources)
+      .where(eq(knowledgeGraphSources.memoryId, memoryId)),
+    tx
+      .select({
+        agentId: knowledgeGraphRelations.agentId,
+        subjectEntityId: knowledgeGraphRelations.subjectEntityId,
+        objectEntityId: knowledgeGraphRelations.objectEntityId,
+        native: sql`to_jsonb(${knowledgeGraphRelations})`,
+      })
+      .from(knowledgeGraphRelations)
+      .where(eq(knowledgeGraphRelations.sourceMemoryId, memoryId))
+      .orderBy(asc(knowledgeGraphRelations.id))
+      .limit(REMOVAL_CONNECTION_LIMIT + 1),
+    tx
+      .select({
+        agentId: knowledgeGraphAssertionEvidence.agentId,
+        native: sql`to_jsonb(${knowledgeGraphAssertionEvidence})`,
+      })
+      .from(knowledgeGraphAssertionEvidence)
+      .where(eq(knowledgeGraphAssertionEvidence.sourceMemoryId, memoryId))
+      .orderBy(asc(knowledgeGraphAssertionEvidence.id))
+      .limit(REMOVAL_EVIDENCE_LIMIT + 1),
+  ]);
+  if (
+    relations.length > REMOVAL_CONNECTION_LIMIT ||
+    evidence.length > REMOVAL_EVIDENCE_LIMIT ||
+    relations.some((row) => row.agentId !== ownerId) ||
+    evidence.some((row) => row.agentId !== ownerId)
+  )
+    return null;
+
+  const ids = [...new Set(relations.flatMap((row) => [row.subjectEntityId, row.objectEntityId]))];
+  const endpointsQuery = tx
+    .select({
+      id: knowledgeGraphEntities.id,
+      agentId: knowledgeGraphEntities.agentId,
+      label: sql<string>`coalesce(${knowledgeGraphEntities.preferredLabel}, ${knowledgeGraphEntities.label})`,
+      native: sql`to_jsonb(${knowledgeGraphEntities})`,
+      orphaned: sql<boolean>`(${noSurvivingMapConnection(memoryId)})`,
+    })
+    .from(knowledgeGraphEntities)
+    .where(inArray(knowledgeGraphEntities.id, ids))
+    .orderBy(asc(knowledgeGraphEntities.id));
+  const endpoints = ids.length
+    ? await (lockEndpoints ? endpointsQuery.for('update') : endpointsQuery)
+    : [];
+  if (endpoints.length !== ids.length || endpoints.some((row) => row.agentId !== ownerId))
+    return null;
+  const orphanedItems = endpoints
+    .filter(({ orphaned }) => orphaned)
+    .map(({ id, label }) => ({ id, label }));
+  if (orphanedItems.some(({ label }) => !label.trim())) return null;
+  const aliases = orphanedItems.length
+    ? await tx
+        .select({
+          agentId: knowledgeGraphEntityAliases.agentId,
+          native: sql`to_jsonb(${knowledgeGraphEntityAliases})`,
+        })
+        .from(knowledgeGraphEntityAliases)
+        .where(
+          inArray(
+            knowledgeGraphEntityAliases.entityId,
+            orphanedItems.map(({ id }) => id),
+          ),
+        )
+        .orderBy(asc(knowledgeGraphEntityAliases.id))
+        .limit(REMOVAL_ALIAS_LIMIT + 1)
+    : [];
+  if (aliases.length > REMOVAL_ALIAS_LIMIT || aliases.some((row) => row.agentId !== ownerId))
+    return null;
+  return {
+    memoryId,
+    revision: ownerEditorSnapshotRevision({
+      driver: 'postgres',
+      ownerId,
+      native: { noteRevision: snapshot.revision, source, relations, evidence, endpoints, aliases },
+    }),
+    connectionCount: relations.length,
+    sourceEvidenceCount: evidence.length,
+    orphanedItems,
+  };
+}
+
+export async function readPostgresOwnerMemoryRemovalSnapshot(
+  tx: Read,
+  ownerId: string,
+  memoryId: string,
+  includeImpact = true,
+): Promise<{
+  snapshot: OwnerMemoryEditorSnapshot;
+  impact: OwnerEditorMemoryRemovalImpact | null;
+} | null> {
+  const current = await readScope(tx, ownerId, memoryId);
+  if (!current) return null;
+  const { snapshot } = current;
+  return {
+    snapshot,
+    impact: snapshot.eligible && includeImpact ? await readMemoryRemovalImpact(tx, snapshot) : null,
+  };
+}
+
+interface PreparedPostgresOwnerMemoryRemoval {
+  memoryId: string;
+  expectedContentHash: string;
+  expectedMemoryRevision: string;
+  expectedImpactRevision: string;
+}
+
+export function commitPostgresOwnerMemoryRemoval(
+  db: Db,
+  claim: OwnerEditorClaim,
+  prepared: PreparedPostgresOwnerMemoryRemoval,
+  now: Date,
+): Promise<OwnerEditorReply> {
+  return db.transaction(
+    async (tx) => {
+      const admitted = await beginPostgresOwnerEditorWrite(tx, claim, now);
+      if (admitted.kind === 'reply') return admitted.reply;
+      const finish = (result: Parameters<typeof completePostgresOwnerEditorWrite>[2]) =>
+        completePostgresOwnerEditorWrite(tx, admitted, result, now);
+      const { ownerId, command, targetId } = claim.scope;
+      const { memoryId } = prepared;
+      if (command !== 'remove_owner_memory' || targetId !== memoryId)
+        throw new Error('Memory removal claim target mismatch');
+      const current = await readScope(tx, ownerId, memoryId, true);
+      if (
+        !current?.snapshot.eligible ||
+        current.snapshot.revision !== prepared.expectedMemoryRevision ||
+        current.snapshot.contentHash !== prepared.expectedContentHash
+      )
+        return finish({ outcome: 'conflict', reason: 'memory_snapshot_changed' });
+      const impact = await readMemoryRemovalImpact(tx, current.snapshot, true);
+      if (!impact || impact.revision !== prepared.expectedImpactRevision)
+        return finish({ outcome: 'conflict', reason: 'memory_removal_impact_changed' });
+
+      const removed = await forgetPostgresMemoryInTransaction(
+        tx as unknown as Db,
+        ownerId,
+        memoryId,
+        'owner_forget',
+      );
+      if (removed.status !== 'updated') throw new Error('Memory removal changed during commit');
+      // The memory foreign keys drop only its own graph sources, relations, and evidence.
+      // Limit orphan cleanup to items in the reviewed impact. Canonical assertions survive.
+      if (impact.orphanedItems.length) {
+        const deleted = await tx
+          .delete(knowledgeGraphEntities)
+          .where(
+            and(
+              eq(knowledgeGraphEntities.agentId, ownerId),
+              inArray(
+                knowledgeGraphEntities.id,
+                impact.orphanedItems.map(({ id }) => id),
+              ),
+              noSurvivingMapConnection(memoryId),
+            ),
+          )
+          .returning({ id: knowledgeGraphEntities.id });
+        if (deleted.length !== impact.orphanedItems.length)
+          throw new Error('Memory removal impact changed during commit');
+      }
+      await invalidatePostgresProfileOwnerCard(tx);
+      const ids = { memoryId };
       return finish({
         outcome: 'saved',
         ids,
