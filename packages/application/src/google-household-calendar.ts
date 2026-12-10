@@ -909,6 +909,37 @@ export function createGoogleHouseholdCalendarService(
         events: [...events.values()].sort((a, b) => a.start.localeCompare(b.start)),
       } as const;
     },
+    /** Current owner-approved Work windows. The provider only receives exact, verified-owned IDs. */
+    async workBusy(
+      ownerId: string,
+      expected: { connectionId: string; revision: string },
+      window: PreviewWindow,
+    ) {
+      const current = await open(ownerId, expected, false, true);
+      const ids = new Set(
+        current.household?.choices
+          .filter(({ purpose }) => purpose === 'work_free_busy')
+          .map(({ id }) => id),
+      );
+      const sources = current.roster.calendars.filter(
+        (source) =>
+          ids.has(source.id) &&
+          canShowDetails(source, current.accountEmail) &&
+          (!source.dataOwner ||
+            source.dataOwner.toLowerCase() === current.accountEmail.toLowerCase()),
+      );
+      if (
+        !current.roster.complete ||
+        !ids.size ||
+        sources.length !== ids.size ||
+        new Set(sources.map(({ id }) => id)).size !== ids.size
+      )
+        throw new HouseholdCalendarConflict();
+      const busy = await current.provider.busy(sources, window);
+      await current.assertCurrent();
+      if (!busy.complete) throw new HouseholdCalendarConflict();
+      return busy.rows.map(({ start, end }) => ({ start, end }));
+    },
     /** Owner-selected Calendar coverage for a civil day, with no account fallback. */
     async selectedDay(
       ownerId: string,

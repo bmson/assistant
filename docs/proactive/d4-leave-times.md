@@ -26,8 +26,12 @@ as installation-local. Saved places are part of the portable records. A
 compatible Firestore import can restore those places, and the owner must
 confirm a new trip on the destination before a route can be requested.
 
-At schema 0177 the default export still reports incomplete coverage because
-`derived_health`, `news_feedback`, `news_profiles`, `payroll_sources`, and
-`weekly_signal_evidence` have no portable representation. Withdrawing the
-trip clears the leave-trip export guard. Use the manifest to verify the
-bundle’s coverage and eligibility for activation.
+Withdrawing the trip clears the leave-trip export guard. At schema 0177,
+the version 6 exporter records which of `news_feedback`, `news_profiles`,
+`payroll_sources`, and `weekly_signal_evidence` were empty in the export
+snapshot. Any populated table in that group, or any unrecognized table,
+prevents complete cutover. Derived health data stays on the source
+installation. Use a compatible importer and verify the manifest's coverage
+before activation. [Workspace migration](../workspace-migration.md)
+
+When a confirmed calendar commitment at the saved origin would end too late for an approved trip, the morning review shows its end time, the estimated drive and the buffered departure time. It asks the owner to confirm coverage or change the appointment. When two confirmed household appointments overlap and a location is missing, the briefing asks for that location. A named driving handoff still depends on the separately confirmed driver, shared availability, destinations and route evidence. The review stays in the morning stack. The approved trip keeps its own leave alert.

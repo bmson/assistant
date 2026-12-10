@@ -463,6 +463,7 @@ export async function runCodeJobPhase(
                   readSchedule: scheduleReader.getByName.bind(scheduleReader),
                   prepareWeather: () => prepareLookAheadWeather(deps, task),
                   readCalendar: deps.calendarReader,
+                  householdCalendarLink: deps.householdCalendarLink,
                   readCare: deps.weeklyCareReader,
                   readSchoolDeadlines: async ({ tomorrow, timeZone }, now) => {
                     const preference = firestore
