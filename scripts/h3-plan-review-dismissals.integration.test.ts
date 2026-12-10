@@ -77,6 +77,7 @@ import {
 const ownerEmail = 'h3-fixture@example.test';
 const hour = 3_600_000;
 const retainedMeeting = 'Synthetic consultation';
+const withdrawnBirthday = 'Fixture Cousin’s birthday';
 const withdrawnMeetings = ['Synthetic intake', 'Synthetic workshop'];
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const emulator = process.env.FIRESTORE_EMULATOR_HOST ?? '';
@@ -275,7 +276,7 @@ async function dismissInChat(input: {
     ]) {
       await savedBriefing.getByText(title, { exact: true }).first().waitFor();
     }
-    for (const title of withdrawnMeetings) {
+    for (const title of [...withdrawnMeetings, withdrawnBirthday]) {
       expect(await savedBriefing.getByText(title, { exact: true }).count()).toBe(0);
     }
     await page
@@ -608,6 +609,17 @@ for (const driver of ['postgres', 'firestore'] as const) {
         organizer: 'clinic@example.test',
         attendees: [`${ownerEmail} (needsAction)`],
       }));
+      const birthday = {
+        eventId: 'same-day-birthday',
+        calendarId: 'synthetic-birthdays',
+        summary: withdrawnBirthday,
+        status: 'confirmed',
+        calendar: 'Birthdays',
+        allDay: true,
+        start: day,
+        end: new Date(morning.getTime() + 24 * hour).toISOString().slice(0, 10),
+      };
+      let readableBirthday = true;
       let readableMeetings = [...meetings];
       const pendingWithdrawals = meetings.slice(0, 2).map(({ calendarId }) => calendarId);
       const calendarReads: string[][] = [];
@@ -641,9 +653,18 @@ for (const driver of ['postgres', 'firestore'] as const) {
             db: db as NonNullable<typeof db>,
             persistence,
             router: { object: draft } as unknown as Parameters<typeof runBriefing>[0]['router'],
-            calendarReader: async () => {
-              calendarReads.push(readableMeetings.map(({ calendarId }) => calendarId));
-              return { complete: true, events: readableMeetings };
+            calendarReader: async ({ calendarIds }) => {
+              if (calendarIds) {
+                expect(calendarIds).toEqual([birthday.calendarId]);
+                const events = readableBirthday ? [birthday] : [];
+                // On the second attempt this source disappears just after the birthday-only read.
+                if (!pendingWithdrawals.length) readableBirthday = false;
+                calendarReads.push(events.map(({ calendarId }) => calendarId));
+                return { complete: true, events };
+              }
+              const events = [...readableMeetings, ...(readableBirthday ? [birthday] : [])];
+              calendarReads.push(events.map(({ calendarId }) => calendarId));
+              return { complete: true, events };
             },
             heartbeat: async () => {
               // Each composition loses a different source after reading the owner's calendars.
@@ -663,9 +684,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
       expect(result.composedFallback).toBe(true);
       const sourceIds = meetings.map(({ calendarId }) => calendarId);
       expect(calendarReads).toEqual([
-        sourceIds,
-        sourceIds.slice(1),
-        sourceIds.slice(1),
+        [...sourceIds, birthday.calendarId],
+        [birthday.calendarId],
+        [...sourceIds.slice(1), birthday.calendarId],
+        [...sourceIds.slice(1), birthday.calendarId],
+        [birthday.calendarId],
         sourceIds.slice(2),
       ]);
       expect(pendingWithdrawals).toEqual([]);
@@ -725,7 +748,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           }),
         ]),
       );
-      for (const title of withdrawnMeetings)
+      for (const title of [...withdrawnMeetings, withdrawnBirthday])
         expect(JSON.stringify(shipmentMessage)).not.toContain(title);
       const lastInside = new Date(shipmentMessage.createdAt.getTime() + 24 * hour - 1);
       const justOutside = new Date(shipmentMessage.createdAt.getTime() + 24 * hour + 1);
@@ -923,6 +946,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           calendarReads,
           retainedMeeting,
           withdrawnMeetings,
+          withdrawnBirthday,
         },
         shipment: {
           messageId: shipmentMessage.id,
