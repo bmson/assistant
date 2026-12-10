@@ -221,6 +221,7 @@ export * from './security-incidents.js';
 export * from './self-improvement.js';
 export * from './self-maintenance.js';
 export * from './self-repair.js';
+export * from './sensitive-disclosure.js';
 export * from './settings.js';
 export * from './shell-presence.js';
 export * from './shell-status.js';

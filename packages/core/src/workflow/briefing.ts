@@ -53,6 +53,7 @@ import {
   groundedBillMorning,
   type HouseholdHandoffPublication,
   hasSchoolFormDeadline,
+  hasSensitiveFact,
   type InvitationReminderSlot,
   type OwnerNoticeDecisionFenceResult,
   parseSignal,
@@ -1521,7 +1522,16 @@ async function composeBriefing(
           : readPostgresInvitationReminders(db, agent, rsvpSlot, now)
         ).catch(() => [])
       : [];
-    const { mail, pending, goalDeltas, watchHits } = inputs;
+    const { mail } = inputs;
+    let hasPrivateSource = false;
+    const visible = (...values: Array<string | null | undefined>) => {
+      const permitted = !values.some((value) => value && hasSensitiveFact(value));
+      if (!permitted) hasPrivateSource = true;
+      return permitted;
+    };
+    const pending = inputs.pending.filter((row) => visible(row.summary));
+    const goalDeltas = inputs.goalDeltas.filter((row) => visible(row.title, row.nextAction));
+    const watchHits = inputs.watchHits.filter((row) => visible(row.name, row.summary));
     const preference =
       opts.taskId && intendedDate
         ? portable
@@ -1561,6 +1571,7 @@ async function composeBriefing(
     // Birthday gift plans are presented alongside their private gift card.
     let openSuggestions = openSuggestionRows
       .filter((row) => row.origin !== birthdayGiftPlanOrigin)
+      .filter((row) => isBookingSuggestion(row) || visible(row.summary))
       .map((row) =>
         isBookingSuggestion(row)
           ? {
@@ -1610,13 +1621,23 @@ async function composeBriefing(
             return null;
           })
         : null;
-    let stackCommitments = inputs.commitments ?? [];
-    let life = briefingLifeContext(inputs, now, agent.timezone);
+    let stackCommitments = (inputs.commitments ?? []).filter((row) =>
+      visible(row.title, row.nextAction),
+    );
+    const lifeInput = {
+      occasions: inputs.occasions?.filter((row) => visible(row.label, row.contactName)),
+      commitments: stackCommitments,
+    };
+    let life = briefingLifeContext(lifeInput, now, agent.timezone);
     result.personalOccasions = life.occasions.length;
     result.openCommitments = life.commitments.length;
     // Only work the owner would recognise. A stalled scheduled job or an
     // internal maintenance task is listed on Activity, not in their morning.
-    const visibleTasks = inputs.attention.filter((row) => isOwnerFacingTask(row.title));
+    const visibleTasks = inputs.attention.filter(
+      (row) =>
+        isOwnerFacingTask(row.title) &&
+        (bookingDisclosure(row.title ?? '') || visible(row.title, row.progress)),
+    );
     const hasBookingTask = visibleTasks.some((row) => bookingDisclosure(row.title ?? ''));
     const attention = visibleTasks.map((row) =>
       bookingDisclosure(row.title ?? '')
@@ -1627,7 +1648,12 @@ async function composeBriefing(
     // The same notice often arrives twice (a forwarded copy, a reminder resent);
     // one line each is enough.
     const seenMail = new Set<string>();
-    const highlights = mail
+    const visibleMail = mail.filter(
+      (row) =>
+        bookingMailIds.has(row.channelMessageId) ||
+        visible(row.subject, row.fromName, row.fromEmail),
+    );
+    const highlights = visibleMail
       .filter((row) => !schoolSourceIds.has(row.channelMessageId))
       .filter((row) => row.importance >= 4 && row.subject.trim())
       .filter((row) => {
@@ -1643,7 +1669,9 @@ async function composeBriefing(
           ? { ...row, fromEmail: 'Your booking', fromName: null, subject: 'Booking update' }
           : row,
       );
-    let upcoming = upcomingFrom(mail, inputs.bookings, bookingMailIds, now);
+    let upcoming = upcomingFrom(visibleMail, inputs.bookings, bookingMailIds, now).filter(
+      (entry) => entry.bookingKey || visible(entry.what, entry.from),
+    );
     const cancelledBookings = deps.calendarCancellationEnabled
       ? cancelledBookingDates(inputs.bookings, now)
       : [];
@@ -2101,6 +2129,16 @@ async function composeBriefing(
         candidate.decisionRevision === candidate.revision
       )
         continue;
+      if (
+        !isBookingSecurityCandidate(candidate) &&
+        !visible(
+          candidate.subject,
+          candidate.fromName,
+          candidate.materialChangeReason,
+          candidate.evidence?.evidenceQuote,
+        )
+      )
+        continue;
       const claimed = await emailSync.claimSecurityAttention({
         agentId: agent.id,
         incidentId: candidate.incidentId,
@@ -2255,7 +2293,7 @@ async function composeBriefing(
       return briefingHeadline(result);
     };
     let lead =
-      hasPrivateBooking || hasPrivateCalendar || result.composedFallback
+      hasPrivateBooking || hasPrivateCalendar || hasPrivateSource || result.composedFallback
         ? fallbackLead()
         : (draft as string).trim();
 
@@ -2697,7 +2735,7 @@ async function composeBriefing(
         const inactive = new Set(publication.inactiveMorningCommitmentIds);
         stackCommitments = stackCommitments.filter(({ id }) => !inactive.has(id));
         life = briefingLifeContext(
-          { ...inputs, commitments: stackCommitments },
+          { ...lifeInput, commitments: stackCommitments },
           now,
           agent.timezone,
         );
