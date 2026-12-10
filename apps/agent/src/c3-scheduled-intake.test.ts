@@ -512,7 +512,64 @@ describe('C3 through the scheduled Gmail intake handler', () => {
           expect(await worker.notices(important.conversationId)).toEqual(importantNotices);
           expect(await worker.notices(topic.conversationId)).toEqual(topicNotices);
           expect(await worker.currentGift(gift, giftAuthor)).toBeNull();
+          // Both messages start with the same scripted actionable Security score.
+          // Only the authenticated sender's affirmative event may reach the watch.
+          const routineLogin = home.stage(
+            'Practice is next Monday. Log in to view the flyer.',
+            'routine-login',
+            'Synthetic security',
+            [],
+            ['INBOX'],
+            sender,
+            new Date(),
+          );
+          const newSignIn = home.stage(
+            'We detected a new sign-in to owner@example.test.',
+            'affirmative-sign-in',
+            'Synthetic security',
+            [],
+            ['INBOX'],
+            sender,
+            new Date(),
+          );
+          expect(await worker.sweep()).toMatchObject({ status: 200, json: { processed: 2 } });
+          await worker.drain();
+          await home.stop();
+          worker = await home.worker();
+          const routineReadback = await worker.ingest(routineLogin);
+          const signInReadback = await worker.ingest(newSignIn);
+          expect(routineReadback).toMatchObject({
+            category: 'other',
+            actionable: false,
+            securityEvidence: null,
+          });
+          expect(await worker.security(routineLogin)).toBeNull();
+          expect(signInReadback).toMatchObject({
+            category: 'security',
+            importance: 5,
+            actionable: true,
+            securityEvidence: { eventType: 'sign_in' },
+            admittedSourceId: expect.any(String),
+          });
+          const signInIncident = await worker.security(newSignIn);
+          expect(signInIncident).toBeTruthy();
+          const signInNotices = await worker.notices(important.conversationId);
+          expect(signInNotices).toHaveLength(importantNotices.length + 1);
+          expect(signInNotices).toEqual(
+            expect.arrayContaining([
+              ...importantNotices,
+              expect.objectContaining({
+                channelMessageId: `watch-fire:${important.id}:${signInReadback?.admittedSourceId}`,
+              }),
+            ]),
+          );
+          expect(await worker.notices(topic.conversationId)).toEqual(topicNotices);
+          await worker.sweep();
+          await worker.drain();
+          expect(await worker.notices(important.conversationId)).toEqual(signInNotices);
+          const securityWatch = { routineReadback, signInReadback, signInIncident, signInNotices };
           retain(`${driver}-inbox-commitments-delivery.json`, {
+            securityWatch,
             giftSignalId: gift.id,
             withdrawnSourceId: gift.sourceRefs[0].id,
             active,
