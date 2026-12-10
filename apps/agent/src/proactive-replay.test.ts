@@ -237,6 +237,27 @@ describe('frozen proactive replay', () => {
             await store.doc('agents', agentId).set(encodeRecord(owner));
             persistence = createFirestoreExecutionPersistence(store, agentId, SPACE);
           }
+          const nudgePolicy = persistence.nudgePolicy;
+          if (!nudgePolicy) throw new Error('Missing replay notification policy');
+          const pushChannel = (apns: ApnsClient) => ({
+            apns,
+            owner: async () => owner,
+            devices: {
+              listActive: async () => [
+                { token: 'fictional-device', environment: 'sandbox' as const },
+              ],
+              invalidate: async () => {},
+            },
+            notificationOutbox: persistence.notificationOutbox,
+            admitAmbientSleepWindow: async (pushOwnerId: string) => {
+              if (pushOwnerId !== owner.id) throw new Error('Push outbox owner changed');
+              return nudgePolicy.evaluate(owner, {
+                urgency: 'ambient',
+                sleepWindowOnly: true,
+                now: clock,
+              });
+            },
+          });
           const route = {
             key: 'google.direct-email-routing',
             version: 1,
@@ -1216,18 +1237,7 @@ describe('frozen proactive replay', () => {
             Parameters<typeof runBriefing>[0]['notifyOwner']
           > = async (input) => {
             await notifyOwner(input);
-            return notifyOwnerByPush(
-              {
-                apns,
-                owner: async () => owner,
-                devices: {
-                  listActive: async () => [{ token: 'fictional-device', environment: 'sandbox' }],
-                  invalidate: async () => {},
-                },
-                notificationOutbox: persistence.notificationOutbox,
-              },
-              input,
-            );
+            return notifyOwnerByPush(pushChannel(apns), input);
           };
           const deliveryBriefing = (
             options: { taskId?: string; trigger?: unknown } = {},
@@ -1729,21 +1739,7 @@ describe('frozen proactive replay', () => {
             const deliveredCommitment = await runPulse(
               {
                 ...pulseDeps,
-                notifyOwner: (input) =>
-                  notifyOwnerByPush(
-                    {
-                      apns,
-                      owner: async () => owner,
-                      devices: {
-                        listActive: async () => [
-                          { token: 'fictional-device', environment: 'sandbox' },
-                        ],
-                        invalidate: async () => {},
-                      },
-                      notificationOutbox: persistence.notificationOutbox,
-                    },
-                    input,
-                  ),
+                notifyOwner: (input) => notifyOwnerByPush(pushChannel(apns), input),
               },
               { agentId, now: clock },
             );
@@ -1887,21 +1883,7 @@ describe('frozen proactive replay', () => {
                     calendarPurpose: 'commitments' as const,
                   })),
                 }),
-                notifyOwner: (input) =>
-                  notifyOwnerByPush(
-                    {
-                      apns: briefingApns,
-                      owner: async () => owner,
-                      devices: {
-                        listActive: async () => [
-                          { token: 'fictional-device', environment: 'sandbox' },
-                        ],
-                        invalidate: async () => {},
-                      },
-                      notificationOutbox: persistence.notificationOutbox,
-                    },
-                    input,
-                  ),
+                notifyOwner: (input) => notifyOwnerByPush(pushChannel(briefingApns), input),
               },
               mixedOptions,
             );
