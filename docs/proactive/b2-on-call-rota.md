@@ -54,7 +54,7 @@ The private weekly reader binds a result to the owner, personal account subject,
 
 Use compatible web, agent and iPhone builds. Before enabling the installed option, qualify the serving and rollback readers and rehearse backup and restore against disposable data on the installation’s storage driver. Verify a saved rota and the ordinary choices on the same account and record after reopening. Verify that the rollback procedure removes rota access and preserves the ordinary choices. Use the [extended-purpose compatibility procedure](README.md#engineering-handoff--2026-11-19) as the starting point. Its confirmation covers different purposes.
 
-Set these values in both the web and agent process environments after qualifying the rota:
+Set these values for both web and agent after qualifying the rota. Docker Compose and the deployment script pass the same values to both processes.
 
 ```dotenv
 GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED=true
