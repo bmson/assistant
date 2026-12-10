@@ -83,17 +83,31 @@ export async function getFirestoreCommitmentOverview(
   await assertPrivacyErasureFenceUnchanged(store, configuredAgentId, fence);
   return active
     .slice(0, OVERVIEW_LIMIT)
-    .map(({ id, kind, title, details, nextAction, dueAt, status, personContactId, sourceOccurrenceKey }) => ({
-      id,
-      kind,
-      title,
-      details,
-      nextAction,
-      dueAt,
-      status,
-      ...(commitmentIsLinkedAppointment(sourceOccurrenceKey) ? { appointment: true as const } : {}),
-      ...(typeof personContactId === 'string' ? { personContactId } : {}),
-    }));
+    .map(
+      ({
+        id,
+        kind,
+        title,
+        details,
+        nextAction,
+        dueAt,
+        status,
+        personContactId,
+        sourceOccurrenceKey,
+      }) => ({
+        id,
+        kind,
+        title,
+        details,
+        nextAction,
+        dueAt,
+        status,
+        ...(commitmentIsLinkedAppointment(sourceOccurrenceKey)
+          ? { appointment: true as const }
+          : {}),
+        ...(typeof personContactId === 'string' ? { personContactId } : {}),
+      }),
+    );
 }
 
 export async function getFirestoreClosedCommitmentOverview(

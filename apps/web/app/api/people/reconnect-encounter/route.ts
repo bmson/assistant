@@ -45,11 +45,13 @@ export async function POST(request: Request) {
         : reply({ error: 'The confirmation changed. Reopen People.' }, 409);
     }
     const event = await getReconnectEncounterEvent(command.calendarId, command.eventId);
-    if (!event ||
+    if (
+      !event ||
       Date.parse(command.start) !== Date.parse(event.start) ||
       (command.originalStartTime || event.originalStartTime
         ? Date.parse(command.originalStartTime ?? '') !== Date.parse(event.originalStartTime ?? '')
-        : Boolean(event.recurringEventId)))
+        : Boolean(event.recurringEventId))
+    )
       return reply({ error: 'Open a current calendar result to review this occurrence.' }, 409);
     const now = new Date();
     if (command.action === 'review') {

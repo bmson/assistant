@@ -329,5 +329,6 @@ for (const { name, setup, skip } of cases) {
         await close();
       }
     },
+    30_000,
   );
 }

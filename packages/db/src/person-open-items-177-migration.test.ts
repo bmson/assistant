@@ -31,15 +31,18 @@ it('upgrades populated commitments once and preserves links across a repeated mi
   expect(hash(Buffer.from(JSON.stringify({ ...journal, entries: prefix }, null, 2)))).toBe(
     'a1dc7f8d4120a475e22c7a9a1a9b9c48c57e223ff9f7c9fd53d2696f020660ae',
   );
-  const predecessor = prefix.at(-1)!;
+  const predecessor = prefix.at(-1);
+  if (!predecessor) throw new Error('Missing 0170 predecessor');
   const predecessorHash = hash(await readFile(join(migrationsFolder, `${predecessor.tag}.sql`)));
   const increments = journal.entries.slice(171, 178);
-  expect(increments.map(entry => entry.idx)).toEqual([171, 172, 173, 174, 175, 176, 177]);
+  expect(increments.map((entry) => entry.idx)).toEqual([171, 172, 173, 174, 175, 176, 177]);
   expect(increments.at(-1)?.tag).toBe(candidateTag);
-  const receipts = await Promise.all(increments.map(async entry => ({
-    hash: hash(await readFile(join(migrationsFolder, `${entry.tag}.sql`))),
-    at: String(entry.when),
-  })));
+  const receipts = await Promise.all(
+    increments.map(async (entry) => ({
+      hash: hash(await readFile(join(migrationsFolder, `${entry.tag}.sql`))),
+      at: String(entry.when),
+    })),
+  );
 
   const folder = await mkdtemp(join(tmpdir(), 'assistant-e7-commitment-upgrade-'));
   const select = (entries: JournalEntry[]) =>
@@ -99,9 +102,16 @@ it('upgrades populated commitments once and preserves links across a repeated mi
         await upgrade();
         expect(await ledger()).toEqual(expected);
         const [defaults] = await client`select * from notification_prefs where agent_id = ${owner}`;
-        expect(defaults).toMatchObject({ quiet_start_min: 480, quiet_end_min: 540,
-          ambient_daily_cap: 3, disabled_pulse_kinds: ['weather-impact'], sleep_start_min: null,
-          sleep_end_min: null, wind_down_enabled: false, short_night_enabled: false });
+        expect(defaults).toMatchObject({
+          quiet_start_min: 480,
+          quiet_end_min: 540,
+          ambient_daily_cap: 3,
+          disabled_pulse_kinds: ['weather-impact'],
+          sleep_start_min: null,
+          sleep_end_min: null,
+          wind_down_enabled: false,
+          short_night_enabled: false,
+        });
         await client`update notification_prefs set sleep_start_min = 1320, sleep_end_min = 420,
           wind_down_enabled = true, short_night_enabled = true where agent_id = ${owner}`;
         await client`update contacts set relationship_text_receipt = ${JSON.stringify(receipt)}::jsonb

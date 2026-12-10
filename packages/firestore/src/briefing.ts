@@ -22,8 +22,8 @@ import { FirestoreOwnerContextRepository } from './owner-context.js';
 import { readFirestoreSchoolDeadlines } from './school-deadline-briefing.js';
 import { reconcileFirestoreSchoolDeadlines } from './school-deadline-reconciliation.js';
 import { readFirestoreSchoolDeadlinePreference } from './school-deadline-settings.js';
-import { createFirestoreSignalRepository, readFirestoreInvitationReminders } from './signals.js';
 import { FirestoreSettingsRepository } from './settings.js';
+import { createFirestoreSignalRepository, readFirestoreInvitationReminders } from './signals.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
 const PAGE = 200;

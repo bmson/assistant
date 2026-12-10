@@ -345,10 +345,10 @@ export async function exportWorkspaceSnapshot(
               ? { ...row, state: portableHouseholdCalendarConsent(row.state) }
               : table === 'household_mail_consents'
                 ? { ...row, state: portableHouseholdMailConsent() }
-              : omitInstallationLocalMemoryWitnessColumns(
-                  table,
-                  table === 'contacts' ? contact : row,
-                );
+                : omitInstallationLocalMemoryWitnessColumns(
+                    table,
+                    table === 'contacts' ? contact : row,
+                  );
           const rawId = portableRow[definition.id];
           if (rawId === undefined || rawId === null)
             throw new Error(`Missing ${table}.${definition.id}`);

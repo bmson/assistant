@@ -5,13 +5,13 @@ import type {
   Records,
 } from '@assistant/persistence';
 import {
+  CONTACT_IMPORT_DIRECTORY_LIMIT,
   type ContactAliasChatRepository,
   type ContactAliasEditResult,
-  contactAliasCollision,
-  CONTACT_IMPORT_DIRECTORY_LIMIT,
   type ContactFieldImport,
   type ContactFieldImportReceipt,
   type ContactFieldImportResult,
+  contactAliasCollision,
   contactFieldOperationReadback,
   isContactIdentityRevision,
   normalizeContactAliases,
@@ -22,9 +22,9 @@ import {
   ownerEditorCommitRevision,
   ownerEditorSnapshotRevision,
   parseContactIdentityAuthority,
+  planContactFieldImport,
   runConfirmedOwnerChatWrite,
   sameContactAliasName,
-  planContactFieldImport,
 } from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import { assertConfiguredOwner } from './knowledge-graph-read.js';
