@@ -265,10 +265,16 @@ export interface Records {
     cardId: string;
     spec: unknown;
   };
+  commitmentSnoozeReceipts: {
+    commitmentId: string;
+    operationId: string;
+    receipt: import('./commitment-snooze.js').CommitmentSnoozeReceipt;
+  };
   commitments: {
     id: string;
     /** Owner-selected People link. Older Firestore rows have no association. */
     personContactId?: string | null;
+    notificationResolveReceipt?: import('./commitment-resolution.js').CommitmentResolutionReceipt | null;
     createdAt: Date;
     updatedAt: Date;
     agentId: string;

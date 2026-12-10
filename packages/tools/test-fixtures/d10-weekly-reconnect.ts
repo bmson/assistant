@@ -8,7 +8,7 @@ import {
   googleHouseholdCalendarChoices,
   messages,
   notificationOutbox,
-  postgresContactPhoneImport,
+  postgresContactFieldImport,
   tasks,
 } from '@assistant/db';
 import {
@@ -18,7 +18,7 @@ import {
   FirestoreProfilePeopleReadRepository,
 } from '@assistant/firestore';
 import {
-  type ContactPhoneImport,
+  type ContactFieldImport,
   type GoogleCalendarConnectionState,
   readWeeklyReconnectState,
   type WeeklyReconnectRepository,
@@ -101,12 +101,12 @@ export async function createWeeklyReconnectFixture(driver: 'postgres' | 'firesto
       if (store) await store.doc('contacts', personId).update({ name });
     },
     write,
-    async phoneImport(input: ContactPhoneImport) {
+    async importField(input: ContactFieldImport) {
       if (store)
-        return new FirestoreProfilePeopleCommandRepository(store, agentId).importContactPhone(
+        return new FirestoreProfilePeopleCommandRepository(store, agentId).importContactField(
           input,
         );
-      if (db) return postgresContactPhoneImport(db, agentId, input);
+      if (db) return postgresContactFieldImport(db, agentId, input);
       throw new Error('Missing disposable People store');
     },
     async contact(personId: string) {

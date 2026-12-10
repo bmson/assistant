@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { ContactPhoneImportReceipt } from './contact-phone-import.js';
+import type { ContactFieldImportReceipt } from './contact-field-import.js';
 import { emailIngestReadable } from './email-ingest-readiness.js';
 import type { Records } from './records.js';
 import type { SavedEncounterView } from './relationship-encounter.js';
@@ -33,7 +33,7 @@ export type CadenceContact = Pick<
   | 'relationshipTextReceipt'
 > & {
   phones?: string[];
-  phoneImportReceipts?: ContactPhoneImportReceipt[] | null;
+  phoneImportReceipts?: ContactFieldImportReceipt[] | null;
 };
 
 export const cadenceMailFields = [

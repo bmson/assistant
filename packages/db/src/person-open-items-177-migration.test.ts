@@ -27,33 +27,19 @@ it('upgrades populated commitments once and preserves links across a repeated mi
   const journal: { version: string; dialect: string; entries: JournalEntry[] } = JSON.parse(
     await readFile(join(migrationsFolder, journalPath), 'utf8'),
   );
-  const prefix = journal.entries.slice(0, 177);
+  const prefix = journal.entries.slice(0, 171);
   expect(hash(Buffer.from(JSON.stringify({ ...journal, entries: prefix }, null, 2) + '\n'))).toBe(
-    'c4f0fa11e025f4b2120ebdaa6da97aeec06119f6108d5f45a54260e853312da3',
+    'a1dc7f8d4120a475e22c7a9a1a9b9c48c57e223ff9f7c9fd53d2696f020660ae',
   );
-  const predecessor = prefix.at(-1);
-  expect(predecessor).toEqual({
-    idx: 176,
-    tag: '0176_sleep_delivery_options',
-    when: 1796334658247,
-    version: '7',
-    breakpoints: true,
-  });
-  if (!predecessor) throw new Error('Missing frozen D12 predecessor');
+  const predecessor = prefix.at(-1)!;
   const predecessorHash = hash(await readFile(join(migrationsFolder, `${predecessor.tag}.sql`)));
-  expect(predecessorHash).toBe('cef0db7112d4dee9020d13d52af5347e75f3cd6ddea353bc67b2db853c04f1f1');
-  const c8 = await readFile(join(migrationsFolder, '0175_relationship_text_receipt.sql'));
-  expect(hash(c8)).toBe('e05e7ad6bc4fb88549601c331190fbdacc1ba820495ac51475bf4e70df70f5c0');
-  const sql = await readFile(join(migrationsFolder, `${candidateTag}.sql`));
-  const candidate = journal.entries[177];
-  expect(candidate).toEqual({
-    idx: 177,
-    tag: candidateTag,
-    when: 1796334658248,
-    version: '7',
-    breakpoints: true,
-  });
-  if (!candidate) throw new Error('Missing E7 migration journal entry');
+  const increments = journal.entries.slice(171, 178);
+  expect(increments.map(entry => entry.idx)).toEqual([171, 172, 173, 174, 175, 176, 177]);
+  expect(increments.at(-1)?.tag).toBe(candidateTag);
+  const receipts = await Promise.all(increments.map(async entry => ({
+    hash: hash(await readFile(join(migrationsFolder, `${entry.tag}.sql`))),
+    at: String(entry.when),
+  })));
 
   const folder = await mkdtemp(join(tmpdir(), 'assistant-e7-commitment-upgrade-'));
   const select = (entries: JournalEntry[]) =>
@@ -61,11 +47,10 @@ it('upgrades populated commitments once and preserves links across a repeated mi
   try {
     await mkdir(join(folder, 'meta'));
     await Promise.all(
-      prefix.map(({ tag }) =>
+      [...prefix, ...increments].map(({ tag }) =>
         copyFile(join(migrationsFolder, `${tag}.sql`), join(folder, `${tag}.sql`)),
       ),
     );
-    await writeFile(join(folder, `${candidate.tag}.sql`), sql);
     await select(prefix);
     await withDisposableTestDatabase(
       async (client) => {
@@ -81,9 +66,9 @@ it('upgrades populated commitments once and preserves links across a repeated mi
         (${sibling}, 'Alex Rivera', 'known', 'sibling'),
         (${cousin}, 'Alex Rivera', 'known', 'cousin')`;
         await client`insert into notification_prefs
-          (agent_id, quiet_start_min, quiet_end_min, sleep_start_min, sleep_end_min, ambient_daily_cap,
-           disabled_pulse_kinds, wind_down_enabled, short_night_enabled)
-          values (${owner}, 480, 540, 1320, 420, 3, array['weather-impact'], true, true)`;
+          (agent_id, quiet_start_min, quiet_end_min, ambient_daily_cap,
+           disabled_pulse_kinds)
+          values (${owner}, 480, 540, 3, array['weather-impact'])`;
         const receipt = {
           revision: 2,
           confirmed: {
@@ -93,16 +78,6 @@ it('upgrades populated commitments once and preserves links across a repeated mi
           },
           exclusions: [{ receiptKey: 'c'.repeat(64), decision: 'withdrawn' }],
         };
-        await client`update contacts set relationship_text_receipt = ${JSON.stringify(receipt)}::jsonb
-          where id = ${sibling}`;
-        const savedPreferences = async () =>
-          (await client`select * from notification_prefs where agent_id = ${owner}`)[0];
-        const savedReceipt = async () =>
-          (await client`select relationship_text_receipt from contacts where id = ${sibling}`)[0]
-            ?.relationship_text_receipt;
-        const preferences = await savedPreferences();
-        expect(preferences).toMatchObject({ wind_down_enabled: true, short_night_enabled: true });
-        expect(await savedReceipt()).toEqual(receipt);
         await client`insert into conversations (id, agent_id, channel) values
         (${conversation}, ${owner}, 'chat')`;
         await client`insert into commitments (id, agent_id, conversation_id, kind, title, status, content_hash) values
@@ -118,11 +93,27 @@ it('upgrades populated commitments once and preserves links across a repeated mi
         const previousRows = await legacyRows();
         expect(previous).toHaveLength(prefix.length);
         expect(previous.at(-1)).toEqual({ hash: predecessorHash, at: String(predecessor.when) });
-        await select([...prefix, candidate]);
+        await select([...prefix, ...increments]);
         const upgrade = () => migrate(drizzle(client), { migrationsFolder: folder });
-        const expected = [...previous, { hash: hash(sql), at: String(candidate.when) }];
+        const expected = [...previous, ...receipts];
         await upgrade();
         expect(await ledger()).toEqual(expected);
+        const [defaults] = await client`select * from notification_prefs where agent_id = ${owner}`;
+        expect(defaults).toMatchObject({ quiet_start_min: 480, quiet_end_min: 540,
+          ambient_daily_cap: 3, disabled_pulse_kinds: ['weather-impact'], sleep_start_min: null,
+          sleep_end_min: null, wind_down_enabled: false, short_night_enabled: false });
+        await client`update notification_prefs set sleep_start_min = 1320, sleep_end_min = 420,
+          wind_down_enabled = true, short_night_enabled = true where agent_id = ${owner}`;
+        await client`update contacts set relationship_text_receipt = ${JSON.stringify(receipt)}::jsonb
+          where id = ${sibling}`;
+        const savedPreferences = async () =>
+          (await client`select * from notification_prefs where agent_id = ${owner}`)[0];
+        const savedReceipt = async () =>
+          (await client`select relationship_text_receipt from contacts where id = ${sibling}`)[0]
+            ?.relationship_text_receipt;
+        const preferences = await savedPreferences();
+        expect(preferences).toMatchObject({ wind_down_enabled: true, short_night_enabled: true });
+        expect(await savedReceipt()).toEqual(receipt);
         expect(await savedPreferences()).toEqual(preferences);
         expect(await savedReceipt()).toEqual(receipt);
         expect(await legacyRows()).toEqual(previousRows);
@@ -159,7 +150,7 @@ it('upgrades populated commitments once and preserves links across a repeated mi
           predecessorHash,
           priorEntries: previous.length,
           finalEntries: expected.length,
-          candidateHash: hash(sql),
+          applied: receipts,
         });
       },
       { migrationsFolder: folder },

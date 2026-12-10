@@ -1,9 +1,9 @@
 import { createHash, createHmac } from 'node:crypto';
 import { z } from 'zod';
 import {
-  contactPhoneOperationReadback,
-  normalizeSelectedContactPhone,
-} from './contact-phone-import.js';
+  contactFieldOperationReadback,
+  normalizeSelectedContactField,
+} from './contact-field-import.js';
 import type { CadenceContact } from './relationship-cadence.js';
 
 const receiptKey = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -43,7 +43,7 @@ export type InboundTextReceipt = {
 
 function savedNumber(value: string): string | null {
   const padded = value.trim().replace(/^00/u, '+');
-  return normalizeSelectedContactPhone(padded);
+  return normalizeSelectedContactField('phone', padded);
 }
 
 /** The exact saved international number must identify only one current person. */
@@ -307,10 +307,10 @@ export interface TextReceiptRepository {
 /** C8 consumes B4's receipt through its existing canonical readback. */
 function textDirectory(contacts: readonly CadenceContact[]): TextReceiptPerson[] {
   return contacts.map((person) => {
-    const saved = { ...person, phones: person.phones ?? [] };
+    const saved = { ...person, phones: person.phones ?? [], emails: person.emails ?? [] };
     const confirmedPhones = (person.phoneImportReceipts ?? []).flatMap(({ operationId }) => {
-      const result = contactPhoneOperationReadback(saved, { contactId: person.id, operationId });
-      return 'phone' in result ? [result.phone] : [];
+      const result = contactFieldOperationReadback(saved, { kind: "phone", contactId: person.id, operationId });
+      return 'value' in result ? [result.value] : [];
     });
     return { ...saved, confirmedPhones };
   });
