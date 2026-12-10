@@ -207,7 +207,7 @@
     },
     "apps/web/app/api/mobile/v1/chat/commitment-card/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "cb63e7353e949b17c19cd465faa875ee4b71d8b6de3327be61913b5dc5aae489"
+      "sha256": "3637da809fc99e74d33bc62566a3b5c218fa2c768c5bf6eb24ceb655f53e3b5c"
     },
     "apps/web/app/api/mobile/v1/chat/delivery-notice/route.ts": {
       "methods": ["GET", "POST"],
