@@ -6,6 +6,7 @@ import {
   isLeaveTripDetailPurpose,
   type LeaveTripCalendarReader,
   type LeaveTripOccurrence,
+  type LeaveTripOption,
   leaveTripOccurrenceRef,
   leaveTripZone,
   normalizeLeaveTripInstant,
@@ -114,9 +115,21 @@ export function leaveTripCalendar(
       !account ||
       account.connectionId !== connection.id ||
       account.subject !== connection.account.subject ||
-      account.household?.settings.revision !== selection.revision
+      !account.assertCalendarSettingsCurrent
     )
       return null;
+    // Attribution-only edits can have a different revision from the base
+    // Calendar selection. The saved trip and both store fences use the base
+    // revision. The personal client separately checks its attributed snapshot.
+    const current = await persistence.googleCalendarConnection?.get(agentId);
+    if (
+      current?.connection?.id !== connection.id ||
+      current.connection.account.subject !== connection.account.subject ||
+      current.connection.status !== 'connected' ||
+      current.household?.revision !== selection.revision
+    )
+      return null;
+    await account.assertCalendarSettingsCurrent();
     const choices = selection.choices.filter(
       ({ id, purpose }) =>
         leaveTripOccurrenceRef.shape.calendarId.safeParse(id).success &&
@@ -188,7 +201,8 @@ export function leaveTripCalendar(
       const current = await authority(agentId);
       if (!current) return [];
       const signal = AbortSignal.timeout(8_000);
-      const events: LeaveTripOccurrence[] = [];
+      const events: LeaveTripOption[] = [];
+      const { connectionId, selectionRevision } = current.binding;
       for (const { id } of current.choices.slice(0, 10)) {
         const roster = await ownerCalendar(current.account, id, signal);
         if (!roster) continue;
@@ -207,7 +221,8 @@ export function leaveTripCalendar(
         if (!(await ownerCalendar(current.account, id, signal))) continue;
         for (const raw of page.items ?? []) {
           const event = eligibleEvent(raw, id, roster.timeZone, ownerEmail);
-          if (event && Date.parse(event.start) > +now) events.push(event);
+          if (event && Date.parse(event.start) > +now)
+            events.push({ ...event, connectionId, selectionRevision });
         }
       }
       return events.sort((a, b) => a.start.localeCompare(b.start)).slice(0, 40);

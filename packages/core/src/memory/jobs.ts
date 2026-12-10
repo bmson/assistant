@@ -377,6 +377,7 @@ export async function runCodeJob(
     outdoorVenue?: OutdoorVenueDependencies;
     householdCalendarLink?: HouseholdCalendarConsumerLink;
     householdAgendaReader?: BriefingHouseholdAgendaReader;
+    householdTravelReviewReader?: import('../proactive/household-travel-review.js').HouseholdTravelReviewReader;
     householdHandoffReader?: HouseholdHandoffReader;
     calendarEventReader?: CalendarEventReader;
     observeCalendarDigest?: (ownerId: string, now: Date) => Promise<void>;

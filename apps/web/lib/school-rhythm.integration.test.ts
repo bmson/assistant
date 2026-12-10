@@ -69,6 +69,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         FIRESTORE_EMBEDDING_SPACE:
           '{"provider":"openai","model":"text-embedding-3-small","dimensions":1536,"revision":"1"}',
         GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED: 'true',
+        GOOGLE_ON_CALL_ROTA_PREVIEW_ENABLED: 'true',
         GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_ENABLED: 'true',
         QUEUE_DRIVER: 'local',
         RESTORE_REHEARSAL: 'false',
@@ -267,6 +268,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const care = await checked(await GET(mobile({ child, careWeek })));
         expect(care).toMatchObject({
           editable: true,
+          primaryDutyPolicyEnabled: true,
           days: null,
           revision: null,
           schoolRevision: saved.revision,
@@ -278,24 +280,34 @@ for (const driver of ['postgres', 'firestore'] as const) {
           schoolRevision: saved.revision,
           days: [{ date: friday, kind: 'confirmed', camp: null, ownerCare: null }],
         };
+        const blockingDay = { ...confirm.days[0], primaryDutyBlocksCare: true };
+        expect((await PUT(mobile({ body: { ...confirm, days: [blockingDay] } }))).status).toBe(400);
         const recorded = await checked(await PUT(mobile({ body: confirm })));
         expect(recorded.days).toEqual(confirm.days);
         expect((await GET(mobile({ child, careWeek, authed: false }))).status).toBe(401);
         expect((await PUT(mobile({ body: confirm }))).status).toBe(409);
         expect(await checked(await GET(mobile({ child, careWeek })))).toMatchObject(recorded);
+        const choice = {
+          ...confirm,
+          expectedRevision: recorded.revision,
+          days: [{ ...blockingDay, ownerCare: { start: '09:00', end: '17:00' } }],
+        };
+        const withDutyChoice = await checked(await PUT(mobile({ body: choice })));
+        expect(withDutyChoice.days).toEqual(choice.days);
+        expect(await checked(await GET(mobile({ child, careWeek })))).toMatchObject(withDutyChoice);
         const withdrawn = await checked(
           await PUT(
             mobile({
               body: {
                 ...confirm,
-                expectedRevision: recorded.revision,
+                expectedRevision: withDutyChoice.revision,
                 days: null,
               },
             }),
           ),
         );
         expect(withdrawn).toMatchObject({ days: null, revision: expect.any(String) });
-        expect(withdrawn.revision).not.toBe(recorded.revision);
+        expect(withdrawn.revision).not.toBe(withDutyChoice.revision);
 
         expect(await reopen()).toEqual(saved);
         expect(saved.schoolId).toEqual(expect.any(String));

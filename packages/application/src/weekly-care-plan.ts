@@ -13,6 +13,7 @@ export function createWeeklyCarePlanService(ports: {
   repository: WeeklyCarePlanRepository;
   readSchool(ownerId: string, childId: string, date: string): Promise<SchoolCareDay>;
   now?: () => Date;
+  primaryDutyPolicyEnabled?: boolean;
 }) {
   const now = ports.now ?? (() => new Date());
   async function setup(ownerId: string, childId: string, weekStart: string) {
@@ -29,6 +30,7 @@ export function createWeeklyCarePlanService(ports: {
       schoolRevision: verified?.revision ?? null,
       timeZone: verified?.timeZone ?? null,
       editable: active,
+      ...(ports.primaryDutyPolicyEnabled ? { primaryDutyPolicyEnabled: true } : {}),
       expiresAt: active ? new Date(expires).toISOString() : null,
       days:
         active &&

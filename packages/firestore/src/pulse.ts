@@ -5,6 +5,7 @@ import {
   type CalendarRecoveryObservation,
   calendarRecoveryCursor,
   commitmentDueMomentKey,
+  commitmentInterruptIsCurrent,
   commitmentIsActive,
   emailBookingOccurrenceId,
   emailIngestReadable,
@@ -13,6 +14,7 @@ import {
   isPulseRatingCard,
   leaveTripAdmissionCurrent,
   leaveTripMomentPrefix,
+  leaveTripSupersedesFixedLead,
   mergeCalendarRecovery,
   PULSE_BILL_DISCOVERY_LIMIT,
   PULSE_TRIP_BOOKING_SCAN_LIMIT,
@@ -578,12 +580,30 @@ export class FirestorePulseRepository implements PulseRepository {
       }
       // Imported ledger-only claims are inert: their notice history is unknown.
       if (byId.exists || !byKey.empty) return { status: 'already-said' };
+      if (input.commitmentDeadline) {
+        const expected = input.commitmentDeadline;
+        const snapshot = await tx.get(this.store.doc('commitments', expected.id));
+        const current = snapshot.exists
+          ? decodeRecord<Records['commitments']>(snapshot.data())
+          : undefined;
+        if (
+          input.moment.kind !== 'commitment-due' ||
+          input.moment.key !== commitmentDueMomentKey(expected.id, expected.dueAt) ||
+          !commitmentInterruptIsCurrent(current, input.agentId, expected, input.now)
+        )
+          return { status: 'stale-source' };
+      }
       const leaveTrip =
         input.leaveTripSource || input.fixedLeaveLead
           ? await readFirestoreLeaveTrip(this.store, tx, input.agentId)
           : null;
       if (input.fixedLeaveLead) {
-        if (leaveTrip && isLeaveTripOccurrence(leaveTrip.plan, input.fixedLeaveLead))
+        if (
+          leaveTrip &&
+          !input.fixedLeaveLead.allowWhileTripPending &&
+          leaveTripSupersedesFixedLead(leaveTrip) &&
+          isLeaveTripOccurrence(leaveTrip.plan, input.fixedLeaveLead)
+        )
           return { status: 'already-said' };
         const prefix = leaveTripMomentPrefix(input.agentId, input.fixedLeaveLead);
         if (prefix) {
@@ -783,7 +803,7 @@ export class FirestorePulseRepository implements PulseRepository {
         throw new Error('Notification preferences belong to another owner');
       if (
         isPulseKindDisabled(
-          input.moment.kind,
+          input.leaveTripSource ? 'event-lead' : input.moment.kind,
           Boolean(input.securityIncident),
           prefs.get('disabledPulseKinds'),
         )
