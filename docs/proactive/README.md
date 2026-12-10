@@ -116,8 +116,8 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | B8  | HealthKit sleep and activity (opt-in)                                  | 4     | L    | G2         | open                                                                 |
 | B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | open                                                                 |
 | C1  | Typed `signals` store                                                  | 2     | L    | —          | anniversary reader bridge and operator admission in review           |
-| C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (invitation admission and response evidence)               |
-| C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | open                                                                 |
+| C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (including confirmed owner gift-arrival mail)              |
+| C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | in progress (appointment and bounded sent-reply closure)             |
 | C4  | People cleanup                                                         | 1     | M    | —          | in review (birthday bounds; identity safeguards #1000)               |
 | C5  | Rebuild occasions                                                      | 1     | M    | C4         | in progress (family date review merged, owner check open)            |
 | C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | Selected household school sources and attribution in Settings        |
@@ -128,17 +128,17 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | in review (ordinary briefing and approved handoff)                   |
 | D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | open                                                                 |
 | D5  | Weather impact on outdoor events                                       | 3     | M    | B6, D1     | Forecasts for outdoor events in morning and evening briefs           |
-| D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | private T−21 gift card in review                                     |
+| D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | in review (private thank-you; T−21 gift card merged)                 |
 | D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | in progress (bill timing, paid bills, payroll contract)              |
-| D8  | School: early dismissal, closures, breaks, forms                       | 3     | M    | C2, C6, C7 | School-form reminders, confirmed closures and care gaps              |
+| D8  | School: early dismissal, closures, breaks, forms                       | 3     | M    | C2, C6, C7 | Explicit Sunday and daily pickup, school forms and care gaps         |
 | D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | in progress (rescheduled store deliveries verified)                  |
 | D10 | Weekly reconnect suggestions                                           | 4     | S    | C8         | open                                                                 |
 | D11 | Personal news digest                                                   | 4     | M    | B7         | open                                                                 |
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8         | open                                                                 |
-| D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (Thanksgiving merged, trip in review)                      |
+| D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (birthday pack and trip reschedule)                        |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | Due invoices and source-backed owner promises in the morning stack   |
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked morning stack on first open and scheduled fallback            |
-| E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Evening look-ahead covers commitments, Calendar and rescheduled mail |
+| E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review       |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics and opt-in monthly renewal digest                   |
 | E4  | Card actions                                                           | 3     | M    | —          | open                                                                 |
 | E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | Quiet hours and daily alert limit on iPhone                          |
@@ -147,7 +147,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | E8  | Actionable push notifications                                          | 4     | M    | E4         | open                                                                 |
 | E9  | More shows only meaningful automations                                 | 3     | S    | A10        | in review (native Automations list)                                  |
 | F1  | Tools: `memory.forget`, `contacts.update`, `occasions.update`/`delete` | 2     | M    | —          | open (occasion and alias edits, confirmed saved-note forget)         |
-| F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in progress (digests and inbox topic watches)                        |
+| F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in progress (inbox watches, confirmed reminders and digests)         |
 | F3  | Reply integrity                                                        | 2     | M    | A4         | open                                                                 |
 | F4  | Dictated email bodies stay verbatim                                    | 2     | S    | —          | Dictated text and approval of wording changes                        |
 | F5  | Follow-up context and spoken register                                  | 5     | M    | A15        | Follow-up context and spoken source availability                     |

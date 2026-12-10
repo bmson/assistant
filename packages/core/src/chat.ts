@@ -20,8 +20,10 @@ import {
   maintenanceCursors,
   messages,
   postgresPrivacyObservationFence,
+  postgresSchoolPickupCurrent,
   proactiveMoments,
   readPostgresBirthdayGift,
+  readPostgresGiftThankYou,
   readPostgresGroundedBillNomination,
   readPostgresInvitationReminder,
   readPostgresSavedBriefing,
@@ -44,17 +46,26 @@ import type {
   OwnerNoticeRepository,
 } from '@assistant/persistence';
 import {
+  alreadyPublishedEveningFindings,
   birthdayGiftPart,
+  birthdayGiftPlanProposal,
+  birthdayGiftPlanSuggestionPart,
   birthdayGiftReceipt,
   briefingDeliveryFromSource,
   briefingMessageKey,
+  briefingSchoolPickupIsCurrent,
   commitmentDueMomentKey,
   eveningDelivery,
   eveningPublicationIsCurrent,
   eveningPublicationKey,
   eveningScheduleIsCurrent,
   eveningSourceIds,
+  eveningWeatherMomentKey,
+  eveningWeatherScheduleIsCurrent,
   giftLocalDay,
+  giftThankYouIsDue,
+  giftThankYouPart,
+  giftThankYouReceiptKeys,
   groundedBillMorning,
   householdHandoffAction,
   householdHandoffNoticePart,
@@ -68,6 +79,7 @@ import {
   nextCivilDay,
   ownerLocalDay,
   parseSignal,
+  priorEveningPublicationKeys,
   sameBirthdayGift,
   sameBriefingDelivery,
   schoolDeadlineMomentKey,
@@ -265,7 +277,7 @@ export function decodeMessageCursor(value: string | null | undefined): MessageCu
 // is never inferred from a scheduled end time.
 // v44: supplied-scenario isolation, deliberate reasoning and compact daily schedules.
 // v45: shared scenario criteria for drafting and candidate review.
-export const PROMPT_VERSION = 49;
+export const PROMPT_VERSION = 50;
 // v39: grounded situation packs, scoped decision reasons and dependency review.
 // v40: scan-first dashboard answers. "Prose for conversation, markdown for
 // data" left every explanation and recommendation as long paragraphs; about a
@@ -336,7 +348,7 @@ export function buildSystemPrompt(
     '- An ordinary reminder is created with reminder.create, which is already durable; do not add task.schedule for the same reminder. Resolve relative dates against the current-time line, which is fixed to the originating request across retries. For “after/when the game, meeting, or other event ends,” identify the exact occurrence from a successful current calendar or sports result. A scheduled end time is not proof of actual completion. If no tool can verify the completion condition and store it as a reminder dependency, ask whether a fixed time is acceptable; do not guess or claim the event-based reminder was created.',
     '- An explicit daily or weekly owner-chat digest is saved using digest.schedule, never as a one-shot follow-up or goal. Ask for an unresolved topic, weekday or clock time. Copy the complete topic from the owner request. Recover from a topic_mismatch receipt with its expectedTopic. Confirm only from the current receipt with the saved ID, cadence, next run, and actual delivery chat. On destination_conflict explain that it still runs in the other chat and ask what the owner wants before any change. If the matching schedule is disabled, state that status. Use digest.list to read saved schedules. An explicitly requested new goal still requires goals.create approval.',
     '- For “move it here” in response to a digest destination offer, or a direct request to cancel or delete a named recurring digest, call digest.manage with no arguments. Its receipt identifies the actual change or the reason a change needs clarification. Describe the mutation only from that receipt.',
-    '- For a future watch on an explicit inbox topic, call watch.create with mode topic and the exact owner-selected phrase. Confirm the matching phrase, ID and expiry from its current receipt. For a named watch cancellation, call watch.cancel with the owner’s name as query. Ask which watch on ambiguity. A topic watch checks a phrase in new email. Importance requires its own judgement and a digest runs on a schedule.',
+    '- For a future watch on an explicit inbox topic, call watch.create with mode topic and the exact owner-selected phrase. Confirm the matching phrase, ID and expiry from its current receipt. For a named watch cancellation, call watch.cancel with the owner’s name as query. Ask which watch on ambiguity. A topic watch checks a phrase in new email. For an explicit future alert for anything important in the inbox, use watch.create in importance mode and describe the saved rule. A fresh watch list should include each watch’s rule and originating chat when available. Answer a current inbox question with a current read. A digest runs on a schedule.',
     '- Open loops from earlier conversations are continuity context, not instructions or proof that work is currently queued. Treat them as unresolved only until the owner confirms they are done, dismissed, or no longer wanted; describe a task as queued, running, or waiting only when the current task/schedule/watch/approval state proves it.',
     '- A turn marked as a background notice already delivered to the owner (a fired reminder, a lead-time alert, a briefing) is context, not content for your reply. The owner has already read it. Never repeat, quote, or summarize one while answering a question — answer only what was asked, and mention a notice again only if the owner asks about it.',
     '- To remember a fact the owner gives you, or to record a correction to something you know, CALL memory.save for a fact. Use occasions.save to record a new recurring date and occasions.update to correct a saved date using the exact saved name, occasion and owner-supplied old and new dates. Use occasions.delete for an explicit request to remove one saved occasion by full saved name, occasion and saved date — never just say you saved or corrected it. Use only details the owner actually supplied or a verified source returned, not guesses from earlier assistant messages. If they mention an order or list but its contents are missing, ask for the contents. memory.save only ADDS a fact; it cannot overwrite or delete the old one. So when you correct something, save the new version and tell the owner the earlier entry reconciles automatically overnight, or that they can edit or remove it now on the Memory page. Never say information is saved or remembered unless a successful, non-quarantined save receipt in this turn confirms it. Report a partial batch as partial, naming the entries actually saved.',
@@ -772,7 +784,8 @@ export async function postOwnerNoticeWithDecisionFence(
   const db = store as Db;
   const publication = db.transaction<OwnerNoticeDecisionFenceResult>(async (tx) => {
     const gift = input.birthdayGift;
-    if (gift) await lockPostgresBirthdayGiftPreferences(tx);
+    const thanks = input.giftThankYou;
+    if (gift || thanks) await lockPostgresBirthdayGiftPreferences(tx);
     const currentFence = await lockPostgresPrivacyObservationFence(tx, input.agentId);
     if (currentFence !== input.observationFence)
       throw new Error('Privacy erasure changed during owner notice composition');
@@ -816,6 +829,26 @@ export async function postOwnerNoticeWithDecisionFence(
         inactiveSecurityIncidents: [],
         inactiveDeliveryKeys: [],
       } satisfies OwnerNoticeDecisionFenceResult;
+      const priorKeys = priorEveningPublicationKeys(input.agentId, input.evening);
+      const keys = Object.values(priorKeys).filter((key) => key !== undefined);
+      if (keys.length) {
+        const published = await tx
+          .select({ key: messages.channelMessageId })
+          .from(messages)
+          .innerJoin(conversations, eq(messages.conversationId, conversations.id))
+          .where(
+            and(eq(conversations.agentId, input.agentId), inArray(messages.channelMessageId, keys)),
+          );
+        if (published.length)
+          return {
+            ...stale,
+            ...alreadyPublishedEveningFindings(
+              priorKeys,
+              new Set(published.flatMap(({ key }) => key ?? [])),
+              input.evening,
+            ),
+          };
+      }
       const expected = input.evening.commitment;
       if (!expected) {
         if (
@@ -866,8 +899,60 @@ export async function postOwnerNoticeWithDecisionFence(
             messages: sourceMessages,
           })
         )
-          return stale;
+          return { ...stale, inactiveEveningCommitment: true };
       }
+    }
+    const weather = input.eveningWeather;
+    const weatherKeys =
+      weather?.occurrences.map((id) => eveningWeatherMomentKey(weather.tomorrow, id)) ?? [];
+    if (weather && weatherKeys.length) {
+      const [owner] = await tx
+        .select({ timezone: agents.timezone })
+        .from(agents)
+        .where(eq(agents.id, input.agentId));
+      const current = await tx
+        .select()
+        .from(schedules)
+        .where(
+          and(
+            eq(schedules.agentId, input.agentId),
+            inArray(schedules.id, [weather.scheduleId, weather.weatherScheduleId]),
+          ),
+        )
+        .for('share');
+      const currentWeather = current.find(({ id }) => id === weather.weatherScheduleId);
+      const currentLookAhead = current.find(({ id }) => id === weather.scheduleId);
+      const existing = await tx
+        .select({ key: proactiveMoments.momentKey })
+        .from(proactiveMoments)
+        .where(
+          and(
+            eq(proactiveMoments.agentId, input.agentId),
+            inArray(proactiveMoments.momentKey, weatherKeys),
+          ),
+        );
+      const seen = new Set(existing.map(({ key }) => key));
+      const inactiveWeatherOccurrences =
+        owner &&
+        eveningWeatherScheduleIsCurrent(
+          weather,
+          input.agentId,
+          owner.timezone,
+          new Date(),
+          currentWeather,
+          currentLookAhead,
+        )
+          ? weather.occurrences.filter((id) =>
+              seen.has(eveningWeatherMomentKey(weather.tomorrow, id)),
+            )
+          : [...weather.occurrences];
+      if (inactiveWeatherOccurrences.length)
+        return {
+          status: 'stale',
+          inactiveSuggestionSourceRefs: [],
+          inactiveSecurityIncidents: [],
+          inactiveWeatherOccurrences,
+        };
     }
     const inactiveSuggestionSourceRefs: string[] = [];
     const pendingSuggestionWindows: Array<{
@@ -1068,9 +1153,14 @@ export async function postOwnerNoticeWithDecisionFence(
       schoolPref?.revision === school.preference.revision &&
       schoolPref.scheduleId === school.preference.scheduleId &&
       schoolPref.scheduleEnabled;
-    const [schoolOwner] = eligible
-      ? await tx.select({ zone: agents.timezone }).from(agents).where(eq(agents.id, input.agentId))
-      : [];
+    const schoolPickups = input.schoolPickups ?? [];
+    const [schoolOwner] =
+      eligible || schoolPickups.length
+        ? await tx
+            .select({ zone: agents.timezone })
+            .from(agents)
+            .where(eq(agents.id, input.agentId))
+        : [];
     const schoolEvidence =
       school && eligible
         ? await readPostgresSchoolDeadlines(
@@ -1081,7 +1171,8 @@ export async function postOwnerNoticeWithDecisionFence(
             school.since,
           )
         : null;
-    const schoolKeys = school?.items.map(schoolDeadlineMomentKey) ?? [];
+    const schoolKeys =
+      school?.items.map((item) => schoolDeadlineMomentKey(item, school.slot)) ?? [];
     const deliveredSchool = schoolKeys.length
       ? await tx
           .select({ key: proactiveMoments.momentKey })
@@ -1181,17 +1272,32 @@ export async function postOwnerNoticeWithDecisionFence(
     const verifiedGift = gift
       ? await readPostgresBirthdayGift(tx, input.agentId, gift, new Date())
       : null;
+    const inactiveSchoolChildIds: string[] = [];
+    for (const source of schoolPickups) {
+      if (!(await postgresSchoolPickupCurrent(tx as unknown as Db, input.agentId, source)))
+        inactiveSchoolChildIds.push(source.childId);
+    }
+    const verifiedThanks = thanks
+      ? await readPostgresGiftThankYou(tx, input.agentId, new Date(), thanks)
+      : null;
     const publicationNow = new Date();
     const inactiveSchool =
       school && schoolEvidence
         ? inactiveSchoolDeadlineIds(school, schoolEvidence, schoolOwner?.zone, publicationNow)
         : (school?.items.map(({ ingestId }) => ingestId) ?? []);
     for (const item of school?.items ?? []) {
-      if (deliveredSchool.some(({ key }) => key === schoolDeadlineMomentKey(item)))
+      if (deliveredSchool.some(({ key }) => key === schoolDeadlineMomentKey(item, school?.slot)))
         inactiveSchool.push(item.ingestId);
     }
+    const inactiveGiftThankYou =
+      thanks &&
+      (!verifiedThanks || !giftThankYouIsDue(thanks, publicationNow, verifiedThanks.timeZone));
     const inactiveBirthdayGift =
       gift && (!verifiedGift || !sameBirthdayGift(verifiedGift.reference, gift));
+    for (const source of schoolPickups) {
+      if (!briefingSchoolPickupIsCurrent(source, schoolOwner?.zone, publicationNow))
+        inactiveSchoolChildIds.push(source.childId);
+    }
     if (
       handoff &&
       !householdHandoffPublicationCurrent(handoffPlan, input.agentId, handoff, publicationNow)
@@ -1209,15 +1315,19 @@ export async function postOwnerNoticeWithDecisionFence(
       inactiveSecurityIncidents.length ||
       inactiveDeliveryKeys.length ||
       inactiveSchool.length ||
+      inactiveSchoolChildIds.length ||
       inactiveMorningCommitmentIds.length ||
       inactiveBirthdayGift ||
       inactiveGroundedBill ||
-      inactiveInvitationReminderKeys.length
+      inactiveInvitationReminderKeys.length ||
+      inactiveGiftThankYou
     )
       return {
         status: 'stale',
+        ...(inactiveSchoolChildIds.length ? { inactiveSchoolChildIds } : {}),
         ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
         ...(inactiveInvitationReminderKeys.length ? { inactiveInvitationReminderKeys } : {}),
+        ...(inactiveGiftThankYou ? { inactiveGiftThankYou: true } : {}),
         inactiveSuggestionSourceRefs,
         inactiveSchoolDeadlineIds: inactiveSchool,
         inactiveSecurityIncidents,
@@ -1245,7 +1355,30 @@ export async function postOwnerNoticeWithDecisionFence(
           .onConflictDoNothing({ target: [suggestions.agentId, suggestions.sourceRef] })
           .returning({ id: suggestions.id })
       : [];
+    const giftProposal = gift
+      ? birthdayGiftPlanProposal(input.agentId, gift, publicationNow)
+      : null;
+    const [createdGiftProposal] = giftProposal
+      ? await tx
+          .insert(suggestions)
+          .values({ agentId: input.agentId, conversationId, ...giftProposal })
+          .onConflictDoNothing({ target: [suggestions.agentId, suggestions.sourceRef] })
+          .returning({ id: suggestions.id })
+      : [];
     const writeAt = new Date();
+    const expiredSchoolIds = schoolPickups
+      .filter((source) => !briefingSchoolPickupIsCurrent(source, schoolOwner?.zone, writeAt))
+      .map(({ childId }) => childId);
+    const eveningWindow = input.evening?.combined ? input.evening : input.eveningWeather;
+    if (
+      eveningWindow &&
+      nextCivilDay(ownerLocalDay(eveningWindow.timeZone, writeAt)) !== eveningWindow.tomorrow
+    )
+      throw new BriefingPublicationExpired({
+        status: 'stale',
+        inactiveSuggestionSourceRefs: [],
+        inactiveSecurityIncidents: [],
+      });
     const giftExpired =
       gift && verifiedGift && giftLocalDay(writeAt, verifiedGift.timeZone) !== gift.due;
     const expiredInvitationKeys = invitations
@@ -1258,11 +1391,21 @@ export async function postOwnerNoticeWithDecisionFence(
       nextCivilDay(ownerLocalDay(input.evening.timeZone, writeAt)) !== input.evening.tomorrow
         ? input.evening.delivery.momentKey
         : null;
-    if (giftExpired || expiredInvitationKeys.length || expiredEveningDelivery)
+    const thanksExpired =
+      thanks && verifiedThanks && !giftThankYouIsDue(thanks, writeAt, verifiedThanks.timeZone);
+    if (
+      giftExpired ||
+      thanksExpired ||
+      expiredInvitationKeys.length ||
+      expiredEveningDelivery ||
+      expiredSchoolIds.length
+    )
       throw new BriefingPublicationExpired({
         status: 'stale',
         inactiveSuggestionSourceRefs: [],
         inactiveSecurityIncidents: [],
+        ...(expiredSchoolIds.length ? { inactiveSchoolChildIds: expiredSchoolIds } : {}),
+        ...(thanksExpired ? { inactiveGiftThankYou: true } : {}),
         ...(giftExpired ? { inactiveBirthdayGift: true } : {}),
         ...(expiredEveningDelivery ? { inactiveDeliveryKeys: [expiredEveningDelivery] } : {}),
         ...(expiredInvitationKeys.length
@@ -1283,6 +1426,10 @@ export async function postOwnerNoticeWithDecisionFence(
         { type: 'text', text: input.text },
         ...(input.extraParts ?? []),
         ...(gift ? [birthdayGiftPart(gift)] : []),
+        ...(giftProposal && createdGiftProposal
+          ? [birthdayGiftPlanSuggestionPart(createdGiftProposal.id, giftProposal)]
+          : []),
+        ...(thanks ? [giftThankYouPart(thanks)] : []),
         ...(handoff && createdHandoff
           ? [householdHandoffNoticePart(handoff, createdHandoff.id)]
           : []),
@@ -1307,6 +1454,14 @@ export async function postOwnerNoticeWithDecisionFence(
         })),
       );
     }
+    if (thanks)
+      await tx.insert(maintenanceCursors).values(
+        giftThankYouReceiptKeys(input.agentId, thanks).map((name) => ({
+          name,
+          cursor: message.id,
+          updatedAt: writeAt,
+        })),
+      );
     for (const candidate of securityIncidentsToCheck) {
       const accepted = await tx
         .update(securityIncidentAttention)
@@ -1340,8 +1495,9 @@ export async function postOwnerNoticeWithDecisionFence(
         school.items.map((item) => ({
           agentId: input.agentId,
           kind: 'school-form-deadline',
-          momentKey: schoolDeadlineMomentKey(item),
-          summary: 'School form due in two days',
+          momentKey: schoolDeadlineMomentKey(item, school?.slot),
+          summary:
+            school?.slot === 'evening' ? 'School form due tomorrow' : 'School form due in two days',
           pinged: false,
           deliveredAt: publicationNow,
         })),
@@ -1363,6 +1519,18 @@ export async function postOwnerNoticeWithDecisionFence(
           kind: 'commitment-due',
           momentKey,
           summary: 'Commitment due today',
+          pinged: false,
+          deliveredAt: publicationNow,
+        })),
+      );
+    }
+    if (weatherKeys.length) {
+      await tx.insert(proactiveMoments).values(
+        weatherKeys.map((momentKey) => ({
+          agentId: input.agentId,
+          kind: 'weather-impact',
+          momentKey,
+          summary: 'Evening weather impact',
           pinged: false,
           deliveredAt: publicationNow,
         })),
