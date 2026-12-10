@@ -9,6 +9,8 @@ G4 is available for local review behind `GOOGLE_HOUSEHOLD_CONSENT_PREVIEW_ENABLE
 
 Agenda and briefing cards carry an encrypted reference to the requested time window, scope, installation, account generation, and record revision. The link requires the owner's web session. The provider data is loaded on demand. It is excluded from the model, notification text, tool receipts, cache, scheduled proposals, and stored briefing text. Routine scheduled runs still stay quiet. Calendar windows are capped at 48 hours.
 
+An evening briefing with another verified finding can include a private link to compare tomorrow’s coverage when the owner has selected a Work free/busy source and the participant has granted briefing access. The link also binds the owner’s Calendar connection and selection revision. Opening it in the signed-in web view checks ownership and reads busy times from the selected Work calendars and the exact shared calendar. It displays only overlapping intervals and asks the owner to confirm coverage. The stored evening briefing contains no shared times or event titles. Changing either selection invalidates the link.
+
 In the protected local profile, general Calendar readers restrict Google reads to proven ownership and omit phone snapshots without authoritative provenance. B2 and C6 still use their own classifications and source checks. The D3 handoff storage and consent rules inherited from C6 remain separate from G4.
 
 ## Storage and validation

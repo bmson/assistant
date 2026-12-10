@@ -146,9 +146,13 @@ export function createHouseholdCalendarSharingHandlers(
           const body =
             preview.visibility === 'off'
               ? 'Sharing is off.'
-              : preview.rows.length
-                ? 'Shared calendar times (date or time with offset)'
-                : 'No shared times in this window.';
+              : 'comparison' in preview && preview.comparison === 'work'
+                ? preview.rows.length
+                  ? 'Work and the shared calendar both show busy. Confirm whether you need coverage for these times.'
+                  : 'No overlapping Work and shared busy times were found.'
+                : preview.rows.length
+                  ? 'Shared calendar times (date or time with offset)'
+                  : 'No shared times in this window.';
           return page(
             `<p>${body}</p><ul>${preview.rows
               .map(

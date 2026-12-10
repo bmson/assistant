@@ -916,9 +916,13 @@ function SharedCalendarDisclosure({ path, timeZone }: { path: string; timeZone: 
         message:
           visibility === 'off'
             ? 'Sharing is off.'
-            : rows.length
-              ? ''
-              : 'No shared times in this window.',
+            : payload?.comparison === 'work'
+              ? rows.length
+                ? 'Work and the shared calendar both show busy. Confirm whether you need coverage for these times.'
+                : 'No overlapping Work and shared busy times were found.'
+              : rows.length
+                ? ''
+                : 'No shared times in this window.',
         rows,
       });
     } catch {

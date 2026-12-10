@@ -6,6 +6,7 @@ import {
   eligibleEveningCommitment,
   eveningDelivery,
   eveningScheduleIsCurrent,
+  type HouseholdCalendarConsumerLink,
   nextCivilDay,
   type OwnerNoticeDecisionFenceInput,
   type OwnerNoticeDecisionFenceResult,
@@ -16,6 +17,7 @@ import {
 } from '@assistant/persistence';
 import { ownerDateTime, truncateAtBoundary } from '../owner-text.js';
 import type { BriefingCalendarReader } from '../workflow/briefing.js';
+import { calendarCivilBoundary } from '../workflow/calendar-read-window.js';
 import type { WeeklyCareReader } from '../workflow/executor/care-read.js';
 import {
   type EveningCalendarReader,
@@ -53,6 +55,7 @@ type EveningLookAheadDependencies = Pick<
     readSchedule: (agentId: string, name: string) => Promise<Records['schedules'] | null>;
     prepareWeather: () => Promise<WeatherObservation | null>;
     readCalendar?: BriefingCalendarReader;
+    householdCalendarLink?: HouseholdCalendarConsumerLink;
     readCare?: WeeklyCareReader;
     readSchoolDeadlines?: (
       schedule: EveningScheduleFence,
@@ -130,6 +133,35 @@ async function publishComposedEvening(
       ...deadlineCards,
     ];
     if (!parts.length) return 'evening: no verified findings';
+    // The evening must independently earn its delivery. Issuing the optional link
+    // reads saved permissions only. The signed-in owner opens it to compare times.
+    const start = calendarCivilBoundary(schedule.tomorrow, schedule.timeZone);
+    const end = calendarCivilBoundary(nextCivilDay(schedule.tomorrow), schedule.timeZone);
+    const link =
+      start !== undefined && end !== undefined && start < end
+        ? await deps.composed
+            ?.householdCalendarLink?.({
+              agentId,
+              use: 'briefing',
+              compareWork: true,
+              timeMin: new Date(start).toISOString(),
+              timeMax: new Date(end).toISOString(),
+            })
+            .catch(() => null)
+        : null;
+    if (link)
+      parts.push({
+        type: 'data-card',
+        data: {
+          kind: 'briefing',
+          id: `evening-household-review:${schedule.tomorrow}`,
+          date: schedule.tomorrow,
+          timeZone: schedule.timeZone,
+          lead: 'Check tomorrow’s Work and shared calendar busy times to plan household coverage.',
+          sections: [],
+          householdCalendarLink: link,
+        },
+      });
     const result = await deps.publish({
       agentId,
       taskId: task.id,

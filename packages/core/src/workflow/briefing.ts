@@ -557,14 +557,15 @@ export type CalendarConflictResults = CalendarConflict[] & {
   detailsOmitted: boolean;
 };
 
-function findHouseholdSetupConflict(
-  agenda: unknown,
-  timeZone: string,
-): BriefingListItem | undefined {
+function findHouseholdSetupConflict(agenda: unknown, timeZone: string) {
   const events = householdAgendaEvents(agenda);
   if (!events) return undefined;
   const timed = events.filter(
-    ({ start, end }) => /(?:Z|[+-]\d{2}:\d{2})$/.test(start) && /(?:Z|[+-]\d{2}:\d{2})$/.test(end),
+    ({ start, end, status, blocksTime }) =>
+      status === 'confirmed' &&
+      blocksTime === true &&
+      /(?:Z|[+-]\d{2}:\d{2})$/.test(start) &&
+      /(?:Z|[+-]\d{2}:\d{2})$/.test(end),
   );
   function subject(group: BriefingCalendarEvent[]) {
     const people = group.map((event) => {
@@ -582,11 +583,22 @@ function findHouseholdSetupConflict(
     const left = subject(pair.a);
     const right = subject(pair.b);
     if (!left || !right || left.id === right.id) continue;
-    return {
+    const missingLocations = [pair.a, pair.b]
+      .filter((side) => !side.every((event) => event.location?.trim()))
+      .map(calendarConflictSummarySideLabel);
+    const time = new Intl.DateTimeFormat('en-US', { timeZone, timeStyle: 'short' });
+    const overlap = `${time.format(new Date(pair.overlapStart))}–${time.format(new Date(pair.overlapEnd))}`;
+    const item: BriefingListItem = {
       title: `${calendarConflictSummarySideLabel(pair.a)} overlaps ${calendarConflictSummarySideLabel(pair.b)}`,
-      detail:
-        'Open Settings → Household driving to confirm the appointments, shared availability and trip origins.',
+      detail: [
+        `${overlap}.`,
+        ...(missingLocations.length
+          ? [`Confirm the location for ${missingLocations.join(' and ')}.`]
+          : []),
+        'Review who can cover each appointment in Settings → Household driving.',
+      ].join(' '),
     };
+    return { item, events: [...pair.a, ...pair.b] };
   }
   return undefined;
 }
@@ -1540,13 +1552,14 @@ async function composeBriefing(
       timeMax: new Date(now.getTime() + OUTDOOR_FORECAST_HOURS * 3600 * 1000),
       agentId: agent.id,
     };
-    const householdAgendaPromise = deps
-      .householdAgendaReader?.({
-        timeMin: now,
-        timeMax: new Date(now.getTime() + CALENDAR_WINDOW_HOURS * 3600 * 1000),
-        agentId: agent.id,
-      })
-      .catch(() => null);
+    const readHouseholdAgenda = () =>
+      deps
+        .householdAgendaReader?.({
+          timeMin: now,
+          timeMax: new Date(now.getTime() + CALENDAR_WINDOW_HOURS * 3600 * 1000),
+          agentId: agent.id,
+        })
+        .catch(() => null);
     const outdoorCalendarPromise = deps
       .outdoorCalendarReader?.(outdoorWindow)
       .catch(() => ({ events: [], complete: false }));
@@ -1580,7 +1593,7 @@ async function composeBriefing(
       portable
         ? portable.briefing.deliveries(agent.id, now, agent.timezone)
         : briefingDeliveriesFromSql(db, agent.id, now, agent.timezone),
-      householdAgendaPromise,
+      readHouseholdAgenda(),
     ]);
     let calendar = observedCalendar;
     let calendarTrimmed = false;
@@ -1921,7 +1934,7 @@ async function composeBriefing(
     let handoff = householdOverlap
       ? await deps.householdHandoffReader?.(agent.id, agent.timezone, now).catch(() => null)
       : null;
-    const householdSetupConflict = handoff ? null : householdOverlap;
+    let householdSetupConflict = handoff ? null : householdOverlap;
     // Salience is judged against the owner's own addresses so an unanswered
     // invitation can be told from one they already accepted, and an in-house
     // organizer from an outside one.
@@ -2118,9 +2131,14 @@ async function composeBriefing(
         ? { kind: 'unavailable', reason: 'calendar_unavailable' }
         : { kind: 'quiet' };
 
-    const hasOtherNews = (securityIncidents: number, includeBirthdayReminders = true) =>
+    const hasOtherNews = (
+      securityIncidents: number,
+      includeBirthdayReminders = true,
+      calendarConflicts = result.calendarConflicts,
+    ) =>
       briefingHasNews({
         ...result,
+        calendarConflicts,
         securityIncidents,
         outdoorEvents: outdoorEventCount,
         outdoorCoverageIncomplete,
@@ -2520,7 +2538,7 @@ async function composeBriefing(
             )
           : undefined,
         householdSetupConflict
-          ? listSection('attention', 'Household driving', [householdSetupConflict])
+          ? listSection('attention', 'Household driving', [householdSetupConflict.item])
           : undefined,
         weatherSection(weatherResponseCards(ambient)[0]),
         schoolPickups.length
@@ -2795,6 +2813,13 @@ async function composeBriefing(
       }
       const refreshPickup = publishAttempt === 0 && schoolPickups.length > 0;
       if (refreshPickup) schoolPickups = await readSchoolPickups();
+      if (householdSetupConflict) {
+        const current = findHouseholdSetupConflict(await readHouseholdAgenda(), agent.timezone);
+        if (!isDeepStrictEqual(current, householdSetupConflict)) {
+          householdSetupConflict = null;
+          discardHandoff();
+        }
+      }
       if (handoff && !(await handoff.isPublicationCurrent().catch(() => false))) {
         discardHandoff();
         if (!news && !hasBriefingContent(claimedSecurity.length)) {
@@ -3137,7 +3162,17 @@ async function composeBriefing(
         : selected.length;
     if (publicationReceipt.messageId)
       result.outcome = { kind: 'delivered', messageId: publicationReceipt.messageId };
-    if (publicationReceipt.replayed || !hasOtherNews(claimedSecurity.length, false)) return result;
+    // A household coverage review belongs in the scheduled stack. An independently
+    // eligible owner item may still notify, and the approved trip has its own wake.
+    if (
+      publicationReceipt.replayed ||
+      !hasOtherNews(
+        claimedSecurity.length,
+        false,
+        morningStack ? overlaps.conflictCount : result.calendarConflicts,
+      )
+    )
+      return result;
 
     // The dashboard copy is posted; this is the buzz that makes it findable
     // without opening the app. Deliberately a deterministic headline rather

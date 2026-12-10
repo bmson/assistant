@@ -99,40 +99,41 @@ export function householdTravelReviewReader(
       );
     const endpoints = await readTrip();
     if (!endpoints) return null;
-    const events = await readEvents();
-    if (!events) return null;
-    const candidates = events.filter(
-      (event) =>
-        event.eventId &&
-        (event.calendarId !== target.calendarId || event.eventId !== target.eventId) &&
-        (!target.uid || event.iCalUID !== target.uid) &&
-        event.status === 'confirmed' &&
-        event.blocksTime === true &&
-        !event.allDay &&
-        Date.parse(event.start) < start &&
-        Date.parse(event.end) > +now,
-    );
-    const overlapping = candidates.filter((event) => Date.parse(event.end) > start);
-    const atOrigin = (location?: string) =>
-      Boolean(
-        location &&
-          [endpoints.origin.details.label, endpoints.origin.details.address].some(
-            (known) => leaveTripAddressKey(known) === leaveTripAddressKey(location),
-          ),
+    const selectConflict = (events: ReturnType<typeof householdAgendaEvents>) => {
+      if (!events) return null;
+      const candidates = events.filter(
+        (event) =>
+          event.eventId &&
+          (event.calendarId !== target.calendarId || event.eventId !== target.eventId) &&
+          (!target.uid || event.iCalUID !== target.uid) &&
+          event.status === 'confirmed' &&
+          event.blocksTime === true &&
+          !event.allDay &&
+          Date.parse(event.start) < start &&
+          Date.parse(event.end) > +now,
       );
-    const preceding = candidates.filter(
-      (event) => atOrigin(event.location) && Date.parse(event.end) <= start,
-    );
-    const event =
-      overlapping.length === 1
+      const overlapping = candidates.filter((event) => Date.parse(event.end) > start);
+      const atOrigin = (location?: string) =>
+        Boolean(
+          location &&
+            [endpoints.origin.details.label, endpoints.origin.details.address].some(
+              (known) => leaveTripAddressKey(known) === leaveTripAddressKey(location),
+            ),
+        );
+      const preceding = candidates.filter(
+        (event) => atOrigin(event.location) && Date.parse(event.end) <= start,
+      );
+      return overlapping.length === 1
         ? overlapping[0]
         : overlapping.length === 0 && slot === 'morning' && preceding.length === 1
           ? preceding[0]
           : undefined;
+    };
+    const event = selectConflict(await readEvents());
     if (!event) return null;
 
-    let minutes: number | undefined;
-    if (!overlapping.length) {
+    let travel: { driveMinutes: number; leaveBy: number } | undefined;
+    if (Date.parse(event.end) <= start) {
       if (!directions) return null;
       const route = await directions({
         origin: endpoints.origin.details.address,
@@ -147,21 +148,24 @@ export function householdTravelReviewReader(
         Date.parse(event.end) + route.durationSeconds * 1000 + LEAVE_TRIP_BUFFER_MS <= start
       )
         return null;
-      minutes = Math.ceil(route.durationSeconds / 60);
+      travel = {
+        driveMinutes: Math.ceil(route.durationSeconds / 60),
+        leaveBy: start - route.durationSeconds * 1000 - LEAVE_TRIP_BUFFER_MS,
+      };
     }
     const eventTitle =
       event.summary.replace(/\s+/g, ' ').trim().slice(0, 100) || 'Calendar commitment';
     const time = new Intl.DateTimeFormat('en-US', {
       timeZone: plan.destinationZone,
       timeStyle: 'short',
-    }).format(new Date(start));
+    });
     const title =
       slot === 'evening'
         ? 'Tomorrow’s trip overlaps another commitment'
         : 'Household conflict proposal';
-    const summary = minutes
-      ? `${eventTitle} ends too late for ${target.title} at ${time}. Allow about ${minutes} minutes to drive, plus a 10-minute buffer. Confirm who can cover each commitment.`
-      : `${eventTitle} overlaps ${target.title} at ${time} (${endpoints.destination.details.label}). Confirm who can cover each commitment.`;
+    const summary = travel
+      ? `${eventTitle} ends at ${time.format(Date.parse(event.end))}. To reach ${target.title} at ${time.format(start)}, the current drive estimate of ${travel.driveMinutes} minutes plus a 10-minute buffer calls for leaving by ${time.format(travel.leaveBy)}. Confirm coverage for the earlier commitment or adjust the appointment.`
+      : `${eventTitle} overlaps ${target.title} at ${time.format(start)} (${endpoints.destination.details.label}). ${!event.location?.trim() ? `Confirm the location for ${eventTitle} and who can cover each commitment.` : 'Confirm who can cover each commitment.'}`;
     const key = createHash('sha256')
       .update(
         JSON.stringify([
@@ -191,7 +195,7 @@ export function householdTravelReviewReader(
       async stillCurrent() {
         if (!(await readTrip())) return false;
         const current = await readEvents();
-        return Boolean(current?.some((row) => isDeepStrictEqual(row, event)) && (await readTrip()));
+        return Boolean(isDeepStrictEqual(selectConflict(current), event) && (await readTrip()));
       },
     };
   };
