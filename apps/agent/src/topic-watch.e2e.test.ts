@@ -227,15 +227,6 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
             listActive: async () => [{ token: 'synthetic-watch-device', environment: 'sandbox' }],
             invalidate: async () => {},
           },
-          admitAmbientSleepWindow: async (agentId, now) => {
-            if (agentId !== owner.id || !persistence.nudgePolicy)
-              throw new Error('Missing owner notification policy for the watch');
-            return persistence.nudgePolicy.evaluate(owner, {
-              urgency: 'ambient',
-              sleepWindowOnly: true,
-              now,
-            });
-          },
           notificationOutbox: persistence.notificationOutbox,
           admitAmbientSleepWindow: replayAmbientSleepAdmission(
             persistence.nudgePolicy,
