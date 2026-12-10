@@ -89,7 +89,7 @@ export function ApprovalRow({
   }
 
   return (
-    <div className="py-2">
+    <div id={`approval-${part.approvalId}`} className="scroll-mt-4 py-2">
       <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
         <p className="min-w-0 flex-[1_1_12rem] break-words text-sm font-medium [overflow-wrap:anywhere]">
           {part.summary}

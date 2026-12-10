@@ -20,11 +20,13 @@ import type { WeeklyCareReader } from '../workflow/executor/care-read.js';
 import {
   type EveningCalendarReader,
   type EveningSchoolCalendarReader,
+  type EveningSchoolWeekReader,
   eveningCalendarCard,
   eveningConflictCards,
   eveningSchoolClosureCard,
 } from './evening-calendar.js';
 import { eveningCareCards } from './evening-care.js';
+import type { HouseholdTravelReviewReader } from './household-travel-review.js';
 
 const COMMITMENT_READ_LIMIT = 60;
 
@@ -43,7 +45,9 @@ type EveningLookAheadDependencies = Pick<
   'executionContext' | 'ownerContext'
 > & {
   calendarReader?: EveningCalendarReader;
+  householdTravelReader?: HouseholdTravelReviewReader;
   schoolCalendarReader?: EveningSchoolCalendarReader;
+  schoolWeekReader?: EveningSchoolWeekReader;
   deliveryReader?: EveningDeliveryReader;
   composed?: {
     readSchedule: (agentId: string, name: string) => Promise<Records['schedules'] | null>;
@@ -58,6 +62,18 @@ type EveningLookAheadDependencies = Pick<
   observationFence(agentId: string): Promise<string | null>;
   publish(input: OwnerNoticeDecisionFenceInput): Promise<OwnerNoticeDecisionFenceResult>;
 };
+
+async function readEveningTravel(
+  deps: EveningLookAheadDependencies,
+  agentId: string,
+  timeZone: string,
+  now: Date,
+) {
+  const travel = await deps
+    .householdTravelReader?.({ agentId, timeZone, now, slot: 'evening' })
+    .catch(() => null);
+  return travel && (await travel.stillCurrent().catch(() => false)) ? travel.part : null;
+}
 
 async function publishComposedEvening(
   deps: EveningLookAheadDependencies,
@@ -79,8 +95,13 @@ async function publishComposedEvening(
     const calendar = await (!skipCalendar && deps.calendarReader
       ? eveningCalendarCard(deps.calendarReader, schedule, startedAt, agentId).catch(() => null)
       : null);
-    const school = await (deps.schoolCalendarReader
-      ? eveningSchoolClosureCard(deps.schoolCalendarReader, schedule, agentId).catch(() => null)
+    const school = await (deps.schoolCalendarReader && deps.schoolWeekReader
+      ? eveningSchoolClosureCard(
+          deps.schoolCalendarReader,
+          deps.schoolWeekReader,
+          schedule,
+          agentId,
+        ).catch(() => null)
       : null);
     const overlaps = await (deps.composed?.readCalendar
       ? eveningConflictCards(deps.composed.readCalendar, schedule, agentId).catch(() => [])
@@ -100,9 +121,11 @@ async function publishComposedEvening(
         details: [{ label: 'Due date', value: cutoff.iso }],
       },
     }));
+    const travelPart = await readEveningTravel(deps, agentId, schedule.timeZone, startedAt);
     const parts = [
       ...[commitment, calendar, school, mail, rain].flatMap((finding) => finding?.extraParts ?? []),
       ...overlaps,
+      ...(travelPart ? [travelPart] : []),
       ...care,
       ...deadlineCards,
     ];
@@ -223,11 +246,14 @@ export async function runEveningLookAhead(
     observations.push(input);
     return null;
   };
-  if (deps.calendarReader && !deps.composed) {
+  if ((deps.calendarReader || deps.householdTravelReader) && !deps.composed) {
     try {
       const fence = await deps.observationFence(agentId);
-      const card = await eveningCalendarCard(deps.calendarReader, schedule, now, agentId);
-      if (card)
+      const card = deps.calendarReader
+        ? await eveningCalendarCard(deps.calendarReader, schedule, now, agentId).catch(() => null)
+        : null;
+      const travelPart = await readEveningTravel(deps, agentId, schedule.timeZone, now);
+      if (card || travelPart)
         await emit({
           agentId,
           taskId: task.id,
@@ -237,7 +263,8 @@ export async function runEveningLookAhead(
           suggestionSourceRefs: [],
           requiredSuggestionSourceRefs: [],
           securityIncidents: [],
-          ...card,
+          text: EVENING_LOOK_AHEAD_LABEL,
+          extraParts: [...(card?.extraParts ?? []), ...(travelPart ? [travelPart] : [])],
         });
     } catch {
       // An unavailable provider read or write must not block the commitment pass.
@@ -333,6 +360,11 @@ export async function runEveningLookAhead(
           id: `evening-commitment:${candidate.id}:${tomorrow}`,
           category: 'commitment',
           urgencyLabel: 'Due tomorrow',
+          commitmentAction: {
+            id: candidate.id,
+            dueAt,
+            expectedUpdatedAt: candidate.updatedAt.toISOString(),
+          },
           title: truncateAtBoundary(candidate.title, 180),
           summary: truncateAtBoundary(candidate.nextAction, 240),
           dueAt,

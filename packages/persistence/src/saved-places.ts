@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const savedPlaceCategories = ['school', 'work', 'venue'] as const;
+export const savedPlaceCategories = ['school', 'work', 'venue', 'home'] as const;
 
 export const savedPlaceDetails = z
   .object({

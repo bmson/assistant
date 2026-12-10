@@ -125,6 +125,7 @@ export {
   singleInvitationAddress,
 } from './invitation-email.js';
 export * from './invitation-reminder.js';
+export * from './invitation-rsvp.js';
 export {
   type InvitationResponseCheckpoint,
   type InvitationResponseReadback,
@@ -153,6 +154,7 @@ export * from './memory-tools.js';
 export * from './migration.js';
 export * from './missions.js';
 export * from './model-routing.js';
+export * from './moment-framework.js';
 export * from './money.js';
 export * from './news-briefing.js';
 export * from './news-feedback.js';
@@ -268,6 +270,7 @@ export * from './task-discovery.js';
 export * from './task-lifecycle.js';
 export * from './task-timeline.js';
 export * from './tool-call-receipts.js';
+export * from './vehicle-service.js';
 export * from './voice-context.js';
 export * from './voice-profile.js';
 export * from './voice-purge.js';
