@@ -89,3 +89,69 @@ describe('cadence read for D10', () => {
     expect(selectWeeklyReconnects(read)).toEqual([]);
   });
 });
+
+it('uses a newer confirmed text, keeps prior source tie order, and falls back on withdrawal', () => {
+  const emailDate = mail.providerReceivedAt?.toISOString() ?? '';
+  const events = new Map([
+    [
+      person.id,
+      {
+        sourceKind: 'calendar' as const,
+        sourceRef: 'fixture-event',
+        occurredAt: '2026-11-01T17:00:00.000Z',
+      },
+    ],
+  ]);
+  const texts = (occurredAt: string) => ({
+    coverage: 'observed_only' as const,
+    unavailablePersonIds: new Set<string>(),
+    observations: new Map([
+      [person.id, { sourceKind: 'message' as const, sourceRef: 'fixture-text', occurredAt }],
+    ]),
+  });
+  const base = {
+    ...input,
+    mail: [mail],
+    encounters: {
+      coverage: 'observed_only' as const,
+      observations: events,
+      unavailablePersonIds: new Set<string>(),
+    },
+  };
+  const kind = (settings: Parameters<typeof readRelationshipCadence>[0]) =>
+    readRelationshipCadence(settings).people[0]?.lastObservedContact?.sourceKind;
+
+  expect(kind({ ...input, mail: [mail], texts: texts(emailDate) })).toBe('email');
+  expect(kind({ ...base, texts: texts('2026-11-01T17:00:00.000Z') })).toBe('calendar');
+  expect(kind({ ...base, texts: texts('2026-11-02T01:00:00.000Z') })).toBe('message');
+  expect(
+    kind({ ...base, texts: { ...texts('2026-11-02T01:00:00.000Z'), coverage: 'unavailable' } }),
+  ).toBe('calendar');
+
+  const later = {
+    ...base,
+    asOf: new Date('2026-11-12T00:00:00.000Z'),
+    texts: texts('2026-11-02T01:00:00.000Z'),
+  };
+  const roster = Array.from({ length: 4 }, (_, i) => ({
+    ...person,
+    id: `fixture-person-${i}`,
+    emails: [`person-${i}@example.test`],
+    relationshipCadence: { ...person.relationshipCadence!, sender: `person-${i}@example.test` },
+  }));
+  const sources = roster.map((row, i) => ({
+    ...mail,
+    id: row.id,
+    fromEmail: row.emails[0]!,
+    providerReceivedAt: new Date(Date.UTC(2026, 8, 1 + i)),
+  }));
+  expect(
+    selectWeeklyReconnects(
+      readRelationshipCadence({
+        ...later,
+        contacts: [...roster, person],
+        mail: [...sources, mail],
+      }),
+    ).map(({ personId }) => personId),
+  ).toEqual(roster.slice(0, 3).map(({ id }) => id));
+});

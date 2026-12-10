@@ -1,20 +1,27 @@
-import { normalizeContactName } from './contact-names.js';
+import { normalizeContactAliases, normalizeContactName } from './contact-names.js';
 import type { OwnerChatWriteOperation, OwnerChatWriteReceipt } from './owner-chat-write.js';
 
 export interface ContactAliasSnapshot {
   id: string;
   name: string;
   aliases: string[];
+  relationship: string;
   revision: string;
 }
 
-export interface ContactAliasApproval {
+export type ContactEditFields =
+  | { aliases: string[] }
+  | { newName: string }
+  | { relationship: string };
+
+export type ContactEditArgs = { subject: string } & ContactEditFields;
+
+export type ContactAliasApproval = {
   agentId: string;
   contactId: string;
   name: string;
   expectedVersion: string;
-  aliases: string[];
-}
+} & ContactEditFields;
 
 export type ContactAliasUnresolved =
   | 'ambiguous_contact'
@@ -24,12 +31,22 @@ export type ContactAliasLookup =
   | { outcome: 'found'; contact: ContactAliasSnapshot }
   | { outcome: ContactAliasUnresolved };
 export type ContactAliasEditResult =
-  | { outcome: 'updated' | 'unchanged'; contact: Omit<ContactAliasSnapshot, 'revision'> }
-  | { outcome: ContactAliasUnresolved | 'alias_collision' | 'stale_target' };
+  | {
+      outcome: 'updated' | 'unchanged';
+      contact: Omit<ContactAliasSnapshot, 'revision' | 'relationship'> & { relationship?: string };
+    }
+  | {
+      outcome:
+        | ContactAliasUnresolved
+        | 'alias_collision'
+        | 'stale_target'
+        | 'name_conflict'
+        | 'alias_limit';
+    };
 
 export interface ContactAliasChatRepository {
   findCanonical(input: { agentId: string; subject: string }): Promise<ContactAliasLookup>;
-  applyAliases(
+  applyEdit(
     input: { agentId: string; subject: string; binding: ContactAliasApproval },
     operation: OwnerChatWriteOperation,
   ): Promise<OwnerChatWriteReceipt<ContactAliasEditResult>>;
@@ -53,15 +70,78 @@ export function contactAliasCollision(
   );
 }
 
+export function contactEditFields(edits: ContactEditFields): ContactEditFields {
+  if ('aliases' in edits) return { aliases: edits.aliases };
+  if ('newName' in edits) return { newName: edits.newName };
+  return { relationship: edits.relationship };
+}
+
 export function isContactAliasApproval(value: unknown): value is ContactAliasApproval {
-  const row = value as Partial<ContactAliasApproval> | null;
-  return Boolean(
-    row &&
-      typeof row.agentId === 'string' &&
-      typeof row.contactId === 'string' &&
-      typeof row.name === 'string' &&
-      typeof row.expectedVersion === 'string' &&
-      Array.isArray(row.aliases) &&
-      row.aliases.every((entry) => typeof entry === 'string'),
+  const row = value as (Partial<ContactAliasApproval> & Record<string, unknown>) | null;
+  if (
+    !row ||
+    typeof row.agentId !== 'string' ||
+    typeof row.contactId !== 'string' ||
+    typeof row.name !== 'string' ||
+    typeof row.expectedVersion !== 'string'
+  )
+    return false;
+  return (
+    [
+      Array.isArray(row.aliases) && row.aliases.every((entry) => typeof entry === 'string'),
+      typeof row.newName === 'string',
+      typeof row.relationship === 'string',
+    ].filter(Boolean).length === 1
   );
+}
+
+type ContactEditPatch = Partial<Pick<ContactAliasSnapshot, 'name' | 'aliases' | 'relationship'>> & {
+  identityAuthority?: 'owner';
+};
+
+/** Compute a single-field edit from the revision-bound contact. Rename retains the previous name as an alias. */
+export function contactEditProjection(
+  current: Omit<ContactAliasSnapshot, 'revision'> & {
+    identityAuthority?: 'inferred' | 'owner' | null;
+  },
+  fields: ContactEditFields,
+  others: { name: string; aliases: string[] }[],
+): ContactAliasEditResult & { patch?: ContactEditPatch } {
+  const { id, name, aliases, relationship } = current;
+  if ('relationship' in fields) {
+    const contact = { id, name, aliases, relationship: fields.relationship };
+    return fields.relationship === relationship
+      ? { outcome: 'unchanged', contact }
+      : { outcome: 'updated', contact, patch: { relationship: fields.relationship } };
+  }
+  if ('aliases' in fields) {
+    if (contactAliasCollision(fields.aliases, others)) return { outcome: 'alias_collision' };
+    const contact = { id, name, aliases: fields.aliases };
+    return JSON.stringify(aliases) === JSON.stringify(fields.aliases)
+      ? { outcome: 'unchanged', contact }
+      : {
+          outcome: 'updated',
+          contact,
+          patch: { aliases: fields.aliases, identityAuthority: 'owner' },
+        };
+  }
+
+  const { newName } = fields;
+  if (contactAliasCollision([newName], others)) return { outcome: 'name_conflict' };
+  const changedName = !sameContactAliasName(name, newName);
+  if (changedName && contactAliasCollision([name], others)) return { outcome: 'alias_collision' };
+  let renamedAliases: string[];
+  try {
+    renamedAliases = normalizeContactAliases(changedName ? [...aliases, name] : aliases, newName);
+  } catch {
+    return { outcome: 'alias_limit' };
+  }
+  const contact = { id, name: newName, aliases: renamedAliases, relationship };
+  if (name === newName && current.identityAuthority === 'owner')
+    return { outcome: 'unchanged', contact };
+  return {
+    outcome: 'updated',
+    contact,
+    patch: { name: newName, aliases: renamedAliases, identityAuthority: 'owner' },
+  };
 }

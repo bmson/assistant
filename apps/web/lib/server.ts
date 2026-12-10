@@ -35,6 +35,7 @@ import {
   savedNewsSearchChoice,
   savedNewsSearchScope,
   supportedWeeklyAuditPulse,
+  syntheticTextReceiptSource,
   weeklyPulseAccountKey,
 } from '@assistant/persistence';
 import { leaveTripCalendar } from '@assistant/tools/modules/google';
@@ -158,6 +159,7 @@ import { createSchoolRhythmService } from '@assistant/application/school-rhythm'
 import {
   createPostgresSettingsPersistence,
   createSettingsFacade,
+  type SleepWindowInput,
 } from '@assistant/application/settings';
 import type { todayWindow } from '@assistant/application/today';
 import { createWeeklyCarePlanService } from '@assistant/application/weekly-care-plan';
@@ -353,6 +355,7 @@ import {
   GoogleClient,
   isVerifiedOwnedGoogleCalendar,
   readFamilyOccasionCalendar,
+  readSelectedGoogleEncounter,
   weeklyAuditCalendarOptions,
 } from '@assistant/tools/modules/google';
 import {
@@ -482,24 +485,38 @@ export async function getCallsPorts(): Promise<CallsPorts> {
 }
 
 /** Bound to the installation's direct inbox. Household and personal source connections stay separate. */
-export async function getRelationshipCadence() {
+export async function getRelationshipCadence(expectedOwnerId?: string) {
   const config = loadConfig();
+  const calendarEnabled = Boolean(googleCalendarOAuthConfig(config));
+  const textSource = syntheticTextReceiptSource({
+    environment: process.env.NODE_ENV,
+    previewEnabled: config.WEB_APP_PREVIEW_ENABLED,
+    authUrl: config.AUTH_URL,
+    secret: config.AUTH_SECRET,
+  });
   const enabled =
     config.EMAIL_INGEST_MODE === 'direct' && config.ASSISTANT_MODULES.includes('google');
   if (config.PERSISTENCE_DRIVER === 'firestore') {
-    if (validateAgentPersistenceConfig(config).length)
+    if (
+      (expectedOwnerId !== undefined && config.FIRESTORE_AGENT_ID !== expectedOwnerId) ||
+      validateAgentPersistenceConfig(config).length
+    )
       throw new Error('Relationship cadence persistence is unavailable');
     return createFirestoreRelationshipCadenceRepository(
       getFirestoreInstallationStore(),
       config.FIRESTORE_AGENT_ID,
       enabled,
+      calendarEnabled,
+      textSource,
     );
   }
   const db = getDb();
   return createPostgresRelationshipCadenceRepository(
     db,
-    await assertPostgresInstallationOwner(db),
+    await assertPostgresInstallationOwner(db, expectedOwnerId),
     enabled,
+    calendarEnabled,
+    textSource,
   );
 }
 
@@ -647,10 +664,14 @@ export async function startFirestoreGoalWork(id: string) {
 // these ports without introducing a second persistence composition boundary.
 export {
   assertPostgresInstallationOwner,
+  createPostgresEmailSyncRepository,
   createPostgresFamilyOccasionWriter,
+  createPostgresOwnerContextRepository,
   createPostgresOwnerEditorOperationRepository,
   createPostgresProfilePeopleReadRepository,
+  postgresContactFieldImport,
   postgresPrivacyObservationFence,
+  setPostgresCommitmentPerson,
 } from '@assistant/db';
 
 /** Use only the caller's already fenced leased read handle, including pool-max-one installations. */
@@ -761,6 +782,11 @@ export function getRouter(): ModelRouter {
     );
   }
   return globalCache.__assistantRouter;
+}
+
+/** Resolve model services only when an owner editor command actually needs embeddings. */
+export function getFirestoreOwnerEditorEmbedding() {
+  return getFirestoreChatApplication().ownerGraphEmbedding;
 }
 
 /** The configured, budget-guarded router for the active persistence driver. */
@@ -1232,6 +1258,17 @@ export function getWorkspace(): WorkspaceStore {
           );
   }
   return globalCache.__assistantWorkspace;
+}
+
+export async function saveOwnerSleepWindow(input: SleepWindowInput) {
+  const config = loadConfig();
+  const ownerId =
+    config.PERSISTENCE_DRIVER === 'firestore'
+      ? config.FIRESTORE_AGENT_ID
+      : (await getAgent(getDb())).id;
+  return withMobileNotificationSettings(ownerId, (settings) =>
+    settings.updateSleepWindow(ownerId, input),
+  );
 }
 
 async function withMobileNotificationSettings<T>(
@@ -2269,6 +2306,7 @@ function createFirestoreChatApplication() {
   };
   return {
     calendarDuplicateRouter: router,
+    ownerGraphEmbedding,
     recordOwnerLocationPing: async (body: unknown) => {
       const agent = await chat.resolveAgent();
       return recordOwnerLocationPingWithRepository(
@@ -2721,7 +2759,7 @@ export async function loadOwnerMemoryEditorView(
   formSessionScope: string | undefined,
 ) {
   const [
-    { readPostgresOwnerEditorIssuanceContext, readPostgresOwnerMemoryEditorSnapshot },
+    { readPostgresOwnerEditorIssuanceContext, readPostgresOwnerMemoryRemovalSnapshot },
     {
       readFirestoreOwnerEditorIssuanceContext,
       readFirestoreOwnerMemoryEditorSnapshot,
@@ -2739,7 +2777,9 @@ export async function loadOwnerMemoryEditorView(
     !config.RESTORE_REHEARSAL &&
     !(config.PERSISTENCE_DRIVER !== 'firestore' && config.POSTGRES_SOURCE_WRITES_FENCED);
   const finish = (
-    snapshot: NonNullable<Awaited<ReturnType<typeof readPostgresOwnerMemoryEditorSnapshot>>>,
+    snapshot: NonNullable<
+      Awaited<ReturnType<typeof readPostgresOwnerMemoryRemovalSnapshot>>
+    >['snapshot'],
     context: Awaited<ReturnType<typeof readPostgresOwnerEditorIssuanceContext>>,
     removalImpact?: import('@assistant/persistence').OwnerEditorMemoryRemovalImpact | null,
   ) =>
@@ -2754,10 +2794,17 @@ export async function loadOwnerMemoryEditorView(
   if (config.PERSISTENCE_DRIVER !== 'firestore')
     return withPostgresMemoryBrowseRead(async (tx) => {
       const ownerId = await assertPostgresInstallationOwner(tx);
-      const snapshot = await readPostgresOwnerMemoryEditorSnapshot(tx, ownerId, memoryId);
-      if (!snapshot) return null;
       const context = await readPostgresOwnerEditorIssuanceContext(tx, ownerId);
-      return finish(snapshot, context);
+      const removal = await readPostgresOwnerMemoryRemovalSnapshot(
+        tx,
+        ownerId,
+        memoryId,
+        enabled &&
+          Boolean(config.AUTH_SECRET) &&
+          isValidFormSessionScope(formSessionScope) &&
+          !!context,
+      );
+      return removal ? finish(removal.snapshot, context, removal.impact) : null;
     });
   if (validateAgentPersistenceConfig(config).length)
     throw new Error('Memory persistence is unavailable');
@@ -3108,6 +3155,42 @@ export async function getTodayPorts(ownerId: string) {
 }
 
 /** B2's current personal connection and Household settings are the read authority. */
+/** Owner-initiated exact read using the existing personal Calendar connection. */
+export async function getReconnectEncounterEvent(calendarId: string, eventId: string) {
+  const config = loadConfig();
+  if (!isModuleEnabled(config, 'google') && !isModuleEnabled(config, 'calendar')) return null;
+  const { repository, oauth } = googleCalendarConnectionRuntime();
+  if (!oauth) return null;
+  const ownerId =
+    config.PERSISTENCE_DRIVER === 'firestore'
+      ? config.FIRESTORE_AGENT_ID
+      : await assertPostgresInstallationOwner(getDb());
+  const checked = await readSelectedGoogleEncounter(
+    repository,
+    (connectionId, assertCurrent) =>
+      new GoogleClient({
+        clientId: '',
+        clientSecret: '',
+        refreshToken: '',
+        tokenProvider: {
+          cursorSecret: '',
+          authorizeRequest: assertCurrent,
+          accessToken: (forceRefresh, rejectedAccessToken) =>
+            getGoogleCalendarAccessToken({
+              config: oauth,
+              repository,
+              ownerId,
+              expectedConnectionId: connectionId,
+              forceRefresh,
+              rejectedAccessToken,
+            }),
+        },
+      }),
+    { ownerId, calendarId, eventId },
+  );
+  return checked.status === 'event_read' ? checked.event : null;
+}
+
 export async function getFamilyOccasionCalendarClaims(ownerId: string) {
   const { repository, oauth } = googleCalendarConnectionRuntime();
   if (!oauth) return { events: [], status: 'unavailable' } as const;
