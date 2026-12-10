@@ -168,7 +168,13 @@ struct AssistantWindowReader: UIViewRepresentable {
 
 @MainActor
 private struct GoogleHouseholdCalendarView: View {
+    private struct SharingRefresh: Equatable {
+        let connectionVersion: Int
+        let scenePhase: ScenePhase
+    }
+
     @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
     @State private var setup: GoogleHouseholdCalendarSetup?
     @State private var draft: [String: GoogleHouseholdCalendarPurpose] = [:]
     @State private var subjectDraft: [String: [String]] = [:]
@@ -178,26 +184,36 @@ private struct GoogleHouseholdCalendarView: View {
     @State private var preview: GoogleHouseholdCalendarPreview?
     @State private var notice: String?
     @State private var operation: UUID?
+    @State private var rotaCandidate: GoogleHouseholdCalendarSetup.Source?
+    @State private var confirmRota = false
+    @State private var rotaReadback: GoogleOnCallReadback?
+    @State private var loadedConnectionVersion: Int?
+    @State private var sharing: GoogleHouseholdCalendarSetup.ParticipantSharing?
+    @State private var sharingConnectionVersion: Int?
 
     var body: some View {
         AssistantSettingsList {
-            if let sharing = setup?.participantSharing {
+            if let sharing, sharingConnectionVersion == model.activityConnectionVersion {
                 Section("Other adult’s calendar sharing") {
-                    if let calendar = sharing.calendar {
-                        Text(calendar)
-                    }
-                    LabeledContent("Settings preview", value: sharing.label)
-                        .accessibilityIdentifier("household-participant-sharing-state")
-                    if let agenda = sharing.agenda {
-                        LabeledContent("Agenda", value: agenda.label)
-                    }
-                    if let briefing = sharing.briefing {
-                        LabeledContent("Scheduled briefing", value: briefing.label)
+                    if sharing.state == "unavailable" {
+                        Text("Couldn’t check sharing")
+                            .accessibilityIdentifier("household-participant-sharing-state")
+                    } else {
+                        LabeledContent("Settings preview", value: sharing.settings.readback)
+                            .accessibilityIdentifier("household-participant-sharing-state")
+                        if let agenda = sharing.agenda {
+                            LabeledContent("Agenda", value: agenda.readback)
+                                .accessibilityIdentifier("household-participant-sharing-agenda")
+                        }
+                        if let briefing = sharing.briefing {
+                            LabeledContent("Scheduled briefing", value: briefing.readback)
+                                .accessibilityIdentifier("household-participant-sharing-briefing")
+                        }
                     }
                     if let url = model.googleCalendarRequestContext()?.client.householdCalendarSharingSettingsURL {
                         Link("Manage sharing in web Settings", destination: url)
                     }
-                    Text("Only the adult who owns the calendar can choose what to share. The household owner can see shared times in the uses the adult allows.")
+                    Text("Only the adult who owns the calendar can choose what to share. Their choices apply separately to Settings preview, Agenda and Scheduled briefing.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
             }
@@ -239,14 +255,17 @@ private struct GoogleHouseholdCalendarView: View {
                             if source.canShowBusy {
                                 Text("Work · Free/busy only").tag(Optional(GoogleHouseholdCalendarPurpose.workFreeBusy))
                             }
+                            if source.purpose == .onCall {
+                                Text("On-call rota").tag(Optional(GoogleHouseholdCalendarPurpose.onCall))
+                            }
                             Text("Ignore").tag(Optional(GoogleHouseholdCalendarPurpose.ignore))
                         }
                         .pickerStyle(.menu)
                         .accessibilityIdentifier("household-calendar-source-\(source.id)")
-                        .disabled(setup.remaining == nil || operation != nil)
+                        .disabled(setup.remaining == nil || operation != nil || source.purpose == .onCall)
                         if setup.remaining != nil, let people = setup.people,
                            source.canShowDetails, let purpose = draft[source.id],
-                           purpose != .workFreeBusy, purpose != .ignore {
+                           purpose != .workFreeBusy, purpose != .ignore, purpose != .onCall {
                             attributionEditor(
                                 for: source, account: setup.accountEmail, people: people,
                                 showCalendarID: setup.calendars.filter { $0.name == source.name }.count > 1
@@ -301,6 +320,48 @@ private struct GoogleHouseholdCalendarView: View {
                 Text("Calendars selected for details show event titles from calendars owned by your Google account. Work shows busy times. Unclassified and ignored calendars stay out of this view.")
             }
 
+            if let setup, setup.onCallAvailable == true || setup.onCall != nil {
+                Section("On-call rota") {
+                    if let selected = setup.onCall {
+                        let selectedSource = setup.calendars.first(where: { $0.id == selected.id })
+                        LabeledContent("Selected calendar", value: selectedSource.map { rotaLabel($0, setup) } ?? selected.name)
+                            .accessibilityIdentifier("household-on-call-source")
+                        if selected.needsConfirmation {
+                            Text("Confirm this calendar again before checking duty.")
+                            if setup.onCallAvailable == true,
+                               let source = selectedSource, source.canSelectOnCall == true {
+                                Button("Confirm calendar…") { selectRota(source) }
+                            }
+                        } else if setup.onCallAvailable == true {
+                            Button("Check next review week") { Task { await checkRota(setup) } }
+                        }
+                        Button("Clear rota access", role: .destructive) { Task { await saveRota(nil, setup) } }
+                    } else {
+                        let sources = setup.calendars.filter { $0.canSelectOnCall == true }
+                        if sources.isEmpty {
+                            Text("Add a dedicated rota calendar you own to your connected Google account.")
+                        } else {
+                            Menu("Choose rota calendar") {
+                                ForEach(sources) { source in
+                                    Button(rotaLabel(source, setup)) { selectRota(source) }
+                                }
+                            }
+                            .disabled(setup.remaining == nil)
+                        }
+                    }
+                    if let rotaReadback {
+                        TimelineView(.periodic(from: .now, by: 5)) { timeline in
+                            if let expiry = rotaReadback.expiresAt.flatMap(rotaDate), expiry <= timeline.date {
+                                Text("Rota check expired. Check again for current duty.")
+                            } else {
+                                rotaStatus(rotaReadback)
+                            }
+                        }
+                    }
+                }
+                .disabled(operation != nil || hasChanges(setup))
+            }
+
             if let setup, setup.remaining != nil {
                 Section("Today’s household calendar") {
                     Button("Preview today") { Task { await loadPreview(setup) } }
@@ -332,20 +393,55 @@ private struct GoogleHouseholdCalendarView: View {
         }
         .navigationTitle("Household calendar")
         .assistantSubmenuChrome()
+        .alert("Allow on-call rota access?", isPresented: $confirmRota, presenting: rotaCandidate) { source in
+            Button("Allow rota access") {
+                if let setup { Task { await saveRota(source.id, setup) } }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { source in
+            if let setup {
+                Text("Allow the assistant to check duty and shift times from \(source.name) (\(source.id)) on \(setup.accountEmail ?? "your connected Google account").")
+            }
+        }
         .task(id: model.activityConnectionVersion) {
+            let version = model.activityConnectionVersion
+            guard loadedConnectionVersion != version || setup == nil else { return }
             operation = nil
             await reload()
+            if !Task.isCancelled { loadedConnectionVersion = version }
+        }
+        .task(id: SharingRefresh(connectionVersion: model.activityConnectionVersion, scenePhase: scenePhase)) {
+            guard scenePhase == .active else { return }
+            await refreshSharing()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                sharing = nil
+                rotaReadback = nil
+            }
         }
         .onDisappear {
             operation = nil
-            setup = nil
-            draft = [:]
-            subjectDraft = [:]
-            attendeeDraft = [:]
-            clearBindings = []
-            driverEdits = [:]
+            sharing = nil
             preview = nil
+            rotaReadback = nil
         }
+    }
+
+    private func refreshSharing() async {
+        guard let context = model.googleCalendarRequestContext() else {
+            sharing = nil
+            return
+        }
+        let readback: GoogleHouseholdCalendarSetup.ParticipantSharing?
+        do {
+            readback = try await context.client.googleHouseholdCalendarSharing()
+        } catch {
+            readback = .unavailable
+        }
+        guard !Task.isCancelled, model.googleCalendarConnectionIsCurrent(context) else { return }
+        sharing = readback
+        sharingConnectionVersion = context.version
     }
 
     private func usualDriverEditor(
@@ -515,11 +611,91 @@ private struct GoogleHouseholdCalendarView: View {
         attendeeDraft = [:]
         clearBindings = []
         driverEdits = [:]
+        rotaReadback = nil
+    }
+
+    private func rotaLabel(_ source: GoogleHouseholdCalendarSetup.Source, _ setup: GoogleHouseholdCalendarSetup) -> String {
+        setup.calendars.filter { $0.name == source.name }.count > 1 ? "\(source.name) · \(source.id)" : source.name
+    }
+
+    private func selectRota(_ source: GoogleHouseholdCalendarSetup.Source) {
+        rotaCandidate = source
+        confirmRota = true
+    }
+
+    private func saveRota(_ id: String?, _ setup: GoogleHouseholdCalendarSetup) async {
+        let input = GoogleOnCallCalendarSave(onCallCalendarId: id, connectionId: setup.connectionId, revision: setup.revision)
+        await perform(failure: "The rota change couldn’t be confirmed. Reload saved choices to check again.") { client in
+            let revision = try await client.saveGoogleOnCallCalendar(input)
+            let value = try await client.googleHouseholdCalendar()
+            guard value.connectionId == setup.connectionId, value.revision == revision, value.onCall?.id == id else {
+                throw URLError(.cannotParseResponse)
+            }
+            return { apply(value) }
+        }
+    }
+
+    private func checkRota(_ setup: GoogleHouseholdCalendarSetup) async {
+        var calendar = Calendar(identifier: .iso8601)
+        if let zone = model.phoneCalendarSharing.ownerTimeZone.flatMap(TimeZone.init(identifier:)) {
+            calendar.timeZone = zone
+        }
+        guard let thisWeek = calendar.dateInterval(of: .weekOfYear, for: .now),
+              let nextWeek = calendar.dateInterval(of: .weekOfYear, for: thisWeek.end) else { return }
+        rotaReadback = nil
+        await perform(failure: "Couldn’t check on-call duty.", preserveSetup: true) { client in
+            let value = try await client.googleOnCallCalendar(week: nextWeek)
+            if value.state == "ready" {
+                guard value.calendarId == setup.onCall?.id, value.revision == setup.revision,
+                      value.window?.timeMin == nextWeek.start.ISO8601Format(),
+                      value.window?.timeMax == nextWeek.end.ISO8601Format(),
+                      let expiresAt = value.expiresAt, let expiry = rotaDate(expiresAt), expiry > .now else {
+                    throw URLError(.cannotParseResponse)
+                }
+            }
+            return { if scenePhase == .active { rotaReadback = value } }
+        }
+    }
+
+    private func rotaDate(_ value: String) -> Date? {
+        (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value)) ??
+            (try? Date.ISO8601FormatStyle().parse(value))
+    }
+
+    @ViewBuilder
+    private func rotaStatus(_ result: GoogleOnCallReadback) -> some View {
+        switch result.state {
+        case "unsupported": Text("This calendar doesn’t contain a supported rota import.")
+        case "off": Text("On-call rota is off. Reload saved choices to check again.")
+        case "ready":
+            if let shifts = result.shifts, let zone = result.timeZone.flatMap(TimeZone.init(identifier:)) {
+                if shifts.isEmpty { Text("No on-call shifts in the checked week.") }
+                ForEach(shifts) { shift in
+                    if let start = rotaDate(shift.start), let end = rotaDate(shift.end) {
+                        LabeledContent(shift.duty == "primary" ? "Primary" : "Secondary", value:
+                            rotaInterval(start, end, zone: zone))
+                    }
+                }
+            }
+        default: Text("Couldn’t verify on-call duty for the checked week.")
+        }
+    }
+
+    private func rotaInterval(_ start: Date, _ end: Date, zone: TimeZone) -> String {
+        let formatter = DateIntervalFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        formatter.timeZone = zone
+        return "\(formatter.string(from: start, to: end)) · \(zone.identifier)"
     }
 
     private func reload() async {
         setup = nil
         draft = [:]
+        subjectDraft = [:]
+        attendeeDraft = [:]
+        clearBindings = []
+        driverEdits = [:]
         await perform(failure: "The calendar list is unavailable. Reload to try again.") { client in
             let value = try await client.googleHouseholdCalendar()
             return { apply(value) }
@@ -570,6 +746,7 @@ private struct GoogleHouseholdCalendarView: View {
 
     private func perform(
         failure: String,
+        preserveSetup: Bool = false,
         request: (APIClient) async throws -> (@MainActor () -> Void)
     ) async {
         guard operation == nil, let context = model.googleCalendarRequestContext() else { return }
@@ -586,8 +763,10 @@ private struct GoogleHouseholdCalendarView: View {
             apply()
         } catch {
             guard operation == id, !Task.isCancelled, model.googleCalendarConnectionIsCurrent(context) else { return }
-            setup = nil
-            draft = [:]
+            if !preserveSetup {
+                setup = nil
+                draft = [:]
+            }
             notice = failure
         }
     }
@@ -917,6 +1096,13 @@ private struct WeeklyCarePlanEditor: View {
                             if days[date]?.kind == .confirmed {
                                 hours("Confirmed camp", date: date, source: \.camp)
                                 hours("My confirmed care", date: date, source: \.ownerCare)
+                                if setup.primaryDutyPolicyEnabled == true, days[date]?.ownerCare != nil {
+                                    Toggle("Primary on-call duty blocks my care", isOn: Binding(
+                                        get: { days[date]?.primaryDutyBlocksCare == true },
+                                        set: { days[date]?.primaryDutyBlocksCare = $0 ? true : nil }
+                                    ))
+                                    .frame(minHeight: 44)
+                                }
                             }
                         }
                     }
@@ -953,7 +1139,10 @@ private struct WeeklyCarePlanEditor: View {
         VStack(alignment: .leading) {
             Toggle(label, isOn: Binding(
                 get: { days[date]?[keyPath: source] != nil },
-                set: { enabled in days[date]?[keyPath: source] = enabled ? .init() : nil }
+                set: { enabled in
+                    days[date]?[keyPath: source] = enabled ? .init() : nil
+                    if !enabled, source == \.ownerCare { days[date]?.primaryDutyBlocksCare = nil }
+                }
             ))
             if days[date]?[keyPath: source] != nil {
                 TextField("Start (HH:MM)", text: Binding(

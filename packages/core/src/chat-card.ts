@@ -1,3 +1,5 @@
+import { householdHandoffAction } from '@assistant/persistence';
+
 /**
  * The compact, cross-client reading order for runtime cards in chat.
  *
@@ -249,7 +251,9 @@ function contextualSuggestions(parts: unknown[]): unknown[] {
       ? [card]
       : [];
   });
-  const context = decisions.length === 1 && contexts.length === 1 ? contexts[0] : undefined;
+  const containsBriefing = parts.some((part) => record(record(part)?.data)?.kind === 'briefing');
+  const context =
+    !containsBriefing && decisions.length === 1 && contexts.length === 1 ? contexts[0] : undefined;
   // A bound alert has its own obligation controls. Keep the optional task
   // proposal separate so its snooze/dismiss applies only to the proposal.
   const embedded = context?.pulseMailSource ? undefined : context;
@@ -262,11 +266,23 @@ function contextualSuggestions(parts: unknown[]): unknown[] {
       !value.suggestionId.trim()
     )
       return part;
-    const actionLabel = suggestionActionLabel(String(value.proposedAction ?? ''), context);
-    if (value.actionLabel === actionLabel && (!embedded || value.contextCard === embedded))
+    const explicit = record(value.contextCard);
+    if (
+      value.proposedAction === householdHandoffAction &&
+      explicit &&
+      typeof value.actionLabel === 'string' &&
+      value.actionLabel.trim()
+    )
       return part;
+    const independent = containsBriefing && contexts.some((card) => card.id === explicit?.id);
+    const contextCard = independent ? undefined : (explicit ?? embedded);
+    const actionLabel = suggestionActionLabel(String(value.proposedAction ?? ''), context);
+    if (value.actionLabel === actionLabel && value.contextCard === contextCard) return part;
     changed = true;
-    return { ...value, actionLabel, ...(embedded ? { contextCard: embedded } : {}) };
+    const result: Record<string, unknown> = { ...value, actionLabel };
+    if (contextCard) return { ...result, contextCard };
+    delete result.contextCard;
+    return result;
   });
   return changed ? result : parts;
 }
