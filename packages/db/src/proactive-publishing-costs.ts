@@ -21,7 +21,6 @@ export function postgresBriefingCostPublications(db: Db): ReadBriefingCostPublic
             and(
               eq(conversations.agentId, agentId),
               eq(conversations.channel, 'chat'),
-              eq(conversations.trust, 'owner'),
               eq(tasks.agentId, agentId),
               eq(tasks.type, 'scheduled'),
               eq(messages.role, 'assistant'),

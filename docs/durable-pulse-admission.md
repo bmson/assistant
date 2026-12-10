@@ -160,8 +160,8 @@ no count here. Older standalone evening lanes are outside the combined cohort.
 
 A phone policy receipt can coexist with in-app delivery. Linked occurrences
 are deduplicated and grouped by quiet hours, sleep window and daily cap.
-Watchdog records link through the exact episode identity and owner-local
-policy channel. Unlinked policy receipts show reason counts with no moment
+Watchdog records link through the opaque outbox key and owner-local policy
+channel matched to an owned episode delivered in the previous 24 hours. Unlinked policy receipts show reason counts with no moment
 denominator. Transport failures and the absence of a receipt have no hold
 reason. The owner-granted weekly audit retains its own opportunity, source
 revision and missed-stage evidence.
@@ -177,7 +177,9 @@ and older publications without an exact link stay unknown. A Briefing with
 durable no-dispatch evidence can record zero model cost. The amounts exclude
 intake, phone transport and infrastructure charges.
 
-Explicit dismissal coverage remains the linked Plan needs review suggestion.
-Explicit Useful coverage remains the eligible delivered Upcoming events and
-Bills due cards. Archived tasks, protocol acknowledgements and unmarked cards
-add no positive feedback.
+Explicit dismissals cover linked Plan needs review, trip and Thanksgiving
+suggestions. Chat supports revisioned ratings on atomically linked Pulse
+alert cards, including calendar changes, mail, bills, commitments and planning
+cards. Earlier cards without a rating receipt and multi-card scheduled
+publications are outside this cohort. Archived tasks, protocol acknowledgements
+and unmarked cards add no positive feedback.
