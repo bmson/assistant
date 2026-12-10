@@ -31,3 +31,5 @@ At schema 0177 the default export still reports incomplete coverage because
 `weekly_signal_evidence` have no portable representation. Withdrawing the
 trip clears the leave-trip export guard. Use the manifest to verify the
 bundle’s coverage and eligibility for activation.
+
+When a confirmed calendar commitment at the saved origin would end too late for an approved trip, the morning review shows its end time, the estimated drive and the buffered departure time. It asks the owner to confirm coverage or change the appointment. When two confirmed household appointments overlap and a location is missing, the briefing asks for that location. A named driving handoff still depends on the separately confirmed driver, shared availability, destinations and route evidence. The review stays in the morning stack. The approved trip keeps its own leave alert.
