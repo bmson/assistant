@@ -10,6 +10,7 @@ import {
   INSTALLATION_RUNTIME_EXCLUSIONS_V2,
   INSTALLATION_RUNTIME_EXCLUSIONS_V3,
   INSTALLATION_RUNTIME_EXCLUSIONS_V4,
+  INSTALLATION_RUNTIME_EXCLUSIONS_V5,
   isOwnerEditorRuntimeCursorName,
   MIGRATION_TABLES,
   type MigrationBundle,
@@ -18,6 +19,7 @@ import {
   migrationBundleChecksum,
   migrationCoverageIsComplete,
   migrationCoverageOmittedTables,
+  migrationExclusionsWithEmptyTables,
   OWNER_EDITOR_RUNTIME_EXCLUSIONS_V1,
   type SerializedValue,
   serializeMigrationTimestamp,
@@ -662,6 +664,8 @@ describe('migration format integrity', () => {
       INSTALLATION_RUNTIME_EXCLUSIONS_V2,
       INSTALLATION_RUNTIME_EXCLUSIONS_V3,
       INSTALLATION_RUNTIME_EXCLUSIONS_V4,
+      INSTALLATION_RUNTIME_EXCLUSIONS_V5,
+      migrationExclusionsWithEmptyTables(['weekly_signal_evidence', 'news_profiles']),
     ]) {
       input.manifest.coverage.runtimeExclusions = exclusions;
       input.manifest.bundleChecksum = migrationBundleChecksum(
@@ -674,6 +678,8 @@ describe('migration format integrity', () => {
     // Rewriting the declared exclusion is also a change to the bundle identity.
     input.manifest.coverage.runtimeExclusions = INSTALLATION_RUNTIME_EXCLUSIONS_V3;
     expect(() => validate(input)).toThrow('Migration bundle checksum mismatch');
+
+    expect(() => assertSupportedMigrationTables(['derived_health'])).toThrow();
 
     const wrongTable = bundle();
     wrongTable.manifest.coverage.runtimeExclusions = {
@@ -688,6 +694,35 @@ describe('migration format integrity', () => {
       maintenanceCursorPrefixes: ['all-maintenance-cursors:'],
     } as unknown as typeof OWNER_EDITOR_RUNTIME_EXCLUSIONS_V1;
     expect(() => validate(wrongPrefix)).toThrow('runtime exclusions');
+  });
+
+  it('requires an ordered declaration of known empty tables bound to the bundle checksum', () => {
+    const input = bundle();
+    const valid = migrationExclusionsWithEmptyTables(['news_profiles', 'payroll_sources']);
+    if (valid.version !== 6) throw new Error('Expected an empty-table declaration');
+    input.manifest.coverage.runtimeExclusions = valid;
+    input.manifest.bundleChecksum = migrationBundleChecksum(
+      input.records,
+      input.manifest.formatVersion,
+      valid,
+    );
+    expect(() => validate(input)).not.toThrow();
+    for (const list of [
+      [],
+      ['messages'],
+      ['news_profiles', 'news_profiles'],
+      ['payroll_sources', 'news_profiles'],
+    ]) {
+      input.manifest.coverage.runtimeExclusions = {
+        ...valid,
+        verifiedEmptyTables: list as typeof valid.verifiedEmptyTables,
+      };
+      expect(() => validate(input)).toThrow('runtime exclusions');
+    }
+    input.manifest.coverage.runtimeExclusions = migrationExclusionsWithEmptyTables([
+      'news_profiles',
+    ]);
+    expect(() => validate(input)).toThrow(/checksum/i);
   });
 
   it('rejects legacy maintenance cursor records containing an owner editor epoch', () => {
