@@ -78,7 +78,7 @@ E7’s Open items view shows commitments explicitly linked by the owner from Ope
 
 ## Status board
 
-The D7 signed payroll import requires a separately authorized source for one account and payroll originator. The morning briefing saves a private notice for a current settled deposit when the owner has opted in.
+The D7 signed transaction import requires an owner-authorized source for one account. The morning briefing saves private notices for posted payroll from the selected originator and for settled purchases above an optional owner-set threshold. Live use requires an institution-backed signing source. [Transaction receipt contract](payroll-source.md)
 
 The D7 monthly renewal schedule starts disabled. After owner opt-in it runs at 09:00 local time on the first of each month and saves one digest of eligible source-linked items in Notifications.
 
@@ -134,7 +134,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | [local preview](d4-leave-times.md)                                           |
 | D5  | Weather impact on outdoor events                                       | 3     | M    | B6, D1     | Forecasts for outdoor events in morning and evening briefs                   |
 | D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | in review (birthday logistics, gift idea and thank-you merged)               |
-| D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | in progress (bill timing, paid bills, payroll contract)                      |
+| D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | synthetic delivery (paycheck, charges, bills, renewals)                      |
 | D8  | School: early dismissal, closures, breaks, forms                       | 3     | M    | C2, C6, C7 | Explicit Sunday and daily pickup, school forms and care gaps                 |
 | D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | in progress (rescheduled store deliveries verified)                          |
 | D10 | Weekly reconnect suggestions                                           | 4     | S    | C8         | in review (weekly delivery and saved owner decisions)                        |
