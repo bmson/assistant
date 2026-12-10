@@ -127,6 +127,9 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
         body: { data: Buffer.from(body).toString('base64url') },
         headers: [
           { name: 'From', value: from },
+          ...(headers.some(({ name }) => name.toLowerCase() === 'to')
+            ? []
+            : [{ name: 'To', value: owner.email }]),
           { name: 'Subject', value: subject },
           { name: 'Message-ID', value: `<${id}@example.test>` },
           {
@@ -162,7 +165,7 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
   };
 
   const connections: (() => Promise<unknown>)[] = [];
-  async function worker() {
+  async function worker(mode: 'direct' | 'forwarded' = 'direct', legacySecurity = false) {
     const db = local ? createDb(local.databaseUrl) : null;
     const store = originalStore
       ? new InstallationStore(
@@ -180,12 +183,30 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
         }
       : store && createFirestoreExecutionPersistence(store, owner.id, space);
     if (!persistence) throw new Error('Missing storage adapter');
+    if (legacySecurity && persistence.emailSync) {
+      const sync = persistence.emailSync;
+      const prepare = sync.prepareIngestScore.bind(sync);
+      // Exercise admission of a previously scored record without rewriting any historical mail.
+      vi.spyOn(sync, 'prepareIngestScore').mockImplementation(
+        (id, ingestId, token, score, generation, lease) =>
+          prepare(
+            id,
+            ingestId,
+            token,
+            { ...score, category: 'security', importance: 5 },
+            generation,
+            lease,
+          ),
+      );
+    }
+
     const service = {
       config: {
         ...loadConfig(),
         ...(withWatches ? { OWNER_EMAIL: giftAuthor } : {}),
         ASSISTANT_MODULES: ['google'],
-        EMAIL_INGEST_MODE: 'direct',
+        EMAIL_INGEST_MODE: mode,
+        SCHOOL_FORM_ISSUERS: ['school@example.test'],
         GMAIL_SYNC_ENABLED: 'true',
         GOOGLE_OAUTH_CLIENT_ID: '',
         GOOGLE_OAUTH_CLIENT_SECRET: '',
@@ -197,12 +218,13 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
       router: {
         object: async (_kind: string, { prompt }: { prompt: string }) => {
           const important = prompt.includes(`Subject: ${urgentSubject}\n`);
+          const security = prompt.includes('Subject: Synthetic security\n');
           return {
             ok: true,
             object: {
-              category: 'appointment',
-              actionable: important,
-              importance: important ? 4 : 3,
+              category: security ? 'security' : 'appointment',
+              actionable: important || security,
+              importance: security ? 5 : important ? 4 : 3,
               dates: [],
               reason: important ? 'Synthetic action due today' : 'Synthetic appointment',
             },
@@ -315,6 +337,14 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
               (await store!.doc('emailBookingOccurrences', id).get()).data(),
             ),
       ingest: (key: string) => persistence.emailSync?.ingestRecord(key),
+      signals: (asOf = new Date('2026-11-19T00:00:00Z')) =>
+        (db ? createPostgresSignalRepository(db) : createFirestoreSignalRepository(store!)).list({
+          agentId: owner.id,
+          asOf,
+          from: new Date('2026-11-01'),
+          to: new Date('2027-02-01'),
+        }),
+      security: (key: string) => persistence.emailSync?.securityIncidentForMessage(owner.id, key),
     };
   }
   return {
@@ -698,6 +728,307 @@ describe('C3 through the scheduled Gmail intake handler', () => {
           expect(await worker.sweep()).toMatchObject({ status: 200 });
           expect(await worker.commitment(target.id)).toEqual(settled);
           retain(`${driver}-scheduled-sent-reply.json`, { target, settled, active, closed, polls });
+        } finally {
+          await home.close();
+        }
+      },
+      90_000,
+    );
+  }
+});
+
+describe('C2 remaining supported taxonomy through scheduled Gmail intake', () => {
+  for (const driver of ['postgres', 'firestore'] as const) {
+    it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+      `reopens statements, delivery windows, appointments, school notices and security on ${driver}`,
+      async () => {
+        const home = await installation(driver);
+        const school = 'school@example.test';
+        const dkim = 'mx.google.com; dkim=pass header.d=example.test';
+        const stageSchool = (
+          body: string,
+          thread: string,
+          headers: { name: string; value: string }[] = [],
+        ) =>
+          home.stage(
+            body,
+            thread,
+            'Synthetic school notice',
+            headers,
+            ['INBOX'],
+            school,
+            undefined,
+            dkim,
+          );
+        const replyTo = (key: string) => [
+          { name: 'In-Reply-To', value: `<${key.slice(6)}@example.test>` },
+        ];
+        try {
+          let worker = await home.worker();
+          expect(await worker.sweep()).toMatchObject({ status: 200 });
+          const statement = home.stage(
+            'Statement ST-123 dated 2026-11-16 has a balance of USD 40.25.',
+            'statement',
+          );
+          home.stage(
+            [
+              'Subscription ID: SYN-123.',
+              'Statement date: 2026-11-15.',
+              'Effective date: 2027-01-01.',
+              'Your subscription will renew on January 15, 2027.',
+              'Your annual renewal price will increase from USD 12.00 to USD 15.00.',
+            ].join('\n'),
+            'renewal',
+          );
+          home.stage(
+            [
+              'Delivery DX-987 is scheduled from 2026-11-20T09:00:00-08:00 to 2026-11-20T12:00:00-08:00.',
+              'Carrier for delivery DX-987: Fixture Courier.',
+              'A signature is required for delivery DX-987.',
+            ].join('\n'),
+            'delivery',
+          );
+          const dental = home.stage(
+            'Dental appointment DE-123 is confirmed for 2026-12-03T17:00:00Z.',
+            'dental',
+          );
+          home.stage(
+            'Medical appointment MD-123 is confirmed for 2026-12-04T09:00:00-08:00.',
+            'medical',
+          );
+          home.stage(
+            'Vehicle appointment VH-123 is confirmed for 2026-12-05T10:00:00-08:00.',
+            'vehicle',
+          );
+          stageSchool(
+            'School notice SC-123: early dismissal on 2026-11-23 at 2026-11-23T13:00:00-05:00.',
+            'pickup',
+          );
+          const closure = stageSchool(
+            'School notice SC-124: school is closed on 2026-11-24.',
+            'closure',
+          );
+          stageSchool(
+            'School notice SC-125: school break from 2026-11-25 through 2026-11-27.',
+            'break',
+          );
+          stageSchool(
+            'The school art show is next week.\nThe art order form is due on 2026-11-25.',
+            'form',
+          );
+          home.stage('School notice SC-126: school is closed on 2026-11-24.', 'not-school');
+          home.stage('> Statement ST-999 dated 2026-11-16 has a balance of USD 82.25.', 'quote');
+          home.stage(
+            [
+              'Statement ST-888 dated 2026-11-16 has a balance of USD 12.25.',
+              'Statement ST-888 dated 2026-11-16 has a balance of USD 13.25.',
+            ].join('\n'),
+            'conflict',
+          );
+          home.stage(
+            'Delivery BAD-11 is scheduled from 2026-11-20T13:00:00-08:00 to 2026-11-20T12:00:00-08:00.',
+            'inverted-window',
+          );
+          const falseSecurity = home.stage(
+            'Practice is next Monday. Log in to view the flyer.',
+            'login-footer',
+            'Synthetic security',
+          );
+          const quotedSecurity = home.stage(
+            '> We detected a new sign-in to owner@example.test.',
+            'quoted-alert',
+            'Synthetic security',
+          );
+          const trueSecurity = home.stage(
+            'We detected a new sign-in to owner@example.test.',
+            'security-event',
+            'Synthetic security',
+          );
+          expect(await worker.sweep()).toMatchObject({ status: 200 });
+          expect(await worker.sweep()).toMatchObject({ status: 200 });
+          await home.stop();
+          worker = await home.worker();
+          const first = await worker.signals();
+          expect(first.filter((fact) => fact.kind === 'statement')).toMatchObject([
+            {
+              reference: 'ST-123',
+              status: 'active',
+              notice: { balanceMinor: 4025, currency: 'USD', statementDate: '2026-11-16' },
+              sourceRefs: [
+                { kind: 'email', id: (await worker.ingest(statement))?.admittedSourceId },
+              ],
+            },
+          ]);
+          expect(first.filter((fact) => fact.kind === 'delivery')).toMatchObject([
+            {
+              deliveryDate: '2026-11-20',
+              carrier: 'Fixture Courier',
+              signatureRequired: true,
+              window: {
+                startsAt: '2026-11-20T09:00:00-08:00',
+                endsAt: '2026-11-20T12:00:00-08:00',
+              },
+            },
+          ]);
+          expect(first.filter((fact) => fact.kind === 'renewal')).toMatchObject([
+            {
+              statementDate: '2026-11-15',
+              effectiveDate: '2027-01-01',
+              renewalDate: '2027-01-15',
+              previousAmountMinor: 1200,
+              newAmountMinor: 1500,
+              amountChangeMinor: 300,
+            },
+          ]);
+          const typed = first.filter((fact) => 'noticeIdentity' in fact);
+          const appointments = typed.filter((fact) => fact.kind === 'appointment');
+          expect(appointments.map(({ notice }) => notice)).toEqual(
+            expect.arrayContaining([
+              { type: 'appointment', subtype: 'medical', startsAt: '2026-12-04T09:00:00-08:00' },
+              { type: 'appointment', subtype: 'dental', startsAt: '2026-12-03T17:00:00Z' },
+              { type: 'appointment', subtype: 'vehicle', startsAt: '2026-12-05T10:00:00-08:00' },
+            ]),
+          );
+          expect(appointments).toHaveLength(3);
+          expect(
+            typed.filter((fact) => fact.kind === 'school-notice').map(({ notice }) => notice),
+          ).toEqual(
+            expect.arrayContaining([
+              {
+                type: 'school-notice',
+                subtype: 'early-dismissal',
+                startDate: '2026-11-23',
+                endDate: '2026-11-23',
+                pickupAt: '2026-11-23T13:00:00-05:00',
+              },
+              {
+                type: 'school-notice',
+                subtype: 'closure',
+                startDate: '2026-11-24',
+                endDate: '2026-11-24',
+                pickupAt: null,
+              },
+              {
+                type: 'school-notice',
+                subtype: 'break',
+                startDate: '2026-11-25',
+                endDate: '2026-11-27',
+                pickupAt: null,
+              },
+            ]),
+          );
+          expect(first.filter((fact) => fact.kind === 'school-notice')).toHaveLength(3);
+          expect(first.filter((fact) => fact.kind === 'school-form-deadline')).toMatchObject([
+            { cutoffDate: '2026-11-25' },
+          ]);
+          for (const source of [falseSecurity, quotedSecurity]) {
+            expect(await worker.ingest(source)).toMatchObject({
+              category: 'other',
+              securityEvidence: null,
+            });
+            expect(await worker.security(source)).toBeNull();
+          }
+          expect(await worker.ingest(trueSecurity)).toMatchObject({
+            category: 'security',
+            securityEvidence: {
+              eventType: 'sign_in',
+              evidenceQuote: 'We detected a new sign-in to owner@example.test.',
+            },
+          });
+          expect(await worker.security(trueSecurity)).toBeTruthy();
+
+          const corrected = home.stage(
+            'Statement ST-123 dated 2026-11-17 has a balance of USD 39.40.\n> Earlier quoted notice.',
+            'statement',
+            'Synthetic correction',
+            replyTo(statement),
+          );
+          home.stage(
+            'Statement ST-123 has been withdrawn.\n> Earlier quoted notice.',
+            'statement',
+            'Stale link',
+            replyTo(statement),
+          );
+          const change = home.stage(
+            'Dental appointment update:\nWe moved your appointment from December 3 at 9 AM to December 4 at 11 AM. Both times are Pacific. Booking reference: DE-123.\n> Earlier quoted notice.',
+            'dental',
+            'Synthetic change',
+            replyTo(dental),
+          );
+          const retracted = stageSchool(
+            'School notice SC-124 has been withdrawn.\n> Earlier quoted notice.',
+            'closure',
+            replyTo(closure),
+          );
+          stageSchool(
+            'School notice SC-124: school is closed on 2026-11-24.\n> Earlier quoted notice.',
+            'closure',
+            replyTo(closure),
+          );
+          expect(await worker.sweep()).toMatchObject({ status: 200 });
+          await home.stop();
+          worker = await home.worker('direct', true);
+          const previousScore = home.stage('Log in to see the school schedule.', 'previous-score');
+          expect(await worker.sweep()).toMatchObject({ status: 200 });
+          expect(await worker.ingest(previousScore)).toMatchObject({
+            category: 'other',
+            securityEvidence: null,
+          });
+          expect(await worker.security(previousScore)).toBeNull();
+          await home.stop();
+          worker = await home.worker('forwarded');
+          const forwarded = home.stage(
+            'We detected a new sign-in to owner@example.test.',
+            'forwarded-alert',
+            'Synthetic security',
+          );
+          home.stage(
+            'Statement ST-222 dated 2026-11-16 has a balance of USD 82.25.',
+            'forwarded-statement',
+          );
+          expect(await worker.sweep()).toMatchObject({ status: 200 });
+          expect(await worker.ingest(forwarded)).toMatchObject({
+            category: 'other',
+            securityEvidence: null,
+          });
+          expect(await worker.security(forwarded)).toBeNull();
+          await home.stop();
+          worker = await home.worker();
+          const current = await worker.signals();
+          expect(current).toHaveLength(first.length);
+          expect(
+            current.find((fact) => 'reference' in fact && fact.reference === 'ST-123'),
+          ).toMatchObject({
+            status: 'active',
+            notice: { balanceMinor: 3940 },
+            sourceRefs: [{ kind: 'email', id: (await worker.ingest(corrected))?.admittedSourceId }],
+          });
+          expect(
+            current.find((fact) => 'reference' in fact && fact.reference === 'SC-124'),
+          ).toMatchObject({
+            status: 'withdrawn',
+            sourceRefs: [{ kind: 'email', id: (await worker.ingest(retracted))?.admittedSourceId }],
+          });
+          expect(
+            current.find((fact) => 'reference' in fact && fact.reference === 'DE-123'),
+          ).toMatchObject({
+            notice: { startsAt: '2026-12-04T19:00:00.000Z' },
+            sourceRefs: [{ kind: 'email', id: (await worker.ingest(change))?.admittedSourceId }],
+          });
+          const old = await worker.signals(new Date('2026-11-18T23:00:17Z'));
+          expect(
+            old.find((fact) => 'reference' in fact && fact.reference === 'ST-123'),
+          ).toMatchObject({
+            status: 'active',
+            notice: { balanceMinor: 4025 },
+          });
+          expect(await worker.sweep()).toMatchObject({ status: 200 });
+          expect(await worker.signals()).toEqual(current);
+          retain(`${driver}-c2-supported-taxonomy.json`, {
+            current,
+            old,
+            security: await worker.security(trueSecurity),
+          });
         } finally {
           await home.close();
         }

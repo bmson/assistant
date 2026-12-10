@@ -18,6 +18,7 @@ export * from './birthday-gift-idea.js';
 export * from './briefing.js';
 export * from './budget-caps.js';
 export * from './builtin-tools.js';
+export * from './c2-mail-notice.js';
 export * from './calendar-event-match.js';
 export * from './calendar-household-day.js';
 export {

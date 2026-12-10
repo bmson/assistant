@@ -116,7 +116,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | B8  | HealthKit sleep and activity (opt-in)                                  | 4     | L    | G2         | open                                                                 |
 | B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | open                                                                 |
 | C1  | Typed `signals` store                                                  | 2     | L    | —          | anniversary reader bridge and operator admission in review           |
-| C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (including confirmed owner gift-arrival mail)              |
+| C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (typed notices and Security intake)                        |
 | C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | in progress (appointment and bounded sent-reply closure)             |
 | C4  | People cleanup                                                         | 1     | M    | —          | in review (birthday bounds; identity safeguards #1000)               |
 | C5  | Rebuild occasions                                                      | 1     | M    | C4         | in progress (family date review merged, owner check open)            |

@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import type { C2MailAdmission } from './c2-mail-notice.js';
 import type { AppendMessageInput } from './contracts.js';
 import type {
   EmailReplyScanPage,
@@ -457,6 +458,7 @@ export interface EmailAdmissionCommitInput {
   source: EmailAdmissionSource;
   finalizedIngest: NewEmailIngest;
   schoolDeadline?: SchoolDeadlineAdmission;
+  c2MailNotice?: C2MailAdmission;
   giftArrivalOwnerEmail?: string;
   invitation?: InvitationAdmission;
   trackReplyRequest?: true;
