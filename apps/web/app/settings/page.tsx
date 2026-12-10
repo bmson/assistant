@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { leaveTripSettingsView } from '@assistant/application/leave-trip';
 import { envFile, leaveTripsEnabled, loadConfig } from '@assistant/config';
+import { readyG2Activation } from '@assistant/config/g2-activation';
 import { householdCalendarProtectionEnabled } from '@assistant/config/google-calendar';
 import { headers } from 'next/headers';
 import Link from 'next/link';
@@ -24,6 +25,7 @@ import {
 import { projectStandingApprovalPolicy } from '@/lib/standing-approval-view';
 import { btn, Card, PageHeader, PageShell, SectionHeading } from '@/lib/ui';
 import { getSchoolDeadlineSetting, setSchoolDeadlineSetting } from './actions';
+import { DerivedHealthPanel } from './derived-health-panel';
 import { HomeWeatherForm } from './home-weather-form';
 import { HouseholdCalendarSharing } from './household-calendar-sharing';
 import { HouseholdHandoffPanel } from './household-handoff-panel';
@@ -196,6 +198,9 @@ export default async function SettingsPage() {
         shortNight={settings.notificationPrefs.shortNightEnabled}
         timezone={settings.agent.timezone}
       />
+      {config.G2_SELF_HOSTED_ENABLED && authMode === 'google' && readyG2Activation(config) ? (
+        <DerivedHealthPanel />
+      ) : null}
       <StandingApprovals policies={standingPolicies} />
     </PageShell>
   );

@@ -29,14 +29,13 @@ const deviceIdPattern = /^[a-f0-9]{24}$/;
 
 function g2Scope(config: Config, env: NodeJS.ProcessEnv): Scope | null {
   const directory = config.G2_ACTIVATION_DIRECTORY;
-  if (
-    env.NODE_ENV === 'production' ||
-    env.K_SERVICE ||
-    !config.G2_SYNTHETIC_SANDBOX ||
-    !directory ||
-    !isAbsolute(directory)
-  )
+  if (env.K_SERVICE || !directory || !isAbsolute(directory)) return null;
+  const selfHosted = config.G2_SELF_HOSTED_ENABLED;
+  if (selfHosted) {
+    if (config.G2_SYNTHETIC_SANDBOX || config.PERSISTENCE_DRIVER !== 'postgres') return null;
+  } else if (env.NODE_ENV === 'production' || !config.G2_SYNTHETIC_SANDBOX) {
     return null;
+  }
 
   let target: string[];
   if (config.PERSISTENCE_DRIVER === 'firestore') {
@@ -48,7 +47,7 @@ function g2Scope(config: Config, env: NodeJS.ProcessEnv): Scope | null {
   } else {
     const url = new URL(config.DATABASE_URL);
     if (
-      !loopback.has(url.hostname) ||
+      (!loopback.has(url.hostname) && !(selfHosted && url.hostname === 'db')) ||
       url.searchParams.has('host') ||
       url.searchParams.has('socket')
     )
@@ -60,7 +59,7 @@ function g2Scope(config: Config, env: NodeJS.ProcessEnv): Scope | null {
       JSON.stringify([
         config.PERSISTENCE_DRIVER,
         config.ASSISTANT_WORKSPACE_ID,
-        config.G2_SYNTHETIC_SANDBOX,
+        selfHosted ? 'self-hosted' : config.G2_SYNTHETIC_SANDBOX,
         ...target,
       ]),
     )
@@ -125,6 +124,7 @@ function readActivation(scope: Scope): Activation {
 
 export function readyG2Activation(config: Config, env = process.env): string | null {
   try {
+    if (config.RESTORE_REHEARSAL || config.ASSISTANT_RELEASE_WRITES_PAUSED) return null;
     const scope = g2Scope(config, env);
     if (!scope) return null;
     const activation = readActivation(scope);
@@ -161,7 +161,7 @@ export function hasG2DeviceEnrollment(config: Config, epoch: string, deviceId: s
 export function initializeG2Activation(config: Config, env = process.env) {
   const scope = g2Scope(config, env);
   if (!scope)
-    throw new Error('G2 requires an explicit disposable local store and authority directory');
+    throw new Error('G2 requires an opted-in local store and private authority directory');
   mkdirSync(scope.directory, { mode: 0o700 });
   writePrivateFile(
     scope.directory,
@@ -181,7 +181,7 @@ export async function recoverG2Activation<T>(
   env = process.env,
 ): Promise<T> {
   const scope = g2Scope(config, env);
-  if (!scope) throw new Error('G2 recovery requires a disposable local store');
+  if (!scope) throw new Error('G2 recovery requires an opted-in local store');
   assertPrivateDirectory(scope.directory);
   const lock = join(scope.directory, 'recovery-lock');
   mkdirSync(lock, { mode: 0o700 });
