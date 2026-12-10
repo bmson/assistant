@@ -1888,7 +1888,8 @@ async function composeBriefing(
     const ownerEmail = loadConfig().OWNER_EMAIL;
     const projectCalendar = (calendar: BriefingCalendarWindow | null) => {
       const agendaEvents = (calendar?.events ?? []).filter(
-        (event) => !(morningStack && event.allDay && /['’]s birthday$/iu.test(event.summary.trim())),
+        (event) =>
+          !(morningStack && event.allDay && /['’]s birthday$/iu.test(event.summary.trim())),
       );
       const overlaps = findConflicts(calendar?.events ?? [], agent.timezone);
       const displayOverlaps = overlaps.map((overlap) => ({

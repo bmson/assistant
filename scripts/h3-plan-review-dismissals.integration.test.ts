@@ -76,6 +76,8 @@ import {
 
 const ownerEmail = 'h3-fixture@example.test';
 const hour = 3_600_000;
+const retainedMeeting = 'Synthetic consultation';
+const withdrawnMeetings = ['Synthetic intake', 'Synthetic workshop'];
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const emulator = process.env.FIRESTORE_EMULATOR_HOST ?? '';
 const safeEmulator = /^(127\.0\.0\.1|localhost):\d+$/.test(emulator);
@@ -217,6 +219,16 @@ async function dismissInChat(input: {
     await deliveries.getByText(/Plan needs review · 3 delivered/).waitFor();
     await deliveries.getByText(/Other proactive kinds · 0 delivered · 1 record-only/).waitFor();
     await deliveries.getByText('Delivery expected today · 2 delivered').waitFor();
+    const usefulness = page.getByRole('region', { name: 'Pulse card usefulness' });
+    // A saved ranked Calendar card has no Pulse rating of its own.
+    await expect
+      .poll(() =>
+        usefulness
+          .getByRole('row', { name: /Upcoming events/ })
+          .getByRole('cell')
+          .allTextContents(),
+      )
+      .toEqual(['0', '0', '0', '—']);
     await deliveries.getByText('Scheduled checks resumed · 1 delivered · 1 record-only').waitFor();
     await deliveries.getByText('Watchdog outage · 1 delivered · 1 record-only').waitFor();
     const priorDeliveries = await deliveries.textContent();
@@ -262,6 +274,10 @@ async function dismissInChat(input: {
       .filter({ hasText: /more results?/ })
       .click();
     await firstShipment.waitFor();
+    await page.getByText(retainedMeeting, { exact: true }).first().waitFor();
+    for (const title of withdrawnMeetings) {
+      expect(await page.getByText(title, { exact: true }).count()).toBe(0);
+    }
     await page.getByText('Delivery SYN-DELIVERY-02 expected today', { exact: true }).waitFor();
     await page
       .getByText(/Scheduled checks resumed after a gap/)
@@ -332,6 +348,7 @@ async function dismissInChat(input: {
             deliveries: priorDeliveries,
             priorCost,
             cost: await cost.textContent(),
+            usefulness: await usefulness.textContent(),
             commitment: input.commitment,
             extraDeliveries: input.extraDeliveries,
           },
@@ -577,6 +594,24 @@ for (const driver of ['postgres', 'firestore'] as const) {
           softPct: 80,
         });
       }
+      const meetings = [...withdrawnMeetings, retainedMeeting].map((summary, index) => ({
+        eventId: `synthetic-meeting-${index}`,
+        calendarId: `synthetic-calendar-${index}`,
+        calendarPurpose: 'commitments' as const,
+        status: 'confirmed',
+        blocksTime: true,
+        summary,
+        start: new Date(morning.getTime() + (index + 1) * hour).toISOString(),
+        end: new Date(morning.getTime() + (index + 1.5) * hour).toISOString(),
+        calendar: 'Fixture calendar',
+        allDay: false,
+        location: 'Synthetic clinic',
+        organizer: 'clinic@example.test',
+        attendees: [`${ownerEmail} (needsAction)`],
+      }));
+      let readableMeetings = [...meetings];
+      const pendingWithdrawals = meetings.slice(0, 2).map(({ calendarId }) => calendarId);
+      const calendarReads: string[][] = [];
       const ledger = persistence.costs;
       const draft = vi.fn(async (role: string, { prompt }: { prompt: string }) => {
         expect(role).toBe('draft');
@@ -596,7 +631,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
           await ledger.record(receipt);
         }
         const options = JSON.parse(prompt) as string[];
-        const lead = required(options.find((option) => option.includes('Synthetic consultation')));
+        const lead = required(
+          options.find((option) => option.includes(required(withdrawnMeetings[0]))),
+        );
         return { ok: true, object: { lead } };
       });
       const briefing = () =>
@@ -605,35 +642,37 @@ for (const driver of ['postgres', 'firestore'] as const) {
             db: db as NonNullable<typeof db>,
             persistence,
             router: { object: draft } as unknown as Parameters<typeof runBriefing>[0]['router'],
-            calendarReader: async () => ({
-              complete: true,
-              events: [
-                {
-                  eventId: 'synthetic-h3-meeting',
-                  calendarId: 'synthetic-h3-calendar',
-                  calendarPurpose: 'commitments' as const,
-                  status: 'confirmed',
-                  blocksTime: true,
-                  summary: 'Synthetic consultation',
-                  start: new Date(morning.getTime() + 2 * hour).toISOString(),
-                  end: new Date(morning.getTime() + 3 * hour).toISOString(),
-                  calendar: 'Fixture calendar',
-                  allDay: false,
-                  location: 'Synthetic clinic',
-                  organizer: 'clinic@example.test',
-                  attendees: [`${ownerEmail} (needsAction)`],
-                },
-              ],
-            }),
+            calendarReader: async () => {
+              calendarReads.push(readableMeetings.map(({ calendarId }) => calendarId));
+              return { complete: true, events: readableMeetings };
+            },
+            heartbeat: async () => {
+              // Each composition loses a different source after reading the owner's calendars.
+              const withdrawnId = pendingWithdrawals.shift();
+              if (withdrawnId) {
+                readableMeetings = readableMeetings.filter(
+                  ({ calendarId }) => calendarId !== withdrawnId,
+                );
+              }
+            },
           },
           { agentId: owner, now: morning, taskId: briefingTask.id, trigger },
         );
       const result = await briefing();
       expect(result.outcome).toMatchObject({ kind: 'delivered' });
       expect(result.morningStackCount).toBe(3);
-      expect(result.composedFallback).toBe(false);
+      expect(result.composedFallback).toBe(true);
+      const sourceIds = meetings.map(({ calendarId }) => calendarId);
+      expect(calendarReads).toEqual([
+        sourceIds,
+        sourceIds.slice(1),
+        sourceIds.slice(1),
+        sourceIds.slice(2),
+      ]);
+      expect(pendingWithdrawals).toEqual([]);
       expect((await briefing()).outcome).toEqual(result.outcome);
       expect(draft).toHaveBeenCalledTimes(1);
+      expect(draft.mock.calls[0]?.[1].prompt).toContain(required(withdrawnMeetings[0]));
 
       const attempt = await ledger.reserve({
         source: 'model',
@@ -673,7 +712,22 @@ for (const driver of ['postgres', 'firestore'] as const) {
       const shipment = savedMessages.filter((row) => shipmentNoticeKeys(row.parts).length);
       expect(shipment).toHaveLength(1);
       const shipmentMessage = required(shipment[0]);
+      expect(result.outcome).toMatchObject({ kind: 'delivered', messageId: shipmentMessage.id });
       expect(shipmentNoticeKeys(shipmentMessage.parts).sort()).toEqual(keys.toSorted());
+      expect(shipmentMessage.parts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: 'data-card',
+            data: expect.objectContaining({
+              kind: 'proactive-alert',
+              category: 'calendar',
+              title: retainedMeeting,
+            }),
+          }),
+        ]),
+      );
+      for (const title of withdrawnMeetings)
+        expect(JSON.stringify(shipmentMessage)).not.toContain(title);
       const lastInside = new Date(shipmentMessage.createdAt.getTime() + 24 * hour - 1);
       const justOutside = new Date(shipmentMessage.createdAt.getTime() + 24 * hour + 1);
       expect((await deliveryView(lastInside)).byKind).toContainEqual({
@@ -867,6 +921,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
           taskId: briefingTask.id,
           messageId: shipmentMessage.id,
           lateReservationId: attempt.reservationId,
+          calendarReads,
+          retainedMeeting,
+          withdrawnMeetings,
         },
         shipment: {
           messageId: shipmentMessage.id,
