@@ -1992,7 +1992,7 @@ describe('runBriefing — richer inputs', () => {
             allDay: false,
             eventId: 'evt-salient',
             location: 'Skolavorduholt 1',
-            organizer: 'clinic@hospital.example',
+            organizer: 'organizer@example.test',
             attendees: ['bmson@bmson.com (needsAction)'],
           },
         ],
