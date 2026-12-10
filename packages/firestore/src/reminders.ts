@@ -86,7 +86,7 @@ export class FirestoreReminderRepository implements ReminderRepository {
     occurrenceId: string;
     lease: TaskLease;
     message: AppendMessageInput;
-  }): Promise<boolean> {
+  }): Promise<string | null> {
     if (
       input.message.taskId !== input.lease.id ||
       input.message.role !== 'assistant' ||
@@ -106,7 +106,7 @@ export class FirestoreReminderRepository implements ReminderRepository {
         this.store.doc('reminderDeliveries', key),
         this.store.doc('conversations', input.message.conversationId),
       );
-      if (!schedule?.exists || !task?.exists || !conversation?.exists) return false;
+      if (!schedule?.exists || !task?.exists || !conversation?.exists) return null;
       // Owner content must not reappear while an erasure is deleting it; the
       // task retries after the erasure completes.
       await assertPrivacyErasureInactiveInTransaction(tx, this.store, input.agentId);
@@ -125,8 +125,8 @@ export class FirestoreReminderRepository implements ReminderRepository {
         trigger?.payload?.occurrenceId !== input.occurrenceId ||
         !row.name.startsWith(REMINDER_SCHEDULE_PREFIX)
       )
-        return false;
-      if (receipt?.exists) return false;
+        return null;
+      if (receipt?.exists) return null;
       if (
         !reminderScheduleIsActive(row) ||
         lease.status !== 'running' ||
@@ -134,7 +134,7 @@ export class FirestoreReminderRepository implements ReminderRepository {
         lease.leaseToken !== input.lease.leaseToken ||
         lease.lockedUntil <= now
       )
-        return false;
+        return null;
       const message = messageRecord(input.message, messageId, now);
       tx.create(this.store.doc('messages', messageId), encodeRecord(message));
       tx.create(this.store.doc('reminderDeliveries', key), {
@@ -156,7 +156,7 @@ export class FirestoreReminderRepository implements ReminderRepository {
           : {}),
       });
       tx.update(conversation.ref, { updatedAt: now });
-      return true;
+      return messageId;
     });
   }
 }
@@ -180,7 +180,7 @@ export class FirestoreReminderDeliveryRepository implements ReminderDeliveryRepo
       throw new Error('Reminder delivery is outside the configured Firestore agent');
     const conversationId =
       input.conversationId ?? (await this.notices.notificationsConversationId());
-    const delivered = await this.reminders.deliver({
+    const messageId = await this.reminders.deliver({
       agentId: input.agentId,
       reminderId: input.reminderId,
       occurrenceId: input.occurrenceId,
@@ -194,6 +194,6 @@ export class FirestoreReminderDeliveryRepository implements ReminderDeliveryRepo
         text: input.text,
       },
     });
-    return delivered ? { delivered: true, conversationId } : { delivered: false };
+    return messageId ? { delivered: true, conversationId, messageId } : { delivered: false };
   }
 }

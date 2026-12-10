@@ -91,15 +91,18 @@ export async function restrictQaBrowserContext(
   context: BrowserContext,
   base: string,
   serverRunning = () => true,
+  allowedFormUrls?: ReadonlySet<string>,
 ) {
   await context.routeWebSocket('**/*', (socket) => socket.close());
   await context.route('**/*', async (route) => {
     try {
       const request = route.request();
+      const method = request.method();
+      const formPost = method === 'POST' && allowedFormUrls?.has(request.url());
       if (
         !serverRunning() ||
         new URL(request.url()).origin !== base ||
-        !['GET', 'HEAD'].includes(request.method())
+        (!['GET', 'HEAD'].includes(method) && !formPost)
       ) {
         await route.abort();
         return;

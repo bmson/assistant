@@ -11,6 +11,7 @@ import {
   deliverySignalId,
   deterministicMigrationCompare,
   embeddingSpaceIdentityKey,
+  INSTALLATION_RUNTIME_EXCLUSIONS_V4,
   idempotencyIdentityDigest,
   MIGRATION_TABLES,
   type MigrationBundle,
@@ -1593,6 +1594,7 @@ describe.skipIf(!enabled)('Firestore workspace migration import', () => {
     };
     try {
       const source = completeV3Bundle(target);
+      source.manifest.coverage.runtimeExclusions = INSTALLATION_RUNTIME_EXCLUSIONS_V4;
       const portableCursor: MigrationRecord = {
         table: 'maintenance_cursors',
         collection: 'maintenanceCursors',
@@ -1618,7 +1620,7 @@ describe.skipIf(!enabled)('Firestore workspace migration import', () => {
       source.manifest.bundleChecksum = migrationBundleChecksum(
         source.records,
         3,
-        OWNER_EDITOR_RUNTIME_EXCLUSIONS_V1,
+        INSTALLATION_RUNTIME_EXCLUSIONS_V4,
       );
       const sourceAgentId = source.manifest.source.agentId;
       const bytes = Buffer.from(JSON.stringify(source));
@@ -1647,6 +1649,7 @@ describe.skipIf(!enabled)('Firestore workspace migration import', () => {
         bundleChecksum: source.manifest.bundleChecksum,
       });
       expect((await store.doc('coordination', 'migration').get()).get('status')).toBe('active');
+      expect((await store.collection('leaveTrips').limit(1).get()).empty).toBe(true);
       const epochName = `owner-editor-epoch:${sourceAgentId}`;
       const epochDocument = await store.doc('maintenanceCursors', epochName).get();
       const activatedEpoch = JSON.parse(epochDocument.get('cursor')) as Record<string, unknown>;

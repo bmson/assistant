@@ -30,6 +30,23 @@ struct MoreView: View {
     /// owner leaves for Settings and downloads one.
     @State private var voiceChoices: [SpeechVoices.Candidate] = []
 
+    #if ASSISTANT_UI_TEST_FIXTURES
+    private var fixturePhoneHealthSettings: PhoneHealthSettings?
+
+    init(fixturePhoneHealthSettings: PhoneHealthSettings) {
+        self.phoneCalendarStore = nil
+        self.fixturePhoneHealthSettings = fixturePhoneHealthSettings
+    }
+    #endif
+
+    private var phoneHealthSettings: PhoneHealthSettings? {
+        #if ASSISTANT_UI_TEST_FIXTURES
+        fixturePhoneHealthSettings
+        #else
+        .live
+        #endif
+    }
+
     var body: some View {
         AssistantSettingsList {
             Section {
@@ -118,6 +135,19 @@ struct MoreView: View {
                     GoogleCalendarConnectionView()
                 } label: {
                     Label("Google Calendar", systemImage: "calendar.badge.plus")
+                }
+                if let phoneHealthSettings {
+                    NavigationLink {
+                        PhoneHealthView(
+                            timeZone: model.bootstrap.flatMap { TimeZone(identifier: $0.conversation.agentTimezone) }
+                                ?? .autoupdatingCurrent,
+                            settings: phoneHealthSettings
+                        )
+                    } label: {
+                        Label("Health summaries", systemImage: "heart.text.square")
+                    }
+                    .accessibilityIdentifier("phone-health.open")
+                    .id("phone-health.open")
                 }
                 NavigationLink {
                     PhoneCalendarsView(store: phoneCalendarStore)
@@ -1656,6 +1686,9 @@ struct NoticingHealthView: View {
                 heldCount: health?.dailyCapHeld24h,
                 editingLimit: $editingDailyLimit
             )
+            Section {
+                NavigationLink("Pulse moment kinds") { PulseKindSettingsView() }
+            }
             if let health {
                 Section {
                     if let healthy = health.healthy {
@@ -2032,5 +2065,98 @@ private struct DailyAlertLimitSection: View {
     private func apply(_ result: DailyAlertLimitSettings) {
         settings = result
         draft = result.ambientDailyCap.flatMap { $0 > 0 ? String($0) : nil } ?? ""
+    }
+}
+
+private struct PulseKindSettingsView: View {
+    @Environment(AppModel.self) private var model
+    @State private var settings: PulseKindSettings?
+    @State private var changes: [String: Bool] = [:]
+    @State private var loadFailed = false
+    @State private var saving = false
+    @State private var feedback: String?
+
+    var body: some View {
+        AssistantSettingsList {
+            if let settings {
+                Section {
+                    ForEach(settings.kinds) { kind in
+                        Toggle(kind.title, isOn: Binding(
+                            get: { changes[kind.id] ?? kind.enabled },
+                            set: { enabled in
+                                changes[kind.id] = enabled == kind.enabled ? nil : enabled
+                                feedback = nil
+                            }
+                        ))
+                        .accessibilityIdentifier("assistant.pulse-kind.\(kind.id)")
+                        .disabled(saving)
+                    }
+                } footer: {
+                    Text("Turning a kind off stops new Pulse notices in the app and their phone alerts. Existing notices remain. Security incident notices, briefs, mail arrival alerts, and recovery notices have separate rules.")
+                }
+                Section {
+                    if saving {
+                        ProgressView("Saving Pulse moment kinds")
+                    } else {
+                        Button("Save Pulse moment kinds") { Task { await save() } }
+                            .disabled(changes.isEmpty)
+                    }
+                    if let feedback {
+                        Text(feedback)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .accessibilityAddTraits(.updatesFrequently)
+                    }
+                }
+            } else if loadFailed {
+                Section {
+                    Text("Couldn’t load Pulse moment kinds.")
+                    Button("Try loading again") { Task { await load() } }
+                }
+            } else {
+                Section { ProgressView("Loading Pulse moment kinds") }
+            }
+        }
+        .navigationTitle("Pulse moment kinds")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+    }
+
+    @MainActor private func load() async {
+        loadFailed = false
+        do {
+            let result = try await model.loadPulseKinds()
+            guard !Task.isCancelled else { return }
+            settings = result
+            changes = [:]
+            feedback = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            loadFailed = true
+        }
+    }
+
+    @MainActor private func save() async {
+        guard !saving, !changes.isEmpty else { return }
+        let submitted = changes
+        saving = true
+        feedback = nil
+        defer { saving = false }
+        do {
+            let result = try await model.savePulseKinds(submitted)
+            guard submitted.allSatisfy({ id, enabled in
+                result.kinds.first(where: { $0.id == id })?.enabled == enabled
+            }) else {
+                feedback = "Save couldn’t be confirmed. Your changes are still here. Try again."
+                return
+            }
+            settings = result
+            changes = [:]
+            feedback = "Pulse moment kinds saved."
+        } catch let APIError.server(status, _) where (400..<500).contains(status) {
+            feedback = "The server rejected the change. Your changes are still here. Try again."
+        } catch {
+            feedback = "Save couldn’t be confirmed. Your changes are still here. Try again."
+        }
     }
 }

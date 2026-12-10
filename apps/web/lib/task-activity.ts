@@ -1,4 +1,10 @@
 import {
+  postgresPulseCardRatingsView,
+  postgresPulsePhoneHoldsView,
+  pulseCardRatingsView,
+  pulsePhoneHoldsView,
+} from '@assistant/application/proactive-health';
+import {
   type ActivityFilter,
   type ActivityStatus,
   archiveActivity,
@@ -13,12 +19,12 @@ import {
   getActivityStatusWithRepository,
   getActivityStatus as getPostgresActivityStatus,
   getPostgresPlanReviewDismissals,
-  getPostgresPulseDeliveries,
+  getPostgresProactivePublicationReaders,
   getTaskDetail,
   getTaskDetailWithRepository,
   listActivity,
   listActivityWithRepository,
-  pulseDeliveriesView,
+  proactivePublishingCostsView,
   raiseTaskBudget,
   raiseTaskBudgetWithRepository,
   restoreActivity,
@@ -29,6 +35,7 @@ import {
   revisePendingChecklistWithRepository,
   revokeTaskAutonomy,
   revokeTaskAutonomyWithRepository,
+  savedPulseDeliveriesView,
   type TaskDetail,
   taskActivityChecklistCancellationPolicy,
   taskActivityChecklistCorrectionPolicy,
@@ -37,8 +44,11 @@ import { loadConfig } from '@assistant/config';
 import {
   FirestoreTaskActivityCommandRepository,
   FirestoreTaskActivityRepository,
+  firestoreBriefingCostPublications,
   firestorePlanReviewDismissals,
-  firestorePulseDeliveryClaims,
+  firestorePulseCardRatings,
+  firestorePulsePhoneHoldClaims,
+  firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import type {
   ActivityArchiveScope,
@@ -215,17 +225,63 @@ export async function getActivityPlanReviewDismissals(asOf: Date) {
   }
 }
 
-export async function getActivityPulseDeliveries(asOf: Date) {
+export async function getActivityProactivePublications(asOf: Date) {
   try {
-    if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-      const { id } = await getAgentIdentity();
-      return await pulseDeliveriesView(
-        firestorePulseDeliveryClaims(getFirestoreInstallationStore()),
-        id,
-        asOf,
-      );
+    const firestore = loadConfig().PERSISTENCE_DRIVER === 'firestore';
+    const store = firestore ? getFirestoreInstallationStore() : null;
+    const {
+      id,
+      claims: readClaims,
+      briefings: readBriefings,
+    } = store
+      ? {
+          id: (await getAgentIdentity()).id,
+          claims: firestoreSavedPulseDeliveryClaims(store),
+          briefings: firestoreBriefingCostPublications(store),
+        }
+      : await getPostgresProactivePublicationReaders(getDb());
+    const [claims, briefings] = await Promise.allSettled([
+      readClaims(id, asOf),
+      readBriefings(id, asOf),
+    ]);
+    if (claims.status !== 'fulfilled') return { deliveries: null, publishingCosts: null };
+    const deliveries = await savedPulseDeliveriesView(async () => claims.value, id, asOf);
+    let publishingCosts: ReturnType<typeof proactivePublishingCostsView> | null = null;
+    try {
+      if (briefings.status === 'fulfilled')
+        publishingCosts = proactivePublishingCostsView(claims.value, briefings.value);
+    } catch {
+      // An invalid amount leaves the cost panel unavailable. Delivery is independently verified.
     }
-    return await getPostgresPulseDeliveries(getDb(), asOf);
+    return { deliveries, publishingCosts };
+  } catch {
+    return { deliveries: null, publishingCosts: null };
+  }
+}
+
+export async function getActivityPulsePhoneHolds(asOf: Date) {
+  try {
+    const { id } = await getAgentIdentity();
+    if (!id) return null;
+    return loadConfig().PERSISTENCE_DRIVER === 'firestore'
+      ? pulsePhoneHoldsView(
+          firestorePulsePhoneHoldClaims(getFirestoreInstallationStore()),
+          id,
+          asOf,
+        )
+      : postgresPulsePhoneHoldsView(getDb(), id, asOf);
+  } catch {
+    return null;
+  }
+}
+
+export async function getActivityPulseCardRatings(asOf: Date) {
+  try {
+    const { id } = await getAgentIdentity();
+    if (!id) return null;
+    return loadConfig().PERSISTENCE_DRIVER === 'firestore'
+      ? pulseCardRatingsView(firestorePulseCardRatings(getFirestoreInstallationStore()), id, asOf)
+      : postgresPulseCardRatingsView(getDb(), id, asOf);
   } catch {
     return null;
   }

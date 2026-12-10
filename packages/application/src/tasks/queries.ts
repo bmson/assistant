@@ -13,8 +13,9 @@ import {
   modelCalls,
   notChatAdmissionCancellationSql,
   ownerActivityVisibilitySql,
+  postgresBriefingCostPublications,
   postgresPlanReviewDismissals,
-  postgresPulseDeliveryClaims,
+  postgresSavedPulseDeliveryClaims,
   tasks,
   toolCalls,
 } from '@assistant/db';
@@ -39,7 +40,6 @@ import {
 import { and, asc, count, desc, eq, inArray, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import { activityProgress } from './presentation.js';
-import { pulseDeliveriesView } from './pulse-deliveries.js';
 
 export const terminalTaskStatuses = ['done', 'failed', 'cancelled'] as const;
 export type ActivityFilter = 'all' | 'needs-you' | 'working' | 'scheduled' | 'completed';
@@ -873,10 +873,10 @@ export async function getPostgresPlanReviewDismissals(db: Db, asOf: Date) {
   return postgresPlanReviewDismissals(db)(await assertPostgresInstallationOwner(db), asOf);
 }
 
-export async function getPostgresPulseDeliveries(db: Db, asOf: Date) {
-  return pulseDeliveriesView(
-    postgresPulseDeliveryClaims(db),
-    await assertPostgresInstallationOwner(db),
-    asOf,
-  );
+export async function getPostgresProactivePublicationReaders(db: Db) {
+  return {
+    id: await assertPostgresInstallationOwner(db),
+    claims: postgresSavedPulseDeliveryClaims(db),
+    briefings: postgresBriefingCostPublications(db),
+  };
 }

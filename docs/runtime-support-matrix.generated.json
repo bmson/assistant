@@ -2,16 +2,16 @@
   "format": 1,
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
-    "packages/config/src/index.ts": "bc2f7daceaaf1d679f73e5b0b279b8cf65cf9ebf9f4ac90d1c40577953349400",
-    "apps/agent/src/deps.ts": "87f91fe116517ebf0aeef4fb6b05060b9cd8f0586c5f269396b60546e2970558",
+    "packages/config/src/index.ts": "a057213eb37848f66217ba2ce5468efa4346d0a1b5143f6f418529e4eb0a66c7",
+    "apps/agent/src/deps.ts": "48a1e599c0486f4312c7455b5eff665c8dda9cf0c642d8fd34551d0af9ae4930",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "87122697c9f3f7e11558ecb4edc2100419baa8c90693571ab67b9567f927fc07",
-    "apps/web/proxy.ts": "71bc1256499b146e7c42c5a1dbc066e12412d8869f32d65f03df909197dfa797",
-    "packages/db/drizzle/meta/_journal.json": "716c280555dbc54bc2edb949a4fc3a101c6f80a67546bc9dbd5205a8d8dc3f7c",
-    "infra/gcp/release-contracts.json": "045a8a9852d84da0c9026fa077370523f42c0e7134e1ae3cbe8ea9ab53468d11"
+    "apps/web/lib/server.ts": "7943c263cdef13df5e75f63f31393310c6c4cb540e7cf2be3a904b81136f1882",
+    "apps/web/proxy.ts": "19352b5ae4a901c185e8c91af53c0c7db95e3ad5d9fa8d4b8a919af4363e88be",
+    "packages/db/drizzle/meta/_journal.json": "89d02000bec1d8b1e15ca9bd16748af2291f2af90ef5820d63bce1d374aff434",
+    "infra/gcp/release-contracts.json": "5726030513595468bda31652a04bcdfc6af46427eda1e29b2ba7fb29db1539d5"
   },
-  "latestPostgresMigration": "0152_weekly_care_plans",
-  "postgresSchemaVersion": 152,
+  "latestPostgresMigration": "0177_e7_commitment_person",
+  "postgresSchemaVersion": 177,
   "releaseContracts": {
     "agent": {
       "apiContract": 3,
@@ -20,8 +20,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 152,
-        "max": 152
+        "min": 177,
+        "max": 177
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -32,8 +32,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 152,
-        "max": 152
+        "min": 177,
+        "max": 177
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -44,8 +44,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 152,
-        "max": 152
+        "min": 177,
+        "max": 177
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -56,8 +56,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 152,
-        "max": 152
+        "min": 177,
+        "max": 177
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -68,14 +68,14 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 152,
-        "max": 152
+        "min": 177,
+        "max": 177
       },
       "currentPostgresSchemaCompatible": true
     }
   },
   "agentWebSchemaCompatible": true,
-  "webApiRouteCount": 127,
+  "webApiRouteCount": 139,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {
       "methods": ["GET"],
@@ -133,9 +133,17 @@
       "methods": ["GET", "POST"],
       "sha256": "87f466983661e3a4b9738dc12cf1d01c1482cbd7cc6416d9849193886345265b"
     },
+    "apps/web/app/api/household-mail-sharing/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "b678be071847204fa47c00ad750b04380b98e1e70a0d513d9160f71651fda9f7"
+    },
     "apps/web/app/api/import/upload/route.ts": {
       "methods": ["POST"],
       "sha256": "a46770b8145848c7e36a610f8b3f77e426ff43328c854c5a9d9bef7b5e741e2e"
+    },
+    "apps/web/app/api/internal/briefing-news/route.ts": {
+      "methods": ["POST"],
+      "sha256": "d4e995323eca3dd3848876e3ade5175992a3e2bd54816294cc0516f9e7fcfac0"
     },
     "apps/web/app/api/live/scoreboard/route.ts": {
       "methods": ["GET"],
@@ -197,6 +205,10 @@
       "methods": ["POST"],
       "sha256": "e05355b355491e52c60dece42c3d232c5aa5ceb0f06c50e4dcced622313b18da"
     },
+    "apps/web/app/api/mobile/v1/chat/delivery-notice/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "8b91d9ec5b71a8bf5ec8b60b0c24c419bf9f5917942ecaf1fc11dcb2351ad292"
+    },
     "apps/web/app/api/mobile/v1/chat/estimated-cost/decision/route.ts": {
       "methods": ["GET", "POST"],
       "sha256": "7b4818c455b518f23d94b5e689dd1ecca10ada1fdc72d625c2473d55085c6f1f"
@@ -221,13 +233,17 @@
       "methods": ["GET"],
       "sha256": "ede4a4f39d356d1d36761a9bcccaa430c487052b8b48b040fff7b9d1329985ec"
     },
+    "apps/web/app/api/mobile/v1/chats/[id]/messages/[messageId]/mail-obligation/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "857926a58d08f55fa537b732e0197af27ab2fb85d806d90733ff162c7a16226f"
+    },
     "apps/web/app/api/mobile/v1/chats/[id]/messages/[messageId]/route.ts": {
       "methods": ["POST"],
       "sha256": "c6d61aa4225beb5731bbef269f96c61fe7298344e4c104ef6ae39200ae73ed65"
     },
     "apps/web/app/api/mobile/v1/chats/[id]/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "ee5ea7ed75e36dfeac3c307e79c83be1343a53ef4464acf04b51fa9c008de40d"
+      "sha256": "c9a683c9a46ffefe6b4b61c6372f1299ac4473ac837a9cadc43066f211a2c1ad"
     },
     "apps/web/app/api/mobile/v1/chats/route.ts": {
       "methods": ["POST"],
@@ -267,7 +283,7 @@
     },
     "apps/web/app/api/mobile/v1/email-obligations/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "1a14207b341cc90da3b0e09a09d500b21dbcb505f52d30fd75b9e3119f4c168e"
+      "sha256": "e72c251a774fa06a5d74df9ca299c860b850f6efa74f3b59a9466f263b6cc8c4"
     },
     "apps/web/app/api/mobile/v1/goals/[id]/route.ts": {
       "methods": ["GET", "PATCH", "POST"],
@@ -363,7 +379,7 @@
     },
     "apps/web/app/api/mobile/v1/memory/commitments/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "4085626a7715b104b83ef0b2ccfa4c26e6337f59b82763e64f2404577deb42eb"
+      "sha256": "faaf47b2c991680df0e7a72e00c6aa2d57eef8b63b16efb45d1489a8168d18e1"
     },
     "apps/web/app/api/mobile/v1/memory/export/route.ts": {
       "methods": ["GET"],
@@ -380,6 +396,14 @@
     "apps/web/app/api/mobile/v1/memory/people/[id]/contact-birthday/route.ts": {
       "methods": ["GET", "POST"],
       "sha256": "321104322a9e1fa62d01252c4d597b1ab1457155093c028572144a4f72f87135"
+    },
+    "apps/web/app/api/mobile/v1/memory/people/[id]/contact-email/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "9ef12852a68237e485243dff088a1551c5d0e9e0442b592ece421a3050e20535"
+    },
+    "apps/web/app/api/mobile/v1/memory/people/[id]/contact-phone/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "02de784ae30cac5bfab143f2cc1606968fcc41e40924e638f9c62d91d60e56bd"
     },
     "apps/web/app/api/mobile/v1/memory/people/[id]/occasions/route.ts": {
       "methods": ["POST"],
@@ -408,6 +432,10 @@
     "apps/web/app/api/mobile/v1/packs/route.ts": {
       "methods": ["GET", "POST"],
       "sha256": "395001aa1719430440702d0394e9484ad0daad3bd4ec468cc622e1a107fc736f"
+    },
+    "apps/web/app/api/mobile/v1/payroll/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "c89d5e37c2a25e12074736a04474ade1a6cce5a94e6a65d8d6d2553fe8a5a8c8"
     },
     "apps/web/app/api/mobile/v1/people/[id]/route.ts": {
       "methods": ["GET"],
@@ -460,6 +488,10 @@
     "apps/web/app/api/mobile/v1/settings/policies/[id]/route.ts": {
       "methods": ["DELETE", "POST"],
       "sha256": "2c8cf2c551f29b3870b9bd222ebc549551e93f493f2fbc22a33fabc6c631b79c"
+    },
+    "apps/web/app/api/mobile/v1/settings/pulse-kinds/route.ts": {
+      "methods": ["GET", "PATCH"],
+      "sha256": "88439e098e52a0cc7596688ca86991ae82e692b6afef6b575107196aae799950"
     },
     "apps/web/app/api/mobile/v1/settings/quiet-hours/route.ts": {
       "methods": ["GET", "PATCH"],
@@ -556,6 +588,22 @@
     "apps/web/app/api/people/family-occasions/route.ts": {
       "methods": ["POST"],
       "sha256": "cfe29c34fd7e1bb50bd22f29751bc5c32d63616e94e234225559ca4b7243f3cf"
+    },
+    "apps/web/app/api/people/reconnect-cadence/route.ts": {
+      "methods": ["POST"],
+      "sha256": "7c7226e4d568e9d35f370c5be7fc8d9cb054c9f39cbbecfacc3f52cddbf360c1"
+    },
+    "apps/web/app/api/people/reconnect-encounter/route.ts": {
+      "methods": ["POST"],
+      "sha256": "abaca0d428bd659f16cfa0005ef13e9fee837c23dc371eee7215b92612107ec3"
+    },
+    "apps/web/app/api/people/reconnect-text-receipt/route.ts": {
+      "methods": ["POST"],
+      "sha256": "9a183414e82d89e73294f93ea45c09e016bde4c8fde42e01dd83af9146aa45d9"
+    },
+    "apps/web/app/api/people/weekly-reconnect/route.ts": {
+      "methods": ["POST"],
+      "sha256": "058f234396afb279f9ae090671259b30edc651cda8eee987564bd990fe68fc78"
     },
     "apps/web/app/api/profile/knowledge/family/route.ts": {
       "methods": ["GET", "POST"],

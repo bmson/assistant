@@ -1,8 +1,56 @@
-import { chromium } from 'playwright';
+import { agents, createDb, tasks } from '@assistant/db';
+import { and, eq } from 'drizzle-orm';
+import { chromium, type Page } from 'playwright';
 import { mobileSmokeRequest, withMobileSmokeServer } from './mobile-smoke-server.js';
+import { type AllocatedTestTarget, assertAllocatedTestDatabaseOwnership } from './test-target.js';
 import { restrictQaBrowserContext } from './visual-qa/qa-installation.js';
 
-await withMobileSmokeServer(async (baseUrl, serverRunning) => {
+async function checkActivityArchive(page: Page, baseUrl: string, target: AllocatedTestTarget) {
+  const db = createDb(target.databaseUrl, { max: 1 });
+  try {
+    await assertAllocatedTestDatabaseOwnership(db, target);
+    const [owner] = await db.select({ id: agents.id }).from(agents).limit(1);
+    if (!owner) throw new Error('The disposable Activity fixture has no owner.');
+    const title = 'Completed smoke checklist';
+    const [task] = await db
+      .insert(tasks)
+      .values({ agentId: owner.id, title, type: 'adhoc', status: 'done', trust: 'owner' })
+      .returning({ id: tasks.id });
+    if (!task) throw new Error('The disposable Activity task could not be created.');
+    const readArchiveTime = async () => {
+      const [row] = await db
+        .select({ archivedAt: tasks.archivedAt })
+        .from(tasks)
+        .where(and(eq(tasks.id, task.id), eq(tasks.agentId, owner.id)));
+      if (!row) throw new Error('The Activity fixture record is missing.');
+      return row.archivedAt;
+    };
+
+    await page.goto(`${baseUrl}/tasks`);
+    const taskLink = page.locator(`a[href="/tasks/${task.id}"]`, { hasText: title });
+    const row = page.getByRole('article').filter({ has: taskLink });
+    await row.getByRole('button', { name: 'Archive', exact: true }).click();
+    await row.waitFor({ state: 'detached' });
+    await page.getByRole('link', { name: /^Archived \(/ }).click();
+    await row.getByRole('button', { name: 'Restore', exact: true }).waitFor();
+    const archivedAt = await readArchiveTime();
+    if (!archivedAt) throw new Error('Archive did not persist on the task.');
+
+    await row.getByRole('button', { name: 'Restore', exact: true }).click();
+    await page.waitForURL(`${baseUrl}/tasks/${task.id}`);
+    await page.getByRole('heading', { name: title, exact: true }).waitFor();
+    await page.getByRole('main').getByRole('link', { name: 'Activity', exact: true }).click();
+    await row.getByRole('button', { name: 'Archive', exact: true }).waitFor();
+    if ((await readArchiveTime()) !== null) throw new Error('Restore did not persist on the task.');
+    console.log(
+      `Activity task ${task.id} was archived at ${archivedAt.toISOString()} and restored.`,
+    );
+  } finally {
+    await db.$client.end({ timeout: 5 });
+  }
+}
+
+await withMobileSmokeServer(async (baseUrl, serverRunning, target) => {
   const browserPath = process.env.SMOKE_BROWSER_PATH;
   const browser = await chromium.launch({
     headless: true,
@@ -22,7 +70,8 @@ await withMobileSmokeServer(async (baseUrl, serverRunning) => {
       new URL(rootDestination, baseUrl).href !== `${baseUrl}/settings`
     )
       throw new Error('The private smoke root did not redirect to Settings.');
-    await restrictQaBrowserContext(context, baseUrl, serverRunning);
+    const activityForms = new Set<string>();
+    await restrictQaBrowserContext(context, baseUrl, serverRunning, activityForms);
     const page = await context.newPage();
     page.on('pageerror', (error) => failures.push(error.message));
     for (const viewport of [
@@ -147,14 +196,15 @@ await withMobileSmokeServer(async (baseUrl, serverRunning) => {
           throw new Error(`Browse mutation ${method} ${path} must be rejected before dispatch`);
       }
     }
+    activityForms.add(`${baseUrl}/tasks`);
+    activityForms.add(`${baseUrl}/tasks?view=archived`);
+    await checkActivityArchive(page, baseUrl, target);
+    activityForms.clear();
     const missingTask = '00000000-0000-4000-8000-000000000098';
     for (const path of ['/tasks', `/tasks/${missingTask}`]) {
-      const result = await request(path, {
-        method: 'POST',
-        headers: { 'next-action': 'smoke-must-not-dispatch' },
-      });
+      const result = await request(path, { method: 'PATCH' });
       if (result.status() !== 410 || result.headers().location)
-        throw new Error(`Activity mutation POST ${path} must stay unavailable`);
+        throw new Error(`Unsupported Activity method PATCH ${path} must stay unavailable`);
     }
     for (const path of [
       '/tasks/not-a-task-id',
@@ -180,7 +230,7 @@ await withMobileSmokeServer(async (baseUrl, serverRunning) => {
     if (!health.ok()) throw new Error('Backend health check failed');
     if (failures.length) throw new Error(failures.join('\n'));
     console.log(
-      'Owner chat, Activity, chat history, Memory navigation, Settings, mobile access, audit filters, and browser zoom passed at three viewport sizes. Memory browse content, Activity and Memory write denials, and retired routes passed.',
+      'Owner chat, Activity, chat history, Memory navigation, Settings, mobile access, audit filters, and browser zoom passed at three viewport sizes. Activity Archive and Restore, unsupported methods, Memory browse content and retired routes passed.',
     );
   } finally {
     await browser.close();

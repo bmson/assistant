@@ -48,7 +48,10 @@ interface QualificationImages {
   images: Record<Role, string>;
 }
 
-async function readImages(path: string): Promise<QualificationImages> {
+async function readImages(
+  path: string,
+  expectedSourceSha = process.env.ASSISTANT_MEMORY_WITNESS_EXPECTED_SOURCE_SHA,
+): Promise<QualificationImages> {
   const parsed = JSON.parse(await readFile(path, 'utf8')) as Partial<QualificationImages>;
   if (!parsed.sourceSha || !/^[a-f0-9]{40}$/.test(parsed.sourceSha))
     throw new Error('Image qualification receipt has no pinned source SHA.');
@@ -56,10 +59,7 @@ async function readImages(path: string): Promise<QualificationImages> {
     throw new Error('Image qualification receipt has no embedded contract SHA-256.');
   if (parsed.imageIdBasis !== 'Docker local image configuration ID, not registry manifest digest')
     throw new Error('Image qualification receipt does not identify its local image ID basis.');
-  if (
-    process.env.ASSISTANT_MEMORY_WITNESS_EXPECTED_SOURCE_SHA &&
-    parsed.sourceSha !== process.env.ASSISTANT_MEMORY_WITNESS_EXPECTED_SOURCE_SHA
-  )
+  if (expectedSourceSha && parsed.sourceSha !== expectedSourceSha)
     throw new Error('Image qualification receipt source SHA differs from the checked-out source.');
   if (
     !parsed.images ||
@@ -541,8 +541,25 @@ export async function qualifyMemoryWitnessRoleImages(input: {
 export async function runMemoryWitnessMigrationImage(
   imageReceiptPath: string,
   databaseUrl: string,
+  predecessor?: { sourceSha: string; contractSha256: string },
 ): Promise<void> {
-  const receipt = await readImages(imageReceiptPath);
+  const receipt = await readImages(imageReceiptPath, predecessor?.sourceSha);
+  if (predecessor) {
+    const { stdout } = await exec('docker', ['image', 'inspect', receipt.images.migration], {
+      timeout: 5_000,
+      maxBuffer: 128 * 1024,
+    });
+    const [image] = JSON.parse(stdout);
+    if (
+      receipt.contractSha256 !== predecessor.contractSha256 ||
+      image?.Id !== receipt.images.migration ||
+      image.Config?.Labels?.['org.opencontainers.image.revision'] !== predecessor.sourceSha ||
+      image.Os !== 'linux' ||
+      image.Architecture !== 'amd64'
+    ) {
+      throw new Error('The predecessor migration image does not match its pinned provenance.');
+    }
+  }
   const url = new URL(databaseUrl);
   if (!['127.0.0.1', 'localhost', '::1'].includes(url.hostname.replace(/^\[|\]$/g, '')))
     throw new Error('Migration image qualification is limited to the local PostgreSQL fixture.');

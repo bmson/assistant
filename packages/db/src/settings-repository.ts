@@ -1,4 +1,9 @@
-import type { NotificationPreferenceSettings, SettingsRepository } from '@assistant/persistence';
+import {
+  mergePulseKindChanges,
+  type NotificationPreferenceSettings,
+  readDisabledPulseKinds,
+  type SettingsRepository,
+} from '@assistant/persistence';
 import { and, asc, eq, gte, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { agents, notificationPrefs, proactivePings } from './schema.js';
@@ -34,12 +39,53 @@ export function createPostgresSettingsRepository(db: Db): SettingsRepository {
         .select({
           quietStartMin: notificationPrefs.quietStartMin,
           quietEndMin: notificationPrefs.quietEndMin,
+          sleepStartMin: notificationPrefs.sleepStartMin,
+          sleepEndMin: notificationPrefs.sleepEndMin,
+          windDownEnabled: notificationPrefs.windDownEnabled,
+          shortNightEnabled: notificationPrefs.shortNightEnabled,
           ambientDailyCap: notificationPrefs.ambientDailyCap,
         })
         .from(notificationPrefs)
         .where(eq(notificationPrefs.agentId, agentId))
         .limit(1);
       return row ?? null;
+    },
+    async getDisabledPulseKinds(agentId) {
+      const [row] = await db
+        .select({ disabled: notificationPrefs.disabledPulseKinds })
+        .from(notificationPrefs)
+        .where(eq(notificationPrefs.agentId, agentId));
+      return readDisabledPulseKinds(row?.disabled);
+    },
+    async patchPulseKindPreferences(agentId, changes) {
+      return db.transaction(async (tx) => {
+        // Use the same owner lock as Pulse admission. Concurrent kind edits
+        // merge in commit order, and admission reads the resulting preference.
+        const [owner] = await tx
+          .select({ id: agents.id })
+          .from(agents)
+          .where(eq(agents.id, agentId))
+          .for('no key update');
+        if (!owner) throw new Error('Pulse kind preference owner unavailable');
+        const [row] = await tx
+          .select({ disabled: notificationPrefs.disabledPulseKinds })
+          .from(notificationPrefs)
+          .where(eq(notificationPrefs.agentId, agentId));
+        const disabledPulseKinds = mergePulseKindChanges(
+          readDisabledPulseKinds(row?.disabled),
+          changes,
+        );
+        const [saved] = await tx
+          .insert(notificationPrefs)
+          .values({ agentId, disabledPulseKinds })
+          .onConflictDoUpdate({
+            target: notificationPrefs.agentId,
+            set: { disabledPulseKinds, updatedAt: sql`now()` },
+          })
+          .returning({ disabled: notificationPrefs.disabledPulseKinds });
+        if (!saved) throw new Error('Pulse kind preference save unavailable');
+        return readDisabledPulseKinds(saved.disabled);
+      });
     },
     async countHeldPings(agentId, since) {
       const rows = await db
@@ -61,6 +107,7 @@ export function createPostgresSettingsRepository(db: Db): SettingsRepository {
     updateQuietHours: patchNotificationPrefs,
     updateDailyAlertCap: (agentId, ambientDailyCap) =>
       patchNotificationPrefs(agentId, { ambientDailyCap }),
+    updateSleepWindow: patchNotificationPrefs,
     async updateOwner(agentId, input) {
       const [updated] = await db
         .update(agents)

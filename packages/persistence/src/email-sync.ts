@@ -8,6 +8,10 @@ import type {
 } from './email-reply-commitment.js';
 import type { InvitationAdmission } from './invitation-email.js';
 import type { InvitationResponseCheckpoint, InvitationSignal } from './invitation-signal.js';
+import type {
+  PulseMailResolutionReceipt,
+  PulseMailResolutionTarget,
+} from './pulse-mail-resolution.js';
 import type { Records } from './records.js';
 import type { SchoolDeadlineAdmission } from './school-form-deadline.js';
 import type {
@@ -745,14 +749,23 @@ export interface EmailSyncRepository {
   }): Promise<boolean>;
   /** Current thread obligations only; legacy classifier-only rows stay unknown. */
   listEmailObligations(now: Date): Promise<EmailObligationRecord[]>;
+  getEmailObligation(
+    agentId: string,
+    channelMessageId: string,
+  ): Promise<EmailObligationRecord | null>;
   /** Owner decision CAS. Rejects stale source IDs and revisions. */
   decideEmailObligation(input: {
+    agentId?: string;
     channelMessageId: string;
     expectedVersion: number;
     decision: EmailObligationDecision;
     now: Date;
     snoozedUntil?: Date;
   }): Promise<boolean>;
+  resolvePulseMailObligation(
+    input: PulseMailResolutionTarget,
+    now: Date,
+  ): Promise<PulseMailResolutionReceipt | null>;
   /** Current occurrence token used to fence accepted mail-derived calendar tasks. */
   isBookingOccurrenceCurrent(input: {
     agentId: string;

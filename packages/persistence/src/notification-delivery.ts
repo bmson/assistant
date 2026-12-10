@@ -14,6 +14,53 @@ export type OwnerNoticePurpose =
   | 'watchdog-outage'
   | 'health-canary';
 
+/** Navigation identity from an admitted Pulse mail card, scoped to its publisher. */
+export interface PulseMailNotificationTarget {
+  agentId: string;
+  messageId: string;
+  resolutionVersion?: number;
+}
+
+/** Identity of the saved Pulse due occurrence, carried only for Open. */
+export interface PulseCommitmentNotificationTarget {
+  agentId: string;
+  messageId: string;
+  commitmentId: string;
+  dueAt: string;
+  expectedUpdatedAt?: string;
+}
+
+export type SavedNotificationMessageKind = 'briefing' | 'reminder' | 'topic-watch';
+
+export function isSavedNotificationMessageKind(
+  value: unknown,
+): value is SavedNotificationMessageKind {
+  return value === 'briefing' || value === 'reminder' || value === 'topic-watch';
+}
+
+/** Navigation identity returned by a committed proactive chat publication. */
+export interface SavedMessageNotificationTarget {
+  kind: SavedNotificationMessageKind;
+  agentId: string;
+  conversationId: string;
+  messageId: string;
+}
+
+export function isSavedNotificationMessageId(
+  kind: SavedNotificationMessageKind,
+  value: string,
+): boolean {
+  const id = kind === 'briefing' ? value.replace(/^briefing:/i, '') : value;
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+}
+
+/** A freshly published briefing card whose initial action version is zero. */
+export interface ShipmentNotificationTarget {
+  agentId: string;
+  messageId: string;
+  cardId: string;
+}
+
 export const HEALTH_CANARY_PUSH_TEXT = 'Assistant needs attention. Open the app to review.';
 
 export function healthCanaryDeliveryDay(key: string): string | null {

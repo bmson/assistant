@@ -1,12 +1,15 @@
 import { loadConfig } from '@assistant/config';
+import { calendarChangeDigestEnabled } from '@assistant/config/google-calendar';
 import {
   ASSISTANT_HEALTH_MONITOR_SCHEDULE,
+  CALENDAR_DIGEST_PULSE_SCHEDULE,
   CARE_LEAD_SCHEDULE,
   PROACTIVE_AWARENESS_SCHEDULE,
   RENEWAL_DIGEST_SCHEDULE,
   RENEWAL_DIGEST_TEMPLATE_KEY,
   TOMORROW_CHECK_SCHEDULE,
   WEATHER_IMPACT_EVENING_SCHEDULE,
+  WEEKLY_RECONNECT_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
 } from '@assistant/persistence';
 import { and, eq, sql } from 'drizzle-orm';
@@ -225,6 +228,7 @@ const scheduleSeed = [
   // unverifiable free text that also narrated internal task-failure telemetry
   // and a dead-end list of pending suggestions at the owner. daily-briefing is
   // the deterministic code job that replaces it in full; do not re-add this.
+  WEEKLY_RECONNECT_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
   // Phase 8: extraction and consolidation are code jobs, not model-prompted
   // tasks — the executor dispatches on taskTemplate.job. Extraction reviews
@@ -271,11 +275,13 @@ const scheduleSeed = [
   // nothing picked up, a commitment coming due — and almost always answers no.
   // Self-silencing like the briefing, and paced by its own ledger (at most one
   // an hour) on top of the owner's quiet hours and ambient cap.
-  {
-    name: 'pulse',
-    cron: '*/20 * * * *',
-    taskTemplate: { type: 'scheduled', budgetUsdLimit: '0.02', job: 'pulse.check' },
-  },
+  calendarChangeDigestEnabled(config)
+    ? CALENDAR_DIGEST_PULSE_SCHEDULE
+    : {
+        name: CALENDAR_DIGEST_PULSE_SCHEDULE.name,
+        cron: CALENDAR_DIGEST_PULSE_SCHEDULE.previousCron,
+        taskTemplate: CALENDAR_DIGEST_PULSE_SCHEDULE.taskTemplate,
+      },
   TOMORROW_CHECK_SCHEDULE,
   WEATHER_IMPACT_EVENING_SCHEDULE,
   {
@@ -391,6 +397,7 @@ for (const s of scheduleSeed) {
     .where(and(eq(schedules.agentId, agent.id), eq(schedules.name, s.name)));
   const isHealthMonitor = s.name === ASSISTANT_HEALTH_MONITOR_SCHEDULE.name;
   if (isHealthMonitor && existing?.enabled === false) continue;
+  if (s.name === CALENDAR_DIGEST_PULSE_SCHEDULE.name && existing && !existing.enabled) continue;
   const definition = { cron: s.cron, taskTemplate: { ...s.taskTemplate } };
   const seedTemplateKey =
     s.name === RENEWAL_DIGEST_SCHEDULE.name

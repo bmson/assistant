@@ -299,6 +299,60 @@ enum ChatRole: String, Codable, Sendable {
     case assistant
 }
 
+enum PulseMailCardDecision: String, Encodable {
+    case snooze, resolve, reopen
+}
+
+struct PulseMailCardChoice: Encodable {
+    let decision: PulseMailCardDecision
+    let expectedVersion: Int
+}
+
+enum PulseMailFeedbackReason: String, Codable, CaseIterable, Identifiable {
+    case alreadyKnew = "already_knew"
+    case wrongOrOutdated = "wrong_or_outdated"
+    case notRelevant = "not_relevant"
+
+    var id: Self { self }
+
+    var label: String {
+        switch self {
+        case .alreadyKnew: "Already knew"
+        case .wrongOrOutdated: "Wrong or outdated"
+        case .notRelevant: "Not relevant"
+        }
+    }
+}
+
+struct PulseMailFeedbackChoice: Encodable {
+    let reason: PulseMailFeedbackReason
+    let operationId: String
+}
+
+struct PulseMailFeedbackReceipt: Decodable {
+    let reason: PulseMailFeedbackReason
+    let operationId: String
+}
+
+struct PulseMailCardReadback: Decodable {
+    struct State: Decodable {
+        enum Status: String, Decodable { case open, snoozed, done }
+
+        let status: Status
+        let version: Int
+        let lastDecision: String?
+        let snoozedUntil: String?
+
+        func confirms(_ choice: PulseMailCardChoice) -> Bool {
+            version == choice.expectedVersion + 1 && lastDecision == choice.decision.rawValue
+        }
+    }
+
+    let state: State?
+    let feedback: PulseMailFeedbackReceipt?
+    let supportsFeedback: Bool?
+}
+
 struct MessagePart: Codable, Hashable, Sendable {
     let type: String
     var operationId: String? = nil
@@ -693,6 +747,21 @@ struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
     var createdAt: Date? {
         guard let raw = metadata?["createdAt"]?.string else { return nil }
         return ISO8601DateFormatter.assistant.date(from: raw)
+    }
+
+    func matchesNotificationCard(commitmentKey: String? = nil, shipmentCardID: String? = nil) -> Bool {
+        role == .assistant && parts.contains { part in
+            guard part.type == "data-card", case let .object(data) = part.data,
+                  data["kind"]?.string == "proactive-alert",
+                  let cardID = data["id"]?.string,
+                  let title = data["title"]?.string,
+                  !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+            if let commitmentKey {
+                return data["category"]?.string == "commitment" && cardID == commitmentKey
+            }
+            return data["category"]?.string == "email"
+                && (shipmentCardID.map { $0 == cardID } ?? (cardID.hasPrefix("mail-action:") || cardID.hasPrefix("security-incident:")))
+        }
     }
 
     /// A row the server has stored, as opposed to the echo of a turn still in
@@ -1173,6 +1242,10 @@ struct ConversationView: Codable, Sendable {
     let canArchive: Bool
     let cursor: String?
     let asyncTurn: AsyncTurn?
+    var notificationMessageOutsideWindow: Bool? = nil
+    var notificationCommitmentKey: String? = nil
+    var notificationMessageId: String? = nil
+    var notificationShipmentCardId: String? = nil
 }
 
 struct BootstrapResponse: Codable, Sendable {
@@ -2614,12 +2687,14 @@ struct PersonProfileContact: Codable, Sendable, Identifiable {
     var aliases: [String]
     var relationship: String
     let trust: String
+    var phones: [String]?
+    var emails: [String]?
     /// Opaque revision for the exact identity snapshot shown by the detail read.
     /// Missing on older servers; clients must not invent or refetch it before save.
     var identityRevision: String? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, aliases, relationship, trust, identityRevision
+        case id, name, aliases, relationship, trust, identityRevision, phones, emails
     }
 
     init(
@@ -2628,7 +2703,9 @@ struct PersonProfileContact: Codable, Sendable, Identifiable {
         aliases: [String],
         relationship: String,
         trust: String,
-        identityRevision: String? = nil
+        identityRevision: String? = nil,
+        phones: [String]? = nil,
+        emails: [String]? = nil
     ) {
         self.id = id
         self.name = name
@@ -2636,6 +2713,8 @@ struct PersonProfileContact: Codable, Sendable, Identifiable {
         self.relationship = relationship
         self.trust = trust
         self.identityRevision = identityRevision
+        self.phones = phones
+        self.emails = emails
     }
 
     init(from decoder: Decoder) throws {
@@ -2648,6 +2727,8 @@ struct PersonProfileContact: Codable, Sendable, Identifiable {
         // A malformed additive revision disables updates without making the
         // otherwise readable detail unavailable to an older/newer client.
         identityRevision = try? container.decode(String.self, forKey: .identityRevision)
+        phones = try? container.decode([String].self, forKey: .phones)
+        emails = try? container.decode([String].self, forKey: .emails)
     }
 }
 
@@ -2922,11 +3003,74 @@ struct Commitment: Codable, Sendable, Identifiable {
     var status: String
     var appointment: Bool? = nil
     var rescheduled: Bool? = nil
+    var personContactId: String? = nil
 }
 
 struct CommitmentsResponse: Codable, Sendable {
     let commitments: [Commitment]
     var closedCommitments: [Commitment]? = nil
+}
+
+struct CommitmentReminderDecision: Equatable, Sendable {
+    enum Action: String, Sendable {
+        case resolve = "resolve-reminder"
+        case snooze = "snooze-reminder"
+
+        var operationKey: String {
+            self == .snooze ? "commitmentSnoozeOperationId" : "commitmentOperationId"
+        }
+    }
+
+    let action: Action
+    let id: String
+    let dueAt: String
+    let expectedUpdatedAt: String
+    let operationId: String
+
+    var fields: [String: String] {
+        ["id": id, "dueAt": dueAt, "expectedUpdatedAt": expectedUpdatedAt, "operationId": operationId]
+    }
+}
+
+struct CommitmentReminderReceipt: Decodable, Sendable {
+    let id: String
+    let dueAt: String
+    let expectedUpdatedAt: String
+    let operationId: String
+    let status: String
+    let resolvedAt: String?
+    let snoozedUntil: String?
+
+    func matches(_ decision: CommitmentReminderDecision) -> Bool {
+        id == decision.id && dueAt == decision.dueAt && expectedUpdatedAt == decision.expectedUpdatedAt
+            && operationId == decision.operationId
+            && (decision.action == .snooze
+                ? status == "snoozed" && snoozedUntil != nil
+                : status == "resolved" && resolvedAt != nil)
+    }
+}
+
+struct PersonOpenItems: Decodable, Sendable {
+    let personId: String
+    let name: String
+    let relationship: String
+    let hasMore: Bool
+    let commitments: [Commitment]
+    let reconnect: Reconnect?
+
+    struct Reconnect: Decodable, Sendable {
+        enum State: String, Decodable, Sendable {
+            case available
+            case unavailable
+        }
+
+        struct Suggestion: Decodable, Sendable {
+            let reconnectEveryDays: Int
+        }
+
+        let state: State
+        let suggestion: Suggestion?
+    }
 }
 
 struct CommitmentMutation: Encodable, Sendable {
@@ -2935,6 +3079,8 @@ struct CommitmentMutation: Encodable, Sendable {
     var title: String? = nil
     var details: String? = nil
     var nextAction: String? = nil
+    var personId: String? = nil
+    var expectedPersonId: String? = nil
 }
 
 struct VoiceProfileMutation: Encodable, Sendable {
@@ -4354,6 +4500,30 @@ struct QuietHoursSettings: Decodable, Sendable {
     }
 }
 
+struct PulseKindSettings: Decodable, Sendable {
+    struct Kind: Decodable, Identifiable, Sendable {
+        let id: String
+        let title: String
+        let enabled: Bool
+    }
+
+    let kinds: [Kind]
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        kinds = try container.decode([Kind].self, forKey: .kinds)
+        guard !kinds.isEmpty, Set(kinds.map(\.id)).count == kinds.count else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .kinds,
+                in: container,
+                debugDescription: "Missing Pulse kinds or duplicate identifiers"
+            )
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey { case kinds }
+}
+
 struct DailyAlertLimitSettings: Decodable, Sendable {
     let timezone: TimeZone
     let ambientDailyCap: Int?
@@ -4478,5 +4648,32 @@ struct NoticingHealth: Decodable, Sendable {
     private static func observationDate(_ value: String?) -> Date? {
         guard let value else { return nil }
         return value.assistantDate ?? AssistantFormatters.internetDateTime.date(from: value)
+    }
+}
+
+struct DeliveryNoticeChoice: Encodable {
+    enum Decision: String, Encodable { case snooze, done }
+    let decision: Decision
+    let expectedVersion: Int
+    let operationId: UUID
+
+    init(decision: Decision, expectedVersion: Int, operationId: UUID = UUID()) {
+        self.decision = decision
+        self.expectedVersion = expectedVersion
+        self.operationId = operationId
+    }
+}
+
+struct DeliveryNoticeState: Decodable {
+    enum Status: String, Decodable { case active, snoozed, done, past }
+    let status: Status
+    let version: Int
+    let operationId: UUID?
+    let snoozedUntil: String?
+    let canSnooze: Bool
+    let timeZone: String
+
+    var deadline: Date? {
+        snoozedUntil.flatMap { try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse($0) }
     }
 }
