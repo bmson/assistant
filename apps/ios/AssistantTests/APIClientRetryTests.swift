@@ -413,6 +413,17 @@ final class StubURLProtocol: URLProtocol {
                 tokenOutcomes[authorization] = queued
                 return result
             }
+            // A background status read must not consume a scripted reply for another task.
+            if let url, url.path == "/api/mobile/v1/chat/status",
+               let taskID = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                   .queryItems?.first(where: { $0.name == "taskId" })?.value {
+                let key = "\(url.path)?taskId=\(taskID)"
+                if var queued = pathOutcomes[key], !queued.isEmpty {
+                    let result = queued.removeFirst()
+                    pathOutcomes[key] = queued
+                    return result
+                }
+            }
             if let path = url?.path, var queued = pathOutcomes[path], !queued.isEmpty {
                 let result = queued.removeFirst()
                 pathOutcomes[path] = queued
@@ -870,6 +881,30 @@ final class APIClientRetryTests: XCTestCase {
         super.setUp()
         testCaseID = UUID().uuidString
         StubURLProtocol.beginTestCase(testCaseID)
+    }
+
+    func testContactBirthdayLostResponseChecksOnlyTheSameOperation() async throws {
+        let person = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        let date = try XCTUnwrap(ContactBirthdayDate(components: DateComponents(month: 2, day: 29)))
+        let submission = ContactBirthdaySubmission(date: date, includeYear: false)
+        let body = Data("""
+        {"outcome":"saved","birthday":{"id":"\(submission.operationId)","contactId":"\(person)","month":2,"day":29,"year":null}}
+        """.utf8)
+        StubURLProtocol.prime([.failure(URLError(.networkConnectionLost)), .success(status: 200, body: body)])
+        let client = makeClient()
+        do {
+            _ = try await client.importContactBirthday(personId: person, submission: submission, checking: false)
+            XCTFail("Expected an uncertain write")
+        } catch APIError.transport {}
+        XCTAssertEqual(StubURLProtocol.attempts, ["POST"])
+        let result = try await client.importContactBirthday(personId: person, submission: submission, checking: true)
+        XCTAssertEqual(StubURLProtocol.attempts, ["POST", "GET"])
+        let url = try XCTUnwrap(StubURLProtocol.urls.last)
+        XCTAssertEqual(url.path, "/api/mobile/v1/memory/people/\(person)/contact-birthday")
+        XCTAssertEqual(url.query, "operationId=\(submission.operationId)")
+        XCTAssertTrue(StubURLProtocol.bodies.last?.isEmpty == true)
+        XCTAssertTrue(result.verifies(submission, personId: person))
+        XCTAssertFalse(result.verifies(submission, personId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"))
     }
 
     func testPersonAgendaBindsTheSamePersonAndAnchorAcrossReads() async throws {
@@ -4183,6 +4218,37 @@ final class APIClientRetryTests: XCTestCase {
                        "A new server must bootstrap without advertising the previous encrypted session")
     }
 
+    func testConfirmedPersonOccasionsReadsSelectedPersonOnReopen() async throws {
+        let siblingID = "7a20b04c-c40f-4f4e-98fc-0130dedc4301"
+        let cousinID = "7a20b04c-c40f-4f4e-98fc-0130dedc4302"
+        func body(_ id: String, occasions: String) -> Data {
+            Data("""
+            {"personId":"\(id)","name":"Alex Rivera","relationship":"Sibling","occasions":\(occasions)}
+            """.utf8)
+        }
+        let birthday = #"[{"id":"birthday","kind":"birthday","label":"Birthday","month":2,"day":29,"year":null}]"#
+        StubURLProtocol.prime([
+            .success(status: 200, body: body(siblingID, occasions: birthday)),
+            .success(status: 200, body: body(siblingID, occasions: "[]")),
+            .success(status: 200, body: body(cousinID, occasions: birthday)),
+        ])
+        let client = makeClient()
+        let first = try await client.confirmedPersonOccasions(id: siblingID)
+        XCTAssertEqual(first.occasions.first?.day, 29)
+        XCTAssertNil(first.occasions.first?.year)
+        let reopened = try await client.confirmedPersonOccasions(id: siblingID)
+        XCTAssertTrue(reopened.occasions.isEmpty)
+        do {
+            _ = try await client.confirmedPersonOccasions(id: siblingID)
+            XCTFail("The client accepted occasions for a different person")
+        } catch APIError.invalidResponse {}
+        XCTAssertEqual(StubURLProtocol.attempts, ["GET", "GET", "GET"])
+        for url in StubURLProtocol.urls {
+            XCTAssertEqual(url.path, "/api/mobile/v1/memory/people/\(siblingID)")
+            XCTAssertEqual(url.query, "view=occasions")
+        }
+    }
+
     private func makeClient(clientID: String? = nil, token: String = "t") -> APIClient {
         makeClient(clientID: clientID, token: token, requestScopeID: testCaseID).client
     }
@@ -4968,13 +5034,41 @@ extension APIClientRetryTests {
         let coordinator = PhoneCalendarSharingCoordinator(source: PhoneCalendarSharingFixtureSource(), recordStore: PhoneCalendarSharingMemoryRecordStore())
         let client = makeClient()
         await coordinator.refresh(client: client, expectedOwnerID: "owner-1", publishIfEnabled: false)
+        let reviewed = try XCTUnwrap(coordinator.replacementBaseline)
         await coordinator.enable(client: client, expectedOwnerID: "owner-1", command: "replace", selectedCalendars: [
             .init(id: "work", name: "Work", purpose: .commitments, timeZone: nil)
-        ])
+        ], replacementBaseline: reviewed)
         XCTAssertTrue(coordinator.requiresReplace)
-        XCTAssertTrue(coordinator.errorMessage?.contains("active from another iPhone") == true)
+        XCTAssertTrue(coordinator.errorMessage?.contains("changed on the server") == true)
         XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET", "POST"], "A rejected replacement cannot upload a snapshot")
         XCTAssertFalse(coordinator.statusMessage?.contains("up to date") == true)
+    }
+
+    @MainActor
+    func testReplacementReviewCannotUseANewerObservedGeneration() async throws {
+        let coordinator = PhoneCalendarSharingCoordinator(
+            source: PhoneCalendarSharingFixtureSource(), recordStore: PhoneCalendarSharingMemoryRecordStore()
+        )
+        let client = makeClient()
+        let calendar = SharedPhoneCalendar(id: "work", name: "Work", purpose: .commitments, timeZone: nil)
+        StubURLProtocol.prime([], paths: [
+            "/api/mobile/v1/calendars": [
+                .success(status: 200, body: try phoneCalendarRead(
+                    phoneCalendarState(publisher: "old-phone", generation: 4, enabled: true, calendars: [calendar])
+                )),
+                .success(status: 200, body: try phoneCalendarRead(
+                    phoneCalendarState(publisher: "old-phone", generation: 5, enabled: true, calendars: [calendar])
+                ))
+            ]
+        ])
+        await coordinator.refresh(client: client, expectedOwnerID: "owner-1", publishIfEnabled: false)
+        let reviewed = try XCTUnwrap(coordinator.replacementBaseline)
+        await coordinator.refresh(client: client, expectedOwnerID: "owner-1", publishIfEnabled: false)
+        await coordinator.enable(client: client, expectedOwnerID: "owner-1", command: "replace",
+                                 selectedCalendars: [calendar], replacementBaseline: reviewed)
+        XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET", "GET"])
+        XCTAssertEqual(coordinator.replacementBaseline?.generation, 5)
+        XCTAssertTrue(coordinator.errorMessage?.contains("review replacement again") == true)
     }
 
     @MainActor
@@ -6160,8 +6254,8 @@ extension APIClientRetryTests {
         StubURLProtocol.prime([], paths: [
             "/api/mobile/v1/chat": [.taskStream(body: Data("data: [DONE]\n\n".utf8), taskId: first),
                                     .taskStream(body: Data("data: [DONE]\n\n".utf8), taskId: second)],
-            path: [.held(status: 200, body: try replyFinalFixture(taskID: first)),
-                   .success(status: 200, body: try replyFinalFixture(taskID: second))],
+            "\(path)?taskId=\(first)": [.held(status: 200, body: try replyFinalFixture(taskID: first))],
+            "\(path)?taskId=\(second)": [.success(status: 200, body: try replyFinalFixture(taskID: second))],
         ])
         defer { StubURLProtocol.retireHeldResponse(path: path, testCaseID: testCaseID) }
         model.send("Synthetic request A")
@@ -6657,9 +6751,8 @@ extension APIClientRetryTests {
                 .success(status: 400, body: Data(#"{"error":"Synthetic known rejection"}"#.utf8)),
                 .taskStream(body: Data("data: [DONE]\n\n".utf8), taskId: firstTask),
             ],
-            statusPath: [
-                .success(status: 200, body: try replyProgressFixture()),
-                .success(status: 200, body: try replyFinalFixture(taskID: firstTask)),
+            "\(statusPath)?taskId=\(firstTask)": [
+                .held(status: 200, body: try replyFinalFixture(taskID: firstTask)),
             ],
             "/api/mobile/v1/bootstrap": [
                 .success(status: 200, body: try notificationBootstrap(owner: "replacement-failure-owner")),
@@ -6667,7 +6760,10 @@ extension APIClientRetryTests {
             "/api/mobile/v1/overview": [.success(status: 401, body: Data())],
             "/api/mobile/v1/workspace": [.success(status: 401, body: Data())],
         ])
-        defer { surfaces.releaseAllFinishes() }
+        defer {
+            StubURLProtocol.retireHeldResponse(path: statusPath, testCaseID: testCaseID)
+            surfaces.releaseAllFinishes()
+        }
 
         func chatPosts() -> Int { StubURLProtocol.urls.filter { $0.path == chatPath }.count }
         func diagnostics() -> String {
@@ -6702,6 +6798,11 @@ extension APIClientRetryTests {
         XCTAssertTrue(model.canAdmitOrdinarySend, diagnostics())
 
         model.send("Replacement owner's independent turn")
+        let replacementPollHeld = try await waitForReplyPollFixture {
+            StubURLProtocol.isHoldingResponse(path: statusPath)
+        }
+        try requireReplyPollFixtureStage(replacementPollHeld, "The replacement task did not poll. \(diagnostics())")
+        StubURLProtocol.releaseHeldResponse(path: statusPath)
         let newOwnerSettlementHeld = try await waitForReplyPollFixture {
             chatPosts() == 2 && surfaces.finishCount == 2
         }
@@ -8575,6 +8676,67 @@ extension APIClientRetryTests {
         XCTAssertEqual(StubURLProtocol.urls.filter { $0.path == "/api/mobile/v1/chat" }.count, 1)
         XCTAssertEqual(StubURLProtocol.urls.filter { $0.path == "/api/mobile/v1/chat/cancel" }.count, 1)
         StubURLProtocol.appendStream(Data("data: [DONE]\n\n".utf8))
+    }
+
+    @MainActor
+    func testTalkHealthFollowUpSpeaksEachDurableAnswerOnce() async throws {
+        var passages: [[String]] = []
+        let model = try await notificationModel { message in
+            passages.append(SpeakableText.passages(for: message))
+        }
+        model.speechAlwaysOn = true
+        let scope = try XCTUnwrap(model.composerDraftScope)
+        let chatPath = "/api/mobile/v1/chat"
+        let statusPath = "/api/mobile/v1/chat/status"
+        let turns = [
+            ("How many steps did I take yesterday, and how was my heart rate?",
+             "I don’t have access to yesterday’s step count or heart-rate data. This assistant doesn’t connect directly to Apple Health. If you have a compatible MCP server for these readings, you can add it under Connected tools in web Settings or iPhone More.",
+             "33333333-3333-4333-8333-333333333333"),
+            ("And today?",
+             "I don’t have access to today’s step count or heart-rate data. This assistant doesn’t connect directly to Apple Health. If you have a compatible MCP server for these readings, you can add it under Connected tools in web Settings or iPhone More.",
+             "44444444-4444-4444-8444-444444444444"),
+        ]
+        StubURLProtocol.prime([], paths: [
+            chatPath: turns.map { _, _, taskID in
+                .taskStream(body: Data("data: [DONE]\n\n".utf8), taskId: taskID)
+            },
+            statusPath: try turns.map { _, answer, taskID in
+                let reply = ChatMessage(id: "final-\(taskID)", role: .assistant,
+                    parts: [.init(type: "text", text: answer)], metadata: ["taskId": .string(taskID)])
+                let updates = ChatUpdates(taskStatus: "done", messages: [reply], refreshed: [],
+                    superseded: nil, nextCursor: nil, hasMore: false, activity: [])
+                return .success(status: 200, body: try JSONEncoder().encode(updates))
+            },
+        ])
+
+        for (index, turn) in turns.enumerated() {
+            let (transcript, answer, taskID) = turn
+            let snapshot = try XCTUnwrap(model.composerDraftSnapshot(in: scope))
+            XCTAssertTrue(model.holdTalkUtterance(transcript, in: scope))
+            model.send(transcript, spoken: true,
+                composerDraftContext: .init(origin: snapshot, localDraft: snapshot.text))
+            XCTAssertTrue(model.talkTurnWasAdmitted(transcript, in: scope))
+
+            let settled = try await waitForReplyPollFixture {
+                model.canAdmitOrdinarySend && passages.count >= index + 1
+            }
+            XCTAssertTrue(settled)
+            XCTAssertEqual(model.messages.filter { $0.id == "final-\(taskID)" }.map(\.text), [answer])
+            XCTAssertEqual(passages, turns.prefix(index + 1).map { [$0.1] })
+        }
+
+        let requests = StubURLProtocol.requests.filter { $0.1.path == chatPath }
+        XCTAssertEqual(requests.count, turns.count)
+        var operationIDs: Set<String> = []
+        for (request, turn) in zip(requests, turns) {
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: request.3) as? [String: Any])
+            XCTAssertEqual(payload["spoken"] as? Bool, true)
+            let messages = try XCTUnwrap(payload["messages"] as? [[String: Any]])
+            let parts = try XCTUnwrap(messages.first?["parts"] as? [[String: Any]])
+            XCTAssertEqual(parts.first?["text"] as? String, turn.0)
+            operationIDs.insert(try XCTUnwrap(payload["clientOperationId"] as? String))
+        }
+        XCTAssertEqual(operationIDs.count, turns.count)
     }
 
     @MainActor
@@ -11206,6 +11368,18 @@ extension APIClientRetryTests {
 }
 
 extension APIClientRetryTests {
+    func testReviewedEmailApprovalPostsChoiceAndRevisionOnce() async throws {
+        StubURLProtocol.prime([.success(status: 409, body: Data(#"{"error":"Review changed"}"#.utf8))])
+        do {
+            _ = try await makeClient().approveReviewedEmail(id: "approval", revision: String(repeating: "a", count: 64), choice: "rewrite")
+            XCTFail("A stale review cannot be approved.")
+        } catch {}
+        XCTAssertEqual(StubURLProtocol.attempts, ["POST"])
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(StubURLProtocol.bodies.first)) as? [String: Any])
+        XCTAssertEqual(body["action"] as? String, "approve_email_body")
+        XCTAssertEqual(body["payload"] as? [String: String], ["revision": String(repeating: "a", count: 64), "choice": "rewrite"])
+    }
+
     func testOwnerCallGrantFinalUsesExactlyThreeFieldsAndNoAutomaticTransportRetry() async throws {
         StubURLProtocol.prime([.failure(URLError(.timedOut))])
         do {
@@ -11404,5 +11578,161 @@ private actor NativeCorrectionStorageFixture: NativeMemoryCorrectionStorage {
         records.removeAll {
             $0.serverIdentity == serverIdentity && $0.target == target && $0.operation.operationID == operationID
         }
+    }
+}
+
+
+extension APIClientRetryTests {
+    @MainActor
+    func testB3BackgroundCalendarColdStartVerifiesBindingAndReadsBackLostReceipt() async throws {
+        let owner = "owner-a"
+        let path = "/api/mobile/v1/calendars"
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-22T18:00:00Z"))
+        let freshCapture = "2026-10-22T18:00:00.000Z"
+        let scope = phoneCalendarScope(owner: owner)
+        let installation = "synthetic-installation"
+        let binding = PhoneCalendarBackgroundBinding(ownerID: owner, scope: scope, publisherID: "phone-a", generation: 1)
+        let roster = [SharedPhoneCalendar(id: "work", name: "Work", purpose: .unspecified, timeZone: "UTC")]
+        func read(publisher: String = "phone-a", capture: String? = nil) -> PhoneCalendarSharingRead {
+            let state = PhoneCalendarSharingState(
+                version: 1, ownerId: owner, publisherId: publisher, generation: 1, enabled: true,
+                consentVersion: 1, calendars: roster, updatedAt: freshCapture, capturedAt: capture,
+                receivedAt: capture, timeMin: "2026-10-15T00:00:00.000Z", timeMax: "2026-12-07T00:00:00.000Z",
+                complete: true, truncated: false, mutationId: nil
+            )
+            return .init(ownerId: owner, ownerEmail: "owner@example.test", timeZone: "UTC",
+                         state: state, snapshotAvailable: capture != nil)
+        }
+
+        let suite = "assistant.b3-background.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "assistant.connection-configured")
+        defaults.set("https://assistant.test", forKey: "assistant.server-url")
+        defaults.set(try JSONEncoder().encode(binding), forKey: "assistant.phoneCalendarSharing.backgroundBinding")
+
+        let store = PhoneCalendarSharingMemoryRecordStore()
+        let initial = PhoneCalendarSharingLocalRecord(
+            publisherId: binding.publisherID, generation: binding.generation,
+            installationID: installation, pendingMutation: nil, pendingRevocation: nil,
+            lastRead: read(), lastState: read().state
+        )
+        _ = store.save(initial, scope: scope)
+        let source = PhoneCalendarSharingFixtureSource()
+        var secureToken = ""
+        func newModel() -> AppModel {
+            AppModel(apiClient: makeClient(), defaults: defaults, storeConnectionToken: { _ in },
+                     scheduleLocalNotification: { _, _, _, _, _, _ in true }, registerNotificationHandlers: { _ in },
+                     phoneCalendarSharing: PhoneCalendarSharingCoordinator(
+                        source: source, recordStore: store, now: { now }, installationID: installation
+                     ), readCalendarBackgroundToken: { secureToken })
+        }
+        let model = newModel()
+        XCTAssertNil(model.bootstrap, "Calendar background launch should not require a foreground bootstrap")
+        StubURLProtocol.prime([])
+        let locked = await model.runPhoneCalendarBackgroundRefresh()
+        XCTAssertFalse(locked)
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+        secureToken = "t"
+
+        let encoder = JSONEncoder()
+        StubURLProtocol.prime([], paths: [
+            path: [.success(status: 200, body: try encoder.encode(read(publisher: "other-phone")))]
+        ])
+        let wrongPublisher = await model.runPhoneCalendarBackgroundRefresh()
+        XCTAssertFalse(wrongPublisher)
+        XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET"])
+        XCTAssertEqual(source.shareQueryCount, 0)
+
+        let unconfirmed = try encoder.encode(read())
+        let committed = try encoder.encode(read(capture: freshCapture))
+        StubURLProtocol.prime([], paths: [
+            path: [.success(status: 200, body: unconfirmed), .failure(URLError(.networkConnectionLost)),
+                   .success(status: 200, body: committed)]
+        ])
+        let recovered = await model.runPhoneCalendarBackgroundRefresh()
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET", "PUT", "GET"])
+        XCTAssertTrue(StubURLProtocol.requests.filter { $0.0 == "GET" }.allSatisfy { $0.1.query == "verifySnapshot=1" })
+        XCTAssertEqual(source.shareQueryCount, 1)
+        XCTAssertNil(store.load(scope: scope)?.pendingBackgroundCapture)
+
+        StubURLProtocol.prime([], paths: [
+            path: [.success(status: 200, body: unconfirmed), .held(status: 200, body: Data())]
+        ])
+        defer { StubURLProtocol.releaseHeldResponse(path: path) }
+        let attempt = Task { await model.runPhoneCalendarBackgroundRefresh() }
+        try await waitForHeldCalendarRequest()
+        attempt.cancel()
+        StubURLProtocol.releaseHeldResponse(path: path)
+        let expired = await attempt.value
+        XCTAssertFalse(expired)
+        XCTAssertEqual(store.load(scope: scope)?.pendingBackgroundCapture, freshCapture)
+        XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET", "PUT"])
+
+        StubURLProtocol.prime([], paths: [path: [.success(status: 200, body: committed)]])
+        let relaunched = newModel()
+        let afterExpiration = await relaunched.runPhoneCalendarBackgroundRefresh()
+        XCTAssertTrue(afterExpiration)
+        XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET"])
+        XCTAssertNil(store.load(scope: scope)?.pendingBackgroundCapture)
+
+        relaunched.setPhoneCalendarBackgroundRefresh(false)
+        let optedOut = await newModel().runPhoneCalendarBackgroundRefresh()
+        XCTAssertFalse(optedOut)
+        XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET"])
+    }
+
+    @MainActor
+    func testB3BackgroundCalendarSchedulerRegistersOnceAndIgnoresLateCompletion() async throws {
+        let now = Date(timeIntervalSince1970: 1_000)
+        func waitUntil(_ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !condition() && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertTrue(condition())
+        }
+
+        var pending = false
+        var pendingChecks = 0
+        var submissions: [Date] = []
+        var cancellations = 0
+        let scheduler = PhoneCalendarBackgroundRefresh(
+            hasPendingRequest: { pendingChecks += 1; return pending }, submit: { submissions.append($0); pending = true },
+            cancelPendingRequest: { cancellations += 1; pending = false }, now: { now }
+        )
+        var identifiers: [String] = []
+        scheduler.register { identifiers.append($0); return true }
+        scheduler.register { identifiers.append($0); return true }
+        XCTAssertEqual(identifiers, [PhoneCalendarBackgroundRefresh.identifier])
+        scheduler.scheduleIfNeeded { false }
+        scheduler.scheduleIfNeeded { true }
+        scheduler.scheduleIfNeeded { true }
+        try await waitUntil { submissions.count == 1 }
+        XCTAssertEqual(submissions, [now.addingTimeInterval(21_600)])
+        scheduler.scheduleIfNeeded { true }
+        try await waitUntil { pendingChecks == 2 }
+        XCTAssertEqual(submissions.count, 1)
+
+        var release: CheckedContinuation<Bool, Never>?
+        scheduler.run = {
+            scheduler.scheduleSuccessor()
+            return await withCheckedContinuation { release = $0 }
+        }
+        var expired: (@Sendable () -> Void)?
+        var completions: [Bool] = []
+        scheduler.handle(setExpirationHandler: { expired = $0 }, complete: { completions.append($0) })
+        try await waitUntil { release != nil }
+        XCTAssertEqual(submissions.count, 2)
+        let expire = try XCTUnwrap(expired)
+        expire()
+        try await waitUntil { completions == [false] }
+        let lateResult = try XCTUnwrap(release)
+        lateResult.resume(returning: true)
+        await Task.yield()
+        XCTAssertEqual(completions, [false])
+        scheduler.cancel()
+        XCTAssertEqual(cancellations, 1)
     }
 }

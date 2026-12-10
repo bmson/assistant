@@ -6,6 +6,7 @@ import {
   storedHouseholdCalendarSettings,
 } from './google-calendar-connection.js';
 import { homeWeatherSettings } from './home-weather.js';
+import { householdCalendarConsent } from './household-calendar-consent.js';
 import { householdHandoffRecord } from './household-handoff.js';
 import { isInvitationReplacement } from './invitation-signal.js';
 import {
@@ -14,11 +15,18 @@ import {
   parseOwnerCallGrantOperationSlot,
 } from './owner-call-operation-receipt.js';
 import { parseOwnerCorrection } from './owner-memory-correction.js';
+import {
+  admitsOwnerOccasionSignal,
+  isOwnerOccasionReplacement,
+  type OwnerOccasionSource,
+} from './owner-occasion-signal.js';
 import { parseContactIdentityAuthority } from './profile-contact-identity.js';
 import { savedPlaceRecord } from './saved-places.js';
 import { isSchoolDeadlineReplacement } from './school-form-deadline.js';
+import { schoolRhythmKey, schoolRhythmRecord } from './school-rhythm.js';
 import { isDeliveryReplacement, parseSignal } from './signals.js';
 import { toolCallReceiptKeyId } from './tool-call-receipts.js';
+import { weeklyCarePlanKey, weeklyCarePlanRecord } from './weekly-care-plan.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const FINGERPRINT = /^[a-f0-9]{64}$/;
@@ -45,12 +53,58 @@ export function portableSignal(record: MigrationRecord) {
   return signal;
 }
 
+function portableOccasionAuthority(
+  signal: Extract<ReturnType<typeof portableSignal>, { kind: 'occasion' }>,
+  lookup: (table: 'occasions' | 'contacts', id: string) => MigrationRecord | undefined,
+) {
+  const occasion = lookup('occasions', signal.sourceRefs[0].id);
+  const contact = lookup('contacts', signal.subjectPersonIds[0]);
+  return (
+    contact?.data.trust === 'owner' &&
+    admitsOwnerOccasionSignal(signal, occasion && (decodedData(occasion) as OwnerOccasionSource))
+  );
+}
+
+/** Omit withdrawn anniversary facts and redact links back to an obsolete source revision. */
+export function portableAnniversaryReadback(records: MigrationRecord[]): MigrationRecord[] {
+  const byId = new Map(
+    records
+      .filter(({ table }) => table === 'occasions' || table === 'contacts')
+      .map((row) => [`${row.table}:${row.id}`, row]),
+  );
+  const excluded = new Set<string>();
+  for (const row of records) {
+    if (row.table !== 'signals' || row.data.kind !== 'occasion') continue;
+    const signal = portableSignal(row);
+    if (
+      signal.kind === 'occasion' &&
+      !portableOccasionAuthority(signal, (table, id) => byId.get(`${table}:${id}`))
+    )
+      excluded.add(signal.id);
+  }
+  return records.flatMap((row) => {
+    if (row.table !== 'signals' || row.data.kind !== 'occasion') return [row];
+    if (excluded.has(row.id)) return [];
+    const signal = portableSignal(row);
+    if (signal.kind !== 'occasion' || !signal.replaces || !excluded.has(signal.replaces))
+      return [row];
+    const data = { ...row.data, record: serializeMigrationValueV3({ ...signal, replaces: null }) };
+    return [{ ...row, data, checksum: checksumV3(data) }];
+  });
+}
+
 /**
  * Complete installation coverage for the PostgreSQL schema. Adding a table to
  * the schema must also add its ownership, identity, and Firestore representation
  * here so a manifest cannot claim completeness while silently omitting it.
  */
 export const MIGRATION_TABLES = [
+  {
+    table: 'household_calendar_consents',
+    collection: 'householdCalendarConsentRecords',
+    id: 'agent_id',
+    scope: 'agent',
+  },
   {
     table: 'google_calendar_connections',
     collection: 'googleCalendarConnections',
@@ -73,6 +127,8 @@ export const MIGRATION_TABLES = [
   },
   { table: 'household_handoffs', collection: 'householdHandoffs', id: 'agent_id', scope: 'agent' },
   { table: 'saved_places', collection: 'savedPlaces', id: 'id', scope: 'agent' },
+  { table: 'school_rhythms', collection: 'schoolRhythms', id: 'id', scope: 'agent' },
+  { table: 'weekly_care_plans', collection: 'weeklyCarePlans', id: 'id', scope: 'agent' },
   { table: 'ambient_snapshots', collection: 'ambientSnapshots', id: 'id', scope: 'agent' },
   { table: 'anomalies', collection: 'anomalies', id: 'id', scope: 'agent' },
   {
@@ -299,6 +355,12 @@ export const MIGRATION_TABLES = [
   {
     table: 'phone_calendar_sharing',
     collection: 'phoneCalendarSharing',
+    id: 'id',
+    scope: 'agent',
+  },
+  {
+    table: 'commitment_digest_mentions',
+    collection: 'commitmentDigestMentions',
     id: 'id',
     scope: 'agent',
   },
@@ -1062,6 +1124,7 @@ export function validateMigrationReferences(
     'notification_prefs',
     'occasions',
     'owner_card',
+    'commitment_digest_mentions',
     'proactive_moments',
     'proactive_pings',
     'recall_feedback',
@@ -1079,6 +1142,7 @@ export function validateMigrationReferences(
     'watches',
     'writing_samples',
   ]);
+  const currentAnniversaries = new Set<string>();
   for (const record of records) {
     if (
       record.table === 'saved_places' &&
@@ -1102,6 +1166,37 @@ export function validateMigrationReferences(
         throw new Error('Invalid Google Calendar migration state');
       }
     }
+    if (record.table === 'household_calendar_consents') {
+      const state = householdCalendarConsent.parse(decodedData(record).state);
+      if (
+        record.id !== sourceAgentId ||
+        record.data.agentId !== sourceAgentId ||
+        state.participant !== null ||
+        state.invitation !== null ||
+        state.recoveryEpoch !== undefined
+      )
+        throw new Error('Household Calendar transfer must carry a scoped consent reset.');
+    }
+    if (record.table === 'weekly_care_plans') {
+      const plan = weeklyCarePlanRecord.parse(decodedData(record).record);
+      if (
+        plan.ownerId !== sourceAgentId ||
+        record.data.agentId !== sourceAgentId ||
+        record.id !== weeklyCarePlanKey(sourceAgentId, plan.childId, plan.weekStart) ||
+        record.data.revision !== plan.revision
+      )
+        throw new Error('Invalid weekly care plan migration identity');
+    }
+    if (record.table === 'school_rhythms') {
+      const rhythm = schoolRhythmRecord.parse(decodedData(record).record);
+      if (
+        rhythm.ownerId !== sourceAgentId ||
+        record.data.agentId !== sourceAgentId ||
+        record.id !== schoolRhythmKey(sourceAgentId, rhythm.childId) ||
+        record.data.revision !== rhythm.revision
+      )
+        throw new Error('Invalid school rhythm migration identity');
+    }
     if (record.table === 'google_household_attribution') {
       if (record.id !== sourceAgentId || record.data.agentId !== sourceAgentId)
         throw new Error('Invalid household attribution migration owner');
@@ -1116,25 +1211,36 @@ export function validateMigrationReferences(
     }
     if (record.table === 'signals') {
       const signal = portableSignal(record);
+      if (signal.kind === 'occasion') {
+        if (!portableOccasionAuthority(signal, linked))
+          throw new Error('Invalid anniversary source authority in migration');
+        if (signal.validTo === null) {
+          if (currentAnniversaries.has(signal.dedupeKey))
+            throw new Error('Duplicate current anniversary signal in migration');
+          currentAnniversaries.add(signal.dedupeKey);
+        }
+      }
       if (signal.supersededBy) {
         const target = linked('signals', signal.supersededBy);
         const next = target && portableSignal(target);
         const valid =
           next?.validFrom === signal.validTo &&
-          (signal.kind === 'delivery'
-            ? next?.kind === 'delivery' && isDeliveryReplacement(signal, next)
-            : signal.kind === 'school-form-deadline'
-              ? next?.kind === 'school-form-deadline' && isSchoolDeadlineReplacement(signal, next)
-              : signal.kind === 'invitation'
-                ? next?.kind === 'invitation' && isInvitationReplacement(signal, next)
-                : signal.kind === 'bill' &&
-                  next?.kind === 'payment' &&
-                  next.agentId === signal.agentId &&
-                  next.billIdentity === signal.billIdentity &&
-                  next.amountMinor === signal.amountMinor &&
-                  next.validFrom > signal.validFrom &&
-                  JSON.stringify(next.subjectPersonIds) ===
-                    JSON.stringify(signal.subjectPersonIds));
+          (signal.kind === 'occasion'
+            ? next?.kind === 'occasion' && isOwnerOccasionReplacement(signal, next)
+            : signal.kind === 'delivery'
+              ? next?.kind === 'delivery' && isDeliveryReplacement(signal, next)
+              : signal.kind === 'school-form-deadline'
+                ? next?.kind === 'school-form-deadline' && isSchoolDeadlineReplacement(signal, next)
+                : signal.kind === 'invitation'
+                  ? next?.kind === 'invitation' && isInvitationReplacement(signal, next)
+                  : signal.kind === 'bill' &&
+                    next?.kind === 'payment' &&
+                    next.agentId === signal.agentId &&
+                    next.billIdentity === signal.billIdentity &&
+                    next.amountMinor === signal.amountMinor &&
+                    next.validFrom > signal.validFrom &&
+                    JSON.stringify(next.subjectPersonIds) ===
+                      JSON.stringify(signal.subjectPersonIds));
         if (!valid) throw new Error('Invalid signal migration supersession');
       }
       if (
@@ -1145,6 +1251,16 @@ export function validateMigrationReferences(
         const prior = predecessor && portableSignal(predecessor);
         if (prior?.kind !== signal.kind || prior.supersededBy !== signal.id)
           throw new Error('Invalid mail signal migration predecessor');
+      }
+      if (signal.kind === 'occasion' && signal.replaces !== null) {
+        const predecessor = linked('signals', signal.replaces);
+        const prior = predecessor && portableSignal(predecessor);
+        if (
+          prior?.kind !== 'occasion' ||
+          prior.supersededBy !== signal.id ||
+          !isOwnerOccasionReplacement(prior, signal)
+        )
+          throw new Error('Invalid anniversary migration predecessor');
       }
       if (signal.kind === 'invitation' && signal.replaces !== null) {
         const predecessor = linked('signals', signal.replaces);

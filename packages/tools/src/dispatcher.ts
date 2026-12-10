@@ -46,8 +46,12 @@ import type {
 } from '@assistant/persistence';
 import {
   approvalPolicyFingerprint,
+  birthdayGiftPlanTitle,
   budgetRetry,
+  EMAIL_BODY_BINDING,
+  emailBodyFromChat,
   hasAmbiguousOrWithdrawnPhoneCallOwnerAction,
+  hasEmailBodyBinding,
   ownerPhoneProposalNeedsApproval,
   PROACTIVE_AWARENESS_SCHEDULE,
   parsePhoneCallOwnerActionGrantMatch,
@@ -1676,6 +1680,18 @@ export class ToolDispatcher {
           ? requiredScopes.filter((scope) => scope !== 'private_read' && scope !== 'external_read')
           : requiredScopes;
       const authorizedScopes = new Set(input.ctx.ownerIntent?.authorizedScopes ?? []);
+      if (
+        input.ctx.trust === 'owner' &&
+        input.toolName === 'situations.change' &&
+        args.action === 'create' &&
+        args.title === birthdayGiftPlanTitle &&
+        typeof input.ctx.acceptedBirthdayGiftPlan === 'string' &&
+        args.creationKey === input.ctx.acceptedBirthdayGiftPlan &&
+        (!Array.isArray(args.initialNotes) || args.initialNotes.length === 0)
+      ) {
+        authorizedScopes.add('memory_write');
+        authorizedScopes.add('private_write');
+      }
       const missing = guardedScopes.filter((scope) => !authorizedScopes.has(scope));
       if (
         missing.length > 0 &&
@@ -1692,6 +1708,29 @@ export class ToolDispatcher {
       }
     }
 
+    const trigger = input.task.trigger as { source?: string; payload?: { text?: unknown } } | null;
+    const emailRequest =
+      input.task.type === 'chat_turn' &&
+      input.task.trust === 'owner' &&
+      input.ctx.trust === 'owner' &&
+      trigger?.source === 'chat' &&
+      typeof trigger.payload?.text === 'string'
+        ? emailBodyFromChat(trigger.payload.text, trigger)
+        : null;
+    if (emailRequest && (emailRequest === 'ambiguous' || emailRequest.tool !== input.toolName)) {
+      return {
+        kind: 'rejected',
+        reason: 'Use the explicitly requested email action with a complete, confirmed body.',
+      };
+    }
+    if (emailRequest) {
+      // Only the persisted owner turn may supply literal wording and the rewrite opt-in.
+      args.body = emailRequest.body;
+      if (emailRequest.address) args.to = [emailRequest.address];
+      args[EMAIL_BODY_BINDING] = { version: 1, proposed: null };
+      delete args.voiceFlag;
+    }
+
     // Prepare hook (e.g. voice rewrite) — runs BEFORE the approval card is
     // built so what the owner approves is exactly what executes. It is
     // best-effort: today's only hook is the voice rewrite, which is explicitly
@@ -1700,7 +1739,12 @@ export class ToolDispatcher {
     // or dead-letter the owner's outbound message itself instead of sending it.
     if (tool.prepare) {
       try {
-        args = (await tool.prepare(args, input.ctx)) as Record<string, unknown>;
+        args = (await tool.prepare(
+          args,
+          emailRequest
+            ? { ...input.ctx, emailBodyRewriteRequested: emailRequest.rewrite }
+            : input.ctx,
+        )) as Record<string, unknown>;
       } catch (err) {
         console.error(
           `tool ${input.toolName} prepare hook failed; dispatching with un-prepared args`,
@@ -1959,8 +2003,10 @@ export class ToolDispatcher {
     const personalCalendarCreation =
       input.toolName === 'calendar.create_event' && args.account === 'personal';
     const householdHandoff = input.toolName === 'sms.send' && !!input.ctx.householdHandoff;
+    const emailNeedsReview = input.toolName === 'gmail.send' && hasEmailBodyBinding(args);
     const policyAllows =
       !householdHandoff &&
+      !emailNeedsReview &&
       !personalCalendarCreation &&
       policyMatch?.effect === 'allow' &&
       (registered.flags.blanketAllowIneligible !== true ||
@@ -1997,8 +2043,9 @@ export class ToolDispatcher {
         : [];
     const recipientUnverified = unverifiedRecipients.length > 0;
     const computedTier: RiskTier =
-      (reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) ||
+      emailNeedsReview ||
       householdHandoff ||
+      (reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) ||
       taintNeedsApproval
         ? 'approval'
         : policyAllows
@@ -2015,6 +2062,7 @@ export class ToolDispatcher {
     const grant = computedTier === 'approval' ? activeAutonomyGrant(input.task, Date.now()) : null;
     const grantApplied =
       !householdHandoff &&
+      !emailNeedsReview &&
       !personalCalendarCreation &&
       !(reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) &&
       grant !== null &&

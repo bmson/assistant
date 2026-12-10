@@ -2,6 +2,8 @@ import {
   DAILY_BRIEFING,
   type GoalOccurrenceGuard,
   isBuiltInTomorrowCheck,
+  isCareLeadSchedule,
+  isWeeklyReviewSchedule,
   REPAIR_POLL_INTERVAL_MS,
   type ScheduleRecord,
   type ScheduleRepository,
@@ -14,6 +16,7 @@ import { isCodeJobEnabled } from '../memory/jobs.js';
 import type { AutonomyGrant } from './autonomy.js';
 import { deriveTaskTitle, type TaskType } from './machine.js';
 import { nextRun, startOfZonedDay, zonedParts } from './schedule-time.js';
+import { careLeadWindow, weeklyReviewWindow } from './weekly-review-time.js';
 
 export interface ScheduledTaskTemplate {
   type?: TaskType;
@@ -56,8 +59,10 @@ export async function runScheduleBatch(
   const now = options.now ?? new Date();
   const batch = scheduleBatch(options.batch);
   for (const row of await repository.listUninitialized(batch)) {
-    if (scheduleCanRun(row))
-      await repository.initialize(row, nextRun(row.cron, timezone, now), now);
+    if (scheduleCanRun(row)) {
+      const lead = isCareLeadSchedule(row) ? careLeadWindow(timezone, now) : null;
+      await repository.initialize(row, lead?.dueAt ?? nextRun(row.cron, timezone, now), now);
+    }
   }
   const fired: Array<{ schedule: string; taskId: string }> = [];
   for (const candidate of await repository.listDue(now, batch)) {
@@ -84,6 +89,27 @@ export async function runScheduleBatch(
       if (!rebased) continue;
       row = rebased.schedule;
     }
+    const weekly = template.job === 'weekly-review.compose';
+    const careLead = weekly && isCareLeadSchedule(row);
+    const reviewWindow = careLead
+      ? careLeadWindow(timezone, now)
+      : weekly && isWeeklyReviewSchedule(row)
+        ? weeklyReviewWindow(timezone, now)
+        : null;
+    if (reviewWindow && row.nextRunAt && row.nextRunAt < reviewWindow.dueAt) {
+      // Commit the eligible slot without granting it the old occurrence's identity.
+      // A crash here leaves the new occurrence due for the next sweep.
+      const rebased = await repository.commitOccurrence({
+        expected: row,
+        now,
+        mode: careLead ? 'rebase-missed-care-lead' : 'rebase-missed-weekly-review',
+        nextRunAt: reviewWindow.dueAt,
+        enabled: true,
+        task: null,
+      });
+      if (!rebased) continue;
+      row = rebased.schedule;
+    }
     if (!row.nextRunAt || row.nextRunAt > now) continue;
     // A second report or restored checkpoint may have armed this occurrence early.
     // The stored last firing survives retries and is fenced by commitOccurrence.
@@ -102,7 +128,9 @@ export async function runScheduleBatch(
         throw new Error('Goal schedule requires a goal preparation adapter');
       preparation = await options.prepareGoal(row, template);
     }
-    const create = preparation.action === 'fire';
+    const create =
+      preparation.action === 'fire' &&
+      (!weekly || reviewWindow?.dueAt.getTime() === row.nextRunAt.getTime());
     const enabled =
       preparation.action !== 'disable' && !(create && template.reminderKind === 'once');
     const event = create
@@ -123,7 +151,10 @@ export async function runScheduleBatch(
               ? { reminderEventDependency: template.reminderEventDependency }
               : {}),
             ...(row.name === TOMORROW_CHECK_SCHEDULE.name
-              ? { eveningCommitmentCheck: isBuiltInTomorrowCheck(row.name, row.taskTemplate) }
+              ? {
+                  eveningCommitmentCheck: isBuiltInTomorrowCheck(row.name, row.taskTemplate),
+                  eveningCron: row.cron,
+                }
               : {}),
             scheduleId: row.id,
             occurrenceId: `schedule:${row.id}:${row.nextRunAt.toISOString()}`,

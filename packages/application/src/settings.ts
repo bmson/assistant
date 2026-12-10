@@ -17,6 +17,7 @@ import { createSettingsFacade, type SettingsPersistence } from './settings-port.
 export type { NotificationPrefsView, SettingsOverview } from './settings-port.js';
 export {
   createSettingsFacade,
+  parseDailyAlertCap,
   parseQuietHoursWindow,
   type SettingsPersistence,
 } from './settings-port.js';

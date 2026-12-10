@@ -1,5 +1,6 @@
 import {
   belongsToFamilyOccasion,
+  CONTACT_BIRTHDAY_SOURCE,
   canConfirmOccasionBirthday,
   FAMILY_OCCASION_SOURCE,
   type FamilyOccasionWriter,
@@ -25,7 +26,13 @@ export function createPostgresFamilyOccasionWriter(db: Db, agentId: string): Fam
           .from(contacts)
           .where(eq(contacts.id, input.contactId))
           .for('update');
-        if (!contact || (input.kind === 'anniversary' && contact.trust !== 'owner')) return null;
+        const operationId = input.selectedContactOperationId;
+        if (
+          !contact ||
+          (input.kind === 'anniversary' && contact.trust !== 'owner') ||
+          (operationId && (input.kind !== 'birthday' || contact.trust === 'owner'))
+        )
+          return null;
         const rows = await tx
           .select()
           .from(occasions)
@@ -37,6 +44,7 @@ export function createPostgresFamilyOccasionWriter(db: Db, agentId: string): Fam
             ),
           )
           .for('update');
+        if (operationId && rows.length !== 0) return null;
         const familyRows = rows.filter((row) => belongsToFamilyOccasion(row, input.kind));
         if (
           rows.some(
@@ -72,7 +80,7 @@ export function createPostgresFamilyOccasionWriter(db: Db, agentId: string): Fam
           leadDays: input.leadDays,
           deceased: input.deceased,
           recurrence: 'annual',
-          source: FAMILY_OCCASION_SOURCE,
+          source: operationId ? CONTACT_BIRTHDAY_SOURCE : FAMILY_OCCASION_SOURCE,
           ownerConfirmed: true,
           originTrust: 'owner',
           quarantined: false,
@@ -93,7 +101,7 @@ export function createPostgresFamilyOccasionWriter(db: Db, agentId: string): Fam
           ? await tx.update(occasions).set(accepted).where(eq(occasions.id, winner.id)).returning()
           : await tx
               .insert(occasions)
-              .values({ ...accepted, agentId })
+              .values({ ...accepted, agentId, ...(operationId ? { id: operationId } : {}) })
               .returning();
         if (!saved) throw new Error('Occasion readback is missing');
         return saved;

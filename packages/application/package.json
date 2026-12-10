@@ -31,6 +31,7 @@
     "./model-providers": "./src/model-providers.ts",
     "./operations": "./src/operations.ts",
     "./people": "./src/people.ts",
+    "./today": "./src/today.ts",
     "./person-agenda": "./src/person-agenda.ts",
     "./people-graph-projection": "./src/people-graph-projection.ts",
     "./people-presentation": "./src/people-presentation.ts",
@@ -55,7 +56,10 @@
     "./approval-policy-presentation": "./src/approval-policy-presentation.ts",
     "./google-calendar-connection": "./src/google-calendar-connection.ts",
     "./google-household-calendar": "./src/google-household-calendar.ts",
-    "./household-handoff": "./src/household-handoff.ts"
+    "./household-handoff": "./src/household-handoff.ts",
+    "./household-calendar-consent": "./src/household-calendar-consent.ts",
+    "./school-rhythm": "./src/school-rhythm.ts",
+    "./weekly-care-plan": "./src/weekly-care-plan.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

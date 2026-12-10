@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { deliveryMail, replayCardGrounded, replayCases } from './proactive-replay-cases.js';
+import {
+  anniversaryCheck,
+  deliveryMail,
+  replayCardGrounded,
+  replayCases,
+} from './proactive-replay-cases.js';
 import {
   type ReplayCase,
   type ReplayTick,
@@ -344,5 +349,36 @@ describe('S08 delivery-date stack', () => {
     expect(
       replayCardGrounded('S08', { ...card, summary: 'Your delivery is ready.' }, stack.name),
     ).toBe(false);
+  });
+});
+
+describe('S23 anniversary data check', () => {
+  const definition = replayCases.anniversary;
+  const observation: ReplayTick = {
+    ...retry,
+    name: anniversaryCheck,
+    reason: definition.ticks[anniversaryCheck].reason,
+  };
+
+  it('reports a pass without adding a delivery to either score denominator', () => {
+    const result = scoreReplayCase(definition, [observation], definition.facts);
+    expect(result).toMatchObject({ passed: true, expected: 0, delivered: 0, matched: 0 });
+    expect(scoreReplayKinds([result])).toEqual([]);
+  });
+
+  it.each([
+    { lookalikeProposed: true },
+    { beforeConfirmationCount: 1 },
+    { receiptMatchesReadback: false },
+    { readbackOwnerConfirmed: false },
+    { readbackDay: 18 },
+  ])('reports a failure for incorrect review or readback evidence', (incorrect) => {
+    const result = scoreReplayCase(definition, [observation], {
+      ...definition.facts,
+      ...incorrect,
+    });
+    expect(result).toMatchObject({ passed: false, expected: 0, delivered: 0 });
+    expect(result.findings).toHaveLength(1);
+    expect(scoreReplayKinds([result])).toEqual([]);
   });
 });

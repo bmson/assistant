@@ -23,6 +23,7 @@ export * from './mcp.js';
 export * from './mobile-card-capabilities.js';
 export * from './model-providers.js';
 export * from './operations.js';
+export { refreshOwnerMemoryRemoval } from './owner-memory-removal.js';
 export * from './proactive-health.js';
 export * from './profile.js';
 export * from './push.js';

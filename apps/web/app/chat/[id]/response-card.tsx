@@ -647,6 +647,16 @@ function BriefingWeather({ section }: { section: Raw }) {
   );
 }
 
+function sourceMessageLink(value: unknown) {
+  const href = str(rec(value)?.href);
+  if (!/^https:\/\/mail\.google\.com\/mail\/u\/0\/#all\/[\w%-]+$/.test(href)) return null;
+  return (
+    <a className="block text-xs text-muted underline" href={href} target="_blank" rel="noreferrer">
+      Open source message
+    </a>
+  );
+}
+
 function BriefingList({ section }: { section: Raw }) {
   return (
     <div>
@@ -666,6 +676,7 @@ function BriefingList({ section }: { section: Raw }) {
                     {str(item.detail)}
                   </span>
                 ) : null}
+                {sourceMessageLink(item.source)}
               </span>
               {str(item.meta) ? (
                 <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted">
@@ -683,13 +694,208 @@ function BriefingList({ section }: { section: Raw }) {
  * The daily briefing: its one-line lead, then short labelled sections built
  * from the same rows the text fallback lists. Mirrors BriefingCardView on iOS.
  */
-function BriefingCard({ data }: { data: Raw }) {
+function HouseholdCalendarLink({
+  value,
+  use,
+  timeZone,
+}: {
+  value: unknown;
+  use: 'agenda' | 'briefing';
+  timeZone: string;
+}) {
+  if (typeof value !== 'string') return null;
+  try {
+    const url = new URL(value);
+    const reference = url.searchParams.get('ref');
+    if (
+      url.protocol !== 'https:' ||
+      url.pathname !== '/api/household-calendar-sharing' ||
+      url.searchParams.get('view') !== use ||
+      !reference
+    )
+      return null;
+    const query = new URLSearchParams({ view: use, ref: reference, format: 'card' });
+    const path = `${url.pathname}?${query}`;
+    return <SharedCalendarDisclosure key={path} path={path} timeZone={timeZone} />;
+  } catch {
+    return null;
+  }
+}
+
+function SharedCalendarDisclosure({ path, timeZone }: { path: string; timeZone: string }) {
+  const [view, setView] = useState<{ message: string; rows: Raw[] } | null>(null);
+  const activeRequest = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const clear = () => {
+      activeRequest.current?.abort();
+      setView(null);
+    };
+    const hide = () => {
+      if (document.hidden) clear();
+    };
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted) clear();
+    };
+    document.addEventListener('visibilitychange', hide);
+    window.addEventListener('pagehide', clear);
+    window.addEventListener('pageshow', restore);
+    return () => {
+      document.removeEventListener('visibilitychange', hide);
+      window.removeEventListener('pagehide', clear);
+      window.removeEventListener('pageshow', restore);
+      activeRequest.current?.abort();
+    };
+  }, []);
+
+  const displayingRows = !!view?.rows.length;
+  useEffect(() => {
+    if (!displayingRows) return;
+    const permissionPath = path.replace(/format=card$/, 'format=permission');
+    const controller = new AbortController();
+    let nextCheck: ReturnType<typeof setTimeout>;
+    let deadline: ReturnType<typeof setTimeout>;
+    const clearRows = (message: string) => {
+      if (controller.signal.aborted) return;
+      controller.abort();
+      activeRequest.current?.abort();
+      setView({ message, rows: [] });
+    };
+    const check = async () => {
+      deadline = setTimeout(() => clearRows('Could not verify calendar sharing.'), 5_000);
+      try {
+        const response = await fetch(permissionPath, {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error('Shared calendar permission unavailable');
+        const permission = rec(await response.json());
+        if (controller.signal.aborted) return;
+        if (permission?.active === true) {
+          nextCheck = setTimeout(() => void check(), 10_000);
+        } else if (permission?.active === false) {
+          clearRows('Sharing is off.');
+        } else {
+          clearRows('Could not verify calendar sharing.');
+        }
+      } catch {
+        clearRows('Could not verify calendar sharing.');
+      } finally {
+        clearTimeout(deadline);
+      }
+    };
+    nextCheck = setTimeout(() => void check(), 10_000);
+    return () => {
+      controller.abort();
+      clearTimeout(nextCheck);
+      clearTimeout(deadline);
+    };
+  }, [displayingRows, path]);
+
+  const toggle = async () => {
+    activeRequest.current?.abort();
+    if (view) {
+      setView(null);
+      return;
+    }
+    const request = new AbortController();
+    activeRequest.current = request;
+    setView({ message: 'Checking sharing…', rows: [] });
+    try {
+      const response = await fetch(path, { cache: 'no-store', signal: request.signal });
+      if (!response.ok) throw new Error('Shared calendar unavailable');
+      const payload = rec(await response.json());
+      if (request.signal.aborted) return;
+      const visibility = payload?.visibility;
+      if (visibility !== 'off' && visibility !== 'busy' && visibility !== 'titles')
+        throw new Error('Unrecognized Calendar visibility');
+      const rows =
+        visibility === 'off'
+          ? []
+          : recs(payload?.rows)
+              .filter((row) => str(row.start) && str(row.end))
+              .map(({ start, end, title }) => ({
+                start,
+                end,
+                ...(visibility === 'titles' ? { title } : {}),
+              }));
+      setView({
+        message:
+          visibility === 'off'
+            ? 'Sharing is off.'
+            : rows.length
+              ? ''
+              : 'No shared times in this window.',
+        rows,
+      });
+    } catch {
+      if (!request.signal.aborted)
+        setView({ message: 'Could not check sharing. Close and reopen to try again.', rows: [] });
+    }
+  };
+
+  return (
+    <div className="mt-2">
+      <button
+        type="button"
+        aria-expanded={view !== null}
+        onClick={() => void toggle()}
+        className="text-sm font-semibold text-accent hover:underline"
+      >
+        {view ? 'Hide shared calendar' : 'View shared calendar'}
+      </button>
+      <div aria-live="polite">
+        {view?.message && <p className="mt-1 text-sm text-muted">{view.message}</p>}
+        {view?.rows.length ? (
+          <ul aria-label="Shared calendar" className="mt-2 space-y-2">
+            {view.rows.map((row, index) => {
+              const start = str(row.start);
+              const end = str(row.end);
+              const lastDay = Date.parse(end) - 1;
+              const startLabel = calendarDayLabel(start, timeZone);
+              const endLabel = Number.isFinite(lastDay)
+                ? calendarDayLabel(new Date(lastDay).toISOString().slice(0, 10), timeZone)
+                : startLabel;
+              return (
+                // biome-ignore lint/suspicious/noArrayIndexKey: Snapshot rows are immutable and IDs are private.
+                <li key={`${start}-${end}-${index}`} className="text-sm text-strong">
+                  <span className="block font-medium">{str(row.title) || 'Busy'}</span>
+                  <span className="text-muted">
+                    {/^\d{4}-\d{2}-\d{2}$/.test(start)
+                      ? [
+                          startLabel,
+                          ...(endLabel === startLabel ? [] : [endLabel]),
+                          'All day',
+                        ].join(' · ')
+                      : availabilityInterval(start, end, timeZone)}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function BriefingCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   const sections = recs(data.sections).filter(validBriefingSection);
   return (
-    <CardShell icon={Sun} label={['Briefing', str(data.date)].filter(Boolean).join(' · ')}>
+    <CardShell
+      icon={Sun}
+      label={[data.review === 'weekly' ? 'Weekly review' : 'Briefing', str(data.date)]
+        .filter(Boolean)
+        .join(' · ')}
+    >
       {str(data.lead) ? (
         <p className="text-sm font-medium text-strong text-pretty">{str(data.lead)}</p>
       ) : null}
+      <HouseholdCalendarLink
+        value={data.householdCalendarLink}
+        use="briefing"
+        timeZone={timeZone}
+      />
       <div className="mt-3 flex flex-col gap-3.5 border-t border-edge/60 pt-3">
         {sections.map((section, index) => {
           const key = `${str(section.type)}-${index}`;
@@ -911,7 +1117,7 @@ export function visibleCalendarAgendaItems(items: Raw[], showAll: boolean): Raw[
   return showAll ? items : items.slice(0, CALENDAR_AGENDA_PREVIEW_LIMIT);
 }
 
-function CalendarAgendaCard({ data }: { data: Raw }) {
+function CalendarAgendaCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   const compact = typeof data.compactCoverage === 'string';
   const coverageSections: Raw[] = [];
   const sections = recs(data.sections).filter((section) => {
@@ -944,6 +1150,7 @@ function CalendarAgendaCard({ data }: { data: Raw }) {
           {str(data.compactCoverage)}
         </p>
       ) : null}
+      <HouseholdCalendarLink value={data.householdCalendarLink} use="agenda" timeZone={timeZone} />
       {sections.length ? (
         <div className="mt-3 flex min-w-0 flex-col gap-3.5 border-t border-edge/60 pt-3">
           {sections.map((section) => {
@@ -2836,11 +3043,12 @@ function ResponseCardView({
     case 'briefing':
       return data.presentation === 'calendar-agenda' ? (
         <CalendarAgendaCard
+          timeZone={timeZone}
           key={JSON.stringify([formSessionScope, conversationId, data])}
           data={data}
         />
       ) : (
-        <BriefingCard data={data} />
+        <BriefingCard data={data} timeZone={timeZone} />
       );
     case 'route':
       return (
@@ -2851,7 +3059,7 @@ function ResponseCardView({
     case 'scoreboard':
       return (
         <CardShell icon={Trophy} label={str(data.title) || 'Scores'}>
-          <ScoreboardCard data={data} />
+          <ScoreboardCard data={data} timeZone={timeZone} />
         </CardShell>
       );
     case 'calendar-event':

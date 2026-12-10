@@ -269,7 +269,13 @@ struct MessageBubble: View {
                         .buttonStyle(AssistantTactileButtonStyle(reduceMotion: reduceMotion, pressedScale: 0.985))
                         // Approvals answer from the chat row itself; the card tap
                         // still opens the full review sheet for the payload.
+                        if let emailReview = part.emailReview {
+                            EmailApprovalContent(review: emailReview)
+                                .padding(.horizontal, 15)
+                                .padding(.bottom, 15)
+                        }
                         if part.type == "approval",
+                           part.emailReview?.requiresChoice != true,
                            let decideApproval,
                            let approvalId = part.approvalId,
                            !approvalId.isEmpty {
@@ -884,6 +890,9 @@ struct MessageBubble: View {
         return VStack(alignment: .leading, spacing: 8) {
             DecisionReceiptCard(title: presentation.title, summary: part.summary ?? presentation.detail,
                 detail: presentation.detail, code: part.shortCode, symbol: presentation.symbol, tint: presentation.tint)
+            if let emailReview = part.emailReview {
+                EmailApprovalContent(review: emailReview)
+            }
             if review.reviewInActivity, let openActivity {
                 Button("Review Activity", systemImage: "list.bullet", action: openActivity)
                     .buttonStyle(AssistantActionButtonStyle(kind: .secondary, compact: true))
@@ -1555,6 +1564,7 @@ enum MessageResponseCard: Identifiable {
             let title: String
             let detail: String
             let meta: String
+            var sourceURL: URL? = nil
         }
         struct Overlap: Hashable {
             let title: String
@@ -1580,7 +1590,10 @@ enum MessageResponseCard: Identifiable {
         let lead: String
         let title: String
         let presentation: Presentation?
+        let isWeeklyReview: Bool
         let compactCoverage: String?
+        let offersPhoneCalendarSync: Bool
+        let householdCalendarLink: URL?
         let sections: [Section]
 
         func agendaTimeLabel(for item: AgendaItem, ownerTimeZoneID: String?, locale: Locale = .current) -> String {
@@ -1639,7 +1652,14 @@ enum MessageResponseCard: Identifiable {
                                                  temperature: text(section, "temperature"), condition: text(section, "condition"),
                                                  symbol: text(section, "symbol"), detail: detail))
                     case let kind where !kind.isEmpty:
-                        let rows = items.map { ListItem(title: text($0, "title"), detail: text($0, "detail"), meta: text($0, "meta")) }
+                        let rows = items.map { item -> ListItem in
+                            let href = item["source"]?.objectValue?["href"]?.string ?? ""
+                            let sourceURL = href.range(
+                                of: #"^https://mail\.google\.com/mail/u/0/#all/[\w%-]+$"#,
+                                options: .regularExpression
+                            ) != nil ? URL(string: href) : nil
+                            return ListItem(title: text(item, "title"), detail: text(item, "detail"), meta: text(item, "meta"), sourceURL: sourceURL)
+                        }
                             .filter { !$0.title.isEmpty }
                         let overlaps: [Overlap] = {
                             guard case let .array(values)? = section["overlaps"] else { return [] }
@@ -1676,12 +1696,26 @@ enum MessageResponseCard: Identifiable {
             let lead = text(data, "lead")
             guard !lead.isEmpty || !sections.isEmpty else { return nil }
             self.id = id
+            self.isWeeklyReview = text(data, "review") == "weekly"
             self.date = text(data, "date")
             self.timeZone = TimeZone(identifier: text(data, "timeZone"))
             self.lead = lead
             self.title = text(data, "title")
             self.presentation = Presentation(rawValue: text(data, "presentation"))
             self.compactCoverage = data["compactCoverage"]?.string
+            self.offersPhoneCalendarSync = data["compactCoverageAction"]?.string == "phone-calendar-sync"
+            let use = self.presentation == .calendarAgenda ? "agenda" : "briefing"
+            if let raw = data["householdCalendarLink"]?.string,
+               let url = URLComponents(string: raw),
+               url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
+               url.path == "/api/household-calendar-sharing",
+               url.queryItems?.first(where: { $0.name == "view" })?.value == use,
+               let reference = url.queryItems?.first(where: { $0.name == "ref" })?.value,
+               !reference.isEmpty {
+                self.householdCalendarLink = url.url
+            } else {
+                self.householdCalendarLink = nil
+            }
             self.sections = sections
         }
 
@@ -3002,7 +3036,8 @@ struct RichResponseCards: View {
                     .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 22)
             case let .scoreboard(_, title, games, fetchedAt, pollSeconds, live):
                 ScoreboardCardView(title: title, initialGames: games, fetchedAt: fetchedAt,
-                                   pollSeconds: pollSeconds, live: live)
+                                   pollSeconds: pollSeconds, live: live,
+                                   ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone)
                     .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 20)
             case let .route(route):
                 RouteCardView(route: route)

@@ -34,6 +34,8 @@ import {
 import {
   admittedBillEmailEvidence,
   billDueMomentKey,
+  birthdayGiftPartType,
+  birthdayGiftPlanOrigin,
   birthdayGiftReceipt,
   DAILY_BRIEFING,
   type HouseholdHandoffRecord,
@@ -56,6 +58,11 @@ import {
 } from '../../../packages/modules/src/google/email-sync.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
+const CALENDAR_TITLES = [
+  'Studio rehearsal',
+  'Library orientation',
+  ...Array.from({ length: 6 }, (_, index) => `Planning session ${index + 1}`),
+];
 const ISSUER = 'billing@alder-studio.example.test';
 const SPACE = {
   provider: 'synthetic',
@@ -169,7 +176,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
         const handoffs = store
           ? createFirestoreHouseholdHandoffRepository(store)
           : createPostgresHouseholdHandoffRepository(db);
-        const handoffLedger = async (key: string) =>
+        const suggestionRowsForSource = async (key: string) =>
           store
             ? (await store.collection('suggestions').where('sourceRef', '==', key).get()).docs.map(
                 (doc) => decodeRecord<Records['suggestions']>(doc.data()),
@@ -303,26 +310,26 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           calendarReader: async () => ({
             complete: true,
             events: ordinaryNews
-              ? ['Studio rehearsal', 'Library orientation', confidentialTitle].map(
-                  (summary, index) => ({
-                    summary,
-                    eventId: `event-${index}`,
-                    calendarId: 'fixture-calendar',
-                    calendar: 'Personal',
-                    allDay: false,
-                    ...(index === 2
-                      ? { visibility: 'confidential', location: confidentialVenue }
-                      : index === 0
-                        ? { location: 'Alder rehearsal room' }
-                        : {}),
-                    start: new Date(
-                      +clock + (index === 2 ? 240 : 120 + 15 * index) * 60_000,
-                    ).toISOString(),
-                    end: new Date(
-                      +clock + (index === 2 ? 300 : 180 + 15 * index) * 60_000,
-                    ).toISOString(),
-                  }),
-                )
+              ? [...CALENDAR_TITLES, confidentialTitle].map((summary, index) => ({
+                  summary,
+                  eventId: `event-${index}`,
+                  calendarId: 'fixture-calendar',
+                  calendar: 'Personal',
+                  allDay: false,
+                  status: 'confirmed',
+                  blocksTime: true,
+                  calendarPurpose: 'commitments',
+                  ...(summary === confidentialTitle
+                    ? { visibility: 'confidential', location: confidentialVenue }
+                    : { location: index === 0 ? 'Alder rehearsal room' : 'Example library' }),
+                  organizer: 'organizer@studio.example.test',
+                  start: new Date(
+                    +clock + (index < 2 ? 120 + 15 * index : 120 + 45 * index) * 60_000,
+                  ).toISOString(),
+                  end: new Date(
+                    +clock + (index < 2 ? 180 + 15 * index : 150 + 45 * index) * 60_000,
+                  ).toISOString(),
+                }))
               : [],
           }),
         } as unknown as ExecutorDeps;
@@ -595,6 +602,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               if (publishesInvoice) expect(saved?.text).toContain(`Invoice ${invoiceId}`);
               else expect(saved?.text).not.toContain(`Invoice ${invoiceId}`);
               expect(saved?.text).not.toContain('Studio Fixture');
+              expect(saved?.text).not.toContain('Plan this birthday gift');
               if (withdrawInvoice) expect(saved?.text).toBe('');
               if (!receipt) throw new Error('Missing saved mixed briefing');
               const view = await getChatConversationView(chat, receipt.conversationId, {
@@ -612,14 +620,58 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                   publishesGift ? receipt.messageId : undefined,
                 );
               expect(saved?.text).not.toContain('Invented ferry');
-              expect(saved?.parts).toHaveLength(
-                2 + Number(publishesGift) + Number(publishesHandoff),
+              const ranked = (
+                saved.parts as Array<{
+                  data?: { kind?: string; id?: string; title?: string; summary?: string };
+                }>
+              ).flatMap(({ data }) => (data?.kind === 'proactive-alert' ? [data] : []));
+              const expectedTitles = [
+                ...(publishesInvoice ? [`Invoice ${invoiceId}`] : []),
+                ...(ordinaryNews ? CALENDAR_TITLES : []),
+              ].slice(0, 7);
+              expect(receipt.morningStackCount).toBe(expectedTitles.length);
+              expect(ranked.map(({ title }) => title)).toEqual(expectedTitles);
+              const parts = saved.parts as Array<{
+                type: string;
+                suggestionId?: string;
+                birthdayGiftPlan?: boolean;
+              }>;
+              expect(
+                parts
+                  .map((part) => (part.birthdayGiftPlan ? birthdayGiftPlanOrigin : part.type))
+                  .sort(),
+              ).toEqual(
+                [
+                  'text',
+                  'data-card',
+                  ...ranked.map(() => 'data-card'),
+                  ...(publishesGift ? [birthdayGiftPartType, birthdayGiftPlanOrigin] : []),
+                  ...(publishesHandoff ? ['suggestion'] : []),
+                ].sort(),
               );
-              const handoffRows = handoffKey ? await handoffLedger(handoffKey) : [];
+              const giftPlanRows = giftKey ? await suggestionRowsForSource(giftKey) : [];
+              expect(giftPlanRows).toHaveLength(Number(publishesGift));
+              const giftPlanPart = parts.find(
+                (part) => part.type === 'suggestion' && part.birthdayGiftPlan === true,
+              );
+              if (publishesGift) {
+                expect(giftPlanRows[0]).toMatchObject({
+                  conversationId: receipt.conversationId,
+                  status: 'pending',
+                  origin: birthdayGiftPlanOrigin,
+                  sourceRef: giftKey,
+                });
+                expect(giftPlanPart).toMatchObject({ suggestionId: giftPlanRows[0]?.id });
+                expect(JSON.stringify(reopened)).toContain('Plan this birthday gift');
+              } else {
+                expect(giftPlanPart).toBeUndefined();
+                expect(JSON.stringify(reopened)).not.toContain('Plan this birthday gift');
+              }
+              const handoffRows = handoffKey ? await suggestionRowsForSource(handoffKey) : [];
               expect(handoffRows).toHaveLength(Number(publishesHandoff));
-              const handoffPart = (
-                saved.parts as Array<{ type: string; suggestionId?: string }>
-              ).find((part) => part.type === 'suggestion');
+              const handoffPart = parts.find(
+                (part) => part.type === 'suggestion' && !part.birthdayGiftPlan,
+              );
               if (publishesHandoff) {
                 expect(handoffRows[0]).toMatchObject({
                   conversationId: receipt.conversationId,
@@ -632,26 +684,13 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                 expect(handoffPart).toBeUndefined();
               }
               expect(JSON.stringify(saved)).not.toContain('Private fixture draft');
-              if (publishesInvoice)
-                expect(saved?.parts).toContainEqual(
-                  expect.objectContaining({
-                    type: 'data-card',
-                    data: expect.objectContaining({
-                      kind: 'briefing',
-                      sections: expect.arrayContaining([
-                        expect.objectContaining({
-                          title: 'Due this morning',
-                          items: [
-                            {
-                              title: `Invoice ${invoiceId}`,
-                              detail: `$24.00 due today · ${ISSUER}`,
-                            },
-                          ],
-                        }),
-                      ]),
-                    }),
-                  }),
-                );
+              if (publishesInvoice) {
+                expect(ranked[0]).toMatchObject({
+                  id: key,
+                  title: `Invoice ${invoiceId}`,
+                  summary: `$24.00 due today · ${ISSUER}`,
+                });
+              }
               const receipts = await billLedger(key);
               expect(receipts).toEqual(
                 publishesInvoice
@@ -666,9 +705,11 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                   trigger: task.trigger,
                 });
                 expect(replay.outcome).toEqual({ kind: 'delivered', messageId: receipt.messageId });
+                expect(replay.morningStackCount).toBe(7);
                 expect(await giftLedger(giftKey)).toBe(receipt.messageId);
+                expect(await suggestionRowsForSource(giftKey)).toEqual(giftPlanRows);
                 expect(await billLedger(key)).toEqual(receipts);
-                expect(await handoffLedger(handoffKey)).toEqual(handoffRows);
+                expect(await suggestionRowsForSource(handoffKey)).toEqual(handoffRows);
               }
               if (mixed) {
                 console.log(
@@ -737,7 +778,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             if (ordinaryNews)
               expect(notifyOwner).toHaveBeenLastCalledWith(
                 expect.objectContaining({
-                  text: 'Briefing: 1 calendar conflict.',
+                  text: 'Briefing: 1 calendar conflict, 8 events worth a look.',
                   urgency: 'ambient',
                 }),
               );

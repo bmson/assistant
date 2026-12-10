@@ -200,6 +200,30 @@ struct GoogleHouseholdCalendarSetup: Decodable, Sendable {
         var id: String { contactId }
     }
 
+    struct ParticipantSharing: Decodable, Sendable {
+        struct UseStatus: Decodable, Sendable {
+            let state: String
+            let calendar: String?
+            var label: String { ParticipantSharing.label(state) }
+        }
+
+        let state: String
+        let calendar: String?
+        let agenda: UseStatus?
+        let briefing: UseStatus?
+
+        var label: String { Self.label(state) }
+
+        private static func label(_ state: String) -> String {
+            switch state {
+            case "off": return "Off"
+            case "busy": return "Busy times only"
+            case "titles": return "Titles and times"
+            default: return "Couldn’t check sharing"
+            }
+        }
+    }
+
     let state: String
     let connectionId: String
     let revision: String?
@@ -210,6 +234,7 @@ struct GoogleHouseholdCalendarSetup: Decodable, Sendable {
     let people: [Person]?
     let unavailableBindings: [UnavailableBinding]?
     let householdRoles: [HouseholdPerson]?
+    let participantSharing: ParticipantSharing?
 }
 
 struct GoogleHouseholdCalendarSave: Encodable, Sendable {
@@ -257,4 +282,122 @@ struct GoogleHouseholdCalendarPreview: Decodable, Sendable {
 
     let complete: Bool
     let rows: [Row]
+}
+
+struct SchoolRhythmSettings: Codable, Equatable, Sendable {
+    struct Adjustment: Codable, Equatable, Sendable {
+        enum Kind: String, Codable, CaseIterable, Sendable {
+            case closed
+            case earlyDismissal = "early-dismissal"
+
+            var label: String {
+                switch self {
+                case .closed: "Closed"
+                case .earlyDismissal: "Early dismissal"
+                }
+            }
+        }
+
+        var date: String
+        var kind: Kind
+        var dismissal: String?
+    }
+
+    var schoolName = ""
+    var calendarId = ""
+    var placeId: String?
+    var timeZone = TimeZone.current.identifier
+    var weekdays = [1, 2, 3, 4, 5]
+    var careStart = ""
+    var dismissal = ""
+    var careEnd = ""
+    var adjustments: [Adjustment] = []
+}
+
+struct SchoolRhythmSetup: Decodable, Sendable {
+    struct Choice: Decodable, Identifiable, Sendable {
+        let id: String
+        let name: String
+    }
+
+    let revision: String?
+    let authorityRevision: String?
+    let settings: SchoolRhythmSettings?
+    let eligible: Bool
+    let active: Bool
+    let sources: [Choice]
+    let places: [Choice]
+}
+
+struct SchoolRhythmSave: Encodable, Sendable {
+    let schoolChildId: String
+    let expectedRevision: String?
+    let expectedAuthority: String?
+    let settings: SchoolRhythmSettings?
+
+    private enum CodingKeys: String, CodingKey {
+        case schoolChildId, expectedRevision, expectedAuthority, settings
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(schoolChildId, forKey: .schoolChildId)
+        try values.encode(expectedRevision, forKey: .expectedRevision)
+        try values.encode(expectedAuthority, forKey: .expectedAuthority)
+        try values.encode(settings, forKey: .settings)
+    }
+}
+
+struct WeeklyCareDay: Codable, Sendable {
+    enum Kind: String, Codable, Sendable { case confirmed, exempt }
+
+    struct Hours: Codable, Sendable {
+        var start = ""
+        var end = ""
+    }
+
+    let date: String
+    var kind: Kind
+    var camp: Hours?
+    var ownerCare: Hours?
+
+    private enum CodingKeys: String, CodingKey { case date, kind, camp, ownerCare }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(date, forKey: .date)
+        try values.encode(kind, forKey: .kind)
+        if kind == .confirmed {
+            try values.encode(camp, forKey: .camp)
+            try values.encode(ownerCare, forKey: .ownerCare)
+        }
+    }
+}
+
+struct WeeklyCareSetup: Decodable, Sendable {
+    let revision: String?
+    let schoolRevision: String?
+    let editable: Bool
+    let days: [WeeklyCareDay]?
+}
+
+struct WeeklyCareSave: Encodable, Sendable {
+    let schoolChildId: String
+    let careWeek: String
+    let expectedRevision: String?
+    let schoolRevision: String?
+    let days: [WeeklyCareDay]?
+
+    private enum CodingKeys: String, CodingKey {
+        case schoolChildId, careWeek, expectedRevision, schoolRevision, days
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(schoolChildId, forKey: .schoolChildId)
+        try values.encode(careWeek, forKey: .careWeek)
+        try values.encode(expectedRevision, forKey: .expectedRevision)
+        try values.encode(schoolRevision, forKey: .schoolRevision)
+        try values.encode(days, forKey: .days)
+    }
 }

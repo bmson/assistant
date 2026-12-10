@@ -4,7 +4,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { z } from 'zod';
-import { type AssistantModule, assistantModuleNames, parseAssistantModules } from './modules.js';
+import {
+  type AssistantModule,
+  assistantModuleNames,
+  isModuleEnabled,
+  parseAssistantModules,
+} from './modules.js';
 
 export { mcpOAuthReleaseReady } from './mcp-oauth-release.js';
 export {
@@ -197,8 +202,11 @@ const ConfigSchema = z.object({
   /** Personal Calendar OAuth is disabled until an HTTPS callback is explicitly configured. */
   GOOGLE_CALENDAR_OAUTH_CALLBACK_URL: z.string().default(''),
   /** Local qualification for the extended Household Calendar purposes. */
+  GOOGLE_HOUSEHOLD_CONSENT_PREVIEW_ENABLED: booleanString,
+  GOOGLE_HOUSEHOLD_CONSENT_EPOCH: z.union([z.literal(''), z.uuid()]).default(''),
   GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_ENABLED: booleanString,
   GOOGLE_OUTDOOR_EVENT_FORECASTS_ENABLED: booleanString,
+  PROACTIVE_WEATHER_IMPACT_ENABLED: booleanString,
   GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_COMPATIBILITY_CONFIRMED: booleanString,
   GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED: booleanString,
   /** projects/<id>/topics/<name> — enables Gmail push; local dev polls instead. */
@@ -753,4 +761,14 @@ export function configuredOwnerPhoneRecipientFingerprint(recipientE164: string):
   return createHash('sha256')
     .update(JSON.stringify(['configured-owner-phone-v1', configured]))
     .digest('hex');
+}
+
+/** Current local authority for publishing a saved direct-mail gift arrival. */
+export function configuredGiftArrivalOwnerEmail(config: Config = loadConfig()): string | undefined {
+  const syncEnabled =
+    config.GMAIL_SYNC_ENABLED === 'true' ||
+    (config.GMAIL_SYNC_ENABLED !== 'false' && process.env.NODE_ENV === 'production');
+  return syncEnabled && isModuleEnabled(config, 'google') && config.EMAIL_INGEST_MODE === 'direct'
+    ? config.OWNER_EMAIL?.toLowerCase()
+    : undefined;
 }

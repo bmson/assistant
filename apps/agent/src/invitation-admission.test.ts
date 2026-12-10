@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { loadConfig } from '@assistant/config';
+import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { extractOwnerIntent } from '@assistant/core/workflow/owner-intent';
 import {
   agents,
+  commitmentDigestMentions,
+  commitments,
   createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
   createPostgresSignalRepository,
@@ -10,6 +12,7 @@ import {
   emailIngest,
   messages,
   readPostgresRenewalSource,
+  tasks,
 } from '@assistant/db';
 import { exportWorkspaceSnapshot } from '@assistant/db/workspace-migration';
 import {
@@ -21,12 +24,14 @@ import { importWorkspaceBundle } from '@assistant/firestore/workspace-migration'
 import {
   type ExecutionPersistence,
   emailIngestReadable,
+  invitationReminderReceiptId,
   type Records,
 } from '@assistant/persistence';
 import { GoogleClient } from '@assistant/tools/modules/google';
 import { ToolRegistry } from '@assistant/tools/registry';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
+import { runBriefing } from '../../../packages/core/src/workflow/briefing.js';
 import {
   decodeRecord,
   encodeRecord,
@@ -36,6 +41,7 @@ import { disposeStore, emulatorStore } from '../../../packages/firestore/src/tes
 import {
   type EmailSyncDeps,
   processMessage,
+  syncMailboxWithDistributedLock,
 } from '../../../packages/modules/src/google/email-sync.js';
 import { googleModule } from '../../../packages/modules/src/google/module.js';
 import type { ModulePlatformContext } from '../../../packages/modules/src/platform.js';
@@ -63,7 +69,7 @@ function deferred() {
 describe('C2 invitation mail admission', () => {
   for (const driver of ['postgres', 'firestore'] as const) {
     it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
-      `reopens the invitation lifecycle and delivery evidence on ${driver}`,
+      `reopens invitation history and publishes the due pending invitation on ${driver}`,
       async () => {
         if (!process.env.ASSISTANT_TEST_TARGET_TOKEN || process.env.NODE_ENV === 'production')
           throw new Error('Use pnpm test with an isolated target');
@@ -83,6 +89,7 @@ describe('C2 invitation mail admission', () => {
           workspacePrefix: `replay/${otherOwnerId}`,
         };
         let store: InstallationStore | undefined;
+        let storeNow = new Date('2026-12-02T23:00:00Z');
         let db = forbidden<Db>('SQL on Firestore');
         let closeSql: (() => Promise<void>) | undefined;
         let databaseUrl: string | undefined;
@@ -99,7 +106,7 @@ describe('C2 invitation mail admission', () => {
               emailSync: createPostgresEmailSyncRepository(db, agentId),
             };
           } else {
-            store = emulatorStore(() => new Date('2026-12-02T23:00:00Z'));
+            store = emulatorStore(() => storeNow);
             await store.doc('agents', agentId).set(encodeRecord(owner));
             await store.doc('agents', otherOwnerId).set(encodeRecord(otherOwner));
             persistence = createFirestoreExecutionPersistence(store, agentId, {
@@ -152,7 +159,8 @@ describe('C2 invitation mail admission', () => {
           let profileAddress = owner.email;
           let onProviderMessageRead: ((id: string) => Promise<void>) | undefined;
           const provider = vi.fn(async (path: string) => {
-            if (path.endsWith('/profile')) return { emailAddress: profileAddress };
+            if (path.endsWith('/profile')) return { emailAddress: profileAddress, historyId: '91' };
+            if (new URL(path).pathname.endsWith('/history')) return { history: [] };
             const threadId = /\/threads\/([^?]+)\?/.exec(path)?.[1];
             if (threadId)
               return {
@@ -765,6 +773,163 @@ describe('C2 invitation mail admission', () => {
             });
             expect(await readInvitation(ref, thursday)).toMatchObject({ id: declinedRow?.id });
             expect(await sync.syncState(owner.email)).toEqual(initialSync);
+
+            // Feed the ordinary briefing exclusively from invitations admitted by the mail paths.
+            onProviderMessageRead = undefined;
+            const received = new Date('2026-12-05T15:45:00Z');
+            const replyAt = new Date('2026-12-06T15:45:00Z');
+            const due = new Date('2026-12-07T15:45:00Z');
+            const dueMail = inviteMail('briefing-pending', base('briefing-pending'), received);
+            const pendingSourceId = await admitMail(dueMail);
+            const repliedMail = inviteMail('briefing-replied', base('briefing-replied'), received);
+            await admitMail(repliedMail);
+            const sentReply = response(
+              'briefing-replied',
+              repliedMail.rfc,
+              'RSVP for briefing-replied: declined.\n> Original invitation.',
+              replyAt,
+            );
+            expect(
+              await constructThreadRead()('briefing-replied', new Date(+replyAt + 3_600_000)),
+            ).toMatchObject({
+              invitationResponse: { lifecycle: 'active', responseStatus: 'declined' },
+            });
+            const cancelledMail = inviteMail(
+              'briefing-cancelled',
+              base('briefing-cancelled'),
+              received,
+            );
+            await admitMail(cancelledMail);
+            const cancelledSourceId = await admitMail(
+              inviteMail(
+                'briefing-cancelled',
+                'Event reference: briefing-cancelled.\nThis event has been cancelled.\n> Original invitation.',
+                replyAt,
+                { replyTo: cancelledMail.rfc },
+              ),
+            );
+
+            const duePending = await readInvitation('briefing-pending', due);
+            expect(duePending).toMatchObject({
+              lifecycle: 'active',
+              responseStatus: 'awaiting',
+              sourceRefs: [{ kind: 'email', id: pendingSourceId }],
+            });
+            if (duePending?.kind !== 'invitation')
+              throw new Error('Missing persisted pending invitation');
+            expect(await readInvitation('briefing-replied', due)).toMatchObject({
+              lifecycle: 'active',
+              responseStatus: 'declined',
+              reply: { messageId: sentReply.id, inReplyTo: repliedMail.rfc },
+            });
+            expect(await readInvitation('briefing-cancelled', due)).toMatchObject({
+              lifecycle: 'cancelled',
+              sourceRefs: [{ kind: 'email', id: cancelledSourceId }],
+            });
+
+            // Owner notice publication requires a single configured owner in Firestore.
+            if (store) await store.doc('agents', otherOwnerId).delete();
+            const scheduleId = 'joined-rsvp-fixture';
+            const occurrenceId = `schedule:${scheduleId}:${due.toISOString()}`;
+            const trigger = {
+              source: 'schedule' as const,
+              externalEventId: occurrenceId,
+              payload: {
+                schedule: 'daily-briefing',
+                scheduleId,
+                occurrenceId,
+                job: 'briefing.compose',
+              },
+            };
+            const taskInput = {
+              agentId,
+              type: 'scheduled' as const,
+              trust: 'assistant' as const,
+              trigger,
+            };
+            const task = store
+              ? (await persistence.tasks.createTask(taskInput)).task
+              : (await db.insert(tasks).values(taskInput).returning())[0];
+            if (!task) throw new Error('Missing scheduled briefing task');
+
+            vi.stubEnv('EMAIL_INGEST_MODE', 'direct');
+            vi.stubEnv('GMAIL_SYNC_ENABLED', 'true');
+            resetConfigForTest();
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(due);
+            const originalStoreTime = storeNow;
+            storeNow = due;
+            try {
+              const run = () =>
+                runBriefing(
+                  {
+                    db,
+                    ...(store ? { persistence } : {}),
+                    router: deps.router,
+                    notifyOwner: async () => undefined,
+                  },
+                  { agentId, taskId: task.id, trigger, now: due },
+                );
+              const momentKey = `rsvp-pending:first:${duePending.invitationIdentity}`;
+              const readReceipts = async () =>
+                store
+                  ? (
+                      await store
+                        .collection('commitmentDigestMentions')
+                        .where('agentId', '==', agentId)
+                        .get()
+                    ).docs.map((doc) =>
+                      decodeRecord<Records['commitmentDigestMentions']>(doc.data()),
+                    )
+                  : db
+                      .select()
+                      .from(commitmentDigestMentions)
+                      .where(eq(commitmentDigestMentions.agentId, agentId));
+              const result = await run();
+              const receipts = await readReceipts();
+              expect(receipts).toEqual([
+                expect.objectContaining({
+                  id: invitationReminderReceiptId(agentId, momentKey),
+                  agentId,
+                  momentKey,
+                  deliveredAt: due,
+                }),
+              ]);
+              const receipt = receipts[0];
+              if (!receipt) throw new Error('Missing reminder receipt');
+              expect(result.outcome).toEqual({ kind: 'delivered', messageId: receipt.messageId });
+              const saved = store
+                ? (await store.doc('messages', receipt.messageId).get()).data()
+                : (await db.select().from(messages).where(eq(messages.id, receipt.messageId)))[0];
+              expect(saved?.parts).toEqual(
+                expect.arrayContaining([
+                  expect.objectContaining({
+                    type: 'data-card',
+                    data: expect.objectContaining({
+                      sections: expect.arrayContaining([
+                        expect.objectContaining({
+                          title: 'RSVP reminders',
+                          items: [
+                            expect.objectContaining({
+                              source: {
+                                href: `https://mail.google.com/mail/u/0/#all/${dueMail.id}`,
+                              },
+                            }),
+                          ],
+                        }),
+                      ]),
+                    }),
+                  }),
+                ]),
+              );
+              expect((await run()).outcome).toEqual(result.outcome);
+              expect(await readReceipts()).toEqual(receipts);
+            } finally {
+              storeNow = originalStoreTime;
+              vi.useRealTimers();
+              vi.unstubAllEnvs();
+              resetConfigForTest();
+            }
           } finally {
             apiMock.mockRestore();
             onProviderMessageRead = undefined;
@@ -781,6 +946,7 @@ describe('C2 invitation mail admission', () => {
               'Your subscription will renew on January 15, 2027.',
               'Effective date: 2027-01-01.',
               'Annual renewal price: USD 18.00.',
+              'Please reply with your preferred session.',
             ].join('\n'),
             atHour(10),
           );
@@ -791,9 +957,9 @@ describe('C2 invitation mail admission', () => {
             eventDate: '2026-12-12',
             sourceRefs: [{ kind: 'email', id: deliverySource }],
           });
-          expect(
-            await invitationReader().list({ agentId, kind: 'delivery', asOf: atHour(23) }),
-          ).toEqual([
+          const deliveryQuery = { agentId, kind: 'delivery' as const, asOf: atHour(23) };
+          const deliveries = await invitationReader().list(deliveryQuery);
+          expect(deliveries).toEqual([
             expect.objectContaining({
               kind: 'delivery',
               deliveryDate: '2026-12-10',
@@ -831,6 +997,40 @@ describe('C2 invitation mail admission', () => {
           );
           expect(await invitationReader().list(renewalQuery)).toEqual(renewals);
 
+          const readReplyCommitment = async () =>
+            store
+              ? decodeRecord<Records['commitments']>(
+                  (await store.doc('commitments', deliverySource).get()).data(),
+                )
+              : (await db.select().from(commitments).where(eq(commitments.id, deliverySource)))[0];
+          const originalReply = await readReplyCommitment();
+          expect(originalReply).toMatchObject({
+            id: deliverySource,
+            agentId,
+            sourceMessageId: deliverySource,
+            status: 'open',
+          });
+          const mixedReply = inviteMail(
+            'invitation-delivery-and-renewal',
+            'The morning session works for me.',
+            atHour(12),
+            { from: owner.email, to: organizer, sent: true, replyTo: delivery.rfc },
+          );
+          await syncMailboxWithDistributedLock(deps);
+          const closedReply = await readReplyCommitment();
+          expect(closedReply).toMatchObject({
+            id: deliverySource,
+            agentId,
+            sourceMessageId: deliverySource,
+            status: 'resolved',
+            resolution: `Reply sent. Evidence: gmail:${mixedReply.id} ${mixedReply.rfc}`,
+          });
+          await syncMailboxWithDistributedLock(deps);
+          expect(await readReplyCommitment()).toEqual(closedReply);
+          expect(await readInvitation('member-81')).toEqual(mixedInvitation);
+          expect(await invitationReader().list(renewalQuery)).toEqual(renewals);
+          expect(await invitationReader().list(deliveryQuery)).toEqual(deliveries);
+
           if (databaseUrl && process.env.FIRESTORE_EMULATOR_HOST) {
             const destination = emulatorStore();
             try {
@@ -843,7 +1043,15 @@ describe('C2 invitation mail admission', () => {
                 agentId,
                 databaseUrl,
                 target,
-                tables: ['agents', 'conversations', 'email_ingest', 'messages', 'signals'],
+                tables: [
+                  'agents',
+                  'conversations',
+                  'tasks',
+                  'email_ingest',
+                  'messages',
+                  'signals',
+                  'commitment_digest_mentions',
+                ],
               });
               expect(
                 bundle.records.some(
@@ -856,6 +1064,18 @@ describe('C2 invitation mail admission', () => {
                 mode: 'write',
               });
               expect(imported.verified).toBe(true);
+              const delivered = await destination
+                .collection('commitmentDigestMentions')
+                .where('agentId', '==', agentId)
+                .get();
+              expect(delivered.size).toBe(1);
+              const restoredNotice = await destination
+                .doc('messages', delivered.docs[0]!.get('messageId'))
+                .get();
+              expect(restoredNotice.exists).toBe(true);
+              expect(
+                (await destination.doc('tasks', restoredNotice.get('taskId')).get()).exists,
+              ).toBe(true);
               const restored = createFirestoreSignalRepository(destination);
               expect(await restored.get(agentId, mixedInvitation.id)).toEqual(mixedInvitation);
               expect(await restored.get(agentId, pending.id)).toEqual(

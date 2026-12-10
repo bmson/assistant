@@ -2,16 +2,16 @@
   "format": 1,
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
-    "packages/config/src/index.ts": "2fdc77abb8d253869cd48e3ce6901d4e5d8b9121f02355f37929bddfaad76c6d",
-    "apps/agent/src/deps.ts": "39a05b65da05e93dd3fbbd6ef365ce98e41c178d7d1801d77a1daa673bc47b52",
+    "packages/config/src/index.ts": "bc2f7daceaaf1d679f73e5b0b279b8cf65cf9ebf9f4ac90d1c40577953349400",
+    "apps/agent/src/deps.ts": "87f91fe116517ebf0aeef4fb6b05060b9cd8f0586c5f269396b60546e2970558",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "22f9dbcc12b7c087f53738a5e19d7da0467b9fe24859b6b5a087a465f5817742",
-    "apps/web/proxy.ts": "91a2d0fdfc9331e7b38f5baacb3798fb3ebfe4aec43d45dff340d181feab759b",
-    "packages/db/drizzle/meta/_journal.json": "e29f8cf5984d6bfcef855743f641c3e5d7c2d6a6f7e5a620c1712badf6e5d01e",
-    "infra/gcp/release-contracts.json": "e7f6f2736b7bdafe6416be55e3181b17f97fb78242410d226a0d5863d4d801a8"
+    "apps/web/lib/server.ts": "87122697c9f3f7e11558ecb4edc2100419baa8c90693571ab67b9567f927fc07",
+    "apps/web/proxy.ts": "71bc1256499b146e7c42c5a1dbc066e12412d8869f32d65f03df909197dfa797",
+    "packages/db/drizzle/meta/_journal.json": "716c280555dbc54bc2edb949a4fc3a101c6f80a67546bc9dbd5205a8d8dc3f7c",
+    "infra/gcp/release-contracts.json": "045a8a9852d84da0c9026fa077370523f42c0e7134e1ae3cbe8ea9ab53468d11"
   },
-  "latestPostgresMigration": "0148_google_household_attribution",
-  "postgresSchemaVersion": 148,
+  "latestPostgresMigration": "0152_weekly_care_plans",
+  "postgresSchemaVersion": 152,
   "releaseContracts": {
     "agent": {
       "apiContract": 3,
@@ -20,8 +20,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 148,
-        "max": 148
+        "min": 152,
+        "max": 152
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -32,8 +32,8 @@
         "max": 3
       },
       "postgresSchema": {
-        "min": 148,
-        "max": 148
+        "min": 152,
+        "max": 152
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -44,8 +44,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 148,
-        "max": 148
+        "min": 152,
+        "max": 152
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -56,8 +56,8 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 148,
-        "max": 148
+        "min": 152,
+        "max": 152
       },
       "currentPostgresSchemaCompatible": true
     },
@@ -68,14 +68,14 @@
         "max": 1
       },
       "postgresSchema": {
-        "min": 148,
-        "max": 148
+        "min": 152,
+        "max": 152
       },
       "currentPostgresSchemaCompatible": true
     }
   },
   "agentWebSchemaCompatible": true,
-  "webApiRouteCount": 123,
+  "webApiRouteCount": 127,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {
       "methods": ["GET"],
@@ -129,6 +129,10 @@
       "methods": ["GET"],
       "sha256": "afe36248e17f44ea1118d69c04a31842078c4eecb979163ed916f7d733fd4e91"
     },
+    "apps/web/app/api/household-calendar-sharing/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "87f466983661e3a4b9738dc12cf1d01c1482cbd7cc6416d9849193886345265b"
+    },
     "apps/web/app/api/import/upload/route.ts": {
       "methods": ["POST"],
       "sha256": "a46770b8145848c7e36a610f8b3f77e426ff43328c854c5a9d9bef7b5e741e2e"
@@ -159,7 +163,7 @@
     },
     "apps/web/app/api/mobile/v1/approvals/[id]/route.ts": {
       "methods": ["POST"],
-      "sha256": "684773f4eaf138adb84e0f4fdad8da55677d7c6d9997e3e8704a758adecb44c2"
+      "sha256": "176ebc090bb03496a7802eab35ec37501bbf53a3dc87df17bd63a5cc15517923"
     },
     "apps/web/app/api/mobile/v1/bootstrap/route.ts": {
       "methods": ["GET"],
@@ -171,7 +175,7 @@
     },
     "apps/web/app/api/mobile/v1/calendars/route.ts": {
       "methods": ["DELETE", "GET", "POST", "PUT"],
-      "sha256": "25f1c93c91adbce3edb75c03f1634485998d6f5e518578f4c986af9d71a0ad3a"
+      "sha256": "d6cb093e09b030f9dd09819eb1d89630d39563d61b4e2d7f57d8957ddf66c47c"
     },
     "apps/web/app/api/mobile/v1/calls/[id]/route.ts": {
       "methods": ["GET", "POST"],
@@ -239,7 +243,7 @@
     },
     "apps/web/app/api/mobile/v1/connections/google-calendar/household/route.ts": {
       "methods": ["GET", "PUT"],
-      "sha256": "7f4ed52a078a2aa759c4c42c8e7b476f5ba0a10d1fce83fda0d6b48c53b2a16d"
+      "sha256": "9135bf112cf1b3536a0d1779c5df6e7c8d6dd9ad85e3876ba9e4afd4fc340300"
     },
     "apps/web/app/api/mobile/v1/connections/google-calendar/route.ts": {
       "methods": ["DELETE", "GET"],
@@ -373,13 +377,17 @@
       "methods": ["DELETE", "PATCH", "POST"],
       "sha256": "ff31fd84fa32f18d02460dab63b8a2952301479a4d1a07eaaf0b60eec89ed011"
     },
+    "apps/web/app/api/mobile/v1/memory/people/[id]/contact-birthday/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "321104322a9e1fa62d01252c4d597b1ab1457155093c028572144a4f72f87135"
+    },
     "apps/web/app/api/mobile/v1/memory/people/[id]/occasions/route.ts": {
       "methods": ["POST"],
       "sha256": "785020333747698e78e936fb688006a6d9e090c8990795560354cb581f99412a"
     },
     "apps/web/app/api/mobile/v1/memory/people/[id]/route.ts": {
       "methods": ["DELETE", "GET", "PATCH", "POST"],
-      "sha256": "1f7ba8ffe258d7136ef8ab91db843fb339c204aa7eb6a6d07e2655f58cb38a1d"
+      "sha256": "278d465ef192116dcb0c8ca31c3c48589a2eedd730e13ddfa8b191ba6f45c061"
     },
     "apps/web/app/api/mobile/v1/memory/people/route.ts": {
       "methods": ["POST"],
@@ -445,6 +453,10 @@
       "methods": ["GET"],
       "sha256": "82b3f14e5ca74baf8315c0d06d6b82e10497bbaa11f9b39ed162ef49b3a1fb4b"
     },
+    "apps/web/app/api/mobile/v1/settings/daily-alert-limit/route.ts": {
+      "methods": ["GET", "PATCH"],
+      "sha256": "1f1420f501af255d34dd6f9d2f6f3ea7e17a76137a2da272fc235c16c93c45f3"
+    },
     "apps/web/app/api/mobile/v1/settings/policies/[id]/route.ts": {
       "methods": ["DELETE", "POST"],
       "sha256": "2c8cf2c551f29b3870b9bd222ebc549551e93f493f2fbc22a33fabc6c631b79c"
@@ -477,6 +489,10 @@
       "methods": ["POST"],
       "sha256": "2860be63c4b4de45de077d57a008331000cf2a06b922eef7837ae07915d0ee3a"
     },
+    "apps/web/app/api/mobile/v1/today/route.ts": {
+      "methods": ["GET"],
+      "sha256": "70291d547d7da66c522c07c5334dd38f27f03e14aa3183090e966f98d61e4a95"
+    },
     "apps/web/app/api/mobile/v1/workspace/route.ts": {
       "methods": ["GET"],
       "sha256": "b0f3ddce8ebc15c67703f989c4a43797a787787ddd26bb1f1720614fb3a8e5e3"
@@ -487,7 +503,7 @@
     },
     "apps/web/app/api/oauth/google-calendar/callback/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "f3978795f2c213aef63cb21d7e0f7ed8116e0e3fa819fee65729cbcefd7e7dff"
+      "sha256": "69194a482b30943e308477edf7cb28a044b1da99bda3350be7316614dab1dde2"
     },
     "apps/web/app/api/oauth/mcp/callback/route.ts": {
       "methods": ["GET"],

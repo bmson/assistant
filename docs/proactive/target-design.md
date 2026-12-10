@@ -87,6 +87,24 @@ Indexes: `(agentId, status, dueAt)`, `(agentId, kind, at)`, `(agentId, dedupeKey
 
 The first C1 producer contract covers invoices and paid-in-full receipts. It reads admitted email evidence by ingest row ID and retains the canonical email source ID without copying the message body. Its deterministic signal ID uses agent, kind, and bill identity. Equivalent evidence retains the first committed source reference and validity start. An explicit matching payment atomically records the new fact and closes the selected bill. Producers can filter by kind, person, or a half-open event-time interval, individually or in combination. Each query is scoped to one agent and returns facts valid at the caller's as-of instant. Historical results include canonical replacement metadata. C3 owns automatic matching and integration with producers.
 
+The owner-origin anniversary slice introduces a version 2 signal from an explicitly confirmed family anniversary. Admission checks the exact saved source revision and derives its subject and civil date. The query index uses UTC midnight only to sort civil days. Reads recheck current authority, even for an earlier as-of instant. A corrected, withdrawn, or removed source hides its old signal data. Portable export omits inaccessible versions and drops predecessor links to those versions. The bill, payment and other existing email row formats and IDs retain their version 1 shape.
+
+**C1 anniversary reader rollout.** The email-only reader on main at `a2a562bc34d8be5d12ccf7a3fd9438146c713c13` rejects `kind: 'occasion'` during decoding. A person-only or time-only query on either store can select that row and fail the whole read. The same constraint applies to older recovery or portability tooling that decodes all signals.
+
+The reader bridge installs v2-capable readers with writes disabled by default. The normal runtime keeps this default. Preview and verification can read v2. The maintenance commands below require a per-invocation operator confirmation before admitting a v2 signal or importing a v2 bundle.
+
+Before opening either write path, pin and qualify the exact images of every serving reader and rollback or recovery target on the installed driver with a mixed v1/v2 fixture. Include broad person and time queries and portable export and recovery in the checks. No installed or rollback image has been qualified here. After the first v2 write, roll back only to a v2-capable reader with compatible storage and recovery tooling. Closing the write gate leaves existing v2 rows readable, so it does not make an email-only rollback safe.
+
+**Self-hosted anniversary admission.** Use the upgraded checkout and the installed driver's credentials. For PostgreSQL set `PERSISTENCE_DRIVER=postgres` and `DATABASE_URL`. For Firestore set `PERSISTENCE_DRIVER=firestore`, add `--project-id`, `--database-id` and `--installation-id`, and use Application Default Credentials with `--allow-cloud` for a non-emulator project. Supply the installation's single owner agent ID, the saved occasion ID and the civil year to materialize:
+
+```sh
+pnpm workspace:anniversary-signal --agent-id "$AGENT_ID" --occasion-id "$OCCASION_ID" --year 2028
+```
+
+Review the civil date and the reported `sourceRevision`. After the reader and recovery qualification above, repeat the command with `--apply --confirm-v2-signal-readers --source-revision "$REVIEWED_REVISION"`. The command revalidates source consent and the revision before writing and reopens the saved signal for its receipt. Repeating the same authorized revision and year returns the same signal identity. If the source changed after preview, review a fresh preview before applying. The command refuses PostgreSQL source-write-fenced apply and Firestore apply during an incomplete workspace import. The operator must leave admission closed while restoring or moving a workspace.
+
+A portable PostgreSQL export can carry v2 facts whose source remains authorized. On a qualified Firestore recovery target, use the normal `workspace:import` preview, then `--write --confirm-v2-signal-readers` with the usual explicit target arguments, followed by `--verify`. The existing activation procedure still applies to an imported installation. Physical backup restore preserves the stored format, so restore only into isolated targets with v2 readers and validate the saved fact and its source before promoting the restored installation.
+
 ### 3.2 Household and places
 
 ```ts
@@ -109,13 +127,20 @@ interface Place {
   defaultTravelMode: 'drive' | 'walk' | 'transit';
 }
 
-interface SchoolCalendar {
-  agentId: string;
+interface SchoolRhythm {
+  childId: string;
   schoolId: string;
-  dismissal: { normal: string; early?: string; minimumDay?: string }; // owner-local "HH:mm"
-  breaks: Array<{ start: string; end: string; label: string }>;
-  closures: Array<{ date: string; label: string }>;
-  sourceCalendarId?: string | null;
+  schoolName: string;
+  calendarId: string;
+  placeId: string | null;
+  timeZone: string;
+  weekdays: number[]; // ISO 1=Monday through 7=Sunday
+  careStart: string;
+  dismissal: string;
+  careEnd: string;
+  adjustments: Array<
+    { date: string; kind: 'closed' } | { date: string; kind: 'early-dismissal'; dismissal: string }
+  >;
 }
 ```
 
@@ -123,7 +148,15 @@ interface SchoolCalendar {
 
 C6 stores household attribution separately from B2 OAuth and calendar choices. Settings bind the current owner, Calendar connection, selection revision, and eligible People IDs. A title prefix, a reviewed attendee identity, or an explicit calendar binding can support attribution. The agenda reports Unknown when evidence is insufficient and Conflicting evidence when current claims disagree. A usual driver is a preference for that subject and calendar. The driver for this event and any sharing grant are confirmed separately.
 
-C6 defaults off through `GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED`. Work stays free/busy-only with either flag setting. Restore preparation leaves C6 settings dormant until the owner reviews and reconfirms them. B2 School classifications remain part of the calendar picker. School-rhythm permissions belong to the later school settings feature.
+C6 defaults off through `GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED`. Work stays free/busy-only with either flag setting. Restore preparation leaves C6 settings dormant until the owner reviews and reconfirms them. B2 School classifications remain part of the calendar picker. The separate school settings flow records source permission.
+
+The iPhone School and care editor opens from the child's People record or from a saved School classification in Household Calendar. The owner selects the school calendar, names the school, and confirms the days and school-local hours that need care. The school link keeps its own ID across edits. An optional saved school place carries location only. A closure retains the full confirmed care window. Early dismissal supplies a shorter school day. An unscheduled weekday means no care is required. Clearing a saved record keeps a revision to reject stale edits.
+
+C7 consumes `createSchoolRhythmService(...).readDay(ownerId, childId, date, readSource?)` from `@assistant/application/school-rhythm`. The result is `missing`, `unverified`, `no-care`, or `configured`. A verified day carries the school ID, school-local date and time zone, record revision, and permission for one owner-selected Google school calendar. A configured day includes the normal or adjusted local times. The source permission binds the exact connection, B2 selection, and C6 attribution revision. A change to those revisions requires owner review of existing school settings. The callback receives an `assertCurrent` function to use at provider boundaries. The service rechecks after provider I/O and drops the evidence if the record, role, selection, or live source access changed.
+
+School settings use the existing C6 rollout flag. PostgreSQL 0150 adds the owner-scoped record after G4's 0149 checkpoint. Firestore uses the same record shape. The chosen source must still be classified as School and owned by the connected account. Changing the current Calendar selection or household roles can require reopening the school editor to confirm the source again.
+
+The C7 Google reader should use only that calendar and a bounded date window. C7's Phone Calendar rehearsal adapter uses a separate source and consent path. Weekly caregiver coverage, rota and driving each require their own permissions and evidence. Leave those inputs unverified until their own current permissions and evidence are available.
 
 ### 3.3 Occasions, gifts, relationships
 

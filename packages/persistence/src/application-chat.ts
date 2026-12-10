@@ -1,5 +1,6 @@
 import type { ChatTurnBudgetProfile } from './chat-admission.js';
 import type { AppendMessageInput, TaskLease } from './contracts.js';
+import type { ConfirmedEmailBody } from './email-body-review.js';
 import type { ExecutionEvidenceRecord } from './execution-evidence.js';
 import type { Records } from './records.js';
 import type { ChecklistCancellationPolicy } from './task-activity-commands.js';
@@ -25,6 +26,7 @@ export interface ChatTurnAdmissionInput {
   clientId?: string;
   requestHash: string;
   text: string;
+  confirmedEmail?: ConfirmedEmailBody;
   /** Server-derived from the owner text; never accepted from a client request. */
   budgetProfile?: ChatTurnBudgetProfile;
   autonomous: boolean;
@@ -171,6 +173,7 @@ export interface ApplicationChatApproval {
   summary: string;
   status: string;
   payload?: unknown;
+  resolutionPayload?: unknown;
   expiresAt: Date;
 }
 
@@ -241,6 +244,12 @@ export interface ApplicationChatPersistence {
     onError: (error: unknown) => void;
   }): Promise<{ close(): void } | null>;
   resolveAgent(): Promise<ApplicationChatAgent>;
+  resolveGiftThankYou?(
+    agentId: string,
+    messageId: string,
+    reference: import('./gift-thank-you.js').GiftThankYouReference,
+    now: Date,
+  ): Promise<{ name: string } | null>;
   resolveBirthdayGift?(
     agentId: string,
     messageId: string,
@@ -249,6 +258,8 @@ export interface ApplicationChatPersistence {
   ): Promise<{ name: string; idea: string; timeZone: string } | null>;
   /** Read before chat context retrieval; completion rejects if erasure changed afterward. */
   privacyObservationGeneration(agentId: string): Promise<string | null>;
+  /** An enabled custom connection may supply data outside the built-in sources. */
+  hasEnabledMcpConnection(agentId: string): Promise<boolean>;
   getOrCreatePrimaryConversation(agentId: string): Promise<ApplicationChatConversation>;
   createConversation(agentId: string): Promise<ApplicationChatConversation>;
   getConversation(

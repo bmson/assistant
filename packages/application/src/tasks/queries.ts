@@ -14,6 +14,7 @@ import {
   notChatAdmissionCancellationSql,
   ownerActivityVisibilitySql,
   postgresPlanReviewDismissals,
+  postgresPulseDeliveryClaims,
   tasks,
   toolCalls,
 } from '@assistant/db';
@@ -28,7 +29,9 @@ import {
   decodeTaskTimelineCursor,
   encodeTaskTimelineCursor,
   estimatedCostOperationLocator,
+  isEmailApprovalTool,
   needsYouTaskStatuses,
+  projectEmailApproval,
   type TaskTimelineKind,
   taskActivityDiagnostics,
   timelineTime,
@@ -36,6 +39,7 @@ import {
 import { and, asc, count, desc, eq, inArray, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import { activityProgress } from './presentation.js';
+import { pulseDeliveriesView } from './pulse-deliveries.js';
 
 export const terminalTaskStatuses = ['done', 'failed', 'cancelled'] as const;
 export type ActivityFilter = 'all' | 'needs-you' | 'working' | 'scheduled' | 'completed';
@@ -410,6 +414,12 @@ function completedSuccessfully(status: string, result: unknown): boolean {
   );
 }
 
+function activityToolArgs(toolName: string, args: unknown): unknown {
+  if (!isEmailApprovalTool(toolName) || args == null) return args;
+  const { to, subject, body, attachmentNames } = projectEmailApproval('', args);
+  return { to, subject, body, attachments: attachmentNames };
+}
+
 export interface TaskToolCall {
   id: string;
   createdAt: Date;
@@ -683,7 +693,7 @@ export async function getTaskDetail(
           status: row.status,
           riskTier: typeof decision.riskTier === 'string' ? decision.riskTier : null,
           policyId: typeof decision.policyId === 'string' ? decision.policyId : null,
-          args: record(row.args, MAX_RECORDED_CHARS),
+          args: record(activityToolArgs(row.toolName, row.args), MAX_RECORDED_CHARS),
           result: record(row.result, MAX_RECORDED_CHARS),
           error: record(row.error, MAX_RECORDED_CHARS),
         };
@@ -774,7 +784,7 @@ export async function getTaskDetailWithRepository(
           status: row.status,
           riskTier: typeof decision.riskTier === 'string' ? decision.riskTier : null,
           policyId: typeof decision.policyId === 'string' ? decision.policyId : null,
-          args: record(row.args, MAX_RECORDED_CHARS),
+          args: record(activityToolArgs(row.toolName, row.args), MAX_RECORDED_CHARS),
           result: record(row.result, MAX_RECORDED_CHARS),
           error: record(row.error, MAX_RECORDED_CHARS),
         };
@@ -861,4 +871,12 @@ function timelinePage(
 
 export async function getPostgresPlanReviewDismissals(db: Db, asOf: Date) {
   return postgresPlanReviewDismissals(db)(await assertPostgresInstallationOwner(db), asOf);
+}
+
+export async function getPostgresPulseDeliveries(db: Db, asOf: Date) {
+  return pulseDeliveriesView(
+    postgresPulseDeliveryClaims(db),
+    await assertPostgresInstallationOwner(db),
+    asOf,
+  );
 }

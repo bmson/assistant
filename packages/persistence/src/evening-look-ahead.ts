@@ -1,3 +1,4 @@
+import type { BriefingDelivery } from './briefing-delivery.js';
 import { commitmentIsActive } from './commitment-maintenance.js';
 import { ownerLocalDay } from './nudge-policy.js';
 import {
@@ -6,7 +7,7 @@ import {
 } from './owner-context.js';
 import type { Records } from './records.js';
 
-import { TOMORROW_CHECK_SCHEDULE } from './schedules.js';
+import { TOMORROW_CHECK_SCHEDULE, WEATHER_IMPACT_EVENING_SCHEDULE } from './schedules.js';
 
 export const EVENING_LOOK_AHEAD_LABEL = 'Evening look-ahead';
 
@@ -115,15 +116,128 @@ export function eligibleEveningCommitment(
 
 export interface EveningScheduleFence {
   scheduleId: string;
+  cron?: string;
   timeZone: string;
   tomorrow: string;
 }
 
-export type EveningPublicationFence = EveningScheduleFence &
-  ({ commitment: EveningCommitment; calendar?: never } | { calendar: true; commitment?: never });
+export interface EveningWeatherFence extends EveningScheduleFence {
+  weatherScheduleId: string;
+  weatherCron: string;
+  occurrences: readonly string[];
+}
 
-export function eveningPublicationKey(agentId: string, tomorrow: string, calendar = false): string {
-  return `evening-look-ahead:${calendar ? 'calendar:' : ''}${agentId}:${tomorrow}`;
+export function eveningWeatherMomentKey(date: string, occurrence: string): string {
+  return `weather-impact:evening:${date}:${occurrence}`;
+}
+
+export function enabledWeatherSchedule(
+  schedule: Records['schedules'] | null | undefined,
+): schedule is Records['schedules'] {
+  const template = schedule?.taskTemplate as Record<string, unknown> | null | undefined;
+  const definition = WEATHER_IMPACT_EVENING_SCHEDULE;
+  return (
+    schedule?.enabled === true &&
+    schedule.name === definition.name &&
+    template?.type === definition.taskTemplate.type &&
+    template?.job === definition.taskTemplate.job
+  );
+}
+
+export function defaultWeatherSchedule(schedule: Records['schedules']): boolean {
+  const definition = WEATHER_IMPACT_EVENING_SCHEDULE;
+  const template = schedule.taskTemplate as Record<string, unknown> | null;
+  return (
+    schedule.cron === definition.cron &&
+    template !== null &&
+    Object.keys(template).length === Object.keys(definition.taskTemplate).length &&
+    template.budgetUsdLimit === definition.taskTemplate.budgetUsdLimit
+  );
+}
+
+export function eveningWeatherScheduleIsCurrent(
+  fence: EveningWeatherFence,
+  agentId: string,
+  timeZone: string,
+  now: Date,
+  weather: Records['schedules'] | undefined,
+  lookAhead?: Records['schedules'],
+): boolean {
+  return (
+    timeZone === fence.timeZone &&
+    nextCivilDay(ownerLocalDay(timeZone, now)) === fence.tomorrow &&
+    enabledWeatherSchedule(weather) &&
+    weather.id === fence.weatherScheduleId &&
+    weather.agentId === agentId &&
+    weather.cron === fence.weatherCron &&
+    (fence.scheduleId === weather.id ||
+      (defaultWeatherSchedule(weather) &&
+        eveningScheduleIsCurrent(fence, agentId, timeZone, now, lookAhead)))
+  );
+}
+
+export type EveningPublicationFence = EveningScheduleFence &
+  (
+    | { commitment: EveningCommitment; calendar?: never; delivery?: never; combined?: never }
+    | { calendar: true; commitment?: never; delivery?: never; combined?: never }
+    | { delivery: EveningDelivery; commitment?: never; calendar?: never; combined?: never }
+    | {
+        combined: true;
+        commitment?: EveningCommitment;
+        calendar?: true;
+        delivery?: EveningDelivery;
+      }
+  );
+
+export type EveningDelivery = BriefingDelivery & { previousDeliveryDate: string };
+
+export const EVENING_DELIVERY_SCAN_LIMIT = 60;
+
+export function eveningDelivery(
+  delivery: BriefingDelivery,
+  tomorrow: string,
+): delivery is EveningDelivery {
+  return !!delivery.previousDeliveryDate && delivery.deliveryDate === tomorrow;
+}
+
+export function eveningPublicationKey(agentId: string, fence: EveningPublicationFence): string {
+  const lane = fence.combined
+    ? 'combined:'
+    : fence.calendar
+      ? 'calendar:'
+      : fence.delivery
+        ? 'delivery:'
+        : '';
+  return `evening-look-ahead:${lane}${agentId}:${fence.tomorrow}`;
+}
+
+/** A queued occurrence can cross the deployment that replaces the separate saves. */
+export function priorEveningPublicationKeys(agentId: string, fence: EveningPublicationFence) {
+  if (!fence.combined) return {};
+  const suffix = `${agentId}:${fence.tomorrow}`;
+  return {
+    commitment: fence.commitment ? `evening-look-ahead:${suffix}` : undefined,
+    calendar: fence.calendar ? `evening-look-ahead:calendar:${suffix}` : undefined,
+    delivery: fence.delivery ? `evening-look-ahead:delivery:${suffix}` : undefined,
+  };
+}
+
+export function alreadyPublishedEveningFindings(
+  keys: ReturnType<typeof priorEveningPublicationKeys>,
+  published: ReadonlySet<string>,
+  fence: EveningPublicationFence,
+) {
+  return {
+    ...(keys.commitment && published.has(keys.commitment)
+      ? { inactiveEveningCommitment: true as const }
+      : {}),
+    ...(keys.calendar && published.has(keys.calendar)
+      ? { inactiveEveningCalendar: true as const }
+      : {}),
+    ...(keys.delivery && published.has(keys.delivery) && fence.delivery
+      ? { inactiveDeliveryKeys: [fence.delivery.momentKey] }
+      : {}),
+  };
 }
 
 export function eveningScheduleIsCurrent(
@@ -139,6 +253,7 @@ export function eveningScheduleIsCurrent(
     schedule?.enabled === true &&
     schedule.id === fence.scheduleId &&
     schedule.agentId === agentId &&
+    (fence.cron === undefined || schedule.cron === fence.cron) &&
     isBuiltInTomorrowCheck(schedule.name, schedule.taskTemplate)
   );
 }
