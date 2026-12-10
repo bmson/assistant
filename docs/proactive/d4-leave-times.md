@@ -16,3 +16,18 @@ an insufficient driving window on the appointment day and two days before.
 A route estimate uses the saved endpoints of that trip. A conflicting calendar
 entry alone cannot confirm another person's availability. The separate trip
 wake retains control of the leave-by interrupt.
+
+## Moving a workspace from PostgreSQL to Firestore
+
+Withdraw any saved trip’s route permission in Settings before requesting a
+default PostgreSQL workspace export. The exporter checks that the trip is
+revoked and its pending wake is cleared. Its manifest records `leave_trips`
+as installation-local. Saved places are part of the portable records. A
+compatible Firestore import can restore those places, and the owner must
+confirm a new trip on the destination before a route can be requested.
+
+At schema 0170 the default export still reports incomplete coverage because
+`derived_health`, `news_feedback`, `news_profiles`, `payroll_sources`, and
+`weekly_signal_evidence` have no portable representation. Withdrawing the
+trip clears the leave-trip export guard. Use the manifest to verify the
+bundle’s coverage and eligibility for activation.
