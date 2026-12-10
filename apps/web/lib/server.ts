@@ -2879,6 +2879,22 @@ export async function loadOwnerMemorySnapshot(ownerId: string, memoryId: string)
   );
 }
 
+/** Installation epoch for an authenticated Contacts family write. */
+export async function loadContactRelationshipContext(ownerId: string) {
+  const config = loadConfig();
+  if (config.PERSISTENCE_DRIVER === 'firestore') {
+    if (validateAgentPersistenceConfig(config).length || config.FIRESTORE_AGENT_ID !== ownerId)
+      return null;
+    const { readFirestoreOwnerEditorIssuanceContext } = await import('@assistant/firestore');
+    return readFirestoreOwnerEditorIssuanceContext(getFirestoreInstallationStore(), ownerId);
+  }
+  const { readPostgresOwnerEditorIssuanceContext } = await import('@assistant/db');
+  return withPostgresMemoryBrowseRead(async (tx) => {
+    if ((await assertPostgresInstallationOwner(tx)) !== ownerId) return null;
+    return readPostgresOwnerEditorIssuanceContext(tx, ownerId);
+  });
+}
+
 /** Snapshot and current editor epoch/privacy context from one driver transaction/lease. */
 export async function loadOwnerMemoryCorrectionAuthorizationState(
   ownerId: string,
