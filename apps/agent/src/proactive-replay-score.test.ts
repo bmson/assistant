@@ -316,6 +316,14 @@ describe('S08 delivery-date stack', () => {
     expect(run([originalSweep, stack])).toMatchObject({ passed: true, matched: 1 });
   });
 
+  it('credits a direct stack publication and still requires a saved result for briefing', () => {
+    const selected = { ...stack, selected: 'delivery-today', briefing: undefined };
+    expect(run([originalSweep, selected])).toMatchObject({ passed: true, matched: 1 });
+    expect(
+      run([originalSweep, { ...selected, briefing: { outcome: 'quiet', mailScanned: 1 } }]),
+    ).toMatchObject({ passed: false, matched: 0 });
+  });
+
   it('awards partial credit if a stack card caused a push', () => {
     const [card] = stack.moments;
     if (!card) throw new Error('Missing test card');

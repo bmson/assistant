@@ -148,14 +148,16 @@ export function scoreReplayCase(
         findings.push(`${name}: expected no selection with ${expected.reason}`);
       continue;
     }
+    const selectedForDelivery =
+      stack && (tick.briefing || tick.weeklyReview || tick.monthlyDigest)
+        ? tick.briefing?.outcome === 'delivered' ||
+          tick.weeklyReview?.outcome === 'done' ||
+          tick.monthlyDigest !== undefined
+        : tick.selected === expected.kind;
     const grounded = observations.filter(
       (moment) =>
-        (stack
-          ? (tick.briefing?.outcome === 'delivered' ||
-              tick.weeklyReview?.outcome === 'done' ||
-              tick.monthlyDigest) &&
-            tick.ownerNotices > 0
-          : tick.selected === expected.kind) &&
+        selectedForDelivery &&
+        (!stack || tick.ownerNotices > 0) &&
         moment.kind === expected.kind &&
         moment.exactSource &&
         moment.durableCard &&
