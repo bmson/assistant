@@ -37,6 +37,7 @@ import {
   isConfirmedOpenEmailObligation,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
+  matchesReferencedReplyParent,
   notificationDashboardMessageId,
   openEmailReplyCommitment,
   parseSignal,
@@ -85,6 +86,13 @@ import {
   tasks,
 } from './schema.js';
 import { createPostgresSecurityIncidentRepository } from './security-incident-repository.js';
+
+const replySourceMessage = {
+  id: messages.id,
+  channelMessageId: messages.channelMessageId,
+  conversationId: messages.conversationId,
+  hiddenAt: messages.hiddenAt,
+};
 
 function observerRegistrySnapshot(
   observers: EmailAdmissionCommitInput['observers'],
@@ -275,7 +283,7 @@ export function createPostgresEmailSyncRepository(
         .where(eq(maintenanceCursors.name, emailReplyScanCheckpoint(scope)));
       const after = emailReplyScanAfter(checkpoint?.cursor, scope);
       const rows = await db
-        .select({ row: commitments, source: emailIngest })
+        .select({ row: commitments, source: emailIngest, message: replySourceMessage })
         .from(commitments)
         .innerJoin(messages, eq(messages.id, commitments.sourceMessageId))
         .innerJoin(
@@ -299,8 +307,8 @@ export function createPostgresEmailSyncRepository(
         .orderBy(asc(commitments.sourceOccurrenceKey))
         .limit(limit);
       return {
-        bindings: rows.flatMap(({ row, source }) => {
-          const binding = readEmailReplyBinding(source, row);
+        bindings: rows.flatMap(({ row, source, message }) => {
+          const binding = readEmailReplyBinding(source, row, message);
           return binding ? [binding] : [];
         }),
         after,
@@ -365,22 +373,44 @@ export function createPostgresEmailSyncRepository(
           )
           .for('update');
         if (!leaseRow) throw new Error('Gmail sync lease is no longer current');
-        const [source] = await tx
-          .select()
-          .from(emailIngest)
-          .where(
-            and(
-              eq(emailIngest.agentId, agentId),
-              eq(emailIngest.channelMessageId, `gmail:${originalProviderId}`),
-            ),
+        const read = async (providerId: string, targetId?: string) => {
+          const [item] = await tx
+            .select({ source: emailIngest, row: commitments, message: replySourceMessage })
+            .from(emailIngest)
+            .innerJoin(messages, eq(messages.channelMessageId, emailIngest.channelMessageId))
+            .innerJoin(
+              commitments,
+              and(
+                eq(commitments.sourceMessageId, messages.id),
+                eq(commitments.agentId, agentId),
+                eq(commitments.id, targetId ?? messages.id),
+              ),
+            )
+            .where(
+              and(
+                eq(emailIngest.agentId, agentId),
+                eq(emailIngest.channelMessageId, `gmail:${providerId}`),
+              ),
+            )
+            .for('update');
+          return item
+            ? readEmailReplyBinding(
+                item.source,
+                item.row,
+                item.message,
+                targetId ? undefined : input,
+              )
+            : null;
+        };
+        if (!isDeepStrictEqual(await read(originalProviderId, commitmentId), input.binding))
+          return false;
+        if (
+          input.referencedParent &&
+          !matchesReferencedReplyParent(
+            input,
+            await read(input.referencedParent.originalProviderId),
           )
-          .for('update');
-        const [row] = await tx
-          .select()
-          .from(commitments)
-          .where(and(eq(commitments.agentId, agentId), eq(commitments.id, commitmentId)))
-          .for('update');
-        if (!isDeepStrictEqual(readEmailReplyBinding(source ?? null, row ?? null), input.binding))
+        )
           return false;
         await tx
           .update(commitments)
