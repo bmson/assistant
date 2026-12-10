@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { emailIngestReadable } from './email-ingest-readiness.js';
 import type { EmailSyncLease } from './email-sync.js';
 import type { Records } from './records.js';
@@ -58,7 +59,13 @@ export function encodeEmailReplyScanAfter(
   return JSON.stringify({ after, privacyGeneration: scope.expectedPrivacyGeneration });
 }
 
+export type ReferencedReplyParent = Pick<
+  LinkedEmailReply,
+  'originalProviderId' | 'originalMessageId' | 'originalReceivedAt'
+>;
+
 export interface SentReplySettlement {
+  referencedParent?: ReferencedReplyParent;
   binding: LinkedEmailReply;
   sentProviderId: string;
   sentMessageId: string;
@@ -157,28 +164,62 @@ export function openEmailReplyCommitment(
 export function readEmailReplyBinding(
   source: Partial<Records['emailIngest']> | null,
   row: Partial<Records['commitments']> | null,
+  message: Pick<
+    Records['messages'],
+    'id' | 'channelMessageId' | 'conversationId' | 'hiddenAt'
+  > | null,
+  previouslySettledBy?: Pick<SentReplySettlement, 'sentProviderId' | 'sentMessageId'>,
 ): LinkedEmailReply | null {
   if (
     !source ||
     !row?.id ||
+    !message ||
+    message.hiddenAt != null ||
+    message.id !== row.sourceMessageId ||
+    message.conversationId !== row.conversationId ||
+    message.channelMessageId !== source.channelMessageId ||
     !emailIngestReadable(source) ||
     source.admittedSourceKind !== 'message' ||
     !source.admittedSourceId ||
     source.admittedSourceId !== row.sourceMessageId ||
     source.conversationId !== row.conversationId ||
-    row.agentId !== source.agentId ||
-    row.resolvedAt !== null ||
-    !['open', 'snoozed', 'stale'].includes(row.status ?? '')
+    row.agentId !== source.agentId
   )
     return null;
+  const active = row.resolvedAt === null && ['open', 'snoozed', 'stale'].includes(row.status ?? '');
+  const alreadySettled =
+    previouslySettledBy &&
+    row.status === 'resolved' &&
+    row.resolvedAt instanceof Date &&
+    row.resolution === sentReplyEvidence(previouslySettledBy);
+  if (!active && !alreadySettled) return null;
   const binding = linkedEmailReply(source, row.id);
   return binding && emailReplyCommitmentKey(binding) === row.sourceOccurrenceKey ? binding : null;
+}
+
+export function matchesReferencedReplyParent(
+  input: SentReplySettlement,
+  parent: LinkedEmailReply | null,
+): boolean {
+  return (
+    !!input.referencedParent &&
+    !!parent &&
+    isDeepStrictEqual(parent, {
+      ...input.binding,
+      ...input.referencedParent,
+      commitmentId: parent.commitmentId,
+    })
+  );
+}
+
+function sentReplyEvidence(input: Pick<SentReplySettlement, 'sentProviderId' | 'sentMessageId'>) {
+  return `Reply sent. Evidence: gmail:${input.sentProviderId} ${input.sentMessageId}`;
 }
 
 export function sentReplyResolution(input: SentReplySettlement, now: Date) {
   return {
     status: 'resolved',
-    resolution: `Reply sent. Evidence: gmail:${input.sentProviderId} ${input.sentMessageId}`,
+    resolution: sentReplyEvidence(input),
     resolvedAt: now,
     snoozedUntil: null,
     updatedAt: now,
