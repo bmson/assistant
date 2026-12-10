@@ -5,7 +5,6 @@ import { loadConfig } from '@assistant/config';
 import { type ExecutorDeps, executeTask, readPostgresShipmentAuditSource } from '@assistant/core';
 import {
   agents,
-  createDb,
   createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
   createPostgresScheduleRepository,
@@ -38,7 +37,7 @@ import {
   type EmailSyncDeps,
   processMessage,
 } from '../../../packages/modules/src/google/email-sync.js';
-import { assertAllocatedTestTargetMarker } from '../../../scripts/test-target.js';
+import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 import { prospectiveSettingsBrowser } from './weekly-signal-prospective-browser.fixture.js';
 
 const fixtureSender = 'dispatch@example.test';
@@ -55,14 +54,8 @@ describe('weekly shipment audit', () => {
       async () => {
         let clock = new Date('2026-10-24T19:00:00Z');
         const fs = driver === 'firestore' ? emulatorStore(() => clock) : undefined;
-        const target = fs
-          ? null
-          : assertAllocatedTestTargetMarker({
-              databaseUrl: process.env.DATABASE_URL,
-              testDatabaseUrl: process.env.TEST_DATABASE_URL,
-              token: process.env.ASSISTANT_TEST_TARGET_TOKEN,
-            });
-        const db = target ? createDb(target.databaseUrl) : (undefined as never);
+        const target = fs ? undefined : await createIsolatedTestDatabase();
+        const db = target?.db ?? (undefined as never);
         let browser: Awaited<ReturnType<typeof prospectiveSettingsBrowser>> | undefined;
         const output = process.env.H2_PROSPECTIVE_PROOF_DIR;
         const agentId = fs ? randomUUID() : (await db.select().from(agents).limit(1))[0]?.id;
@@ -435,7 +428,7 @@ describe('weekly shipment audit', () => {
           vi.useRealTimers();
           await browser?.close();
           if (fs) await disposeStore(fs);
-          if (target) await db.$client.end();
+          await target?.close();
         }
       },
     );
