@@ -117,7 +117,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
         for (const [key, value] of Object.entries({
           PERSISTENCE_DRIVER: driver,
-          QUEUE_DRIVER: 'inert',
+          QUEUE_DRIVER: 'local',
           ASSISTANT_MODULES: 'calendar,push,sms',
           METADATA_SERVER_DETECTION: 'none',
           OWNER_EMAIL: ownerEmail,

@@ -449,6 +449,10 @@ if module_enabled maps; then
     grant_secret apns-private-key "$WEB_SA"
   fi
 fi
+LEAVE_TRIPS_VALUE="$(envval PROACTIVE_LEAVE_TRIPS_ENABLED)"
+LEAVE_TRIPS_ENV="|PROACTIVE_LEAVE_TRIPS_ENABLED=${LEAVE_TRIPS_VALUE:-false}"
+MAPS_ENV="${MAPS_ENV}${LEAVE_TRIPS_ENV}"
+WEB_MAPS_ENV="${WEB_MAPS_ENV}${LEAVE_TRIPS_ENV}"
 CANARY_VALUE="$(envval CANARY_ENABLED)"
 if [ -z "$CANARY_VALUE" ]; then
   if module_enabled google && module_enabled browser; then

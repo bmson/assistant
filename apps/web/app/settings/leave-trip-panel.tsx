@@ -1,7 +1,7 @@
 'use client';
 
 import type { leaveTripSettingsView } from '@assistant/application/leave-trip';
-import type { ActiveSavedPlace, LeaveTripOccurrence } from '@assistant/persistence';
+import type { ActiveSavedPlace, LeaveTripOption } from '@assistant/persistence';
 import { type FormEvent, useState, useTransition } from 'react';
 import { btn, Card, SectionHeading } from '@/lib/ui';
 import {
@@ -39,12 +39,14 @@ export function LeaveTripPanel({
   initial,
   places,
   defaultZone,
+  setupEnabled,
 }: {
   initial: Trip;
   places: readonly ActiveSavedPlace[];
   defaultZone: string;
+  setupEnabled: boolean;
 }) {
-  const [events, setEvents] = useState<LeaveTripOccurrence[]>();
+  const [events, setEvents] = useState<LeaveTripOption[]>();
   const [eventIndex, setEventIndex] = useState('');
   const [originId, setOriginId] = useState('');
   const [destinationId, setDestinationId] = useState('');
@@ -62,6 +64,8 @@ export function LeaveTripPanel({
           initial?.grantId ?? null,
           event.calendarId,
           event.eventId,
+          event.connectionId,
+          event.selectionRevision,
           event.start,
           event.location,
           event.venueZone,
@@ -102,12 +106,14 @@ export function LeaveTripPanel({
 
   function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!event || !origin || !destination || !approved) return;
+    if (!setupEnabled || !event || !origin || !destination || !approved) return;
     setError('');
     start(async () => {
       const result = await confirmLeaveTrip({
         calendarId: event.calendarId,
         eventId: event.eventId,
+        expectedConnectionId: event.connectionId,
+        expectedSelectionRevision: event.selectionRevision,
         expectedStart: event.start,
         expectedLocation: event.location,
         expectedVenueZone: event.venueZone,
@@ -185,7 +191,7 @@ export function LeaveTripPanel({
           {error}
         </p>
       ) : null}
-      {places.length < 2 ? (
+      {!setupEnabled ? null : places.length < 2 ? (
         <p className="text-sm text-muted">
           Add the departure point and venue in Saved places to plan a trip.
         </p>
@@ -201,7 +207,7 @@ export function LeaveTripPanel({
           No eligible in-person events were found on your selected calendars this week.
         </p>
       ) : null}
-      {events?.length ? (
+      {setupEnabled && events?.length ? (
         <Card>
           <form className="grid gap-4" onSubmit={save}>
             <label className="grid gap-1 text-sm font-medium">

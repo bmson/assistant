@@ -356,7 +356,7 @@ export interface PulseNoticeInput {
   /** Recheck the current ingested source and owner decision inside admission. */
   emailSource?: PulseEmailSourceFence;
   leaveTripSource?: LeaveTripAdmission;
-  fixedLeaveLead?: FixedLeaveLead;
+  fixedLeaveLead?: FixedLeaveLead & { allowWhileTripPending?: boolean };
   renewalDigest?: readonly RenewalDigestItem[];
   bookingSource?: PulseBookingSourceFence;
 }
