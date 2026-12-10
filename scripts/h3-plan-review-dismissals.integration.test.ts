@@ -264,21 +264,20 @@ async function dismissInChat(input: {
     await page.goto(chatUrl, { timeout: 120_000, waitUntil: 'domcontentloaded' });
     await clientStarted;
     await page.getByText('Synthetic due commitment', { exact: true }).first().waitFor();
-    const firstShipment = page.getByText('Delivery SYN-DELIVERY-01 expected today', {
-      exact: true,
-    });
-    await page
-      .locator('details')
-      .filter({ has: firstShipment })
-      .locator(':scope > summary')
-      .filter({ hasText: /more results?/ })
-      .click();
-    await firstShipment.waitFor();
-    await page.getByText(retainedMeeting, { exact: true }).first().waitFor();
-    for (const title of withdrawnMeetings) {
-      expect(await page.getByText(title, { exact: true }).count()).toBe(0);
+    const savedBriefing = page.locator(
+      `[id="message-${input.extraDeliveries.briefing.messageId}"]`,
+    );
+    await savedBriefing.getByText(/^\d+ more results?$/).click();
+    for (const title of [
+      retainedMeeting,
+      'Delivery SYN-DELIVERY-01 expected today',
+      'Delivery SYN-DELIVERY-02 expected today',
+    ]) {
+      await savedBriefing.getByText(title, { exact: true }).first().waitFor();
     }
-    await page.getByText('Delivery SYN-DELIVERY-02 expected today', { exact: true }).waitFor();
+    for (const title of withdrawnMeetings) {
+      expect(await savedBriefing.getByText(title, { exact: true }).count()).toBe(0);
+    }
     await page
       .getByText(/Scheduled checks resumed after a gap/)
       .first()
