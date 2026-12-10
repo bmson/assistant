@@ -827,4 +827,9 @@ export function registerBuiltinTools(registry: ToolRegistry, deps: BuiltinDeps):
 export { registerAuditTools } from './audit.js';
 export { registerContactAliasChatTools } from './contact-alias-chat.js';
 export { registerPortableMemoryForgetTool } from './memory-forget.js';
+export {
+  OWNER_WORK_LOOKUP_LIMIT,
+  type OwnerWorkTools,
+  registerOwnerWorkTools,
+} from './owner-work.js';
 export { registerSelfRepairTools } from './self-repair.js';

@@ -186,6 +186,7 @@ export * from './owner-memory-correction.js';
 export * from './owner-memory-provenance.js';
 export * from './owner-memory-write-witness.js';
 export * from './owner-occasion-signal.js';
+export * from './owner-work.js';
 export * from './payroll-source.js';
 export * from './person-evidence.js';
 export * from './phone-calendar-compatibility.js';
