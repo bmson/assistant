@@ -11,6 +11,7 @@ import type {
   EmailObserverIdentity,
   EmailObserverSource,
   EmailObserverWorkRecord,
+  EmailReplyScanScope,
   EmailSyncLease,
   EmailSyncRepository,
   EmailSyncState,
@@ -25,8 +26,11 @@ import type {
   SecurityIncidentSourceRecord,
 } from '@assistant/persistence';
 import {
+  activeAppointmentCommitmentId,
   admittedSchoolDeadlineDate,
+  appointmentCommitmentObservation,
   bindGiftArrivalContact,
+  committedEmailImportance,
   emailBookingKey,
   emailBookingObservationIsNewer,
   emailBookingOccurrenceId,
@@ -36,11 +40,17 @@ import {
   emailObserverMessageBody,
   emailObserverSourceId,
   emailObserverWorkId,
+  emailReplyCommitmentPrefix,
+  emailReplyScanAfter,
+  emailReplyScanCheckpoint,
+  encodeEmailReplyScanAfter,
   invitationProviderSource,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
   notificationDashboardMessageId,
+  openEmailReplyCommitment,
   parseSignal,
+  planAppointmentCommitment,
   planDeliveryAdmission,
   planInvitationAdmission,
   planInvitationResponse,
@@ -50,11 +60,13 @@ import {
   prepareInvitationObservation,
   prepareRenewalSignal,
   prepareSchoolDeadline,
+  readEmailReplyBinding,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
   securityIncidentId,
   securityIncidentIdentity,
   securityIncidentMailboxHash,
+  sentReplyResolution,
 } from '@assistant/persistence';
 import { FieldPath, type Transaction } from '@google-cloud/firestore';
 import { conversationDocument } from './conversation-document.js';
@@ -161,6 +173,109 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
     )
       throw new Error('Privacy erasure is in progress or malformed');
     return generation;
+  }
+
+  async listLinkedEmailReplies(scope: EmailReplyScanScope, limit: number) {
+    const { agentId, mailbox } = scope;
+    if (agentId !== this.agentId) return { bindings: [], after: null, nextAfter: null };
+    const checkpoint = await this.store
+      .doc('maintenanceCursors', emailReplyScanCheckpoint(scope))
+      .get();
+    const after = emailReplyScanAfter(checkpoint.get('cursor'), scope);
+    const page = await this.store
+      .collection('commitments')
+      .where('agentId', '==', agentId)
+      .where('status', 'in', ['open', 'snoozed', 'stale'])
+      .where('sourceOccurrenceKey', after ? '>' : '>=', after ?? emailReplyCommitmentPrefix)
+      .where('sourceOccurrenceKey', '<', `${emailReplyCommitmentPrefix}g`)
+      .orderBy('sourceOccurrenceKey')
+      .limit(limit)
+      .get();
+    const rows = await Promise.all(
+      page.docs.map(async (doc) => {
+        const row = decodeRecord<Records['commitments']>(doc.data());
+        if (!row.sourceMessageId) return null;
+        const message = await this.store.doc('messages', row.sourceMessageId).get();
+        const channelMessageId: unknown = message.get('channelMessageId');
+        if (typeof channelMessageId !== 'string') return null;
+        const ingest = await this.store
+          .doc('emailIngest', uuidFrom(['email-ingest', channelMessageId]))
+          .get();
+        if (ingest.get('mailbox') !== mailbox) return null;
+        return readEmailReplyBinding(decodeRecord<Records['emailIngest']>(ingest.data()), row);
+      }),
+    );
+    const end: unknown = page.docs.at(-1)?.get('sourceOccurrenceKey');
+    return {
+      bindings: rows.flatMap((binding) => (binding ? [binding] : [])),
+      after,
+      nextAfter: page.size === limit && typeof end === 'string' ? end : null,
+    };
+  }
+
+  async saveLinkedEmailReplyScan(
+    scope: EmailReplyScanScope,
+    after: string | null,
+    lease: EmailSyncLease,
+  ) {
+    if (scope.agentId !== this.agentId) return;
+    const name = emailReplyScanCheckpoint(scope);
+    await this.store.db.runTransaction(async (tx) => {
+      await this.assertOperationalInTransaction(tx);
+      await assertPrivacyErasureGenerationInTransaction(
+        tx,
+        this.store,
+        scope.agentId,
+        scope.expectedPrivacyGeneration,
+      );
+      await this.assertLeaseInTransaction(tx, lease);
+      const owner = await tx.get(this.store.doc('agents', scope.agentId));
+      if (String(owner.get('email')).toLowerCase() !== scope.mailbox) return;
+      tx.set(
+        this.store.doc('maintenanceCursors', name),
+        encodeRecord({
+          name,
+          cursor: encodeEmailReplyScanAfter(after, scope),
+          updatedAt: this.store.now(),
+        }),
+      );
+    });
+  }
+
+  async settleSentReply(
+    input: import('@assistant/persistence').SentReplySettlement,
+  ): Promise<boolean> {
+    const { agentId, mailbox, commitmentId, originalProviderId } = input.binding;
+    if (agentId !== this.agentId) return false;
+    return this.store.db.runTransaction(async (tx) => {
+      await this.assertOperationalInTransaction(tx);
+      await assertPrivacyErasureGenerationInTransaction(
+        tx,
+        this.store,
+        agentId,
+        input.expectedPrivacyGeneration,
+      );
+      await this.assertLeaseInTransaction(tx, input.lease);
+      const ref = this.store.doc('commitments', commitmentId);
+      const [owner, source, row] = await Promise.all([
+        tx.get(this.store.doc('agents', agentId)),
+        tx.get(
+          this.store.doc('emailIngest', uuidFrom(['email-ingest', `gmail:${originalProviderId}`])),
+        ),
+        tx.get(ref),
+      ]);
+      const sourceRecord = source.exists
+        ? decodeRecord<Records['emailIngest']>(source.data())
+        : null;
+      const commitment = row.exists ? decodeRecord<Records['commitments']>(row.data()) : null;
+      if (
+        String(owner.get('email')).toLowerCase() !== mailbox ||
+        !isDeepStrictEqual(readEmailReplyBinding(sourceRecord, commitment), input.binding)
+      )
+        return false;
+      tx.update(ref, encodeRecord(sentReplyResolution(input, this.store.now())));
+      return true;
+    });
   }
 
   private async invitationForThread(tx: Transaction, threadId: string) {
@@ -1673,6 +1788,19 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
       const existingWork = workRefs.length ? await tx.getAll(...workRefs) : [];
       if (existingWork.some((row) => row.exists))
         throw new Error('Email observer work existed before its atomic admission');
+      const appointment = appointmentCommitmentObservation(
+        stored,
+        input,
+        stored.emailContentProvenance ?? input.finalizedIngest.emailContentProvenance ?? null,
+      );
+      const bookingDoc = appointment
+        ? await tx.get(this.store.doc('emailBookingOccurrences', appointment.id))
+        : null;
+      const booking = bookingDoc?.exists
+        ? decodeRecord<Records['emailBookingOccurrences']>(bookingDoc.data())
+        : null;
+      const activeId = appointment ? activeAppointmentCommitmentId(booking, appointment.id) : null;
+      const commitmentDoc = activeId ? await tx.get(this.store.doc('commitments', activeId)) : null;
       const sourceId =
         sourceKind === 'message'
           ? (messageId ?? randomUUID())
@@ -1842,6 +1970,40 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
           };
           tx.create(automatedRef, encodeRecord(sourceRow));
         }
+      }
+      if (appointment && bookingDoc && commitmentDoc) {
+        const plan = planAppointmentCommitment(
+          input.agentId,
+          appointment,
+          booking,
+          commitmentDoc.exists ? decodeRecord<Records['commitments']>(commitmentDoc.data()) : null,
+          {
+            id: sourceId,
+            conversationId:
+              input.source.kind === 'message' ? input.source.message.conversationId : null,
+          },
+          now,
+        );
+        if (plan?.close) {
+          tx.set(bookingDoc.ref, encodeRecord(plan.booking));
+          tx.update(commitmentDoc.ref, encodeRecord(plan.close.patch));
+        } else if (plan?.open) {
+          tx.create(bookingDoc.ref, encodeRecord(plan.booking));
+        }
+        if (plan?.open) {
+          tx.create(this.store.doc('commitments', plan.open.id), encodeRecord(plan.open));
+        }
+      }
+      if (input.trackReplyRequest && sourceKind === 'message' && input.source.kind === 'message') {
+        const reply = openEmailReplyCommitment(
+          stored,
+          {
+            id: sourceId,
+            conversationId: input.source.message.conversationId,
+          },
+          now,
+        );
+        if (reply) tx.create(this.store.doc('commitments', reply.id), encodeRecord(reply));
       }
       const updatedIngest: Records['emailIngest'] = {
         ...stored,
@@ -2290,6 +2452,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
         ingestMode: ingest.ingestMode,
         sourceVerification:
           ingest.ingestMode === 'forwarded' ? 'forwarded_unverified' : 'authenticated',
+        committedImportance: committedEmailImportance(ingest),
         hasExternalOrUnknown: ingest.hasExternalOrUnknown,
       };
     });

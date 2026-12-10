@@ -117,7 +117,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | open                                                                 |
 | C1  | Typed `signals` store                                                  | 2     | L    | —          | anniversary reader bridge and operator admission in review           |
 | C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (including confirmed owner gift-arrival mail)              |
-| C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | open                                                                 |
+| C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | in progress (appointment and bounded sent-reply closure)             |
 | C4  | People cleanup                                                         | 1     | M    | —          | in review (birthday bounds; identity safeguards #1000)               |
 | C5  | Rebuild occasions                                                      | 1     | M    | C4         | in progress (family date review merged, owner check open)            |
 | C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | Selected household school sources and attribution in Settings        |
@@ -147,7 +147,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | E8  | Actionable push notifications                                          | 4     | M    | E4         | open                                                                 |
 | E9  | More shows only meaningful automations                                 | 3     | S    | A10        | in review (native Automations list)                                  |
 | F1  | Tools: `memory.forget`, `contacts.update`, `occasions.update`/`delete` | 2     | M    | —          | open (occasion and alias edits, confirmed saved-note forget)         |
-| F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in progress (digests and inbox topic watches)                        |
+| F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in progress (inbox watches, confirmed reminders and digests)         |
 | F3  | Reply integrity                                                        | 2     | M    | A4         | open                                                                 |
 | F4  | Dictated email bodies stay verbatim                                    | 2     | S    | —          | Dictated text and approval of wording changes                        |
 | F5  | Follow-up context and spoken register                                  | 5     | M    | A15        | Follow-up context and spoken source availability                     |
