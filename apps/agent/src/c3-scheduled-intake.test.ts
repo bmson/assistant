@@ -14,16 +14,21 @@ import {
   createPostgresApplicationChatPersistence,
   createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
+  createPostgresSignalRepository,
   emailBookingOccurrences,
+  messages,
+  readPostgresGiftArrivalSource,
 } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
+  createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
   getFirestoreClosedCommitmentOverview,
   getFirestoreCommitmentOverview,
+  readFirestoreGiftArrivalSource,
 } from '@assistant/firestore';
 import { noopOwnerNotifier, watchesModule } from '@assistant/modules';
-import type { Records, WatchCreateInput } from '@assistant/persistence';
+import type { GiftArrivalSignal, Records, WatchCreateInput } from '@assistant/persistence';
 import { ToolRegistry } from '@assistant/tools/registry';
 import { Firestore } from '@google-cloud/firestore';
 import { eq } from 'drizzle-orm';
@@ -40,6 +45,8 @@ import type { ModuleServices } from '../../../packages/modules/src/platform.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
 const sender = 'clinic@example.test';
+const giftAuthor = 'planner@home.example.test';
+const giverEmail = 'gift-giver@example.test';
 const urgentSubject = 'Clinic action needed today';
 const now = () => new Date('2026-11-18T23:00:00Z');
 const space = {
@@ -61,10 +68,24 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
         timezone: 'America/Los_Angeles',
       };
   const contact = { name: 'Synthetic clinic', emails: [sender], trust: 'known' };
-  if (local) await local.db.insert(contacts).values(contact);
+  const additionalContacts = withWatches
+    ? [
+        { id: randomUUID(), name: 'Fixture planner', emails: [giftAuthor], trust: 'owner' },
+        {
+          id: randomUUID(),
+          name: 'Fixture gift giver',
+          emails: [giverEmail],
+          identityAuthority: 'owner' as const,
+          trust: 'known',
+        },
+      ]
+    : [];
+  if (local) await local.db.insert(contacts).values([contact, ...additionalContacts]);
   if (originalStore) {
     await originalStore.doc('agents', owner.id).set(encodeRecord(owner));
     await originalStore.doc('contacts', randomUUID()).set(encodeRecord(contact));
+    for (const person of additionalContacts)
+      await originalStore.doc('contacts', person.id).set(encodeRecord(person));
   }
 
   let historyId = 1;
@@ -92,6 +113,7 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
     labels = ['INBOX'],
     from = sender,
     receivedAt?: Date,
+    authentication = 'mx.google.com; dmarc=pass header.from=example.test',
   ) {
     const id = randomUUID();
     const stagedAt = ++historyId;
@@ -109,7 +131,7 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
           { name: 'Message-ID', value: `<${id}@example.test>` },
           {
             name: 'Authentication-Results',
-            value: 'mx.google.com; dmarc=pass header.from=example.test',
+            value: authentication,
           },
           ...headers,
         ],
@@ -161,6 +183,7 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
     const service = {
       config: {
         ...loadConfig(),
+        ...(withWatches ? { OWNER_EMAIL: giftAuthor } : {}),
         ASSISTANT_MODULES: ['google'],
         EMAIL_INGEST_MODE: 'direct',
         GMAIL_SYNC_ENABLED: 'true',
@@ -243,6 +266,21 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
           ({ channelMessageId }) => channelMessageId?.startsWith('watch-fire:'),
         ) ?? [],
 
+      giftArrivals: () =>
+        (db ? createPostgresSignalRepository(db) : createFirestoreSignalRepository(store!)).list({
+          agentId: owner.id,
+          kind: 'gift-arrival',
+        }),
+      currentGift: (gift: GiftArrivalSignal, viewer: string) =>
+        db
+          ? db.transaction((tx) => readPostgresGiftArrivalSource(tx, gift, viewer))
+          : store!.db.runTransaction((tx) =>
+              readFirestoreGiftArrivalSource(store!, tx, gift, viewer),
+            ),
+      withdrawGiftSource: async (id: string) => {
+        if (db) await db.update(messages).set({ hiddenAt: now() }).where(eq(messages.id, id));
+        else await store!.doc('messages', id).update(encodeRecord({ hiddenAt: now() }));
+      },
       scanPage: () =>
         persistence.emailSync?.listLinkedEmailReplies?.(
           {
@@ -302,7 +340,7 @@ function retain(name: string, evidence: unknown) {
 describe('C3 through the scheduled Gmail intake handler', () => {
   for (const driver of ['postgres', 'firestore'] as const) {
     it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
-      `settles the right inbox commitments and keeps independent watch notices on ${driver}`,
+      `settles inbox commitments and keeps watch notices separate from private gift mail on ${driver}`,
       async () => {
         const home = await installation(driver, true);
         try {
@@ -370,10 +408,44 @@ describe('C3 through the scheduled Gmail intake handler', () => {
             sender,
             new Date(),
           );
-          expect(await worker.sweep()).toMatchObject({ status: 200, json: { processed: 2 } });
+          const arrival = `I received a gift from <${giverEmail}> on 2026-11-18.`;
+          const addressed = [{ name: 'To', value: home.email }];
+          const giftMail = home.stage(
+            arrival,
+            'owner-gift',
+            'Private note',
+            addressed,
+            ['INBOX'],
+            giftAuthor,
+            now(),
+            'mx.google.com; dkim=pass header.d=home.example.test',
+          );
+          home.stage(
+            arrival,
+            'unverified-gift',
+            'Unverified note',
+            addressed,
+            ['INBOX'],
+            giftAuthor,
+            now(),
+            'mx.google.com; dmarc=pass header.from=home.example.test',
+          );
+          expect(await worker.sweep()).toMatchObject({ status: 200, json: { processed: 4 } });
           await worker.drain();
           await home.stop();
           worker = await home.worker();
+          const [gift, ...otherGifts] = await worker.giftArrivals();
+          if (gift?.kind !== 'gift-arrival')
+            throw new Error('Missing owner-confirmed gift arrival');
+          expect(otherGifts).toEqual([]);
+          expect(gift).toMatchObject({
+            issuer: giftAuthor,
+            contactEmail: giverEmail,
+            providerMessageId: giftMail.slice(6),
+            sourceRefs: [{ kind: 'email', id: (await worker.ingest(giftMail))?.admittedSourceId }],
+          });
+          expect(await worker.currentGift(gift, giftAuthor)).toMatchObject({ id: gift.contactId });
+          expect(await worker.currentGift(gift, sender)).toBeNull();
           const active = await worker.open();
           const closed = await worker.closed();
           const importantNotices = await worker.notices(important.conversationId);
@@ -397,13 +469,21 @@ describe('C3 through the scheduled Gmail intake handler', () => {
             },
           ]);
           expect(topicNotices).toHaveLength(1);
+          expect(JSON.stringify([importantNotices, topicNotices, active, closed])).not.toContain(
+            giverEmail,
+          );
+          await worker.withdrawGiftSource(gift.sourceRefs[0].id);
+          expect(await worker.currentGift(gift, giftAuthor)).toBeNull();
           await worker.sweep();
           await worker.drain();
           expect(await worker.open()).toEqual(active);
           expect(await worker.closed()).toEqual(closed);
           expect(await worker.notices(important.conversationId)).toEqual(importantNotices);
           expect(await worker.notices(topic.conversationId)).toEqual(topicNotices);
+          expect(await worker.currentGift(gift, giftAuthor)).toBeNull();
           retain(`${driver}-inbox-commitments-delivery.json`, {
+            giftSignalId: gift.id,
+            withdrawnSourceId: gift.sourceRefs[0].id,
             active,
             closed,
             importantNotices,
