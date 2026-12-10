@@ -197,6 +197,13 @@
 		B13A99000000000000000006 /* Models/NativeMemoryCorrectionConsumer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C13A99000000000000000006 /* Models/NativeMemoryCorrectionConsumer.swift */; };
 		B13A99000000000000000007 /* NativeMemoryCorrectionConsumerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C13A99000000000000000007 /* NativeMemoryCorrectionConsumerTests.swift */; };
 		B20000000000000000000009 /* Models/NativeMemoryCorrectionConsumer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C13A99000000000000000006 /* Models/NativeMemoryCorrectionConsumer.swift */; };
+		B0B800000000000000000001 /* Models/PhoneHealthSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0B800000000000000000001 /* Models/PhoneHealthSummary.swift */; };
+		B1B800000000000000000001 /* Models/PhoneHealthSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0B800000000000000000001 /* Models/PhoneHealthSummary.swift */; };
+		B0B800000000000000000002 /* System/PhoneHealthKitReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0B800000000000000000002 /* System/PhoneHealthKitReader.swift */; };
+		B0B800000000000000000003 /* Views/PhoneHealthView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0B800000000000000000003 /* Views/PhoneHealthView.swift */; };
+		B1B800000000000000000003 /* Views/PhoneHealthView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0B800000000000000000003 /* Views/PhoneHealthView.swift */; };
+		B0B800000000000000000004 /* PhoneHealthSummaryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0B800000000000000000004 /* PhoneHealthSummaryTests.swift */; };
+		B1B800000000000000000005 /* PhoneHealthUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0B800000000000000000005 /* PhoneHealthUITests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -354,6 +361,11 @@
 		C10000000000000000000021 /* AssistantUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AssistantUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		C13A99000000000000000006 /* Models/NativeMemoryCorrectionConsumer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models/NativeMemoryCorrectionConsumer.swift; sourceTree = "<group>"; };
 		C13A99000000000000000007 /* NativeMemoryCorrectionConsumerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMemoryCorrectionConsumerTests.swift; sourceTree = "<group>"; };
+		C0B800000000000000000001 /* Models/PhoneHealthSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models/PhoneHealthSummary.swift; sourceTree = "<group>"; };
+		C0B800000000000000000002 /* System/PhoneHealthKitReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = System/PhoneHealthKitReader.swift; sourceTree = "<group>"; };
+		C0B800000000000000000003 /* Views/PhoneHealthView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/PhoneHealthView.swift; sourceTree = "<group>"; };
+		C0B800000000000000000004 /* PhoneHealthSummaryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneHealthSummaryTests.swift; sourceTree = "<group>"; };
+		C0B800000000000000000005 /* PhoneHealthUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneHealthUITests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -433,6 +445,9 @@
 				C00000000000000000000001 /* AssistantApp.swift */,
 				C00000000000000000000002 /* AppModel.swift */,
 				C000000000000000000000B4 /* Views/PhoneCalendarsView.swift */,
+				C0B800000000000000000003 /* Views/PhoneHealthView.swift */,
+				C0B800000000000000000002 /* System/PhoneHealthKitReader.swift */,
+				C0B800000000000000000001 /* Models/PhoneHealthSummary.swift */,
 				C000000000000000000000B3 /* System/PhoneCalendarStore.swift */,
 				C000000000000000000000C3 /* System/PhoneCalendarSharingCoordinator.swift */,
 				C000000000000000000011B3 /* System/PhoneCalendarBackgroundRefresh.swift */,
@@ -523,6 +538,7 @@
 				C000000000000000000000BD /* OptimisticEditsTests.swift */,
 				C000000000000000000000B5 /* PhoneCalendarStoreTests.swift */,
 				C00000000000000000000B41 /* ContactBirthdayImportTests.swift */,
+				C0B800000000000000000004 /* PhoneHealthSummaryTests.swift */,
 				C000000000000000000000A2 /* ConversationDraftsTests.swift */,
 				C000000000000000000000A3 /* NativeVisualReviewTests.swift */,
 				C000000000000000000000C1 /* ConversationScrollPerformanceTests.swift */,
@@ -560,6 +576,7 @@
 			isa = PBXGroup;
 			children = (
 				C10000000000000000000003 /* MobileControlsUITests.swift */,
+				C0B800000000000000000005 /* PhoneHealthUITests.swift */,
 				AA099B46701448A18ACC64C9 /* HouseholdCalendarUITests.swift */,
 			);
 			path = AssistantUITests;
@@ -668,6 +685,9 @@
 				TargetAttributes = {
 					A00000000000000000000010 = {
 						CreatedOnToolsVersion = 26.0;
+						SystemCapabilities = {
+							com.apple.HealthKit = { enabled = 1; };
+						};
 					};
 					A00000000000000000000020 = {
 						CreatedOnToolsVersion = 26.0;
@@ -760,6 +780,9 @@
 				B00000000000000000000001 /* AssistantApp.swift in Sources */,
 				B00000000000000000000002 /* AppModel.swift in Sources */,
 				B000000000000000000000B4 /* Views/PhoneCalendarsView.swift in Sources */,
+				B0B800000000000000000003 /* Views/PhoneHealthView.swift in Sources */,
+				B0B800000000000000000002 /* System/PhoneHealthKitReader.swift in Sources */,
+				B0B800000000000000000001 /* Models/PhoneHealthSummary.swift in Sources */,
 				B000000000000000000000B3 /* System/PhoneCalendarStore.swift in Sources */,
 				B000000000000000000000C3 /* System/PhoneCalendarSharingCoordinator.swift in Sources */,
 				B000000000000000000011B3 /* System/PhoneCalendarBackgroundRefresh.swift in Sources */,
@@ -845,6 +868,7 @@
 				B000000000000000000000BD /* OptimisticEditsTests.swift in Sources */,
 				B000000000000000000000B5 /* PhoneCalendarStoreTests.swift in Sources */,
 				B00000000000000000000B41 /* ContactBirthdayImportTests.swift in Sources */,
+				B0B800000000000000000004 /* PhoneHealthSummaryTests.swift in Sources */,
 				B000000000000000000000A2 /* ConversationDraftsTests.swift in Sources */,
 				B000000000000000000000A3 /* NativeVisualReviewTests.swift in Sources */,
 				B000000000000000000000C1 /* ConversationScrollPerformanceTests.swift in Sources */,
@@ -883,6 +907,8 @@
 				B20000000000000000000008 /* System/GoogleCalendarAuthenticationSession.swift in Sources */,
 				B10000000000000000000001 /* AppModel.swift in Sources */,
 				B10000000000000000000002 /* Views/PhoneCalendarsView.swift in Sources */,
+				B1B800000000000000000003 /* Views/PhoneHealthView.swift in Sources */,
+				B1B800000000000000000001 /* Models/PhoneHealthSummary.swift in Sources */,
 				B10000000000000000000003 /* System/PhoneCalendarStore.swift in Sources */,
 				B10000000000000000000004 /* System/PhoneCalendarSharingCoordinator.swift in Sources */,
 				B100000000000000000011B3 /* System/PhoneCalendarBackgroundRefresh.swift in Sources */,
@@ -959,6 +985,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B10000000000000000000043 /* MobileControlsUITests.swift in Sources */,
+				B1B800000000000000000005 /* PhoneHealthUITests.swift in Sources */,
 				3C0DC79A56B043D9AA3491AE /* HouseholdCalendarUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

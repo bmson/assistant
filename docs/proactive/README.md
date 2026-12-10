@@ -118,7 +118,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | B5  | Places and home-place weather fallback                                 | 1     | M    | —          | in progress (Home and Saved places local)                                    |
 | B6  | Weather at each outdoor event's place and time                         | 1     | S    | B5         | in review (owner-selected calendars and saved venues)                        |
 | B7  | News profile and feeds; public reads without approval                  | 4     | M    | —          | open                                                                         |
-| B8  | HealthKit sleep and activity (opt-in)                                  | 4     | L    | G2         | open                                                                         |
+| B8  | HealthKit sleep and activity (opt-in)                                  | 4     | L    | G2         | open · [phone-only slice](b8-phone-health.md)                                |
 | B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | open                                                                         |
 | C1  | Typed `signals` store                                                  | 2     | L    | —          | anniversary reader bridge and operator admission in review                   |
 | C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (including confirmed owner gift-arrival mail)                      |
