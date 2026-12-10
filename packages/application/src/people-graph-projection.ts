@@ -1,6 +1,7 @@
 import type { OwnerEditorTiming } from '@assistant/persistence/owner-editor';
 import { GRAPH_ENTITY_KINDS, predicateSpec } from '@assistant/persistence/predicate-vocabulary';
 import type { PersonConnection, PersonRelation } from './people.js';
+import { familyRelationshipReviewKey } from './people-relationship-review.js';
 import {
   presentKnowledgeGraphRelation,
   presentOwnerFamilyFact,
@@ -130,9 +131,12 @@ export function projectPersonGraph(
     };
     if (edge.other.kind === 'person') {
       const match = /^contact:([0-9a-f-]{36})$/i.exec(edge.other.canonicalKey);
+      const otherContactId = match?.[1] ?? null;
+      const familyReview = familyRelationshipReviewKey(edge, otherContactId);
       result.relations.push({
         ...shared,
-        otherContactId: match?.[1] ?? null,
+        otherContactId,
+        ...(familyReview ? { familyReview } : {}),
         otherEntityId: edge.other.id,
         reviewStatus: edge.reviewStatus,
       });
