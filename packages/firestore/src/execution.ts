@@ -60,6 +60,7 @@ import { FirestorePulseRepository } from './pulse.js';
 import { FirestoreRecallMetricsRepository } from './recall-metrics.js';
 import { FirestoreRecallSurfacingRepository } from './recall-surfacing.js';
 import { FirestoreReminderDeliveryRepository } from './reminders.js';
+import { FirestoreScheduleRepository } from './schedules.js';
 import { FirestoreSelfImprovementRepository } from './self-improvement.js';
 import { FirestoreSelfMaintenanceRepository } from './self-maintenance.js';
 import { FirestoreSelfRepairRepository } from './self-repair.js';
@@ -95,6 +96,7 @@ export function createFirestoreExecutionPersistence(
       return createFirestorePayrollSourceRepository(store, owner);
     },
     driver: 'firestore',
+    schedules: new FirestoreScheduleRepository(store),
     proactiveCanaries: createFirestoreProactiveCanaryRepository(store),
     googleCalendarConnection: createFirestoreGoogleCalendarConnectionRepository(
       store,

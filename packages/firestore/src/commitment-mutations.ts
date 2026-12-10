@@ -4,6 +4,7 @@ import {
   commitmentReminderResolution,
   commitmentReminderSnooze,
   commitmentSnoozeReceiptId,
+  commitmentWasRescheduled,
   resolveCommitmentPatch,
 } from '@assistant/persistence';
 import { type DocumentSnapshot, FieldValue, type Transaction } from '@google-cloud/firestore';
@@ -271,6 +272,7 @@ export class FirestoreCommitmentMutationRepository {
       if (
         !closed ||
         !['resolved', 'dismissed'].includes(closed.status) ||
+        commitmentWasRescheduled(closed.resolution) ||
         !(closed.resolvedAt instanceof Date) ||
         !(closed.updatedAt instanceof Date) ||
         closed.updatedAt.getTime() !== expectedUpdatedAt.getTime()

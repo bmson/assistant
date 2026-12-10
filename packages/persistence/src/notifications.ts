@@ -1,6 +1,7 @@
 import type { BirthdayGiftReference, BirthdayGiftTarget } from './birthday-gift-idea.js';
-import type { MorningCommitment } from './briefing.js';
+import type { BriefingSchoolPickupPublication, MorningCommitment } from './briefing.js';
 import type { BriefingDelivery } from './briefing-delivery.js';
+import type { GiftThankYouReference } from './gift-thank-you.js';
 import type { GroundedBill, GroundedBillWindow } from './grounded-bill.js';
 import type { HouseholdHandoffPublication } from './household-handoff.js';
 import type { InvitationReminder, InvitationReminderSlot } from './invitation-reminder.js';
@@ -38,6 +39,7 @@ export interface OwnerNoticeRepository {
     target: BirthdayGiftTarget,
     now: Date,
   ): Promise<BirthdayGiftReference | null>;
+  readGiftThankYou?(agentId: string, now: Date): Promise<GiftThankYouReference | null>;
   post(input: {
     agentId: string;
     text: string;
@@ -61,6 +63,7 @@ export interface OwnerNoticeDecisionFenceInput {
   /** Bind one dashboard publication to this briefing task across retries. */
   deduplicateBriefing?: boolean;
   evening?: import('./evening-look-ahead.js').EveningPublicationFence;
+  eveningWeather?: import('./evening-look-ahead.js').EveningWeatherFence;
   extraParts?: readonly unknown[];
   now: Date;
   observationFence: string | null;
@@ -74,8 +77,10 @@ export interface OwnerNoticeDecisionFenceInput {
   newsBriefing?: NewsBriefingFence;
   morningCommitments?: readonly MorningCommitment[];
   birthdayGift?: BirthdayGiftReference;
+  giftThankYou?: GiftThankYouReference;
   groundedBill?: { bill: GroundedBill; window: GroundedBillWindow };
   invitationReminders?: { slot: InvitationReminderSlot; items: readonly InvitationReminder[] };
+  schoolPickups?: readonly BriefingSchoolPickupPublication[];
   householdHandoff?: HouseholdHandoffPublication;
 }
 
@@ -95,10 +100,15 @@ export type OwnerNoticeDecisionFenceResult =
       inactiveInvitationReminderKeys?: string[];
       inactiveNewsBriefing?: boolean;
       inactiveBirthdayReminderKeys?: string[];
+      inactiveGiftThankYou?: true;
       inactiveSuggestionSourceRefs: string[];
       inactiveSchoolDeadlineIds?: string[];
       inactiveDeliveryKeys?: string[];
       inactiveMorningCommitmentIds?: string[];
+      inactiveEveningCommitment?: true;
+      inactiveEveningCalendar?: true;
+      inactiveWeatherOccurrences?: string[];
       inactiveGroundedBill?: true;
+      inactiveSchoolChildIds?: string[];
       inactiveSecurityIncidents: Array<{ incidentId: string; revision: number }>;
     };

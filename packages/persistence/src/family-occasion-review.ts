@@ -23,6 +23,8 @@ export interface FamilyOccasionChoice extends ProfileOccasionCommandInput {
   kind: FamilyOccasionKind;
   deceased: boolean;
   expected: string;
+  /** A selected Contacts import can only create an empty birthday slot. */
+  selectedContactOperationId?: string;
 }
 
 export interface FamilyOccasionShippingLead {

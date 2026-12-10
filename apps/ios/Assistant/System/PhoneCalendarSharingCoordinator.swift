@@ -24,6 +24,14 @@ struct PhoneCalendarSharingLocalRecord: Codable {
     var pendingRevocation: PendingPhoneCalendarRevocation?
     var lastRead: PhoneCalendarSharingRead?
     var lastState: PhoneCalendarSharingState?
+    var pendingBackgroundCapture: String? = nil
+}
+
+struct PhoneCalendarReplacementBaseline: Equatable {
+    let scope: String
+    let ownerID: String
+    let publisherID: String
+    let generation: Int
 }
 
 struct PendingPhoneCalendarMutation: Codable {
@@ -81,6 +89,7 @@ final class PhoneCalendarSharingCoordinator {
     @ObservationIgnored private var activeOwnerID: String?
     @ObservationIgnored private var activeBaseURL: String?
     @ObservationIgnored private var localRecord: PhoneCalendarSharingLocalRecord?
+    @ObservationIgnored private var backgroundRefreshActive = false
 
     init(
         source: (any PhoneCalendarSource)? = nil,
@@ -123,6 +132,12 @@ final class PhoneCalendarSharingCoordinator {
         guard let publisher = serverState?.publisherId else { return false }
         return publisher != localRecord?.publisherId || localRecord?.installationID != installationID
     }
+    var replacementBaseline: PhoneCalendarReplacementBaseline? {
+        guard isOwnerVerified, requiresReplace, let scope = activeScope,
+              let state = serverState, state.ownerId == activeOwnerID,
+              let publisherID = state.publisherId else { return nil }
+        return .init(scope: scope, ownerID: state.ownerId, publisherID: publisherID, generation: state.generation)
+    }
     var requiresPermissionReview: Bool {
         localRecord?.uploadsPausedForPermissionReview == true
             || activeScope.map(Self.permissionPauseIsStored) == true
@@ -156,7 +171,7 @@ final class PhoneCalendarSharingCoordinator {
     /// mutation is replayed. A pending revoke is never sent using another
     /// server's or another owner's current credential.
     func refresh(client: APIClient, expectedOwnerID: String, publishIfEnabled: Bool) async {
-        guard activeRefreshTask == nil else { return }
+        guard activeRefreshTask == nil, !backgroundRefreshActive else { return }
         let requestedBaseURL = Self.normalizedBaseURL(client.configuration.baseURL)
         let requestedScope = Self.scopeKey(baseURL: requestedBaseURL, ownerID: expectedOwnerID)
         var permissionPauseSaveFailed = false
@@ -270,7 +285,8 @@ final class PhoneCalendarSharingCoordinator {
         client: APIClient,
         expectedOwnerID: String,
         command: String = "enable",
-        selectedCalendars: [SharedPhoneCalendar]
+        selectedCalendars: [SharedPhoneCalendar],
+        replacementBaseline reviewedReplacement: PhoneCalendarReplacementBaseline? = nil
     ) async {
         guard !isWorking, isOwnerVerified, activeOwnerID == expectedOwnerID,
               let scope = activeScope, serverRead != nil,
@@ -281,6 +297,12 @@ final class PhoneCalendarSharingCoordinator {
             errorMessage = "Choose at least one calendar and verify the assistant server before sharing."
             return
         }
+        if command == "replace" {
+            guard let reviewedReplacement, replacementBaseline == reviewedReplacement else {
+                errorMessage = "Calendar sharing changed. Check the current source and review replacement again."
+                return
+            }
+        }
         let reviewedCalendars = selectedCalendars.map { calendar -> SharedPhoneCalendar in
             var value = calendar
             value.name = Self.truncateUTF16(value.name, limit: 300)
@@ -288,7 +310,7 @@ final class PhoneCalendarSharingCoordinator {
         }
         let availableIDs = Set(calendars.map(\.id))
         let previouslySelectedMissingIDs: Set<String> = {
-            guard serverState?.publisherId == localRecord?.publisherId else { return [] }
+            guard command != "replace", serverState?.publisherId == localRecord?.publisherId else { return [] }
             let previousIDs = Set(serverState?.calendars.map(\.id) ?? [])
             return previousIDs.subtracting(availableIDs)
         }()
@@ -342,7 +364,8 @@ final class PhoneCalendarSharingCoordinator {
         Self.storePermissionPause(false, scope: scope)
         localRecord = record
         await sendPendingMutation(client: client, scope: scope)
-        if serverState?.enabled == true, !hasPendingMutation {
+        if let state = serverState, state.enabled, state.publisherId == record.publisherId,
+           state.mutationId == mutationID, !hasPendingMutation {
             requestRevision += 1
             await publishSnapshot(client: client, revision: requestRevision)
         }
@@ -688,6 +711,121 @@ final class PhoneCalendarSharingCoordinator {
         return true
     }
 
+    func backgroundBinding(client: APIClient, ownerID: String) -> PhoneCalendarBackgroundBinding? {
+        guard isOwnerVerified, matchesBinding(client: client, expectedOwnerID: ownerID), canStopSharing,
+              let scope = activeScope, let state = serverState, let publisherID = state.publisherId else { return nil }
+        let binding = PhoneCalendarBackgroundBinding(
+            ownerID: ownerID, scope: scope, publisherID: publisherID, generation: state.generation
+        )
+        return backgroundRecord(binding, client: client) == nil ? nil : binding
+    }
+
+    func backgroundRecordIsEligible(_ binding: PhoneCalendarBackgroundBinding, client: APIClient) -> Bool {
+        backgroundRecord(binding, client: client, recordPermissionLoss: true) != nil
+    }
+
+    private func backgroundRecord(
+        _ binding: PhoneCalendarBackgroundBinding, client: APIClient, recordPermissionLoss: Bool = false
+    ) -> PhoneCalendarSharingLocalRecord? {
+        let scope = Self.scopeKey(
+            baseURL: Self.normalizedBaseURL(client.configuration.baseURL), ownerID: binding.ownerID
+        )
+        guard binding.scope == scope, var record = recordStore.load(scope: scope),
+              record.installationID == installationID, record.publisherId == binding.publisherID,
+              record.generation == binding.generation,
+              record.pendingMutation == nil, record.pendingRevocation == nil,
+              record.lastState?.ownerId == binding.ownerID, record.lastState?.enabled == true,
+              record.lastState?.publisherId == binding.publisherID,
+              record.lastState?.generation == binding.generation,
+              record.uploadsPausedForPermissionReview != true,
+              !Self.permissionPauseIsStored(scope: scope) else { return nil }
+        guard source.access == .fullAccess else {
+            if recordPermissionLoss {
+                Self.storePermissionPause(true, scope: scope)
+                record.uploadsPausedForPermissionReview = true
+                _ = recordStore.save(record, scope: scope)
+            }
+            return nil
+        }
+        return record
+    }
+
+    /// Upload only. The foreground path owns consent changes and their replay.
+    func refreshInBackground(
+        client: APIClient, binding: PhoneCalendarBackgroundBinding, isAllowed: () -> Bool
+    ) async -> Bool {
+        guard !isWorking, !Task.isCancelled, isAllowed(),
+              let approved = backgroundRecord(binding, client: client, recordPermissionLoss: true)?.lastState else { return false }
+        let revision = requestRevision
+        backgroundRefreshActive = true
+        beginWork()
+        defer {
+            backgroundRefreshActive = false
+            endWork()
+        }
+
+        func currentRecord() -> PhoneCalendarSharingLocalRecord? {
+            guard !Task.isCancelled, revision == requestRevision, isAllowed() else { return nil }
+            return backgroundRecord(binding, client: client, recordPermissionLoss: true)
+        }
+        func verifiedState(_ read: PhoneCalendarSharingRead) -> PhoneCalendarSharingState? {
+            guard read.snapshotAvailable != nil, read.ownerId == binding.ownerID,
+                  !read.ownerEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let state = read.state, state.enabled, state.ownerId == binding.ownerID,
+                  state.publisherId == binding.publisherID, state.generation == binding.generation,
+                  state.consentVersion == approved.consentVersion, state.calendars == approved.calendars else { return nil }
+            return state
+        }
+        func isCurrent(_ state: PhoneCalendarSharingState, read: PhoneCalendarSharingRead) -> Bool {
+            read.snapshotAvailable == true &&
+                PhoneCalendarSnapshotFreshness.evaluate(state, ownerTimeZone: read.timeZone, now: nowProvider()) == .current
+        }
+
+        do {
+            let read = try await client.phoneCalendarSharing(verifySnapshot: true)
+            guard let state = verifiedState(read), let zone = TimeZone(identifier: read.timeZone),
+                  var record = currentRecord() else { return false }
+            if let pendingCapture = record.pendingBackgroundCapture {
+                // A cancelled or disconnected PUT may already have committed.
+                // Read the same publisher/generation before preparing another capture.
+                record.pendingBackgroundCapture = nil
+                record.lastRead = read
+                record.lastState = state
+                guard recordStore.save(record, scope: binding.scope) else { return false }
+                if state.capturedAt == pendingCapture, isCurrent(state, read: read) { return true }
+            }
+
+            guard let snapshot = prepareSnapshot(
+                state: state, ownerID: binding.ownerID, publisherID: binding.publisherID,
+                ownerEmail: read.ownerEmail, zoneID: read.timeZone, timeZone: zone
+            ), var ready = currentRecord() else { return false }
+            ready.pendingBackgroundCapture = snapshot.capturedAt
+            // Keep the intent on disk before the PUT so process death can be
+            // reconciled by the next task. No protected write means no upload.
+            guard recordStore.save(ready, scope: binding.scope) else { return false }
+            do {
+                _ = try await client.publishPhoneCalendarSnapshot(
+                    ownerId: binding.ownerID, publisherId: binding.publisherID,
+                    generation: binding.generation, snapshot: snapshot
+                )
+            } catch {
+                // The response may be lost after commit. Never replay this PUT.
+            }
+            guard currentRecord() != nil else { return false }
+            let confirmation = try await client.phoneCalendarSharing(verifySnapshot: true)
+            guard let confirmed = verifiedState(confirmation), var settled = currentRecord(),
+                  confirmed.capturedAt == snapshot.capturedAt,
+                  confirmation.snapshotAvailable == true else { return false }
+            settled.pendingBackgroundCapture = nil
+            settled.lastRead = confirmation
+            settled.lastState = confirmed
+            guard recordStore.save(settled, scope: binding.scope) else { return false }
+            return isCurrent(confirmed, read: confirmation)
+        } catch {
+            return false
+        }
+    }
+
     private func publishSnapshot(client: APIClient, revision: Int) async {
         guard revision == requestRevision, isOwnerVerified,
               localRecord?.pendingRevocation == nil, localRecord?.pendingMutation == nil,
@@ -705,14 +843,58 @@ final class PhoneCalendarSharingCoordinator {
             errorMessage = "Review the selected calendars and confirm sharing on this iPhone before uploading again."
             return
         }
+        guard let snapshot = prepareSnapshot(
+            state: state, ownerID: ownerID, publisherID: publisherID,
+            ownerEmail: ownerEmail, zoneID: zoneID, timeZone: timeZone
+        ) else { return }
+        let complete = snapshot.complete
+        beginWork()
+        defer { endWork() }
+        do {
+            let result = try await client.publishPhoneCalendarSnapshot(
+                ownerId: ownerID, publisherId: publisherID, generation: state.generation, snapshot: snapshot
+            )
+            guard revision == requestRevision, activeScope == scope, activeOwnerID == ownerID else { return }
+            guard result.state.ownerId == ownerID else {
+                errorMessage = "Calendar sync returned a different account identity. The previous snapshot remains on the server."
+                return
+            }
+            serverState = result.state
+            if result.ok {
+                if var record = localRecord {
+                    record.lastState = result.state
+                    record.installationID = installationID
+                    if var cachedRead = record.lastRead { cachedRead.state = result.state; record.lastRead = cachedRead }
+                    localRecord = record
+                    _ = recordStore.save(record, scope: scope)
+                }
+                statusMessage = complete
+                    ? "Calendar sharing is up to date."
+                    : snapshot.sourceAvailability.first(where: { !$0.complete })?.reason
+                        ?? "Calendar sharing is incomplete; check access and sync on this iPhone."
+                errorMessage = nil
+                completedSnapshotPublicationRevision += 1
+            } else {
+                errorMessage = "Calendar sharing changed on the server. Review the sharing settings before syncing again."
+            }
+        } catch {
+            guard revision == requestRevision else { return }
+            errorMessage = "Couldn’t update the shared calendar snapshot. The previous snapshot remains on the server until it expires."
+        }
+    }
+
+    private func prepareSnapshot(
+        state: PhoneCalendarSharingState, ownerID: String, publisherID: String,
+        ownerEmail: String, zoneID: String, timeZone: TimeZone
+    ) -> PhoneCalendarSnapshotInput? {
         let selected = state.calendars
-        guard !selected.isEmpty else { return }
+        guard !selected.isEmpty else { return nil }
         let now = nowProvider()
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         let today = calendar.startOfDay(for: now)
         guard let min = calendar.date(byAdding: .day, value: -7, to: today),
-              let max = calendar.date(byAdding: .day, value: 46, to: today) else { return }
+              let max = calendar.date(byAdding: .day, value: 46, to: today) else { return nil }
         let interval = DateInterval(start: min, end: max)
         let currentCalendars = source.access == .fullAccess ? source.calendars() : []
         let currentByID = Dictionary(currentCalendars.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -809,7 +991,7 @@ final class PhoneCalendarSharingCoordinator {
             )
             guard let data = try? JSONEncoder().encode(
                 PhoneCalendarSnapshotUploadBody(ownerId: ownerID, publisherId: publisherID, generation: state.generation, snapshot: candidate)
-            ) else { return }
+            ) else { return nil }
             encodedSize = data.count
             if encodedSize <= requestBudget {
                 snapshot = candidate
@@ -825,7 +1007,7 @@ final class PhoneCalendarSharingCoordinator {
                 PhoneCalendarSnapshotUploadBody(ownerId: ownerID, publisherId: publisherID, generation: state.generation, snapshot: rosterOnly)
             ), emptyData.count < requestBudget, includedCount > 0 else {
                 errorMessage = "The selected calendar list is too large to sync safely. Reduce the selection and try again."
-                return
+                return nil
             }
             let eventBytes = Swift.max(1, encodedSize - emptyData.count)
             let availableEventBytes = requestBudget - emptyData.count
@@ -836,43 +1018,10 @@ final class PhoneCalendarSharingCoordinator {
         }
         guard let snapshot else {
             errorMessage = "The shared calendar snapshot could not be reduced to the safe upload size."
-            return
+            return nil
         }
         lastSnapshotPreparationDuration = preparationStartedAt.duration(to: ContinuousClock.now)
-        let complete = snapshot.complete
-        beginWork()
-        defer { endWork() }
-        do {
-            let result = try await client.publishPhoneCalendarSnapshot(
-                ownerId: ownerID, publisherId: publisherID, generation: state.generation, snapshot: snapshot
-            )
-            guard revision == requestRevision, activeScope == scope, activeOwnerID == ownerID else { return }
-            guard result.state.ownerId == ownerID else {
-                errorMessage = "Calendar sync returned a different account identity. The previous snapshot remains on the server."
-                return
-            }
-            serverState = result.state
-            if result.ok {
-                if var record = localRecord {
-                    record.lastState = result.state
-                    record.installationID = installationID
-                    if var cachedRead = record.lastRead { cachedRead.state = result.state; record.lastRead = cachedRead }
-                    localRecord = record
-                    _ = recordStore.save(record, scope: scope)
-                }
-                statusMessage = complete
-                    ? "Calendar sharing is up to date."
-                    : snapshot.sourceAvailability.first(where: { !$0.complete })?.reason
-                        ?? "Calendar sharing is incomplete; check access and sync on this iPhone."
-                errorMessage = nil
-                completedSnapshotPublicationRevision += 1
-            } else {
-                errorMessage = "Calendar sharing changed on the server. Review the sharing settings before syncing again."
-            }
-        } catch {
-            guard revision == requestRevision else { return }
-            errorMessage = "Couldn’t update the shared calendar snapshot. The previous snapshot remains on the server until it expires."
-        }
+        return snapshot
     }
 
     private func clearVerifiedBinding() {

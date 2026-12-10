@@ -1,4 +1,9 @@
-import { emailBookingKey, ownerLocalDay, type PulseTripBooking } from '@assistant/persistence';
+import {
+  emailBookingKey,
+  ownerLocalDay,
+  type PulseTripBooking,
+  tripPackMomentKey,
+} from '@assistant/persistence';
 import { ownerDateTime } from '../owner-text.js';
 import { calendarSourceInstant } from '../workflow/calendar-read-window.js';
 import type { PulseMoment } from './pulse.js';
@@ -44,7 +49,11 @@ export function tripPackMoment(
   const today = ownerLocalDay(timeZone, now);
   if ((Date.parse(departureDay) - Date.parse(today)) / DAY_MS > 7) return null;
 
-  const key = `trip-pack:${booking.bookingKey}`;
+  const creationKey = tripPackMomentKey(booking.bookingKey);
+  const key =
+    booking.lifecycle === 'rescheduled'
+      ? tripPackMomentKey(booking.bookingKey, booking.version)
+      : creationKey;
   const title = `Trip plan · ${departureDay}`;
   const schedule = `A confirmed booking shows a flight departure on ${ownerDateTime(new Date(instant).toISOString(), timeZone, now)} (your time).`;
   const preparation =
@@ -72,7 +81,7 @@ export function tripPackMoment(
     suggestion: {
       summary: `Propose ${title}`,
       proposedAction: `Request owner approval to create the situation pack using situations.change with exactly these arguments: ${JSON.stringify(
-        { action: 'create', creationKey: key, title, initialNotes },
+        { action: 'create', creationKey, title, initialNotes },
       )}. These are planning notes only. Do not change reservations, reminders, calendars or messages.`,
       sourceRef: key,
       expiresAt: new Date(instant),

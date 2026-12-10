@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { renderToReadableStream } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
 import {
@@ -9,12 +11,15 @@ import {
   otherFeed,
   qualifyScheduledNews,
   rss,
+  serviceSecret,
 } from './news-scheduled.fixture';
 
 const fixture = vi.hoisted(() => ({
   session: null as { user: { email: string } } | null,
   cookie: undefined as string | undefined,
   get: vi.fn(),
+  search: vi.fn(),
+  article: vi.fn(),
   omitFeeds: false,
 }));
 
@@ -27,10 +32,38 @@ vi.mock('next/headers', () => ({
       name === 'assistant-owner' && fixture.cookie ? { value: fixture.cookie } : undefined,
   }),
 }));
-vi.mock('@assistant/core/public-web', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@assistant/core/public-web')>()),
-  fetchPublicWebResponse: fixture.get,
-}));
+vi.mock('@assistant/core/public-web', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@assistant/core/public-web')>();
+  return {
+    ...original,
+    fetchPublicWebResponse: fixture.get,
+    fetchPublicWebPage: (
+      url: string,
+      signal: AbortSignal,
+      _io: unknown,
+      options: { exactDestination?: boolean },
+    ) =>
+      original.fetchPublicWebPage(
+        url,
+        signal,
+        {
+          resolve: async () => [{ address: '93.184.216.34', family: 4 }],
+          get: (destination) => fixture.article(destination.toString()),
+        },
+        options,
+      ),
+  };
+});
+vi.mock('@assistant/tools/search', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@assistant/tools/search')>();
+  return {
+    ...original,
+    registerSearchTools: (
+      registry: Parameters<typeof original.registerSearchTools>[0],
+      deps: Parameters<typeof original.registerSearchTools>[1],
+    ) => original.registerSearchTools(registry, { ...deps, fetchImpl: fixture.search }),
+  };
+});
 
 const email = 'news-fixture@example.test';
 const secret = 'synthetic-news-authority-key-for-test';
@@ -55,6 +88,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
         };
       });
       fixture.get.mockReset();
+      fixture.search.mockReset();
+      fixture.article.mockReset();
       fixture.omitFeeds = false;
       fixture.session = null;
       fixture.cookie = undefined;
@@ -70,6 +105,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
         FIRESTORE_EMBEDDING_SPACE:
           '{"provider":"vertex","model":"fixture-embed","dimensions":768,"revision":"fixture-v1"}',
         LLM_PROVIDER: 'vertex',
+        SEARCH_PROVIDER: 'brave',
+        SEARCH_API_KEY: 'fixture-search-key',
         ASSISTANT_MODULES: 'all',
         QUEUE_DRIVER: 'inert',
         OWNER_AUTH_MODE: driver === 'firestore' ? 'passkey' : 'google',
@@ -87,16 +124,19 @@ for (const driver of ['postgres', 'firestore'] as const) {
       resetConfigForTest();
       const now = new Date();
       const { getDb, getFirestoreInstallationStore } = await import('@/lib/server');
-      const { approvals, notificationOutbox } = await import('@assistant/db/schema');
+      const { approvals, notificationOutbox, tasks } = await import('@assistant/db/schema');
+      const { eq } = await import('drizzle-orm');
       const { assertPostgresInstallationOwner, createPostgresNewsProfileRepository } = await import(
         '@assistant/db'
       );
       const { createFirestoreNewsProfileRepository } = await import('@assistant/firestore');
       const { signToken } = await import('@/lib/owner-auth/tokens');
-      const { changeNewsSettings } = await import('./news-actions');
+      const { changeNewsSettings, changeSavedNewsSearch } = await import('./news-actions');
       const { default: SettingsPage } = await import('./page');
       const { NewsPreview } = await import('./news-panel');
-      const { newsSettingsService, readSavedNewsFeed } = await import('@/lib/server');
+      const { newsSettingsService, readSavedNewsFeed, savedNewsSearchSettings } = await import(
+        '@/lib/server'
+      );
       const store = driver === 'firestore' ? getFirestoreInstallationStore() : null;
       const db = driver === 'postgres' ? getDb() : null;
       const agentId = db ? await assertPostgresInstallationOwner(db) : fixtureOwnerId;
@@ -105,7 +145,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         : store && createFirestoreNewsProfileRepository(store);
       if (!repository) throw new Error('Fixture database unavailable');
       const profileRepository = repository;
-      async function sideEffects() {
+      async function sideEffects(): Promise<[number, number]> {
         if (db) {
           return [
             (await db.select({ id: approvals.id }).from(approvals)).length,
@@ -491,9 +531,276 @@ for (const driver of ['postgres', 'firestore'] as const) {
           otherFeed,
           otherFeed,
         ]);
+        const { buildDeps } = await import('../../../agent/src/deps');
+        const { executeAgentTask } = await import('../../../agent/src/task-runner');
+        const { runScheduleBatch } = await import('@assistant/core/workflow/schedules');
+        const { createPostgresScheduleRepository } = await import('@assistant/db');
+        const { FirestoreScheduleRepository } = await import('@assistant/firestore');
+        const { SAVED_NEWS_SEARCH } = await import('@assistant/persistence');
+        const schedules = db
+          ? createPostgresScheduleRepository(db)
+          : store && new FirestoreScheduleRepository(store);
+        if (!schedules) throw new Error('Fixture scheduler unavailable');
+        vi.stubEnv('WEB_URL', origin);
+        vi.stubEnv('NEWS_BRIEFING_SERVICE_SECRET', serviceSecret);
+        vi.stubEnv('AUTH_SECRET', '');
+        resetConfigForTest();
+        const deps = buildDeps();
+        expect(deps.config.AUTH_SECRET).toBe('');
+        vi.stubEnv('AUTH_SECRET', secret);
+        resetConfigForTest();
+        if (!deps.persistence) throw new Error('Fixture executor unavailable');
+        const execution = deps.persistence;
+        const scopedSchedules = {
+          ...schedules,
+          listUninitialized: async () =>
+            (await schedules.listUninitialized()).filter(
+              (schedule) => schedule.name === SAVED_NEWS_SEARCH,
+            ),
+          listDue: async (now: Date) =>
+            (await schedules.listDue(now)).filter(
+              (schedule) => schedule.name === SAVED_NEWS_SEARCH,
+            ),
+          initialize: schedules.initialize.bind(schedules),
+          commitOccurrence: schedules.commitOccurrence.bind(schedules),
+        };
+        const query = 'Harbor Vale robotics exhibition';
+        const articleUrl = 'https://harbor-vale.invalid/exhibition';
+        const searchResponse = () =>
+          Response.json({
+            web: {
+              results: [{ url: articleUrl, title: 'Synthetic exhibition' }, { url: otherFeed }],
+            },
+          });
+        const choice = async () => (await savedNewsSearchSettings()).view();
+        async function searchAction(command: string, revision?: string) {
+          const form = new FormData();
+          form.set('command', command);
+          if (revision) form.set('revision', revision);
+          form.set('topic', 'Robotics');
+          form.set('query', query);
+          form.set('count', '2');
+          return changeSavedNewsSearch(null, form);
+        }
+        let scheduleClock = new Date();
+        const scheduleSearch = async () => {
+          await runScheduleBatch(scopedSchedules, 'UTC', { now: scheduleClock });
+          const row = await schedules.getByName(agentId, SAVED_NEWS_SEARCH);
+          if (!row?.nextRunAt || !row.enabled) throw new Error('Saved search was not scheduled');
+          scheduleClock = row.nextRunAt;
+          const [due] = await runScheduleBatch(scopedSchedules, 'UTC', { now: scheduleClock });
+          if (!due || due.schedule !== SAVED_NEWS_SEARCH)
+            throw new Error('Saved search was not due');
+          return due.taskId;
+        };
+        const readCall = (taskId: string, step: number) =>
+          execution.toolExecution.findByModelToolCallId?.(
+            agentId,
+            taskId,
+            `${taskId}:saved-news:${step}`,
+          );
+        expect(await choice()).toBeNull();
+        expect(await searchAction('save')).toBe('Saved search settings updated.');
+        const off = await choice();
+        expect(off).toMatchObject({ topic: 'Robotics', query, count: 2, enabled: false });
+        expect(await page()).toContain(query);
+        expect(await runScheduleBatch(scopedSchedules, 'UTC', { now: scheduleClock })).toEqual([]);
+        expect(fixture.search).not.toHaveBeenCalled();
+        expect(await searchAction('enable', off?.revision)).toBe('Saved search settings updated.');
+        const enabled = await choice();
+        expect(enabled).toMatchObject({ topic: 'Robotics', query, count: 2, enabled: true });
+        expect(await page()).toContain('Scheduled search is enabled.');
+
+        const first = await scheduleSearch();
+        fixture.search.mockResolvedValueOnce(searchResponse());
+        fixture.article.mockResolvedValueOnce(feedResponse('Synthetic exhibition article'));
+        const observedDispatch = vi.spyOn(deps.dispatcher, 'dispatch');
+        const firstOutcome = await executeAgentTask(deps, first);
+        const dispatchResults = await Promise.allSettled(
+          observedDispatch.mock.results.map(({ value }) => value),
+        );
+        observedDispatch.mockRestore();
+        const diagnostics = {
+          dispatchResults,
+          search: await readCall(first, 1),
+          article: await readCall(first, 2),
+          searchRequests: fixture.search.mock.calls.length,
+          articleRequests: fixture.article.mock.calls.length,
+        };
+        expect(firstOutcome, JSON.stringify(diagnostics)).toMatchObject({
+          outcome: 'done',
+          detail: 'Read one article from the saved news search.',
+        });
+        expect(await readCall(first, 1)).toMatchObject({
+          approval: null,
+          toolCall: { args: { query, count: 2 }, status: 'succeeded' },
+        });
+        expect(await readCall(first, 2)).toMatchObject({
+          approval: null,
+          toolCall: {
+            args: { url: articleUrl },
+            status: 'succeeded',
+            result: { text: 'Synthetic exhibition article' },
+          },
+        });
+        expect(fixture.search).toHaveBeenCalledTimes(1);
+        const [request, options] = fixture.search.mock.calls[0] ?? [];
+        expect(new URL(request).searchParams.get('q')).toBe(query);
+        expect(new URL(request).searchParams.get('count')).toBe('2');
+        expect(options.redirect).toBe('error');
+        expect(fixture.article.mock.calls).toEqual([[articleUrl]]);
+
+        // Simulate losing the completion update after both calls were persisted.
+        const pendingTask = { status: 'pending' as const, lockedUntil: null, leaseToken: null };
+        if (db) await db.update(tasks).set(pendingTask).where(eq(tasks.id, first));
+        else if (store) await store.doc('tasks', first).update(pendingTask);
+        expect(await executeAgentTask(deps, first)).toEqual(firstOutcome);
+        expect(await readCall(first, 1)).toEqual(diagnostics.search);
+        expect(await readCall(first, 2)).toEqual(diagnostics.article);
+        expect(fixture.search).toHaveBeenCalledTimes(1);
+        expect(fixture.article.mock.calls).toEqual([[articleUrl]]);
+
+        const wrong = await scheduleSearch();
+        const normalDispatch = deps.dispatcher.dispatch.bind(deps.dispatcher);
+        const dispatch = vi.spyOn(deps.dispatcher, 'dispatch').mockImplementationOnce((input) =>
+          normalDispatch({
+            ...input,
+            args: { ...input.args, query: 'Unrelated crane launches' },
+          }),
+        );
+        expect(await executeAgentTask(deps, wrong)).toMatchObject({
+          outcome: 'done',
+          detail: 'Saved news source unavailable.',
+        });
+        dispatch.mockRestore();
+        expect(fixture.search).toHaveBeenCalledTimes(1);
+        expect(await readCall(wrong, 1)).toBeNull();
+
+        const wrongArticle = await scheduleSearch();
+        fixture.search.mockResolvedValueOnce(searchResponse());
+        const articleDispatch = vi
+          .spyOn(deps.dispatcher, 'dispatch')
+          .mockImplementation((input) =>
+            normalDispatch(
+              input.toolName === 'web.fetch' ? { ...input, args: { url: otherFeed } } : input,
+            ),
+          );
+        expect(await executeAgentTask(deps, wrongArticle)).toMatchObject({
+          outcome: 'done',
+          detail: 'Saved news source unavailable.',
+        });
+        articleDispatch.mockRestore();
+        expect(await readCall(wrongArticle, 2)).toBeNull();
+        expect(fixture.article).toHaveBeenCalledTimes(1);
+
+        const redirected = await scheduleSearch();
+        fixture.search.mockResolvedValueOnce(searchResponse());
+        fixture.article.mockResolvedValueOnce(feedResponse('', 302));
+        expect(await executeAgentTask(deps, redirected)).toMatchObject({
+          outcome: 'done',
+          detail: 'Saved news source unavailable.',
+        });
+        expect(fixture.article.mock.calls).toEqual([[articleUrl], [articleUrl]]);
+
+        const unavailable = await scheduleSearch();
+        fixture.search.mockResolvedValueOnce(new Response(null, { status: 503 }));
+        expect(await executeAgentTask(deps, unavailable)).toMatchObject({
+          outcome: 'done',
+          detail: 'Saved news source unavailable.',
+        });
+        expect(fixture.article).toHaveBeenCalledTimes(2);
+
+        const revokedBefore = await scheduleSearch();
+        expect(await searchAction('disable', (await choice())?.revision)).toBe(
+          'Saved search settings updated.',
+        );
+        expect(await executeAgentTask(deps, revokedBefore)).toMatchObject({
+          outcome: 'done',
+          detail: 'Saved news search inactive.',
+        });
+        expect(fixture.search).toHaveBeenCalledTimes(4);
+        expect(await searchAction('enable', (await choice())?.revision)).toBe(
+          'Saved search settings updated.',
+        );
+        const revokedDuring = await scheduleSearch();
+        fixture.search.mockResolvedValueOnce(searchResponse());
+        const startedArticle = Promise.withResolvers<void>();
+        const releaseArticle = Promise.withResolvers<ReturnType<typeof feedResponse>>();
+        fixture.article.mockImplementationOnce(() => {
+          startedArticle.resolve();
+          return releaseArticle.promise;
+        });
+        const pendingArticle = executeAgentTask(deps, revokedDuring);
+        await Promise.race([
+          startedArticle.promise,
+          pendingArticle.then(() => {
+            throw new Error('Article provider did not start');
+          }),
+        ]);
+        try {
+          expect(await searchAction('disable', (await choice())?.revision)).toBe(
+            'Saved search settings updated.',
+          );
+        } finally {
+          releaseArticle.resolve(feedResponse('Withdrawn synthetic article'));
+        }
+        expect(await pendingArticle).toMatchObject({
+          outcome: 'done',
+          detail: 'Saved news search inactive.',
+        });
+        expect(await readCall(revokedDuring, 2)).toMatchObject({
+          approval: null,
+          toolCall: { status: 'failed', result: null },
+        });
+        expect(await page()).toContain('Scheduled search is off.');
+        expect(
+          await runScheduleBatch(scopedSchedules, 'UTC', {
+            now: new Date(scheduleClock.getTime() + 24 * 60 * 60_000),
+          }),
+        ).toEqual([]);
+        expect(fixture.article.mock.calls).toEqual([[articleUrl], [articleUrl], [articleUrl]]);
+        expect(fixture.search).toHaveBeenCalledTimes(5);
+        expect(fixture.get).toHaveBeenCalledTimes(11);
+        const searchBeforeDigest = await choice();
+        expect(searchBeforeDigest).toMatchObject({ enabled: false, query, count: 2 });
+        expect(await sideEffects()).toEqual(initialEffects);
+        const evidence = process.env.B7_SEARCH_EVIDENCE_DIR;
+        if (evidence) {
+          await writeFile(
+            join(evidence, `${driver}-search-readback.json`),
+            JSON.stringify(
+              {
+                driver,
+                approvedChoice: enabled,
+                articleUrl,
+                search: (await readCall(first, 1))?.toolCall,
+                article: (await readCall(first, 2))?.toolCall,
+                readAfterWithdrawal: (await readCall(revokedDuring, 2))?.toolCall,
+                taskIds: {
+                  first,
+                  wrong,
+                  wrongArticle,
+                  redirected,
+                  unavailable,
+                  revokedBefore,
+                  revokedDuring,
+                },
+                providerCalls: {
+                  search: fixture.search.mock.calls.length,
+                  article: fixture.article.mock.calls.map(([url]) => url),
+                },
+                approvalAndOutboxDelta: [0, 0],
+                sameOccurrenceRetryReusedBothReceipts: true,
+              },
+              null,
+              2,
+            ),
+          );
+        }
         await qualifyScheduledNews({
           fixture,
           ownerSecret: secret,
+          deps,
           driver,
           db,
           store,
@@ -504,7 +811,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
           authenticate: () => authenticate(store ? 4 : 3),
           resetConfig: resetConfigForTest,
         });
-        expect(await sideEffects()).toEqual(initialEffects);
+        // The independent reminder shares one saved briefing with news and produces one push.
+        expect(await sideEffects()).toEqual([initialEffects[0], initialEffects[1] + 1]);
       } finally {
         vi.doUnmock('../../../../assistant.config.js');
         vi.unstubAllEnvs();

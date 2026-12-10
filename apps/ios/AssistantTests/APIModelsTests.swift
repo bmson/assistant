@@ -4,6 +4,18 @@ import CoreLocation
 @testable import Assistant
 
 extension APIModelsTests {
+    func testTodayFormatsWholeSecondCalendarTimestampsInOwnerZone() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let wholeSeconds = TodayView.timeLabel("2026-03-08T11:00:00Z", zone: zone)
+        XCTAssertTrue(wholeSeconds.hasSuffix(" PDT"))
+        XCTAssertEqual(wholeSeconds, TodayView.timeLabel("2026-03-08T11:00:00.000Z", zone: zone))
+        XCTAssertEqual(wholeSeconds, TodayView.timeLabel("2026-03-08T04:00:00-07:00", zone: zone))
+        XCTAssertTrue(TodayView.timeLabel("2026-03-08T08:00:00.000Z", zone: zone).hasSuffix(" PST"))
+        for invalid in ["invalid", "2026-03-08", "2026-03-08T11:00:00"] {
+            XCTAssertEqual(TodayView.timeLabel(invalid, zone: zone), "Time unavailable")
+        }
+    }
+
     func testRouteClocksUseOwnerDateAcrossMidnight() throws {
         let route = try timedRoute(depart: "2026-11-26T07:45:00.000Z", arrive: "2026-11-26T08:15:00.000Z")
         let locale = Locale(identifier: "en_US")
