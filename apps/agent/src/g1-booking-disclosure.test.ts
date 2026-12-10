@@ -887,8 +887,15 @@ describe.each([
       const inputs: unknown[] = [];
       const router = {
         route: async () => ({ ok: true }),
-        async object(role: string, input: unknown) {
-          inputs.push(structuredClone(input));
+        async embeddingSpace() {
+          return SPACE;
+        },
+        async embed(values: string[]) {
+          inputs.push(...values);
+          return values.map(() => Array(1536).fill(0.01));
+        },
+        async object(role: string, input: { prompt?: unknown; system?: unknown }) {
+          inputs.push(structuredClone({ prompt: input.prompt, system: input.system }));
           return {
             ok: true,
             modelId: 'synthetic/g1-topics',

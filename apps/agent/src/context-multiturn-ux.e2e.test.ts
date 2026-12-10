@@ -1126,7 +1126,13 @@ describe.each(['postgres', 'firestore'] as const)(
         });
         for (const receipt of readReceipts) {
           const persistedReceipt = persistedEvidence.find((row) => row.id === receipt.toolCallId);
-          expect(persistedReceipt).toMatchObject({
+          // Adapter readback can expose a Date or its JSON string for the same instant.
+          expect(
+            persistedReceipt && {
+              ...persistedReceipt,
+              result: normalizeExpectedDurableJson(persistedReceipt.result),
+            },
+          ).toMatchObject({
             id: receipt.toolCallId,
             toolName: receipt.toolName,
             status: 'succeeded',
