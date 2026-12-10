@@ -61,23 +61,27 @@ async function read(id: string) {
   return (await response.json()).record;
 }
 
-async function importRow(row: PayrollTransaction, status = 201) {
+function submitRow(row: PayrollTransaction, signer = key.privateKey) {
   const raw = Buffer.from(JSON.stringify(row));
-  const response = await post({
+  return post({
     action: 'import',
     transaction: {
       payload: raw.toString('base64url'),
-      signature: sign(null, raw, key.privateKey).toString('base64url'),
+      signature: sign(null, raw, signer).toString('base64url'),
     },
   });
+}
+
+async function importRow(row: PayrollTransaction, status = 201) {
+  const response = await submitRow(row);
   expect(response.status).toBe(status);
   return response.json();
 }
 
 for (const driver of ['postgres', 'firestore'] as const) {
-  describe(`payroll through mobile import and the scheduled briefing on ${driver}`, () => {
+  describe(`financial signals through signed owner import and the scheduled briefing on ${driver}`, () => {
     it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
-      'binds settlement, notices and revisions to the same owner-visible records',
+      'binds payroll and threshold charges to their private notice and current source record',
       async () => {
         const { executeTask, runBriefing, runDueSchedules } = await import('@assistant/core');
         const {
@@ -130,18 +134,50 @@ for (const driver of ['postgres', 'firestore'] as const) {
             new Request(url, { method: 'POST', body: JSON.stringify({ action: 'disable' }) }),
           );
           expect(unauthenticated.status).toBe(401);
-          const response = await post({
-            action: 'configure',
-            grant: {
-              enabled: true,
-              sourceId: 'fictional-gateway',
-              accountId: 'fictional-account',
-              originatorId: 'fictional-employer',
-              publicKey,
+          const grant = {
+            enabled: true,
+            sourceId: 'fictional-gateway',
+            accountId: 'fictional-account',
+            originatorId: 'fictional-employer',
+            publicKey,
+          };
+          const configure = (settings: object) => post({ action: 'configure', grant: settings });
+          const payrollOnly = await configure(grant);
+          expect(payrollOnly.status).toBe(200);
+          const defaultSettings = await payrollOnly.json();
+          expect(defaultSettings).not.toHaveProperty('chargeReview');
+          const purchase = {
+            classification: 'purchase',
+            direction: 'debit',
+            originatorId: 'fictional-merchant',
+            amountMinor: 95000,
+          } as const;
+          vi.setSystemTime(new Date('2026-12-01T06:10:00.000Z'));
+          await importRow(
+            {
+              ...purchase,
+              version: 1,
+              sourceId: grant.sourceId,
+              accountId: grant.accountId,
+              audience: defaultSettings.audience,
+              transactionId: 'purchase-without-consent',
+              status: 'pending',
+              revision: 1,
+              currency: 'USD',
+              observedAt: new Date().toISOString(),
+              postedAt: null,
             },
-          });
+            400,
+          );
+          const chargeReview = { currency: 'USD', thresholdMinor: 50000 };
+          const settings = { ...grant, chargeReview };
+          const response = await configure(settings);
           expect(response.status).toBe(200);
-          const { audience } = await response.json();
+          const saved = await response.json();
+          expect(saved).toMatchObject({ chargeReview });
+          expect(saved.audience).not.toBe(defaultSettings.audience);
+          expect(await (await configure(settings)).json()).toEqual(saved);
+          const { audience } = saved;
           const row: PayrollTransaction = {
             version: 1,
             audience,
@@ -186,6 +222,58 @@ for (const driver of ['postgres', 'firestore'] as const) {
           const { record: other } = await importRow({ ...row, transactionId: 'pay-2' });
           expect(other.id).not.toBe(settled.id);
           expect((await read(settled.id)).receipt).toBeNull();
+
+          const chargeRow: PayrollTransaction = { ...row, ...purchase, transactionId: 'charge-1' };
+          const { record: authorizedCharge } = await importRow({
+            ...chargeRow,
+            revision: 1,
+            status: 'pending',
+            postedAt: null,
+          });
+          expect(authorizedCharge.receipt).toBeNull();
+          const competingImports = await Promise.all([submitRow(chargeRow), submitRow(chargeRow)]);
+          expect(competingImports.map(({ status }) => status).sort()).toEqual([200, 201]);
+          const chargeResults = await Promise.all(competingImports.map((result) => result.json()));
+          expect(chargeResults.map(({ status }) => status).sort()).toEqual(['replay', 'saved']);
+          expect(chargeResults.map(({ record }) => record.id)).toEqual([
+            authorizedCharge.id,
+            authorizedCharge.id,
+          ]);
+          const { record: matchingCharge } = await importRow({
+            ...chargeRow,
+            transactionId: 'charge-2',
+          });
+          expect(matchingCharge.id).not.toBe(authorizedCharge.id);
+
+          const quietCharges = [];
+          for (const [transactionId, patch] of [
+            ['at-threshold', { amountMinor: chargeReview.thresholdMinor }],
+            ['in-another-currency', { currency: 'CAD' }],
+            ['same-signed-account-transfer', { classification: 'transfer' }],
+            ['refund-credit', { direction: 'credit' }],
+            ['unclassified-debit', { classification: 'other' }],
+            ['charge-still-pending', { status: 'pending', postedAt: null }],
+          ] as const) {
+            const { record } = await importRow({ ...chargeRow, transactionId, ...patch });
+            quietCharges.push(record.id);
+          }
+          for (const transactionId of ['corrected-down', 'reversed-before-briefing']) {
+            const original = { ...chargeRow, transactionId };
+            const { record } = await importRow(original);
+            await importRow({
+              ...original,
+              revision: 3,
+              ...(transactionId === 'corrected-down'
+                ? { amountMinor: 49999 }
+                : { status: 'reversed' }),
+            });
+            quietCharges.push(record.id);
+          }
+          await importRow({ ...chargeRow, accountId: 'foreign-account' }, 400);
+          expect(
+            (await submitRow(chargeRow, generateKeyPairSync('ed25519').privateKey)).status,
+          ).toBe(400);
+          expect((await submitRow({ ...chargeRow, amountMinor: 95100 })).status).toBe(409);
 
           const persistence = store
             ? createFirestoreExecutionPersistence(store, agentId, space)
@@ -266,7 +354,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
           const executed = await execute(first.id);
           expect(executed).toMatchObject({ outcome: 'done' });
           expect(await execute(first.id)).toMatchObject({ outcome: 'not_claimable' });
-          await run(first);
+          const { record: lateCharge } = await importRow({
+            ...chargeRow,
+            transactionId: 'arrived-after-run',
+          });
+          await Promise.all([run(first), run(first)]);
+          expect((await read(lateCharge.id)).receipt).toBeNull();
           const firstRead = await read(settled.id);
           const otherRead = await read(other.id);
           expect(firstRead.receipt).toMatchObject({
@@ -275,6 +368,19 @@ for (const driver of ['postgres', 'firestore'] as const) {
             postedAt: row.postedAt,
           });
           expect(otherRead.receipt).toEqual(firstRead.receipt);
+          const chargeRead = await read(authorizedCharge.id);
+          const chargeReceipt = {
+            ...firstRead.receipt,
+            purchase: { amountMinor: 95000, currency: 'USD' },
+          };
+          expect(chargeRead).toMatchObject({
+            revision: 2,
+            status: 'settled',
+            payrollCredit: false,
+            receipt: chargeReceipt,
+          });
+          expect((await read(matchingCharge.id)).receipt).toEqual(chargeReceipt);
+          for (const id of quietCharges) expect((await read(id)).receipt).toBeNull();
           const chat = store
             ? new FirestoreApplicationChatPersistence(store, agentId)
             : createPostgresApplicationChatPersistence(db);
@@ -282,10 +388,16 @@ for (const driver of ['postgres', 'firestore'] as const) {
           const notices = page?.messages.filter(({ id }) => id === firstRead.receipt.messageId);
           expect(notices).toHaveLength(1);
           expect(notices?.[0]?.text).toBe('');
-          expect(notices?.[0]?.parts).toContainEqual({
-            type: 'text',
-            text: 'Paycheck posted on December 1, 2026.\nPaycheck posted on December 1, 2026.',
-          });
+          const parts = notices?.[0]?.parts;
+          const visible = Array.isArray(parts) ? parts.find(({ type }) => type === 'text') : null;
+          const text = visible?.text ?? '';
+          expect(text.match(/Paycheck posted on December 1, 2026\./g)).toHaveLength(2);
+          expect(
+            text.match(
+              /Charge above your review threshold: USD\s950\.00 posted on December 1, 2026\./g,
+            ),
+          ).toHaveLength(2);
+          expect(text).not.toMatch(/fraud|security/i);
           const ordinary = await chat.appendOwned(agentId, {
             conversationId: firstRead.receipt.conversationId,
             role: 'user',
@@ -299,6 +411,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
           expect(await search.text({ agentId, query: 'paycheck', limit: 5 })).toMatchObject([
             { messageId: ordinary?.id },
           ]);
+          expect(await search.text({ agentId, query: 'review threshold', limit: 5 })).toEqual([]);
+          expect(matchesPayrollMessage(notices?.[0]?.parts, authorizedCharge.id, 2, true)).toBe(
+            true,
+          );
+          expect(matchesPayrollMessage(notices?.[0]?.parts, matchingCharge.id, 2, true)).toBe(true);
           expect(matchesPayrollMessage(notices?.[0]?.parts, settled.id, 2)).toBe(true);
           expect(matchesPayrollMessage(notices?.[0]?.parts, other.id, 2)).toBe(true);
           expect(
@@ -322,6 +439,30 @@ for (const driver of ['postgres', 'firestore'] as const) {
           await run(first);
           expect((await read(settled.id)).receipt).toEqual(firstRead.receipt);
 
+          await importRow({
+            ...chargeRow,
+            revision: 3,
+            amountMinor: 97000,
+            observedAt: new Date().toISOString(),
+          });
+          expect(await read(authorizedCharge.id)).toMatchObject({
+            revision: 3,
+            purchase: { amountMinor: 97000, currency: 'USD' },
+            receipt: chargeReceipt,
+          });
+          await importRow({
+            ...chargeRow,
+            revision: 4,
+            status: 'reversed',
+            observedAt: new Date().toISOString(),
+          });
+          expect(await read(authorizedCharge.id)).toMatchObject({
+            revision: 4,
+            status: 'reversed',
+            receipt: chargeReceipt,
+          });
+          expect((await importRow(chargeRow, 200)).status).toBe('stale');
+
           vi.setSystemTime(new Date('2026-12-02T07:45:00.000Z'));
           const { record: afterWithdrawal } = await importRow({
             ...row,
@@ -329,10 +470,20 @@ for (const driver of ['postgres', 'firestore'] as const) {
             observedAt: new Date().toISOString(),
             postedAt: '2026-12-02T07:30:00.000Z',
           });
+          const afterWithdrawalCharge = {
+            ...chargeRow,
+            transactionId: 'charge-withdrawal',
+            observedAt: new Date().toISOString(),
+            postedAt: '2026-12-02T07:30:00.000Z',
+          };
+          const { record: withdrawnCharge } = await importRow(afterWithdrawalCharge);
           const queued = await due();
           expect((await post({ action: 'disable' })).status).toBe(200);
           expect(await execute(queued.id)).toMatchObject({ outcome: 'done' });
           expect((await read(afterWithdrawal.id)).receipt).toBeNull();
+          expect((await read(withdrawnCharge.id)).receipt).toBeNull();
+          expect((await read(lateCharge.id)).receipt).toBeNull();
+          await importRow(afterWithdrawalCharge, 400);
           expect(
             (await chat.listMessages(agentId, firstRead.receipt.conversationId))?.messages,
           ).toHaveLength((page?.messages.length ?? 0) + 1);

@@ -80,7 +80,7 @@ E7’s Open items view shows commitments explicitly linked by the owner from Ope
 
 ## Status board
 
-The D7 signed payroll import requires a separately authorized source for one account and payroll originator. The morning briefing saves a private notice for a current settled deposit when the owner has opted in.
+The D7 signed transaction import requires an owner-authorized source for one account. The morning briefing saves private notices for posted payroll from the selected originator and for settled purchases above an optional owner-set threshold. Live use requires an institution-backed signing source. [Transaction receipt contract](payroll-source.md)
 
 The D7 monthly renewal schedule starts disabled. After owner opt-in it runs at 09:00 local time on the first of each month and saves one digest of eligible source-linked items in Notifications.
 
@@ -123,7 +123,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | B8  | HealthKit sleep and activity (opt-in)                                  | 4     | L    | G2         | open · [phone-only slice](b8-phone-health.md)                                |
 | B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | open                                                                         |
 | C1  | Typed `signals` store                                                  | 2     | L    | —          | anniversary reader bridge and operator admission in review                   |
-| C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (including confirmed owner gift-arrival mail)                      |
+| C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (typed mail notices, gift arrivals and Security intake)            |
 | C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | in progress (appointment and bounded sent-reply closure)                     |
 | C4  | People cleanup                                                         | 1     | M    | —          | in review (namesake identity and family claim review)                        |
 | C5  | Rebuild occasions                                                      | 1     | M    | C4         | in progress (family date review merged, owner check open)                    |
@@ -136,14 +136,14 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | [installed worker, synthetic qualification](d4-leave-times.md)               |
 | D5  | Weather impact on outdoor events                                       | 3     | M    | B6, D1     | Forecasts for outdoor events in morning and evening briefs                   |
 | D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | in review (birthday logistics, gift idea and thank-you merged)               |
-| D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | in progress (bill timing, paid bills, payroll contract)                      |
+| D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | synthetic delivery (paycheck, charges, bills, renewals)                      |
 | D8  | School: early dismissal, closures, breaks, forms                       | 3     | M    | C2, C6, C7 | Explicit Sunday and daily pickup, school forms and care gaps                 |
 | D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | rescheduled delivery and local Sunday maintenance review                     |
 | D10 | Weekly reconnect suggestions                                           | 4     | S    | C8         | in review (weekly delivery and saved owner decisions)                        |
 | D11 | Personal news digest                                                   | 4     | M    | B7         | scheduled section in review, story feedback separate                         |
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8         | in review (overnight window, wind-down and lighter-day options)              |
 | D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (birthday pack and trip reschedule)                                |
-| D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | Due invoices and source-backed owner promises in the morning stack           |
+| D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | in review (shared invoice and owner-promise admission)                       |
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked stack retains confirmed items when sources change                     |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review               |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics and opt-in monthly renewal digest                           |
@@ -154,7 +154,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | E8  | Actionable push notifications                                          | 4     | M    | E4         | in review (exact Open, Pulse review and owner-scoped actions)                |
 | E9  | More shows only meaningful automations                                 | 3     | S    | A10        | in review (native Automations list)                                          |
 | F1  | Tools: `memory.forget`, `contacts.update`, `occasions.update`/`delete` | 2     | M    | —          | in review (owner-confirmed People and saved-note corrections)                |
-| F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in progress (inbox watches, confirmed reminders and digests)                 |
+| F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in review (owner-chat watch, digest and reminder routing)                    |
 | F3  | Reply integrity                                                        | 2     | M    | A4         | open                                                                         |
 | F4  | Dictated email bodies stay verbatim                                    | 2     | S    | —          | Dictated text and approval of wording changes                                |
 | F5  | Follow-up context and spoken register                                  | 5     | M    | A15        | Follow-up context and spoken source availability                             |
