@@ -187,6 +187,55 @@ final class MobileControlsUITests: XCTestCase {
         try capture(app, "daily-cap-removed-and-reopened")
     }
 
+    func testOpenLoopsRefreshesOnReentry() throws {
+        deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        try launch(app, fixture: "commitments")
+
+        let target = app.staticTexts["Appointment RX-314"]
+        let control = app.staticTexts["Appointment RX-315"]
+        app.buttons["Open loops"].tap()
+        XCTAssertTrue(target.waitForExistence(timeout: 5))
+        XCTAssertTrue(control.exists)
+
+        app.navigationBars.buttons["Fixture"].tap()
+        app.buttons["Admit cancellation"].tap()
+        app.buttons["Open loops"].tap()
+
+        let removed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !target.exists && control.exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 5), .completed)
+        try assertTransport(app)
+    }
+
+    func testRescheduledAppointmentShowsReplacementAndHistory() throws {
+        deadline = ContinuousClock.now.advanced(by: .seconds(90))
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        try launch(app, fixture: "reschedule")
+
+        let camp = app.staticTexts["Camp drop-off"]
+        let appointment = app.staticTexts["Appointment RX-314"]
+        app.buttons["Open loops"].tap()
+        XCTAssertTrue(appointment.waitForExistence(timeout: 8))
+        XCTAssertTrue(camp.exists)
+        XCTAssertFalse(app.staticTexts["Recently closed"].exists)
+
+        app.navigationBars.buttons["Fixture"].tap()
+        app.buttons["Apply reschedule"].tap()
+        app.buttons["Open loops"].tap()
+
+        let history = app.staticTexts["Recently closed"]
+        let earlier = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Rescheduled · Originally")).firstMatch
+        XCTAssertTrue(history.waitForExistence(timeout: 8))
+        XCTAssertTrue(earlier.exists)
+        XCTAssertTrue(camp.exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "Actions for Appointment RX-314").count, 1)
+        try assertTransport(app)
+    }
+
     func testNativeControlsCapability() throws {
         continueAfterFailure = true
         executionTimeAllowance = 60

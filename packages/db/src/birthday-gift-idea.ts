@@ -1,6 +1,8 @@
 import {
   type BirthdayGiftReference,
   type BirthdayGiftTarget,
+  birthdayGiftPlanOrigin,
+  birthdayGiftPlanSource,
   birthdayGiftPreferenceLimit,
   birthdayGiftReceipt,
   birthdayGiftTarget,
@@ -8,6 +10,7 @@ import {
   sameBirthdayGift,
   sameBirthdayGiftTarget,
   selectBirthdayGift,
+  storedBirthdayGiftReference,
 } from '@assistant/persistence';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
@@ -19,7 +22,9 @@ import {
   maintenanceCursors,
   memories,
   memoryTombstones,
+  messages,
   occasions,
+  suggestions,
 } from './schema.js';
 
 type GiftRead = Pick<Db, 'select' | 'execute'>;
@@ -126,4 +131,49 @@ export function resolvePostgresBirthdayGift(
     const idea = await readPostgresBirthdayGift(tx, agentId, reference, now, messageId);
     return idea && sameBirthdayGift(idea.reference, reference) ? idea : null;
   });
+}
+
+/** Resolve the approved task's saved proposal and recheck D6 inside the pack write transaction. */
+export async function readPostgresBirthdayGiftForPlan(
+  db: GiftRead,
+  agentId: string,
+  creationKey: string,
+  taskId: string,
+) {
+  const source = birthdayGiftPlanSource(agentId, creationKey);
+  if (!source) return null;
+  await lockPostgresBirthdayGiftPreferences(db);
+  await lockPostgresPrivacyObservationFence(db, agentId);
+  const [proposal] = await db
+    .select()
+    .from(suggestions)
+    .where(and(eq(suggestions.agentId, agentId), eq(suggestions.sourceRef, source)))
+    .for('share');
+  if (
+    !proposal?.conversationId ||
+    proposal.origin !== birthdayGiftPlanOrigin ||
+    proposal.status !== 'accepted' ||
+    proposal.acceptedTaskId !== taskId
+  )
+    return null;
+  const [receipt] = await db
+    .select()
+    .from(maintenanceCursors)
+    .where(eq(maintenanceCursors.name, source));
+  if (!receipt?.cursor) return null;
+  const [message] = await db
+    .select({ parts: messages.parts })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.id, receipt.cursor),
+        eq(messages.conversationId, proposal.conversationId),
+        eq(messages.role, 'assistant'),
+        eq(messages.origin, 'assistant'),
+      ),
+    );
+  const reference = storedBirthdayGiftReference(message?.parts);
+  if (!reference || birthdayGiftReceipt(agentId, reference) !== source) return null;
+  const gift = await readPostgresBirthdayGift(db, agentId, reference, new Date(), receipt.cursor);
+  return gift && sameBirthdayGift(gift.reference, reference) ? gift : null;
 }

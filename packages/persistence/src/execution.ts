@@ -62,6 +62,7 @@ import type { PulseRepository } from './pulse.js';
 import type { RecallMetricsRepository } from './recall-metrics.js';
 import type { RecallSurfacingRepository } from './recall-surfacing.js';
 import type { ReminderDeliveryRepository } from './reminders.js';
+import type { ScheduleRepository } from './schedules.js';
 import type { SelfImprovementRepository } from './self-improvement.js';
 import type { SelfMaintenanceRepository } from './self-maintenance.js';
 import type { SelfRepairRepository } from './self-repair.js';
@@ -78,6 +79,7 @@ import type { WeeklySignalAuditRepository } from './weekly-signal-audit.js';
 /** One store supplies every migrated executor operation. Remaining domain ports are separate. */
 export interface ExecutionPersistence {
   readonly driver: 'postgres' | 'firestore';
+  readonly schedules?: Pick<ScheduleRepository, 'getByName'>;
   readonly googleCalendarConnection?: GoogleCalendarConnectionRepository;
   readonly listHouseholdCalendarContacts?: (agentId: string) => Promise<ProfileContact[]>;
   readonly tasks: TaskRepository;
