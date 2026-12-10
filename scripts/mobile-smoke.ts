@@ -16,6 +16,7 @@ async function checkActivityArchive(page: Page, baseUrl: string, target: Allocat
       .insert(tasks)
       .values({ agentId: owner.id, title, type: 'adhoc', status: 'done', trust: 'owner' })
       .returning({ id: tasks.id });
+    if (!task) throw new Error('The disposable Activity task could not be created.');
     const readArchiveTime = async () => {
       const [row] = await db
         .select({ archivedAt: tasks.archivedAt })
