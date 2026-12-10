@@ -1,6 +1,7 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { recordOwnerForegroundWithRepository } from '@assistant/application';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { appleDirections, clearMapsTokenCache, mapKitCredentials } from '@assistant/core/maps';
 import { encryptStoredCredential } from '@assistant/core/mcp-secrets';
@@ -224,7 +225,7 @@ function syntheticCalendarApi(scenario: Scenario) {
   return { api, requests, writes };
 }
 
-async function exercise(driver: Driver, scenario: Scenario) {
+async function exercise(driver: Driver, scenario: Scenario, firstOpen = false) {
   let now = date(-1, 19, 29);
   const postgres = driver === 'postgres' ? await createIsolatedTestDatabase() : null;
   const db = postgres?.db;
@@ -663,6 +664,66 @@ async function exercise(driver: Driver, scenario: Scenario) {
       ),
     });
 
+    // A separate owner foreground open may win before the normal 07:45 fallback.
+    // The scored frozen week below has no earlier open.
+    if (firstOpen) {
+      clock(date(5, 7, 42));
+      const before = await snapshot();
+      const foreground = () =>
+        recordOwnerForegroundWithRepository(scheduler, { id: ownerId, timezone: zone }, now);
+      expect(await foreground()).toEqual({ ok: true, wakeBriefFired: true });
+      const [wake] = (await persistence.tasks.findDueTasks()).filter(
+        (row) =>
+          row.externalEventId === `schedule:${schedule.id}:wake:${now.toISOString().slice(0, 10)}`,
+      );
+      if (!wake) throw new Error('Missing real first-open briefing task');
+      const result = await executeAgentTask(worker, wake.id);
+      expect(result.outcome, result.detail).toBe('done');
+      const saved = db
+        ? await readPostgresSavedBriefing(db, ownerId, wake.id)
+        : await readFirestoreSavedBriefing(fs(), ownerId, wake.id);
+      const delivered = delta(before, await snapshot());
+      expect(delivered.messages.map(({ id }) => id)).toEqual([saved?.messageId]);
+      const parts = JSON.stringify(delivered.messages[0]?.parts);
+      for (const expected of [
+        'Camp drop-off',
+        'Specialist appointment',
+        '25 minutes',
+        '10-minute buffer',
+        '8:25 AM',
+        '8:50 AM',
+        '9:00 AM',
+      ])
+        expect(parts).toContain(expected);
+      expect(await foreground()).toEqual({ ok: true, wakeBriefFired: false });
+      clock(date(5, 7, 45));
+      expect(await runScheduleBatch(scheduler, zone, { now })).toEqual([]);
+      expect(await executeAgentTask(worker, wake.id)).toMatchObject({ outcome: 'not_claimable' });
+      expect(delta(before, await snapshot()).messages.map(({ id }) => id)).toEqual([
+        saved?.messageId,
+      ]);
+      expect(fixture.writes).toEqual([]);
+      const output = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+      if (output)
+        writeFileSync(
+          join(output, `${driver}-household-first-open.json`),
+          JSON.stringify(
+            {
+              driver,
+              taskId: wake.id,
+              messageId: saved?.messageId,
+              observedAt: date(5, 7, 42).toISOString(),
+              ordinaryDueAt: date(5, 7, 45).toISOString(),
+              parts: delivered.messages[0]?.parts,
+              providerWrites: fixture.writes.length,
+            },
+            null,
+            2,
+          ),
+          { flag: 'wx' },
+        );
+      return;
+    }
     const scheduled = [];
     const sweeps = [];
     const earliest = scenario === 'S10' ? date(2, 7, 45) : date(-1, 19, 30);
@@ -839,6 +900,11 @@ async function exercise(driver: Driver, scenario: Scenario) {
 }
 
 for (const driver of ['postgres', 'firestore'] as const) {
+  it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+    `reopens the approved camp-to-clinic estimate after a real early foreground on ${driver}`,
+    () => exercise(driver, 'S10', true),
+    60_000,
+  );
   it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
     `replays frozen S06, S07 and S10 timing on ${driver}`,
     async () => {

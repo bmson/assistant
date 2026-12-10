@@ -3066,6 +3066,9 @@ export async function householdCalendarConsentRuntime(expectedOwnerId?: string) 
     assistantEmail: config.ASSISTANT_EMAIL,
     ownerCalendarIdentity: async () =>
       (await ownerCalendar.get(ownerId))?.connection?.account ?? null,
+    ownerCalendar,
+    readOwnerWorkBusy: (expected, window) =>
+      getGoogleHouseholdCalendarService().workBusy(ownerId, expected, window),
     oauth,
     repository,
     sealKey: config.MCP_ENC_KEY,

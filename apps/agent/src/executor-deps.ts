@@ -357,7 +357,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
     // Both absent exports report configured() false.
     ...(sharing && oauth
       ? {
-          householdCalendarLink: async ({ agentId, use, timeMin, timeMax }) => {
+          householdCalendarLink: async ({ agentId, use, timeMin, timeMax, compareWork }) => {
             if (deps.firestoreStore) {
               if (agentId !== deps.config.FIRESTORE_AGENT_ID) return null;
             } else await assertPostgresInstallationOwner(deps.db, agentId);
@@ -369,11 +369,12 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
               ownerCalendarIdentity: async () =>
                 (await deps.persistence?.googleCalendarConnection?.get(agentId))?.connection
                   ?.account ?? null,
+              ownerCalendar: deps.persistence?.googleCalendarConnection,
               repository: sharing,
               oauth,
               sealKey: deps.config.MCP_ENC_KEY,
             });
-            return service.consumerLink(use, { timeMin, timeMax });
+            return service.consumerLink(use, { timeMin, timeMax }, compareWork);
           },
         }
       : {}),
