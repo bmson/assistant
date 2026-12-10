@@ -5,8 +5,9 @@ import { householdMailSharingHandlers } from '@/lib/household-mail-sharing-http'
 export const dynamic = 'force-dynamic';
 
 async function respond(method: 'get' | 'post', request: Request) {
-  const service = await householdMailRuntime();
-  if (!service || authMode === 'dev-bypass')
+  const service =
+    authMode === 'passkey' || authMode === 'google' ? await householdMailRuntime() : null;
+  if (!service)
     return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
   return householdMailSharingHandlers(service, async () => !!(await isAuthed()))[method](request);
 }

@@ -21,7 +21,6 @@ import type { LeaveTripOccurrence } from '@assistant/persistence';
 import {
   admittedBillEmailEvidence,
   billDueMomentKey,
-  PULSE_COMMITMENT_HORIZON_HOURS as COMMITMENT_HORIZON_HOURS,
   calendarRecoveryFact,
   calendarRecoveryHash,
   commitmentDueMomentKey,
@@ -29,6 +28,10 @@ import {
   type ExecutionPersistence,
   isCalendarObservationDate,
   isPulseRatingKind,
+  isPulseReviewNotificationCard,
+  MOMENT_HORIZON_HOURS,
+  type MomentFactors,
+  momentHorizonEnd,
   notificationDeliveryKey,
   ownerLocalDay,
   PULSE_BILL_DISCOVERY_LIMIT,
@@ -46,6 +49,7 @@ import {
   pulseDailyCap,
   pulseMailCandidatePool,
   type PulseMomentKind as RoutinePulseMomentKind,
+  scoreMoment,
 } from '@assistant/persistence';
 import {
   and,
@@ -64,6 +68,7 @@ import {
 } from 'drizzle-orm';
 import { getAgent } from '../chat.js';
 import { loadConfig } from '../config.js';
+import { mapKitCredentials } from '../maps/apple.js';
 import { withSpan } from '../otel.js';
 import {
   collapseWhitespace,
@@ -80,7 +85,10 @@ import type {
 } from '../workflow/briefing.js';
 import { canonicalEventIdentity } from '../workflow/calendar-occurrence-identity.js';
 import { calendarSourceInstant } from '../workflow/calendar-read-window.js';
-import { canonicalOccurrenceGroups } from '../workflow/calendar-relationship.js';
+import {
+  canonicalOccurrenceGroups,
+  verifiedPersonalCommitment,
+} from '../workflow/calendar-relationship.js';
 import type { ResponseCard } from '../workflow/response-cards.js';
 import {
   type AttendeeResponseDigest,
@@ -143,8 +151,6 @@ const MIN_GAP_MINUTES = 60;
  * but never widen it past what the pulse considers sane.
  */
 const DEFAULT_DAILY_CAP = 6;
-/** How far ahead the calendar read reaches — enough for the longest lead time. */
-const CALENDAR_WINDOW_HOURS = 6;
 /** Lead time for an event the owner has to travel to, versus one at their desk. */
 const LEAD_MINUTES_TRAVEL = 45;
 const LEAD_MINUTES_DESK = 15;
@@ -228,6 +234,8 @@ export interface PulseMoment {
   /** Evidence-based tie-breaks inside a priority tier; higher values win. */
   urgency?: number;
   relevance?: number;
+  leadFactors?: Pick<MomentFactors, 'consequence' | 'urgency' | 'confidence'>;
+  leadScore?: number;
   /** Read-only compatibility aliases for pre-v2 event-lead keys. Never persisted. */
   legacyMomentKeys?: string[];
   eventLeadSource?: BriefingCalendarEvent;
@@ -285,7 +293,7 @@ export function selectPulseMoment(candidates: readonly PulseMoment[]): PulseMome
 function comparePulseMoments(a: PulseMoment, b: PulseMoment): number {
   return (
     b.priority - a.priority ||
-    (b.urgency ?? 0) - (a.urgency ?? 0) ||
+    (b.leadScore ?? b.urgency ?? 0) - (a.leadScore ?? a.urgency ?? 0) ||
     (b.relevance ?? 0) - (a.relevance ?? 0) ||
     a.key.localeCompare(b.key)
   );
@@ -313,6 +321,7 @@ export async function persistNextPulseMoment(
     dailyCap: number;
     candidates: readonly PulseMoment[];
     rankingDedupeV2?: boolean;
+    eventLeadPreference?: 'on' | 'off' | 'unknown';
     fenceFixedLeaveLead?: boolean;
     unverifiedAuditKeys?: Set<string>;
   },
@@ -331,13 +340,26 @@ export async function persistNextPulseMoment(
   );
   // This lookup only protects aliases represented by the current observation.
   // It is intentionally not described as an atomic mixed-version writer fence.
-  const existingLegacyKeys =
-    observedLegacyKeys.size > 0 && store.momentKeys
+  const observedScoredLeads =
+    input.rankingDedupeV2 && input.candidates.some((candidate) => candidate.leadFactors);
+  const saidLeadKeys =
+    (observedLegacyKeys.size > 0 || observedScoredLeads) && store.momentKeys
       ? new Set(await store.momentKeys(input.agentId, 'event-lead'))
       : new Set<string>();
   const ranked = [...input.candidates]
-    .filter(
-      (candidate) => !(candidate.legacyMomentKeys ?? []).some((key) => existingLegacyKeys.has(key)),
+    .filter((candidate) => !(candidate.legacyMomentKeys ?? []).some((key) => saidLeadKeys.has(key)))
+    .map((moment) =>
+      moment.leadFactors && input.rankingDedupeV2
+        ? {
+            ...moment,
+            leadScore:
+              scoreMoment({
+                ...moment.leadFactors,
+                novelty: saidLeadKeys.has(moment.key) ? 0 : 1,
+                preference: input.eventLeadPreference === 'off' ? 0 : 1,
+              }) / 3,
+          }
+        : moment,
     )
     .sort(comparePulseMoments)
     .filter((moment) => {
@@ -368,8 +390,13 @@ export async function persistNextPulseMoment(
       ...(moment.securityIncident ? { securityIncident: moment.securityIncident } : {}),
       ...(moment.emailSource ? { emailSource: moment.emailSource } : {}),
       ...(moment.commitmentDeadline ? { commitmentDeadline: moment.commitmentDeadline } : {}),
-      ...(input.fenceFixedLeaveLead && moment.kind === 'event-lead' && moment.eventLeadSource
-        ? { fixedLeaveLead: moment.eventLeadSource }
+      ...(moment.kind === 'event-lead' && moment.eventLeadSource
+        ? {
+            fixedLeaveLead: {
+              ...moment.eventLeadSource,
+              allowWhileTripPending: !input.fenceFixedLeaveLead,
+            },
+          }
         : {}),
       ...(moment.bookingSource ? { bookingSource: moment.bookingSource } : {}),
       notice: {
@@ -380,6 +407,22 @@ export async function persistNextPulseMoment(
             data: {
               ...moment.card,
               timeZone: input.timeZone,
+              ...(moment.commitmentOccurrence?.expectedUpdatedAt
+                ? {
+                    commitmentAction: {
+                      id: moment.commitmentOccurrence.commitmentId,
+                      dueAt: moment.commitmentOccurrence.dueAt,
+                      expectedUpdatedAt: moment.commitmentOccurrence.expectedUpdatedAt,
+                    },
+                  }
+                : {}),
+              ...(moment.kind === 'bill-due' &&
+              moment.emailSource?.billInvoice &&
+              /^[A-Za-z0-9_-]{1,180}$/.test(moment.emailSource.providerMessageId)
+                ? {
+                    billSourceURL: `https://mail.google.com/mail/u/0/#all/${moment.emailSource.providerMessageId}`,
+                  }
+                : {}),
               ...(isPulseRatingKind(moment.kind) ? { pulseRatingAvailable: true } : {}),
               ...(moment.kind === 'mail-action' &&
               moment.emailSource &&
@@ -615,6 +658,13 @@ export function eventLeadMoments(
         // decide between event leads in the same priority tier.
         priority: CANCELLED_OR_LEAD_PRIORITY,
         urgency,
+        ...(verifiedPersonalCommitment({ ...scored.event }) && {
+          leadFactors: {
+            consequence: travels ? 3 : 2,
+            urgency: 0.5 + 0.5 * urgency,
+            confidence: 1,
+          },
+        }),
         relevance: scored.score,
         ...(providerIdentity && key !== legacyKey ? { legacyMomentKeys: [legacyKey] } : {}),
       },
@@ -744,7 +794,9 @@ export function calendarChangeMoments(
     const eventLabel = summary ? `"${summary}"` : 'An event';
     const declinedEventLabel = summary ? `"${summary}"` : 'an event';
     const cardTitle = summary || 'Calendar event';
-    const urgency = now ? timeUrgency(change.start, now, CALENDAR_WINDOW_HOURS * 60) : undefined;
+    const urgency = now
+      ? timeUrgency(change.start, now, MOMENT_HORIZON_HOURS.interrupt * 60)
+      : undefined;
     const withUrgency = <T extends PulseMoment>(moment: T): T =>
       urgency === undefined ? moment : { ...moment, urgency };
     if (change.kind === 'unverified') {
@@ -997,11 +1049,7 @@ export function commitmentMoment(
   now: Date,
 ): PulseMoment {
   const when = ownerDateTime(row.dueAt.toISOString(), timeZone);
-  const until = (row.dueAt.getTime() - now.getTime()) / 3_600_000;
-  const urgency =
-    Number.isFinite(until) && until > 0
-      ? Math.max(0, Math.min(1, 1 - until / COMMITMENT_HORIZON_HOURS))
-      : 0;
+  const urgency = timeUrgency(row.dueAt.toISOString(), now, MOMENT_HORIZON_HOURS.interrupt * 60);
   const title = collapseWhitespace(row.title);
   const nextAction = collapseWhitespace(row.nextAction);
   return {
@@ -1435,7 +1483,7 @@ export async function runPulse(
   const now = opts.now ?? new Date();
   const config = loadConfig();
   const rankingDedupeV2 = config.PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED;
-  const fenceFixedLeaveLead = leaveTripsEnabled(config);
+  const fenceFixedLeaveLead = leaveTripsEnabled(config) && !!mapKitCredentials(config);
   const context = deps.persistence?.executionContext;
   const store = deps.persistence?.pulse ?? postgresPulseRepository(db);
 
@@ -1485,7 +1533,9 @@ export async function runPulse(
     };
     const readEventLeadPreference = () =>
       readAuditPreference(
-        deps.weeklyAuditObserver ? () => store.eventLeadDisabled?.(agent.id) : undefined,
+        rankingDedupeV2 || deps.weeklyAuditObserver
+          ? () => store.eventLeadDisabled?.(agent.id)
+          : undefined,
       );
     const readCommitmentPreference = () =>
       readAuditPreference(
@@ -1545,7 +1595,7 @@ export async function runPulse(
       ? await deps
           .calendarReader({
             timeMin: now,
-            timeMax: new Date(now.getTime() + CALENDAR_WINDOW_HOURS * 3600_000),
+            timeMax: momentHorizonEnd(now, 'interrupt'),
             agentId: agent.id,
           })
           .catch((err) => {
@@ -1673,7 +1723,7 @@ export async function runPulse(
     const dueCommitments = await store
       .dueCommitments(agent.id, {
         now,
-        until: new Date(now.getTime() + COMMITMENT_HORIZON_HOURS * 3600_000),
+        until: momentHorizonEnd(now, 'interrupt'),
         limit: 5,
       })
       .catch(async (error: unknown) => {
@@ -1704,7 +1754,7 @@ export async function runPulse(
           return null;
         })
       : null);
-    const selectedLeads = eventLeadMoments(salient, now, rankingDedupeV2, fenceFixedLeaveLead);
+    const selectedLeads = eventLeadMoments(salient, now, rankingDedupeV2, true);
     const bookings = await store.tripBookings?.(agent.id).catch(() => {
       console.error('pulse: trip booking evidence unavailable');
       return null;
@@ -1748,6 +1798,7 @@ export async function runPulse(
           : candidates.map(({ urgency: _urgency, relevance: _relevance, ...moment }) => moment),
         rankingDedupeV2,
         unverifiedAuditKeys,
+        eventLeadPreference: preferenceBeforeDecision,
         ...(fenceFixedLeaveLead ? { fenceFixedLeaveLead } : {}),
         observationFence,
         dailyCap,
@@ -1828,6 +1879,18 @@ export async function runPulse(
               agentId: agent.id,
               messageId: notice.messageId,
               ...moment.commitmentOccurrence,
+            },
+          }
+        : {}),
+      ...(!moment.commitmentOccurrence &&
+      moment.kind !== 'mail-action' &&
+      isPulseReviewNotificationCard(moment.card)
+        ? {
+            savedMessageTarget: {
+              kind: 'pulse-review' as const,
+              agentId: agent.id,
+              conversationId,
+              messageId: notice.messageId,
             },
           }
         : {}),

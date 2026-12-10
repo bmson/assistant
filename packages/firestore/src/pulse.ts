@@ -14,6 +14,7 @@ import {
   isPulseRatingCard,
   leaveTripAdmissionCurrent,
   leaveTripMomentPrefix,
+  leaveTripSupersedesFixedLead,
   mergeCalendarRecovery,
   PULSE_BILL_DISCOVERY_LIMIT,
   PULSE_TRIP_BOOKING_SCAN_LIMIT,
@@ -603,7 +604,12 @@ export class FirestorePulseRepository implements PulseRepository {
           ? await readFirestoreLeaveTrip(this.store, tx, input.agentId)
           : null;
       if (input.fixedLeaveLead) {
-        if (leaveTrip && isLeaveTripOccurrence(leaveTrip.plan, input.fixedLeaveLead))
+        if (
+          leaveTrip &&
+          !input.fixedLeaveLead.allowWhileTripPending &&
+          leaveTripSupersedesFixedLead(leaveTrip) &&
+          isLeaveTripOccurrence(leaveTrip.plan, input.fixedLeaveLead)
+        )
           return { status: 'already-said' };
         const prefix = leaveTripMomentPrefix(input.agentId, input.fixedLeaveLead);
         if (prefix) {
@@ -803,7 +809,7 @@ export class FirestorePulseRepository implements PulseRepository {
         throw new Error('Notification preferences belong to another owner');
       if (
         isPulseKindDisabled(
-          input.moment.kind,
+          input.leaveTripSource ? 'event-lead' : input.moment.kind,
           Boolean(input.securityIncident),
           prefs.get('disabledPulseKinds'),
         )

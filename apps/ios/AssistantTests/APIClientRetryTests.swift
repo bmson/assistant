@@ -8993,6 +8993,41 @@ extension APIClientRetryTests {
         XCTAssertNil(generic.messageID)
     }
 
+    func testPulseReviewAndDefaultTapUseTheSameExactReadOnlyTarget() throws {
+        var payload: [AnyHashable: Any] = [
+            "route": "chat", "agentId": notificationOwner, "conversationId": notificationSideID,
+            "messageId": pulseNotificationMessageID, "messageKind": "pulse-review",
+        ]
+        let open = try XCTUnwrap(NotificationManager.responseDestination(
+            UNNotificationDefaultActionIdentifier,
+            category: NotificationManager.pulseReviewCategory, userInfo: payload
+        ))
+        let review = NotificationManager.responseDestination(
+            NotificationManager.reviewPulseAction,
+            category: NotificationManager.pulseReviewCategory, userInfo: payload
+        )
+        XCTAssertEqual(review, open)
+        XCTAssertEqual(open.messageID, pulseNotificationMessageID)
+        XCTAssertTrue(open.belongsTo(ownerID: notificationOwner))
+        XCTAssertFalse(open.belongsTo(ownerID: UUID().uuidString))
+        XCTAssertNil(open.commitmentDecision)
+        XCTAssertNil(open.mailResolutionVersion)
+        XCTAssertNil(open.shipmentChoice)
+        XCTAssertNil(NotificationManager.responseDestination(
+            NotificationManager.reviewPulseAction,
+            category: NotificationManager.updateCategory, userInfo: payload
+        ))
+        XCTAssertNil(NotificationManager.responseDestination(
+            UNNotificationDismissActionIdentifier,
+            category: NotificationManager.pulseReviewCategory, userInfo: payload
+        ))
+        payload["messageId"] = nil
+        XCTAssertNil(NotificationManager.responseDestination(
+            NotificationManager.reviewPulseAction,
+            category: NotificationManager.pulseReviewCategory, userInfo: payload
+        ))
+    }
+
     func testShipmentDefaultResponseSharesTheSavedTargetAndLeavesGenericOpenAlone() throws {
         let messageID = "briefing:\(pulseNotificationMessageID)"
         let cardID = "delivery-today:gmail:fictional"

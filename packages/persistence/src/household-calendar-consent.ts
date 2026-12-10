@@ -74,6 +74,7 @@ export interface HouseholdCalendarConsentRepository {
 export type HouseholdCalendarConsumerLink = (input: {
   agentId: string;
   use: Exclude<HouseholdCalendarUse, 'settings'>;
+  compareWork?: true;
   timeMin: string;
   timeMax: string;
 }) => Promise<string | null>;

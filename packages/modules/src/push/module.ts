@@ -1,10 +1,13 @@
+import { leaveTripsEnabled } from '@assistant/config';
 import { getAgent } from '@assistant/core/chat';
 import { notificationDeliveryKey, watchdogOutageNudgeChannel } from '@assistant/persistence';
+import { leaveTripCalendar } from '@assistant/tools/modules/google';
 import { ApnsClient } from '@assistant/tools/modules/push';
 import { defineModule, type ModuleHooks } from '../platform.js';
 import {
   drainPushNotificationOutbox,
   healthCanaryAdmission,
+  leaveTripPushAdmission,
   notifyApprovalsByPush,
   notifyOwnerByPush,
   type PushChannelDeps,
@@ -48,12 +51,20 @@ export const pushModule = defineModule<ApnsClient>({
       : () => getAgent(db);
     const policy = persistence.nudgePolicy;
     if (!policy) throw new Error('push: persistence has no notification policy repository');
+    const trips = persistence.leaveTrips;
+    const calendar =
+      leaveTripsEnabled(config) && trips ? leaveTripCalendar(config, persistence) : null;
     const channelDeps: PushChannelDeps = {
       apns: client,
       devices,
       notificationOutbox: persistence.notificationOutbox,
       owner,
       loadTask: (agentId, taskId) => persistence.executionContext.getTask(agentId, taskId),
+      ...(trips && calendar
+        ? {
+            admitLeaveTrip: leaveTripPushAdmission(owner, policy, trips, calendar.read),
+          }
+        : {}),
       admitAmbientSleepWindow: async (agentId, now) => {
         const agent = await owner();
         if (agent.id !== agentId) throw new Error('Push outbox owner changed');

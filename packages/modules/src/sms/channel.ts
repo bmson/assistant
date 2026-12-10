@@ -412,7 +412,8 @@ export async function notifyOwnerBySms(
   if (
     input.purpose === 'answer-ready' ||
     input.purpose === 'watchdog-outage' ||
-    input.purpose === 'health-canary'
+    input.purpose === 'health-canary' ||
+    input.purpose === 'leave-by'
   )
     return notificationLeg('sms', 'skipped', 'push-only-notice');
   if (input.purpose !== 'task-attention' && input.purpose !== 'leave-now')

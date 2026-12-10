@@ -444,3 +444,59 @@ struct DeliveryNoticeCard<Content: View>: View {
         }
     }
 }
+
+struct SavedCommitmentCardAction: View {
+    let timeZone: TimeZone
+    let load: (CommitmentReminderDecision.Action?) async throws -> SavedCommitmentCardState?
+    @State private var state: SavedCommitmentCardState?
+    @State private var pending = false
+    @State private var failed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if state?.status == .done {
+                Label("Done", systemImage: "checkmark").font(.caption)
+            } else if state?.status == .snoozed,
+                      let value = state?.receipt?.snoozedUntil,
+                      let date = ISO8601DateFormatter.assistant.date(from: value) {
+                Label("Reminder snoozed until \(date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: timeZone)))",
+                      systemImage: "clock").font(.caption)
+            } else if state?.status == .active {
+                AssistantFlowLayout(spacing: 8) {
+                    if state?.canSnooze == true {
+                        decisionButton("Snooze 1 hour", action: .snooze)
+                    }
+                    decisionButton(pending ? "Saving…" : "Mark done", action: .resolve)
+                }
+            }
+            if failed {
+                Text("Couldn’t confirm the change. Reopen the saved card to check.").font(.caption)
+            }
+        }
+        .task { state = try? await load(nil) }
+    }
+
+    private func decisionButton(_ title: String, action: CommitmentReminderDecision.Action) -> some View {
+        Button(title) {
+            pending = true
+            failed = false
+            Task {
+                defer { pending = false }
+                do {
+                    let saved: SavedCommitmentCardState?
+                    do { saved = try await load(action) }
+                    catch is CancellationError { return }
+                    catch { saved = try await load(nil) }
+                    state = saved
+                    failed = saved?.status != (action == .snooze ? .snoozed : .done)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    failed = true
+                }
+            }
+        }
+        .buttonStyle(AssistantActionButtonStyle(kind: .neutral, compact: true))
+        .disabled(pending)
+    }
+}

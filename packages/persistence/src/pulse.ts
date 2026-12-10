@@ -9,6 +9,7 @@ import type { BriefingBookingOccurrence } from './briefing.js';
 import type { CalendarRecoveryObservation } from './calendar-recovery.js';
 import { commitmentIsActive } from './commitment-maintenance.js';
 import type { FixedLeaveLead, LeaveTripAdmission } from './leave-trip.js';
+import { inMomentHorizon, MOMENT_HORIZON_HOURS } from './moment-framework.js';
 import { ownerLocalDay } from './nudge-policy.js';
 import { type PracticeChangeMailFact, practiceChangeFromMail } from './practice-change-mail.js';
 import { isPulseKindDisabled } from './pulse-kind-preferences.js';
@@ -17,11 +18,15 @@ import { RENEWAL_DIGEST_MESSAGE_PART } from './renewal-schedule.js';
 import type { SituationPackView } from './situations-schema.js';
 
 /** A rescheduled deadline is a new observation, unlike a retry of the same deadline. */
-export const PULSE_COMMITMENT_HORIZON_HOURS = 36;
+export const PULSE_COMMITMENT_HORIZON_HOURS = MOMENT_HORIZON_HOURS.interrupt;
 
 export function commitmentDueMomentKey(id: string, dueAt: Date): string {
   if (!Number.isFinite(dueAt.getTime())) throw new Error('Invalid commitment due occurrence');
   return `commitment-due:${id}:${dueAt.toISOString()}`;
+}
+
+export function commitmentDigestMomentKey(id: string, dueAt: Date): string {
+  return `commitment-digest:${id}:${dueAt.toISOString()}`;
 }
 
 export function commitmentInterruptIsCurrent(
@@ -40,8 +45,7 @@ export function commitmentInterruptIsCurrent(
       current.nextAction === expected.nextAction &&
       (!expected.updatedAt || current.updatedAt?.getTime() === expected.updatedAt.getTime()) &&
       commitmentIsActive(current, now) &&
-      current.dueAt > now &&
-      current.dueAt.getTime() - now.getTime() <= PULSE_COMMITMENT_HORIZON_HOURS * 3600_000,
+      inMomentHorizon(current.dueAt, now, 'interrupt'),
   );
 }
 
@@ -381,7 +385,7 @@ export interface PulseNoticeInput {
   emailSource?: PulseEmailSourceFence;
   commitmentDeadline?: PulseCommitment;
   leaveTripSource?: LeaveTripAdmission;
-  fixedLeaveLead?: FixedLeaveLead;
+  fixedLeaveLead?: FixedLeaveLead & { allowWhileTripPending?: boolean };
   renewalDigest?: readonly RenewalDigestItem[];
   bookingSource?: PulseBookingSourceFence;
 }
