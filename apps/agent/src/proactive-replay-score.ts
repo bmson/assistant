@@ -9,7 +9,7 @@ type Suppression = { deliveries: 0; phase: 'pending' | 'suppressed'; reason: str
 export interface ReplayTick {
   name: string;
   elapsedMinutes: number;
-  briefing?: { outcome: string | null; mailScanned: number };
+  briefing?: { outcome: string | null; mailScanned?: number };
   candidates: number | null;
   selected: string | null;
   reason: string | null;

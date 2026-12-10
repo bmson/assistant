@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   agents,
   createPostgresApplicationChatPersistence,
@@ -182,6 +184,12 @@ describe.each(['postgres', 'firestore'] as const)('trip pack on %s', (driver) =>
         const [notice] = (await notices()) ?? [];
         const [suggestion] = await open();
         if (!notice || !suggestion) throw new Error('Missing saved trip proposal');
+        const evidence = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+        if (scenario === 'seven-day lead and stale writes' && evidence)
+          writeFileSync(
+            join(evidence, `${driver}-trip-pack-parts.json`),
+            JSON.stringify(notice.parts),
+          );
         expect(suggestion).toMatchObject({
           sourceRef: `trip-pack:${bookingKey}`,
           bookingKey,

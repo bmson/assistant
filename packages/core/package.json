@@ -69,6 +69,7 @@
     "./workflow/executor": "./src/workflow/executor.ts",
     "./workflow/improve": "./src/workflow/improve.ts",
     "./workflow/live-lookup": "./src/workflow/live-lookup.ts",
+    "./workflow/invitation-rsvp": "./src/workflow/invitation-rsvp.ts",
     "./workflow/machine": "./src/workflow/machine.ts",
     "./workflow/read-intent": "./src/workflow/read-intent.ts",
     "./workflow/output-verification": "./src/workflow/output-verification.ts",

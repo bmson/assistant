@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { writeFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 import type { ClientHttp2Session } from 'node:http2';
 import { join } from 'node:path';
 import { getChatConversationView } from '@assistant/application/chat';
@@ -35,6 +35,8 @@ import {
   admittedBillEmailEvidence,
   type BriefingRunOutcome,
   commitmentDueMomentKey,
+  commitmentReminderOperationId,
+  commitmentSnoozeOperationId,
   DAILY_BRIEFING,
   DEFAULT_CHAT_MESSAGE_LIMIT,
   type DeliveryNoticeTarget,
@@ -47,11 +49,11 @@ import {
   prepareRenewalSignal,
   type Records,
   type SavedMessageNotificationTarget,
-  type ShipmentNotificationTarget,
 } from '@assistant/persistence';
 import { ApnsClient } from '@assistant/tools/modules/push';
 import { and, eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
+import type { ProactiveNotifier } from '../../../packages/core/src/proactive/notify.js';
 import { postgresPulseRepository, runPulse } from '../../../packages/core/src/proactive/pulse.js';
 import {
   decodeRecord,
@@ -227,6 +229,16 @@ describe('frozen proactive replay', () => {
             await store.doc('agents', agentId).set(encodeRecord(owner));
             persistence = createFirestoreExecutionPersistence(store, agentId, SPACE);
           }
+          const admitAmbientSleepWindow = async (id: string, now: Date) => {
+            if (id !== owner.id || !persistence.nudgePolicy) {
+              throw new Error('Missing owner notification policy for the replay');
+            }
+            return persistence.nudgePolicy.evaluate(owner, {
+              urgency: 'ambient',
+              sleepWindowOnly: true,
+              now,
+            });
+          };
           const route = {
             key: 'google.direct-email-routing',
             version: 1,
@@ -356,11 +368,8 @@ describe('frozen proactive replay', () => {
           // provider receipt and every subsequent tick are frozen independently.
           await setIngestClock(ingest.id, RECEIVED);
 
-          const notifyOwner = vi.fn(
-            async (_input: {
-              conversationId: string | null;
-              shipmentTarget?: ShipmentNotificationTarget;
-            }) => notificationLeg('push', 'delivered'),
+          const notifyOwner = vi.fn<ProactiveNotifier>(async () =>
+            notificationLeg('push', 'delivered'),
           );
           const pulseDeps = {
             db,
@@ -453,16 +462,42 @@ describe('frozen proactive replay', () => {
             const callCount = notifyOwner.mock.calls.length;
             const noticeCount = await countOwnerNotices();
             const result = await producer();
-            const parts = (
+            const savedGroups =
               result.mailScanned === undefined
-                ? (await readParts()).flat()
+                ? await readParts()
                 : result.outcome?.kind === 'delivered'
-                  ? await readMessageParts(result.outcome.messageId)
-                  : []
-            ) as Array<{
+                  ? [await readMessageParts(result.outcome.messageId)]
+                  : [];
+            const parts = savedGroups.flat() as Array<{
               type?: string;
               data?: Parameters<typeof replayCardGrounded>[1];
             }>;
+            const savedMoments = (await readLedger()).filter(
+              (moment) => !before.has(moment.momentKey),
+            );
+            const evidenceDirectory = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+            if (evidenceDirectory) {
+              for (const moment of savedMoments) {
+                const saved = savedGroups.find(
+                  (group) =>
+                    Array.isArray(group) &&
+                    group.some(
+                      (part) => part?.type === 'data-card' && part.data?.id === moment.momentKey,
+                    ),
+                );
+                if (saved)
+                  appendFileSync(
+                    join(evidenceDirectory, `${driver}-saved-card-inventory.jsonl`),
+                    JSON.stringify({
+                      caseId,
+                      tick: name,
+                      kind: moment.kind,
+                      cardId: moment.momentKey,
+                      parts: saved,
+                    }) + '\n',
+                  );
+              }
+            }
             const elapsed = (at: Date) => (at.getTime() - sourceAt.getTime()) / 60_000;
             const observations = ticks.get(caseId) ?? [];
             observations.push({
@@ -490,8 +525,7 @@ describe('frozen proactive replay', () => {
                   : result.delivered === false
                     ? 'quiet-briefing'
                     : null,
-              moments: (await readLedger())
-                .filter((moment) => !before.has(moment.momentKey))
+              moments: savedMoments
                 .map((moment) => {
                   const card = parts.find(
                     (part) =>
@@ -676,6 +710,31 @@ describe('frozen proactive replay', () => {
             dueDate: '2026-11-20',
           });
           clock = at(22 * 60);
+          const billPushes: string[] = [];
+          const billPush = capturePush(billPushes);
+          notifyOwner.mockImplementationOnce(async (input) => {
+            // Keep the outbox enqueue clock aligned with the replay store's lease clock.
+            vi.setSystemTime(clock);
+            try {
+              const receipt = await notifyOwnerByPush(
+                {
+                  apns: billPush,
+                  owner: async () => owner,
+                  devices: {
+                    listActive: async () => [{ token: 'fictional-device', environment: 'sandbox' }],
+                    invalidate: async () => {},
+                  },
+                  admitAmbientSleepWindow,
+                  notificationOutbox: persistence.notificationOutbox,
+                },
+                input,
+              );
+              expect(receipt.legs).toMatchObject([notificationLeg('push', 'delivered').legs[0]]);
+              return receipt;
+            } finally {
+              vi.useRealTimers();
+            }
+          });
           const due = await billStatus(agentId, invoice.fact, clock);
           evidence[billId] = {
             beforePayment: due.kind,
@@ -695,6 +754,87 @@ describe('frozen proactive replay', () => {
             candidates: 1,
             delivered: 'bill-due',
           });
+          expect(billPushes).toHaveLength(1);
+          const [billPayload] = billPushes;
+          const billTarget = notifyOwner.mock.calls.at(-1)?.[0].savedMessageTarget;
+          if (!billTarget || !billPayload) throw new Error('Missing committed bill review target');
+          const billChat = store
+            ? new FirestoreApplicationChatPersistence(store, agentId)
+            : createPostgresApplicationChatPersistence(db);
+          if (!store) {
+            const [savedOwner] = await db.select().from(agents).where(eq(agents.id, agentId));
+            if (!savedOwner) throw new Error('Missing replay owner');
+            vi.spyOn(billChat, 'resolveAgent').mockResolvedValue(savedOwner);
+          }
+          const billConversation = billTarget.conversationId;
+          const openBill = (savedMessageTarget = billTarget, conversationId = billConversation) =>
+            getChatConversationView(billChat, conversationId, { now: clock, savedMessageTarget });
+          expect(JSON.parse(billPayload)).toMatchObject({
+            aps: { category: 'ASSISTANT_PULSE_REVIEW' },
+            route: 'chat',
+            agentId,
+            conversationId: billConversation,
+            messageId: billTarget.messageId,
+            messageKind: 'pulse-review',
+          });
+          const openedBill = await openBill();
+          expect(openedBill?.notificationMessageId).toBe(billTarget.messageId);
+          const reopenedBill = await openBill();
+          expect(reopenedBill?.notificationMessageId).toBe(billTarget.messageId);
+          expect(reopenedBill?.messages).toEqual(openedBill?.messages);
+          const savedBillParts = await readMessageParts(billTarget.messageId);
+          expect(savedBillParts).toContainEqual(
+            expect.objectContaining({
+              type: 'data-card',
+              data: expect.objectContaining({
+                title: 'Invoice SYN-104',
+                billSourceURL: `https://mail.google.com/mail/u/0/#all/${invoice.id}`,
+              }),
+            }),
+          );
+          expect(await openBill({ ...billTarget, agentId: randomUUID() })).toBeNull();
+          expect(await openBill({ ...billTarget, messageId: randomUUID() })).toBeNull();
+          expect(await openBill({ ...billTarget, kind: 'reminder' })).toBeNull();
+          const otherChat = {
+            id: randomUUID(),
+            agentId,
+            channel: 'chat' as const,
+            trust: 'owner' as const,
+            isPrimary: false,
+          };
+          if (store) await store.doc('conversations', otherChat.id).set(encodeRecord(otherChat));
+          else await db.insert(conversations).values(otherChat);
+          expect(
+            await openBill({ ...billTarget, conversationId: otherChat.id }, otherChat.id),
+          ).toBeNull();
+          const evidenceDirectory = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+          if (evidenceDirectory) {
+            writeFileSync(join(evidenceDirectory, `${driver}-bill-review.apns`), billPayload);
+            writeFileSync(
+              join(evidenceDirectory, `${driver}-bill-review-parts.json`),
+              JSON.stringify(savedBillParts, null, 2),
+            );
+            const fixtureStore = store;
+            if (fixtureStore) {
+              const records = await Promise.all(
+                (
+                  [
+                    ['agents', agentId],
+                    ['conversations', billConversation],
+                    ['messages', billTarget.messageId],
+                  ] as const
+                ).map(async ([collection, key]) => ({
+                  collection,
+                  key,
+                  data: decodeRecord((await fixtureStore.doc(collection, key).get()).data()),
+                })),
+              );
+              writeFileSync(
+                join(evidenceDirectory, 'firestore-bill-review-fixture.json'),
+                serializeFirestoreFixture({ now: clock, target: billTarget, records }),
+              );
+            }
+          }
           expect(await readParts()).toEqual(
             expect.arrayContaining([
               expect.arrayContaining([
@@ -1202,16 +1342,6 @@ describe('frozen proactive replay', () => {
 
           const shipmentPushes: string[] = [];
           const apns = capturePush(shipmentPushes);
-          const admitAmbientSleepWindow = async (id: string, now: Date) => {
-            if (id !== owner.id || !persistence.nudgePolicy) {
-              throw new Error('Missing owner notification policy for the replay');
-            }
-            return persistence.nudgePolicy.evaluate(owner, {
-              urgency: 'ambient',
-              sleepWindowOnly: true,
-              now,
-            });
-          };
           const notifyBriefing: NonNullable<
             Parameters<typeof runBriefing>[0]['notifyOwner']
           > = async (input) => {
@@ -1770,6 +1900,17 @@ describe('frozen proactive replay', () => {
               commitmentSnoozeOperationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
             });
             expect(push.messageId).toBeUndefined();
+            const binding = {
+              id: commitment.id,
+              dueAt: dueAt.toISOString(),
+              expectedUpdatedAt: clock.toISOString(),
+            };
+            expect(push.commitmentOperationId).toBe(
+              commitmentReminderOperationId(agentId, binding),
+            );
+            expect(push.commitmentSnoozeOperationId).toBe(
+              commitmentSnoozeOperationId(agentId, binding),
+            );
             const commitmentParts = await readMessageParts(push.commitmentMessageId);
             expect(commitmentParts).toContainEqual(
               expect.objectContaining({
@@ -1777,6 +1918,7 @@ describe('frozen proactive replay', () => {
                 data: expect.objectContaining({
                   id: commitmentDueMomentKey(commitment.id, dueAt),
                   title: commitment.title,
+                  commitmentAction: binding,
                 }),
               }),
             );

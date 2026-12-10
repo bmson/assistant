@@ -84,6 +84,7 @@ const files = [
   'packages/tools/src/relationship-text-receipt.integration.test.ts',
   'apps/agent/src/care-coverage.test.ts',
   'apps/agent/src/invitation-reminder.test.ts',
+  'apps/agent/src/rsvp-replay.test.ts',
   'apps/agent/src/firestore-repair-schedule.test.ts',
   'apps/agent/src/firestore-awareness-schedule.test.ts',
   'apps/agent/src/firestore-approval.test.ts',
