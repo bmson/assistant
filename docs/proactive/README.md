@@ -130,7 +130,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | C7  | Time-off and coverage model                                            | 2     | M    | C6         | Saved school care plans and Sunday coverage gaps                             |
 | C8  | Relationship cadence                                                   | 4     | M    | C4         | in review (People opt-in and direct-mail evidence)                           |
 | D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1, C2     | Ordinary morning brief carries eligible 48-hour RSVP reminders               |
-| D2  | 14-day change detection and change digest                              | 3     | M    | D1         | [local preview](d2-calendar-change-digest.md)                                |
+| D2  | 14-day change detection and change digest                              | 3     | M    | D1         | [operator opt-in](d2-calendar-change-digest.md)                              |
 | D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | in review (ordinary briefing and approved handoff)                           |
 | D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | [local preview](d4-leave-times.md)                                           |
 | D5  | Weather impact on outdoor events                                       | 3     | M    | B6, D1     | Forecasts for outdoor events in morning and evening briefs                   |

@@ -48,6 +48,11 @@ GOOGLE_OAUTH_CLIENT_SECRET=...
 The same OAuth client may be used for the web login and assistant account when its redirect URIs and
 consent configuration cover both flows. Add module-specific values from [the module reference](modules.md).
 
+For the optional 14-day Calendar digest, set `CALENDAR_CHANGE_DIGEST_PREVIEW_ENABLED=true`
+in `.env`. The self-hosting configuration supplies this setting to both the agent and
+web services. The owner chooses which detail calendars can contribute to Notifications.
+See the [Calendar digest setup and scope](proactive/d2-calendar-change-digest.md).
+
 If you forward your own mail to the assistant's mailbox, set the ingest mode as well:
 
 ```dotenv

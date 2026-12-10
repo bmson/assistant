@@ -106,7 +106,7 @@ export function googleCalendarOAuthConfig(
   }
 }
 
-/** D2 is qualified on isolated local stores before a separate release decision. */
+/** Operators opt in independently of the runtime build mode. */
 export function calendarChangeDigestEnabled(
   config: Pick<
     Config,
@@ -114,10 +114,8 @@ export function calendarChangeDigestEnabled(
     | 'RESTORE_REHEARSAL'
     | 'ASSISTANT_RELEASE_WRITES_PAUSED'
   >,
-  mode = process.env.NODE_ENV,
 ) {
   return (
-    (mode === 'test' || mode === 'development') &&
     config.CALENDAR_CHANGE_DIGEST_PREVIEW_ENABLED &&
     !config.RESTORE_REHEARSAL &&
     !config.ASSISTANT_RELEASE_WRITES_PAUSED
