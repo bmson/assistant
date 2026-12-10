@@ -12,7 +12,7 @@
 
 ## G4 local Mail consent
 
-`GET` and `POST /api/household-mail-sharing` handle a separate invitation, mail-specific sign-in, participant approval and withdrawal, and the owner’s live Settings count. Only the selected user-created Gmail label’s unread count reaches the authenticated owner. Permission checks use the consent record without calling Gmail. This local preview is off by default.
+`GET` and `POST /api/household-mail-sharing` handle a separate invitation, mail-specific sign-in, participant approval and withdrawal, and the owner’s live Settings count. Only the selected user-created Gmail label’s unread count reaches the authenticated owner. Permission checks use the consent record without calling Gmail. This optional Settings feature requires an authenticated owner login and is off by default.
 
 ## D4 local leave times
 
