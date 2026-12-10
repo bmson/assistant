@@ -95,6 +95,7 @@ import { PulseMailActions } from './pulse-mail-actions';
 import { RouteCard } from './route-card';
 import { savedMailDateLabel } from './saved-mail-date';
 import { ScoreboardCard } from './scoreboard-card';
+import { SecurityCardAction } from './security-card-action';
 import { SensitiveValue } from './sensitive-value';
 
 // Cards fill the transcript column, matching the native chat surface. The
@@ -1541,6 +1542,17 @@ function ProactiveAlertCard({
           conversationId={conversationId}
           messageId={messageId}
           timeZone={timeZone}
+        />
+      ) : null}
+      {conversationId &&
+      messageId &&
+      rec(data.securityReview) &&
+      str(data.id).startsWith('security-incident:') ? (
+        <SecurityCardAction
+          key={JSON.stringify([conversationId, messageId, data.id])}
+          conversationId={conversationId}
+          messageId={messageId}
+          cardId={str(data.id)}
         />
       ) : null}
     </CardShell>

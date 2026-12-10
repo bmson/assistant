@@ -422,6 +422,14 @@ export async function persistNextPulseMoment(
                     billSourceURL: `https://mail.google.com/mail/u/0/#all/${moment.emailSource.providerMessageId}`,
                   }
                 : {}),
+              ...(moment.securityIncident && moment.emailSource
+                ? {
+                    securityReview: {
+                      ...moment.securityIncident,
+                      channelMessageId: moment.emailSource.channelMessageId,
+                    },
+                  }
+                : {}),
               ...(isPulseRatingKind(moment.kind) ? { pulseRatingAvailable: true } : {}),
               ...(moment.kind === 'mail-action' &&
               moment.emailSource &&

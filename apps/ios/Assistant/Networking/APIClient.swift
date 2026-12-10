@@ -982,6 +982,27 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         }
     }
 
+    func savedSecurityCard(conversationId: String, messageId: String, cardId: String,
+                           apply: Bool) async throws -> SavedSecurityCardState? {
+        let endpoint = configuration.baseURL.appending(path: "api/mobile/v1/chat/security-card")
+            .appending(queryItems: [
+                URLQueryItem(name: "conversationId", value: conversationId),
+                URLQueryItem(name: "messageId", value: messageId),
+                URLQueryItem(name: "cardId", value: cardId)
+            ])
+        var request = makeRequest(url: endpoint)
+        if apply {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            request.httpBody = Data("{}".utf8)
+        }
+        do {
+            return try await perform(request, as: SavedSecurityCardState.self)
+        } catch APIError.server(status: 404, message: _) {
+            return nil
+        }
+    }
+
     func savedCommitmentCard(conversationId: String, messageId: String, cardId: String,
                              action: CommitmentReminderDecision.Action?) async throws -> SavedCommitmentCardState? {
         let endpoint = configuration.baseURL.appending(path: "api/mobile/v1/chat/commitment-card")

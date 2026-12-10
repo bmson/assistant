@@ -5,8 +5,8 @@
     "packages/config/src/index.ts": "7e2c36c1fa68e7e60b04e780795e351a6dfb7bb5a103c9b022bf0d2ea55fa8cc",
     "apps/agent/src/deps.ts": "ee340612a0cb71085ada4ece49ab88b4b1f4e06613662b6e22db1bc7276117e4",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "09f33d8e82b90f07eb8dcb5cd910ea81cd2a81281d85911421ba0088de6d8487",
-    "apps/web/proxy.ts": "6ebb20e891378dabe5594782c77673a66e181b37a8784128eeeb318e478ba1d0",
+    "apps/web/lib/server.ts": "673cbd1862fb89623dc06da80585766daed1280d970dbb910f2423be18189d20",
+    "apps/web/proxy.ts": "fb5f5b78fcc97d8896680d20883aa885d0d8c6dc69b514489618725296ad0626",
     "packages/db/drizzle/meta/_journal.json": "89d02000bec1d8b1e15ca9bd16748af2291f2af90ef5820d63bce1d374aff434",
     "infra/gcp/release-contracts.json": "5726030513595468bda31652a04bcdfc6af46427eda1e29b2ba7fb29db1539d5"
   },
@@ -75,7 +75,7 @@
     }
   },
   "agentWebSchemaCompatible": true,
-  "webApiRouteCount": 141,
+  "webApiRouteCount": 142,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {
       "methods": ["GET"],
@@ -207,7 +207,7 @@
     },
     "apps/web/app/api/mobile/v1/chat/commitment-card/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "3637da809fc99e74d33bc62566a3b5c218fa2c768c5bf6eb24ceb655f53e3b5c"
+      "sha256": "3446203b6aaac0921474d32e197d10b84225b15f3c64ac13d0c184e9b3789c13"
     },
     "apps/web/app/api/mobile/v1/chat/delivery-notice/route.ts": {
       "methods": ["GET", "POST"],
@@ -232,6 +232,10 @@
     "apps/web/app/api/mobile/v1/chat/route.ts": {
       "methods": ["POST"],
       "sha256": "2e63385791b19c9a5e317acabfad573a5f07b52cc0c6dfa65d4f46c8b508a1e6"
+    },
+    "apps/web/app/api/mobile/v1/chat/security-card/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "ed6ee8cad8d6f0d09ad1b3d53ca5adcaf04ee22bf4ff0254c938590ec7ee8995"
     },
     "apps/web/app/api/mobile/v1/chat/status/route.ts": {
       "methods": ["GET"],

@@ -500,3 +500,51 @@ struct SavedCommitmentCardAction: View {
         .disabled(pending)
     }
 }
+
+struct SavedSecurityCardAction: View {
+    let load: (Bool) async throws -> SavedSecurityCardState?
+    @State private var status: SavedSecurityCardState.Status?
+    @State private var saving = false
+    @State private var failed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            switch status {
+            case .available:
+                Button(saving ? "Saving…" : "Mark expected") {
+                    guard !saving else { return }
+                    saving = true
+                    failed = false
+                    Task {
+                        defer { saving = false }
+                        do {
+                            let saved: SavedSecurityCardState?
+                            do { saved = try await load(true) }
+                            catch is CancellationError { return }
+                            catch { saved = try await load(false) }
+                            status = saved?.status
+                            failed = status == nil || status == .available
+                        } catch is CancellationError {
+                            return
+                        } catch {
+                            failed = true
+                        }
+                    }
+                }
+                .buttonStyle(AssistantActionButtonStyle(kind: .neutral, compact: true))
+                .disabled(saving)
+            case .expected:
+                Label("Marked expected", systemImage: "checkmark").font(.caption)
+            case .reviewed:
+                Text("Already reviewed").font(.caption)
+            case nil:
+                EmptyView()
+            }
+            if failed {
+                Text("This decision could not be confirmed. Reopen the notice to check.")
+                    .font(.caption)
+            }
+        }
+        .task { status = (try? await load(false))?.status }
+    }
+}

@@ -19,6 +19,10 @@ import { notifyOwnerByPush } from '../../packages/modules/src/push/channel.js';
 import { replayAmbientSleepAdmission } from '../agent/src/capture-push.fixture.js';
 import { createPulseMailPostgresFixture } from '../agent/src/pulse-mail-postgres.fixture.js';
 
+import {
+  POST as decideSecurityCard,
+  GET as readSecurityCard,
+} from './app/api/mobile/v1/chat/security-card/route.js';
 import { GET as readChat } from './app/api/mobile/v1/chats/[id]/route.js';
 import {
   POST as decideObligation,
@@ -29,6 +33,7 @@ const wiring = vi.hoisted(() => ({
   email: vi.fn(),
   owner: vi.fn(),
   chat: vi.fn(),
+  saved: vi.fn(),
   bearer: 'e8-fictional-test-bearer',
 }));
 vi.mock('@/auth', () => ({ isAuthed: async () => false }));
@@ -37,6 +42,7 @@ vi.mock('@/lib/server', () => ({
   getEmailObligationRepository: wiring.email,
   getChatApplication: () => ({ getChatConversation: wiring.chat }),
   assertPostgresInstallationOwner: wiring.owner,
+  savedOwnerAssistantMessageParts: wiring.saved,
   getDb: () => null,
 }));
 
@@ -76,10 +82,13 @@ function fixtureMailId(channelMessageId: string) {
 }
 
 for (const driver of ['postgres', 'firestore'] as const) {
-  it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
-    `publishes and replays the exact confirmed mail resolution on ${driver}`,
+  it
+    .skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)
+    .each(['mail', 'security'] as const)(
+    `publishes and replays the exact %s card decision on ${driver}`,
     { timeout: 60_000 },
-    async () => {
+    async (kind) => {
+      const security = kind === 'security';
       const postgres = driver === 'postgres' ? await createPulseMailPostgresFixture() : undefined;
       const firestore = driver === 'firestore' ? emulatorStore() : undefined;
       try {
@@ -98,8 +107,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
           providerReceivedAt: received,
           fromEmail: 'bookings@fictional-library.example',
           fromName: 'Fictional library',
-          subject: title,
-          category: 'personal',
+          subject: security ? 'Sign-in from a fictional laptop' : title,
+          category: security ? 'security' : 'personal',
           contentTrust: 'unknown',
           authenticated: true,
           actionable: true,
@@ -148,15 +157,53 @@ for (const driver of ['postgres', 'firestore'] as const) {
         wiring.chat.mockImplementation((conversationId, input) =>
           getChatConversationView(chat, conversationId, input),
         );
-        expect(
-          await decideOwnerEmailObligation(email, {
-            channelMessageId,
-            decision: 'confirm_open',
-            expectedVersion: 0,
-            now: received,
-          }),
-        ).toBe(true);
-
+        const persistedChat =
+          postgres?.chat ?? new FirestoreApplicationChatPersistence(firestore!, agentId);
+        wiring.saved.mockImplementation(
+          async (ownerId: string, conversationId: string, messageId: string) => {
+            const [saved] =
+              (await persistedChat.listMessagesByIds(ownerId, conversationId, [messageId])) ?? [];
+            return saved?.role === 'assistant' &&
+              saved.origin === 'assistant' &&
+              saved.hiddenAt == null
+              ? saved.parts
+              : [];
+          },
+        );
+        const observeSecurity = (source: string, device: string) => {
+          const evidence = {
+            providerIncidentRef: 'FIXTURE-SECURITY-177',
+            eventType: 'sign-in',
+            affectedAccount: 'owner@example.test',
+            eventAt: received.toISOString(),
+            device,
+            evidenceQuote: `Sign-in reference FIXTURE-SECURITY-177 for owner@example.test from ${device} at ${received.toISOString()}.`,
+          };
+          return email.observeSecurityIncident({
+            agentId,
+            channelMessageId: source,
+            sourceMessageId: '<notice@fictional-library.example>',
+            mailbox: row.mailbox,
+            authenticated: true,
+            evidence,
+            sourceText: evidence.evidenceQuote,
+            observedAt: received,
+            observationFence: null,
+          });
+        };
+        const securityNotice = security
+          ? await observeSecurity(channelMessageId, 'Fixture laptop')
+          : null;
+        if (!security) {
+          expect(
+            await decideOwnerEmailObligation(email, {
+              channelMessageId,
+              decision: 'confirm_open',
+              expectedVersion: 0,
+              now: received,
+            }),
+          ).toBe(true);
+        }
         const send = vi
           .fn<ApnsClient['send']>()
           .mockResolvedValue({ ok: true, apnsId: 'fictional-apns' });
@@ -193,6 +240,99 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(pushed).toMatchObject({ delivered: 'mail-action', pinged: true });
         expect(send).toHaveBeenCalledTimes(1);
         const alert = send.mock.calls[0]?.[0];
+        if (securityNotice) {
+          expect(alert?.data).not.toHaveProperty('mailResolutionVersion');
+          const conversationId = alert?.data?.conversationId;
+          if (!conversationId) throw new Error('Missing committed security conversation');
+          const view = await getChatConversationView(chat, conversationId, {});
+          const cardId = `security-incident:${securityNotice.incident.id}:r1`;
+          const saved = view?.messages.find((message) =>
+            JSON.stringify(message.parts).includes(cardId),
+          );
+          if (!saved) throw new Error('Missing saved security card');
+          expect(saved.parts).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                type: 'data-card',
+                data: expect.objectContaining({
+                  id: cardId,
+                  securityReview: { id: securityNotice.incident.id, revision: 1, channelMessageId },
+                }),
+              }),
+            ]),
+          );
+          const url = `http://localhost/api/mobile/v1/chat/security-card?${new URLSearchParams({
+            conversationId,
+            messageId: saved.id,
+            cardId,
+          })}`;
+          const request = () =>
+            new Request(url, {
+              method: 'POST',
+              headers: { ...authorization, 'content-type': 'application/json' },
+              body: '{}',
+            });
+          expect((await readSecurityCard(new Request(url))).status).toBe(401);
+          wiring.owner.mockResolvedValueOnce(randomUUID());
+          expect((await decideSecurityCard(request())).status).toBe(404);
+          const staleMessage = new URL(url);
+          staleMessage.searchParams.set('messageId', randomUUID());
+          expect(
+            (await readSecurityCard(new Request(staleMessage, { headers: authorization }))).status,
+          ).toBe(404);
+          expect(
+            await (await readSecurityCard(new Request(url, { headers: authorization }))).json(),
+          ).toEqual({ status: 'available' });
+          await setSource({ authenticated: false });
+          expect((await decideSecurityCard(request())).status).toBe(404);
+          expect(await email.securityIncidentForMessage(agentId, channelMessageId)).toMatchObject({
+            disposition: 'unreviewed',
+          });
+          await setSource({ authenticated: true });
+          const decisions = await Promise.all([
+            decideSecurityCard(request()),
+            decideSecurityCard(request()),
+          ]);
+          for (const result of decisions)
+            expect(await result.json()).toEqual({ status: 'expected' });
+          const settled = await email.securityIncidentForMessage(agentId, channelMessageId);
+          expect(settled).toMatchObject({ disposition: 'expected', decisionRevision: 1 });
+          expect(await (await decideSecurityCard(request())).json()).toEqual({
+            status: 'expected',
+          });
+          expect(await email.securityIncidentForMessage(agentId, channelMessageId)).toEqual(
+            settled,
+          );
+          const reopened = await readChat(
+            new Request(
+              `http://localhost/api/mobile/v1/chats/${conversationId}?messageId=${saved.id}`,
+              { headers: authorization },
+            ),
+            { params: Promise.resolve({ id: conversationId }) },
+          );
+          expect(reopened.status).toBe(200);
+          expect((await reopened.json()).messages).toContainEqual(
+            expect.objectContaining({ id: saved.id, parts: saved.parts }),
+          );
+          expect(
+            await (await readSecurityCard(new Request(url, { headers: authorization }))).json(),
+          ).toEqual({ status: 'expected' });
+          const newerChannel = `gmail:e4-${randomUUID()}`;
+          const newer = {
+            ...row,
+            id: fixtureMailId(newerChannel),
+            channelMessageId: newerChannel,
+            providerMessageId: newerChannel,
+          };
+          if (postgres) await postgres.seedSource(newer);
+          else await firestore?.doc('emailIngest', newer.id).set(encodeRecord(newer));
+          expect((await observeSecurity(newerChannel, 'Fixture phone')).incident).toMatchObject({
+            id: securityNotice.incident.id,
+            revision: 2,
+          });
+          expect((await decideSecurityCard(request())).status).toBe(404);
+          return;
+        }
         expect(alert).toMatchObject({
           category: 'ASSISTANT_MAIL_OBLIGATION',
           body: expect.stringContaining(title),
