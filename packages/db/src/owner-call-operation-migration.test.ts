@@ -547,6 +547,48 @@ beforeAll(async () => {
         1796244034705,
         '856ccb494da765438de3b8f9a79efad65ef6fb05657fb99414d51a8829d2074b',
       ],
+      [
+        171,
+        '0171_relationship_encounter',
+        1796244034706,
+        'd052825b6c3f19b4182950afcaace9f03898eadf2442b832f8329fe2f501cde2',
+      ],
+      [
+        172,
+        '0172_owner_note_removal',
+        1796331270344,
+        '70515ef842f59110d8946f9f819479820c80ee826569209fca49c3644481326b',
+      ],
+      [
+        173,
+        '0173_notification_sleep_window',
+        1796331794296,
+        '59a1948a974b46f484279dbf3580d3728e56acc77333b149af80bd7dad2dd9c7',
+      ],
+      [
+        174,
+        '0174_contact_phone_import_receipts',
+        1796334658245,
+        'ea92f5b19626fdce96abd4a53bf80f3cba604e42f73923ce1f1abd5e319a1f89',
+      ],
+      [
+        175,
+        '0175_relationship_text_receipt',
+        1796334658246,
+        'e05e7ad6bc4fb88549601c331190fbdacc1ba820495ac51475bf4e70df70f5c0',
+      ],
+      [
+        176,
+        '0176_sleep_delivery_options',
+        1796334658247,
+        'cef0db7112d4dee9020d13d52af5347e75f3cd6ddea353bc67b2db853c04f1f1',
+      ],
+      [
+        177,
+        '0177_e7_commitment_person',
+        1796334658248,
+        '2db9e0894262a1e358e15d049a0b105b072d73f481eec51b30d03d2a5d2cca11',
+      ],
     ] as const;
     for (const [idx, tag, when, hash] of [
       [162, '0162_weekly_signal_evidence', expectedAuditTime, expectedAuditHash],
@@ -565,7 +607,7 @@ beforeAll(async () => {
     const [endpoint] = await client`
       SELECT hash, created_at::text AS "createdAt"
       FROM drizzle.__drizzle_migrations ORDER BY id DESC LIMIT 1`;
-    const [, , endpointTime, endpointHash] = notificationMigrationTail[4];
+    const [, , endpointTime, endpointHash] = notificationMigrationTail[11];
     expect(endpoint).toEqual({ hash: endpointHash, createdAt: String(endpointTime) });
     const [ledgerCount] =
       await client`SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations`;
@@ -574,7 +616,7 @@ beforeAll(async () => {
       SELECT hash,created_at::text AS "createdAt"
       FROM drizzle.__drizzle_migrations ORDER BY id`;
     expect(ledgerBeforeRerun).toHaveLength(journal.entries.length);
-    expect(ledgerBeforeRerun.slice(-23)).toEqual([
+    expect(ledgerBeforeRerun.slice(-30)).toEqual([
       { hash: expectedAttributionHash, createdAt: String(expectedAttributionTime) },
       { hash: expectedCalendarConsentHash, createdAt: String(expectedCalendarConsentTime) },
       { hash: expectedSchoolRhythmsHash, createdAt: String(expectedSchoolRhythmsTime) },
@@ -595,7 +637,7 @@ beforeAll(async () => {
       { hash: expectedNewsFeedbackHash, createdAt: String(expectedNewsFeedbackTime) },
       ...notificationMigrationTail.map(([, , when, hash]) => ({ hash, createdAt: String(when) })),
     ]);
-    expect(ledgerBeforeRerun.slice(-37).map(({ hash }) => hash)).toEqual([
+    expect(ledgerBeforeRerun.slice(-44).map(({ hash }) => hash)).toEqual([
       expectedOwnerMemoryHash,
       expectedWitnessHash,
       expectedCalendarHash,

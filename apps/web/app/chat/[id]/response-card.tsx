@@ -70,6 +70,8 @@ import {
 import Image from 'next/image';
 import type { ReactNode } from 'react';
 import { useEffect, useRef, useState } from 'react';
+import { z } from 'zod';
+import { ConfirmCalendarEncounter } from '@/app/people/reconnect-encounter';
 import { chip, focusRing, microLabelClass } from '@/lib/ui';
 import {
   CalendarHouseholdComparison,
@@ -225,7 +227,7 @@ function availabilityInterval(start: string, end: string, timeZone: string): str
   return startDate === endDate ? `${startDate} · ${times}` : `${startDate} ${times} → ${endDate}`;
 }
 
-function shortDate(value: string, timeZone: string): string {
+function shortDate(value: string, timeZone: string, showOffset = false): string {
   const date = new Date(value);
   if (Number.isNaN(date.valueOf())) return value;
   return new Intl.DateTimeFormat('en-US', {
@@ -234,6 +236,7 @@ function shortDate(value: string, timeZone: string): string {
     hour: 'numeric',
     minute: '2-digit',
     timeZone,
+    ...(showOffset ? { timeZoneName: 'shortOffset' } : {}),
   }).format(date);
 }
 
@@ -1311,6 +1314,38 @@ function CalendarAgendaCard({ data, timeZone }: { data: Raw; timeZone: string })
   );
 }
 
+function CalendarEncounterAction({ event, timeZone }: { event: Raw; timeZone?: string }) {
+  const calendarId = str(event.calendarId);
+  const eventId = str(event.eventId);
+  const start = str(event.start);
+  const originalStartTime = str(event.originalStartTime) || undefined;
+  const hasOffset = (value: string) => /(?:Z|[+-]\d{2}:\d{2})$/u.test(value);
+  const end = str(event.end);
+  if (
+    !calendarId ||
+    !eventId ||
+    calendarId.startsWith('iphone:') ||
+    event.sourceIntegrity !== 'consistent' ||
+    event.probableMatch === true ||
+    event.status !== 'confirmed' ||
+    event.allDay === true ||
+    !hasOffset(end) ||
+    !hasOffset(start) ||
+    ((event.recurringEventId || originalStartTime) && !hasOffset(originalStartTime ?? '')) ||
+    !(Date.parse(end) <= Date.now())
+  )
+    return null;
+  return (
+    <ConfirmCalendarEncounter
+      calendarId={calendarId}
+      eventId={eventId}
+      start={start}
+      originalStartTime={originalStartTime}
+      timeZone={timeZone}
+    />
+  );
+}
+
 function CalendarEventCard({ data }: { data: Raw }) {
   const calendar = link(data.calendarLink);
   const meeting = link(data.meetingLink);
@@ -1347,6 +1382,7 @@ function CalendarEventCard({ data }: { data: Raw }) {
           ) : null}
         </div>
       ) : null}
+      <CalendarEncounterAction event={data} timeZone={str(data.timeZone) || undefined} />
     </CardShell>
   );
 }
@@ -1393,7 +1429,7 @@ function CalendarDayCard({ data, timeZone }: { data: Raw; timeZone: string }) {
               <span className="font-mono text-xs font-semibold text-accent">
                 {calendarEventTime(event, timeZone)}
               </span>
-              <span className="min-w-0">
+              <div className="min-w-0">
                 <span className="block text-sm font-semibold text-strong">{str(event.title)}</span>
                 {str(event.location) ? (
                   <span className="mt-1 flex items-start gap-1.5 text-xs leading-5 text-muted">
@@ -1410,7 +1446,8 @@ function CalendarDayCard({ data, timeZone }: { data: Raw; timeZone: string }) {
                     {meeting ? <CardLink href={meeting.url} label={meeting.label} /> : null}
                   </span>
                 ) : null}
-              </span>
+                <CalendarEncounterAction event={event} timeZone={timeZone} />
+              </div>
             </li>
           );
         })}
@@ -1853,14 +1890,30 @@ function StatusCard({ data }: { data: Raw }) {
   );
 }
 
-function ReminderCard({ data }: { data: Raw }) {
+const reminderInstant = z.iso.datetime({ offset: true }).regex(/T\d{2}:\d{2}:\d{2}/);
+
+function reminderNextRunLabel(value: string, timeZone: string): string {
+  if (!timeZone || !reminderInstant.safeParse(value).success || !Number.isFinite(Date.parse(value)))
+    return 'Time unavailable';
+  try {
+    return shortDate(value, timeZone, true);
+  } catch (error) {
+    if (error instanceof RangeError) return 'Time unavailable';
+    throw error;
+  }
+}
+
+function ReminderCard({ data, timeZone }: { data: Raw; timeZone: string }) {
+  const nextFires = str(data.nextFires);
   return (
     <CardShell icon={Bell} label="Reminder">
       <p className="text-sm font-medium text-strong">{str(data.title)}</p>
       <div className="mt-1.5">
         <DetailRows
           items={[
-            ...(str(data.nextFires) ? [{ label: 'Next', value: str(data.nextFires) }] : []),
+            ...(nextFires
+              ? [{ label: 'Next', value: reminderNextRunLabel(nextFires, timeZone) }]
+              : []),
             ...(str(data.schedule) ? [{ label: 'Schedule', value: str(data.schedule) }] : []),
           ]}
         />
@@ -1874,6 +1927,7 @@ function DriveResultsCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   const renderFile = (file: Raw, index: number) => {
     const url = cardHref(file.url);
     const name = str(file.name) || 'Untitled file';
+    const modifiedAt = driveModifiedTimeLabel(str(file.modifiedTime), timeZone);
     return (
       <li key={str(file.id) || index} className="flex min-w-0 items-baseline gap-2 text-sm">
         {url ? (
@@ -1888,11 +1942,7 @@ function DriveResultsCard({ data, timeZone }: { data: Raw; timeZone: string }) {
         ) : (
           <span className="min-w-0 truncate font-medium text-strong">{name}</span>
         )}
-        {str(file.modifiedTime) ? (
-          <span className="shrink-0 text-xs text-muted">
-            {shortDate(str(file.modifiedTime), timeZone)}
-          </span>
-        ) : null}
+        {modifiedAt ? <span className="shrink-0 text-xs text-muted">{modifiedAt}</span> : null}
       </li>
     );
   };
@@ -1907,6 +1957,18 @@ function DriveResultsCard({ data, timeZone }: { data: Raw; timeZone: string }) {
       </CardOverflow>
     </CardShell>
   );
+}
+
+function driveModifiedTimeLabel(value: string, timeZone: string): string | undefined {
+  // Drive and Reminder wire timestamps both describe offset-bearing instants.
+  if (!timeZone || !reminderInstant.safeParse(value).success || !Number.isFinite(Date.parse(value)))
+    return undefined;
+  try {
+    return shortDate(value, timeZone, true);
+  } catch (error) {
+    if (error instanceof RangeError) return undefined;
+    throw error;
+  }
 }
 
 function DocumentResultsCard({ data }: { data: Raw }) {
@@ -3233,7 +3295,7 @@ function ResponseCardView({
     case 'status':
       return <StatusCard data={data} />;
     case 'reminder':
-      return <ReminderCard data={data} />;
+      return <ReminderCard data={data} timeZone={timeZone} />;
     case 'drive-results':
       return <DriveResultsCard data={data} timeZone={timeZone} />;
     case 'document-results':
@@ -3581,11 +3643,7 @@ function validSearchResult(value: unknown): boolean {
 
 function validDriveFile(value: unknown): boolean {
   const file = rec(value);
-  return (
-    !!file &&
-    (hasText(file.name) || hasText(file.url)) &&
-    (!hasText(file.modifiedTime) || validDateText(file.modifiedTime))
-  );
+  return !!file && (hasText(file.name) || hasText(file.url));
 }
 
 function validDocumentPassage(value: unknown): boolean {

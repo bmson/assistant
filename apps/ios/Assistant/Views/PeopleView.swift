@@ -570,6 +570,84 @@ struct PersonRelationshipEvidenceScreen: View {
 
 /// One person, in full: identity, birthday and how you met, grouped connections,
 /// and recent happenings, with direct access to relationship evidence.
+private struct PersonOpenItemsScreen: View {
+    @Environment(AppModel.self) private var model
+    let personId: String
+    let connectionVersion: Int
+    @State private var result: Result<PersonOpenItems, Error>?
+    @State private var loading = false
+
+    var body: some View {
+        List {
+            if model.activityConnectionVersion != connectionVersion {
+                Text("Open this person again to see their open items.")
+            } else {
+                switch result {
+                case .success(let items):
+                    Section {
+                        Text(items.name).font(.headline)
+                        if !items.relationship.isEmpty {
+                            Text(items.relationship).foregroundStyle(.secondary)
+                        }
+                    }
+                    Section {
+                        if items.commitments.isEmpty {
+                            Text("No open commitments are linked to this person.")
+                        }
+                        ForEach(items.commitments) { item in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.title)
+                                if !item.nextAction.isEmpty {
+                                    Text(item.nextAction).font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        if items.hasMore { Text("Showing the 30 most recently updated open commitments.") }
+                    }
+                    if let suggestion = items.reconnect?.suggestion {
+                        Section("Reconnect") {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Consider getting back in touch.")
+                                let days = suggestion.reconnectEveryDays
+                                Text(days == 1 ? "Your reconnect interval is 1 day." : "Your reconnect interval is \(days) days.")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .accessibilityIdentifier("assistant.person.reconnectSuggestion")
+                        }
+                    } else if items.reconnect?.state == .unavailable {
+                        Section("Reconnect") {
+                            Text("Reconnect suggestions are unavailable.")
+                        }
+                    }
+                case .failure:
+                    Text("This person’s open items are unavailable.")
+                    Button("Try again") { Task { await load() } }
+                case nil:
+                    ProgressView("Loading open items")
+                }
+            }
+        }
+        .navigationTitle("Open items")
+        .navigationBarTitleDisplayMode(.inline)
+        .assistantSubmenuChrome()
+        .task { await load() }
+        .refreshable { await load() }
+    }
+
+    private func load() async {
+        guard !loading, model.activityConnectionVersion == connectionVersion else { return }
+        loading = true
+        defer { loading = false }
+        result = nil
+        do {
+            result = .success(try await model.loadPersonOpenItems(id: personId))
+        } catch {
+            result = .failure(error)
+        }
+    }
+}
+
 private struct ConfirmedPersonOccasionsScreen: View {
     @Environment(AppModel.self) private var model
     let personId: String
@@ -736,6 +814,14 @@ struct PersonCardScreen: View {
         }
         .buttonStyle(AssistantActionButtonStyle(kind: .secondary, fillsWidth: true))
         .accessibilityIdentifier("assistant.person.occasions")
+
+        NavigationLink {
+            PersonOpenItemsScreen(personId: personId, connectionVersion: model.activityConnectionVersion)
+        } label: {
+            Label("Open items", systemImage: "checklist")
+        }
+        .buttonStyle(AssistantActionButtonStyle(kind: .secondary, fillsWidth: true))
+        .accessibilityIdentifier("assistant.person.openItems")
 
         let groups = PersonRelationGroup.group(card.relations, personName: card.name)
         let family = groups.filter { !$0.roles.isEmpty }

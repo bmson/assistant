@@ -2687,12 +2687,14 @@ struct PersonProfileContact: Codable, Sendable, Identifiable {
     var aliases: [String]
     var relationship: String
     let trust: String
+    var phones: [String]?
+    var emails: [String]?
     /// Opaque revision for the exact identity snapshot shown by the detail read.
     /// Missing on older servers; clients must not invent or refetch it before save.
     var identityRevision: String? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, aliases, relationship, trust, identityRevision
+        case id, name, aliases, relationship, trust, identityRevision, phones, emails
     }
 
     init(
@@ -2701,7 +2703,9 @@ struct PersonProfileContact: Codable, Sendable, Identifiable {
         aliases: [String],
         relationship: String,
         trust: String,
-        identityRevision: String? = nil
+        identityRevision: String? = nil,
+        phones: [String]? = nil,
+        emails: [String]? = nil
     ) {
         self.id = id
         self.name = name
@@ -2709,6 +2713,8 @@ struct PersonProfileContact: Codable, Sendable, Identifiable {
         self.relationship = relationship
         self.trust = trust
         self.identityRevision = identityRevision
+        self.phones = phones
+        self.emails = emails
     }
 
     init(from decoder: Decoder) throws {
@@ -2721,6 +2727,8 @@ struct PersonProfileContact: Codable, Sendable, Identifiable {
         // A malformed additive revision disables updates without making the
         // otherwise readable detail unavailable to an older/newer client.
         identityRevision = try? container.decode(String.self, forKey: .identityRevision)
+        phones = try? container.decode([String].self, forKey: .phones)
+        emails = try? container.decode([String].self, forKey: .emails)
     }
 }
 
@@ -2995,6 +3003,7 @@ struct Commitment: Codable, Sendable, Identifiable {
     var status: String
     var appointment: Bool? = nil
     var rescheduled: Bool? = nil
+    var personContactId: String? = nil
 }
 
 struct CommitmentsResponse: Codable, Sendable {
@@ -3048,12 +3057,37 @@ struct CommitmentReminderReceipt: Decodable, Sendable {
     }
 }
 
+struct PersonOpenItems: Decodable, Sendable {
+    let personId: String
+    let name: String
+    let relationship: String
+    let hasMore: Bool
+    let commitments: [Commitment]
+    let reconnect: Reconnect?
+
+    struct Reconnect: Decodable, Sendable {
+        enum State: String, Decodable, Sendable {
+            case available
+            case unavailable
+        }
+
+        struct Suggestion: Decodable, Sendable {
+            let reconnectEveryDays: Int
+        }
+
+        let state: State
+        let suggestion: Suggestion?
+    }
+}
+
 struct CommitmentMutation: Encodable, Sendable {
     let action: String
     let id: String
     var title: String? = nil
     var details: String? = nil
     var nextAction: String? = nil
+    var personId: String? = nil
+    var expectedPersonId: String? = nil
 }
 
 struct VoiceProfileMutation: Encodable, Sendable {

@@ -229,6 +229,16 @@ describe('frozen proactive replay', () => {
             await store.doc('agents', agentId).set(encodeRecord(owner));
             persistence = createFirestoreExecutionPersistence(store, agentId, SPACE);
           }
+          const admitAmbientSleepWindow = async (id: string, now: Date) => {
+            if (id !== owner.id || !persistence.nudgePolicy) {
+              throw new Error('Missing owner notification policy for the replay');
+            }
+            return persistence.nudgePolicy.evaluate(owner, {
+              urgency: 'ambient',
+              sleepWindowOnly: true,
+              now,
+            });
+          };
           const route = {
             key: 'google.direct-email-routing',
             version: 1,
@@ -714,6 +724,7 @@ describe('frozen proactive replay', () => {
                     listActive: async () => [{ token: 'fictional-device', environment: 'sandbox' }],
                     invalidate: async () => {},
                   },
+                  admitAmbientSleepWindow,
                   notificationOutbox: persistence.notificationOutbox,
                 },
                 input,
@@ -1343,6 +1354,7 @@ describe('frozen proactive replay', () => {
                   listActive: async () => [{ token: 'fictional-device', environment: 'sandbox' }],
                   invalidate: async () => {},
                 },
+                admitAmbientSleepWindow,
                 notificationOutbox: persistence.notificationOutbox,
               },
               input,
@@ -1859,6 +1871,7 @@ describe('frozen proactive replay', () => {
                         ],
                         invalidate: async () => {},
                       },
+                      admitAmbientSleepWindow,
                       notificationOutbox: persistence.notificationOutbox,
                     },
                     input,
@@ -2029,6 +2042,7 @@ describe('frozen proactive replay', () => {
                         ],
                         invalidate: async () => {},
                       },
+                      admitAmbientSleepWindow,
                       notificationOutbox: persistence.notificationOutbox,
                     },
                     input,
