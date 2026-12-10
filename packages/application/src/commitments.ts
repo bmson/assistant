@@ -66,7 +66,7 @@ export async function listCommitmentOverview(db: Db): Promise<CommitmentView[]> 
   const agent = await getAgent(db);
   const rows = await listOpenCommitments(db, { agentId: agent.id, limit: 30 });
   return rows.map(
-    ({ id, kind, title, details, nextAction, dueAt, status, sourceOccurrenceKey, personContactId }) => ({
+    ({
       id,
       kind,
       title,
@@ -74,7 +74,17 @@ export async function listCommitmentOverview(db: Db): Promise<CommitmentView[]> 
       nextAction,
       dueAt,
       status,
-      ...(typeof personContactId === "string" ? { personContactId } : {}),
+      sourceOccurrenceKey,
+      personContactId,
+    }) => ({
+      id,
+      kind,
+      title,
+      details,
+      nextAction,
+      dueAt,
+      status,
+      ...(typeof personContactId === 'string' ? { personContactId } : {}),
       ...(commitmentIsLinkedAppointment(sourceOccurrenceKey) ? { appointment: true as const } : {}),
     }),
   );

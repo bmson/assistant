@@ -142,8 +142,8 @@ import {
   inactiveSuggestionSourceRefs,
   listOpenSuggestions,
 } from './suggestions.js';
-import { currentWeatherImpact, weatherImpactEligible } from './weather-impact.js';
 import { type WakeBriefAuthorization, wakeBriefDeferral } from './wake-brief-authorization.js';
+import { currentWeatherImpact, weatherImpactEligible } from './weather-impact.js';
 
 /**
  * The standing briefing (anticipation layer, phase 2): one digest of what
@@ -2704,7 +2704,7 @@ async function composeBriefing(
         await settleSecurity('unknown', claimedAtDraft);
         return { ...result, deferredUntil };
       }
-      if (lighterDay) sections = sections.filter(section => section !== lighterDay);
+      if (lighterDay) sections = sections.filter((section) => section !== lighterDay);
       if (intendedDate && opts.taskId && deps.shortNightSource) {
         const optedIn = async () => {
           if (portable) return (await portable.briefing.shortNightEnabled?.(agent.id)) === true;

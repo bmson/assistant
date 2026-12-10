@@ -309,7 +309,11 @@ function textDirectory(contacts: readonly CadenceContact[]): TextReceiptPerson[]
   return contacts.map((person) => {
     const saved = { ...person, phones: person.phones ?? [], emails: person.emails ?? [] };
     const confirmedPhones = (person.phoneImportReceipts ?? []).flatMap(({ operationId }) => {
-      const result = contactFieldOperationReadback(saved, { kind: "phone", contactId: person.id, operationId });
+      const result = contactFieldOperationReadback(saved, {
+        kind: 'phone',
+        contactId: person.id,
+        operationId,
+      });
       return 'value' in result ? [result.value] : [];
     });
     return { ...saved, confirmedPhones };

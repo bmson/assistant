@@ -23,8 +23,8 @@ import {
   encryptMcpConnectionBearerToken,
   getApplication,
   getFirestoreInstallationStore,
-  schoolDeadlineSettingsPorts,
   saveOwnerSleepWindow,
+  schoolDeadlineSettingsPorts,
 } from '@/lib/server';
 
 function revalidateSettings(): void {
