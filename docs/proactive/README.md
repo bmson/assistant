@@ -132,7 +132,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | in review (ordinary briefing and approved handoff)                           |
 | D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | [local preview](d4-leave-times.md)                                           |
 | D5  | Weather impact on outdoor events                                       | 3     | M    | B6, D1     | Forecasts for outdoor events in morning and evening briefs                   |
-| D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | in review (private thank-you; T−21 gift card merged)                         |
+| D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | in review (birthday logistics, gift idea and thank-you merged)               |
 | D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | in progress (bill timing, paid bills, payroll contract)                      |
 | D8  | School: early dismissal, closures, breaks, forms                       | 3     | M    | C2, C6, C7 | Explicit Sunday and daily pickup, school forms and care gaps                 |
 | D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | in progress (rescheduled store deliveries verified)                          |
