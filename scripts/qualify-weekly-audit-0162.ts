@@ -697,10 +697,22 @@ try {
     baseline,
     predecessorMode,
   });
+  const expectedPrior = structuredClone(baseline);
+  if (candidateSchema === 177) {
+    const settings = expectedPrior[0]?.value.settings;
+    assert.ok(settings);
+    Object.assign(settings, {
+      sleep_start_min: null,
+      sleep_end_min: null,
+      wind_down_enabled: false,
+      short_night_enabled: false,
+    });
+  }
   await migrate('upgrade', images.images.migration, images.sourceSha);
   assert.deepEqual([...(await ledger())], expected);
   await assertCommitmentUpgrade();
-  assert.deepEqual([...(await prior())], baseline);
+  const upgradedPrior = [...(await prior())];
+  assert.deepEqual(upgradedPrior, expectedPrior);
   assert.equal(Number((await pgSql('select count(*) from weekly_signal_evidence'))[0]?.count), 0);
   if (candidateSchema === 165) {
     assert.equal(Number((await pgSql('select count(*) from derived_health'))[0]?.count), 0);
@@ -720,18 +732,21 @@ try {
   await output(`postgres-0${candidateSchema}-upgrade.json`, {
     ledger: expected,
     baselineVerified: true,
+    readback: upgradedPrior,
   });
   await runWeek('postgres', async () => {
     await migrate('repeat', images.images.migration, images.sourceSha);
     assert.deepEqual([...(await ledger())], expected);
     await assertCommitmentUpgrade();
-    assert.deepEqual([...(await prior())], baseline);
+    const repeatedPrior = [...(await prior())];
+    assert.deepEqual(repeatedPrior, expectedPrior);
     if (payrollBaseline) assert.deepEqual([...(await payrollRows())], [...payrollBaseline]);
     await output('postgres-ledger-repeat.json', {
       counts: [predecessorSchema + 1, candidateSchema + 1, candidateSchema + 1],
       ledger: expected,
       priorRecordsPreserved: true,
       prior: baseline,
+      readback: repeatedPrior,
     });
   });
   firestoreCreated = true;
