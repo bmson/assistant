@@ -24,9 +24,11 @@ import {
 import { calendarModule } from '@assistant/modules';
 import * as persistenceExports from '@assistant/persistence';
 import {
+  briefingCursorName,
   DAILY_BRIEFING,
   notificationLeg,
   type Records,
+  readBriefingWatchdogRecord,
   scheduledBriefingIdentity,
   WEEKLY_REVIEW_SCHEDULE,
 } from '@assistant/persistence';
@@ -394,6 +396,18 @@ for (const driver of ['postgres', 'firestore'] as const) {
             : store
               ? readFirestoreSavedBriefing(store, ownerId, taskId)
               : Promise.resolve(null);
+        const dailyCursorName = briefingCursorName(ownerId, daily.id);
+        const readDailyCheckpoint = async () => {
+          const raw = sql
+            ? (
+                await sql.db
+                  .select()
+                  .from(maintenanceCursors)
+                  .where(eq(maintenanceCursors.name, dailyCursorName))
+              )[0]?.cursor
+            : (await store?.doc('maintenanceCursors', dailyCursorName).get())?.get('cursor');
+          return readBriefingWatchdogRecord(raw);
+        };
         const controls: Record<string, unknown> = {};
         const dailyRun = async (
           task: Records['tasks'],
@@ -407,6 +421,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
           const result = await run(task);
           const reopened = await persistence.executionContext.getTask(ownerId, task.id);
           const publication = await readPublication(task.id);
+          const checkpoint = await readDailyCheckpoint();
+          const matchingCheckpoint =
+            checkpoint?.taskId === task.id &&
+            checkpoint.agentId === ownerId &&
+            checkpoint.scheduleId === daily.id &&
+            checkpoint.outcome.kind === 'delivered' &&
+            checkpoint.outcome.messageId === publication?.messageId
+              ? checkpoint
+              : null;
           const notices = await readMessages(task.id);
           const after = checkpoints(await readOccasion(saved.id));
           const items = notices.flatMap((message) =>
@@ -423,8 +446,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
             groundedCard:
               item.title === expectedItem[stage].title &&
               item.detail === expectedItem[stage].detail,
-            durableCard: message.id === publication?.messageId,
-            elapsedMinutes: (+message.createdAt - Date.parse(at)) / 60_000,
+            durableCard: matchingCheckpoint !== null && message.id === publication?.messageId,
+            // PostgreSQL message rows use the database wall clock even during a replay.
+            elapsedMinutes: ((matchingCheckpoint?.recordedAtMs ?? NaN) - Date.parse(at)) / 60_000,
           }));
           const pushCalls = push.mock.calls.length - pushBefore;
           const observation: ReplayTick = {
@@ -452,6 +476,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             execution: result,
             status: reopened?.status,
             publication,
+            checkpoint,
             before,
             after,
             calendarReads: calendarReads - readBefore,
