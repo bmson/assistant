@@ -54,6 +54,7 @@ import {
 import { resolvePostgresBirthdayGift } from './birthday-gift-idea.js';
 import type { Db } from './client.js';
 import { createPostgresExecutionEvidenceRepository } from './execution-evidence-repository.js';
+import { resolvePostgresGiftThankYou } from './gift-thank-you.js';
 import { assertPostgresInstallationOwner } from './installation-owner.js';
 import { lockPostgresOwnerChatAction } from './owner-chat-action-lock.js';
 import {
@@ -198,6 +199,11 @@ export function createPostgresApplicationChatPersistence(
 
   return {
     kind: 'application-chat-persistence',
+
+    async resolveGiftThankYou(agentId, messageId, reference, now) {
+      if ((await assertPostgresInstallationOwner(db)) !== agentId) return null;
+      return resolvePostgresGiftThankYou(db, agentId, messageId, reference, now);
+    },
 
     async resolveBirthdayGift(agentId, messageId, reference, now) {
       if ((await assertPostgresInstallationOwner(db)) !== agentId) return null;

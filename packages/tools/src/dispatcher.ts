@@ -46,6 +46,7 @@ import type {
 } from '@assistant/persistence';
 import {
   approvalPolicyFingerprint,
+  birthdayGiftPlanTitle,
   budgetRetry,
   EMAIL_BODY_BINDING,
   emailBodyFromChat,
@@ -1731,6 +1732,18 @@ export class ToolDispatcher {
           : requiredScopes;
       const authorizedScopes = new Set(input.ctx.ownerIntent?.authorizedScopes ?? []);
       if (savedNewsRead) authorizedScopes.add('external_read');
+      if (
+        input.ctx.trust === 'owner' &&
+        input.toolName === 'situations.change' &&
+        args.action === 'create' &&
+        args.title === birthdayGiftPlanTitle &&
+        typeof input.ctx.acceptedBirthdayGiftPlan === 'string' &&
+        args.creationKey === input.ctx.acceptedBirthdayGiftPlan &&
+        (!Array.isArray(args.initialNotes) || args.initialNotes.length === 0)
+      ) {
+        authorizedScopes.add('memory_write');
+        authorizedScopes.add('private_write');
+      }
       const missing = guardedScopes.filter((scope) => !authorizedScopes.has(scope));
       if (
         missing.length > 0 &&

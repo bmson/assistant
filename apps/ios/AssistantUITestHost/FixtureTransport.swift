@@ -20,6 +20,19 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
         private var savedDailyAlertCap: Int?
         private var rejectedDailyAlertCap = false
         private var dailyCapReads = 0
+        private var commitments: Data?
+        private var afterUpdate: Data?
+
+        func installCommitments(open: Data, afterUpdate: Data) {
+            lock.lock(); defer { lock.unlock() }
+            commitments = open
+            self.afterUpdate = afterUpdate
+        }
+
+        func applyAppointmentUpdate() {
+            lock.lock(); defer { lock.unlock() }
+            commitments = afterUpdate
+        }
         private var householdCalendar = false
         private var choices: [String: String] = [:]
         private var revision: String?
@@ -91,6 +104,10 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
                     if dailyCapScenario, request.httpMethod == "GET", url.path == "/api/mobile/v1/bootstrap",
                        url.query == nil, request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-only" {
                         return Reply(body: bootstrapResponse())
+                    }
+                    if request.httpMethod == "GET", url.path == "/api/mobile/v1/memory/commitments",
+                       url.query == nil, let commitments {
+                        return Reply(body: commitments)
                     }
                     if householdCalendar, let response = householdResponse(for: request, url: url) {
                         return Reply(body: response)

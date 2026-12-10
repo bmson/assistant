@@ -1,6 +1,7 @@
 import type { Db, TaskRow } from '@assistant/db';
 import type {
   ApplicationConfirmationNoticeFence,
+  BriefingSchoolPickupReader,
   BudgetRetry,
   DocumentExtractionRepository,
   EmailThreadHeadReader,
@@ -25,7 +26,10 @@ import type { DocumentProcessorConfig } from '../../memory/document-processor.js
 import type { WorkspaceReader } from '../../memory/import.js';
 import type { CodeJobOutcome, ReminderSportsScoreboardReader } from '../../memory/jobs.js';
 import type { ModelRouter } from '../../model-router/router.js';
-import type { EveningCalendarReader } from '../../proactive/evening-calendar.js';
+import type {
+  EveningCalendarReader,
+  EveningSchoolCalendarReader,
+} from '../../proactive/evening-calendar.js';
 import type { EveningDeliveryReader } from '../../proactive/evening-look-ahead.js';
 import type { ThanksgivingPackSources } from '../../proactive/thanksgiving-pack.js';
 import type {
@@ -108,6 +112,8 @@ export interface ToolContextLike {
   taskId: string;
   /** Current lease token for an executor-bound dispatch. */
   taskLeaseToken?: string | null;
+  /** Server-derived creation key for one accepted, saved birthday proposal. */
+  acceptedBirthdayGiftPlan?: string;
   agentId: string;
   conversationId?: string;
   /** Text from the persisted admission of a direct owner dashboard chat turn. */
@@ -193,6 +199,7 @@ export interface ExecutorDeps {
   thanksgivingPackSources?: ThanksgivingPackSources;
   weeklySignalRuntime?: import('../../proactive/weekly-signal-collection.js').WeeklySignalRuntime;
   weeklyAuditEvidence?: import('../../proactive/weekly-signal-audit.js').WeeklyAuditEvidenceReader;
+  schoolPickupReader?: BriefingSchoolPickupReader;
   outdoorCalendarReader?: OutdoorCalendarReader;
   outdoorVenue?: OutdoorVenueDependencies;
   householdCalendarLink?: HouseholdCalendarConsumerLink;
@@ -202,6 +209,9 @@ export interface ExecutorDeps {
   calendarEventReader?: CalendarEventReader;
   observeCalendarDigest?: (ownerId: string, now: Date) => Promise<void>;
   eveningCalendarReader?: EveningCalendarReader;
+  eveningSchoolCalendarReader?: EveningSchoolCalendarReader;
+  /** Replace the unedited built-in prompt through ordinary agent composition. */
+  builtInEveningLookAhead?: boolean;
   /** Supplied when the deterministic evening delivery producer is composed. */
   eveningDeliveryReader?: EveningDeliveryReader;
   emailThreadReader?: EmailThreadHeadReader;

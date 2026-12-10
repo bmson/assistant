@@ -19,6 +19,21 @@ versions keep the last known date for history and carry no publishable cutoff.
 D8 owns reminder timing and delivery. The synthetic replay qualifies only
 the supported date-only formats and the cases in its fixture set.
 
+## C2 · Owner-authored gift arrivals
+
+Ordinary direct Gmail admission can store a private gift arrival from the
+configured owner. The aligned DKIM sender and addressed assistant mailbox
+must be explicit. The supported standalone line is
+“I received a gift from <giver@example.test> on 2026-12-07.”
+The address must belong to exactly one owner-confirmed People record.
+The signal carries the exact line, the arrival day, the separate source time,
+and the canonical mail and contact identities.
+
+A current reader rechecks the configured owner, current mailbox, readable
+canonical source, sender evidence, and unique confirmed contact. Mail intake
+does not turn a delivery, order, forward or quote into an owner confirmation.
+The private thank-you producer can use this signal alongside owner-saved People notes.
+
 ## F4 · Verbatim dictated email
 
 **Goal.** Carry the owner-confirmed wording through draft creation, approval, and the outbound message.

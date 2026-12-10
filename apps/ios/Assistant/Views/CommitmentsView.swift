@@ -38,6 +38,28 @@ struct CommitmentsScreen: View {
                 } else {
                     ForEach(rows) { row in loopCard(row) }
                 }
+                let history = model.cachedClosedCommitments
+                if !history.isEmpty {
+                    Text("Recently closed")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(history) { row in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(row.title).font(.headline)
+                            if row.rescheduled == true {
+                                if let date = appointmentTime(row) {
+                                    Text("Rescheduled · Originally \(date)")
+                                } else {
+                                    Text("Rescheduled")
+                                }
+                            } else {
+                                Text(row.status == "dismissed" ? "Dismissed" : "Resolved")
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .assistantCard(in: colorScheme)
+                    }
+                }
             }
             .padding(AssistantTheme.compactGutter)
             .padding(.bottom, 28)
@@ -78,7 +100,7 @@ struct CommitmentsScreen: View {
             Text("This removes “\(row.title)” from your open loops.")
         }
         .refreshable { await load() }
-        .task { if model.cachedCommitments == nil { await load() } }
+        .task { await load() }
         .sheet(item: $correcting) { row in
             NavigationStack { CommitmentEditor(commitment: row, onSaved: {}) }
         }
@@ -190,7 +212,14 @@ struct CommitmentsScreen: View {
         kind == "waiting_on" ? "Waiting on" : kind.sentenceCaseIdentifier
     }
 
+    private func appointmentTime(_ row: Commitment) -> String? {
+        row.dueAt?.assistantDate?.formatted(
+            .dateTime.month(.abbreviated).day().hour().minute().timeZone(.specificName(.short))
+        )
+    }
+
     private func dueLabel(_ row: Commitment) -> String? {
+        if row.appointment == true { return appointmentTime(row) }
         guard let date = row.dueAt?.assistantDate else { return nil }
         return "Due \(AssistantFormatters.mediumDate.string(from: date))"
     }

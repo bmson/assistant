@@ -143,7 +143,8 @@ function savedNewsSearchForAgent(deps: AgentDeps) {
  * from the hardcoded era. This file names no provider.
  */
 export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date()): ExecutorDeps {
-  const careSources = deps.careCoverageSources ?? savedSchoolCareSources(deps);
+  const savedSchool = savedSchoolCareSources(deps);
+  const careSources = deps.careCoverageSources ?? savedSchool;
   const services = agentServices(deps);
   const channels = deps.modules.channels;
   const verifiedOwnedOnly = householdCalendarProtectionEnabled(deps.config);
@@ -314,6 +315,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
               ? { ...witness, days: coverage.days }
               : null;
           }),
+        savedSchool?.readDismissals,
       ),
     dispatcher: deps.dispatcher,
     savedNewsSearch: savedNewsSearchForAgent(deps),
@@ -346,6 +348,9 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
     householdAgendaReader: householdCalendarPersistence?.googleCalendarConnection
       ? selectedHouseholdAgendaReader(deps.config, householdCalendarPersistence)
       : undefined,
+    eveningSchoolCalendarReader: householdCalendarPersistence?.googleCalendarConnection
+      ? selectedHouseholdAgendaReader(deps.config, householdCalendarPersistence, 'school')
+      : undefined,
     householdHandoffReader:
       householdCalendarPersistence?.googleCalendarConnection && deps.registry?.get('sms.send')
         ? householdHandoffReader({
@@ -377,10 +382,12 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
     },
     observeCalendarDigest: calendarDigestObserver(deps),
     calendarReader,
+    schoolPickupReader: savedSchool?.readMorningDismissals,
     emailThreadReader: async (input) => {
       const client = deps.modules.requireExports(googleModule);
       return gmailThreadHeadReader(client)(input);
     },
+    builtInEveningLookAhead: true,
     outdoorCalendarReader: outdoorCalendarReader(deps),
     outdoorVenue: {
       credentials: mapKitCredentials(deps.config),
