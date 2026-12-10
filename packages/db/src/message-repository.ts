@@ -6,7 +6,7 @@ import {
   recallSurfaceRefs,
   WeeklyCarePlanChanged,
 } from '@assistant/persistence';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { postgresApplicationConfirmationNoticeIsCurrent } from './application-confirmation-notice-fence.js';
 import type { Db } from './client.js';
 import { lockPostgresPrivacyObservationFence } from './privacy-erasure-repository.js';
@@ -22,6 +22,25 @@ import { postgresWeeklyCareCurrent } from './weekly-care-plans.js';
 export function createPostgresMessageRepository(db: Db): MessageRepository {
   return {
     kind: 'message-repository',
+    async readVisibleNoticeId({ agentId, conversationId, channelMessageId, text }) {
+      const [row] = await db
+        .select({ id: messages.id })
+        .from(messages)
+        .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+        .where(
+          and(
+            eq(conversations.id, conversationId),
+            eq(conversations.agentId, agentId),
+            eq(conversations.channel, 'chat'),
+            eq(messages.channelMessageId, channelMessageId),
+            eq(messages.role, 'assistant'),
+            eq(messages.origin, 'assistant'),
+            eq(messages.text, text),
+            isNull(messages.hiddenAt),
+          ),
+        );
+      return row?.id ?? null;
+    },
     append: async (input: AppendMessageInput) =>
       db.transaction(async (tx) => {
         const fence = input.notificationOutboxFence;

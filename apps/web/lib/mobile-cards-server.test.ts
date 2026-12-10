@@ -94,7 +94,7 @@ describe.skipIf(!localEmulator)('Firestore mobile saved cards with PostgreSQL of
       spec: cardSpec('Owned card'),
       expiresAt: null,
     });
-    await cards.createOrRevise({
+    const foreign = await cards.createOrRevise({
       agentId: randomUUID(),
       id: randomUUID(),
       revisionId: randomUUID(),
@@ -103,6 +103,12 @@ describe.skipIf(!localEmulator)('Firestore mobile saved cards with PostgreSQL of
       spec: cardSpec('Foreign card'),
       expiresAt: null,
     });
+
+    const selected = await GET(new Request(`${url}?cardId=${own.card.id}`));
+    expect(selected.status).toBe(200);
+    expect((await selected.json()).cards).toMatchObject([{ id: own.card.id }]);
+    expect((await GET(new Request(`${url}?cardId=${foreign.card.id}`))).status).toBe(404);
+    expect((await GET(new Request(`${url}?cardId=invalid`))).status).toBe(400);
 
     const response = await GET(new Request(url));
     expect(response.status).toBe(200);

@@ -609,7 +609,7 @@ describe('missions (integration, scripted model)', () => {
     expect(claimed).not.toBeNull();
     const realMessages = createPostgresMessageRepository(db);
     const lostReceiptMessages = {
-      kind: 'message-repository' as const,
+      ...realMessages,
       append: vi.fn(async (input: Parameters<typeof realMessages.append>[0]) => {
         await realMessages.append(input);
         throw new Error('worker stopped after append commit');
@@ -650,7 +650,7 @@ describe('missions (integration, scripted model)', () => {
     const appendBegan = new Promise<void>((resolve) => (beginAppend = resolve));
     const appendGate = new Promise<void>((resolve) => (finishAppend = resolve));
     const slowMessages = {
-      kind: 'message-repository' as const,
+      ...realMessages,
       append: vi.fn(async (input: Parameters<typeof realMessages.append>[0]) => {
         beginAppend();
         await appendGate;
@@ -675,7 +675,16 @@ describe('missions (integration, scripted model)', () => {
       .where(eq(missionReports.id, report.id));
     expect(repaired).toMatchObject({ chatStatus: 'delivered', ownerStatus: 'delivered' });
     expect(ownerFailed).toHaveBeenCalledTimes(1);
-    expect(ownerDelivered).toHaveBeenCalledTimes(1);
+    expect(ownerDelivered).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        savedMessageTarget: expect.objectContaining({
+          kind: 'mission-report',
+          agentId,
+          conversationId: conversation.id,
+          messageId: expect.any(String),
+        }),
+      }),
+    );
     expect(slowMessages.append).toHaveBeenCalledTimes(1);
     expect(
       await db.select().from(messages).where(eq(messages.channelMessageId, report.id)),

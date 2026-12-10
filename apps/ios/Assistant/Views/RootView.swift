@@ -249,11 +249,11 @@ struct RootView: View {
                 model.returnToChat()
             }
         }
-        .alert(model.showMailResolutionReceipt ? "Resolution recorded" : model.notificationDeliveryFeedback != nil ? "Delivery notice" : "Commitment", isPresented: Binding(
-            get: { model.showMailResolutionReceipt || model.commitmentNotificationFeedback != nil || model.notificationDeliveryFeedback != nil },
+        .alert(model.mailNotificationReceipt?.title ?? (model.notificationDeliveryFeedback != nil ? "Delivery notice" : "Commitment"), isPresented: Binding(
+            get: { model.mailNotificationReceipt != nil || model.commitmentNotificationFeedback != nil || model.notificationDeliveryFeedback != nil },
             set: {
                 if !$0 {
-                    model.showMailResolutionReceipt = false
+                    model.mailNotificationReceipt = nil
                     model.commitmentNotificationFeedback = nil
                     model.notificationDeliveryFeedback = nil
                 }
@@ -261,7 +261,7 @@ struct RootView: View {
         )) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(model.showMailResolutionReceipt ? "The resolution for this notification was recorded." : model.notificationDeliveryFeedback ?? model.commitmentNotificationFeedback ?? "")
+            Text(model.mailNotificationReceipt?.message ?? model.notificationDeliveryFeedback ?? model.commitmentNotificationFeedback ?? "")
         }
         .onReceive(NotificationManager.shared.$pendingDestination.compactMap { $0 }) { destination in
             Task {
@@ -290,10 +290,29 @@ struct RootView: View {
                 )
             case .chats: WorkspaceView(area: .chats)
             case .today: TodayView().id(model.activityConnectionVersion)
-            case .activity: ActivityView()
+            case .activity:
+                if let target = model.notificationCall {
+                    CallDetailView(callID: target.callID, notificationCheckin: target)
+                        .id(target.callID + ":" + target.checkinID + ":" + String(target.revision))
+                } else if let status = model.notificationActivity {
+                    List {
+                        LabeledContent("Status", value: status.status.replacingOccurrences(of: "_", with: " ").capitalized)
+                        if !status.progress.isEmpty { Text(status.progress) }
+                        Button("View all activity") { model.present(.activity) }
+                    }
+                    .navigationTitle("Task activity")
+                    .assistantSubmenuChrome()
+                } else {
+                    ActivityView()
+                }
             case .goals: GoalsView()
             case .approvals: ApprovalsView()
-            case .cards: CardsView()
+            case .cards:
+                if let card = model.notificationSavedCard {
+                    NotificationSavedCardView(card: card)
+                } else {
+                    CardsView()
+                }
             case .memory: MemoryView()
             case .people: PeopleView()
             case .documents: WorkspaceView(area: .documents)
@@ -395,6 +414,28 @@ private struct ActivityCrownPlacement: ViewModifier {
             content
                 .padding(.top, islandTopInset)
         }
+    }
+}
+
+private struct NotificationSavedCardView: View {
+    @Environment(AppModel.self) private var model
+    let card: SavedCardRecord
+
+    var body: some View {
+        ScrollView {
+            if let parsed = MessageResponseCard(part: card.messagePart) {
+                SavedResponseCard(card: parsed, refresh: { id, revision in
+                    await model.refreshSavedCard(id: id, revisionId: revision)
+                }) {
+                    if await model.dismissCard(card) { model.present(.cards) }
+                }
+                .padding(16)
+            } else {
+                ContentUnavailableView("Card unavailable", systemImage: "rectangle.stack")
+            }
+        }
+        .navigationTitle("Card")
+        .assistantSubmenuChrome()
     }
 }
 

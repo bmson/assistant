@@ -18,6 +18,7 @@ import type {
   InvitationResponseCheckpoint,
   NewEmailIngest,
   PreparedEmailScore,
+  PulseMailNotificationDecision,
   PulseMailResolutionTarget,
   Records,
   RecoverableDirectIngest,
@@ -68,6 +69,7 @@ import {
   prepareInvitationObservation,
   prepareRenewalSignal,
   prepareSchoolDeadline,
+  pulseMailNotificationWakeAt,
   pulseMailResolutionSource,
   readEmailReplyBinding,
   safeEmailObserverErrorCode,
@@ -3584,7 +3586,11 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
     });
   }
 
-  async resolvePulseMailObligation(target: PulseMailResolutionTarget, now: Date) {
+  async resolvePulseMailObligation(
+    target: PulseMailResolutionTarget,
+    now: Date,
+    decision: PulseMailNotificationDecision = 'resolve',
+  ) {
     if (target.agentId !== this.agentId) return null;
     return this.store.db.runTransaction(async (tx) => {
       await this.assertOperationalInTransaction(tx);
@@ -3602,7 +3608,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
       )
         return null;
       const message = decodeRecord<Records['messages']>(snapshot.data());
-      const card = savedPulseMailResolution(message, target);
+      const card = savedPulseMailResolution(message, target, decision);
       if (!card) return null;
       if (card.receipt) return card.receipt;
       if (
@@ -3611,14 +3617,15 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
           {
             channelMessageId: card.channelMessageId,
             expectedVersion: target.expectedVersion,
-            decision: 'resolve',
+            decision,
+            ...(decision === 'snooze' ? { snoozedUntil: pulseMailNotificationWakeAt(now) } : {}),
             now,
           },
           card.source,
         ))
       )
         return null;
-      const result = card.resolve(now);
+      const result = card.decide(now);
       tx.update(messageRef, encodeRecord({ parts: result.parts }));
       return result.receipt;
     });

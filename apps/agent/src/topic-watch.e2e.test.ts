@@ -624,13 +624,31 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
     const senderProviderId = randomUUID();
     await inbound(senderProviderId, 'Office hours', 'An ordinary sender announcement.');
     expect(notifyOwner).toHaveBeenCalledTimes(2);
-    expect(notifyOwner.mock.calls[1]?.[0].savedMessageTarget).toBeUndefined();
-    expect(JSON.parse(pushes[1] ?? '{}')).toMatchObject({ route: 'chat', agentId });
-    expect(JSON.parse(pushes[1] ?? '{}')).not.toHaveProperty('messageId');
-    expect((await chat.listMessages(agentId, opened.conversationId))?.messages).toEqual(
+    const senderTarget = notifyOwner.mock.calls[1]?.[0].savedMessageTarget;
+    expect(senderTarget).toMatchObject({
+      kind: 'topic-watch',
+      agentId,
+      conversationId: opened.conversationId,
+    });
+    if (!senderTarget) throw new Error('Missing committed sender watch target');
+    expect(JSON.parse(pushes[1] ?? '{}')).toMatchObject({
+      route: 'chat',
+      agentId,
+      conversationId: opened.conversationId,
+      messageId: senderTarget.messageId,
+      messageKind: 'topic-watch',
+    });
+    const senderView = await getChatConversationView(chat, opened.conversationId, {
+      savedMessageTarget: senderTarget,
+    });
+    expect(senderView?.notificationMessageId).toBe(senderTarget.messageId);
+    expect(senderView?.messages).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          channelMessageId: `watch-fire:${senderWatch.id}:${senderProviderId}`,
+          id: senderTarget.messageId,
+          metadata: expect.objectContaining({
+            channelMessageId: `watch-fire:${senderWatch.id}:${senderProviderId}`,
+          }),
         }),
       ]),
     );

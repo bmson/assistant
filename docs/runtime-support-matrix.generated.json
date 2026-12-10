@@ -199,7 +199,7 @@
     },
     "apps/web/app/api/mobile/v1/cards/route.ts": {
       "methods": ["GET"],
-      "sha256": "e4bf887053d1cff239686b863ff3b53116975d5bb54eae34f7ee1392aec72e35"
+      "sha256": "d11eb4c264fd80b6e469fd0614e17269c5e2e3fd0c62439c15365a6aef82e1f4"
     },
     "apps/web/app/api/mobile/v1/chat/cancel/route.ts": {
       "methods": ["POST"],
@@ -295,7 +295,7 @@
     },
     "apps/web/app/api/mobile/v1/email-obligations/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "e72c251a774fa06a5d74df9ca299c860b850f6efa74f3b59a9466f263b6cc8c4"
+      "sha256": "0434368c0fa625c2fc817d7519998cc8e063b4b58f38d82ccfa5409b6a09eb2f"
     },
     "apps/web/app/api/mobile/v1/goals/[id]/route.ts": {
       "methods": ["GET", "PATCH", "POST"],
