@@ -9,6 +9,7 @@ import type {
 import {
   eligibleEmailExtraction,
   emailIngestReadable,
+  isPingSuppression,
   type MailAdmissionStage,
   mailExtractionWindowState,
   PENDING_MAIL_ADMISSION_STAGES,
@@ -271,7 +272,7 @@ export function firestorePulsePhoneHoldClaims(store: InstallationStore): ReadPul
           : [
               ...new Set(
                 rows
-                  .filter((row) => row.reason === 'quiet-hours' || row.reason === 'daily-cap')
+                  .filter((row) => isPingSuppression(row.reason))
                   .map((row) => row.pulseMomentId)
                   .filter((id): id is string => typeof id === 'string' && id.length > 0),
               ),

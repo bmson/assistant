@@ -184,9 +184,13 @@ export default async function TasksPage({
                 occurrences in the last 24 hours.
               </p>
               <p className="mt-1 text-sm text-muted">
-                {pulseDeliveries.delivered} {pulseDeliveries.delivered === 1 ? 'card' : 'cards'}{' '}
-                with a saved Chat notice in the last 24 hours.
+                {`${pulseDeliveries.delivered} ${pulseDeliveries.delivered === 1 ? 'saved Chat delivery' : 'saved Chat deliveries'} in the last 24 hours.`}
               </p>
+              {proactivePublications?.scheduledCoverageUnavailable ? (
+                <p className="mt-1 text-sm text-muted">
+                  Scheduled publication counts are unavailable.
+                </p>
+              ) : null}
               {pulseDeliveries.recordOnly > 0 ? (
                 <p className="mt-1 text-sm text-muted">
                   {pulseDeliveries.recordOnly} additional{' '}
@@ -194,6 +198,11 @@ export default async function TasksPage({
                   notice.
                 </p>
               ) : null}
+              <p className="mt-1 text-sm text-muted">
+                These per-kind counts show verified production and in-app delivery. Whole
+                publications and their individual cards have separate kinds. A record without a
+                matching notice has unverified delivery.
+              </p>
               {pulseDeliveries.byKind.length > 0 ? (
                 <ul className="mt-3 grid gap-1 text-sm text-strong sm:grid-cols-2">
                   {pulseDeliveries.byKind.map(({ label, delivered, recordOnly }) => (
@@ -238,6 +247,23 @@ export default async function TasksPage({
               <p className="mt-1 text-sm text-muted">Phone alert hold counts are unavailable.</p>
             )}
           </section>
+          {pulsePhoneHolds?.unlinked?.length ? (
+            <section
+              aria-labelledby="unlinked-phone-holds"
+              className="mt-4 border-t border-edge pt-4"
+            >
+              <h3 id="unlinked-phone-holds" className="font-semibold text-strong">
+                Policy receipts without a linked moment
+              </h3>
+              <ul className="mt-1 text-sm text-muted">
+                {pulsePhoneHolds.unlinked.map(({ label, count }) => (
+                  <li key={label}>
+                    {label} · {count}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
         </section>
       ) : null}
       {showPulseActivity ? (
@@ -252,7 +278,7 @@ export default async function TasksPage({
             <>
               <p className="mt-1 text-sm text-muted">
                 Cards delivered in the last 24 hours. Unrated cards are included in eligible
-                deliveries. Older deliveries without a card rating link have unknown eligibility.
+                deliveries. Only linked Upcoming events and Bills due cards have rating coverage.
               </p>
               <div className="mt-3 overflow-x-auto">
                 <table className="w-full text-left text-sm tabular-nums">

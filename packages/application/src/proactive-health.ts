@@ -24,7 +24,12 @@ import type {
   ReadPulseDeliveryClaims,
   ReadPulsePhoneHoldClaims,
 } from '@assistant/persistence';
-import { isPulseCardVerdict, isPulseRatingKind, pulseRatingKinds } from '@assistant/persistence';
+import {
+  isPingSuppression,
+  isPulseCardVerdict,
+  isPulseRatingKind,
+  pulseRatingKinds,
+} from '@assistant/persistence';
 
 /**
  * "Is the assistant actually able to notice anything?" as a view model.
@@ -111,6 +116,7 @@ const pulseDeliveryLabels = {
   'calendar-cancelled': 'Calendar cancellations',
   'calendar-moved': 'Calendar moves',
   'calendar-declined': 'Declined calendar events',
+  'watchdog-outage': 'Watchdog outage',
   other: 'Other Pulse deliveries',
 } as const;
 
@@ -148,8 +154,13 @@ export async function pulseDeliveriesView(
       counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
     }
 
+    const unlinked = Object.entries(phoneHoldLabels).flatMap(([reason, label]) => {
+      const count = rows.filter((row) => row.moment === null && row.reason === reason).length;
+      return count ? [{ label, count }] : [];
+    });
     return {
       total: kindsByKey.size,
+      ...(unlinked.length ? { unlinked } : {}),
       byKind: Object.entries(pulseDeliveryLabels).flatMap(([kind, label]) => {
         const count = counts.get(kind);
         return count === undefined ? [] : [{ label, count }];
@@ -166,6 +177,7 @@ export function postgresPulseDeliveriesView(db: Db, agentId: string, asOf: Date)
 
 const phoneHoldLabels = {
   'quiet-hours': 'Quiet hours',
+  'sleep-window': 'Sleep window',
   'daily-cap': 'Daily alert limit',
 } as const;
 
@@ -175,6 +187,7 @@ export async function pulsePhoneHoldsView(
   asOf: Date,
 ): Promise<{
   total: number;
+  unlinked?: { label: string; count: number }[];
   byKind: { label: string; reasons: { label: string; count: number }[] }[];
 } | null> {
   try {
@@ -188,9 +201,7 @@ export async function pulsePhoneHoldsView(
 
     const kindsByKey = new Map<string, string>();
     const counts = new Map<string, Record<keyof typeof phoneHoldLabels, number>>();
-    const holds = rows.filter(
-      (row) => row.moment && (row.reason === 'quiet-hours' || row.reason === 'daily-cap'),
-    );
+    const holds = rows.filter((row) => row.moment && isPingSuppression(row.reason));
     if (
       holds.some(
         ({ createdAt, moment }) =>
@@ -208,7 +219,7 @@ export async function pulsePhoneHoldsView(
         left.id.localeCompare(right.id, 'en'),
     );
     for (const { moment, reason } of holds) {
-      if (!moment || (reason !== 'quiet-hours' && reason !== 'daily-cap')) continue;
+      if (!moment || !isPingSuppression(reason)) continue;
       const existing = kindsByKey.get(moment.momentKey);
       if (existing !== undefined) {
         if (existing !== moment.kind) return null;
@@ -216,12 +227,17 @@ export async function pulsePhoneHoldsView(
       }
       kindsByKey.set(moment.momentKey, moment.kind);
       const kind = Object.hasOwn(pulseDeliveryLabels, moment.kind) ? moment.kind : 'other';
-      const byReason = counts.get(kind) ?? { 'quiet-hours': 0, 'daily-cap': 0 };
+      const byReason = counts.get(kind) ?? { 'quiet-hours': 0, 'sleep-window': 0, 'daily-cap': 0 };
       byReason[reason]++;
       counts.set(kind, byReason);
     }
+    const unlinked = Object.entries(phoneHoldLabels).flatMap(([reason, label]) => {
+      const count = rows.filter((row) => row.moment === null && row.reason === reason).length;
+      return count ? [{ label, count }] : [];
+    });
     return {
       total: kindsByKey.size,
+      ...(unlinked.length ? { unlinked } : {}),
       byKind: Object.entries(pulseDeliveryLabels).flatMap(([kind, label]) => {
         const byReason = counts.get(kind);
         if (!byReason) return [];
