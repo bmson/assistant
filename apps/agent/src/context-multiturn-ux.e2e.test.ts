@@ -1126,7 +1126,13 @@ describe.each(['postgres', 'firestore'] as const)(
         });
         for (const receipt of readReceipts) {
           const persistedReceipt = persistedEvidence.find((row) => row.id === receipt.toolCallId);
-          expect(persistedReceipt).toMatchObject({
+          // Adapter readback can expose a Date or its JSON string for the same instant.
+          expect(
+            persistedReceipt && {
+              ...persistedReceipt,
+              result: normalizeExpectedDurableJson(persistedReceipt.result),
+            },
+          ).toMatchObject({
             id: receipt.toolCallId,
             toolName: receipt.toolName,
             status: 'succeeded',
@@ -2243,12 +2249,20 @@ describe.each(['postgres', 'firestore'] as const)(
 
         const events = [
           {
+            eventId: 'workshop-1',
+            calendarId: 'primary',
+            summary: 'Planning workshop',
+            location: 'Maple Room',
+            start: '2026-10-08T09:00:00Z',
+            end: '2026-10-08T10:00:00Z',
+          },
+          {
             eventId: 'dentist-1',
             calendarId: 'primary',
             summary: 'Dentist appointment',
             location: 'West Clinic',
-            start: '2026-10-08T09:00:00Z',
-            end: '2026-10-08T10:00:00Z',
+            start: '2026-10-08T11:00:00Z',
+            end: '2026-10-08T12:00:00Z',
           },
           {
             eventId: 'interview-1',
@@ -2269,17 +2283,23 @@ describe.each(['postgres', 'firestore'] as const)(
         const swappedCalendar = await publishToolResult({
           ...calendarTool,
           draft:
-            'Dentist appointment is Thursday at 3:00 PM at West Clinic. Interview is Thursday at 9:00 AM at North Hall.',
+            'Planning workshop is Thursday at 3:00 PM at Maple Room. Interview is Thursday at 9:00 AM at North Hall. Dentist appointment is Thursday at 11:00 AM at West Clinic.',
         });
         expect(swappedCalendar).toContain('9:00 AM – 10:00 AM');
-        expect(swappedCalendar).toContain('Dentist appointment');
-        expect(swappedCalendar).toContain('West Clinic');
+        expect(swappedCalendar).toContain('Planning workshop');
+        expect(swappedCalendar).toContain('Maple Room');
+        expect(swappedCalendar).not.toContain('Dentist appointment');
+        expect(swappedCalendar).not.toContain('West Clinic');
         expect(publishedAgendaItems()).toEqual(
           expect.arrayContaining([
             expect.objectContaining({
-              title: 'Dentist appointment',
+              title: 'Planning workshop',
               time: '9:00 AM – 10:00 AM',
-              location: 'West Clinic',
+              location: 'Maple Room',
+            }),
+            expect.objectContaining({
+              title: 'Busy',
+              time: '11:00 AM – 12:00 PM',
             }),
             expect.objectContaining({
               title: 'Interview',
@@ -2288,15 +2308,17 @@ describe.each(['postgres', 'firestore'] as const)(
             }),
           ]),
         );
-        expect(swappedCalendar).not.toContain('Dentist appointment is Thursday at 3:00 PM');
+        expect(swappedCalendar).not.toContain('Planning workshop is Thursday at 3:00 PM');
 
         const correctCalendar = await publishToolResult({
           ...calendarTool,
           draft:
-            'Dentist appointment is Thursday at 9:00 AM at West Clinic. Interview is Thursday at 3:00 PM at North Hall.',
+            'Planning workshop is Thursday at 9:00 AM at Maple Room. Interview is Thursday at 3:00 PM at North Hall. Dentist appointment is Thursday at 11:00 AM at West Clinic.',
         });
         expect(correctCalendar).toContain('9:00 AM – 10:00 AM');
         expect(correctCalendar).toContain('3:00 PM – 4:00 PM');
+        expect(correctCalendar).not.toContain('Dentist appointment');
+        expect(correctCalendar).not.toContain('West Clinic');
 
         const wrongCalendarOperation = await publishToolResult({
           requestText: 'Add a dentist appointment October 8, 2026 at 3:00 PM at West Clinic.',

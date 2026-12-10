@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { resetConfigForTest } from '@assistant/config';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GET } from '@/app/api/mobile/v1/today/route';
-import { getDb, getFirestoreInstallationStore, getPhoneCalendarPorts } from './server';
+import { createIsolatedTestDatabase } from '../../../scripts/isolated-test-database.fixture.js';
+import { getFirestoreInstallationStore, getPhoneCalendarPorts } from './server';
 
 const calendar = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock('@/auth', () => ({ isAuthed: async () => false }));
@@ -30,6 +31,7 @@ describe.each(['postgres', 'firestore'] as const)('signed-in Today on %s', (driv
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     resetConfigForTest();
   });
 
@@ -62,17 +64,11 @@ describe.each(['postgres', 'firestore'] as const)('signed-in Today on %s', (driv
         occasions,
       } = await import('@assistant/db');
       const { eq } = await import('drizzle-orm');
-      const db = driver === 'postgres' ? getDb() : null;
+      const isolated = driver === 'postgres' ? await createIsolatedTestDatabase() : null;
+      const db = isolated?.db ?? null;
+      if (db) vi.stubGlobal('__assistantDb', db);
       const store = driver === 'firestore' ? getFirestoreInstallationStore() : null;
       const ownerId = db ? await assertPostgresInstallationOwner(db) : fixtureOwner;
-      const previousZone = db
-        ? (
-            await db
-              .select({ timezone: agents.timezone })
-              .from(agents)
-              .where(eq(agents.id, ownerId))
-          )[0]?.timezone
-        : undefined;
       const person = { id: randomUUID(), name: 'Alex Rivera', trust: 'known' };
       const hidden = { id: randomUUID(), name: 'Synthetic contact', trust: 'known' };
       const conversation = { id: randomUUID(), agentId: ownerId, channel: 'chat', metadata: {} };
@@ -209,7 +205,7 @@ describe.each(['postgres', 'firestore'] as const)('signed-in Today on %s', (driv
           },
           new Date(),
         );
-        expect(enabledShare.ok).toBe(true);
+        expect(enabledShare.ok, JSON.stringify(enabledShare)).toBe(true);
         expect(
           (
             await phone.apply(
@@ -334,20 +330,7 @@ describe.each(['postgres', 'firestore'] as const)('signed-in Today on %s', (driv
         }
       } finally {
         vi.useRealTimers();
-        if (db) {
-          await db.delete(commitments).where(eq(commitments.conversationId, conversation.id));
-          await db.delete(conversations).where(eq(conversations.id, conversation.id));
-          const { inArray } = await import('drizzle-orm');
-          await db.delete(occasions).where(
-            inArray(
-              occasions.id,
-              saved.map(({ id }) => id),
-            ),
-          );
-          await db.delete(contacts).where(inArray(contacts.id, [person.id, hidden.id]));
-          if (previousZone)
-            await db.update(agents).set({ timezone: previousZone }).where(eq(agents.id, ownerId));
-        }
+        await isolated?.close();
         if (store) {
           await store.db.recursiveDelete(store.root);
           await store.db.terminate();

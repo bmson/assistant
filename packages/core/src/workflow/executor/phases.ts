@@ -16,6 +16,7 @@ import {
   hasEveningCommitmentCheck,
   ownerLocalDay,
   SAVED_NEWS_SEARCH,
+  sensitiveDisclosure,
   type ToolCallEffectOutcome,
 } from '@assistant/persistence';
 import type { ModelMessage } from 'ai';
@@ -44,6 +45,7 @@ import {
 } from '../artifact-intent.js';
 import { bookingDisclosureForRead, bookingModelWindow } from '../booking-disclosure.js';
 import { readPostgresEveningDeliveries } from '../briefing.js';
+import { calendarDisclosureForRead, calendarDisclosureWindow } from '../calendar-disclosure.js';
 import type {
   ChecklistCancellationResumeProjection,
   ChecklistCorrectionResumeProjection,
@@ -69,6 +71,7 @@ import {
 } from '../owner-intent.js';
 import { PLANNER_VERSION, PlanningUnavailableError, planTask } from '../planner.js';
 import { detectPersonalReadRequest } from '../read-intent.js';
+import { sensitiveAnswerWindow } from '../sensitive-answer.js';
 import {
   budgetResumeAt,
   isMissionSessionTask,
@@ -300,8 +303,10 @@ export async function preparePlanningRecall(rc: RunContext): Promise<boolean> {
           ? 'The owner explicitly asked about an earlier situation-pack decision, but that private decision lookup was unavailable. Do not invent or guess the remembered choice; state the lookup limitation briefly.'
           : 'The owner explicitly asked about an earlier situation-pack decision, and no matching confirmed choice was found in the active packs. This does not prove the owner never stated it; answer from the current conversation or ask one focused question.'
         : undefined;
+    const privacy = sensitiveDisclosure(text);
     const situationEvidence = situationLookupNotice ?? '';
-    state.recall = layered.sources.length > 0 ? layered.sources : undefined;
+    const sources = layered.sources.filter((source) => privacy.text(source.label) === source.label);
+    state.recall = sources.length > 0 ? sources : undefined;
     const status =
       layered.historyFailed && (!graphEnabled || layered.graphFailed) ? 'unavailable' : 'complete';
     state.plannerState = {
@@ -1483,19 +1488,27 @@ function latestOwnerRequestText(window: ModelMessage[]): string {
 export async function runPlanPhase(rc: RunContext): Promise<ExecuteResult | { plan: Plan | null }> {
   const { deps, db, router, task, agent, state, window, dispatcher, artifactIntent } = rc;
   const ownerText = rc.ctx.ownerIntent?.ownerAuthoredText ?? '';
-  const modelWindow = () =>
-    task.type === 'chat_turn' &&
-    task.trust === 'owner' &&
-    rc.ctx.ownerIntent?.separation !== 'unknown' &&
-    bookingDisclosureForRead(
-      ownerText,
-      rc.resolvedReadIntent,
-      rc.ctx.ownerIntent && rc.resolvedReadIntent?.kind !== 'personal'
-        ? detectPersonalReadRequest(ownerAuthoredWindow(window, rc.ctx.ownerIntent))
-        : undefined,
+  const modelWindow = () => {
+    if (
+      task.type !== 'chat_turn' ||
+      task.trust !== 'owner' ||
+      rc.ctx.ownerIntent?.separation === 'unknown'
     )
-      ? bookingModelWindow(window, ownerText)
-      : window;
+      return window;
+    const resolved = rc.resolvedReadIntent;
+    const read =
+      resolved?.kind === 'personal'
+        ? resolved.personal
+        : rc.ctx.ownerIntent
+          ? detectPersonalReadRequest(ownerAuthoredWindow(window, rc.ctx.ownerIntent))
+          : undefined;
+    if (bookingDisclosureForRead(ownerText, resolved, read))
+      return bookingModelWindow(window, ownerText);
+    const disclosure =
+      resolved?.kind === 'combined' ? undefined : calendarDisclosureForRead(read, ownerText);
+    const projected = sensitiveAnswerWindow(window, sensitiveDisclosure(ownerText));
+    return disclosure ? calendarDisclosureWindow(projected, disclosure) : projected;
+  };
   const lease = task;
   if (isMissionSessionTask(task) && !missionSessionInstruction(task)) {
     const text = `Mission session ${missionSessionId(task)} has no saved instruction, so I stopped before doing work. Review the mission and wake it again with a clear next step.`;
