@@ -175,6 +175,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
   const calendarReader: NonNullable<ExecutorDeps['calendarReader']> = async ({
     timeMin,
     timeMax,
+    calendarIds,
     agentId,
   }) => {
     const client = calendarReadClient();
@@ -186,7 +187,12 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
         : undefined;
     const res = await listEventsInWindow(
       client,
-      { timeMin, timeMax, maxResults: 50 },
+      {
+        timeMin,
+        timeMax,
+        maxResults: 50,
+        ...(calendarIds ? { calendarIds, calendarIdsOnly: true } : {}),
+      },
       {
         ownerEmail: deps.config.OWNER_EMAIL,
         botEmail: deps.config.ASSISTANT_EMAIL,

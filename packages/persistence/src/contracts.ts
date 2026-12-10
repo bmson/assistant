@@ -171,6 +171,8 @@ export interface AppendMessageInput {
   parts: unknown[];
   text: string;
   channelMessageId?: string;
+  /** Actual write instant sampled by a transactional notice producer. */
+  createdAt?: Date;
   weeklyCareFences?: import('./weekly-care-plan.js').WeeklyCarePlanFence[];
   /** Present only for dashboard notification append; checked inside the message transaction. */
   notificationOutboxFence?: import('./generated-cards.js').NotificationOutboxAppendFence;
