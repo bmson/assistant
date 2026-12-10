@@ -65,6 +65,7 @@ export {
   pushDeviceKey,
 } from './curiosity-identity.js';
 export * from './delivery-notice.js';
+export * from './derived-health.js';
 export * from './device-tokens.js';
 export * from './dispatch.js';
 export * from './document-catalog.js';

@@ -21,7 +21,7 @@ private struct FixtureArguments {
         let scenes = ["approvals", "email-review", "email-compose", "email-talk", "email-compose-rewrite", "email-talk-rewrite", "email-ambiguous", "email-ambiguous-rewrite", "email-recipient", "proactive", "pulse-mail", "household-calendar", "calendar-recovery", "calendar-race",
                       "noticing-healthy", "noticing-attention", "noticing-unavailable", "noticing-cap", "school-rhythm", "school-rhythm-screen",
                       "phone-health", "phone-health-late", "phone-health-window-only", "phone-health-render-settings",
-                      "phone-health-render-early", "phone-health-render-late", "commitments", "reschedule", "reschedule-reopen"]
+                      "phone-health-render-early", "phone-health-render-late", "commitments", "reschedule", "reschedule-reopen", "derived-health", "derived-health-replay"]
         guard let scene = values["--fixture-case"], scenes.contains(scene),
               let theme = values["--fixture-theme"], ["light", "dark"].contains(theme),
               let text = values["--fixture-text-size"], ["default", "AX1", "AX5"].contains(text),
@@ -68,6 +68,7 @@ private struct FixtureRoot: View {
         if rewriteEmail { return "Email Robin and rewrite this, This is a test." }
         return "Email Robin and say, This is a test."
     }
+    private var showsHealth: Bool { arguments.scene.hasPrefix("derived-health") }
     private var showsSchool: Bool { arguments.scene.hasPrefix("school-rhythm") }
     private var showsCalendar: Bool { arguments.scene == "household-calendar" || showsSchool }
 
@@ -157,6 +158,8 @@ private struct FixtureRoot: View {
                 } else if arguments.scene == "school-rhythm-screen", let model {
                     NavigationStack { SchoolRhythmEditor(childId: "fixture-child") }
                         .environment(model)
+                } else if showsHealth, let model {
+                    NavigationStack { DerivedHealthView().environment(model) }
                 } else if showsCalendar, let model {
                     NavigationStack { GoogleCalendarConnectionView() }
                         .environment(model)
@@ -326,7 +329,8 @@ private struct FixtureRoot: View {
                     schoolRhythm: showsSchool,
                     phoneHealth: isPhoneHealth,
                     noticing: try noticingResponse(),
-                    dailyCapScenario: arguments.scene == "noticing-cap"
+                    dailyCapScenario: arguments.scene == "noticing-cap",
+                    derivedHealth: showsHealth
                 )
             }
             if arguments.scene == "commitments" {
@@ -364,7 +368,7 @@ private struct FixtureRoot: View {
             configuration.urlCredentialStorage = nil; configuration.httpShouldSetCookies = false
             configuration.timeoutIntervalForRequest = 3; configuration.timeoutIntervalForResource = 3
             let session = URLSession(configuration: configuration); self.session = session
-            let client = APIClient(configuration: .init(baseURL: URL(string: "https://fixture.invalid")!, token: "synthetic-only"), session: session)
+            let client = APIClient(configuration: .init(baseURL: URL(string: "https://fixture.invalid")!, token: showsHealth ? "asd1_synthetic-g2-device" : "synthetic-only"), session: session)
             let model = AppModel(apiClient: client, defaults: store,
                 storeConnectionToken: { _ in }, enqueueAutomaticSpeech: { _ in },
                 scheduleLocalNotification: { _, _, _, _, _, _ in false },
@@ -379,7 +383,7 @@ private struct FixtureRoot: View {
                 guard model.composerDraftScope != nil, model.canAdmitOrdinarySend, registrations == 1 else {
                     throw APIError.invalidResponse
                 }
-            } else if showsCalendar || isPhoneHealth || arguments.scene == "noticing-cap" {
+            } else if showsCalendar || showsHealth || isPhoneHealth || arguments.scene == "noticing-cap" {
                 await model.refreshAll(reportFailure: false)
                 guard model.bootstrap?.identity.id == "synthetic-owner" else { throw APIError.invalidResponse }
             } else {
@@ -407,10 +411,48 @@ private struct FixtureRoot: View {
                 }
                 phoneHealth = settings
             }
+            if arguments.scene == "derived-health-replay" {
+                try await replayDerivedHealth(using: model)
+            }
             guard FixtureTransport.state.violations == 0 else { throw APIError.invalidResponse }
             self.model = model
             ready = true
         } catch { failed = true }
+    }
+
+    @MainActor private func replayDerivedHealth(using model: AppModel) async throws {
+        func steps(_ read: DerivedHealthRead) throws -> DerivedHealthRead.Kind {
+            guard let item = read.kinds.first(where: { $0.kind == .steps }) else {
+                throw APIError.invalidResponse
+            }
+            return item
+        }
+
+        let initial = try await model.readDerivedHealth()
+        guard initial.kinds.count == 3, initial.kinds.allSatisfy({ !$0.enabled && $0.latest == nil }) else {
+            throw APIError.invalidResponse
+        }
+        let grant = initial.command(kind: .steps, enabled: true, operation: UUID().uuidString.lowercased(), cancelling: nil)
+        let enabled = try await model.changeDerivedHealth(grant)
+        let allowed = try steps(enabled.readback)
+        guard let receipt = enabled.receipt, receipt.operationId == grant.operationId,
+              allowed.operationId == receipt.operationId, allowed.revision == receipt.revision,
+              allowed.enabled, allowed.latest == nil,
+              enabled.readback.kinds.filter({ $0.enabled }).map(\.kind) == [.steps],
+              let sample = enabled.readback.sample(for: allowed) else { throw APIError.invalidResponse }
+
+        try await model.uploadDerivedHealth(sample)
+        let confirmed = try await model.readDerivedHealth()
+        guard try steps(confirmed).latest?.summary.count == 0 else { throw APIError.invalidResponse }
+        let revoke = confirmed.command(kind: .steps, enabled: false, operation: UUID().uuidString.lowercased(), cancelling: nil)
+        let removed = try await model.changeDerivedHealth(revoke)
+        let withheld = try steps(removed.readback)
+        guard let removal = removed.receipt, removal.operationId == revoke.operationId,
+              withheld.operationId == removal.operationId, withheld.revision == removal.revision,
+              !withheld.enabled, withheld.latest == nil, FixtureTransport.state.violations == 0 else {
+            throw APIError.invalidResponse
+        }
+        FileHandle.standardOutput.write(Data("G2 native fixture passed: off, consent receipt, unavailable, measured zero, withdrawal receipt, withheld.\n".utf8))
     }
 
     private func noticingResponse() throws -> Data? {

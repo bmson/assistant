@@ -159,3 +159,44 @@ final class HouseholdCalendarUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["fixture.transport.violations"].label, "0")
     }
 }
+
+
+@MainActor
+final class DerivedHealthUITests: XCTestCase {
+    func testPairedOwnerConfirmsSendsZeroAndWithdraws() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchArguments = ["--fixture-case", "derived-health", "--fixture-theme", "light",
+                               "--fixture-text-size", "default", "--fixture-nonce", UUID().uuidString]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["fixture.ready"].waitForExistence(timeout: 12))
+        let steps = app.staticTexts["health-status-steps"]
+        func expectStatus(_ label: String) {
+            let predicate = NSPredicate(format: "exists == true AND label == %@", label)
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: steps)],
+                                         timeout: 7), .completed)
+        }
+        expectStatus("Off")
+        let optIn = app.buttons["Share Steps"]
+        if !optIn.isHittable { app.swipeUp() }
+        optIn.tap()
+        let dialog = app.alerts.firstMatch
+        XCTAssertTrue(dialog.waitForExistence(timeout: 5))
+        dialog.buttons["Cancel"].tap()
+        expectStatus("Off")
+        optIn.tap()
+        dialog.buttons["Share"].tap()
+        expectStatus("No summary available")
+        let send = app.buttons["Send sample"]
+        if !send.isHittable { app.swipeUp() }
+        send.tap()
+        XCTAssertTrue(app.staticTexts["0 steps"].waitForExistence(timeout: 7))
+        let stop = app.buttons["Stop sharing"]
+        if !stop.isHittable { app.swipeUp() }
+        stop.tap()
+        expectStatus("Off")
+        XCTAssertFalse(app.staticTexts["0 steps"].exists)
+        XCTAssertEqual(app.staticTexts["fixture.transport.violations"].label, "0")
+    }
+}

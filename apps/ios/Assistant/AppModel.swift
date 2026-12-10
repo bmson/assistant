@@ -888,6 +888,45 @@ final class AppModel {
     }
 #endif
 
+#if DEBUG
+    var canPreviewDerivedHealth: Bool {
+        client?.configuration.token.hasPrefix("asd1_") == true && bootstrap?.identity.id != nil
+    }
+
+    func readDerivedHealth() async throws -> DerivedHealthRead {
+        guard let client, let owner = bootstrap?.identity.id, canPreviewDerivedHealth else { throw APIError.unauthorized }
+        let version = connectionVersion
+        let result = try await client.readDerivedHealth()
+        guard connectionIsCurrent(client, version: version), bootstrap?.identity.id == owner, result.ownerId == owner else {
+            throw APIError.invalidResponse
+        }
+        return result
+    }
+
+    func changeDerivedHealth(_ command: DerivedHealthConsent) async throws -> (
+        receipt: DerivedHealthConsentReceipt?, readback: DerivedHealthRead
+    ) {
+        guard let client, bootstrap?.identity.id == command.ownerId, canPreviewDerivedHealth else { throw APIError.unauthorized }
+        let version = connectionVersion
+        // The response can be lost after commit. Verify with a fresh read and
+        // let the screen correlate the exact operation rather than retrying.
+        let receipt = try? await client.changeDerivedHealth(command)
+        guard connectionIsCurrent(client, version: version), bootstrap?.identity.id == command.ownerId else {
+            throw APIError.invalidResponse
+        }
+        return (receipt, try await readDerivedHealth())
+    }
+
+    func uploadDerivedHealth(_ command: DerivedHealthUpload) async throws {
+        guard let client, bootstrap?.identity.id == command.ownerId, canPreviewDerivedHealth else { throw APIError.unauthorized }
+        let version = connectionVersion
+        try await client.uploadDerivedHealth(command)
+        guard connectionIsCurrent(client, version: version), bootstrap?.identity.id == command.ownerId else {
+            throw APIError.invalidResponse
+        }
+    }
+#endif
+
     private func connectionIsCurrent(_ client: APIClient, version: Int) -> Bool {
         !Task.isCancelled && connectionIdentityIsCurrent(client, version: version)
     }

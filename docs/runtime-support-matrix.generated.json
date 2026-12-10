@@ -2,11 +2,11 @@
   "format": 1,
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
-    "packages/config/src/index.ts": "a057213eb37848f66217ba2ce5468efa4346d0a1b5143f6f418529e4eb0a66c7",
+    "packages/config/src/index.ts": "eda78319a9b3a6b4293df0cfd07d747aadb87f2b344b92a70633209b098db344",
     "apps/agent/src/deps.ts": "48a1e599c0486f4312c7455b5eff665c8dda9cf0c642d8fd34551d0af9ae4930",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "7943c263cdef13df5e75f63f31393310c6c4cb540e7cf2be3a904b81136f1882",
-    "apps/web/proxy.ts": "19352b5ae4a901c185e8c91af53c0c7db95e3ad5d9fa8d4b8a919af4363e88be",
+    "apps/web/lib/server.ts": "d4b8a74dffe3fcbb691e14de4364cfa13a7530abfe6739c76935522af7022679",
+    "apps/web/proxy.ts": "9118744738fac857fe460d8d5b4a1f1d71217ebc9f11a7e3283f5c774b94753b",
     "packages/db/drizzle/meta/_journal.json": "89d02000bec1d8b1e15ca9bd16748af2291f2af90ef5820d63bce1d374aff434",
     "infra/gcp/release-contracts.json": "5726030513595468bda31652a04bcdfc6af46427eda1e29b2ba7fb29db1539d5"
   },
@@ -75,7 +75,7 @@
     }
   },
   "agentWebSchemaCompatible": true,
-  "webApiRouteCount": 139,
+  "webApiRouteCount": 140,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {
       "methods": ["GET"],
@@ -268,6 +268,10 @@
     "apps/web/app/api/mobile/v1/costs/route.ts": {
       "methods": ["PATCH"],
       "sha256": "0058b1c941da18b6bb54835dcdda4e80a58acc8b003517f8f36ab9ef066dea89"
+    },
+    "apps/web/app/api/mobile/v1/derived-health/route.ts": {
+      "methods": ["GET", "POST", "PUT"],
+      "sha256": "4ad0de3b5513c887d07d3dbe7e851569bce3920b25de53e5014b9df82d5a4f29"
     },
     "apps/web/app/api/mobile/v1/devices/route.ts": {
       "methods": ["POST"],

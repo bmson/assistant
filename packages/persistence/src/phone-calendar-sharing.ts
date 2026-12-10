@@ -189,7 +189,7 @@ function civilParts(timeZone: string, instant: Date) {
       .map((part) => [part.type, Number(part.value)]),
   );
 }
-function civilMidnight(date: string, timeZone: string): number {
+export function civilMidnight(date: string, timeZone: string): number {
   const target = Date.parse(`${date}T00:00:00Z`);
   let guess = target;
   for (let i = 0; i < 5; i++) {
