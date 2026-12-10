@@ -5259,6 +5259,13 @@ function namedWatchCancellationReply(
       unsupported: [],
     };
   }
+  if (value.cancelled === false && value.reason === 'not_found') {
+    return {
+      text: 'I couldn’t find an active watch matching that name.',
+      blocked: false,
+      unsupported: [],
+    };
+  }
   if (value.cancelled === false && value.reason === 'ambiguous' && Array.isArray(value.matches)) {
     const choices = value.matches.slice(0, 5).flatMap((option) => {
       const match = record(option);

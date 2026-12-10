@@ -425,7 +425,7 @@ export function registerWatchTools(
     {
       name: 'watch.cancel',
       description:
-        'Cancel one active watch (inbox or web) so it stops notifying. For a named owner request use query with the owner’s phrase. It is resolved against the saved active watches; ambiguous names make no change. Otherwise use its watch ID. Only an active watch can be cancelled; an already-expired, exhausted, or cancelled watch is reported as-is.',
+        'Cancel one active watch (inbox or web) so it stops notifying. A plain request to delete a named watch cancels it and retains the cancelled record. For a named owner request use query with the owner’s phrase. It is resolved against the saved active watches; ambiguous names make no change. Otherwise use its watch ID. Only an active watch can be cancelled; an already-expired, exhausted, or cancelled watch is reported as-is.',
       inputSchema: cancelSchema,
       risk: 'autonomous',
       acceptsUntrustedInput: false,

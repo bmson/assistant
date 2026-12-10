@@ -390,13 +390,19 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
     expect(ambiguous.published).toContain('Which watch should I cancel?');
     expect(await read()).toEqual(beforeAmbiguous);
 
-    const stopped = await turn('Cancel the library book sale watch.', cancel(topic), true);
+    const missingWatch = await turn('Delete the library hours watch.', cancel('library hours'));
+    expect(missingWatch.ledger[0]?.result).toMatchObject({ cancelled: false, reason: 'not_found' });
+    expect(missingWatch.published).toBe('I couldn’t find an active watch matching that name.');
+    expect(await read()).toEqual(beforeAmbiguous);
+    const stopped = await turn('Delete the library book sale watch.', cancel(topic), true);
     expect(stopped.ledger[0]?.result).toMatchObject({
       watchId: saved.id,
       cancelled: true,
       status: 'cancelled',
     });
-    expect(stopped.published).toContain(saved.id);
+    expect(stopped.published).toBe(
+      `I cancelled the “library book sale” watch. Watch ID ${saved.id}.`,
+    );
     const cancelledRow = (await read()).find((row) => row.id === saved.id);
     expect(cancelledRow).toMatchObject({ id: saved.id, status: 'cancelled', fireCount: 1 });
     const fresh = await turn('Which watches do I have?', list);
@@ -768,6 +774,7 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
         active,
         firstNotice,
         ambiguous,
+        missingWatch,
         stopped,
         cancelledRow,
         fresh,
