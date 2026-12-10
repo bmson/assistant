@@ -1,6 +1,6 @@
 # B2 dedicated on-call rota
 
-This local, default-off preview reads primary and secondary duty and shift times from one dedicated Google calendar. The owner must be the calendar's data owner on the connected personal Google account. The primary calendar, ordinary Work calendars and calendars already assigned other purposes are ineligible. Work keeps its existing free/busy behavior. The rota is excluded from ordinary Agenda and household event details.
+This default-off option reads primary and secondary duty and shift times from one dedicated Google calendar. The owner must be the calendar's data owner on the connected personal Google account. The primary calendar, ordinary Work calendars and calendars already assigned other purposes are ineligible. Work keeps its existing free/busy behavior. The rota is excluded from ordinary Agenda and household event details.
 
 ## Prepare a supported source
 
@@ -50,7 +50,23 @@ For local development or tests, enable `GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED` an
 
 The private weekly reader binds a result to the owner, personal account subject, OAuth connection, saved revision, exact calendar ID, requested period and expiry. It reads only role metadata, status, occurrence identity and start/end fields on that calendar. Before consuming a receipt, recheck it against the source. A cancellation or other changed occurrence invalidates the old result. The Sunday review checks the same permission revision at commit. The phone check and the weekly review consume the same reader. Verification uses synthetic provider responses and both local stores.
 
-The saved purpose fits the existing choice record in PostgreSQL and Firestore. A strict predecessor leaves the record intact, excludes the rota, and refuses replacement writes while it is present. Portable restore retains the choice but invalidates its active confirmation. Reconfirm on the restored installation before reading. The preview stays unavailable in production. Keep the attribution capability enabled when clearing a saved choice with the newer picker. Clear the grant on the compatible build before returning to older clients or restore tooling.
+## Self-hosted opt-in
+
+Use compatible web, agent and iPhone builds. Before enabling the installed option, qualify the serving and rollback readers and rehearse backup and restore against disposable data on the installation’s storage driver. Verify a saved rota and the ordinary choices on the same account and record after reopening. Verify that the rollback procedure removes rota access and preserves the ordinary choices. Use the [extended-purpose compatibility procedure](README.md#engineering-handoff--2026-11-19) as the starting point. Its confirmation covers different purposes.
+
+Set these values in both the web and agent process environments after qualifying the rota:
+
+```dotenv
+GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED=true
+GOOGLE_ON_CALL_ROTA_PREVIEW_ENABLED=true
+GOOGLE_ON_CALL_ROTA_COMPATIBILITY_CONFIRMED=true
+```
+
+The phone needs a connected personal Google account. Keep both enablement and confirmation off until the serving and rollback path is qualified. New selections and duty reads are disabled during write pause or restore rehearsal. Turning off the rota flag stops selection and reading. With attribution and the compatible phone still available, a saved selection can be cleared even when the rota flag is off.
+
+The saved purpose fits the existing choice record in PostgreSQL and Firestore. A strict predecessor leaves the record intact, excludes the rota, and refuses replacement writes while it is present. Clear the grant on the compatible build and verify the rota is off before starting older readers or restore tooling. OAuth token refresh and ordinary work free/busy are separate from this whole-installation rollback procedure. Portable restore retains the choice for review and invalidates its active confirmation. Keep rota disabled during raw restore, clear any restored active choice on the compatible build, then have the owner explicitly reconfirm the exact source.
+
+[Household sharing](g4-household-consent.md) uses a separate G4 consent and recovery profile. The rota flags do not enable that profile or grant access to another adult’s calendars. When the sharing profile is available, the picker shows the calendar and visibility for each use and refreshes that status when reopened or brought to the foreground.
 
 The ordinary Sunday review reads the selected rota for its owner-local week.
 Secondary duty is informational. For primary duty, overlapping confirmed owner

@@ -12,6 +12,8 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
         private var householdCalendar = false
         private var choices: [String: String] = [:]
         private var revision: String?
+        private var sharingScenario = false
+        private var sharingReads = 0
         private var rotaScenario = false
         private var rotaReads = 0
         private var schoolScenario = false
@@ -29,13 +31,19 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
             (id: "holidays", name: "Holiday calendar", purpose: "holidays", title: "Local holiday")
         ]
 
-        func install(_ value: Data, householdCalendar: Bool, schoolRhythm: Bool, householdRota: Bool, noticing: Data?) {
+        func install(_ value: Data, householdCalendar: Bool, schoolRhythm: Bool, householdRota: Bool, householdSharing: Bool, noticing: Data?) {
             lock.withLock {
                 data = value
                 self.householdCalendar = householdCalendar
                 self.noticing = noticing
+                sharingScenario = householdSharing
+                sharingReads = 0
                 rotaScenario = householdRota
                 schoolScenario = schoolRhythm
+                if householdSharing {
+                    choices = ["family": "household", "work": "work_free_busy", "other": "ignore"]
+                    revision = UUID().uuidString.lowercased()
+                }
                 if householdRota {
                     choices = ["family": "household", "work": "work_free_busy", "other": "ignore", "school": "school"]
                     revision = UUID().uuidString.lowercased()
@@ -98,6 +106,8 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
                     account: .init(subject: "synthetic-personal", email: "personal@example.test"),
                     capabilities: .init(calendarRead: true), flow: nil, connectionId: connectionId
                 ))
+            case ("GET", calendarRoot + "/household") where url.query == "sharing=1":
+                return householdSharing()
             case ("GET", calendarRoot + "/household") where url.query == nil:
                 return householdSetup()
             case ("GET", calendarRoot + "/household") where rotaScenario && url.query?.hasPrefix("onCall=1&") == true:
@@ -196,14 +206,33 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
             return body
         }
 
+        private func householdSharing() -> Data? {
+            guard sharingScenario else { return Data("{}".utf8) }
+            sharingReads += 1
+            let off = ["state": "off"]
+            let unavailable = ["state": "unavailable"]
+            let status: [String: Any]
+            switch sharingReads {
+            case 1:
+                status = [
+                    "state": "busy", "calendar": "School runs",
+                    "agenda": ["state": "titles", "calendar": "Weekend plans"], "briefing": off,
+                ]
+            case 2: status = ["state": "busy", "calendar": "School runs", "agenda": off, "briefing": off]
+            case 3: status = unavailable
+            default: status = ["state": "off", "agenda": off, "briefing": off]
+            }
+            return try? JSONSerialization.data(withJSONObject: ["participantSharing": status])
+        }
+
         private func householdSetup() -> Data? {
             var sources = detailSources.map { ($0.id, $0.name, true) } + [
                 ("work", "Work", false), ("other", "Other", false)
             ]
-            if rotaScenario { sources += [("rota", "Duty rota", true), ("rota-copy", "Duty rota", true)] }
+            if rotaScenario { sources += [("rota", "Duty rota", true), ("rota-copy", "Duty rota", false)] }
             let calendars: [[String: Any]] = sources.map { id, name, details in
                 ["id": id, "name": name, "canShowDetails": details, "canShowBusy": true,
-                 "canSelectOnCall": rotaScenario && (id == "rota" || id == "rota-copy"),
+                 "canSelectOnCall": rotaScenario && id == "rota",
                  "purpose": choices[id] as Any? ?? NSNull()]
             }
             var setup: [String: Any] = [

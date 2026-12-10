@@ -212,7 +212,11 @@ struct GoogleHouseholdCalendarSetup: Decodable, Sendable {
         struct UseStatus: Decodable, Sendable {
             let state: String
             let calendar: String?
-            var label: String { ParticipantSharing.label(state) }
+            var readback: String {
+                let label = ParticipantSharing.label(state)
+                guard state == "busy" || state == "titles", let calendar else { return label }
+                return "\(calendar) · \(label)"
+            }
         }
 
         let state: String
@@ -220,7 +224,8 @@ struct GoogleHouseholdCalendarSetup: Decodable, Sendable {
         let agenda: UseStatus?
         let briefing: UseStatus?
 
-        var label: String { Self.label(state) }
+        static let unavailable = Self(state: "unavailable", calendar: nil, agenda: nil, briefing: nil)
+        var settings: UseStatus { .init(state: state, calendar: calendar) }
 
         private static func label(_ state: String) -> String {
             switch state {

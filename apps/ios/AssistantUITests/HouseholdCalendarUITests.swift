@@ -89,6 +89,143 @@ final class HouseholdCalendarUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["fixture.transport.violations"].label, "0")
     }
 
+    func testParticipantSharingRefreshPreservesDraft() {
+        continueAfterFailure = false
+        executionTimeAllowance = 180
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchArguments = ["--fixture-case", "household-sharing", "--fixture-theme", "light",
+                               "--fixture-text-size", "default", "--fixture-nonce", UUID().uuidString]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["fixture.ready"].waitForExistence(timeout: 12))
+
+        func reveal(_ element: XCUIElement, upwards: Bool = true) {
+            for _ in 0..<6 {
+                if element.isHittable { return }
+                if upwards { app.swipeUp() } else { app.swipeDown() }
+            }
+            XCTAssertTrue(element.isHittable, element.description)
+        }
+        func returnToPicker() {
+            XCUIDevice.shared.press(.home)
+            XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5)
+                          || app.state == .runningBackgroundSuspended)
+            app.activate()
+        }
+
+        func expectOffCount(_ count: Int) {
+            let off = app.staticTexts.matching(identifier: "Off")
+            let expected = XCTNSPredicateExpectation(
+                predicate: NSPredicate { _, _ in off.count == count }, object: nil
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [expected], timeout: 8), .completed)
+        }
+
+        let household = app.buttons["Household calendar"]
+        reveal(household)
+        household.tap()
+        let settings = app.staticTexts["School runs · Busy times only"]
+        let agenda = app.staticTexts["Weekend plans · Titles and times"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        XCTAssertTrue(agenda.exists)
+        XCTAssertTrue(app.staticTexts["Off"].exists)
+
+        let schoolPicker = app.buttons["household-calendar-source-school"]
+        reveal(schoolPicker)
+        schoolPicker.tap()
+        app.buttons["School"].firstMatch.tap()
+        let save = app.buttons["Save choices"]
+        reveal(save)
+        XCTAssertTrue(save.isEnabled)
+
+        returnToPicker()
+        reveal(settings, upwards: false)
+        expectOffCount(2)
+        XCTAssertFalse(agenda.exists)
+        reveal(save)
+        XCTAssertTrue(save.isEnabled, "Refreshing permissions must preserve pending picker edits")
+
+        returnToPicker()
+        reveal(app.staticTexts["Couldn’t check sharing"], upwards: false)
+        XCTAssertFalse(settings.exists)
+        reveal(save)
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        let remaining = app.staticTexts["household-calendar-remaining"]
+        reveal(remaining, upwards: false)
+        let saved = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", "2 calendars still need a choice"),
+            object: remaining
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 6), .completed)
+
+        app.navigationBars["Household calendar"].buttons.firstMatch.tap()
+        reveal(household)
+        household.tap()
+        reveal(app.staticTexts["Off"].firstMatch)
+        expectOffCount(3)
+        reveal(remaining)
+        XCTAssertEqual(remaining.label, "2 calendars still need a choice")
+        XCTAssertEqual(app.staticTexts["fixture.transport.violations"].label, "0")
+    }
+
+    func testOnlyOwnedRotaCanBeDisclosedConfirmedAndCleared() {
+        continueAfterFailure = false
+        executionTimeAllowance = 180
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchArguments = ["--fixture-case", "household-rota", "--fixture-theme", "light",
+                               "--fixture-text-size", "default", "--fixture-nonce", UUID().uuidString]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["fixture.ready"].waitForExistence(timeout: 12))
+
+        func reveal(_ element: XCUIElement) {
+            for _ in 0..<8 where !element.isHittable { app.swipeUp() }
+            XCTAssertTrue(element.isHittable, element.description)
+        }
+
+        let household = app.buttons["Household calendar"]
+        reveal(household)
+        household.tap()
+        let choose = app.buttons["Choose rota calendar"]
+        let selected = app.staticTexts["household-on-call-source"]
+        let clear = app.buttons["Clear rota access"]
+
+        func selectOwnedSource() {
+            reveal(choose)
+            choose.tap()
+            XCTAssertFalse(app.buttons["Duty rota · rota-copy"].exists)
+            app.buttons["Duty rota · rota"].tap()
+            XCTAssertTrue(app.staticTexts.containing(
+                NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@",
+                            "Duty rota (rota)", "personal@example.test")
+            ).firstMatch.waitForExistence(timeout: 5))
+        }
+
+        selectOwnedSource()
+        app.buttons["Cancel"].tap()
+        XCTAssertFalse(clear.exists)
+        selectOwnedSource()
+        app.buttons["Allow rota access"].tap()
+        reveal(clear)
+
+        app.navigationBars["Household calendar"].buttons.firstMatch.tap()
+        reveal(household)
+        household.tap()
+        reveal(clear)
+        XCTAssertTrue(selected.exists || app.staticTexts["Duty rota · rota"].exists)
+        clear.tap()
+        reveal(choose)
+        XCTAssertFalse(clear.exists)
+
+        app.navigationBars["Household calendar"].buttons.firstMatch.tap()
+        reveal(household)
+        household.tap()
+        reveal(choose)
+        XCTAssertFalse(clear.exists)
+        XCTAssertEqual(app.staticTexts["fixture.transport.violations"].label, "0")
+    }
+
     func testSchoolSettingsSaveReopenAndClear() {
         continueAfterFailure = false
         executionTimeAllowance = 180
