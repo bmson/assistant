@@ -4040,6 +4040,43 @@ describe('groundReadDraft', () => {
 });
 
 describe('production home audit regressions', () => {
+  it.each(['I cannot set reminders.', 'I can’t set reminders.'])(
+    'drops the trailing blanket denial when the owner only asked for advice: %s',
+    (denial) => {
+      const draft = `Send it by Friday. ${denial}`;
+      const admittedMutationText = 'When should I send a gift?';
+      expect(
+        enforceResponseContract(draft, [], { admittedMutationText, reminderToolAvailable: true }),
+      ).toMatchObject({ text: 'Send it by Friday.', blocked: false });
+      expect(
+        enforceResponseContract(draft, [], { admittedMutationText, reminderToolAvailable: false }),
+      ).toMatchObject({ text: draft, blocked: false });
+      expect(enforceResponseContract(draft, [], { reminderToolAvailable: true })).toMatchObject({
+        text: draft,
+        blocked: false,
+      });
+      expect(
+        enforceResponseContract(draft, [], {
+          admittedMutationText: 'When should I send a gift, and remind me about it?',
+          reminderToolAvailable: true,
+        }),
+      ).toMatchObject({ text: draft, blocked: false });
+    },
+  );
+
+  it('preserves a scoped reminder limitation and an existing receipt check', () => {
+    const opts = {
+      admittedMutationText: 'When should I send a gift?',
+      reminderToolAvailable: true,
+    };
+    const text = 'Send it by Friday. I cannot set reminders tied to that event finishing.';
+    expect(enforceResponseContract(text, [], opts)).toMatchObject({ text, blocked: false });
+    expect(enforceResponseContract('I scheduled the reminder.', [], opts)).toMatchObject({
+      blocked: true,
+      unsupported: ['reminder_create'],
+    });
+  });
+
   it.each([
     [
       'I scheduled the “Dentist appointment” reminder for 10 AM.',

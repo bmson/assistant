@@ -2,7 +2,7 @@
   "format": 1,
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
-    "packages/config/src/index.ts": "6366c5857ed72528ccbbb648e13c3a56bc77c97f153538f941dcd6d8fd702f0f",
+    "packages/config/src/index.ts": "7e2c36c1fa68e7e60b04e780795e351a6dfb7bb5a103c9b022bf0d2ea55fa8cc",
     "apps/agent/src/deps.ts": "ee340612a0cb71085ada4ece49ab88b4b1f4e06613662b6e22db1bc7276117e4",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
     "apps/web/lib/server.ts": "09f33d8e82b90f07eb8dcb5cd910ea81cd2a81281d85911421ba0088de6d8487",
