@@ -14,6 +14,75 @@ final class MobileControlsUITests: XCTestCase {
     private let sourceFact = "The phone calendar was not checked. These synthetic facts are not evidence of live calendar coverage."
     private let actionSummary = "Read both original listings before deciding."
 
+    func testDictatedEmailWordingChoices() throws {
+        continueAfterFailure = false
+        executionTimeAllowance = 180
+        deadline = ContinuousClock.now.advanced(by: .seconds(180))
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        let runs = [
+            ("email-compose", "Send original", "approved"),
+            ("email-compose-rewrite", "Send original", "approved This is a test."),
+            ("email-talk-rewrite", "Send rewrite", "approved This is a quick check."),
+            ("email-talk", "Deny", "denied")
+        ]
+        for (scene, choice, outcome) in runs {
+            try launch(app, fixture: scene)
+            if scene.hasPrefix("email-compose") {
+                app.buttons["Send message"].tap()
+            }
+            try waitForEmailReceipt("pending", count: 1, in: app)
+            let entry = scene.hasPrefix("email-talk") ? "Review decision" : "Open approvals"
+            let open = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", entry)).firstMatch
+            XCTAssertTrue(open.waitForExistence(timeout: try waitBudget()))
+            open.tap()
+            let message = app.staticTexts["Message, This is a test."].firstMatch
+            XCTAssertTrue(message.waitForExistence(timeout: try waitBudget()))
+            if scene.hasSuffix("-rewrite") {
+                XCTAssertTrue(app.staticTexts["Proposed rewrite, This is a quick check."].firstMatch.exists)
+                XCTAssertTrue(app.staticTexts["Removed, test"].firstMatch.exists)
+                XCTAssertTrue(app.staticTexts["Added, quick·check"].firstMatch.exists)
+            }
+            XCTAssertFalse(app.buttons["Edit request"].exists)
+            XCTAssertFalse(app.staticTexts["_emailBodyReview"].exists)
+            try capture(app, scene + "-approval")
+            let action = app.buttons.matching(NSPredicate(format: "label == %@", choice)).firstMatch
+            try revealTogether([action], surface: app, app: app, fullyVisible: false)
+            action.tap()
+            let confirm = app.buttons.matching(NSPredicate(format: "label == %@", choice + "?")).firstMatch
+            XCTAssertTrue(confirm.waitForExistence(timeout: try waitBudget()))
+            XCTAssertEqual(app.staticTexts["fixture.email.receipt"].label, "Chat requests 1 · Email pending")
+            confirm.tap()
+            try waitForEmailReceipt(outcome, count: 1, in: app)
+            app.terminate()
+        }
+    }
+
+    func testDictatedEmailCancellationDoesNotSubmit() throws {
+        executionTimeAllowance = 60
+        deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        try launch(app, fixture: "email-ambiguous-rewrite")
+        let send = app.buttons["Send message"]
+        send.tap()
+        let cancel = app.buttons["Cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: try waitBudget()))
+        XCTAssertTrue(app.buttons["Review rewrite"].exists)
+        try capture(app, "email-before-cancel")
+        cancel.tap()
+        try waitForEmailReceipt("unsubmitted", count: 0, in: app)
+        XCTAssertFalse(app.buttons["Send original"].exists)
+    }
+
+    private func waitForEmailReceipt(_ state: String, count: Int, in app: XCUIApplication) throws {
+        let receipt = app.staticTexts["fixture.email.receipt"]
+        let predicate = NSPredicate(format: "label == %@", "Chat requests \(count) · Email \(state)")
+        let reached = XCTNSPredicateExpectation(predicate: predicate, object: receipt)
+        try require(XCTWaiter.wait(for: [reached], timeout: waitBudget()) == .completed,
+                    "Email fixture did not reach \(state)", app)
+    }
+
     func testNoticingShowsOverallHealthFromTheServer() throws {
         executionTimeAllowance = 120
         deadline = ContinuousClock.now.advanced(by: .seconds(120))
@@ -34,6 +103,88 @@ final class MobileControlsUITests: XCTestCase {
             try capture(app, scene)
             app.terminate()
         }
+    }
+
+    func testNoticingSavesAndReopensTheDailyAlertLimit() throws {
+        continueAfterFailure = false
+        executionTimeAllowance = 100
+        deadline = ContinuousClock.now.advanced(by: .seconds(100))
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        try launch(app, fixture: "noticing-cap")
+
+        let noticing = app.buttons["Noticing"]
+        let field = app.textFields["assistant.noticing.dailyAlertLimit"]
+        let save = app.buttons["Save daily alert limit"]
+        let remove = app.buttons["Remove limit"]
+        let reads = app.staticTexts["fixture.daily-cap.reads"]
+        func expectRead(_ count: String) throws {
+            let predicate = NSPredicate(format: "exists == true AND label == %@", count)
+            let expectation = XCTNSPredicateExpectation(predicate: predicate, object: reads)
+            try require(XCTWaiter.wait(for: [expectation], timeout: waitBudget()) == .completed,
+                        "Opening Noticing did not fetch the saved limit", app)
+        }
+        func reveal(_ item: XCUIElement, scrollingBack: Bool = false) throws {
+            for _ in 0..<4 {
+                if item.isHittable { return }
+                if scrollingBack {
+                    app.swipeDown(velocity: .slow)
+                } else {
+                    app.swipeUp(velocity: .slow)
+                }
+            }
+            try require(item.isHittable, "Daily alert limit control is unavailable", app)
+        }
+        func open() throws {
+            try require(noticing.waitForExistence(timeout: waitBudget()), "Noticing link unavailable", app)
+            noticing.tap()
+            try require(field.waitForExistence(timeout: waitBudget()), "Daily alert limit did not load", app)
+            try reveal(field)
+        }
+        func close() { app.navigationBars["Noticing"].buttons.firstMatch.tap() }
+        func text(_ label: String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
+        }
+        func expectFeedback(_ label: String) throws {
+            let feedback = text(label)
+            try require(feedback.waitForExistence(timeout: waitBudget()),
+                        "Daily alert limit did not report \(label)", app)
+            try reveal(feedback)
+        }
+
+        try open()
+        try expectRead("1")
+        try require(text("Routine alerts paused").exists, "The saved legacy zero must display as paused", app)
+        field.tap()
+        field.typeText("4")
+        let done = app.buttons["Done"].firstMatch
+        if done.isHittable { done.tap() }
+        try reveal(save)
+        save.tap()
+        try expectFeedback("The server rejected the change")
+        try require(field.value as? String == "4", "Rejection must keep the draft", app)
+        try require(text("Routine alerts paused").exists, "Rejection must preserve the saved legacy limit", app)
+        try capture(app, "daily-cap-rejected-draft")
+        try reveal(save, scrollingBack: true)
+        save.tap()
+        try expectFeedback("Daily alert limit saved.")
+
+        close()
+        try open()
+        try expectRead("2")
+        try require(field.value as? String == "4" && text("Saved limit, 4").exists,
+                    "Reopening must show the saved cap", app)
+        try capture(app, "daily-cap-saved-and-reopened")
+        try reveal(remove)
+        remove.tap()
+        try expectFeedback("Daily alert limit removed.")
+        close()
+        try open()
+        try expectRead("3")
+        try require(text("No custom limit").exists && !remove.exists,
+                    "Reopening must show that the cap was removed", app)
+        try assertTransport(app)
+        try capture(app, "daily-cap-removed-and-reopened")
     }
 
     func testNativeControlsCapability() throws {
@@ -367,5 +518,97 @@ final class MobileControlsUITests: XCTestCase {
         add(tree)
         attachmentCount += 2
         try checkBudget()
+    }
+}
+
+@MainActor
+final class PhoneCalendarPublisherRecoveryUITests: XCTestCase {
+    func testCancelThenConfirmReplacement() throws {
+        let app = try launchCalendar("calendar-recovery")
+        defer { app.terminate() }
+        try openReplacement(app)
+        let cancel = app.buttons["Cancel"]
+        if cancel.exists, cancel.isHittable {
+            cancel.tap()
+        } else {
+            // iOS can anchor the confirmation to the replacement row as a popover.
+            // Tap above the anchored popover, as in the native acceptance run.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.46)).tap()
+        }
+        XCTAssertTrue(app.buttons["Replace and upload from this iPhone"].waitForNonExistence(timeout: 5))
+        try reveal(app.staticTexts["phone-calendar.coverage"], in: app, directionUp: false)
+        assertStale(app)
+        XCTAssertFalse(app.buttons["Sync now"].exists)
+        try reveal(app.buttons["Review and replace calendar sharing"], in: app)
+        app.buttons["Review and replace calendar sharing"].tap()
+        app.buttons["Replace and upload from this iPhone"].tap()
+
+        let coverage = app.staticTexts["phone-calendar.coverage"]
+        try reveal(coverage, in: app, directionUp: false)
+        let current = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label CONTAINS %@", "within the last 30 minutes"), object: coverage
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [current], timeout: 12), .completed)
+        XCTAssertTrue(app.buttons["Sync now"].exists)
+    }
+
+    func testConcurrentGenerationKeepsWarningAndBlocksPublication() throws {
+        let app = try launchCalendar("calendar-race")
+        defer { app.terminate() }
+        try openReplacement(app)
+        app.buttons["Replace and upload from this iPhone"].tap()
+
+        let changed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "changed on the server")).firstMatch
+        try reveal(changed, in: app, directionUp: false)
+        assertStale(app)
+        XCTAssertFalse(app.buttons["Sync now"].exists)
+    }
+
+    private func launchCalendar(_ scenario: String) throws -> XCUIApplication {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["B3_PUBLISHER_UI_FIXTURE"] == "1",
+                          "The disposable B3 loopback server is required")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--fixture-case", scenario, "--fixture-theme", "light",
+                               "--fixture-text-size", "default", "--fixture-nonce", UUID().uuidString]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["fixture.ready"].waitForExistence(timeout: 15))
+        let calendarSettings = app.buttons["iPhone calendars"]
+        try reveal(calendarSettings, in: app)
+        calendarSettings.tap()
+        return app
+    }
+
+    private func openReplacement(_ app: XCUIApplication) throws {
+        let review = app.buttons["Review replacement calendars"]
+        try reveal(review, in: app)
+        assertStale(app)
+        XCTAssertFalse(app.buttons["Sync now"].exists)
+        review.tap()
+        let wanted = app.switches["phone-calendar.selection.wanted"]
+        let withheld = app.switches["phone-calendar.selection.withheld"]
+        try reveal(wanted, in: app)
+        XCTAssertEqual(wanted.value as? String, "0")
+        wanted.tap()
+        try reveal(withheld, in: app)
+        XCTAssertEqual(withheld.value as? String, "0")
+        let replace = app.buttons["Review and replace calendar sharing"]
+        try reveal(replace, in: app)
+        replace.tap()
+        XCTAssertTrue(app.buttons["Replace and upload from this iPhone"].waitForExistence(timeout: 5))
+    }
+
+    private func assertStale(_ app: XCUIApplication) {
+        let coverage = app.staticTexts["phone-calendar.coverage"]
+        XCTAssertTrue(coverage.exists)
+        XCTAssertTrue(coverage.label.contains("older than 30 minutes"))
+    }
+
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication, directionUp: Bool = true) throws {
+        for _ in 0..<10 {
+            if element.exists && element.isHittable { return }
+            if directionUp { app.swipeUp() } else { app.swipeDown() }
+        }
+        XCTAssertTrue(element.exists && element.isHittable, "Expected visible element: \(element)")
     }
 }

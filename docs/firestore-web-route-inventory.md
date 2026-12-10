@@ -51,6 +51,10 @@ mobile routes.
 
 The [mobile route test](../apps/web/proxy.ios-routes.test.ts) resolves the URLs in the native client against the route handlers and exercises the Firestore proxy. Handler tests cover authentication, ownership and data access separately.
 
+iOS Today uses `GET /api/mobile/v1/today` for the signed-in owner's civil day.
+It reads selected Google Calendar coverage and explicitly shared iPhone snapshots,
+confirmed occasions, and dated open commitments. Each source reports its coverage.
+
 ## September 26 snapshot
 
 Reflects `apps/web` on the `claude/firestore-final-docs` branch (2026-09-26), which contains every port. It answers one question for every page, route handler, and Server Action: with `PERSISTENCE_DRIVER=firestore` and no `DATABASE_URL`, does it work without SQL? Production still runs on PostgreSQL; nothing here changes that composition.
@@ -83,7 +87,9 @@ Nothing is Degraded, Gated, or SQL. No web route reaches SQL in Firestore mode.
 
 ## Mobile API (`/api/mobile/v1`)
 
-Ready (82 handlers): `activity` GET/POST, `activity/[id]` POST, `activity/foreground` POST, `anomalies/[id]` POST, `approvals/[id]` POST, `bootstrap` GET, `cards` GET, `cards/[id]` POST, `chat` POST, `chat/status` GET, `chats` POST, `chats/[id]` GET/POST, `chats/[id]/messages/[messageId]` POST, `costs` PATCH, `devices` POST, `documents` GET/POST, `documents/[id]` GET/DELETE, `goals` GET/POST, `goals/[id]` GET/PATCH/POST, `imports` POST, `improvements/[id]` POST, `knowledge` GET/POST, `knowledge/[id]` GET/PATCH, `knowledge/cleanup` GET/POST, `knowledge/graph` GET, `knowledge/relations/[id]` GET/POST/DELETE, `knowledge/sources/[id]` GET/PATCH/DELETE, `knowledge/workspace` GET, `live/scoreboard` GET, `location` POST, `mcp` GET/POST, `mcp/[id]` POST/DELETE, `memory` POST, `memory/[id]` PATCH/POST, `memory/commitments` GET/POST, `memory/export` GET, `memory/library` GET, `memory/occasions/[id]` POST/PATCH/DELETE, `memory/people` POST, `memory/people/[id]` GET/PATCH/POST/DELETE, `memory/people/[id]/occasions` POST, `memory/profile` GET/POST, `overview` GET, `packs` GET/POST, `people` GET, `people/[id]` GET, `settings` PATCH, `settings/policies/[id]` POST/DELETE, `settings/reminders/[id]` DELETE, `settings/schedules/[id]` POST, `skills` POST, `skills/[id]` PATCH/POST/DELETE, `suggestions/[id]` POST, `workspace` GET.
+Calendar background refresh uses `calendars` GET with `verifySnapshot=1` to confirm snapshot availability from the same consent and cache read. The response contains sharing metadata and an availability flag. Event data stays on the server.
+
+Ready (84 handlers): `activity` GET/POST, `activity/[id]` POST, `activity/foreground` POST, `anomalies/[id]` POST, `approvals/[id]` POST, `bootstrap` GET, `cards` GET, `cards/[id]` POST, `chat` POST, `chat/status` GET, `chats` POST, `chats/[id]` GET/POST, `chats/[id]/messages/[messageId]` POST, `costs` PATCH, `devices` POST, `documents` GET/POST, `documents/[id]` GET/DELETE, `goals` GET/POST, `goals/[id]` GET/PATCH/POST, `imports` POST, `improvements/[id]` POST, `knowledge` GET/POST, `knowledge/[id]` GET/PATCH, `knowledge/cleanup` GET/POST, `knowledge/graph` GET, `knowledge/relations/[id]` GET/POST/DELETE, `knowledge/sources/[id]` GET/PATCH/DELETE, `knowledge/workspace` GET, `live/scoreboard` GET, `location` POST, `mcp` GET/POST, `mcp/[id]` POST/DELETE, `memory` POST, `memory/[id]` PATCH/POST, `memory/commitments` GET/POST, `memory/export` GET, `memory/library` GET, `memory/occasions/[id]` POST/PATCH/DELETE, `memory/people` POST, `memory/people/[id]` GET/PATCH/POST/DELETE, `memory/people/[id]/contact-birthday` GET/POST, `memory/people/[id]/occasions` POST, `memory/profile` GET/POST, `overview` GET, `packs` GET/POST, `people` GET, `people/[id]` GET, `settings` PATCH, `settings/policies/[id]` POST/DELETE, `settings/reminders/[id]` DELETE, `settings/schedules/[id]` POST, `skills` POST, `skills/[id]` PATCH/POST/DELETE, `suggestions/[id]` POST, `workspace` GET.
 
 Handlers that were SQL, Gated, or Degraded in the 2026-09-23 snapshot, and what serves them now:
 
@@ -98,6 +104,7 @@ Handlers that were SQL, Gated, or Degraded in the 2026-09-23 snapshot, and what 
 | `improvements/[id]` POST                  | `FirestoreWorkspaceImprovementRepository.applyAction`; applying a `model_role` proposal swaps the role to enabled models in the same transaction, as PostgreSQL does |
 | `documents` POST, `documents/[id]` DELETE | `FirestoreDocumentCatalogRepository` and `FirestoreDocumentDeletionRepository`                                                                                       |
 | `live/scoreboard` GET                     | Now admitted by the proxy; reads only the agent timezone                                                                                                             |
+| `memory/people/[id]` GET (occasions)      | `view=occasions` returns confirmed saved dates for the selected person to the signed-in owner.                                                                       |
 
 `activity` POST and `activity/[id]` POST return 503 in Firestore mode only for an action name outside the supported set; PostgreSQL rejects the same input with 400.
 

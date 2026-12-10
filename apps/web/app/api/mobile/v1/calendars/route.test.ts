@@ -115,6 +115,23 @@ describe('mobile selected-calendar sharing protocol', () => {
       state: null,
     });
   });
+  it('verifies persisted snapshot availability without exposing the event payload', async () => {
+    const verify = () =>
+      GET(new Request('https://assistant.test/api/mobile/v1/calendars?verifySnapshot=1'));
+    expect(await (await verify()).json()).toMatchObject({ state: null, snapshotAvailable: false });
+    await POST(request('POST', consent));
+    const uploaded = await PUT(
+      request('PUT', { ownerId: 'owner-a', publisherId: 'phone-a', generation: 1, snapshot }),
+    );
+    expect(uploaded.status).toBe(200);
+    const read = await (await verify()).json();
+    expect(read).toMatchObject({ state: (await uploaded.json()).state, snapshotAvailable: true });
+    expect(JSON.stringify(read)).not.toContain('event-a');
+
+    await cache.cachePut(phoneCalendarCacheRecord('owner-a', null, now));
+    const absent = await (await verify()).json();
+    expect(absent).toMatchObject({ state: read.state, snapshotAvailable: false });
+  });
   it('requires explicit consent before snapshots and removes cached events on acknowledged revoke', async () => {
     const body = { ownerId: 'owner-a', publisherId: 'phone-a', generation: 1, snapshot };
     expect((await PUT(request('PUT', body))).status).toBe(409);

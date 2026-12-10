@@ -46,6 +46,12 @@ The managed health monitor checks the linked personal grant at minutes 15 and 45
 
 An explicit revocation preserves the account and makes the reconnect warning available on the phone within an hour on a healthy managed schedule. A temporary provider outage is shown as unavailable and retried on the next run. Noticing reads stored health. Denied consent preserves the warning. Successful same-account reconnect clears the active warning and retains the original Notifications message. Push delivery follows the existing health alert policy. Verify with both disposable stores before an authorized check on the owner's iPhone.
 
+### B3 · Calendar background refresh
+
+The iPhone calendar sharing screen offers a separate opt-in for background refresh. iOS chooses when to run it, so **Sync now** remains available. Reviewing or replacing the shared calendar selection clears the background opt-in so the new consent can be reviewed and enabled explicitly.
+
+Local acceptance covers registration and bounded rescheduling, a cold start with the saved calendar publisher, permission and consent checks, cancellation, and a server read that reconciles an uncertain upload. Calendar snapshot verification requires the paired server to support the authenticated readback. Owner evidence still needs an ordinary iOS background launch with the app unopened, the original post-cutover pairing investigation, and a daily canonical freshness series. Measure the share of eligible opted-in days with a confirmed capture strictly under 24 hours old at a fixed cutoff.
+
 ## C · Understanding
 
 | ID  | Spec                                                                                                                                                                                                                                                                     | Key code                                                                                                                 | Done when                                                                  |
