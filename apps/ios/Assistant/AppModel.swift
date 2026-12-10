@@ -128,6 +128,7 @@ struct ComposerDraftSaveObservation {
 enum AssistantRoute: String, Hashable, Identifiable, CaseIterable, Sendable {
     case chat
     case chats
+    case today
     case activity
     case goals
     case approvals
@@ -263,6 +264,7 @@ struct NotificationTurnSettlements {
 struct HeldTalkUtterance: Equatable {
     let scope: ComposerDraftScope
     let text: String
+    var confirmedEmail: ConfirmedEmailBody? = nil
 }
 
 struct NotificationMessageFocus: Equatable {
@@ -439,6 +441,7 @@ final class AppModel {
     private(set) var calendarDraftRestoreRevision = 0
     private(set) var isPreparingCalendarContext = false
     private(set) var heldTalkUtterances: [HeldTalkUtterance] = []
+    var emailRecipientReview: EmailConfirmationRequest?
     // Its session and recovery are read through composerDraftScope/helpers.
     // Keep this tracked even though the storage itself is private.
     private var conversationDrafts = ConversationDrafts()
@@ -562,6 +565,10 @@ final class AppModel {
     private let systemSurfaces: any AppSystemSurfaces
     private let serverKey = "assistant.server-url"
     private let configuredKey = "assistant.connection-configured"
+    private static let calendarBackgroundBindingKey = "assistant.phoneCalendarSharing.backgroundBinding"
+    private let calendarBackgroundRefresh: PhoneCalendarBackgroundRefresh?
+    private let readCalendarBackgroundToken: () -> String
+    private var calendarBackgroundBinding: PhoneCalendarBackgroundBinding?
     /// More → Assistant context owns this toggle; the model only reads it.
     static let shareLocationKey = "assistant.share-location"
     static let arrivalNudgesKey = "assistant.arrival-nudges"
@@ -591,6 +598,8 @@ final class AppModel {
         },
         systemSurfaces: (any AppSystemSurfaces)? = nil,
         phoneCalendarSharing: PhoneCalendarSharingCoordinator? = nil,
+        calendarBackgroundRefresh: PhoneCalendarBackgroundRefresh? = nil,
+        readCalendarBackgroundToken: @escaping () -> String = { KeychainStore.readToken() },
         memoryCorrections: NativeMemoryCorrectionConsumer? = nil,
         captureCurrentPlace: @escaping @MainActor () async -> (location: CLLocation, label: String)? = {
             await LocationManager.shared.captureCurrentPlace()
@@ -606,6 +615,11 @@ final class AppModel {
         self.memoryCorrections = memoryCorrections ?? NativeMemoryCorrectionConsumer(storage: nil)
         self.systemSurfaces = systemSurfaces ?? ProductionAppSystemSurfaces()
         self.phoneCalendarSharing = phoneCalendarSharing ?? PhoneCalendarSharingCoordinator()
+        self.calendarBackgroundRefresh = calendarBackgroundRefresh
+        self.readCalendarBackgroundToken = readCalendarBackgroundToken
+        if let data = defaults.data(forKey: Self.calendarBackgroundBindingKey) {
+            self.calendarBackgroundBinding = try? JSONDecoder().decode(PhoneCalendarBackgroundBinding.self, from: data)
+        }
         self.cardFormMobileSessionFactory = cardFormMobileSessionFactory
         self.storeConnectionToken = storeConnectionToken
         self.enqueueAutomaticSpeech = enqueueAutomaticSpeech
@@ -691,15 +705,28 @@ final class AppModel {
         return conversationDrafts.scope(conversationID: conversationId)
     }
 
+    func takeEmailRecipientReview(spoken: Bool) -> EmailConfirmationRequest? {
+        guard let review = emailRecipientReview, review.spoken == spoken,
+              review.scope == composerDraftScope else { return nil }
+        emailRecipientReview = nil
+        return review
+    }
+
     func heldTalkUtterance(in scope: ComposerDraftScope) -> String? {
-        heldTalkUtterances.first { $0.scope == scope }?.text
+        heldTalkSubmission(in: scope)?.text
+    }
+
+    func heldTalkSubmission(in scope: ComposerDraftScope) -> HeldTalkUtterance? {
+        heldTalkUtterances.first { $0.scope == scope }
     }
 
     @discardableResult
-    func holdTalkUtterance(_ text: String, in scope: ComposerDraftScope) -> Bool {
+    func holdTalkUtterance(_ text: String, in scope: ComposerDraftScope, confirmedEmail: ConfirmedEmailBody? = nil) -> Bool {
         guard composerDraftScope == scope, !text.isEmpty else { return false }
-        if let held = heldTalkUtterances.first(where: { $0.scope == scope }) { return held.text == text }
-        heldTalkUtterances.append(.init(scope: scope, text: text))
+        if let held = heldTalkSubmission(in: scope) {
+            return held.text == text && held.confirmedEmail == confirmedEmail
+        }
+        heldTalkUtterances.append(.init(scope: scope, text: text, confirmedEmail: confirmedEmail))
         return true
     }
 
@@ -2173,6 +2200,7 @@ final class AppModel {
     }
 
     private func resetConnectedState(preserveCardFormRecoveryFence: Bool = false) {
+        setPhoneCalendarBackgroundRefresh(false)
         memoryCorrections.retire()
         activityAttentionCount = nil
         phoneCalendarSyncRevision += 1
@@ -2278,6 +2306,7 @@ final class AppModel {
         cardFormStateRevision += 1
         conversationDrafts.reset()
         heldTalkUtterances = []
+        emailRecipientReview = nil
         composerRecoveryRevision += 1
         navigationPath = []
         dismissError()
@@ -2406,7 +2435,10 @@ final class AppModel {
         // Only a real backgrounding tears down work. `.inactive` is also the
         // app switcher and a pulled-down Control Center, and cancelling a live
         // turn for those would be worse than the problem being solved.
-        if phase == .background { didEnterBackground() }
+        if phase == .background {
+            didEnterBackground()
+            schedulePhoneCalendarBackgroundRefresh()
+        }
 
         let isNowActive = phase == .active
         guard isSceneActive != isNowActive else { return }
@@ -2501,21 +2533,26 @@ final class AppModel {
         Task.isCancelled || !phoneCalendarEventDebounceRevision.owns(eventRevision)
     }
 
-    func startPhoneCalendarSharing(with calendars: [SharedPhoneCalendar], replace: Bool = false) async {
+    func startPhoneCalendarSharing(
+        with calendars: [SharedPhoneCalendar], replacement: PhoneCalendarReplacementBaseline? = nil
+    ) async {
         guard let client, let ownerID = bootstrap?.identity.id else {
             phoneCalendarSharing.cancelInFlightBinding()
             return
         }
+        setPhoneCalendarBackgroundRefresh(false)
         if !phoneCalendarSharing.isOwnerVerified {
             await phoneCalendarSharing.refresh(client: client, expectedOwnerID: ownerID, publishIfEnabled: false)
         }
         await phoneCalendarSharing.enable(
             client: client, expectedOwnerID: ownerID,
-            command: replace ? "replace" : "enable", selectedCalendars: calendars
+            command: replacement == nil ? "enable" : "replace", selectedCalendars: calendars,
+            replacementBaseline: replacement
         )
     }
 
     func stopPhoneCalendarSharing() async {
+        setPhoneCalendarBackgroundRefresh(false)
         guard let client, let ownerID = bootstrap?.identity.id else {
             phoneCalendarSharing.cancelInFlightBinding()
             return
@@ -2524,6 +2561,57 @@ final class AppModel {
             await phoneCalendarSharing.refresh(client: client, expectedOwnerID: ownerID, publishIfEnabled: false)
         }
         await phoneCalendarSharing.disable(client: client, expectedOwnerID: ownerID)
+    }
+
+    var phoneCalendarBackgroundRefreshEnabled: Bool { calendarBackgroundBinding != nil }
+
+    var canEnablePhoneCalendarBackgroundRefresh: Bool {
+        guard calendarBackgroundRefresh != nil, let client, let ownerID = bootstrap?.identity.id,
+              let binding = phoneCalendarSharing.backgroundBinding(client: client, ownerID: ownerID) else { return false }
+        return backgroundCalendarClient(for: binding) != nil
+    }
+
+    func setPhoneCalendarBackgroundRefresh(_ enabled: Bool) {
+        guard enabled else {
+            calendarBackgroundBinding = nil
+            defaults.removeObject(forKey: Self.calendarBackgroundBindingKey)
+            calendarBackgroundRefresh?.cancel()
+            return
+        }
+        guard calendarBackgroundRefresh != nil, let client, let ownerID = bootstrap?.identity.id,
+              let binding = phoneCalendarSharing.backgroundBinding(client: client, ownerID: ownerID),
+              backgroundCalendarClient(for: binding) != nil,
+              let data = try? JSONEncoder().encode(binding) else { return }
+        defaults.set(data, forKey: Self.calendarBackgroundBindingKey)
+        calendarBackgroundBinding = binding
+        schedulePhoneCalendarBackgroundRefresh()
+    }
+
+    private func backgroundCalendarClient(for binding: PhoneCalendarBackgroundBinding) -> APIClient? {
+        guard defaults.bool(forKey: configuredKey), let client,
+              let savedURL = defaults.string(forKey: serverKey),
+              let saved = try? Self.configuration(urlString: savedURL, token: readCalendarBackgroundToken()),
+              !saved.token.isEmpty, saved == client.configuration,
+              bootstrap == nil || bootstrap?.identity.id == binding.ownerID else { return nil }
+        return client
+    }
+
+    private func schedulePhoneCalendarBackgroundRefresh() {
+        calendarBackgroundRefresh?.scheduleIfNeeded { [weak self] in
+            guard let self, let binding = self.calendarBackgroundBinding,
+                  let client = self.backgroundCalendarClient(for: binding) else { return false }
+            return self.phoneCalendarSharing.backgroundRecordIsEligible(binding, client: client)
+        }
+    }
+
+    func runPhoneCalendarBackgroundRefresh() async -> Bool {
+        guard let binding = calendarBackgroundBinding, let client = backgroundCalendarClient(for: binding),
+              phoneCalendarSharing.backgroundRecordIsEligible(binding, client: client) else { return false }
+        calendarBackgroundRefresh?.scheduleSuccessor()
+        guard phoneCalendarSyncTask == nil else { return false }
+        return await phoneCalendarSharing.refreshInBackground(client: client, binding: binding) {
+            self.calendarBackgroundBinding == binding && self.backgroundCalendarClient(for: binding) != nil
+        }
     }
 
     private func schedulePhoneCalendarSync(using client: APIClient?, ownerID: String) {
@@ -2572,6 +2660,14 @@ final class AppModel {
     }
 
     @discardableResult
+    func loadToday() async throws -> TodayResponse {
+        guard let client else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        let day = try await client.today()
+        guard connectionIsCurrent(client, version: version) else { throw CancellationError() }
+        return day
+    }
+
     func refreshOverview(reportFailure: Bool = true) async -> Bool {
         guard let client else { return false }
         let version = connectionVersion
@@ -2853,7 +2949,10 @@ final class AppModel {
         do {
             let response = try await client.commitments()
             guard connectionIsCurrent(client, version: version), edits.revision(for: [.commitments]) == revision else { return false }
-            edits.updateRemote(resources: [.commitments]) { $0.commitments = response.commitments }
+            edits.updateRemote(resources: [.commitments]) {
+                $0.commitments = response.commitments
+                $0.closedCommitments = response.closedCommitments ?? []
+            }
             return true
         } catch { return false }
     }
@@ -2888,6 +2987,7 @@ final class AppModel {
     }
 
     var cachedCommitments: [Commitment]? { edits.visible.commitments }
+    var cachedClosedCommitments: [Commitment] { edits.visible.closedCommitments }
 
     private func goalDraft(_ goal: GoalMutation) -> String {
         [goal.title, goal.description, "Priority: \(goal.priority)",
@@ -4403,6 +4503,7 @@ final class AppModel {
                 state.memoryLibraries = [:]
                 state.voiceProfile = nil
                 state.commitments = nil
+                state.closedCommitments = []
             }
             graphCache = [:]
             Task { [weak self] in await self?.refreshWorkspace(reportFailure: false) }
@@ -4682,6 +4783,34 @@ final class AppModel {
         catch { if connectionIsCurrent(client, version: version) { reportError(error) } }
     }
 
+    func importContactBirthday(
+        personId: String, connection: Int, submission: ContactBirthdaySubmission, checking: Bool
+    ) async throws -> ContactBirthdayImportResult {
+        guard let client, activityConnectionVersion == connection else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        let response = try await client.importContactBirthday(personId: personId, submission: submission, checking: checking)
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        if response.verifies(submission, personId: personId) {
+            await loadPersonProfile(id: personId)
+            await loadPersonCard(id: personId)
+            await loadPeople()
+        }
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        return response
+    }
+
+    func loadConfirmedPersonOccasions(id: String) async throws -> ConfirmedPersonOccasions {
+        guard let client else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        let editRevision = edits.revision(for: [.person(id), .personCaches])
+        let result = try await client.confirmedPersonOccasions(id: id)
+        guard connectionIsCurrent(client, version: version),
+              edits.revision(for: [.person(id), .personCaches]) == editRevision else {
+            throw CancellationError()
+        }
+        return result
+    }
+
     func addOccasion(personId: String, mutation: OccasionMutation, occasionId: String? = nil) async -> Bool {
         guard !personId.hasPrefix("local:"), occasionId?.hasPrefix("local:") != true else { return false }
         let id = occasionId ?? "local:" + UUID().uuidString
@@ -4754,10 +4883,12 @@ final class AppModel {
     /// pronounce.
     func send(_ rawText: String, autonomous override: Bool? = nil, force: Bool = false,
               spoken: Bool = false, calendarContextReady: Bool = false,
+              confirmedEmail: ConfirmedEmailBody? = nil,
               composerDraftContext: ComposerDraftSubmissionContext? = nil,
               onComposerDraftStage: (@MainActor (ComposerDraftSubmissionProvenance) -> Void)? = nil,
               onComposerDraftClear: (@MainActor (ComposerDraftSnapshot, ComposerDraftSnapshot) -> Void)? = nil) {
-        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = confirmedEmail?.instruction ?? rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let recoverableText = confirmedEmail?.composerText ?? text
         guard !text.isEmpty, canAdmitOrdinarySend,
               let client,
               let conversationId, let draftScope = composerDraftScope else { return }
@@ -4790,10 +4921,10 @@ final class AppModel {
             let submissionSnapshot: ComposerDraftSnapshot?
             if let context = composerDraftContext {
                 submissionSnapshot = context.mayStageSubmittedText && context.origin.scope == draftScope
-                    ? saveComposerDraft(text, in: draftScope, ifUnchangedFrom: context.origin)
+                    ? saveComposerDraft(recoverableText, in: draftScope, ifUnchangedFrom: context.origin)
                     : nil
             } else {
-                submissionSnapshot = saveComposerDraft(text, in: draftScope)
+                submissionSnapshot = saveComposerDraft(recoverableText, in: draftScope)
             }
             if let context = composerDraftContext, let submissionSnapshot {
                 onComposerDraftStage?(.init(origin: context.origin, staged: submissionSnapshot))
@@ -4826,9 +4957,9 @@ final class AppModel {
                 }
                 if ready {
                     self.errorMessage = nil
-                    self.send(text, autonomous: override, force: force, spoken: spoken, calendarContextReady: true)
+                    self.send(text, autonomous: override, force: force, spoken: spoken, calendarContextReady: true, confirmedEmail: confirmedEmail)
                 } else {
-                    self.send(text, autonomous: override, force: force, spoken: spoken, calendarContextReady: true)
+                    self.send(text, autonomous: override, force: force, spoken: spoken, calendarContextReady: true, confirmedEmail: confirmedEmail)
                     self.errorMessage = self.phoneCalendarSharing.hasPendingRemoval
                         ? "Calendar removal is still pending; the server may still have the last uploaded snapshot."
                         : self.phoneCalendarSharing.requiresPermissionReview
@@ -4849,7 +4980,8 @@ final class AppModel {
         do {
             requestBody = try client.encodeChatRequest(
                 conversationId: conversationId, text: text, clientOperationId: clientOperationId,
-                autonomous: autonomous, force: force, spoken: spoken, clientMessageId: UUID().uuidString
+                autonomous: autonomous, force: force, spoken: spoken, clientMessageId: UUID().uuidString,
+                confirmedEmail: confirmedEmail
             )
         } catch {
             reportError(error)
@@ -4975,10 +5107,18 @@ final class AppModel {
                 self.clearSendDisplayState(turnToken: turnToken)
                 // The composer cleared the draft when it sent; a failed turn
                 // gives the words back rather than losing them to the failure.
-                self.restorableDraft = text
-                self.conversationDrafts.preserveUnsent(text, in: draftScope)
-                self.composerRecoveryRevision += 1
-                self.reportError(error)
+                if case APIError.emailRecipientNeedsConfirmation = error, let confirmedEmail {
+                    self.messages.removeAll { $0.id == localUser.id }
+                    self.emailRecipientReview = .init(
+                        scope: draftScope, spoken: spoken, transcript: rawText,
+                        recipient: "", body: confirmedEmail.body, needsAddress: true, intent: confirmedEmail.intent
+                    )
+                } else {
+                    self.restorableDraft = recoverableText
+                    self.conversationDrafts.preserveUnsent(recoverableText, in: draftScope)
+                    self.composerRecoveryRevision += 1
+                    self.reportError(error)
+                }
                 let settlement = self.notificationTurnSettlements.begin()
                 let sendSettlementID = UUID()
                 self.activeSendSettlementID = sendSettlementID
@@ -5265,6 +5405,13 @@ final class AppModel {
         }
     }
 
+    func approveReviewedEmail(_ item: PendingApproval, revision: String, choice: String) async -> Bool {
+        guard let client else { return false }
+        return await performApprovalMutation(id: item.id, status: "approved") {
+            try await client.approveReviewedEmail(id: item.id, revision: revision, choice: choice)
+        }
+    }
+
     func editAndApprove(_ item: PendingApproval, payload: JSONValue) async -> Bool {
         guard let client else { return false }
         return await performApprovalMutation(id: item.id, status: "approved") {
@@ -5359,7 +5506,7 @@ final class AppModel {
             return true
         case let .server(status, _):
             return status == 409 || status >= 500
-        case .invalidServerURL, .chatTurnCancelledBeforeAdmission, .unauthorized:
+        case .invalidServerURL, .chatTurnCancelledBeforeAdmission, .emailRecipientNeedsConfirmation, .unauthorized:
             return false
         }
     }
@@ -5611,6 +5758,9 @@ final class AppModel {
 #endif
 
     private func apply(_ response: BootstrapResponse, preservingLocalMessages: Bool = false) {
+        if let binding = calendarBackgroundBinding, binding.ownerID != response.identity.id {
+            setPhoneCalendarBackgroundRefresh(false)
+        }
         let changedOwner = bootstrap.map { $0.identity.id != response.identity.id } ?? false
         if changedOwner {
             // An installation can be replaced behind the same URL and key.

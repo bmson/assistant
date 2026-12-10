@@ -36,10 +36,12 @@ import {
   billDueMomentKey,
   DAILY_BRIEFING,
   type ExecutionPersistence,
+  eveningPublicationKey,
   GOOGLE_CALENDAR_READ_SCOPE,
   type HomeWeatherSettings,
   type Records,
   type SavedPlacesRepository,
+  TOMORROW_CHECK_SCHEDULE,
   WEATHER_IMPACT_EVENING_SCHEDULE,
 } from '@assistant/persistence';
 import { Firestore } from '@google-cloud/firestore';
@@ -280,7 +282,7 @@ interface Fixture {
   places: SavedPlacesRepository;
   setHome(choice: HomeWeatherSettings): Promise<boolean>;
   scheduleBriefing(includeSchool: boolean): Promise<string>;
-  readFresh(taskId: string): Promise<SavedBriefing | undefined>;
+  readFresh(taskId: string, eveningKey?: string): Promise<SavedBriefing | undefined>;
   addBooking(row: typeof emailBookingOccurrences.$inferInsert): Promise<void>;
   dismissSuggestion(id: string): Promise<void>;
   close(): Promise<void>;
@@ -326,10 +328,17 @@ async function fixture(
           expect(await setPostgresSchoolDeadlinePreference(db, agentId, true)).toBe(true);
         return dueBriefing(await runDueSchedules(repository, DISPLAY_ZONE));
       },
-      async readFresh(taskId) {
+      async readFresh(taskId, eveningKey) {
         const fresh = createDb(isolated.databaseUrl);
         try {
-          const saved = await readPostgresSavedBriefing(fresh, agentId, taskId);
+          const saved = eveningKey
+            ? (
+                await fresh
+                  .select({ messageId: messages.id, conversationId: messages.conversationId })
+                  .from(messages)
+                  .where(eq(messages.channelMessageId, eveningKey))
+              )[0]
+            : await readPostgresSavedBriefing(fresh, agentId, taskId);
           if (!saved?.messageId) return undefined;
           const [row] = await fresh
             .select({ text: messages.text, parts: messages.parts })
@@ -386,11 +395,18 @@ async function fixture(
         expect(await setFirestoreSchoolDeadlinePreference(store, agentId, true)).toBe(true);
       return dueBriefing(await runDueSchedules(repository, DISPLAY_ZONE));
     },
-    async readFresh(taskId) {
+    async readFresh(taskId, eveningKey) {
       const client = new Firestore({ projectId: 'demo-assistant-test', databaseId: '(default)' });
       const fresh = new InstallationStore(client, store.installationId);
       try {
-        const saved = await readFirestoreSavedBriefing(fresh, agentId, taskId);
+        const combined = eveningKey ? await fresh.doc('messages', eveningKey).get() : null;
+        const saved =
+          combined?.exists && combined.get('id') === eveningKey
+            ? {
+                messageId: combined.get('id') as string,
+                conversationId: combined.get('conversationId') as string,
+              }
+            : await readFirestoreSavedBriefing(fresh, agentId, taskId);
         if (!saved?.messageId) return undefined;
         const row = decodeRecord<Pick<SavedBriefing, 'text' | 'parts'> | undefined>(
           (await fresh.doc('messages', saved.messageId).get()).data(),
@@ -1062,6 +1078,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
       'forecast dropped',
       'withdrawn',
       'invoice withdrawn',
+      'built-in replacement',
+      'older D5 receipt after a custom time',
       'venue removed',
       'rescheduled',
       'cancelled',
@@ -1071,6 +1089,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
     async (scenario) => {
       const state = await fixture(driver, () => new Date());
       const evening = new Date('2026-11-20T03:30:00Z');
+      const olderReceipt = scenario === 'older D5 receipt after a custom time';
+      const replacement = scenario === 'built-in replacement' || olderReceipt;
       const morning = new Date('2026-11-20T15:45:00Z');
       const wake = new Date('2026-11-20T14:10:00Z');
       const target = Date.parse('2026-11-20T18:45:00Z');
@@ -1120,6 +1140,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           +wake - HOUR,
         ),
       ];
+      let beforeCutover = false;
       let providerReads = 0;
       let mutated = false;
       let venueIdentity: { id: string; revision: string } | undefined;
@@ -1175,13 +1196,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
             expect(decodeURIComponent(url.pathname.split('/').at(-2) ?? '')).toBe(OWNER_SOURCE);
             if (scenario === 'incomplete' && mutated) return new Response(null, { status: 503 });
             return Response.json({
-              items: events.map((event) => {
-                if (!mutated || event.id !== 'qualified') return event;
-                if (scenario === 'cancelled') return { ...event, status: 'cancelled' };
-                if (scenario === 'rescheduled')
-                  return testEvent('qualified', qualifyingTitle, venue, dryHour);
-                return event;
-              }),
+              items: events
+                .filter(({ id }) => !beforeCutover || id !== 'already-started')
+                .map((event) => {
+                  if (!mutated || event.id !== 'qualified') return event;
+                  if (scenario === 'cancelled') return { ...event, status: 'cancelled' };
+                  if (scenario === 'rescheduled')
+                    return testEvent('qualified', qualifyingTitle, venue, dryHour);
+                  return event;
+                }),
             });
           }
           if (url.hostname === 'maps-api.apple.com') {
@@ -1298,6 +1321,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
         } as unknown as AgentDeps);
         const synthetic = {
           ...deps,
+          builtInEveningLookAhead: replacement,
+          eveningCalendarReader: {
+            list: async () => ({ complete: false, events: [] }),
+            current: async () => null,
+          },
           calendarReader: async () => ({ complete: true, events: [] }),
           notifyOwner: undefined,
         };
@@ -1313,7 +1341,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
             cron: '30 19 * * *',
             enabled: true,
             nextRunAt: evening,
-            taskTemplate: { type: 'scheduled', instruction: editedLookAhead },
+            taskTemplate: replacement
+              ? TOMORROW_CHECK_SCHEDULE.taskTemplate
+              : { type: 'scheduled', instruction: editedLookAhead },
           });
           expect(await ensureWeatherImpactSchedule(state.store, agentId, new Date())).toBe(1);
           expect(await ensureWeatherImpactSchedule(state.store, agentId, new Date())).toBe(0);
@@ -1344,6 +1374,77 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const lookAhead = await repo.getByName(agentId, 'tomorrow-check');
         if (!lookAhead) throw new Error('Missing fictional look-ahead schedule');
         expect(lookAhead.taskTemplate).toMatchObject({ instruction: expect.any(String) });
+        if (replacement) {
+          expect(
+            state.store
+              ? await setFirestoreSchoolDeadlinePreference(state.store, agentId, true)
+              : await setPostgresSchoolDeadlinePreference(state.db, agentId, true),
+          ).toBe(true);
+          await admitSchoolCutoff({
+            db: state.store ? null : state.db,
+            persistence: state.persistence,
+            agentId,
+            ownerEmail: OWNER_EMAIL,
+            now: new Date(),
+            cutoff: '2026-11-20',
+            body: 'The school art show is November 26.\nPlease submit the art order form by 2026-11-20.',
+          });
+        }
+        let olderWeather: SavedBriefing | undefined;
+        if (olderReceipt) {
+          const weatherSchedule = await repo.getByName(
+            agentId,
+            WEATHER_IMPACT_EVENING_SCHEDULE.name,
+          );
+          if (!weatherSchedule) throw new Error('Missing D5 schedule');
+          const edit = async (
+            values: Partial<Pick<Records['schedules'], 'cron' | 'enabled' | 'nextRunAt'>>,
+          ) => {
+            if (state.store)
+              await state.store.doc('schedules', weatherSchedule.id).update(encodeRecord(values));
+            else
+              await state.db
+                .update(schedules)
+                .set(values)
+                .where(eq(schedules.id, weatherSchedule.id));
+          };
+          const pausedAt = new Date(+evening - HOUR / 2);
+          vi.setSystemTime(pausedAt);
+          await edit({ cron: '0 19 * * *', nextRunAt: pausedAt });
+          const [queued] = await runDueSchedules(repo, DISPLAY_ZONE, { now: pausedAt });
+          expect(queued?.schedule).toBe(weatherSchedule.name);
+          if (!queued) throw new Error('Missing queued D5 occurrence');
+          await edit({ enabled: false });
+          const callsBeforePause = weatherCalls.length;
+          expect(await executeTask(synthetic, queued.taskId)).toMatchObject({ outcome: 'done' });
+          expect(weatherCalls).toHaveLength(callsBeforePause);
+          expect(await state.readFresh(queued.taskId)).toBeUndefined();
+
+          const customAt = new Date(+evening - HOUR / 4);
+          vi.setSystemTime(customAt);
+          await edit({ cron: '15 19 * * *', enabled: true, nextRunAt: customAt });
+          const [custom] = await runDueSchedules(repo, DISPLAY_ZONE, { now: customAt });
+          expect(custom?.schedule).toBe(weatherSchedule.name);
+          if (!custom) throw new Error('Missing separate custom D5 occurrence');
+          const writer = vi.mocked(postOwnerNoticeWithDecisionFence);
+          const save = writer.getMockImplementation();
+          if (!save) throw new Error('Missing normal notice writer');
+          // Before the cutover, D5 saved the same card and task receipt with no per-event claim.
+          writer.mockImplementationOnce((store, { eveningWeather, ...legacy }) => {
+            expect(eveningWeather?.occurrences).toHaveLength(1);
+            return save(store, legacy);
+          });
+          beforeCutover = true;
+          expect(await executeTask(synthetic, custom.taskId)).toMatchObject({
+            outcome: 'done',
+            detail: 'Weather impact: evening heads-up saved',
+          });
+          olderWeather = await state.readFresh(custom.taskId);
+          expect(olderWeather?.text).toContain(qualifyingTitle);
+          expect((await repo.getByName(agentId, weatherSchedule.name))?.cron).toBe('15 19 * * *');
+          beforeCutover = false;
+          await edit({ cron: WEATHER_IMPACT_EVENING_SCHEDULE.cron, nextRunAt: evening });
+        }
         vi.setSystemTime(evening);
         const sweeps = await Promise.all([
           runDueSchedules(repo, DISPLAY_ZONE, { now: evening }),
@@ -1368,12 +1469,55 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(
           (siblingTask.trigger as { payload?: { job?: unknown } }).payload?.job,
         ).toBeUndefined();
-        const eveningTask = due[0]?.taskId ?? '';
-        const eveningRun = await executeTask(synthetic, eveningTask);
+        const dedicatedTask = due[0]?.taskId ?? '';
+        const eveningTask = replacement ? siblingTask.id : dedicatedTask;
+        const combinedKey = replacement
+          ? eveningPublicationKey(agentId, {
+              combined: true,
+              scheduleId: lookAhead.id,
+              timeZone: DISPLAY_ZONE,
+              tomorrow: '2026-11-20',
+            })
+          : undefined;
+        const publicationsBeforeEvening = vi.mocked(postOwnerNoticeWithDecisionFence).mock.results
+          .length;
+        const [eveningRun, dedicatedRun] = await Promise.all([
+          executeTask(synthetic, eveningTask),
+          replacement ? executeTask(synthetic, dedicatedTask) : null,
+        ]);
         expect(eveningRun, eveningRun.detail).toMatchObject({ outcome: 'done' });
-        const eveningSaved = await state.readFresh(eveningTask);
-        expect(eveningSaved?.text).toContain('Weather impact tomorrow');
-        expect(eveningSaved?.text).toContain(qualifyingTitle);
+        const eveningSaved = await state.readFresh(eveningTask, combinedKey);
+        if (replacement) {
+          const publications = await Promise.allSettled(
+            vi
+              .mocked(postOwnerNoticeWithDecisionFence)
+              .mock.results.slice(publicationsBeforeEvening)
+              .map(({ value }) => value),
+          );
+          expect(
+            eveningRun,
+            JSON.stringify(publications, (_key, value) =>
+              value instanceof Error ? value.message : value,
+            ),
+          ).toMatchObject({ detail: 'evening: saved' });
+          expect(eveningSaved).toBeDefined();
+          expect(dedicatedRun).toMatchObject({
+            outcome: 'done',
+            detail: expect.stringContaining('covered by'),
+          });
+          expect(await state.readFresh(dedicatedTask)).toBeUndefined();
+          expect(eveningSaved?.parts).toContainEqual(
+            expect.objectContaining({
+              data: expect.objectContaining({ title: 'School form due tomorrow' }),
+            }),
+          );
+          expect(await executeTask(synthetic, eveningTask)).toMatchObject({
+            outcome: 'not_claimable',
+          });
+        } else {
+          expect(eveningSaved?.text).toContain('Weather impact tomorrow');
+          expect(eveningSaved?.text).toContain(qualifyingTitle);
+        }
         expect(eveningSaved?.text).not.toContain(INVOICE_ID);
 
         if (invoice) {
@@ -1468,11 +1612,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
           if (invoice) expect(savedParts).not.toContain(invoice.momentKey);
           expect(morningSaved?.text).not.toContain(INVOICE_ID);
         }
-        expect(eveningItems).toHaveLength(2);
+        expect(eveningItems).toHaveLength(olderReceipt ? 1 : 2);
         expect(
           eveningItems.find((item) => item.title === 'Outdoor practice before the morning slot'),
         ).toBeDefined();
-        const eveningImpact = eveningItems.find((item) => item.title === qualifyingTitle);
+        if (olderReceipt)
+          expect(eveningItems.some((item) => item.title === qualifyingTitle)).toBe(false);
+        const eveningImpact = impacts(olderWeather ?? eveningSaved, 'Weather impact tomorrow').find(
+          (item) => item.title === qualifyingTitle,
+        );
         expect(eveningImpact).toMatchObject({
           title: qualifyingTitle,
           detail: expect.stringContaining('12:00 AM GMT+5:30'),
@@ -1485,7 +1633,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
             intervalStart: '2026-11-20T18:30:00.000Z',
           },
         });
-        if (scenario === 'ordinary' || scenario === 'wake' || scenario === 'invoice withdrawn') {
+        if (
+          replacement ||
+          scenario === 'ordinary' ||
+          scenario === 'wake' ||
+          scenario === 'invoice withdrawn'
+        ) {
           expect(morningItems).toHaveLength(1);
           expect(morningItems[0]).toMatchObject({
             title: qualifyingTitle,
@@ -1506,6 +1659,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             [eveningTask, 'weather-impact.evening'],
             [morningTask, 'briefing.compose'],
           ] as const) {
+            if (replacement && taskId === eveningTask) continue;
             const task = await state.persistence.executionContext.getTask(agentId, taskId);
             if (!task) throw new Error('Missing task for publication replay');
             const replay = await runCodeJob(synthetic, job, task);
@@ -1532,7 +1686,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(JSON.stringify([eveningSaved, morningSaved])).not.toContain(ADDRESS);
         vi.setSystemTime(morning);
         expect(await runDueSchedules(repo, DISPLAY_ZONE, { now: morning })).toEqual([]);
-        expect(await state.readFresh(eveningTask)).toEqual(eveningSaved);
+        expect(await state.readFresh(eveningTask, combinedKey)).toEqual(eveningSaved);
         expect(await state.readFresh(morningTask)).toEqual(morningSaved);
         const output = process.env.ASSISTANT_D5_EVIDENCE_DIR;
         if (output)

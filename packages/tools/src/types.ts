@@ -26,6 +26,8 @@ export interface ToolContext {
     current: () => Promise<{ to: string; body: string } | null>;
   };
   taskId: string;
+  /** Server-derived creation key for one accepted, saved birthday proposal. */
+  acceptedBirthdayGiftPlan?: string;
   /** Lease token from the currently claimed durable task, when running one. */
   taskLeaseToken?: string | null;
   agentId: string;
@@ -46,6 +48,8 @@ export interface ToolContext {
   /** Server-derived quote for the v2 grant; never populated from model arguments. */
   ownerCallGrantCostUsdMicros?: number;
   ownerCallRecipient?: string;
+  /** Dispatcher-derived opt-in from the confirmed owner email body envelope. */
+  emailBodyRewriteRequested?: boolean;
   /**
    * Email addresses and phone numbers the owner/thread actually provided (from
    * the seed conversation window + trigger payload). The dispatcher treats a
@@ -60,6 +64,8 @@ export interface ToolContext {
   requestTimeZone?: string;
   /** Runtime-bound fixture copied from a successful current-task sports result. */
   verifiedReminderEvent?: ReminderEventDependency;
+  /** Current owner authorization for a single deterministic news read. */
+  savedNewsSearchRead?: import('@assistant/persistence').SavedNewsSearchRead;
   /**
    * One runtime-forced public research read for an owner compound-trip request.
    * This is created only by the executor after it replaces the matching forced

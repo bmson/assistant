@@ -8,6 +8,7 @@ export interface FutureWatchIntent {
   explicitUrls: string[];
   targetTerms: string[];
   topic?: string;
+  importance?: true;
 }
 
 export interface FutureWatchEvidence {
@@ -84,6 +85,26 @@ export function namedWatchCancellation(text: string): string | null {
   );
 }
 
+function futureImportanceWatch(text: string): 'inbox' | 'needs_source' | undefined {
+  const request = text.trim();
+  if (
+    /^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:watch|monitor) (?:my|the) inbox for anything important[.!?]?$/i.test(
+      request,
+    )
+  )
+    return 'inbox';
+  const future =
+    /^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:let me know|(?:tell|notify|alert|ping) me) (?:when|if|once) (?:anything important|(?:an? |any |new )?important e-?mails?) (?:arrives?|comes? in|lands?)(?: in (?:my|the) inbox)?[.!?]?$/i.exec(
+      request,
+    );
+  if (!future) return;
+  return /\binbox\b|\be-?mails?\b/i.test(request) ? 'inbox' : 'needs_source';
+}
+
+export function requiresImportanceWatchSource(text: string): boolean {
+  return futureImportanceWatch(text) === 'needs_source';
+}
+
 /** Narrow owner-chat forms with one explicitly selected topic and an email source. */
 function inboxTopic(text: string): string | undefined {
   const request = text.trim();
@@ -149,8 +170,9 @@ export function detectFutureWatchIntent(text: string): FutureWatchIntent | null 
   if (!explicitFuture || (!webSurface && !emailSurface)) return null;
   // A page watch without an exact URL cannot be created safely. Keep the intent
   // so the planner asks for the missing page instead of returning a lookup.
+  const importance = futureImportanceWatch(text) === 'inbox';
   const topic = inboxTopic(text);
-  const channel: FutureWatchChannel = webSurface && !topic ? 'web' : 'email';
+  const channel: FutureWatchChannel = webSurface && !topic && !importance ? 'web' : 'email';
   const explicitEmails = [...request.matchAll(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi)].map(
     (match) => (match[0] ?? '').toLowerCase(),
   );
@@ -176,6 +198,7 @@ export function detectFutureWatchIntent(text: string): FutureWatchIntent | null 
     explicitUrls: urls,
     targetTerms,
     ...(topic ? { topic } : {}),
+    ...(importance ? { importance: true as const } : {}),
   };
 }
 
@@ -189,7 +212,7 @@ export function futureWatchTargetIsResolved(
   evidence: readonly FutureWatchEvidence[],
 ): boolean {
   if (intent.checkCurrentFirst) return false;
-  if (intent.topic) return true;
+  if (intent.topic || intent.importance) return true;
   return intent.channel === 'web'
     ? intent.explicitUrls.length === 1
     : resolveFutureWatchEmailTargets(intent, evidence).length > 0;
@@ -243,6 +266,7 @@ export function futureWatchRecoveryCallMatches(
       return false;
     }
   }
+  if (intent.importance) return call.toolName === 'watch.create' && input.mode === 'importance';
   if (intent.topic) {
     return (
       call.toolName === 'watch.create' &&
@@ -281,6 +305,10 @@ export function shouldAttemptFutureWatchRecovery(input: {
 
 /** Contract and planner language shared for explicit future notification requests. */
 export function futureWatchRequestGuidance(intent: FutureWatchIntent): string[] {
+  if (intent.importance)
+    return [
+      'Use watch.create in importance mode for the explicit future inbox alert. Use the saved receipt to explain that authenticated mail rated actionable soon or today qualifies. Never substitute a sender or keyword.',
+    ];
   if (intent.topic)
     return [
       'The owner selected an inbox topic for future matching. Use watch.create in topic mode with the exact owner phrase. Do not resolve a sender or create a digest.',
@@ -314,6 +342,14 @@ export function normalizeFutureWatchPlan<
     missingInfo: string[];
   },
 >(plan: T, intent: FutureWatchIntent): T {
+  if (intent.importance)
+    return {
+      ...plan,
+      action: 'workflow',
+      reasoning: 'Save the explicit owner inbox importance watch.',
+      steps: ['Call watch.create in importance mode.'],
+      missingInfo: [],
+    };
   if (intent.topic)
     return {
       ...plan,

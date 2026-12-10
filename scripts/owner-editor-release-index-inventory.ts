@@ -13,7 +13,7 @@ export const INDEX_MANIFEST_DIGEST = {
   'approved-observer': OWNER_EDITOR_RELEASE_MANIFEST_SHA256,
   'release-candidate-pre-signals':
     '6d865448c246fd9ac1bcbe179204becfb23fabfee0b45369103b1352345fc553',
-  'release-candidate': 'f2ddade854dca286c13740fe79b29b43feb243e5548b81c2157f2e030f6fb98a',
+  'release-candidate': '7bbfe626fc21d128881cfb27a99b5826b7151c9ae8268cea34fdc4f8f1ef7f75',
 } as const;
 export type IndexManifestScope = keyof typeof INDEX_MANIFEST_DIGEST;
 const PROJECT_ID = 'bmson-assistant';

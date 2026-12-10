@@ -14,6 +14,7 @@ import type {
 import {
   assertValidOccasionBirthday,
   belongsToFamilyOccasion,
+  CONTACT_BIRTHDAY_SOURCE,
   canConfirmOccasionBirthday,
   confirmedBirthday,
   FAMILY_OCCASION_SOURCE,
@@ -114,6 +115,8 @@ export class FirestoreProfileOccasionCommandRepository implements ProfileOccasio
     input: FamilyOccasionChoice | FamilyOccasionShippingLead,
   ): Promise<Occasion | null> {
     const agentId = this.configuredAgentId;
+    const operationId =
+      'selectedContactOperationId' in input ? input.selectedContactOperationId : undefined;
     return this.store.db.runTransaction(async (tx) => {
       await assertWritableOwner(tx, this.store, agentId);
       const [contact, page] = await Promise.all([
@@ -130,7 +133,8 @@ export class FirestoreProfileOccasionCommandRepository implements ProfileOccasio
         !contact.exists ||
         contact.get('id') !== input.contactId ||
         (contact.get('agentId') !== undefined && contact.get('agentId') !== agentId) ||
-        (input.kind === 'anniversary' && contact.get('trust') !== 'owner')
+        (input.kind === 'anniversary' && contact.get('trust') !== 'owner') ||
+        (operationId && (input.kind !== 'birthday' || contact.get('trust') === 'owner'))
       )
         return null;
       if (page.size > MAX_CONTACT_OCCASIONS)
@@ -147,6 +151,7 @@ export class FirestoreProfileOccasionCommandRepository implements ProfileOccasio
             doc.get('day'),
           ),
         );
+      if (operationId && rows.length !== 0) return null;
       if ('shippingLeadDays' in input) {
         const birthday = confirmedBirthday(rows);
         if (birthday?.id !== input.occasionId || shippingLeadRevision(birthday) !== input.expected)
@@ -185,7 +190,15 @@ export class FirestoreProfileOccasionCommandRepository implements ProfileOccasio
         (row) => row.month === input.month && row.day === input.day,
       );
       const winner = sameDate.find((row) => !row.quarantined) ?? sameDate[0];
-      const id = winner?.id ?? randomUUID();
+      const id = winner?.id ?? operationId ?? randomUUID();
+      const dateIdentity = {
+        contactId: input.contactId,
+        kind: input.kind,
+        month: input.month,
+        day: input.day,
+      };
+      const dateKeyRef = occasionDateKeyRef(this.store, agentId, dateIdentity);
+      if (operationId && (await tx.get(dateKeyRef)).exists) return null;
       const now = this.store.now();
       if (!canConfirmOccasionBirthday(input, winner, now)) return null;
       const accepted: Occasion = {
@@ -202,13 +215,18 @@ export class FirestoreProfileOccasionCommandRepository implements ProfileOccasio
         leadDays: input.leadDays,
         deceased: input.deceased,
         recurrence: 'annual',
-        source: FAMILY_OCCASION_SOURCE,
+        source: operationId ? CONTACT_BIRTHDAY_SOURCE : FAMILY_OCCASION_SOURCE,
         ownerConfirmed: true,
         originTrust: 'owner',
         quarantined: false,
         createdAt: winner?.createdAt ?? now,
         updatedAt: now,
       };
+      if (operationId) {
+        tx.create(this.store.doc('occasions', id), encodeRecord(accepted));
+        tx.create(dateKeyRef, occasionDateKey(agentId, dateIdentity, id));
+        return accepted;
+      }
       const obsolete = [
         ...new Map([...active, ...sameDate].map((row) => [row.id, row])).values(),
       ].filter((row) => row.id !== id);

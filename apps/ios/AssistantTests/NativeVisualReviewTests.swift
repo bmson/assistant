@@ -7,6 +7,45 @@ import UserNotifications
 /// Stubbed page renders support visual review. They do not establish control
 /// activation, VoiceOver behavior or physical gesture correctness.
 final class NativeVisualReviewTests: XCTestCase {
+    @MainActor
+    func testDictatedEmailReviewRendersExactBodyAndRewrite() async throws {
+        var responses = try NativeReviewFixture().responses
+        let path = "/api/mobile/v1/overview"
+        var overview = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(responses[path])) as? [String: Any])
+        var approvals = try XCTUnwrap(overview["approvals"] as? [String: Any])
+        var pending = try XCTUnwrap(approvals["pending"] as? [[String: Any]])
+        var record = try XCTUnwrap(pending.first?["approval"] as? [String: Any])
+        record["payload"] = [:] as [String: String]
+        let original = "This is a test.\n\n\nKeep **this**."
+        let rewrite = "This is a test.\n\nPlease keep this."
+        pending[0]["approval"] = record
+        pending[0]["emailReview"] = [
+            "to": ["recipient@example.com"], "subject": "Synthetic F4", "body": original,
+            "attachmentNames": [], "revision": String(repeating: "a", count: 64), "requiresChoice": true,
+            "diff": ["before": original, "after": rewrite, "removed": "\nKeep **this**", "added": "Please keep this"]
+        ]
+        approvals["pending"] = pending
+        overview["approvals"] = approvals
+        responses[path] = try JSONSerialization.data(withJSONObject: overview)
+        NativeReviewProtocol.install(responses)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [NativeReviewProtocol.self]
+        let client = APIClient(configuration: .init(baseURL: try XCTUnwrap(URL(string: "https://native-review.test")), token: "fixture-only"),
+                               session: URLSession(configuration: configuration))
+        let model = AppModel(apiClient: client)
+        await model.refreshOverview()
+        let item = try XCTUnwrap(model.overview?.approvals.pending.first)
+        XCTAssertEqual(item.approval.payload, .object([:]))
+        XCTAssertEqual(item.emailReview?.body, original)
+        XCTAssertEqual(item.emailReview?.diff?.after, rewrite)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let page = Page("dictated-email-review", ApprovalsView())
+        try await capture(page, scheme: .light, size: .large, scene: scene, model: model)
+        try await capture(page, scheme: .dark, size: .accessibility3, scene: scene, model: model, viewportWidth: 320)
+        XCTAssertTrue(NativeReviewProtocol.externalRequests.isEmpty)
+        XCTAssertTrue(NativeReviewProtocol.mutations.isEmpty)
+    }
+
     private final class RecoveryActionCounts {
         var retry = 0
         var activity = 0

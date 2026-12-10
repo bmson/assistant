@@ -111,6 +111,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(saved).toEqual({ timezone, ambientDailyCap: 1 });
         expect(quietSaved).toEqual({ timezone, ...quiet });
         expect(await readCap()).toEqual(saved);
+        await expect(facade.updateDailyAlertLimit(f.agentId, 0)).rejects.toThrow('unavailable');
+        expect(await readCap()).toEqual(saved);
         const storedWithLimit = await rawPrefs();
         expect(storedWithLimit).toEqual({ ...quiet, ambientDailyCap: 1 });
 
@@ -213,6 +215,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
           legacy = await readCap();
           expect(legacy).toEqual({ timezone, ambientDailyCap: 0 });
           await expect(facade.updateDailyAlertLimit(f.agentId, 0)).rejects.toThrow('unavailable');
+          const now = new Date('2026-08-27T18:00:00Z');
+          expect(await policy.evaluate(await owner(), { urgency: 'ambient', now })).toEqual({
+            deliver: false,
+            reason: 'daily-cap',
+          });
+          expect(
+            (await f.readPings()).find(({ createdAt }) => createdAt.getTime() === now.getTime()),
+          ).toMatchObject({ delivered: false, reason: 'daily-cap' });
         }
 
         const [removed] = await Promise.all([

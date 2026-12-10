@@ -65,6 +65,8 @@ export default async function ApprovalsPage() {
                 decision,
                 ownerCallSourceFingerprint,
                 ownerCallAdmissionAvailable,
+                emailReview,
+                rememberLabel,
               }) => (
                 <ApprovalCard
                   key={approval.id}
@@ -77,6 +79,8 @@ export default async function ApprovalsPage() {
                     ownerNumberGrantEnabled,
                     ownerCallSourceFingerprint,
                     ownerCallAdmissionAvailable,
+                    emailReview,
+                    rememberLabel,
                   )}
                 />
               ),

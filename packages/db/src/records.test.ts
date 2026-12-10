@@ -65,7 +65,13 @@ it('keeps portable record types compatible with all PostgreSQL tables', () => {
   expectTypeOf<Records['generatedCardRevisions']>().toEqualTypeOf<
     typeof schema.generatedCardRevisions.$inferSelect
   >();
-  expectTypeOf<Records['commitments']>().toEqualTypeOf<typeof schema.commitments.$inferSelect>();
+  // PostgreSQL always returns the nullable receipt column. Legacy Firestore rows may omit it.
+  expectTypeOf<Required<Records['commitments']>>().toEqualTypeOf<
+    typeof schema.commitments.$inferSelect
+  >();
+  expectTypeOf<Records['commitmentSnoozeReceipts']>().toEqualTypeOf<
+    typeof schema.commitmentSnoozeReceipts.$inferSelect
+  >();
   expectTypeOf<Records['conversationSegments']>().toEqualTypeOf<
     typeof schema.conversationSegments.$inferSelect
   >();
