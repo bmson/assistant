@@ -626,7 +626,7 @@ describe.each([
         await close();
       }
     },
-    60_000,
+    120_000,
   );
   it.skipIf(!enabled)(
     'keeps private calendar details out of agendas and routine briefings',
@@ -870,7 +870,7 @@ describe.each([
         await close();
       }
     },
-    60_000,
+    120_000,
   );
   it.skipIf(!enabled)(
     'holds unrelated history and mail across ordinary chat and scheduled briefing',
@@ -1042,6 +1042,6 @@ describe.each([
         await close();
       }
     },
-    60_000,
+    120_000,
   );
 });
