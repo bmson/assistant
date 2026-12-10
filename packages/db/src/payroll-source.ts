@@ -86,19 +86,26 @@ export function createPostgresPayrollSourceRepository(
           );
         return payrollRecordView(
           record,
-          matchesPayrollMessage(message?.parts, record.id, receipt.revision) ? receipt : null,
+          matchesPayrollMessage(
+            message?.parts,
+            record.id,
+            receipt.revision,
+            Boolean(receipt.purchase),
+          )
+            ? receipt
+            : null,
         );
       }),
     publish: (taskId, now, timeZone) =>
       withState(async (state, tx) => {
-        const publication = planPayrollPublication(state, now, timeZone);
+        const publication = planPayrollPublication(state, taskId, now, timeZone);
         if (!publication.candidates.length) return 0;
         const [task] = await tx
           .select()
           .from(tasks)
           .where(and(eq(tasks.id, taskId), eq(tasks.agentId, agentId)));
         if (!isScheduledPayrollBriefing(task, agentId))
-          throw new Error('Payroll task is outside the ordinary scheduled briefing');
+          throw new Error('Private transaction task is outside the ordinary scheduled briefing');
         const conversationId = await createPostgresNotificationsConversationRepository(
           tx as unknown as Db,
         ).getOrCreate(agentId);
