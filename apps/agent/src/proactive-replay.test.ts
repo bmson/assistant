@@ -1,11 +1,11 @@
-import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { writeFileSync } from 'node:fs';
 import type { ClientHttp2Session } from 'node:http2';
 import { join } from 'node:path';
 import { getChatConversationView } from '@assistant/application/chat';
 import { loadConfig } from '@assistant/config';
-import { runBriefing } from '@assistant/core';
+import { runBriefing, runDueSchedules } from '@assistant/core';
 import { runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
   agents,
@@ -18,10 +18,12 @@ import {
   createPostgresSignalRepository,
   type Db,
   emailIngest,
+  maintenanceCursors,
   messages,
   postgresDeliveryNotice,
   proactiveMoments,
   readPostgresRenewalSource,
+  schedules,
 } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
@@ -48,6 +50,8 @@ import {
   type Records,
   type SavedMessageNotificationTarget,
   type ShipmentNotificationTarget,
+  WEEKLY_REVIEW_SCHEDULE,
+  WEEKLY_REVIEW_TEMPLATE_KEY,
 } from '@assistant/persistence';
 import { ApnsClient } from '@assistant/tools/modules/push';
 import { and, eq } from 'drizzle-orm';
@@ -65,6 +69,8 @@ import {
   processMessage,
 } from '../../../packages/modules/src/google/email-sync.js';
 import { notifyOwnerByPush } from '../../../packages/modules/src/push/channel.js';
+import { ensureWeeklyReviewSchedule } from './awareness-schedule.js';
+import { replayAmbientSleepAdmission } from './capture-push.fixture.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 import { replayAnniversary } from './proactive-replay-anniversary.fixture.js';
 import {
@@ -74,6 +80,7 @@ import {
   replayCardGrounded,
   replayCases,
   teacherMessages,
+  vehicleReplay,
 } from './proactive-replay-cases.js';
 import {
   type ReplayTick,
@@ -81,6 +88,8 @@ import {
   scoreReplayKinds,
   writeReplayEvidence,
 } from './proactive-replay-score.js';
+
+import { weeklyReviewJob } from './weekly-review-job.js';
 
 const RECEIVED = new Date('2026-11-18T23:01:00Z');
 const at = (minutes: number) => new Date(RECEIVED.getTime() + minutes * 60_000);
@@ -202,7 +211,9 @@ describe('frozen proactive replay', () => {
           Object.values(replayCases)
             .filter(
               ({ id }) =>
-                (id !== replayCases.delivery.id && id !== replayCases.anniversary.id) ||
+                (id !== replayCases.delivery.id &&
+                  id !== replayCases.anniversary.id &&
+                  id !== replayCases.vehicleService.id) ||
                 evidence[id],
             )
             .map((definition) =>
@@ -227,6 +238,22 @@ describe('frozen proactive replay', () => {
             await store.doc('agents', agentId).set(encodeRecord(owner));
             persistence = createFirestoreExecutionPersistence(store, agentId, SPACE);
           }
+          const pushChannel = (apns: ApnsClient) => ({
+            apns,
+            owner: async () => owner,
+            devices: {
+              listActive: async () => [
+                { token: 'fictional-device', environment: 'sandbox' as const },
+              ],
+              invalidate: async () => {},
+            },
+            notificationOutbox: persistence.notificationOutbox,
+            admitAmbientSleepWindow: replayAmbientSleepAdmission(
+              persistence.nudgePolicy,
+              owner,
+              () => clock,
+            ),
+          });
           const route = {
             key: 'google.direct-email-routing',
             version: 1,
@@ -271,7 +298,7 @@ describe('frozen proactive replay', () => {
                   { name: 'Subject', value: subject },
                   {
                     name: 'Authentication-Results',
-                    value: 'mx.google.com; dmarc=pass header.from=example.test',
+                    value: `mx.google.com; dmarc=pass header.from=${from.split('@')[1]}`,
                   },
                 ],
                 mimeType: 'text/plain',
@@ -1202,33 +1229,11 @@ describe('frozen proactive replay', () => {
 
           const shipmentPushes: string[] = [];
           const apns = capturePush(shipmentPushes);
-          const admitAmbientSleepWindow = async (id: string, now: Date) => {
-            if (id !== owner.id || !persistence.nudgePolicy) {
-              throw new Error('Missing owner notification policy for the replay');
-            }
-            return persistence.nudgePolicy.evaluate(owner, {
-              urgency: 'ambient',
-              sleepWindowOnly: true,
-              now,
-            });
-          };
           const notifyBriefing: NonNullable<
             Parameters<typeof runBriefing>[0]['notifyOwner']
           > = async (input) => {
             await notifyOwner(input);
-            return notifyOwnerByPush(
-              {
-                apns,
-                owner: async () => owner,
-                devices: {
-                  listActive: async () => [{ token: 'fictional-device', environment: 'sandbox' }],
-                  invalidate: async () => {},
-                },
-                admitAmbientSleepWindow,
-                notificationOutbox: persistence.notificationOutbox,
-              },
-              input,
-            );
+            return notifyOwnerByPush(pushChannel(apns), input);
           };
           const deliveryBriefing = (
             options: { taskId?: string; trigger?: unknown } = {},
@@ -1730,22 +1735,7 @@ describe('frozen proactive replay', () => {
             const deliveredCommitment = await runPulse(
               {
                 ...pulseDeps,
-                notifyOwner: (input) =>
-                  notifyOwnerByPush(
-                    {
-                      apns,
-                      owner: async () => owner,
-                      devices: {
-                        listActive: async () => [
-                          { token: 'fictional-device', environment: 'sandbox' },
-                        ],
-                        invalidate: async () => {},
-                      },
-                      admitAmbientSleepWindow,
-                      notificationOutbox: persistence.notificationOutbox,
-                    },
-                    input,
-                  ),
+                notifyOwner: (input) => notifyOwnerByPush(pushChannel(apns), input),
               },
               { agentId, now: clock },
             );
@@ -1889,22 +1879,7 @@ describe('frozen proactive replay', () => {
                     calendarPurpose: 'commitments' as const,
                   })),
                 }),
-                notifyOwner: (input) =>
-                  notifyOwnerByPush(
-                    {
-                      apns: briefingApns,
-                      owner: async () => owner,
-                      devices: {
-                        listActive: async () => [
-                          { token: 'fictional-device', environment: 'sandbox' },
-                        ],
-                        invalidate: async () => {},
-                      },
-                      admitAmbientSleepWindow,
-                      notificationOutbox: persistence.notificationOutbox,
-                    },
-                    input,
-                  ),
+                notifyOwner: (input) => notifyOwnerByPush(pushChannel(briefingApns), input),
               },
               mixedOptions,
             );
@@ -2343,6 +2318,234 @@ describe('frozen proactive replay', () => {
           }
           expect(await sourceRead(agentId)).toBeNull();
           expect(await renewalReader.get(agentId, firstRenewal.id)).toEqual(firstRenewal);
+          {
+            const spec = vehicleReplay;
+            const caseId = replayCases.vehicleService.id;
+            known.set(spec.from, 'known');
+            const readServiceScore = async () => ({
+              ok: true,
+              object: {
+                category: 'transactional',
+                actionable: false,
+                importance: 3,
+                dates: [],
+                reason: 'Synthetic dealer notice',
+              },
+            });
+            const serviceDeps = {
+              ...deps,
+              router: { object: readServiceScore } as unknown as EmailSyncDeps['router'],
+            };
+            const ingestService = async (
+              cycle: string,
+              status: 'due' | 'booked' | 'missed' | 'rebooked',
+              revision: number,
+              at: string,
+              options: { link?: string; booking?: string; appointment?: string } = {},
+            ) => {
+              const id = randomUUID();
+              const threadId = `synthetic-vehicle-${cycle}`;
+              const body = [
+                `Vehicle service: ${spec.vehicle}; Vehicle: ${spec.vehicleRef}; Cycle: ${cycle}; Revision: ${revision}; Status: ${status}.`,
+                status === 'due'
+                  ? ''
+                  : `Service appointment: ${options.booking ?? spec.booking} at ${options.appointment ?? spec.appointmentAt}.`,
+                ...(options.link ? [`Dealer booking link: ${options.link}`] : []),
+              ]
+                .filter(Boolean)
+                .join('\n');
+              clock = new Date(at);
+              fixtureMail.set(id, {
+                threadId,
+                from: spec.from,
+                subject: 'Synthetic dealer service update',
+                body,
+                at: clock,
+              });
+              threadHeads.set(threadId, id);
+              expect(await processMessage(serviceDeps, agentId, owner.email, known, id)).toBe(
+                'triaged',
+              );
+              const admitted = await readIngest(`gmail:${id}`);
+              if (!admitted.admittedSourceId) throw new Error('Missing admitted dealer mail');
+              expect(admitted.authenticated).toBe(true);
+              expect(emailIngestReadable(admitted)).toBe(true);
+              const [part] = await readMessageParts(admitted.admittedSourceId);
+              expect(part).toEqual({ type: 'text', text: body });
+              return admitted;
+            };
+            for (let day = 11; day <= 16; day++) {
+              await ingestService(spec.cycle, 'due', 1, `2026-12-${day}T17:00:00Z`, {
+                link: spec.link,
+              });
+            }
+            const confirmed = await ingestService(spec.cycle, 'booked', 2, '2026-12-17T17:00:00Z');
+            const missed = await ingestService(spec.cycle, 'missed', 3, '2026-12-18T20:00:00Z');
+            await ingestService(spec.cycle, 'rebooked', 2, '2026-12-19T10:00:00Z');
+
+            // Each quiet cycle would compete for the same saved review if its guard failed.
+            await ingestService('AMBIGUOUS', 'due', 1, '2026-12-18T16:00:00Z', {
+              link: `${spec.link}
+Dealer booking link: https://dealer.example.test/other/book`,
+            });
+            await ingestService('UNRELATED-LINK', 'due', 1, '2026-12-18T16:01:00Z', {
+              link: 'https://unrelated.example.test/book',
+            });
+            const withdrawn = await ingestService('WITHDRAWN', 'due', 1, '2026-12-18T16:02:00Z', {
+              link: spec.link,
+            });
+            const withdrawalId = withdrawn.admittedSourceId;
+            if (!withdrawalId) throw new Error('Missing withdrawn fixture source');
+            if (store) await store.doc('messages', withdrawalId).delete();
+            else await db.delete(messages).where(eq(messages.id, withdrawalId));
+            await ingestService('PAST-ONLY', 'booked', 1, '2026-12-17T16:03:00Z', {
+              link: spec.link,
+            });
+            await ingestService('WRONG-APPOINTMENT', 'booked', 1, '2026-12-17T16:05:00Z', {
+              link: spec.link,
+            });
+            await ingestService('WRONG-APPOINTMENT', 'missed', 2, '2026-12-18T20:03:00Z', {
+              booking: 'WRONG-REF',
+            });
+            await ingestService('REBOOKED', 'booked', 1, '2026-12-17T16:06:00Z', {
+              link: spec.link,
+            });
+            await ingestService('REBOOKED', 'missed', 2, '2026-12-18T21:00:00Z');
+            await ingestService('REBOOKED', 'rebooked', 3, '2026-12-19T16:09:00Z', {
+              booking: 'REBOOKED-REF',
+              appointment: '2026-12-30T18:00:00Z',
+            });
+
+            const weeklyAt = new Date(spec.weeklyAt);
+            if (store)
+              await ensureWeeklyReviewSchedule(store, agentId, new Date(+weeklyAt - 60_000));
+            else
+              await db.insert(schedules).values({
+                ...WEEKLY_REVIEW_SCHEDULE,
+                agentId,
+                seedTemplateKey: WEEKLY_REVIEW_TEMPLATE_KEY,
+                nextRunAt: weeklyAt,
+              });
+            const scheduleRepository = store
+              ? new FirestoreScheduleRepository(store)
+              : createPostgresScheduleRepository(db);
+            const weeklyDeps = {
+              config: { ...loadConfig(), PERSISTENCE_DRIVER: driver, FIRESTORE_AGENT_ID: agentId },
+              db,
+              firestoreStore: store,
+            };
+            const weeklyTask = async (at: Date) => {
+              clock = at;
+              const fired = await runDueSchedules(scheduleRepository, owner.timezone, {
+                now: clock,
+                isJobEnabled: (job) => job === 'weekly-review.compose',
+              });
+              for (const event of fired) {
+                if (event.schedule !== 'weekly-review') continue;
+                const task = await persistence.executionContext.getTask(agentId, event.taskId);
+                if (task) return task;
+              }
+              throw new Error('Weekly scheduler did not create the owner task');
+            };
+            const readWeekly = async () => {
+              const key = `weekly-review-v1:${agentId}`;
+              const cursor = store
+                ? (await store.doc('maintenanceCursors', key).get()).get('cursor')
+                : (
+                    await db
+                      .select()
+                      .from(maintenanceCursors)
+                      .where(eq(maintenanceCursors.name, key))
+                  )[0]?.cursor;
+              return typeof cursor === 'string'
+                ? (JSON.parse(cursor) as { messageId: string | null })
+                : null;
+            };
+            const task = await weeklyTask(weeklyAt);
+            const expectedKey = `vehicle-service:${createHash('sha256')
+              .update(JSON.stringify([agentId, spec.from, spec.vehicleRef, spec.cycle]))
+              .digest('hex')}`;
+            const runWeekly = (input: typeof task) =>
+              weeklyReviewJob(
+                weeklyDeps,
+                input,
+                () => clock,
+                async () => ({ complete: true, events: [] }),
+              );
+            const before = await countOwnerNotices();
+            const pushes = notifyOwner.mock.calls.length;
+            const result = await runWeekly(task);
+            const decision = await readWeekly();
+            const cards = decision?.messageId ? await readMessageParts(decision.messageId) : [];
+            const status = cards.flatMap((part) => {
+              const data = (part as { data?: Parameters<typeof replayCardGrounded>[1] }).data;
+              return data?.kind === 'status' ? [data] : [];
+            });
+            const recorded = (await readLedger()).filter(({ kind }) => kind === 'vehicle-service');
+            const items = status.map((card) => {
+              const receipt = recorded.find(({ momentKey }) => momentKey === card.id);
+              return {
+                kind: 'vehicle-service',
+                exactSource: card.id === expectedKey && !!missed.admittedSourceId,
+                elapsedMinutes: (+new Date(receipt?.deliveredAt ?? weeklyAt) - +weeklyAt) / 60_000,
+                durableCard: !!decision?.messageId,
+                groundedCard: replayCardGrounded(caseId, card, 'Sunday service review'),
+              };
+            });
+            const initial = await countOwnerNotices();
+            const repeated = await runWeekly(task);
+            const afterRepeat = await countOwnerNotices();
+            const nextTask = await weeklyTask(new Date('2026-12-28T02:00:00.000Z'));
+            const next = await runWeekly(nextTask);
+            const followup = await readWeekly();
+            const quiet = (name: string, count: number): ReplayTick => ({
+              name,
+              elapsedMinutes: 0,
+              candidates: null,
+              selected: null,
+              reason: 'already recorded',
+              moments: [],
+              ownerNotices: count,
+              pushSinkCalls: 0,
+              pushAcknowledged: false,
+            });
+            ticks.set(caseId, [
+              {
+                name: 'Sunday service review',
+                elapsedMinutes: 0,
+                candidates: null,
+                selected: items.length ? 'vehicle-service' : null,
+                reason: null,
+                moments: [],
+                briefing: {
+                  outcome: decision?.messageId ? 'delivered' : 'quiet',
+                  mailScanned: 0,
+                  cards: items,
+                },
+                ownerNotices: initial - before,
+                pushSinkCalls: notifyOwner.mock.calls.length - pushes,
+                pushAcknowledged: false,
+              },
+              quiet('same Sunday occurrence', afterRepeat - initial),
+              quiet('following Sunday', (await countOwnerNotices()) - afterRepeat),
+            ]);
+            evidence[caseId] = {
+              reminders: 6,
+              confirmedBooking: Boolean(confirmed.admittedSourceId),
+              explicitMissedStatus: Boolean(missed.admittedSourceId),
+              linkReadBack: items.some(({ groundedCard }) => groundedCard),
+              bookingSource: confirmed.admittedSourceId,
+              missedSource: missed.admittedSourceId,
+              weekly: JSON.stringify({
+                task: task.externalEventId,
+                result,
+                decision,
+                cards,
+                recorded,
+              }),
+              repeat: JSON.stringify({ repeated, next, followup }),
+            };
+          }
         } finally {
           try {
             writeReplayEvidence(driver, scores());
