@@ -1,6 +1,39 @@
 # D7 · Paycheck and charge notices from signed transaction receipts
 
-The morning briefing can save private paycheck and charge notices after the owner enables one read-only transaction source. The installation needs a trusted institution-backed producer, such as a gateway that reads the owner's selected account and signs normalized transaction rows. The app verifies the gateway's signature and binds the receipt to the active owner grant, source, account and transaction identity. It cannot independently check a gateway's claims about the institution. There is no bundled bank connector. Merchant emails, unsigned CSV exports, pay stubs, calendar events and employer promises are outside this contract.
+The morning briefing can save private paycheck and charge notices after the owner enables one read-only transaction source. The installation needs a trusted institution-backed producer, such as a gateway that reads the owner's selected account and signs normalized transaction rows. The app verifies the gateway's signature and binds the receipt to the active owner grant, source, account and transaction identity. It cannot independently check a gateway's claims about the institution. The included OFX gateway reads statement exports locally. It makes no bank calls. Merchant emails, unsigned CSV exports, pay stubs, calendar events and employer promises are outside this contract.
+
+## Choose an OFX statement source
+
+Use the bank’s own signed-in export or a read-only bank client to obtain the original OFX 2.x XML response for one USD checking account. Keep the files and Ed25519 key on the owner-operated gateway. The application does not receive the XML, balances, institution credentials, account number, payee name or bank transaction ID. It receives a signed, normalized receipt tied to the selected source, account and transaction by opaque identifiers. The authority comes from the owner’s bank session and the configured gateway signing key. OFX files are editable, and Assistant does not independently authenticate their origin. Only use files obtained directly from the institution. HSBC US documents an OFX download option. Its help does not establish that a given account export contains the required XML and originator fields. [HSBC online banking help](https://www.us.hsbc.com/online-banking/online-banking-faq/)
+
+Select the institution and account using the bank’s `ORG`, `FID`, `BANKID` and `ACCTID`. Select a known payroll originator using both its exact bank-provided `PAYEEID` and `NAME`. Confirm those values against a known posted paycheck in the original statement before opting in. An export that omits either payroll field or uses a generic transaction description cannot establish the payroll match. The gateway supports positive `DIRECTDEP` rows for that originator and, if opted in, negative `POS` rows over the USD threshold. It does not infer from amount, memo text, account suffix, merchant receipts or financial-alert email. The Chase alert guide documents posted-deposit email alerts without establishing the originator and durable transaction linkage needed here. [Chase alert guide](https://www.chase.com/content/dam/chase-ux/documents/commercial-banking/chase-connect/cc_quickguide_quick_deposit_ada.pdf#page=18)
+
+Save a local selection file with the fields below. These are fictional example values.
+
+```json
+{
+  "institutionOrg": "Harbor Vale Test Bank",
+  "institutionId": "4456",
+  "bankId": "001001001",
+  "accountNumber": "4409-fictional",
+  "payrollPayeeId": "FICTEMPLOYER",
+  "payrollName": "Harbor Vale Fictional Payroll",
+  "usdChargeThresholdMinor": 50000
+}
+```
+
+Omit `usdChargeThresholdMinor` to keep charge notices off. Keep the gateway’s Ed25519 key private. If you need a new key, create one on the gateway with `openssl genpkey -algorithm ED25519 -out gateway-key.pem` after setting `umask 077`. Use the gateway’s `configure` command to prepare the opt-in request. POST that JSON once using the owner authentication below. Save the returned audience. Set `ASSISTANT_OFX_ORIGIN` and `ASSISTANT_OFX_OWNER_TOKEN` in the owner-operated environment and run the import when a new statement export is available.
+
+```sh
+pnpm --filter @assistant/application exec tsx scripts/ofx-gateway.ts \
+  configure selection.json gateway-key.pem > grant-request.json
+pnpm --filter @assistant/application exec tsx scripts/ofx-gateway.ts \
+  import selection.json gateway-key.pem "$AUDIENCE" earlier.ofx current.ofx
+```
+
+A retry can reuse the same files. Keep original and correction exports for the 90-day receipt window and pass the complete lineage together. The posted row’s bank-issued `FITID` is stable inside the selected account. The gateway ignores pending `STMTTRNP` rows. A linked `CORRECTFITID` with `REPLACE` revises the original receipt and `DELETE` withdraws it. A linked deletion suppresses a queued notice and updates the source status after a delivered one. The OFX bank statement format supplies no generic linkage from a separate return debit to the original deposit, so an unlinked debit or a missing row alone never marks that deposit returned. Missing lineage, conflicting replacements and responses for another institution or account fail closed. [FDX OFX Banking specification, downloaded transactions](https://financialdataexchange.org/common/Uploaded%20files/OFX%20files/OFX%202.2.pdf#page=225)
+
+To reconnect, explicitly opt in again and switch the gateway to the returned audience. Keep the same institution, account and originator selection for the same source. Old signed requests stay invalid. Earlier postings cannot start a new notice under the fresh grant. The CLI prints only the import disposition, opaque record ID and revision. Read back the current source record and, after the next briefing, its exact saved notice using the authenticated GET below.
 
 ## Owner entry point
 
@@ -29,7 +62,7 @@ Submit one signed transaction revision per import. The request carries two unpad
 
 A source can export only qualifying payroll and likely above-threshold purchases from the selected account. Include later corrections and reversals of exported rows even if those revisions no longer qualify. This keeps routine account activity out of the import and leaves the briefing responsible for the final eligibility check.
 
-The importer rejects invalid signatures, mismatched grants and accounts, future observations beyond clock tolerance, missing fields and conflicting content at the same revision. Repeating the same revision is idempotent. An older revision never replaces current evidence. A reversed identity cannot become a newly settled identity. A fresh owner read of the imported record uses its opaque server ID and returns the accepted revision and disposition. It never returns the signing payload or full account identifiers.
+The importer rejects invalid signatures, mismatched grants and accounts, future observations beyond clock tolerance, missing fields and conflicting content at the same revision. Repeating the same revision is idempotent. An older revision never replaces current evidence. A newer signed correction may revise the posted time while keeping the same transaction identity. A reversed identity cannot become a newly settled identity. A fresh owner read of the imported record uses its opaque server ID and returns the accepted revision and disposition. It never returns the signing payload or full account identifiers.
 
 ## Briefing eligibility
 

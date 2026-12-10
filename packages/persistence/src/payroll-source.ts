@@ -285,8 +285,6 @@ export function importPayrollRevision(
   if (decision === 'conflict') return { status: decision };
   if (current && (decision === 'replay' || decision === 'stale'))
     return { status: decision, record: current };
-  if (current?.postedAt && observation.postedAt && current.postedAt !== observation.postedAt)
-    return { status: 'conflict' };
 
   const oldest = new Date(now.getTime() - RETENTION_MS).toISOString();
   for (const record of Object.values(state.records)) {
