@@ -277,6 +277,16 @@ for (const driver of ['postgres', 'firestore'] as const) {
         ).toMatchObject({ personId: person.id, ownerReported: true });
         expect(await board()).toContain('You reported a direct text exchange 57 days ago');
 
+        await fixture.setPhones(shared.id, [otherNumber, sender]);
+        expect((await setting())?.confirmed?.active).toBe(false);
+        expect(await detail(shared.id)).not.toContain('Text exchange you reported');
+        await fixture.setPhones(shared.id, [otherNumber]);
+        expect((await setting())?.confirmed?.active).toBe(true);
+
+        await fixture.setPhones(person.id, ['+12025550113']);
+        expect((await setting())?.confirmed?.active).toBe(false);
+        expect(await board()).not.toContain('You reported a direct text exchange 57 days ago');
+
         await fixture.setPhones(person.id, []);
         expect((await setting())?.confirmed?.active).toBe(false);
         expect(await board()).not.toContain('You reported a direct text exchange 57 days ago');
