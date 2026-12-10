@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { getChatConversationView } from '@assistant/application/chat';
+import { getChatConversationView, pulseMailCard } from '@assistant/application/chat';
 import { decideOwnerEmailObligation } from '@assistant/application/email-obligations';
 import {
   createFirestoreExecutionPersistence,
@@ -333,6 +333,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           expect((await decideSecurityCard(request())).status).toBe(404);
           return;
         }
+        if (action === 'security') throw new Error('Missing observed security incident');
         expect(alert).toMatchObject({
           category: 'ASSISTANT_MAIL_OBLIGATION',
           body: expect.stringContaining(title),
@@ -408,6 +409,26 @@ for (const driver of ['postgres', 'firestore'] as const) {
           { channelMessageId, obligationVersion: 1, obligationStatus: 'open' },
         ]);
 
+        const cardDecision = (loseResponse = false) =>
+          pulseMailCard(
+            chat,
+            {
+              getEmailObligation: email.getEmailObligation.bind(email),
+              decideEmailObligation: email.decideEmailObligation.bind(email),
+              async resolvePulseMailObligation(...args) {
+                const receipt = await email.resolvePulseMailObligation(...args);
+                if (loseResponse && receipt) throw new Error('Synthetic lost card write response');
+                return receipt;
+              },
+            },
+            conversationId,
+            messageId,
+            {
+              decision: action,
+              expectedVersion: target.expectedVersion,
+            },
+          );
+        const viaCard = action === 'snooze' ? await cardDecision(true) : undefined;
         const [first, repeat] = await Promise.all([apply(target), apply(target)]);
         expect(first.status).toBe(200);
         expect(repeat.status).toBe(200);
@@ -420,6 +441,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
             : { snoozedUntil: expect.any(String) }),
         });
         expect(await repeat.json()).toEqual(receipt);
+        expect(viaCard ?? (await cardDecision())).toMatchObject({
+          confirmed: true,
+          operationReceipt: receipt,
+        });
         const competing = action === 'resolve' ? 'snooze-notification' : 'resolve-notification';
         expect((await decide({ decision: competing, ...target })).status).toBe(409);
         if (action === 'snooze') {

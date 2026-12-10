@@ -1526,6 +1526,9 @@ function ProactiveAlertCard({
       {messageId && str(data.id).startsWith('bill-due:')
         ? sourceMessageLink({ href: data.billSourceURL }, 'Open bill email')
         : null}
+      {messageId && category === 'event' && str(data.id).startsWith('mail-action:')
+        ? sourceMessageLink({ href: data.practiceSourceURL }, 'Open practice change email')
+        : null}
       {conversationId &&
       messageId &&
       data.pulseRatingAvailable === true &&

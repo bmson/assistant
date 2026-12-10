@@ -341,7 +341,7 @@ struct MessageBubble: View {
                     deliveryNotice: deliveryNoticeContext(for: responseCards),
                     savedMessageId: message.isDurableLogRow ? message.id : nil,
                     invitationRsvpOpenApprovals: openApprovals,
-                    billSourceURLs: billSourceURLs,
+                    proactiveSourceURLs: proactiveSourceURLs,
                     securityReviewCardIds: securityReviewCardIds
                 )
             }
@@ -364,17 +364,25 @@ struct MessageBubble: View {
         })
     }
 
-    private var billSourceURLs: [String: URL] {
+    private var proactiveSourceURLs: [String: URL] {
         guard message.isDurableLogRow else { return [:] }
-        return Dictionary(partsForBillSource(), uniquingKeysWith: { first, _ in first })
+        return Dictionary(partsForProactiveSource(), uniquingKeysWith: { first, _ in first })
     }
 
-    private func partsForBillSource() -> [(String, URL)] {
+    private func partsForProactiveSource() -> [(String, URL)] {
         message.parts.compactMap { part in
             guard part.type == "data-card",
                   let data = part.data?.objectValue,
-                  let id = data["id"]?.string, id.hasPrefix("bill-due:"),
-                  let href = data["billSourceURL"]?.string,
+                  let id = data["id"]?.string else { return nil }
+            let sourceField: String
+            if id.hasPrefix("bill-due:") {
+                sourceField = "billSourceURL"
+            } else if id.hasPrefix("mail-action:"), data["category"]?.string == "event" {
+                sourceField = "practiceSourceURL"
+            } else {
+                return nil
+            }
+            guard let href = data[sourceField]?.string,
                   href.range(of: #"^https://mail\.google\.com/mail/u/0/#all/[A-Za-z0-9_-]+$"#,
                       options: .regularExpression) != nil,
                   let url = URL(string: href) else { return nil }
@@ -2948,7 +2956,7 @@ struct RichResponseCards: View {
     let pulseMailContext: PulseMailCardContext?
     let savedMessageId: String?
     let invitationRsvpOpenApprovals: (() -> Void)?
-    let billSourceURLs: [String: URL]
+    let proactiveSourceURLs: [String: URL]
     let securityReviewCardIds: Set<String>
 
     init(cards: [MessageResponseCard], onSend: ((String) -> Void)? = nil,
@@ -2959,7 +2967,7 @@ struct RichResponseCards: View {
          deliveryNotice: DeliveryNoticeContext? = nil,
          savedMessageId: String? = nil,
          invitationRsvpOpenApprovals: (() -> Void)? = nil,
-         billSourceURLs: [String: URL] = [:], securityReviewCardIds: Set<String> = []) {
+         proactiveSourceURLs: [String: URL] = [:], securityReviewCardIds: Set<String> = []) {
         self.cards = cards
         self.onSend = onSend
         self.onRefresh = onRefresh
@@ -2969,7 +2977,7 @@ struct RichResponseCards: View {
         self.deliveryNotice = deliveryNotice
         self.savedMessageId = savedMessageId
         self.invitationRsvpOpenApprovals = invitationRsvpOpenApprovals
-        self.billSourceURLs = billSourceURLs
+        self.proactiveSourceURLs = proactiveSourceURLs
         self.securityReviewCardIds = securityReviewCardIds
     }
 
@@ -4471,9 +4479,10 @@ struct RichResponseCards: View {
             } else {
         VStack(alignment: .leading, spacing: 10) {
             alert
-            if let source = billSourceURLs[id] {
+            if let source = proactiveSourceURLs[id] {
                 Link(destination: source) {
-                    Text("Open bill email").font(.subheadline)
+                    Text(id.hasPrefix("bill-due:") ? "Open bill email" : "Open practice change email")
+                        .font(.subheadline)
                         .frame(minWidth: 44, minHeight: 44, alignment: .leading)
                         .contentShape(Rectangle())
                 }

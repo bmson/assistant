@@ -601,6 +601,7 @@ describe('frozen proactive replay', () => {
                 data: expect.objectContaining({
                   kind: 'proactive-alert',
                   startsAt: '2026-11-20T01:30:00.000Z',
+                  practiceSourceURL: `https://mail.google.com/mail/u/0/#all/${mailId}`,
                   summary:
                     'Was Tomorrow 4:30 PM at South Field, now Tomorrow 5:30 PM at North Field.',
                   details: [
