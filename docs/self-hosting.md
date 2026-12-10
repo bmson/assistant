@@ -128,13 +128,13 @@ passkey owner login.
 Configure the following on the web service. For Compose, the variables are read from its ordinary
 environment. Store the OAuth secret and the existing stable encryption key as secrets.
 
-| Setting | Value |
-| --- | --- |
-| `GOOGLE_HOUSEHOLD_MAIL_PREVIEW_ENABLED` | `true` to offer the Settings feature |
-| `GOOGLE_HOUSEHOLD_MAIL_EPOCH` | A fresh installation UUID kept outside database backups |
-| `GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_ID` and `GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_SECRET` | A mail-only client separate from dashboard login and Calendar OAuth |
-| `GOOGLE_HOUSEHOLD_MAIL_OAUTH_CALLBACK_URL` | `https://YOUR_WEB_HOST/api/household-mail-sharing`, registered on the mail client and matching the exact `AUTH_URL` origin |
-| `MCP_ENC_KEY` | The installation's stable 64-hex-character encryption key |
+| Setting                                                                                 | Value                                                                                                                      |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `GOOGLE_HOUSEHOLD_MAIL_PREVIEW_ENABLED`                                                 | `true` to offer the Settings feature                                                                                       |
+| `GOOGLE_HOUSEHOLD_MAIL_EPOCH`                                                           | A fresh installation UUID kept outside database backups                                                                    |
+| `GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_ID` and `GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_SECRET` | A mail-only client separate from dashboard login and Calendar OAuth                                                        |
+| `GOOGLE_HOUSEHOLD_MAIL_OAUTH_CALLBACK_URL`                                              | `https://YOUR_WEB_HOST/api/household-mail-sharing`, registered on the mail client and matching the exact `AUTH_URL` origin |
+| `MCP_ENC_KEY`                                                                           | The installation's stable 64-hex-character encryption key                                                                  |
 
 The owner creates an invitation in Settings. The invited adult signs in independently and chooses
 whether to share one label's unread count. The feature starts off for that adult and they can
