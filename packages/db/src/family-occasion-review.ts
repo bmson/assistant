@@ -2,11 +2,13 @@ import {
   belongsToFamilyOccasion,
   CONTACT_BIRTHDAY_SOURCE,
   canConfirmOccasionBirthday,
+  confirmedBirthday,
   FAMILY_OCCASION_SOURCE,
   type FamilyOccasionWriter,
   familyOccasionRevision,
   matchesFamilyOccasionChoice,
   profileContactIdentityRevision,
+  shippingLeadRevision,
 } from '@assistant/persistence';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
@@ -26,7 +28,8 @@ export function createPostgresFamilyOccasionWriter(db: Db, agentId: string): Fam
           .from(contacts)
           .where(eq(contacts.id, input.contactId))
           .for('update');
-        const operationId = input.selectedContactOperationId;
+        const operationId =
+          'selectedContactOperationId' in input ? input.selectedContactOperationId : undefined;
         if (
           !contact ||
           (input.kind === 'anniversary' && contact.trust !== 'owner') ||
@@ -45,6 +48,21 @@ export function createPostgresFamilyOccasionWriter(db: Db, agentId: string): Fam
           )
           .for('update');
         if (operationId && rows.length !== 0) return null;
+        if ('shippingLeadDays' in input) {
+          const birthday = confirmedBirthday(rows);
+          if (
+            birthday?.id !== input.occasionId ||
+            shippingLeadRevision(birthday) !== input.expected
+          )
+            return null;
+          const [saved] = await tx
+            .update(occasions)
+            .set({ shippingLeadDays: input.shippingLeadDays, updatedAt: new Date() })
+            .where(eq(occasions.id, birthday.id))
+            .returning();
+          return saved ?? null;
+        }
+
         const familyRows = rows.filter((row) => belongsToFamilyOccasion(row, input.kind));
         if (
           rows.some(

@@ -324,11 +324,13 @@ export async function appleGeocodeVenue(input: {
   credentials: MapKitCredentials;
   signal: AbortSignal;
   authorize?: () => Promise<boolean>;
+  fetchImpl?: MapsFetch;
 }): Promise<Point | null> {
-  const token = await accessToken(input.credentials, fetch, input.signal);
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const token = await accessToken(input.credentials, fetchImpl, input.signal);
   if (input.authorize && !(await input.authorize())) return null;
   const params = new URLSearchParams({ q: input.address });
-  const response = await fetch(`${API}/geocode?${params}`, {
+  const response = await fetchImpl(`${API}/geocode?${params}`, {
     headers: { authorization: `Bearer ${token}` },
     signal: withTimeout(input.signal),
   });

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type {
+  FamilyOccasionShippingLead,
   OccasionChatBinding,
   OccasionChatOperation,
   OccasionChatTool,
@@ -15,6 +16,7 @@ import {
   belongsToFamilyOccasion,
   CONTACT_BIRTHDAY_SOURCE,
   canConfirmOccasionBirthday,
+  confirmedBirthday,
   FAMILY_OCCASION_SOURCE,
   type FamilyOccasionChoice,
   familyOccasionRevision,
@@ -27,6 +29,7 @@ import {
   occasionCorrectionReadback,
   profileContactIdentityRevision,
   sameOccasionContactName,
+  shippingLeadRevision,
   validBirthdayDate,
 } from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
@@ -108,9 +111,12 @@ export class FirestoreProfileOccasionCommandRepository implements ProfileOccasio
     readonly configuredAgentId: string,
   ) {}
 
-  async confirmFamilyOccasion(input: FamilyOccasionChoice): Promise<Occasion | null> {
+  async confirmFamilyOccasion(
+    input: FamilyOccasionChoice | FamilyOccasionShippingLead,
+  ): Promise<Occasion | null> {
     const agentId = this.configuredAgentId;
-    const operationId = input.selectedContactOperationId;
+    const operationId =
+      'selectedContactOperationId' in input ? input.selectedContactOperationId : undefined;
     return this.store.db.runTransaction(async (tx) => {
       await assertWritableOwner(tx, this.store, agentId);
       const [contact, page] = await Promise.all([
@@ -146,6 +152,15 @@ export class FirestoreProfileOccasionCommandRepository implements ProfileOccasio
           ),
         );
       if (operationId && rows.length !== 0) return null;
+      if ('shippingLeadDays' in input) {
+        const birthday = confirmedBirthday(rows);
+        if (birthday?.id !== input.occasionId || shippingLeadRevision(birthday) !== input.expected)
+          return null;
+        const changes = { shippingLeadDays: input.shippingLeadDays, updatedAt: this.store.now() };
+        tx.update(this.store.doc('occasions', birthday.id), changes);
+        return { ...birthday, ...changes };
+      }
+
       const familyRows = rows.filter((row) => belongsToFamilyOccasion(row, input.kind));
       if (
         rows.some(
@@ -187,6 +202,7 @@ export class FirestoreProfileOccasionCommandRepository implements ProfileOccasio
       const now = this.store.now();
       if (!canConfirmOccasionBirthday(input, winner, now)) return null;
       const accepted: Occasion = {
+        ...winner,
         id,
         agentId,
         contactId: input.contactId,

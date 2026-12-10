@@ -27,6 +27,7 @@ export {
   createFirestoreEstimatedCostApprovalRepository,
   FirestoreCostRepository,
 } from './costs.js';
+export { firestoreDeliveryNotice } from './delivery-notice.js';
 export { FirestoreDeviceTokenRepository } from './device-tokens.js';
 export { FirestoreDocumentCatalogRepository } from './document-catalog.js';
 export { FirestoreDocumentDeletionRepository } from './document-deletion.js';
@@ -63,6 +64,10 @@ export {
   prepareRestoredHouseholdCalendarConsent,
 } from './household-calendar-consent.js';
 export { createFirestoreHouseholdHandoffRepository } from './household-handoffs.js';
+export {
+  createFirestoreHouseholdMailConsentRepository,
+  prepareRestoredHouseholdMailConsent,
+} from './household-mail-consent.js';
 export { FirestoreImportOverviewRepository } from './import-overview.js';
 export { FirestoreImportCommandRepository, FirestoreImportJobRepository } from './imports.js';
 export { assertFirestoreInstallationOwner } from './installation-owner.js';
@@ -75,6 +80,7 @@ export {
 export { FirestoreKnowledgeGraphRelationMutationRepository } from './knowledge-graph-relation-mutations.js';
 export { FirestoreKnowledgeGraphSyncRepository } from './knowledge-graph-sync.js';
 export { FirestoreKnowledgeWorkspaceReadRepository } from './knowledge-workspace-read.js';
+export { createFirestoreLeaveTripRepository } from './leave-trips.js';
 export { FirestoreLocationPingRepository } from './location-pings.js';
 export { FirestoreMaintenanceRepository } from './maintenance.js';
 export type { McpDiscoveryResult } from './mcp-connections.js';
@@ -97,6 +103,8 @@ export {
   FirestoreModelConnectionRepository,
 } from './model-connections.js';
 export { FirestoreModelRoutingRepository } from './model-routing.js';
+export * from './news-briefing.js';
+export { createFirestoreNewsProfileRepository } from './news-profile.js';
 export { FirestoreNotificationOutboxRepository } from './notification-outbox.js';
 export { FirestoreOccasionToolRepository } from './occasion-tools.js';
 export {
@@ -139,6 +147,7 @@ export * from './owner-editor-retention.js';
 export { readOwnerFamilyRejectionReview } from './owner-family-rejection.js';
 export { FirestoreOwnerKnowledgeGraphFactRepository } from './owner-knowledge-graph-fact.js';
 export { FirestoreOwnerNoticeRepository, firestoreOwnerNotices } from './owner-notices.js';
+export { createFirestorePayrollSourceRepository } from './payroll-source.js';
 export {
   getFirestoreMobilePeopleDirectory,
   getFirestoreMobilePeopleDirectoryPage,
@@ -156,7 +165,12 @@ export {
 } from './privacy-erasure.js';
 export { FirestorePrivacyExportRepository } from './privacy-export.js';
 export { createFirestoreProactiveCanaryRepository } from './proactive-canaries.js';
-export { FirestoreProactiveHealthRepository } from './proactive-health.js';
+export {
+  FirestoreProactiveHealthRepository,
+  firestorePulseDeliveryClaims,
+  firestorePulsePhoneHoldClaims,
+} from './proactive-health.js';
+export * from './proactive-publishing-costs.js';
 export { FirestoreProfileOverviewRepository } from './profile-full-overview.js';
 export { FirestoreProfileLibraryRepository } from './profile-library.js';
 export { createFirestoreProfileMemoryCommandPersistence } from './profile-memory-commands.js';
@@ -169,11 +183,14 @@ export { FirestoreProfilePeopleCommandRepository } from './profile-people-comman
 export { FirestoreProfilePeopleReadRepository } from './profile-people-read.js';
 export { FirestoreProfilePeopleRemovalRepository } from './profile-people-removal.js';
 export { FirestorePulseRepository } from './pulse.js';
+export * from './pulse-card-ratings.js';
 export * from './pulse-deliveries.js';
+export { FirestorePulseMailFeedbackRepository } from './pulse-mail-feedback.js';
 export * from './pulse-plan-review-dismissals.js';
 export { FirestoreRecallFeedbackRepository } from './recall-feedback.js';
 export { FirestoreRecallMetricsRepository } from './recall-metrics.js';
 export { FirestoreRecallSurfacingRepository } from './recall-surfacing.js';
+export { createFirestoreRelationshipCadenceRepository } from './relationship-cadence.js';
 export { FirestoreReminderDeliveryRepository, FirestoreReminderRepository } from './reminders.js';
 export { FirestoreResearchAssignmentRepository } from './research-assignments.js';
 export {
@@ -219,6 +236,8 @@ export { FirestoreVoiceProfileRepository } from './voice-profile.js';
 export { FirestoreVoiceSamplePurgeRepository } from './voice-purge.js';
 export { FirestoreWatchRepository } from './watches.js';
 export * from './weekly-care-plans.js';
+export { createFirestoreWeeklySignalAudit } from './weekly-signal-audit.js';
+export { createFirestoreWeeklySignalCollection } from './weekly-signal-collection.js';
 export { FirestoreWorkspaceAnomalyRepository } from './workspace-anomalies.js';
 export { FirestoreWorkspaceCapabilityRepository } from './workspace-capabilities.js';
 export { FirestoreWorkspaceFileLookup } from './workspace-files.js';

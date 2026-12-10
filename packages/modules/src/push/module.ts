@@ -54,6 +54,11 @@ export const pushModule = defineModule<ApnsClient>({
       notificationOutbox: persistence.notificationOutbox,
       owner,
       loadTask: (agentId, taskId) => persistence.executionContext.getTask(agentId, taskId),
+      admitAmbientSleepWindow: async (agentId, now) => {
+        const agent = await owner();
+        if (agent.id !== agentId) throw new Error('Push outbox owner changed');
+        return policy.evaluate(agent, { urgency: 'ambient', sleepWindowOnly: true, now });
+      },
       admitAnswerReady: async (deliveryKey, now) =>
         policy.evaluate(await owner(), {
           urgency: 'ambient',

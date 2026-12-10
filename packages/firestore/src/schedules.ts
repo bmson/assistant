@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   ASSISTANT_HEALTH_MONITOR_SCHEDULE,
+  CALENDAR_DIGEST_PULSE_SCHEDULE,
   type DigestChange,
   type DigestScheduleRepository,
   digestLifecycle,
@@ -10,20 +11,27 @@ import {
   GOAL_TASK_TERMINAL,
   goalOccurrenceIsCurrent,
   isHistoricalMorningBriefDefault,
+  isWeeklySignalSchedule,
+  newsSearchFromTemplate,
   newTaskRecord,
   occurrenceIsCurrent,
   RENEWAL_DIGEST_TEMPLATE_KEY,
   type Records,
   reactivatedBriefingTemplate,
+  SAVED_NEWS_SEARCH,
+  SAVED_NEWS_SEARCH_CRON,
+  type SavedNewsSearchRepository,
   type ScheduleCommitResult,
   type ScheduleCreateInput,
   type ScheduleOccurrence,
   type ScheduleRecord,
+  savedNewsSearchTemplate,
   scheduleBatch,
   scheduleCanRun,
   scheduleMatches,
   scheduleTime,
   type TaskCreateResult,
+  updateSavedNewsBriefingConsent,
   validateScheduleCreate,
   WEEKLY_REVIEW_TEMPLATE_KEY,
 } from '@assistant/persistence';
@@ -68,12 +76,21 @@ function ambiguousName(): Error {
 }
 
 /** Firestore adapter for durable recurring schedules and their task firings. */
-export class FirestoreScheduleRepository implements DigestScheduleRepository {
+export class FirestoreScheduleRepository
+  implements DigestScheduleRepository, SavedNewsSearchRepository
+{
   readonly kind = 'schedule-repository' as const;
 
   constructor(readonly store: InstallationStore) {}
 
   async ensure(input: ScheduleCreateInput): Promise<ScheduleRecord> {
+    return this.ensureWithSeed(input);
+  }
+
+  private async ensureWithSeed(
+    input: ScheduleCreateInput,
+    seed?: { key: string; revision: number },
+  ): Promise<ScheduleRecord> {
     validateScheduleCreate(input);
     const id = randomUUID();
     const key = scheduleNameKey(input.agentId, input.name);
@@ -131,9 +148,9 @@ export class FirestoreScheduleRepository implements DigestScheduleRepository {
         enabled: input.enabled ?? true,
         cron: input.cron,
         taskTemplate: input.taskTemplate,
-        seedTemplateKey: null,
-        seedTemplateRevision: null,
-        seedDefinition: null,
+        seedTemplateKey: seed?.key ?? null,
+        seedTemplateRevision: seed?.revision ?? null,
+        seedDefinition: seed ? { cron: input.cron, taskTemplate: input.taskTemplate } : null,
         seedReviewRequired: false,
         lastRunAt: null,
         nextRunAt: input.nextRunAt,
@@ -169,9 +186,35 @@ export class FirestoreScheduleRepository implements DigestScheduleRepository {
     return null;
   }
 
-  /** Advance the untouched managed health-monitor default without replacing the schedule. */
   async updateDefaultHealthMonitorCadence(agentId: string, nextAt: Date): Promise<void> {
-    const definition = ASSISTANT_HEALTH_MONITOR_SCHEDULE;
+    await this.updateDefaultCadence(agentId, nextAt, ASSISTANT_HEALTH_MONITOR_SCHEDULE);
+  }
+
+  async ensureCalendarDigestPulseCadence(agentId: string, nextAt: Date): Promise<void> {
+    const definition = CALENDAR_DIGEST_PULSE_SCHEDULE;
+    const existing = await this.getByName(agentId, definition.name);
+    if (!existing) {
+      await this.ensureWithSeed(
+        {
+          agentId,
+          name: definition.name,
+          cron: definition.cron,
+          taskTemplate: definition.taskTemplate,
+          nextRunAt: nextAt,
+        },
+        { key: `assistant.schedule.${definition.name}`, revision: definition.revision },
+      );
+    } else if (existing.enabled && existing.cron === definition.previousCron) {
+      await this.updateDefaultCadence(agentId, nextAt, definition);
+    }
+  }
+
+  /** Advance an untouched managed default without replacing the schedule. */
+  private async updateDefaultCadence(
+    agentId: string,
+    nextAt: Date,
+    definition: typeof ASSISTANT_HEALTH_MONITOR_SCHEDULE | typeof CALENDAR_DIGEST_PULSE_SCHEDULE,
+  ): Promise<void> {
     const key = `assistant.schedule.${definition.name}`;
     const isDefaultTemplate = (template: unknown) => {
       if (!template || typeof template !== 'object') return false;
@@ -314,6 +357,95 @@ export class FirestoreScheduleRepository implements DigestScheduleRepository {
     });
   }
 
+  async readSavedNewsSearch(agentId: string, scheduleId?: string) {
+    const row = await this.getByName(agentId, SAVED_NEWS_SEARCH);
+    if (scheduleId && row?.id !== scheduleId) return null;
+    const grant = newsSearchFromTemplate(row?.taskTemplate);
+    return grant && !row?.enabled ? { ...grant, ownerScope: null } : grant;
+  }
+
+  async setSavedNewsBriefingConsent(
+    ...[agentId, searchRevision, priorConsentRevision, consent]: Parameters<
+      SavedNewsSearchRepository['setSavedNewsBriefingConsent']
+    >
+  ) {
+    const name = SAVED_NEWS_SEARCH;
+    const keyRef = this.store.doc('scheduleNames', scheduleNameKey(agentId, name));
+    return this.store.db.runTransaction(async (tx) => {
+      const key = await tx.get(keyRef);
+      const id = key.get('scheduleId');
+      if (typeof id !== 'string' || key.get('agentId') !== agentId || key.get('name') !== name)
+        return false;
+      const ref = this.store.doc('schedules', id);
+      const snapshot = await tx.get(ref);
+      await assertPrivacyErasureInactiveInTransaction(tx, this.store, agentId);
+      if (!snapshot.exists) return false;
+      const row = decodeSchedule(snapshot.data());
+      if (row.id !== id || row.agentId !== agentId || row.name !== name) return false;
+      const grant = updateSavedNewsBriefingConsent(
+        row,
+        searchRevision,
+        priorConsentRevision,
+        consent,
+      );
+      if (!grant) return false;
+      tx.update(ref, {
+        taskTemplate: { ...(row.taskTemplate as object), newsSearch: grant },
+        updatedAt: this.store.now(),
+      });
+      return true;
+    });
+  }
+
+  async saveNewsSearch(
+    ...[agentId, expectedRevision, grant]: Parameters<SavedNewsSearchRepository['saveNewsSearch']>
+  ) {
+    const name = SAVED_NEWS_SEARCH;
+    const nameRef = this.store.doc('scheduleNames', scheduleNameKey(agentId, name));
+    return this.store.db.runTransaction(async (tx) => {
+      const key = await tx.get(nameRef);
+      const id = key.exists ? String(key.get('scheduleId') ?? '') : randomUUID();
+      if (!id || (key.exists && (key.get('agentId') !== agentId || key.get('name') !== name)))
+        return false;
+      const ref = this.store.doc('schedules', id);
+      const snapshot = await tx.get(ref);
+      await assertPrivacyErasureInactiveInTransaction(tx, this.store, agentId);
+      const row = snapshot.exists ? decodeSchedule(snapshot.data()) : null;
+      if (key.exists !== !!row || (row && (row.agentId !== agentId || row.name !== name)))
+        return false;
+      if ((newsSearchFromTemplate(row?.taskTemplate)?.revision ?? null) !== expectedRevision)
+        return false;
+      const now = this.store.now();
+      const fields = {
+        taskTemplate: savedNewsSearchTemplate(grant),
+        enabled: grant.ownerScope !== null,
+        nextRunAt: null,
+        updatedAt: now,
+      };
+      if (row) tx.update(ref, fields);
+      else {
+        tx.create(
+          ref,
+          encodeRecord({
+            ...fields,
+            id,
+            agentId,
+            name,
+            cron: SAVED_NEWS_SEARCH_CRON,
+            createdAt: now,
+            seedTemplateKey: null,
+            seedTemplateRevision: null,
+            seedDefinition: null,
+            seedReviewRequired: false,
+            lastRunAt: null,
+          }),
+        );
+        tx.create(nameRef, { agentId, name, scheduleId: id, createdAt: now });
+      }
+      return true;
+    });
+  }
+
   async setOwnerEnabled(agentId: string, scheduleId: string, enabled: boolean): Promise<boolean> {
     const ref = this.store.doc('schedules', scheduleId);
     return this.store.db.runTransaction(async (tx) => {
@@ -325,6 +457,8 @@ export class FirestoreScheduleRepository implements DigestScheduleRepository {
         row.id !== scheduleId ||
         row.agentId !== agentId ||
         row.name.startsWith('reminder:') ||
+        isWeeklySignalSchedule(row.name) ||
+        row.name === SAVED_NEWS_SEARCH ||
         digestLifecycle(row)
       )
         return false;

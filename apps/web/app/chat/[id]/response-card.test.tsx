@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   cardsReplaceProse,
@@ -10,6 +10,100 @@ import {
   responseCardPayloads,
   visibleCalendarAgendaItems,
 } from './response-card.js';
+
+// These server actions are exercised with signed-in stores in the integration suite.
+vi.mock('../pulse-rating-actions', () => ({ pulseCardRatingAction: vi.fn() }));
+vi.mock('../news-feedback-actions', () => ({ newsStoryFeedbackAction: vi.fn() }));
+
+describe('saved Drive modification time', () => {
+  function render(modifiedTime: string | undefined, timeZone = 'America/Los_Angeles') {
+    const card = {
+      kind: 'drive-results',
+      id: 'drive-synthetic',
+      files: [
+        {
+          id: 'file-synthetic',
+          name: 'Fictional file',
+          url: 'https://drive.google.com/open?id=fictional-file',
+          modifiedTime,
+        },
+      ],
+    };
+    expect(rendersAllCards([card])).toBe(true);
+    return renderToStaticMarkup(<ResponseCards cards={[card]} timeZone={timeZone} />);
+  }
+
+  it.each([
+    ['2026-11-26T07:45:00.000Z', 'Nov 25, 11:45 PM GMT-8'],
+    ['2026-11-26T08:15:00Z', 'Nov 26, 12:15 AM GMT-8'],
+    ['2026-11-01T01:30:00-07:00', 'Nov 1, 1:30 AM GMT-7'],
+    ['2026-11-01T01:30:00-08:00', 'Nov 1, 1:30 AM GMT-8'],
+  ])('renders %s in the named owner zone', (value, expected) => {
+    expect(render(value)).toContain(expected);
+  });
+
+  it.each([
+    [undefined, 'America/Los_Angeles'],
+    ['2026-11-26', 'America/Los_Angeles'],
+    ['2026-11-26T07:45:00', 'America/Los_Angeles'],
+    ['2026-11-26T07:45:00+25:00', 'America/Los_Angeles'],
+    ['2026-02-30T07:45:00Z', 'America/Los_Angeles'],
+    ['2026-11-26T07:45:00Z', ''],
+    ['2026-11-26T07:45:00Z', 'Not/AZone'],
+  ])('keeps the file and link when %s in %s supplies no trustworthy clock', (value, zone) => {
+    const html = render(value, zone);
+    expect(html).toContain('Fictional file');
+    expect(html).toContain('href="https://drive.google.com/open?id=fictional-file"');
+    expect(html).not.toContain('class="shrink-0 text-xs text-muted"');
+    if (value) expect(html).not.toContain(value);
+  });
+});
+
+describe('reminder next-run time', () => {
+  function render(nextFires: string, timeZone: string) {
+    return renderToStaticMarkup(
+      <ResponseCards
+        timeZone={timeZone}
+        cards={[
+          {
+            kind: 'reminder',
+            id: 'reminder-synthetic',
+            title: 'Check the oven timer',
+            timezone: 'Asia/Tokyo',
+            schedule: '45 16 * * * (Asia/Tokyo)',
+            nextFires,
+          },
+        ]}
+      />,
+    );
+  }
+
+  it.each([
+    ['2026-11-26T07:45:00.000Z', 'America/Los_Angeles', 'Nov 25, 11:45 PM GMT-8'],
+    ['2026-11-26T16:45:00+09:00', 'America/Los_Angeles', 'Nov 25, 11:45 PM GMT-8'],
+    ['2026-11-26T07:45:00Z', 'Asia/Tokyo', 'Nov 26, 4:45 PM GMT+9'],
+    ['2026-11-01T01:30:00-07:00', 'America/Los_Angeles', 'Nov 1, 1:30 AM GMT-7'],
+    ['2026-11-01T01:30:00-08:00', 'America/Los_Angeles', 'Nov 1, 1:30 AM GMT-8'],
+    ['2026-11-26T07:45:00Z', '', 'Time unavailable'],
+    ['2026-11-26T07:45:00Z', 'Not/AZone', 'Time unavailable'],
+    ['2026-11-26T07:45:00', 'America/Los_Angeles', 'Time unavailable'],
+    ['2026-11-26T08:15:00Z', 'America/Los_Angeles', 'Nov 26, 12:15 AM GMT-8'],
+    ['2026-11-26T07:45:00+25:00', 'America/Los_Angeles', 'Time unavailable'],
+    ['2026-11-26', 'America/Los_Angeles', 'Time unavailable'],
+    ['2026-02-30T07:45:00Z', 'America/Los_Angeles', 'Time unavailable'],
+  ])('formats %s in the saved owner zone %s', (instant, ownerTimeZone, expected) => {
+    const html = render(instant, ownerTimeZone);
+    expect(html.match(/>Next<\/dt><dd[^>]*>([^<]+)<\/dd>/)?.[1]).toBe(expected);
+    expect(html).not.toContain(instant);
+    expect(html).toContain('45 16 * * * (Asia/Tokyo)');
+  });
+
+  it('omits Next when a saved reminder has no next run', () => {
+    const html = render('', 'America/Los_Angeles');
+    expect(html).not.toContain('>Next</dt>');
+    expect(html).toContain('45 16 * * * (Asia/Tokyo)');
+  });
+});
 
 describe('generated card icon fallback', () => {
   it.each(['future-icon', '__proto__', 'constructor', 'toString'])(

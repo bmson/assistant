@@ -1,5 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { handleChatTurn } from '@assistant/application';
+import { GRAPH_EXTRACTION_VERSION } from '@assistant/application/knowledge-graph';
+import { getPersonDossier } from '@assistant/application/people';
+import { projectPersonGraph } from '@assistant/application/people-graph-projection';
+import { groupPersonRelationships } from '@assistant/application/people-relationship-review';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { executeTask, type ModelRouter } from '@assistant/core';
 import {
@@ -34,6 +38,7 @@ import {
   createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
   FirestoreOwnerKnowledgeGraphFactRepository,
+  getFirestorePersonGraph,
 } from '@assistant/firestore';
 import {
   type EmbeddingSpace,
@@ -683,18 +688,22 @@ for (const driver of ['postgres', 'firestore'] as const) {
           predicate: 'daughter_of',
           object: { label: ownerName, contactId: ownerId, kind: 'person' as const },
           note: confirmedOwnerNote,
+          validity: { validFrom: null, validUntil: null },
+          timing: 'present' as const,
         };
         const graphRouter = { embed, embeddingSpace: async () => SPACE };
-        const confirmed = store
-          ? await createOwnerKnowledgeGraphFactWithRepository(
-              {
-                repository: new FirestoreOwnerKnowledgeGraphFactRepository(store, SPACE, agentId),
-                router: graphRouter,
-                agentId,
-              },
-              graphInput,
-            )
-          : await createOwnerKnowledgeGraphFact({ db, router: graphRouter, agentId }, graphInput);
+        const saveRelationship = (input: Parameters<typeof createOwnerKnowledgeGraphFact>[1]) =>
+          store
+            ? createOwnerKnowledgeGraphFactWithRepository(
+                {
+                  repository: new FirestoreOwnerKnowledgeGraphFactRepository(store, SPACE, agentId),
+                  router: graphRouter,
+                  agentId,
+                },
+                input,
+              )
+            : createOwnerKnowledgeGraphFact({ db, router: graphRouter, agentId }, input);
+        const confirmed = await saveRelationship(graphInput);
         expect(confirmed.error).toBeUndefined();
         if (!confirmed.relationId || !confirmed.memoryId)
           throw new Error('Missing seeded confirmed link IDs');
@@ -789,13 +798,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
               predicate: rel.predicate,
               reviewStatus: rel.reviewStatus,
               memoryId: rel.sourceMemoryId,
+              subjectEntityId: rel.subjectEntityId,
+              objectEntityId: rel.objectEntityId,
               subjectContactId: await contactFor(rel.subjectEntityId),
               objectContactId: await contactFor(rel.objectEntityId),
             },
             memories: facts
               .filter(
                 (fact) =>
-                  [memoryId, historicalMemoryId].includes(fact.id) ||
+                  seededMemoryIds.includes(fact.id) ||
                   [...savedFacts, ...extractionFacts, ...replayFacts, staleSourceClaim].some(
                     (f) => f.content === fact.content,
                   ),
@@ -1001,12 +1012,97 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const replay = await turn(replaySource, routerFor('save', confirmedText, replayFacts));
         await reopen();
         const afterReplay = await readback();
+        const inverseNote = 'Avery Quinn is Jordan Owner’s child.';
+        const conflictingNote =
+          'Another saved claim describes Avery Quinn as Jordan Owner’s niece.';
+        const inverse = await saveRelationship({
+          ...graphInput,
+          subject: { ...graphInput.object, id: before.confirmed.objectEntityId },
+          predicate: 'parent_of',
+          object: { ...graphInput.subject, id: before.confirmed.subjectEntityId },
+          note: inverseNote,
+        });
+        const conflicting = await saveRelationship({
+          ...graphInput,
+          predicate: 'niece_of',
+          note: conflictingNote,
+        });
+        for (const row of [inverse, conflicting]) {
+          expect(row.error).toBeUndefined();
+          if (!row.memoryId || !row.relationId) throw new Error('Missing saved claim IDs');
+          seededMemoryIds.push(row.memoryId);
+        }
+        await reopen();
+        async function personRelationships(id: string) {
+          if (store) {
+            const graph = await getFirestorePersonGraph(
+              store,
+              agentId,
+              id,
+              GRAPH_EXTRACTION_VERSION,
+              new Date(),
+              SPACE,
+            );
+            if (!graph) throw new Error('Missing People graph readback');
+            return projectPersonGraph(daughterName, graph.edges).relations;
+          }
+          const dossier = await getPersonDossier(db, id);
+          if (!dossier) throw new Error('Missing People dossier readback');
+          return dossier.relations;
+        }
+        const relations = await personRelationships(daughterId);
+        const groups = groupPersonRelationships(relations);
+
+        const family = groups.find(({ differentRoles }) => differentRoles);
+        if (!family) throw new Error('The People review must show differing family roles');
+        expect(family.groups.map((claims) => claims.map(({ id }) => id))).toEqual(
+          expect.arrayContaining([
+            expect.arrayContaining([relationId, inverse.relationId]),
+            [conflicting.relationId],
+          ]),
+        );
+        expect(family.groups.flat()).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              id: relationId,
+              sourceMemoryId: memoryId,
+              reviewStatus: 'confirmed',
+              otherContactId: ownerId,
+            }),
+            expect.objectContaining({
+              id: inverse.relationId,
+              sourceMemoryId: inverse.memoryId,
+              reviewStatus: 'confirmed',
+            }),
+            expect.objectContaining({
+              id: conflicting.relationId,
+              sourceMemoryId: conflicting.memoryId,
+              reviewStatus: 'confirmed',
+            }),
+          ]),
+        );
+        expect(family.groups.flat()).toHaveLength(3);
+        expect(
+          (await personRelationships(lookalikeId)).some(
+            ({ otherContactId }) => otherContactId === ownerId,
+          ),
+        ).toBe(false);
+        const savedClaims = await readback();
+        for (const [id, note] of [
+          [memoryId, confirmedOwnerNote],
+          [inverse.memoryId, inverseNote],
+          [conflicting.memoryId, conflictingNote],
+        ]) {
+          expect(savedClaims.memories.find((fact) => fact.id === id)?.content).toContain(note);
+        }
         const recall = await turn(recallQuestion, routerFor('recall', confirmedText));
         await reopen();
         const persisted = await getChat().listMessages(agentId, recall.conversationId, {
           limit: 20,
         });
         if (!persisted) throw new Error('Missing fresh chat messages after reconnect');
+        expect(await personRelationships(daughterId)).toEqual(relations);
+        expect((await readback()).confirmed).toEqual(before.confirmed);
         const evidence = {
           driver,
           ids: {
@@ -1034,6 +1130,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           staleSource,
           replay,
           afterReplay,
+          relationshipReview: family,
           recall,
           reopenedAnswer: persisted.messages.find((row) => row.role === 'assistant')?.text,
         };

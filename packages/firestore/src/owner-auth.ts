@@ -183,8 +183,9 @@ export class FirestoreOwnerAuthRepository {
     };
   }
 
-  async state(): Promise<OwnerAuthState> {
-    const snapshot = await this.stateRef().get();
+  async state(tx?: Transaction): Promise<OwnerAuthState> {
+    const ref = this.stateRef();
+    const snapshot = await (tx ? tx.get(ref) : ref.get());
     return FirestoreOwnerAuthRepository.publicState(
       FirestoreOwnerAuthRepository.decodeState(snapshot.data()),
     );

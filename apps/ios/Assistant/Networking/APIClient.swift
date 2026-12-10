@@ -264,6 +264,18 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         return try await perform(request, as: DailyAlertLimitSettings.self)
     }
 
+    func pulseKindSettings() async throws -> PulseKindSettings {
+        try await get("api/mobile/v1/settings/pulse-kinds")
+    }
+
+    func updatePulseKindSettings(_ changes: [String: Bool]) async throws -> PulseKindSettings {
+        var request = makeRequest(url: configuration.baseURL.appending(path: "api/mobile/v1/settings/pulse-kinds"))
+        request.httpMethod = "PATCH"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["changes": changes])
+        return try await perform(request, as: PulseKindSettings.self)
+    }
+
     func proactiveHealth() async throws -> NoticingHealth {
         try await get("api/mobile/v1/proactive-health")
     }
@@ -922,8 +934,73 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         try await postCollectionAction(path: "chats", action: "archive-inactive")
     }
 
-    func conversation(id: String) async throws -> ConversationView {
-        try await get("api/mobile/v1/chats/\(id)")
+    func conversation(
+        id: String,
+        notificationMessageID: String? = nil,
+        notificationMessageKind: SavedNotificationMessageKind? = nil,
+        notificationOwnerID: String? = nil,
+        commitmentOccurrence: CommitmentNotificationOccurrence? = nil,
+        shipmentCardID: String? = nil
+    ) async throws -> ConversationView {
+        let path = "api/mobile/v1/chats/\(id)"
+        guard let notificationMessageID else { return try await get(path) }
+        var query = [URLQueryItem(name: "messageId", value: notificationMessageID)]
+        if let notificationMessageKind {
+            query.append(URLQueryItem(name: "messageKind", value: notificationMessageKind.rawValue))
+            query.append(URLQueryItem(name: "agentId", value: notificationOwnerID))
+        } else if let commitmentOccurrence {
+            query.append(URLQueryItem(name: "commitmentId", value: commitmentOccurrence.id))
+            query.append(URLQueryItem(name: "commitmentDueAt", value: commitmentOccurrence.dueAt))
+        } else if let shipmentCardID {
+            query.append(URLQueryItem(name: "shipmentCardId", value: shipmentCardID))
+        }
+        let url = configuration.baseURL.appending(path: path).appending(queryItems: query)
+        return try await perform(makeRequest(url: url), as: ConversationView.self)
+    }
+
+    func resolvePulseMailObligation(agentID: String, conversationID: String, messageID: String, expectedVersion: Int) async throws {
+        struct ResolutionBody: Encodable {
+            let decision = "resolve-notification"
+            let agentId: String
+            let conversationId: String
+            let messageId: String
+            let expectedVersion: Int
+        }
+        struct ResolutionReceipt: Decodable {
+            let status: String
+            let version: Int
+        }
+        var request = makeRequest(url: configuration.baseURL.appending(path: "api/mobile/v1/email-obligations"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = try JSONEncoder().encode(ResolutionBody(
+            agentId: agentID, conversationId: conversationID, messageId: messageID, expectedVersion: expectedVersion
+        ))
+        let receipt = try await perform(request, as: ResolutionReceipt.self)
+        guard receipt.status == "resolved", receipt.version == expectedVersion + 1 else {
+            throw APIError.invalidResponse
+        }
+    }
+
+    func deliveryNotice(conversationId: String, messageId: String, cardId: String,
+                        choice: DeliveryNoticeChoice?) async throws -> DeliveryNoticeState? {
+        let endpoint = configuration.baseURL.appending(path: "api/mobile/v1/chat/delivery-notice")
+            .appending(queryItems: [
+                URLQueryItem(name: "conversationId", value: conversationId),
+                URLQueryItem(name: "messageId", value: messageId),
+                URLQueryItem(name: "cardId", value: cardId)
+            ])
+        var request = makeRequest(url: endpoint)
+        if let choice {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            request.httpBody = try JSONEncoder().encode(choice)
+        }
+        do {
+            return try await perform(request, as: DeliveryNoticeState.self)
+        } catch APIError.server(status: 404, message: _) {
+            return nil
+        }
     }
 
     func updateChat(id: String, action: String, modelId: String? = nil) async throws {
@@ -1782,6 +1859,42 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         try await get("api/mobile/v1/memory/commitments")
     }
 
+    func commitmentReminderDecision(
+        _ decision: CommitmentReminderDecision, apply: Bool
+    ) async throws -> CommitmentReminderReceipt? {
+        let endpoint = configuration.baseURL.appending(path: "api/mobile/v1/memory/commitments")
+        let fields = decision.action == .snooze
+            ? decision.fields.merging(["action": decision.action.rawValue]) { _, new in new } : decision.fields
+        let url = apply ? endpoint : endpoint.appending(queryItems: fields.map {
+            URLQueryItem(name: $0.key, value: $0.value)
+        })
+        var request = makeRequest(url: url)
+        if apply {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            request.httpBody = try JSONEncoder().encode(decision.fields.merging(["action": decision.action.rawValue]) { _, new in new })
+        }
+        do {
+            let receipt = try await perform(request, as: CommitmentReminderReceipt.self)
+            guard receipt.matches(decision) else { throw APIError.invalidResponse }
+            return receipt
+        } catch APIError.server(let status, _) where status == (apply ? 409 : 404) {
+            return nil
+        }
+    }
+
+    func personOpenItems(id: String) async throws -> PersonOpenItems {
+        var components = URLComponents(
+            url: configuration.baseURL.appending(path: "api/mobile/v1/memory/commitments"),
+            resolvingAgainstBaseURL: false
+        )
+        components?.queryItems = [URLQueryItem(name: "personId", value: id)]
+        guard let url = components?.url else { throw APIError.invalidResponse }
+        let result = try await perform(makeRequest(url: url), as: PersonOpenItems.self)
+        guard result.personId == id else { throw APIError.invalidResponse }
+        return result
+    }
+
     func updateCommitment(_ mutation: CommitmentMutation) async throws {
         var request = makeRequest(
             url: configuration.baseURL.appending(path: "api/mobile/v1/memory/commitments")
@@ -1905,6 +2018,19 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
 
     func personCard(id: String) async throws -> PersonCard {
         try await get("api/mobile/v1/people/\(id)")
+    }
+
+    func importContactField(submission: ContactFieldSubmission, checking: Bool) async throws -> ContactFieldImportResult {
+        let url = configuration.baseURL.appending(path: "api/mobile/v1/memory/people/\(submission.destinationId)/contact-\(submission.kind.rawValue)")
+        if checking {
+            let statusURL = url.appending(queryItems: [URLQueryItem(name: "operationId", value: submission.operationId)])
+            return try await perform(makeRequest(url: statusURL), as: ContactFieldImportResult.self)
+        }
+        var request = makeRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = try JSONEncoder().encode(submission)
+        return try await perform(request, as: ContactFieldImportResult.self)
     }
 
     func importContactBirthday(
@@ -2038,6 +2164,20 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.httpBody = try JSONEncoder().encode(["decision": decision])
         return try await perform(request, as: ApprovalResult.self)
+    }
+
+    func pulseMailCard(conversationId: String, messageId: String, choice: PulseMailCardChoice? = nil, feedback: PulseMailFeedbackChoice? = nil) async throws -> PulseMailCardReadback {
+        let path = "api/mobile/v1/chats/\(conversationId)/messages/\(messageId)/mail-obligation"
+        guard choice != nil || feedback != nil else { return try await get(path) }
+        var request = makeRequest(url: configuration.baseURL.appending(path: path))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        if let feedback {
+            request.httpBody = try JSONEncoder().encode(feedback)
+        } else if let choice {
+            request.httpBody = try JSONEncoder().encode(choice)
+        }
+        return try await perform(request, as: PulseMailCardReadback.self)
     }
 
     /// Answer a proactive suggestion. A 400 or 409 comes back with the
