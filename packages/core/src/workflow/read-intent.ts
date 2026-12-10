@@ -15,6 +15,7 @@ import {
   resolveBillingAuditScope,
 } from './billing-audit.js';
 import { bookingDisclosure } from './booking-disclosure.js';
+import { hasPrivateCalendarTopic } from './calendar-disclosure.js';
 import {
   type CalendarEventAnalysisRequest,
   parseCalendarWeekdayCount,
@@ -3375,11 +3376,16 @@ function detectPersonalReadRequestInternal(
     terms = emailQueryTerms(exactPeriod ? withoutReadPeriod(hypothesis) : hypothesis);
   }
 
+  const privateCalendarOnly =
+    /\b(?:my|our) calendar\b/i.test(latest) &&
+    /\b(?:when|what time)\b/i.test(latest) &&
+    !/\b(?:email|inbox|mail|gmail)\b/i.test(latest) &&
+    hasPrivateCalendarTopic(latest);
   // Named appointments are commonly confirmed in email before (or instead of)
   // appearing on a calendar. Search both configured sources without asking the
   // owner which provider/account contains the answer.
   const kind: PersonalReadKind =
-    calendarEventAnalysis || weeklyCalendarPlan || availability
+    calendarEventAnalysis || weeklyCalendarPlan || availability || (calendar && privateCalendarOnly)
       ? 'calendar'
       : namedSchedule || (calendar && email)
         ? 'calendar_email'
