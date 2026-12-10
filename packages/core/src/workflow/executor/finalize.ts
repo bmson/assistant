@@ -19,6 +19,9 @@ import {
   chatReplyOrigin,
   finalChannelDelivery,
   finalChannelDeliveryReport,
+  projectSensitiveFields,
+  sensitiveDisclosure,
+  sensitiveReadResult,
   WeeklyCarePlanChanged,
 } from '@assistant/persistence';
 import type { ModelMessage } from 'ai';
@@ -64,6 +67,11 @@ import {
   type VerifiedHotelTotal,
 } from '../booking-disclosure.js';
 import { calendarAgendaSummary, wantsCalendarAgenda } from '../calendar-agenda.js';
+import {
+  calendarDisclosureEvidence,
+  calendarDisclosureForRead,
+  calendarDisclosureWindow,
+} from '../calendar-disclosure.js';
 import { CARD_NOT_BUILT, requestedCardIntent } from '../card-intent.js';
 import { responseCardSteps } from '../card-steps.js';
 import type { CompoundTripExtraction } from '../compound-trip-extraction.js';
@@ -109,6 +117,7 @@ import {
   verifiedHotelBookingTotal,
   verifiedReadResponse,
 } from '../response-contract.js';
+import { sensitiveAnswerWindow } from '../sensitive-answer.js';
 import { createSuggestion } from '../suggestions.js';
 import { refreshRequestChecklist } from './checklist.js';
 import { isUnattendedGoalSession, KNOWN_SENDER_REPLY_KIND } from './context-helpers.js';
@@ -691,6 +700,24 @@ export async function stageFinalResponse(
       );
     state.recall = undefined;
   }
+  if (
+    !disclosure &&
+    task.type === 'chat_turn' &&
+    task.trust === 'owner' &&
+    !isForwardedIngest(task)
+  ) {
+    const intent = latestOwnerIntent(window, { trust: task.trust, trigger: task.trigger });
+    const privacy = sensitiveDisclosure(intent.ownerAuthoredText);
+    const publicText = privacy.text(pending.text);
+    if (publicText !== pending.text) {
+      pending.text = publicText || 'I could not verify a relevant answer.';
+      pending.cues = undefined;
+    }
+    pending.progress = privacy.text(pending.progress) || pending.text.slice(0, 200);
+    if (pending.responseCards)
+      pending.responseCards = projectSensitiveFields(pending.responseCards, privacy);
+    state.recall = state.recall?.filter((source) => privacy.text(source.label) === source.label);
+  }
   const correctionOwnedChecklist =
     state.requestChecklist?.revision !== undefined ||
     state.requestChecklist?.revisionAudit !== undefined;
@@ -1083,7 +1110,23 @@ export async function stageModelFinalResponse(
   // survive only into a dashboard chat_turn's persisted parts, below.
   const disclosure = finalBookingDisclosure(task, state, window, readContext);
   const strippedFinal = stripCueTags(disclosure ? bookingText(pending.text) : pending.text);
+  const calendarDisclosure =
+    !disclosure &&
+    task.type === 'chat_turn' &&
+    task.trust === 'owner' &&
+    !isForwardedIngest(task) &&
+    readContext?.resolvedReadIntent?.kind !== 'combined'
+      ? calendarDisclosureForRead(readContext?.readRequest, latestUserText(window) ?? '')
+      : undefined;
+  const privacy =
+    !disclosure && task.type === 'chat_turn' && task.trust === 'owner' && !isForwardedIngest(task)
+      ? sensitiveDisclosure(
+          latestOwnerIntent(window, { trust: task.trust, trigger: task.trigger }).ownerAuthoredText,
+        )
+      : undefined;
+  if (privacy) window = sensitiveAnswerWindow(window, privacy);
   if (disclosure) window = bookingModelWindow(window, disclosure.ownerText);
+  if (calendarDisclosure) window = calendarDisclosureWindow(window, calendarDisclosure);
   pending.text = strippedFinal.text;
   const publicScope =
     readContext?.resolvedReadIntent?.kind === 'public_activity' ||
@@ -1117,10 +1160,26 @@ export async function stageModelFinalResponse(
   });
   const safeById = new Map(safeEvidence.rows.map((row) => [row.id, row]));
   const rows = rawRows.map((row) => {
-    const safe = safeById.get(row.id) ?? row;
-    return disclosure ? bookingEvidence(safe) : safe;
+    const entry = safeById.get(row.id) ?? row;
+    const safe = privacy
+      ? { ...entry, result: sensitiveReadResult(entry.toolName, entry.result, privacy) }
+      : entry;
+    return disclosure
+      ? bookingEvidence(safe)
+      : calendarDisclosure
+        ? calendarDisclosureEvidence(safe, calendarDisclosure)
+        : safe;
   });
-  const priorRows = rawPriorRows.map((row) => safeById.get(row.id) ?? row);
+  const priorRows = rawPriorRows
+    .map((row) => safeById.get(row.id) ?? row)
+    .map((row) =>
+      privacy ? { ...row, result: sensitiveReadResult(row.toolName, row.result, privacy) } : row,
+    )
+    .map((row) =>
+      calendarDisclosure
+        ? calendarDisclosureEvidence(row, { ...calendarDisclosure, namedTime: false })
+        : row,
+    );
   const evidence: ActionEvidence[] = [
     ...actionEvidence(priorRows, false),
     ...actionEvidence(rows, true),

@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { recordOwnerForegroundWithRepository } from '@assistant/application';
@@ -26,6 +26,7 @@ import {
   GOOGLE_CALENDAR_READ_SCOPE,
   hasEveningCommitmentCheck,
   leaveTripMomentKey,
+  ownerLocalDay,
   type Records,
   readBriefingWatchdogRecord,
   TOMORROW_CHECK_SCHEDULE,
@@ -491,6 +492,7 @@ async function exercise(driver: Driver, scenario: Scenario, firstOpen = false) {
       ) && !selected.some((item) => item.calendarId === decoyId);
 
     let expectedTripKey: string | undefined;
+    let approvedGrantId: string | undefined;
     if (scenario !== 'S06') {
       const approve = await approvedTripFixture(worker, ownerId).prepare({
         calendarId: familyId,
@@ -502,7 +504,9 @@ async function exercise(driver: Driver, scenario: Scenario, firstOpen = false) {
         venue: routeInput.destination,
         address: routeInput.destination,
       });
-      expectedTripKey = leaveTripMomentKey(ownerId, (await approve(now)).plan);
+      const { plan } = await approve(now);
+      approvedGrantId = plan.grantId;
+      expectedTripKey = leaveTripMomentKey(ownerId, plan);
     }
 
     let routeCalibration: unknown = null;
@@ -664,6 +668,45 @@ async function exercise(driver: Driver, scenario: Scenario, firstOpen = false) {
       ),
     });
 
+    // The approved venue is private. Bind the redacted card to its original
+    // source and grant independently of the two displayed calendar labels.
+    function savedCampConflict(part: unknown, at: Date): boolean {
+      const [camp, appointment] = fixtures.S10;
+      if (!approvedGrantId || !camp || !appointment || !part || typeof part !== 'object')
+        return false;
+      const row = part as { type?: unknown; data?: { id?: unknown; summary?: unknown } };
+      if (row.type !== 'data-card' || typeof row.data?.summary !== 'string') return false;
+      const expectedId = createHash('sha256')
+        .update(
+          JSON.stringify([
+            approvedGrantId,
+            appointment.source.start.dateTime,
+            camp.calendarId,
+            camp.source.id,
+            camp.source.start.dateTime,
+            camp.source.end.dateTime,
+            ownerLocalDay(zone, at),
+            'morning',
+          ]),
+        )
+        .digest('hex');
+      const summary = row.data.summary;
+      return (
+        row.data.id === `conflict-proposal:${expectedId}` &&
+        [
+          camp.source.summary,
+          'Busy',
+          '8:25 AM',
+          '8:50 AM',
+          '9:00 AM',
+          '25 minutes',
+          '10-minute buffer',
+        ].every((value) => summary.includes(value)) &&
+        !summary.includes(appointment.source.summary) &&
+        !summary.includes(clinic)
+      );
+    }
+
     // A separate owner foreground open may win before the normal 07:45 fallback.
     // The scored frozen week below has no earlier open.
     if (firstOpen) {
@@ -687,7 +730,7 @@ async function exercise(driver: Driver, scenario: Scenario, firstOpen = false) {
       const parts = JSON.stringify(delivered.messages[0]?.parts);
       for (const expected of [
         'Camp drop-off',
-        'Specialist appointment',
+        'Busy',
         '25 minutes',
         '10-minute buffer',
         '8:25 AM',
@@ -695,6 +738,12 @@ async function exercise(driver: Driver, scenario: Scenario, firstOpen = false) {
         '9:00 AM',
       ])
         expect(parts).toContain(expected);
+      expect(parts).not.toContain('Specialist appointment');
+      expect(parts).not.toContain(clinic);
+      const savedParts = delivered.messages[0]?.parts;
+      expect(
+        Array.isArray(savedParts) && savedParts.some((part) => savedCampConflict(part, now)),
+      ).toBe(true);
       expect(await foreground()).toEqual({ ok: true, wakeBriefFired: false });
       clock(date(5, 7, 45));
       expect(await runScheduleBatch(scheduler, zone, { now })).toEqual([]);
@@ -763,7 +812,10 @@ async function exercise(driver: Driver, scenario: Scenario, firstOpen = false) {
       for (const { saved, part } of parts) {
         const text = JSON.stringify(part);
         const titles = fixtures[scenario].map(({ source }) => source.summary);
-        const both = titles.every((title) => text.includes(title));
+        const both =
+          scenario === 'S10'
+            ? savedCampConflict(part, at)
+            : titles.every((title) => text.includes(title));
         const proposal = text.includes('household-handoff:') || text.includes('conflict-proposal');
         const conference =
           scenario === 'S07' &&

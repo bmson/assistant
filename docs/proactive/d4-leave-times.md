@@ -15,7 +15,9 @@ The evening flags a verified overlap for tomorrow. The morning can also flag
 an insufficient driving window on the appointment day and two days before.
 A route estimate uses the saved endpoints of that trip. A conflicting calendar
 entry alone cannot confirm another person's availability. The separate trip
-wake retains control of the leave-by interrupt.
+wake retains control of the leave-by interrupt. General briefings show a private
+appointment as Busy and omit its venue. The timing proposal still uses the
+owner-approved trip and its verified sources.
 
 ## Moving a workspace from PostgreSQL to Firestore
 

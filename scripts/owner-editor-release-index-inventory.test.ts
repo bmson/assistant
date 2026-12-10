@@ -92,7 +92,7 @@ describe('compareIndexInventory', () => {
       compareIndexInventory(candidate, composites, overrides, complete, 'release-candidate'),
     ).resolves.toMatchObject({
       status: 'exact_manifest_parity',
-      compositeCount: 205,
+      compositeCount: 208,
       fieldOverrideCount: 20,
       explicitFieldOverrideCount: 19,
       globalReadiness: 'not_established',

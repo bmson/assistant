@@ -3,12 +3,16 @@ import {
   CALENDAR_DIGEST_RUNTIME_TABLE,
   checksumV3,
   compositeMigrationId,
+  DERIVED_HEALTH_RUNTIME_TABLE,
   deterministicMigrationCompare,
+  EMPTY_ONLY_MIGRATION_TABLES,
+  type EmptyOnlyMigrationTable,
   ESTIMATED_COST_AUTHORITY_TABLES,
   householdHandoffAfterTransfer,
   INSTALLATION_RUNTIME_EXCLUSIONS_V2,
   INSTALLATION_RUNTIME_EXCLUSIONS_V3,
   INSTALLATION_RUNTIME_EXCLUSIONS_V4,
+  INSTALLATION_RUNTIME_EXCLUSIONS_V5,
   isOwnerEditorRuntimeCursorName,
   LEAVE_TRIP_RUNTIME_TABLE,
   leaveTripRecord,
@@ -22,6 +26,7 @@ import {
   migrationBundleChecksum,
   migrationCoverageIsComplete,
   migrationCoverageOmittedTables,
+  migrationExclusionsWithEmptyTables,
   OWNER_EDITOR_RUNTIME_EXCLUSIONS_V1,
   portableAnniversaryReadback,
   portableHouseholdCalendarConsent,
@@ -260,7 +265,21 @@ export async function exportWorkspaceSnapshot(
           runtimeExclusions = leaveTripTableExists
             ? INSTALLATION_RUNTIME_EXCLUSIONS_V4
             : INSTALLATION_RUNTIME_EXCLUSIONS_V3;
+          if (leaveTripTableExists && sourceTableNames.has(DERIVED_HEALTH_RUNTIME_TABLE)) {
+            runtimeExclusions = INSTALLATION_RUNTIME_EXCLUSIONS_V5;
+          }
         }
+      }
+      if (completeRequested && runtimeExclusions.version === 5) {
+        const emptyTables: EmptyOnlyMigrationTable[] = [];
+        for (const table of EMPTY_ONLY_MIGRATION_TABLES) {
+          if (!sourceTableNames.has(table)) continue;
+          const [row] = await connection.unsafe<{ present: boolean }[]>(
+            `select exists (select 1 from ${quoteIdentifier(table)}) as present`,
+          );
+          if (row?.present === false) emptyTables.push(table);
+        }
+        runtimeExclusions = migrationExclusionsWithEmptyTables(emptyTables);
       }
       const timestampRows = await connection<
         { table_name: MigrationTable; column_name: string }[]

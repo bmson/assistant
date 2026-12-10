@@ -167,7 +167,8 @@ export function probablePhoneCalendarDuplicate(
       .replace(/[^\p{L}\p{N}]+/gu, ' ')
       .trim();
   const title = normalized(left.summary);
-  if (title.length < 4 || title !== normalized(right.summary)) return false;
+  // Calendar providers and privacy projections use Busy for unrelated events.
+  if (title === 'busy' || title.length < 4 || title !== normalized(right.summary)) return false;
   if (
     !time(left.start) ||
     time(left.start) !== time(right.start) ||
