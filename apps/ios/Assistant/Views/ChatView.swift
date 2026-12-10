@@ -1098,6 +1098,12 @@ struct ChatView: View {
     /// button stays in its active state until it is tapped again.
     @State private var micLatched = false
     @State private var showingTalk = false
+    @State private var composerHasDictation = false
+    @State private var emailConfirmation: EmailConfirmationRequest?
+#if DEBUG && ASSISTANT_UI_TEST_FIXTURES
+    var fixtureTranscript: String? = nil
+    @State private var fixtureTranscriptInstalled = false
+#endif
 
     // The menu is a short, two-column directory rather than a tiny icon grid.
     // Its content follows Dynamic Type; the reveal adds the device bottom inset
@@ -1306,6 +1312,13 @@ struct ChatView: View {
                 composerIsVisible = true
                 menuViewportWidth = viewport.size.width
                 synchronizeComposer()
+                if let review = model.takeEmailRecipientReview(spoken: false) { emailConfirmation = review }
+                #if DEBUG && ASSISTANT_UI_TEST_FIXTURES
+                if let fixtureTranscript, !fixtureTranscriptInstalled {
+                    fixtureTranscriptInstalled = true
+                    acceptDictatedTranscript(fixtureTranscript)
+                }
+                #endif
                 #if DEBUG
                 if visualReviewMenuIsOpen { setPullMenu(open: true) }
                 #endif
@@ -1728,6 +1741,20 @@ struct ChatView: View {
         }
         // Talk mode takes the whole screen because it is the whole interface:
         // no transcript, no composer, nothing to look at while it is in use.
+        .onChange(of: model.emailRecipientReview?.id) { _, _ in
+            if let review = model.takeEmailRecipientReview(spoken: false) { emailConfirmation = review }
+        }
+        .sheet(item: $emailConfirmation) { request in
+            EmailBodyConfirmationSheet(request: request) { confirmed in
+                guard model.composerDraftScope == request.scope, model.canAdmitOrdinarySend else { return }
+                if draft.utf8.elementsEqual(request.transcript.utf8) {
+                    draft = ""
+                    draftSnapshot = model.saveComposerDraft("", in: request.scope)
+                }
+                composerHasDictation = false
+                sendPreparedMessage(request.transcript, keepsComposerFocused: false, confirmedEmail: confirmed)
+            }
+        }
         .fullScreenCover(isPresented: $showingTalk) {
             TalkView().environment(model)
         }
@@ -2064,6 +2091,9 @@ struct ChatView: View {
                         openRoute(.settings)
                     }
                 }
+                pullMenuRow {
+                    pullMenuButton("Today", icon: "calendar", index: 9) { openRoute(.today) }
+                }
                 pullMenuDivider
                 menuAutonomyToggle
             }
@@ -2128,13 +2158,11 @@ struct ChatView: View {
                         openRoute(.people)
                     }
                 }
-                // Nine destinations do not pair evenly. More takes the last
-                // row alone, which reads as a footer to the directory rather
-                // than an orphan beside an empty slot.
                 pullMenuRow {
                     pullMenuButton("More", icon: "ellipsis", index: 8) {
                         openRoute(.settings)
                     }
+                    pullMenuButton("Today", icon: "calendar", index: 9) { openRoute(.today) }
                 }
 
                 pullMenuDivider
@@ -2159,9 +2187,9 @@ struct ChatView: View {
 
     /// How many destinations the menu reveals. The fade staggers bottom-up by
     /// row, so this has to match the buttons actually rendered below.
-    private var pullMenuItemCount: Int { 9 }
+    private var pullMenuItemCount: Int { 10 }
 
-    // Nine primary destinations. The lower-traffic areas (Documents, Skills,
+    // Primary destinations. The lower-traffic areas (Documents, Skills,
     // Costs, Anomalies, Improvements) live under More, keeping this directory
     // focused on the routes people revisit during a conversation.
     @ViewBuilder
@@ -2203,6 +2231,7 @@ struct ChatView: View {
         pullMenuButton("More", icon: "ellipsis", index: 8) {
             openRoute(.settings)
         }
+        pullMenuButton("Today", icon: "calendar", index: 9) { openRoute(.today) }
     }
 
     private var menuAutonomyToggle: some View {
@@ -3021,9 +3050,7 @@ struct ChatView: View {
             guard dictationScope == model.composerDraftScope, dictationScope == draftScope,
                   dictationScope != nil,
                   pushToTalkActive || micLatched || listener.isListening else { return }
-            draft = draftBeforeDictation.isEmpty
-                ? heard
-                : (heard.isEmpty ? draftBeforeDictation : "\(draftBeforeDictation) \(heard)")
+            acceptDictatedTranscript(heard)
         }
         .onChange(of: listener.state) { _, state in
             // A refused microphone or a language with no model is worth saying
@@ -3236,6 +3263,13 @@ struct ChatView: View {
         }
     }
 
+    private func acceptDictatedTranscript(_ heard: String) {
+        composerHasDictation = !heard.isEmpty
+        draft = draftBeforeDictation.isEmpty
+            ? heard
+            : (heard.isEmpty ? draftBeforeDictation : "\(draftBeforeDictation) \(heard)")
+    }
+
     private func sendDraft() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         // The keyboard Return path shares the visible Send button's gate. In
@@ -3260,9 +3294,24 @@ struct ChatView: View {
             }
             return
         }
+        let raw = draft
+        let confirmedEmail: ConfirmedEmailBody?
+        switch DictatedEmailIntake.read(raw, dictated: composerHasDictation) {
+        case .ordinary:
+            confirmedEmail = nil
+        case .confirmed(let confirmed):
+            confirmedEmail = confirmed
+        case .clarify(let recipient, let body, let intent):
+            guard let draftScope else { return }
+            dictationScope = nil
+            stopMicrophone(focusingComposer: false)
+            emailConfirmation = .init(scope: draftScope, spoken: false, transcript: raw, recipient: recipient, body: body, intent: intent)
+            return
+        }
+        composerHasDictation = false
         draft = ""
         if let draftScope { draftSnapshot = model.saveComposerDraft("", in: draftScope) }
-        sendPreparedMessage(text, keepsComposerFocused: true)
+        sendPreparedMessage(confirmedEmail == nil ? text : raw, keepsComposerFocused: true, confirmedEmail: confirmedEmail)
     }
 
     private func sendPreset(_ rawText: String) {
@@ -3272,7 +3321,7 @@ struct ChatView: View {
         sendPreparedMessage(text, keepsComposerFocused: false)
     }
 
-    private func sendPreparedMessage(_ text: String, keepsComposerFocused: Bool) {
+    private func sendPreparedMessage(_ text: String, keepsComposerFocused: Bool, confirmedEmail: ConfirmedEmailBody? = nil) {
         // The draft has just been taken; anything still being transcribed into
         // it belongs to a message that no longer exists.
         dictationScope = nil
@@ -3280,13 +3329,13 @@ struct ChatView: View {
         sendFeedback += 1
         composerFocused = keepsComposerFocused
         requestScrollToBottom()
-        sendWithComposerContext(text)
+        sendWithComposerContext(text, confirmedEmail: confirmedEmail)
     }
 
-    private func sendWithComposerContext(_ text: String, force: Bool = false) {
+    private func sendWithComposerContext(_ text: String, force: Bool = false, confirmedEmail: ConfirmedEmailBody? = nil) {
         guard model.canAdmitOrdinarySend else { return }
         let context = draftSnapshot.map { ComposerDraftSubmissionContext(origin: $0, localDraft: draft) }
-        model.send(text, force: force, composerDraftContext: context, onComposerDraftStage: { submission in
+        model.send(text, force: force, confirmedEmail: confirmedEmail, composerDraftContext: context, onComposerDraftStage: { submission in
             guard let draftScope, let previous = draftSnapshot,
                   let current = model.composerDraftSnapshot(in: draftScope),
                   let captured = previous.capturingSubmissionStage(
@@ -3321,6 +3370,8 @@ struct ChatView: View {
         draftSnapshot = nextScope.flatMap { model.composerDraftSnapshot(in: $0) }
         draft = draftSnapshot?.text ?? ""
         draftBeforeDictation = ""
+        composerHasDictation = false
+        emailConfirmation = nil
         hasUnseenMessages = false
         transcriptFollow.resume()
         hasPositionedInitialConversation = false

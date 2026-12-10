@@ -1,4 +1,8 @@
-import { ownerPhoneRecipientRequest, ownerRequestedPhoneCall } from '@assistant/persistence';
+import {
+  ownerPhoneRecipientRequest,
+  ownerRequestedPhoneCall,
+  parseEmailBodyRequest,
+} from '@assistant/persistence';
 import { emailProvenanceText, isForwardedIngest } from '../email-provenance.js';
 import type { ClarificationContinuation, Trust } from '../events.js';
 import type { ResolvedReadIntent } from './active-read-intent.js';
@@ -890,13 +894,19 @@ export function extractOwnerIntent(input: {
     };
   }
 
+  const triggerSource = (input.trigger as { source?: unknown } | null)?.source;
+  const email =
+    triggerSource === 'chat' || !input.trigger ? parseEmailBodyRequest(input.text) : null;
+  if (email && email !== 'ambiguous') {
+    // The confirmed body is message content and has no task or tool authority.
+    input = { ...input, text: email.instruction };
+  }
   const payload = (input.trigger as { payload?: Record<string, unknown> } | null)?.payload;
   const quoteFlag = payload?.quotesExternalContent === true || payload?.taintedOrigin === true;
   const hasProvenance = Object.hasOwn(payload ?? {}, 'emailProvenance');
   const structured = hasProvenance
     ? emailProvenanceText(payload?.emailProvenance, input.text)
     : null;
-  const triggerSource = (input.trigger as { source?: unknown } | null)?.source;
   if (hasProvenance && (triggerSource !== 'email' || !structured || structured.unknown)) {
     return {
       sourceActor: 'unknown',

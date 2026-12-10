@@ -50,13 +50,17 @@ const wrongOwner = () =>
 export async function GET(request: Request): Promise<Response> {
   if (!(await isMobileAuthed(request))) return mobileUnauthorized();
   const ports = await getPhoneCalendarPorts();
-  if (!ports.cache.phoneCalendarSharing) return unavailable();
-  const state = await ports.cache.phoneCalendarSharing.get(ports.agentId);
+  const sharing = ports.cache.phoneCalendarSharing;
+  if (!sharing) return unavailable();
+  const verifySnapshot = new URL(request.url).searchParams.get('verifySnapshot') === '1';
+  if (verifySnapshot && !sharing.readSnapshot) return unavailable();
+  const verified = verifySnapshot ? await sharing.readSnapshot?.(ports.agentId) : undefined;
   return mobileJson({
     ownerId: ports.agentId,
     ownerEmail: ports.ownerEmail,
     timeZone: ports.timeZone,
-    state,
+    state: verified ? verified.state : await sharing.get(ports.agentId),
+    ...(verified ? { snapshotAvailable: verified.snapshot !== null } : {}),
   });
 }
 
