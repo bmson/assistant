@@ -6,11 +6,11 @@ import {
   agents,
   commitments,
   conversations,
-  createDb,
   createPostgresExecutionPersistence,
   createPostgresScheduleRepository,
   createPostgresWeeklySignalAudit,
   createPostgresWeeklySignalCollection,
+  type Db,
   improvementProposals,
   schedules,
 } from '@assistant/db';
@@ -38,7 +38,7 @@ import { applyProposal, listOpenProposals } from '../../../packages/core/src/wor
 import { runScheduleBatch } from '../../../packages/core/src/workflow/schedule-runner.js';
 import { nextRun } from '../../../packages/core/src/workflow/schedule-time.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
-import { assertAllocatedTestTargetMarker } from '../../../scripts/test-target.js';
+import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 import { prospectiveSettingsBrowser } from './weekly-signal-prospective-browser.fixture.js';
 
 const ownerEmail = 'commitment-owner@example.test';
@@ -69,16 +69,8 @@ describe('prospective H2 commitment collection', () => {
       async () => {
         if (process.env.NODE_ENV === 'production') throw new Error('Synthetic stores only');
         const fs = driver === 'firestore' ? emulatorStore() : undefined;
-        const target = fs
-          ? null
-          : assertAllocatedTestTargetMarker({
-              databaseUrl: process.env.DATABASE_URL,
-              testDatabaseUrl: process.env.TEST_DATABASE_URL,
-              token: process.env.ASSISTANT_TEST_TARGET_TOKEN,
-            });
-        const db = target
-          ? createDb(target.databaseUrl)
-          : forbidden<ReturnType<typeof createDb>>('SQL on Firestore');
+        const target = fs ? undefined : await createIsolatedTestDatabase();
+        const db = target?.db ?? forbidden<Db>('SQL on Firestore');
         let browser: Awaited<ReturnType<typeof prospectiveSettingsBrowser>> | undefined;
         const output =
           process.env.H2_COMMITMENT_BROWSER === '1'
@@ -476,6 +468,7 @@ describe('prospective H2 commitment collection', () => {
         } finally {
           await browser?.close();
           if (fs) await disposeStore(fs);
+          await target?.close();
         }
       },
     );
