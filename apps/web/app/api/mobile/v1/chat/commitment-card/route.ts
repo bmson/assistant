@@ -1,7 +1,7 @@
 import { loadConfig } from '@assistant/config';
 import {
-  commitmentCardBinding,
   commitmentCanSnoozeForOneHour,
+  commitmentCardBinding,
   commitmentDueMomentKey,
   commitmentReminderOperationId,
   commitmentSnoozeOperationId,
