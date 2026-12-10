@@ -17,6 +17,8 @@ import {
   createPostgresSchoolRhythmRepository,
   createPostgresWeeklyCarePlanRepository,
   maintenanceCursors,
+  notificationOutbox,
+  proactiveMoments,
   schedules,
 } from '@assistant/db';
 import {
@@ -566,7 +568,30 @@ async function fixtureFor(time: { now: Date }, store?: Store, sql?: Sql) {
       : (await store?.collection('maintenanceCursors').get())?.docs
           .map((doc) => doc.data())
           .filter(({ name }) => name?.startsWith(`school-care-delivery:${ownerId}:`));
-    return { messages, cursor: raw ? JSON.parse(raw) : null, receipts };
+    const [ledger, outbox] = sql
+      ? await Promise.all([
+          sql.db
+            .select({ kind: proactiveMoments.kind })
+            .from(proactiveMoments)
+            .where(eq(proactiveMoments.agentId, ownerId)),
+          sql.db
+            .select({ adapter: notificationOutbox.adapter })
+            .from(notificationOutbox)
+            .where(eq(notificationOutbox.agentId, ownerId)),
+        ])
+      : await Promise.all([
+          store
+            ?.collection('proactiveMoments')
+            .where('agentId', '==', ownerId)
+            .get()
+            .then(({ docs }) => docs.map((doc) => ({ kind: doc.get('kind') }))),
+          store
+            ?.collection('notificationOutbox')
+            .where('agentId', '==', ownerId)
+            .get()
+            .then(({ docs }) => docs.map((doc) => ({ adapter: doc.get('adapter') }))),
+        ]);
+    return { messages, cursor: raw ? JSON.parse(raw) : null, receipts, ledger, outbox };
   };
   const executor = executorDeps(runtime, clock);
   return {
@@ -894,6 +919,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
           const outcome = await f.execute(task.id);
           const saved = await f.readback(task.id);
           expect(f.hookConsumed()).toBe(true);
+          expect(saved.ledger).toEqual([]);
+          expect(saved.outbox).toEqual([]);
+          expect(f.pushCalls()).toBe(0);
           if (scenario === 'plan-changed-in-transaction') {
             expect(saved.messages).toHaveLength(1);
             expect(saved.messages[0]?.text).toContain('Primary on-call duty');
@@ -967,6 +995,33 @@ for (const driver of ['postgres', 'firestore'] as const) {
       },
       120_000,
     );
+
+    it('retains an independently authorized closure with unknown care after rota cancellation', async () => {
+      await withFixture(driver, '2026-11-28T20:00:00Z', async (f) => {
+        f.source.cancelled = true;
+        await f.prepareSchedules();
+        const task = await f.admit(secondSunday);
+        expect(await f.execute(task.id)).toMatchObject({
+          outcome: 'done',
+          detail: 'Weekly review saved',
+        });
+        const saved = await f.readback(task.id);
+        expect(saved.messages).toHaveLength(1);
+        expect(saved.messages[0]?.text).toContain(
+          'School closed. Thu, Dec 3. Care coverage is unverified.',
+        );
+        expect(saved.messages[0]?.text).not.toMatch(/Primary on-call duty|Care coverage needed/);
+        expect(saved.cursor?.messageId).toBe(saved.messages[0]?.id);
+        expect(saved.receipts).toEqual([
+          expect.objectContaining({ cursor: saved.messages[0]?.id }),
+        ]);
+        expect(saved.ledger).toEqual([]);
+        expect(saved.outbox).toEqual([]);
+        expect(f.reads().familyReads).toBe(1);
+        expect(f.pushCalls()).toBe(0);
+        await recordProof(driver, 'independent-closure-with-cancelled-rota', saved);
+      });
+    }, 120_000);
 
     it.each(['timely', 'missed'])(
       'retains D8’s %s lead policy',

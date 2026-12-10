@@ -341,8 +341,8 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
               ? { ...witness, days: coverage.days }
               : null;
           }),
-        weeklyOnCallReader(deps),
         savedSchool?.readDismissals,
+        weeklyOnCallReader(deps),
       ),
     dispatcher: deps.dispatcher,
     savedNewsSearch: savedNewsSearchForAgent(deps),
