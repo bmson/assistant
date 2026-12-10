@@ -7,7 +7,9 @@ import {
 } from './bill-email-evidence.js';
 import type { BriefingBookingOccurrence } from './briefing.js';
 import type { CalendarRecoveryObservation } from './calendar-recovery.js';
+import { commitmentIsActive } from './commitment-maintenance.js';
 import type { FixedLeaveLead, LeaveTripAdmission } from './leave-trip.js';
+import { inMomentHorizon } from './moment-framework.js';
 import { ownerLocalDay } from './nudge-policy.js';
 import { type PracticeChangeMailFact, practiceChangeFromMail } from './practice-change-mail.js';
 import { isPulseKindDisabled } from './pulse-kind-preferences.js';
@@ -19,6 +21,30 @@ import type { SituationPackView } from './situations-schema.js';
 export function commitmentDueMomentKey(id: string, dueAt: Date): string {
   if (!Number.isFinite(dueAt.getTime())) throw new Error('Invalid commitment due occurrence');
   return `commitment-due:${id}:${dueAt.toISOString()}`;
+}
+
+export function commitmentDigestMomentKey(id: string, dueAt: Date): string {
+  return `commitment-digest:${id}:${dueAt.toISOString()}`;
+}
+
+export function commitmentInterruptIsCurrent(
+  current: Records['commitments'] | undefined,
+  agentId: string,
+  expected: PulseCommitment,
+  now: Date,
+): boolean {
+  return Boolean(
+    current &&
+      current.id === expected.id &&
+      current.agentId === agentId &&
+      current.dueAt instanceof Date &&
+      current.dueAt.getTime() === expected.dueAt.getTime() &&
+      current.title === expected.title &&
+      current.nextAction === expected.nextAction &&
+      (!expected.updatedAt || current.updatedAt?.getTime() === expected.updatedAt.getTime()) &&
+      commitmentIsActive(current, now) &&
+      inMomentHorizon(current.dueAt, now, 'interrupt'),
+  );
 }
 
 export function isCanonicalNotificationDueAt(value: string): boolean {
@@ -355,6 +381,7 @@ export interface PulseNoticeInput {
   securityIncident?: { id: string; revision: number };
   /** Recheck the current ingested source and owner decision inside admission. */
   emailSource?: PulseEmailSourceFence;
+  commitmentDeadline?: PulseCommitment;
   leaveTripSource?: LeaveTripAdmission;
   fixedLeaveLead?: FixedLeaveLead;
   renewalDigest?: readonly RenewalDigestItem[];
