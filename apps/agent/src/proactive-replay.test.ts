@@ -35,6 +35,8 @@ import {
   admittedBillEmailEvidence,
   type BriefingRunOutcome,
   commitmentDueMomentKey,
+  commitmentReminderOperationId,
+  commitmentSnoozeOperationId,
   DAILY_BRIEFING,
   DEFAULT_CHAT_MESSAGE_LIMIT,
   type DeliveryNoticeTarget,
@@ -1783,6 +1785,17 @@ describe('frozen proactive replay', () => {
               commitmentSnoozeOperationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
             });
             expect(push.messageId).toBeUndefined();
+            const binding = {
+              id: commitment.id,
+              dueAt: dueAt.toISOString(),
+              expectedUpdatedAt: clock.toISOString(),
+            };
+            expect(push.commitmentOperationId).toBe(
+              commitmentReminderOperationId(agentId, binding),
+            );
+            expect(push.commitmentSnoozeOperationId).toBe(
+              commitmentSnoozeOperationId(agentId, binding),
+            );
             const commitmentParts = await readMessageParts(push.commitmentMessageId);
             expect(commitmentParts).toContainEqual(
               expect.objectContaining({
@@ -1790,6 +1803,7 @@ describe('frozen proactive replay', () => {
                 data: expect.objectContaining({
                   id: commitmentDueMomentKey(commitment.id, dueAt),
                   title: commitment.title,
+                  commitmentAction: binding,
                 }),
               }),
             );

@@ -3255,6 +3255,7 @@ function ResponseCardView({
               conversationId={conversationId}
               messageId={messageId}
               cardId={id}
+              timeZone={timeZone}
             />
           </>
         );

@@ -1,4 +1,4 @@
-import { commitmentReminderOperationId } from '@assistant/persistence';
+import { commitmentReminderOperationId, commitmentSnoozeOperationId } from '@assistant/persistence';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { GET, POST } from './route';
 
@@ -55,7 +55,7 @@ beforeEach(() => {
 });
 
 it('reads the same receipt after an exact saved card is resolved or replayed', async () => {
-  expect(await (await GET(new Request(url))).json()).toEqual({ status: 'active' });
+  expect(await (await GET(new Request(url))).json()).toEqual({ status: 'active', canSnooze: true });
   expect(saved).toHaveBeenCalledWith('owner', conversationId, messageId);
   expect(current).toHaveBeenCalledWith({ agentId: 'owner', ...binding });
   const decision = { ...binding, operationId: commitmentReminderOperationId('owner', binding) };
@@ -66,10 +66,29 @@ it('reads the same receipt after an exact saved card is resolved or replayed', a
   }
   expect(decide.mock.calls).toEqual([
     ['resolve-reminder', decision, false],
+    [
+      'snooze-reminder',
+      { ...binding, operationId: commitmentSnoozeOperationId('owner', binding) },
+      false,
+    ],
     ['resolve-reminder', decision, true],
     ['resolve-reminder', decision, true],
     ['resolve-reminder', decision, false],
   ]);
+});
+
+it('replays a lock-screen Snooze from the saved card without advancing the occurrence', async () => {
+  const decision = { ...binding, operationId: commitmentSnoozeOperationId('owner', binding) };
+  const receipt = { ...decision, status: 'snoozed', snoozedUntil: '2037-05-03T13:00:00.000Z' };
+  decide.mockImplementation(async (action) => (action === 'snooze-reminder' ? receipt : null));
+  current.mockResolvedValue(false);
+  for (const response of [await GET(new Request(url)), await POST(post({ action: 'snooze' }))]) {
+    expect(await response.json()).toEqual({ status: 'snoozed', receipt });
+  }
+  expect(decide).toHaveBeenCalledWith('snooze-reminder', decision, false);
+  expect(decide).toHaveBeenCalledWith('snooze-reminder', decision, true);
+  expect((await POST(post())).status).toBe(404);
+  expect((await POST(post({ action: 'reschedule' }))).status).toBe(400);
 });
 
 it('rejects unauthorized, missing, ambiguous and stale targets and client-supplied versions', async () => {
