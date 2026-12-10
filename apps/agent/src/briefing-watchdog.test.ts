@@ -863,7 +863,8 @@ async function exerciseAcceptedSleepSummary(fixture: Fixture) {
         dimensions: 1536,
       }),
       GCP_PROJECT: 'demo-assistant-test',
-      G2_SYNTHETIC_SANDBOX: randomUUID(),
+      G2_SELF_HOSTED_ENABLED: !store,
+      G2_SYNTHETIC_SANDBOX: store ? randomUUID() : undefined,
       G2_ACTIVATION_DIRECTORY: join(root, 'authority'),
       QUEUE_DRIVER: 'inert' as const,
     };

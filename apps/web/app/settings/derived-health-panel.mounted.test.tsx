@@ -10,6 +10,7 @@ it('keeps sleep sharing and briefing use separate and confirms withdrawal after 
   document.body.append(container);
   const root = createRoot(container);
   let loseResponse = false;
+  let changedScope = false;
   let sharing = {
     ownerId: 'synthetic-owner',
     scope: 'synthetic-scope',
@@ -25,7 +26,19 @@ it('keeps sleep sharing and briefing use separate and confirms withdrawal after 
     ],
   };
   const fetch = vi.fn(async (_route: string, options?: RequestInit) => {
-    if (options?.method !== 'POST') return Response.json(sharing);
+    if (_route.endsWith('?view=controls')) return Response.json(sharing);
+    if (options?.method !== 'POST') {
+      expect(options?.cache).toBe('no-store');
+      return Response.json({
+        ...sharing,
+        ...(changedScope ? { scope: 'replacement' } : {}),
+        kinds: sharing.kinds.map((item) => ({
+          ...item,
+          latest: { date: '2026-12-10', summary: { kind: 'sleepWake', asleepMinutes: 325 } },
+        })),
+        suggestLighterDay: true,
+      });
+    }
     const body = JSON.parse(String(options.body));
     expect(body).toMatchObject({
       ownerId: sharing.ownerId,
@@ -69,11 +82,27 @@ it('keeps sleep sharing and briefing use separate and confirms withdrawal after 
     expect(button('Use wake summary for Daily Briefing')?.getAttribute('aria-pressed')).toBe(
       'true',
     );
+    expect(
+      fetch.mock.calls.filter(([url, options]) => !url.includes('?') && options?.method !== 'POST'),
+    ).toHaveLength(0);
+    expect(container.textContent).not.toContain('325 min');
+    await click('View health summaries');
+    expect(container.textContent).toContain('325 min');
+    expect(container.textContent).toContain('Consider moving one flexible item');
+    await click('Hide health summaries');
+    expect(container.textContent).not.toContain('325 min');
+    await click('View health summaries');
     loseResponse = true;
     await click('Stop sharing Sleep & wake');
     expect(button('Use wake summary for Daily Briefing')).toBeUndefined();
     expect(container.querySelector('[role=status]')?.textContent).toBe('Sharing settings saved.');
     expect(fetch.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(3);
+    expect(container.textContent).not.toContain('325 min');
+    await click('Share Sleep & wake');
+    changedScope = true;
+    await click('View health summaries');
+    expect(container.textContent).not.toContain('325 min');
+    expect(container.querySelector('[role=status]')?.textContent).toContain('Sharing changed');
   } finally {
     await act(async () => root.unmount());
     container.remove();

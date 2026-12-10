@@ -148,7 +148,8 @@ describe.each(['postgres', 'firestore'] as const)('G2 canonical consent on %s', 
       authorityRoot = await mkdtemp(join(tmpdir(), 'g2-authority-'));
       const directory = join(authorityRoot, 'activation');
       vi.stubEnv('G2_ACTIVATION_DIRECTORY', directory);
-      vi.stubEnv('G2_SYNTHETIC_SANDBOX', sandbox);
+      vi.stubEnv('G2_SELF_HOSTED_ENABLED', driver === 'postgres' ? 'true' : 'false');
+      vi.stubEnv('G2_SYNTHETIC_SANDBOX', driver === 'firestore' ? sandbox : undefined);
       vi.stubEnv('PERSISTENCE_DRIVER', driver);
       vi.stubEnv('AUTH_URL', origin);
       vi.stubEnv('K_SERVICE', undefined);
@@ -171,6 +172,7 @@ describe.each(['postgres', 'firestore'] as const)('G2 canonical consent on %s', 
         cleanup = installation.close;
         fixture.db = installation.db;
         vi.stubEnv('DATABASE_URL', installation.databaseUrl);
+        vi.stubEnv('NODE_ENV', 'production');
         const {
           assertPostgresInstallationOwner,
           createPostgresPrivacyErasureRepository,
@@ -550,6 +552,11 @@ describe.each(['postgres', 'firestore'] as const)('G2 canonical consent on %s', 
       expect(await enableSuggestion(true)).toBe(true);
       const permitted = await read(init);
       expect(permitted.suggestLighterDay).toBe(true);
+      const controlsOnly = await GET(new Request(`${url}?view=controls`, init));
+      expect(controlsOnly.status).toBe(200);
+      expect(controlsOnly.headers.get('cache-control')).toBe('no-store');
+      const privateFields = JSON.stringify(await controlsOnly.json());
+      expect(privateFields).not.toMatch(/suggestLighterDay|asleepMinutes|wakeMinute|"latest"/);
       if (replacement) expect(await read(replacement)).not.toHaveProperty('suggestLighterDay');
       expect(await enableSuggestion(false)).toBe(true);
       expect(await read(init)).not.toHaveProperty('suggestLighterDay');
@@ -787,6 +794,7 @@ describe.each(['postgres', 'firestore'] as const)('G2 canonical consent on %s', 
         enabled: false,
         latest: null,
       });
+      vi.stubEnv('G2_SELF_HOSTED_ENABLED', 'false');
       vi.stubEnv('G2_SYNTHETIC_SANDBOX', undefined);
       resetConfigForTest();
       expect((await GET(new Request(url, init))).status).toBe(404);
