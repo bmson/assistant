@@ -1,4 +1,12 @@
-import type { WeeklyAuditReport, WeeklyAuditStage } from '@assistant/persistence';
+import {
+  rankWeeklyAuditMisses,
+  type WeeklyAuditFamily,
+  type WeeklyAuditReport,
+  type WeeklyAuditStage,
+} from '@assistant/persistence';
+
+const weekKey = (report: WeeklyAuditReport) =>
+  JSON.stringify([report.startDate, report.endDate, report.timeZone]);
 
 const stageLabels: Record<WeeklyAuditStage, string> = {
   scheduling: 'Scheduled check did not run',
@@ -8,30 +16,108 @@ const stageLabels: Record<WeeklyAuditStage, string> = {
   timing: 'In-app notice arrived after the lead window',
 };
 
+function stageLabel(stage: WeeklyAuditStage, family?: WeeklyAuditFamily) {
+  if (family === 'commitment' && stage === 'selection') return 'Commitment alert was not selected';
+  if (family === 'commitment' && stage === 'source-read') return 'Commitment read failed';
+  if (family === 'shipment' && stage === 'delivery') return 'Shipment notice could not be saved';
+  return stageLabels[stage];
+}
+
 export function WeeklyMissedSignalReports({ reports }: { reports: WeeklyAuditReport[] }) {
   if (!reports.length) return null;
+  const weeks = new Map<string, WeeklyAuditReport[]>();
+  for (const report of reports) {
+    const key = weekKey(report);
+    const week = weeks.get(key) ?? [];
+    week.push(report);
+    weeks.set(key, week);
+  }
   return (
     <section className="mt-8 space-y-4" aria-labelledby="weekly-missed-signals">
       <h2 className="text-lg font-semibold" id="weekly-missed-signals">
         Weekly missed signals
       </h2>
+      {[...weeks.values()]
+        .filter((week) => week.length > 1)
+        .map((week) => {
+          const [first] = week;
+          if (!first) return null;
+          const ranked = rankWeeklyAuditMisses(week);
+          const time = new Intl.DateTimeFormat('en', {
+            dateStyle: 'medium',
+            timeStyle: 'short',
+            timeZone: first.timeZone,
+          });
+          return (
+            <section
+              key={first.scheduleId + first.startDate}
+              className="space-y-2 rounded-xl border p-4"
+            >
+              <h3 className="font-semibold">
+                Top confirmed misses for the week of {first.startDate}
+              </h3>
+              <p className="text-sm">
+                {week.reduce((sum, report) => sum + report.misses, 0)} confirmed misses across
+                audited sources.
+              </p>
+              {ranked.length ? (
+                <ol className="list-decimal space-y-2 pl-5 text-sm">
+                  {ranked.map((miss) => (
+                    <li key={miss.key} data-ranked-occurrence-key={miss.key}>
+                      {miss.family === 'shipment'
+                        ? 'Shipment'
+                        : miss.family === 'commitment'
+                          ? 'Commitment'
+                          : 'Calendar'}{' '}
+                      · {stageLabel(miss.stage, miss.family)} ·{' '}
+                      <time dateTime={miss.deadline}>{time.format(new Date(miss.deadline))}</time>
+                      <p className="break-words text-xs text-muted">
+                        Source reference {miss.sourceRef}
+                      </p>
+                    </li>
+                  ))}
+                </ol>
+              ) : null}
+              <p className="text-xs text-muted">Ranked by deadline, then stable occurrence key.</p>
+            </section>
+          );
+        })}
       {reports.map((report) => {
+        const commitment = report.family === 'commitment';
+        const shipment = report.family === 'shipment';
         const deadline = new Intl.DateTimeFormat('en', {
           dateStyle: 'medium',
           timeStyle: 'short',
           timeZone: report.timeZone,
         });
         return (
-          <article key={report.startDate} className="space-y-3 rounded-xl border p-4">
+          <article
+            key={report.scheduleId + report.startDate}
+            className="space-y-3 rounded-xl border p-4"
+          >
             <h3 className="font-semibold">Week of {report.startDate}</h3>
-            <p className="text-sm">In-person event leads on the authorized calendar.</p>
+            <p className="text-sm">
+              {shipment
+                ? 'Verified shipment notices in the morning briefing.'
+                : commitment
+                  ? 'Commitment alerts in the 36 hours before their deadlines.'
+                  : 'In-person event leads on the authorized calendar.'}
+            </p>
             {report.coverage === 'complete' ? (
               <p className="text-sm">{report.eligible} verified opportunities</p>
             ) : (
               <p className="text-sm">
-                {report.coverage === 'partial'
-                  ? 'Calendar coverage was incomplete.'
-                  : 'Calendar evidence was unavailable.'}{' '}
+                {shipment
+                  ? report.coverage === 'partial'
+                    ? 'Shipment coverage was incomplete.'
+                    : 'Shipment evidence was unavailable.'
+                  : commitment
+                    ? report.coverage === 'partial'
+                      ? 'Commitment coverage was incomplete.'
+                      : 'Commitment evidence was unavailable.'
+                    : report.coverage === 'partial'
+                      ? 'Calendar coverage was incomplete.'
+                      : 'Calendar evidence was unavailable.'}{' '}
                 {report.eligible} verified so far. The full opportunity count is unknown.
               </p>
             )}
@@ -39,7 +125,7 @@ export function WeeklyMissedSignalReports({ reports }: { reports: WeeklyAuditRep
               {report.delivered} on time · {report.quiet} intentionally quiet · {report.misses}{' '}
               confirmed misses · {report.unresolved} unresolved
             </p>
-            {report.top.length > 0 && (
+            {report.top.length > 0 && weeks.get(weekKey(report))?.length === 1 && (
               <>
                 <p className="text-sm">
                   Showing {report.top.length} of {report.misses}. Ranked by earliest deadline, then
@@ -48,7 +134,7 @@ export function WeeklyMissedSignalReports({ reports }: { reports: WeeklyAuditRep
                 <ol className="list-decimal space-y-2 pl-5 text-sm">
                   {report.top.map((miss) => (
                     <li key={miss.key} data-occurrence-key={miss.key}>
-                      {stageLabels[miss.stage]} ·{' '}
+                      {stageLabel(miss.stage, report.family)} ·{' '}
                       <time dateTime={miss.deadline}>
                         {deadline.format(new Date(miss.deadline))}
                       </time>

@@ -610,8 +610,18 @@ describe('prospective H2 calendar collection', () => {
 
           if (output) {
             await mkdir(output, { recursive: true });
-            const counts: Record<WeeklySignalEvidence['kind'], number> = { calendar: 0, pulse: 0 };
-            for (const batch of evidence) counts[batch.kind] += 1;
+            const counts: Record<
+              Extract<WeeklySignalEvidence['kind'], 'calendar' | 'pulse'>,
+              number
+            > = {
+              calendar: 0,
+              pulse: 0,
+            };
+            for (const batch of evidence) {
+              if (batch.kind !== 'calendar' && batch.kind !== 'pulse')
+                throw new Error('Commitment evidence in calendar grant');
+              counts[batch.kind] += 1;
+            }
             await writeFile(
               resolve(output, `${driver}-prospective-week.json`),
               JSON.stringify(
