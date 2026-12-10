@@ -8,6 +8,12 @@ const MAX_PAYLOAD_BYTES = 4096;
 const id = z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/u);
 const instant = z.iso.datetime({ precision: 3 });
 const token = /^[A-Za-z0-9_-]+$/u;
+const currency = z.string().regex(/^[A-Z]{3}$/u);
+const chargeReview = z.strictObject({
+  currency,
+  thresholdMinor: z.number().int().positive(),
+});
+type Purchase = { amountMinor: number; currency: string };
 
 export const payrollGrantInput = z.strictObject({
   sourceId: id,
@@ -15,6 +21,7 @@ export const payrollGrantInput = z.strictObject({
   originatorId: id,
   publicKey: z.string().min(1).max(512),
   enabled: z.boolean(),
+  chargeReview: chargeReview.optional(),
 });
 
 export interface PayrollGrant extends z.infer<typeof payrollGrantInput> {
@@ -30,11 +37,11 @@ export const payrollTransaction = z.strictObject({
   transactionId: id,
   revision: z.number().int().positive(),
   originatorId: id,
-  classification: z.enum(['payroll', 'transfer', 'other']),
+  classification: z.enum(['payroll', 'purchase', 'transfer', 'other']),
   direction: z.enum(['credit', 'debit']),
   status: z.enum(['pending', 'settled', 'reversed']),
   amountMinor: z.number().int().positive(),
-  currency: z.string().regex(/^[A-Z]{3}$/u),
+  currency,
   observedAt: instant,
   postedAt: instant.nullable(),
 });
@@ -55,6 +62,7 @@ export interface PayrollObservation {
   revision: number;
   status: PayrollTransaction['status'];
   payrollCredit: boolean;
+  purchase?: Purchase;
   postedAt: string | null;
   observedAt: string;
   fingerprint: string;
@@ -101,7 +109,9 @@ export function nextPayrollGrant(
     current.sourceId === next.sourceId &&
     current.accountId === next.accountId &&
     current.originatorId === next.originatorId &&
-    current.publicKey === publicKey
+    current.publicKey === publicKey &&
+    current.chargeReview?.currency === next.chargeReview?.currency &&
+    current.chargeReview?.thresholdMinor === next.chargeReview?.thresholdMinor
   )
     return current;
 
@@ -144,7 +154,8 @@ export function verifyPayrollEnvelope(
     Date.parse(row.observedAt) > now.getTime() + 60_000 ||
     (row.postedAt !== null && row.postedAt > row.observedAt) ||
     (row.status === 'settled' && row.postedAt === null) ||
-    (row.status === 'pending' && row.postedAt !== null)
+    (row.status === 'pending' && row.postedAt !== null) ||
+    (row.classification === 'purchase' && !grant.chargeReview)
   )
     return null;
 
@@ -157,6 +168,9 @@ export function verifyPayrollEnvelope(
       row.direction === 'credit' &&
       row.classification === 'payroll' &&
       row.originatorId === grant.originatorId,
+    ...(row.classification === 'purchase' && row.direction === 'debit'
+      ? { purchase: { amountMinor: row.amountMinor, currency: row.currency } }
+      : {}),
     postedAt: row.postedAt,
     observedAt: row.observedAt,
     fingerprint: hash([
@@ -194,23 +208,36 @@ export function payrollRevisionDecision(
 }
 
 /** Timing controls discovery. It never upgrades an unsettled source status. */
-export function payrollEligible(
-  grant: PayrollGrant | null,
-  row: PayrollObservation,
-  now: Date,
-): boolean {
+function postedDuringGrant(grant: PayrollGrant | null, row: PayrollObservation, now: Date) {
   const posted = row.postedAt === null ? NaN : Date.parse(row.postedAt);
   const timestamp = now.getTime();
   return Boolean(
     grant?.enabled &&
       grant.enabledAt &&
       row.audience === grant.audience &&
-      row.payrollCredit &&
       row.status === 'settled' &&
       Date.parse(row.observedAt) <= timestamp &&
       posted >= Date.parse(grant.enabledAt) &&
       posted >= timestamp - 7 * 86_400_000 &&
       posted <= timestamp,
+  );
+}
+
+export function payrollEligible(
+  grant: PayrollGrant | null,
+  row: PayrollObservation,
+  now: Date,
+): boolean {
+  return row.payrollCredit && postedDuringGrant(grant, row, now);
+}
+
+function chargeAboveThreshold(grant: PayrollGrant | null, row: PayrollObservation): boolean {
+  const policy = grant?.chargeReview;
+  return Boolean(
+    policy &&
+      row.purchase &&
+      row.purchase.currency === policy.currency &&
+      row.purchase.amountMinor > policy.thresholdMinor,
   );
 }
 
@@ -225,6 +252,7 @@ export interface PayrollNoticeReceipt {
   postedAt: string;
   fingerprint: string;
   savedAt: string;
+  purchase?: Purchase;
 }
 
 export interface SavedPayrollRecord extends PayrollObservation {
@@ -272,12 +300,23 @@ export function importPayrollRevision(
   return { status: 'saved', record };
 }
 
-/** Private in-app part. Its contents never go to the briefing composer or push publisher. */
+/** Private transaction marker. Keep its original name for saved payroll receipts. */
 export const PAYROLL_NOTICE_PART = 'data-payroll-notice';
 
-export function planPayrollPublication(state: PayrollSourceState, now: Date, timeZone: string) {
-  const candidates = Object.values(state.records)
-    .filter((record) => !record.receipt && payrollEligible(state.grant, record, now))
+export function planPayrollPublication(
+  state: PayrollSourceState,
+  taskId: string,
+  now: Date,
+  timeZone: string,
+) {
+  const records = Object.values(state.records);
+  const candidates = (records.some(({ receipt }) => receipt?.taskId === taskId) ? [] : records)
+    .filter(
+      (record) =>
+        !record.receipt &&
+        (record.payrollCredit || chargeAboveThreshold(state.grant, record)) &&
+        postedDuringGrant(state.grant, record, now),
+    )
     .sort(
       (left, right) =>
         left.postedAt?.localeCompare(right.postedAt ?? '') || left.id.localeCompare(right.id),
@@ -288,11 +327,21 @@ export function planPayrollPublication(state: PayrollSourceState, now: Date, tim
   return {
     candidates,
     text: candidates
-      .map(({ postedAt }) => `Paycheck posted on ${date.format(new Date(postedAt))}.`)
+      .map(({ postedAt, purchase }) => {
+        const day = date.format(new Date(postedAt));
+        if (!purchase) return `Paycheck posted on ${day}.`;
+        const format = new Intl.NumberFormat('en-US', {
+          style: 'currency',
+          currency: purchase.currency,
+          currencyDisplay: 'code',
+        });
+        const unit = 10 ** (format.resolvedOptions().maximumFractionDigits ?? 2);
+        return `Charge above your review threshold: ${format.format(purchase.amountMinor / unit)} posted on ${day}.`;
+      })
       .join('\n'),
-    parts: candidates.map(({ id, revision }) => ({
+    parts: candidates.map(({ id, revision, purchase }) => ({
       type: PAYROLL_NOTICE_PART,
-      data: { recordId: id, revision },
+      data: { recordId: id, revision, ...(purchase ? { kind: 'charge' } : {}) },
     })),
   };
 }
@@ -312,6 +361,7 @@ export function recordPayrollPublication(
         postedAt: record.postedAt,
         fingerprint: record.fingerprint,
         savedAt: now.toISOString(),
+        ...(record.purchase ? { purchase: record.purchase } : {}),
       },
     };
   }
@@ -326,6 +376,7 @@ export function payrollRecordView(
     revision: record.revision,
     status: record.status,
     payrollCredit: record.payrollCredit,
+    ...(record.purchase ? { purchase: record.purchase } : {}),
     postedAt: record.postedAt,
     receipt: receipt
       ? {
@@ -335,19 +386,26 @@ export function payrollRecordView(
           revision: receipt.revision,
           postedAt: receipt.postedAt,
           savedAt: receipt.savedAt,
+          ...(receipt.purchase ? { purchase: receipt.purchase } : {}),
         }
       : null,
   };
 }
 
-export function matchesPayrollMessage(parts: unknown, recordId: string, revision: number): boolean {
+export function matchesPayrollMessage(
+  parts: unknown,
+  recordId: string,
+  revision: number,
+  charge = false,
+): boolean {
   return (
     Array.isArray(parts) &&
     parts.some(
       (part) =>
         part?.type === PAYROLL_NOTICE_PART &&
         part.data?.recordId === recordId &&
-        part.data?.revision === revision,
+        part.data?.revision === revision &&
+        part.data?.kind === (charge ? 'charge' : undefined),
     )
   );
 }
