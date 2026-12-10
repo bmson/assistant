@@ -164,6 +164,8 @@ interface ResponseContractOptions {
   requestText?: string;
   /** Raw owner request taken from this operation's admission, never from mutable prompt history. */
   admittedMutationText?: string;
+  /** The ordinary chat step actually exposed reminder.create. */
+  reminderToolAvailable?: boolean;
   pendingMutationApprovalToolCallIds?: ReadonlySet<string>;
   urlCorpus?: string;
   /** Deterministically detected from the latest owner turn. */
@@ -5257,6 +5259,20 @@ function namedWatchCancellationReply(
       unsupported: [],
     };
   }
+  if (value.cancelled === false && value.reason === 'not_found') {
+    return {
+      text: 'I couldn’t find an active watch matching that name.',
+      blocked: false,
+      unsupported: [],
+    };
+  }
+  if (value.cancelled === false && value.reason === 'target_mismatch') {
+    return {
+      text: 'The selected watch did not match the name you gave. Which watch should I cancel?',
+      blocked: false,
+      unsupported: [],
+    };
+  }
   if (value.cancelled === false && value.reason === 'ambiguous' && Array.isArray(value.matches)) {
     const choices = value.matches.slice(0, 5).flatMap((option) => {
       const match = record(option);
@@ -5302,6 +5318,14 @@ export function enforceResponseContract(
       unsupported: [],
     };
   text = stripBackgroundNoticeEcho(text);
+  if (
+    opts?.reminderToolAvailable &&
+    opts.admittedMutationText &&
+    !/\b(?:remind|reminders?|alerts?)\b/i.test(opts.admittedMutationText)
+  ) {
+    // Preserve the advice and leave scoped limitations and action receipts alone.
+    text = text.replace(/(?<=[.!?])\s+I (?:cannot|can['’]t) set reminders\.\s*$/i, '');
+  }
   if (opts?.admittedMutationText !== undefined && !opts.publicActivity) {
     const checked = guardMutationReply(
       text,
