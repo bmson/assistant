@@ -23,6 +23,7 @@ import {
   schedules,
   setPostgresSchoolDeadlinePreference,
   signals,
+  tasks,
 } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
@@ -628,12 +629,17 @@ for (const driver of ['postgres', 'firestore'] as const) {
           outOfBandNotifier: { notifyOwner: phone, notifyApprovals: phone },
         };
         expect(await runDueSchedules(repo, zone, { now })).toEqual([]);
+        const alignPostgresCreationTime = async (taskId: string) => {
+          // SQL defaults use the real server clock, while this historical replay fixes Date.
+          if (sql) await sql.db.update(tasks).set({ createdAt: now }).where(eq(tasks.id, taskId));
+        };
         now = new Date(scheduledAt);
         vi.setSystemTime(now);
         const fired = await runDueSchedules(repo, zone, { now });
         expect(fired).toHaveLength(1);
         const [due] = fired;
         if (!due) throw new Error('Missing T−2 occurrence');
+        await alignPostgresCreationTime(due.taskId);
         const task = await persistence.executionContext.getTask(ownerId, due.taskId);
         if (!task) throw new Error('Missing persisted task');
         expect(task.externalEventId).toBe(`schedule:${schedule.id}:${scheduledAt}`);
@@ -772,6 +778,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             vi.setSystemTime(now);
             const [run] = await runDueSchedules(repo, zone, { now });
             if (!run) throw new Error('Missing follow-up occurrence');
+            await alignPostgresCreationTime(run.taskId);
             expect((await executeTask(executor, run.taskId)).outcome).toBe('done');
             const after = sql
               ? await readPostgresSavedBriefing(sql.db, ownerId, run.taskId)

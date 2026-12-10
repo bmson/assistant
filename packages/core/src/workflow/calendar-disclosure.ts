@@ -1,3 +1,4 @@
+import { hasSensitiveFact } from '@assistant/persistence';
 import type { ModelMessage } from 'ai';
 import type { PersonalReadRequest } from './read-intent.js';
 
@@ -50,7 +51,7 @@ function record(value: unknown): Record<string, unknown> | undefined {
 }
 
 export function hasPrivateCalendarTopic(text: string): boolean {
-  return HEALTH.test(text) || INTIMATE.test(text) || FINANCIAL.test(text);
+  return hasSensitiveFact(text) || HEALTH.test(text) || INTIMATE.test(text) || FINANCIAL.test(text);
 }
 
 function hasPrivateText(value: unknown): boolean {
