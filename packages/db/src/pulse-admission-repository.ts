@@ -7,6 +7,7 @@ import {
   isLeaveTripOccurrence,
   isPulseKindDisabled,
   isPulseRatingCard,
+  isTextOnlyProactiveNotice,
   leaveTripAdmissionCurrent,
   leaveTripMomentPrefix,
   PULSE_TRIP_PROPOSAL_HISTORY_LIMIT,
@@ -18,6 +19,7 @@ import {
   pulseBillDueThrough,
   pulseDailyCap,
   pulseMailResolutionPart,
+  pulseNoticeMessageId,
   RENEWAL_LEDGER_LIMIT,
   type ReadPulseDeliveryClaims,
   tripPackMayPublish,
@@ -471,7 +473,9 @@ export function createPostgresPulseAdmissionRepository(
             suggestionCreated = true;
           }
         }
-        const messageId = randomUUID();
+        const messageId = isTextOnlyProactiveNotice(input.moment.kind)
+          ? pulseNoticeMessageId(input.agentId, input.moment.key)
+          : randomUUID();
         const momentId = randomUUID();
         await tx.insert(messages).values({
           id: messageId,
