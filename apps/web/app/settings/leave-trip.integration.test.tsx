@@ -46,7 +46,14 @@ it.skipIf(!emulator)(
         '{"provider":"vertex","model":"example-embedding","dimensions":768,"revision":"fixture-v1"}',
       LLM_PROVIDER: 'vertex',
       ASSISTANT_MODULES: 'calendar',
-      QUEUE_DRIVER: 'inert',
+      QUEUE_DRIVER: 'cloudtasks',
+      AGENT_URL: 'https://agent.example.test',
+      INTERNAL_AUTH_MODE: 'oidc',
+      INTERNAL_OIDC_AUDIENCE: 'https://agent.example.test',
+      INTERNAL_OIDC_SERVICE_ACCOUNT: 'fixture-invoker@demo-assistant-test.iam.gserviceaccount.com',
+      CLOUD_TASKS_QUEUE: 'fixture-wakes',
+      RESTORE_REHEARSAL: 'false',
+      ASSISTANT_RELEASE_WRITES_PAUSED: 'false',
       OWNER_AUTH_MODE: 'passkey',
       OWNER_EMAIL: email,
       AUTH_SECRET: ownerSecret,
@@ -127,8 +134,15 @@ it.skipIf(!emulator)(
         }),
       ).toBe(true);
 
-      const google = vi.fn(async (input: string | URL) => {
+      const queued: unknown[] = [];
+      const google = vi.fn(async (input: string | URL, init?: RequestInit) => {
         const url = new URL(input);
+        if (url.hostname === 'metadata.google.internal')
+          return Response.json({ access_token: 'synthetic-queue-credential' });
+        if (url.hostname === 'cloudtasks.googleapis.com') {
+          queued.push(JSON.parse(String(init?.body)));
+          return Response.json({ name: 'synthetic-queued-task' });
+        }
         expect(url.hostname).toBe('www.googleapis.com');
         if (url.pathname.includes('/calendarList/'))
           return Response.json({
@@ -168,7 +182,7 @@ it.skipIf(!emulator)(
         expect(
           await savePlace({
             ...ref,
-            details: { category: 'venue', label, address },
+            details: { category: label === 'Juniper Studio' ? 'home' : 'venue', label, address },
             generation: null,
             expectedRevision: null,
           }),
@@ -181,7 +195,11 @@ it.skipIf(!emulator)(
       ]);
       const result = await listLeaveTripEvents();
       expect(result.events).toMatchObject([{ calendarId, eventId }]);
+      const option = result.events?.[0];
+      if (!option) throw new Error('No reviewed Calendar option');
       const command = {
+        expectedConnectionId: option.connectionId,
+        expectedSelectionRevision: option.selectionRevision,
         calendarId,
         eventId,
         origin: from,
@@ -209,6 +227,22 @@ it.skipIf(!emulator)(
         status: 'checking',
         plan: { grantId: saved.trip.grantId, origin: from, destination },
       });
+      const stored = (await store.doc('leaveTrips', agentId).get()).data();
+      expect(queued).toEqual([
+        expect.objectContaining({
+          task: expect.objectContaining({
+            scheduleTime: stored?.nextWakeAt,
+            httpRequest: expect.objectContaining({
+              body: Buffer.from(
+                JSON.stringify({
+                  kind: 'leave-trip-wake',
+                  revision: stored?.revision,
+                }),
+              ).toString('base64'),
+            }),
+          }),
+        }),
+      ]);
       const page = await import('./page.js');
       const { LeaveTripPanel } = await import('./leave-trip-panel.js');
       const renderTripSettings = async () => {
@@ -227,6 +261,9 @@ it.skipIf(!emulator)(
       session.cookie = undefined;
       await expect(removeLeaveTripPermission(saved.trip.grantId)).rejects.toThrow('NEXT_REDIRECT');
       session.cookie = cookie;
+      vi.stubEnv('PROACTIVE_LEAVE_TRIPS_ENABLED', 'false');
+      resetConfigForTest();
+      expect(await renderTripSettings()).toContain('Withdraw route permission');
       expect(await removeLeaveTripPermission(saved.trip.grantId)).toMatchObject({
         trip: { status: 'revoked' },
       });

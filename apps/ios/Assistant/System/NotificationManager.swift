@@ -15,6 +15,7 @@ enum SavedNotificationMessageKind: String, Sendable {
     case briefing
     case reminder
     case topicWatch = "topic-watch"
+    case pulseReview = "pulse-review"
 }
 
 struct ShipmentNotificationTarget: Equatable, Sendable {
@@ -199,6 +200,8 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     nonisolated static let shipmentCategory = "ASSISTANT_SHIPMENT"
     nonisolated static let shipmentSnoozeAction = "ASSISTANT_SHIPMENT_SNOOZE"
     nonisolated static let shipmentDoneAction = "ASSISTANT_SHIPMENT_DONE"
+    nonisolated static let pulseReviewCategory = "ASSISTANT_PULSE_REVIEW"
+    nonisolated static let reviewPulseAction = "ASSISTANT_REVIEW_PULSE_CARD"
     nonisolated static let approveAction = "ASSISTANT_APPROVE"
     nonisolated static let denyAction = "ASSISTANT_DENY"
 
@@ -418,6 +421,13 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
             guard category != shipmentCategory else { return nil }
             break
         }
+        if category == pulseReviewCategory || actionIdentifier == reviewPulseAction {
+            guard category == pulseReviewCategory,
+                  actionIdentifier == reviewPulseAction || actionIdentifier == UNNotificationDefaultActionIdentifier,
+                  let destination = AssistantNotificationDestination(userInfo: userInfo),
+                  destination.messageKind == .pulseReview else { return nil }
+            return destination
+        }
         if actionIdentifier == resolveMailAction {
             guard category == mailObligationCategory else { return nil }
             return AssistantNotificationDestination(userInfo: userInfo, resolveMail: true)
@@ -453,6 +463,10 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         guard let destination else { return }
         if actionIdentifier == Self.resolveMailAction {
             guard destination.mailResolutionVersion != nil else { return }
+            pendingDestination = destination
+            return
+        }
+        if actionIdentifier == Self.reviewPulseAction {
             pendingDestination = destination
             return
         }
@@ -510,7 +524,17 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
             title: "Mark obligation resolved",
             options: [.authenticationRequired, .foreground]
         )
+        let reviewPulseCard = UNNotificationAction(
+            identifier: Self.reviewPulseAction, title: "Review card", options: [.authenticationRequired, .foreground]
+        )
         center.setNotificationCategories([
+            UNNotificationCategory(
+                identifier: Self.pulseReviewCategory,
+                actions: [reviewPulseCard],
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: "Assistant update",
+                options: []
+            ),
             UNNotificationCategory(
                 identifier: Self.snoozableCommitmentCategory,
                 actions: [snoozeCommitment, resolveCommitment],

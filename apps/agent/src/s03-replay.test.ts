@@ -1,6 +1,7 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { revokeLeaveTrip } from '@assistant/application/leave-trip';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { clearMapsTokenCache } from '@assistant/core/maps';
 import { encryptStoredCredential } from '@assistant/core/mcp-secrets';
@@ -24,6 +25,7 @@ import {
   briefingCursorName,
   DAILY_BRIEFING,
   GOOGLE_CALENDAR_READ_SCOPE,
+  leaveTripMomentKey,
   type Records,
   scheduledBriefingIdentity,
 } from '@assistant/persistence';
@@ -33,10 +35,12 @@ import { and, eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
 import { decodeRecord, encodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import { approvedTripFixture } from './approved-trip.fixture.js';
 import { buildDeps, composeFirestoreAgent } from './deps.js';
 import { executorDeps } from './executor-deps.js';
 import { runFirestoreSweep } from './firestore-sweep.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+import { configuredLeaveTripWake } from './leave-trip-wake.js';
 import { runPostgresSweep } from './postgres-sweep.js';
 import { type ReplayTick, scoreReplayCase } from './proactive-replay-score.js';
 import {
@@ -113,7 +117,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
         for (const [key, value] of Object.entries({
           PERSISTENCE_DRIVER: driver,
-          QUEUE_DRIVER: 'inert',
+          QUEUE_DRIVER: 'local',
           ASSISTANT_MODULES: 'calendar,push,sms',
           METADATA_SERVER_DETECTION: 'none',
           OWNER_EMAIL: ownerEmail,
@@ -395,6 +399,20 @@ for (const driver of ['postgres', 'firestore'] as const) {
         }
         expect(observedAgenda.find(({ eventId }) => eventId === medical.id)?.location).toBe('');
         const admission = handoff.appointments.map(({ eventId }) => eventId);
+        const { prepare, trips } = approvedTripFixture(runtime, id);
+        const approve = await prepare({
+          calendarId,
+          eventId: conference.id,
+          start: at(15, 10),
+          zone,
+          origin,
+          originLabel: 'Home',
+          venue: school,
+          address: venue,
+        });
+        const approved = await approve(now);
+        const wake = configuredLeaveTripWake(runtime);
+        if (!wake) throw new Error('Ordinary leave-trip wake unavailable');
 
         const scheduler = db
           ? createPostgresScheduleRepository(db)
@@ -481,28 +499,30 @@ for (const driver of ['postgres', 'firestore'] as const) {
           baseRevision: (await connection.get(id))?.household?.revision ?? null,
           attributedRevision: (await connection.getHousehold?.(id))?.household?.revision ?? null,
         };
-        // This source has no owner-approved leave-trip grant path. Still run the
-        // real sweep at the original windows and retain any observed notices.
-        const wake = async () => {
+        const tick = async () => {
+          const outcome = await wake();
           const sweep = await (driver === 'firestore'
             ? runFirestoreSweep(runtime, { clock: () => now })
             : runPostgresSweep(runtime, { clock: () => now, notifyDueTasks: false }));
           if ('ready' in sweep) expect(sweep.ready).toBe(true);
-          return sweep;
+          return { sweep, outcome };
         };
         clock(at(14, 37));
         cancelled = true;
-        const cancellation = await wake();
+        const cancellation = await tick();
         const cancelledState = await snapshot();
         cancelled = false;
         clock(at(14, 38));
-        const withdrawal = await wake();
+        const active = await approve(now);
+        expect(await revokeLeaveTrip(trips, id, active.plan.grantId)).toHaveProperty('record');
+        const withdrawal = await tick();
         const withdrawnState = await snapshot();
         clock(at(14, 39));
-        const early = await wake();
+        const latest = await approve(now);
+        const early = await tick();
         const earlyState = await snapshot();
         clock(at(14, 40));
-        const result = await wake();
+        const result = await tick();
         const due = await snapshot();
         const key = due.ledger.find(
           (row) =>
@@ -523,7 +543,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           ({ status, providerMessageId }) =>
             status === 'delivered' && providerMessageId === submitted?.id,
         );
-        const replay = await wake();
+        const replay = await tick();
         const repeated = await snapshot();
 
         const suppression = (
@@ -590,8 +610,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
                       kind: ledger.kind,
                       elapsedMinutes: difference(ledger.deliveredAt, at(14, 40)),
                       exactSource:
-                        JSON.stringify(saved?.parts).includes(conference.id) &&
-                        JSON.stringify(saved?.parts).includes(calendarId),
+                        key === leaveTripMomentKey(id, latest.plan) &&
+                        latest.plan.occurrence.eventId === conference.id &&
+                        latest.plan.occurrence.calendarId === calendarId,
                       durableCard: Boolean(saved && card),
                       groundedCard:
                         card?.title === conference.summary &&
@@ -609,8 +630,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
             suppression('same occurrence retry', due, repeated),
           ],
           {
-            conferenceTripAdmitted: false,
-            leaveTripApprovalAvailable: false,
+            conferenceTripAdmitted: approved.plan.occurrence.eventId === conference.id,
+            leaveTripApprovalAvailable: true,
             input: JSON.stringify({
               medical,
               conference,

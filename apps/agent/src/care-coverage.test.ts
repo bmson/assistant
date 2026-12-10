@@ -25,6 +25,7 @@ import {
   createPostgresSchoolRhythmRepository,
   createPostgresWeeklyCarePlanRepository,
   maintenanceCursors,
+  messages,
   readPostgresSavedBriefing,
   schedules,
   tasks,
@@ -39,8 +40,10 @@ import {
 import {
   CARE_LEAD_SCHEDULE,
   DAILY_BRIEFING,
+  eveningPublicationKey,
   GOOGLE_CALENDAR_READ_SCOPE,
   type PhoneCalendarSnapshotInput,
+  TOMORROW_CHECK_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
   type WeeklyCarePlanInput,
 } from '@assistant/persistence';
@@ -99,6 +102,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
       'withdrawn',
       'plan-withdrawn',
       'Sunday dismissal',
+      'Evening exceptions',
     ] as const)(
     `replays S05 and S11 through saved school care on ${driver} (%s lead)`,
     async (leadCase) => {
@@ -409,7 +413,10 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               scopes: ['openid', 'email', GOOGLE_CALENDAR_READ_SCOPE],
               connectedAt: earlyPrep.toISOString(),
               accessTokenExpiresAt: new Date(
-                +now + (scenario === 'Sunday dismissal' ? 30 * 86_400_000 : 3_600_000),
+                +now +
+                  (scenario === 'Sunday dismissal' || scenario === 'Evening exceptions'
+                    ? 30 * 86_400_000
+                    : 3_600_000),
               ).toISOString(),
             },
             earlyPrep,
@@ -481,6 +488,8 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
         let exactCalendarReads = 0;
         let providerReads = 0;
         let revokeOnRead = false;
+        let eveningEvents: unknown[] = [];
+        let rosterUnavailable = false;
         const provider = vi
           .spyOn(GoogleClient.prototype, 'api')
           .mockImplementation(async (path) => {
@@ -497,11 +506,12 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                 expect(request.searchParams.get('timeMax')).toBe(`${expectedEnd}T05:00:00.000Z`);
                 expect(request.searchParams.get('showDeleted')).toBe('true');
               }
-              return pages.shift() ?? { items: [] };
+              return pages.shift() ?? { items: eveningEvents };
             }
             if (!path.startsWith('https://www.googleapis.com/calendar/v3/users/me/calendarList?'))
               throw new Error('Only the current Calendar roster is read for saved school settings');
             providerReads++;
+            if (rosterUnavailable) throw new Error('Synthetic school roster unavailable');
             if (revokeOnRead && providerReads === 2) {
               expect(
                 await connection.saveHousehold(ownerId, connectionId, selectionRevision, {
@@ -532,6 +542,120 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             };
           });
         try {
+          if (scenario === 'Evening exceptions') {
+            if (!saved.settings) throw new Error('Missing school settings');
+            await schoolSettings.save(ownerId, childId, saved.revision, saved.authorityRevision, {
+              ...saved.settings,
+              timeZone: 'Asia/Tokyo',
+            });
+            const runtime = { ...agent, persistence, ...(sql ? { db: sql.db } : {}) };
+            const actualStore = runtime.firestoreStore;
+            const scheduleRepo = sql
+              ? createPostgresScheduleRepository(sql.db)
+              : actualStore && new FirestoreScheduleRepository(actualStore);
+            if (!scheduleRepo) throw new Error('Missing schedule store');
+            const clockAt = (time: Date) => {
+              fixtureTime = time;
+              vi.setSystemTime(time);
+            };
+            const first = new Date('2026-11-19T03:30:00Z');
+            clockAt(new Date(+first - 60_000));
+            const definition = TOMORROW_CHECK_SCHEDULE;
+            const timer = await scheduleRepo.ensure({
+              ...definition,
+              agentId: ownerId,
+              enabled: true,
+              nextRunAt: first,
+            });
+            if (sql) {
+              await sql.db.update(schedules).set({ enabled: false });
+              await sql.db
+                .update(schedules)
+                .set({ enabled: true, nextRunAt: first })
+                .where(eq(schedules.id, timer.id));
+            }
+            const runNight = async (offset: number, tomorrow: string) => {
+              clockAt(new Date(+first + offset * 86_400_000));
+              const runs = await runDueSchedules(scheduleRepo, timeZone, { now: fixtureTime });
+              const found = runs.filter(({ schedule }) => schedule === definition.name);
+              expect(found).toHaveLength(1);
+              const [run] = found;
+              if (!run) throw new Error('Missing default 19:30 evening run');
+              const result = await executeTask(
+                executorDeps(runtime, () => fixtureTime),
+                run.taskId,
+              );
+              expect(result.outcome).toBe('done');
+              expect(
+                (await runDueSchedules(scheduleRepo, timeZone, { now: fixtureTime })).filter(
+                  ({ schedule }) => schedule === definition.name,
+                ),
+              ).toEqual([]);
+              const key = eveningPublicationKey(ownerId, {
+                combined: true,
+                scheduleId: timer.id,
+                timeZone,
+                tomorrow,
+              });
+              const receipt = sql
+                ? (
+                    await sql.db.select().from(messages).where(eq(messages.channelMessageId, key))
+                  )[0]
+                : (await actualStore?.doc('messages', key).get())?.data();
+              const readback = receipt
+                ? (await chat.listMessagesByIds(ownerId, receipt.conversationId, [receipt.id]))?.[0]
+                : undefined;
+              return { result, readback };
+            };
+            const closed = (start: string, end: string) =>
+              notice({
+                summary: 'No school',
+                start: { date: start },
+                end: { date: end },
+              });
+            eveningEvents = [closed('2026-11-20', '2026-11-21')];
+            rosterUnavailable = true;
+            const unverified = await runNight(0, '2026-11-19');
+            expect(unverified).toMatchObject({
+              result: { detail: 'evening: no verified findings' },
+            });
+            expect(unverified.readback).toBeUndefined();
+            rosterUnavailable = false;
+            eveningEvents = [closed('2026-11-21', '2026-11-23')];
+            for (const [offset, date] of [
+              [1, '2026-11-20'],
+              [2, '2026-11-21'],
+            ] as const) {
+              const routine = await runNight(offset, date);
+              expect(routine).toMatchObject({
+                result: { detail: 'evening: no verified findings' },
+              });
+              expect(routine.readback).toBeUndefined();
+            }
+            eveningEvents = [closed('2026-11-23', '2026-11-24')];
+            const exception = await runNight(3, '2026-11-22');
+            expect(exception.readback?.parts).toContainEqual(
+              expect.objectContaining({
+                data: expect.objectContaining({
+                  title: 'School closure on a selected calendar',
+                  details: expect.arrayContaining([
+                    { label: 'Date', value: 'Monday, November 23, 2026' },
+                  ]),
+                }),
+              }),
+            );
+            eveningEvents = [];
+            const early = await runNight(4, '2026-11-23');
+            expect(early.readback?.parts).toContainEqual(
+              expect.objectContaining({
+                data: expect.objectContaining({
+                  title: 'Earlier school pickup tomorrow',
+                  details: [{ label: 'Pickup', value: 'Tomorrow 8:10 PM' }],
+                }),
+              }),
+            );
+            return;
+          }
           if (scenario === 'Sunday dismissal') {
             if (!saved.settings) throw new Error('Missing school settings');
             await schoolSettings.save(ownerId, childId, saved.revision, saved.authorityRevision, {

@@ -9,6 +9,7 @@ import {
   GOOGLE_CALENDAR_WRITE_SCOPE,
   type GoogleCalendarConnectionState,
 } from '@assistant/persistence';
+import { selectedHouseholdAgendaReader } from '@assistant/tools/modules/google';
 import { ToolRegistry } from '@assistant/tools/registry';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installModules } from '../install.js';
@@ -73,6 +74,89 @@ describe('optional personal Google Calendar composition', () => {
         'calendar.reconcile_event_creation',
         'calendar.search_events',
       ]);
+    },
+  );
+
+  it.each([
+    { protectedPreview: false, transfer: 'before', eventRequests: 1, eventCount: 1 },
+    { protectedPreview: true, transfer: 'before', eventRequests: 0, eventCount: 0 },
+    { protectedPreview: true, transfer: 'during', eventRequests: 1, eventCount: 0 },
+    { protectedPreview: true, transfer: 'none', eventRequests: 1, eventCount: 1 },
+  ])(
+    'rechecks exact household source ownership for scheduled conflicts with preview=$protectedPreview and transfer=$transfer',
+    async ({ protectedPreview, transfer, eventRequests, eventCount }) => {
+      vi.stubEnv('MCP_ENC_KEY', settings.MCP_ENC_KEY);
+      resetConfigForTest();
+      const config = loadConfig({
+        ...settings,
+        ASSISTANT_MODULES: 'calendar',
+        GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED: 'true',
+        GOOGLE_HOUSEHOLD_CONSENT_PREVIEW_ENABLED: String(protectedPreview),
+      });
+      const ownerEmail = 'owner@example.test';
+      let state: GoogleCalendarConnectionState = {
+        ...emptyGoogleCalendarConnection('owner'),
+        adopted: true,
+        household: { revision: randomUUID(), choices: [{ id: 'family', purpose: 'household' }] },
+        connection: {
+          id: randomUUID(),
+          credentialVersion: 0,
+          refreshLease: null,
+          account: { subject: 'owner-subject', email: ownerEmail },
+          refreshTokenEncrypted: encryptStoredCredential('refresh'),
+          accessTokenEncrypted: encryptStoredCredential('access'),
+          accessTokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+          scopes: ['openid', 'email', GOOGLE_CALENDAR_READ_SCOPE],
+          status: 'connected',
+          connectedAt: new Date().toISOString(),
+        },
+      };
+      const selectedSource = { id: 'family', accessRole: 'owner', dataOwner: ownerEmail };
+      let requests = 0;
+      const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const path = new URL(String(input)).pathname;
+        if (path.endsWith('/users/me/calendarList'))
+          return Response.json({ items: [selectedSource] });
+        if (path.endsWith('/users/me/calendarList/family')) {
+          const dataOwner =
+            transfer === 'none' || (transfer === 'during' && requests === 0)
+              ? ownerEmail
+              : 'adult@example.test';
+          return Response.json({ ...selectedSource, dataOwner });
+        }
+        if (path.endsWith('/calendars/family/events')) {
+          requests += 1;
+          return Response.json({
+            items: [
+              {
+                id: 'appointment',
+                summary: 'Synthetic appointment',
+                start: { dateTime: '2030-02-01T10:00:00Z' },
+                end: { dateTime: '2030-02-01T11:00:00Z' },
+              },
+            ],
+          });
+        }
+        throw new Error(`Unexpected fixture request: ${path}`);
+      });
+      const repository = createGoogleCalendarConnectionRepository({
+        read: async () => structuredClone(state),
+        async update(_owner, change) {
+          const next = change(structuredClone(state));
+          state = next.state;
+          return next.result;
+        },
+      });
+      const read = selectedHouseholdAgendaReader(config, { googleCalendarConnection: repository });
+      const result = await read({
+        agentId: 'owner',
+        timeMin: new Date('2030-02-01T09:00:00Z'),
+        timeMax: new Date('2030-02-01T12:00:00Z'),
+      });
+      expect(fetch).toHaveBeenCalled();
+      expect(requests).toBe(eventRequests);
+      expect(result?.events).toHaveLength(eventCount);
+      if (protectedPreview && transfer !== 'none') expect(result?.complete).toBe(false);
     },
   );
 

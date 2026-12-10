@@ -8,6 +8,7 @@ import { decryptStoredCredential, encryptStoredCredential } from '@assistant/cor
 import {
   GOOGLE_CALENDAR_READ_SCOPE,
   GOOGLE_CALENDAR_WRITE_SCOPE,
+  type GoogleCalendarConnectionRepository,
   type HouseholdCalendarConsent,
   type HouseholdCalendarConsentRepository,
   type HouseholdCalendarUse,
@@ -71,6 +72,11 @@ const readReference = z.object({
   window: calendarWindow,
   expires: z.number(),
 });
+const workSelection = z.object({ connectionId: z.uuid(), revision: z.uuid() });
+const workReference = readReference.extend({ use: z.literal('briefing'), work: workSelection });
+type WorkSelection = z.infer<typeof workSelection>;
+type BusyInterval = { start: string; end: string };
+
 export class HouseholdCalendarConsentError extends Error {}
 
 export function createHouseholdCalendarConsentService(deps: {
@@ -79,6 +85,8 @@ export function createHouseholdCalendarConsentService(deps: {
   ownerEmail: string;
   assistantEmail: string;
   ownerCalendarIdentity?: () => Promise<{ subject: string; email: string } | null>;
+  ownerCalendar?: Pick<GoogleCalendarConnectionRepository, 'get' | 'getHousehold'>;
+  readOwnerWorkBusy?: (expected: WorkSelection, window: CalendarWindow) => Promise<BusyInterval[]>;
   repository: HouseholdCalendarConsentRepository;
   oauth: GoogleCalendarOAuthConfig;
   sealKey: string;
@@ -173,10 +181,16 @@ export function createHouseholdCalendarConsentService(deps: {
       : entry.primary === true);
 
   // Every network hop, including refresh and pagination, uses the same revision.
-  async function provider(state: HouseholdCalendarConsent, participant: Participant) {
+  async function provider(
+    state: HouseholdCalendarConsent,
+    participant: Participant,
+    work?: WorkSelection,
+  ) {
     const authorize = async () => {
       await assertDistinctAccount(participant.subject, participant.email);
       await ensureCurrent(state);
+      if (work && !(await workCurrent(work)))
+        throw new HouseholdCalendarConsentError('Work sharing changed.');
     };
     await authorize();
     const refreshToken = unseal('refresh', participant.sealedRefreshToken, z.string());
@@ -227,8 +241,9 @@ export function createHouseholdCalendarConsentService(deps: {
     participant: Participant,
     grant: Grant,
     window: CalendarWindow,
+    work?: WorkSelection,
   ) {
-    const call = await provider(state, participant);
+    const call = await provider(state, participant, work);
     const id = encodeURIComponent(grant.calendarId);
     const ownership = calendarEntry.parse(
       await call(
@@ -238,15 +253,38 @@ export function createHouseholdCalendarConsentService(deps: {
     if (ownership.id !== grant.calendarId || !ownsCalendar(ownership, participant))
       throw new HouseholdCalendarConsentError('The shared calendar is unavailable.');
     const rows =
-      grant.visibility === 'busy'
+      work || grant.visibility === 'busy'
         ? await busyRows(call, grant.calendarId, window)
         : await titleRows(call, id, window);
     await ensureCurrent(state);
     return { visibility: grant.visibility, rows };
   }
 
+  async function currentWorkSelection(): Promise<WorkSelection | null> {
+    const repository = deps.ownerCalendar;
+    const state = repository?.getHousehold
+      ? await repository.getHousehold(ownerId)
+      : await repository?.get(ownerId);
+    if (
+      state?.ownerId !== ownerId ||
+      state.connection?.status !== 'connected' ||
+      !state.household?.choices.some(({ purpose }) => purpose === 'work_free_busy')
+    )
+      return null;
+    return { connectionId: state.connection.id, revision: state.household.revision };
+  }
+  async function workCurrent(expected: WorkSelection) {
+    const current = await currentWorkSelection();
+    return (
+      current?.connectionId === expected.connectionId && current.revision === expected.revision
+    );
+  }
   async function resolveConsumer(use: unknown, sealedReference: string) {
-    const ref = unseal('consumer', sealedReference, readReference);
+    // A comparison reference must never be interpreted by an older reader as a title-sharing reference.
+    const ref = sealedReference.startsWith('work.')
+      ? unseal('work-review', sealedReference.slice(5), workReference)
+      : unseal('consumer', sealedReference, readReference);
+    const work = 'work' in ref ? workSelection.parse(ref.work) : undefined;
     const state = await read();
     const participant = state?.participant;
     const grant = grantFor(participant, ref.use);
@@ -256,12 +294,13 @@ export function createHouseholdCalendarConsentService(deps: {
       state?.revision !== ref.revision ||
       !participant ||
       participant.generation !== ref.generation ||
-      !grant
+      !grant ||
+      (work && !(await workCurrent(work)))
     )
       return null;
     await assertDistinctAccount(participant.subject, participant.email);
     await ensureCurrent(state);
-    return { state, participant, grant, window: ref.window };
+    return { state, participant, grant, window: ref.window, work };
   }
 
   const issueSession = (participant: Participant) =>
@@ -475,23 +514,30 @@ export function createHouseholdCalendarConsentService(deps: {
     },
     // Persist only this reference with an agenda or briefing. No calendar data,
     // bearer credentials, or replayable grant travels through a queue or cache.
-    async consumerLink(use: z.infer<typeof consumerUse>, input: CalendarWindow) {
+    async consumerLink(
+      use: z.infer<typeof consumerUse>,
+      input: CalendarWindow,
+      compareWork = false,
+    ) {
       const window = calendarWindow.safeParse(input);
       if (!window.success) return null;
       const state = await read();
       const participant = state?.participant;
       if (!participant || !grantFor(participant, use)) return null;
+      const work = compareWork && use === 'briefing' ? await currentWorkSelection() : null;
+      if (compareWork && !work) return null;
+      const reference = {
+        use,
+        revision: state.revision,
+        generation: participant.generation,
+        window: window.data,
+        expires: +now() + 48 * 3600_000,
+      };
       const link = new URL(settingsUrl);
       link.searchParams.set('view', use);
       link.searchParams.set(
         'ref',
-        seal('consumer', {
-          use,
-          revision: state.revision,
-          generation: participant.generation,
-          window: window.data,
-          expires: +now() + 48 * 3600_000,
-        }),
+        work ? `work.${seal('work-review', { ...reference, work })}` : seal('consumer', reference),
       );
       return link.href;
     },
@@ -500,11 +546,66 @@ export function createHouseholdCalendarConsentService(deps: {
     },
     async openConsumer(use: unknown, sealedReference: string) {
       const resolved = await resolveConsumer(use, sealedReference);
-      return resolved
-        ? readGrant(resolved.state, resolved.participant, resolved.grant, resolved.window)
-        : { visibility: 'off' as const, rows: [] };
+      if (!resolved) return { visibility: 'off' as const, rows: [] };
+      const { state, participant, grant, window, work } = resolved;
+      if (!work) return readGrant(state, participant, grant, window);
+      if (!deps.readOwnerWorkBusy)
+        throw new HouseholdCalendarConsentError('Work hours are unavailable.');
+      const owner = await deps.readOwnerWorkBusy(work, window);
+      const shared = owner.length
+        ? (await readGrant(state, participant, grant, window, work)).rows
+        : [];
+      if (!(await workCurrent(work)))
+        throw new HouseholdCalendarConsentError('Work sharing changed.');
+      await ensureCurrent(state);
+      return {
+        visibility: 'busy' as const,
+        comparison: 'work' as const,
+        rows: commonBusyTimes(owner, shared, window),
+      };
     },
   };
+}
+
+/** Merge only intersections of two complete busy reads, clipped to the requested civil window. */
+function commonBusyTimes(owner: BusyInterval[], shared: BusyInterval[], window: CalendarWindow) {
+  const bounds = (slots: BusyInterval[]) =>
+    slots
+      .map(({ start, end }) => {
+        const a = Date.parse(start);
+        const b = Date.parse(end);
+        if (!Number.isFinite(a) || !Number.isFinite(b) || a >= b)
+          throw new HouseholdCalendarConsentError('Busy times are unavailable.');
+        return [
+          Math.max(a, Date.parse(window.timeMin)),
+          Math.min(b, Date.parse(window.timeMax)),
+        ] as const;
+      })
+      .filter(([start, end]) => start < end)
+      .sort((a, b) => a[0] - b[0]);
+  const left = bounds(owner);
+  const right = bounds(shared);
+  const overlaps: Array<{ start: number; end: number }> = [];
+  let i = 0;
+  let j = 0;
+  while (i < left.length && j < right.length) {
+    const a = left[i];
+    const b = right[j];
+    if (!a || !b) break;
+    const start = Math.max(a[0], b[0]);
+    const end = Math.min(a[1], b[1]);
+    if (start < end) {
+      const previous = overlaps.at(-1);
+      if (previous && start <= previous.end) previous.end = Math.max(previous.end, end);
+      else overlaps.push({ start, end });
+    }
+    if (a[1] <= b[1]) i++;
+    else j++;
+  }
+  return overlaps.map(({ start, end }) => ({
+    start: new Date(start).toISOString(),
+    end: new Date(end).toISOString(),
+  }));
 }
 
 type CalendarCall = (path: string, body?: unknown) => Promise<unknown>;

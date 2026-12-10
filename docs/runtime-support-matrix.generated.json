@@ -2,11 +2,11 @@
   "format": 1,
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
-    "packages/config/src/index.ts": "a057213eb37848f66217ba2ce5468efa4346d0a1b5143f6f418529e4eb0a66c7",
-    "apps/agent/src/deps.ts": "48a1e599c0486f4312c7455b5eff665c8dda9cf0c642d8fd34551d0af9ae4930",
+    "packages/config/src/index.ts": "6366c5857ed72528ccbbb648e13c3a56bc77c97f153538f941dcd6d8fd702f0f",
+    "apps/agent/src/deps.ts": "ee340612a0cb71085ada4ece49ab88b4b1f4e06613662b6e22db1bc7276117e4",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "9f8f63a85b90a38b0f62ffb471dd9b5ab95f84d6a400562696f3d9378a6b325e",
-    "apps/web/proxy.ts": "19352b5ae4a901c185e8c91af53c0c7db95e3ad5d9fa8d4b8a919af4363e88be",
+    "apps/web/lib/server.ts": "909ec0461716c09d44e893c8912d4977e23bcd04c9e083d0f2e0b24675c4efc5",
+    "apps/web/proxy.ts": "6ebb20e891378dabe5594782c77673a66e181b37a8784128eeeb318e478ba1d0",
     "packages/db/drizzle/meta/_journal.json": "89d02000bec1d8b1e15ca9bd16748af2291f2af90ef5820d63bce1d374aff434",
     "infra/gcp/release-contracts.json": "5726030513595468bda31652a04bcdfc6af46427eda1e29b2ba7fb29db1539d5"
   },
@@ -75,7 +75,7 @@
     }
   },
   "agentWebSchemaCompatible": true,
-  "webApiRouteCount": 139,
+  "webApiRouteCount": 141,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {
       "methods": ["GET"],
@@ -135,7 +135,7 @@
     },
     "apps/web/app/api/household-mail-sharing/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "b678be071847204fa47c00ad750b04380b98e1e70a0d513d9160f71651fda9f7"
+      "sha256": "4db8c3a59aaf64ad863d00a47bb453514510235b18e7e317dde4dcc2d1160579"
     },
     "apps/web/app/api/import/upload/route.ts": {
       "methods": ["POST"],
@@ -205,6 +205,10 @@
       "methods": ["POST"],
       "sha256": "e05355b355491e52c60dece42c3d232c5aa5ceb0f06c50e4dcced622313b18da"
     },
+    "apps/web/app/api/mobile/v1/chat/commitment-card/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "3637da809fc99e74d33bc62566a3b5c218fa2c768c5bf6eb24ceb655f53e3b5c"
+    },
     "apps/web/app/api/mobile/v1/chat/delivery-notice/route.ts": {
       "methods": ["GET", "POST"],
       "sha256": "8b91d9ec5b71a8bf5ec8b60b0c24c419bf9f5917942ecaf1fc11dcb2351ad292"
@@ -233,6 +237,10 @@
       "methods": ["GET"],
       "sha256": "ede4a4f39d356d1d36761a9bcccaa430c487052b8b48b040fff7b9d1329985ec"
     },
+    "apps/web/app/api/mobile/v1/chats/[id]/messages/[messageId]/invitation-rsvp/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "bf75b89efe7634920f1c25bd87be72119dbfebb0defa4c72665b8a300614ac3a"
+    },
     "apps/web/app/api/mobile/v1/chats/[id]/messages/[messageId]/mail-obligation/route.ts": {
       "methods": ["GET", "POST"],
       "sha256": "857926a58d08f55fa537b732e0197af27ab2fb85d806d90733ff162c7a16226f"
@@ -259,7 +267,7 @@
     },
     "apps/web/app/api/mobile/v1/connections/google-calendar/household/route.ts": {
       "methods": ["GET", "PUT"],
-      "sha256": "9135bf112cf1b3536a0d1779c5df6e7c8d6dd9ad85e3876ba9e4afd4fc340300"
+      "sha256": "2dd73ba7af26e3242016d3fb3a7d1a061ce8182660d53855972cdb4f412abf34"
     },
     "apps/web/app/api/mobile/v1/connections/google-calendar/route.ts": {
       "methods": ["DELETE", "GET"],

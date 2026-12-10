@@ -164,7 +164,7 @@ describe('prospective H2 commitment collection', () => {
           const late = at(3, 15);
           const deadlines = [delivered, failure, snoozed, missing];
           const lead = PULSE_COMMITMENT_HORIZON_HOURS * hour;
-          expect(lead).toBe(36 * hour);
+          expect(lead).toBe(6 * hour);
           const retrySlot = Math.ceil((delivered - lead) / interval) * interval;
           let recoveredAttempt = false;
           const scheduledReadFailure = (slot: number) =>
