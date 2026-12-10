@@ -17,9 +17,9 @@ import type { Records } from './records.js';
 import { RENEWAL_DIGEST_MESSAGE_PART } from './renewal-schedule.js';
 import type { SituationPackView } from './situations-schema.js';
 
-/** A rescheduled deadline is a new observation, unlike a retry of the same deadline. */
 export const PULSE_COMMITMENT_HORIZON_HOURS = MOMENT_HORIZON_HOURS.interrupt;
 
+/** A rescheduled deadline is a new observation, unlike a retry of the same deadline. */
 export function commitmentDueMomentKey(id: string, dueAt: Date): string {
   if (!Number.isFinite(dueAt.getTime())) throw new Error('Invalid commitment due occurrence');
   return `commitment-due:${id}:${dueAt.toISOString()}`;
