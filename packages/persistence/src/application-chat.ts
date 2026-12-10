@@ -244,6 +244,12 @@ export interface ApplicationChatPersistence {
     onError: (error: unknown) => void;
   }): Promise<{ close(): void } | null>;
   resolveAgent(): Promise<ApplicationChatAgent>;
+  resolveGiftThankYou?(
+    agentId: string,
+    messageId: string,
+    reference: import('./gift-thank-you.js').GiftThankYouReference,
+    now: Date,
+  ): Promise<{ name: string } | null>;
   resolveBirthdayGift?(
     agentId: string,
     messageId: string,

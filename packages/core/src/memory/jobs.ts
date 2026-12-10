@@ -2,6 +2,7 @@ import {
   createPostgresAuditInvestigationRepository,
   createPostgresExecutionContextRepository,
   createPostgresMessageRepository,
+  createPostgresScheduleRepository,
   createPostgresSelfRepairRepository,
   createPostgresTaskRepository,
   type Db,
@@ -11,6 +12,7 @@ import {
   type TaskRow,
 } from '@assistant/db';
 import type {
+  BriefingSchoolPickupReader,
   DocumentExtractionRepository,
   EmailThreadHeadReader,
   ExecutionPersistence,
@@ -61,7 +63,7 @@ import { createRepairPatchReviewer } from '../workflow/repair-review.js';
 import { runSelfMaintenance } from '../workflow/self-maintenance.js';
 import { type RepairRepositoryReader, runRepairCycle } from '../workflow/self-repair.js';
 import { runWatchSuggest } from '../workflow/watch-suggest.js';
-import { runWeatherImpactEvening } from '../workflow/weather-impact.js';
+import { prepareEveningWeather, runWeatherImpactEvening } from '../workflow/weather-impact.js';
 import { refreshAmbientSnapshot } from './ambient.js';
 import { extractCommitments, maintainCommitments } from './commitments.js';
 import { runMemoryConsolidation } from './consolidation.js';
@@ -273,9 +275,60 @@ function reminderMessageParts(taskId: string, reminderText: string): unknown[] {
   ];
 }
 
+type ScheduledWeatherDependencies = {
+  db: Db;
+  persistence?: ExecutionPersistence;
+  outdoorCalendarReader?: OutdoorCalendarReader;
+  outdoorVenue?: OutdoorVenueDependencies;
+};
+
+function scheduledWeatherSources(
+  deps: ScheduledWeatherDependencies,
+): Parameters<typeof prepareEveningWeather>[0] {
+  const notices = deps.persistence?.ownerNotices;
+  if (deps.persistence?.driver === 'firestore' && (!notices || !deps.persistence.schedules))
+    throw new Error('Weather impact owner notice storage is unavailable');
+  const noticeStore = notices ?? deps.db;
+  return {
+    executionContext:
+      deps.persistence?.executionContext ?? createPostgresExecutionContextRepository(deps.db),
+    schedules: deps.persistence?.schedules ?? createPostgresScheduleRepository(deps.db),
+    outdoorCalendarReader: deps.outdoorCalendarReader,
+    outdoorVenue: deps.outdoorVenue,
+    notices: {
+      observationFence: (agentId) => ownerNoticeObservationFence(noticeStore, agentId),
+      readBriefingPublication: (agentId, taskId) => {
+        if (!notices) return readPostgresSavedBriefing(deps.db, agentId, taskId);
+        if (!notices.readBriefingPublication)
+          throw new Error('Weather impact readback is unavailable');
+        return notices.readBriefingPublication(agentId, taskId);
+      },
+      postWithDecisionFence: (input) => postOwnerNoticeWithDecisionFence(noticeStore, input),
+    },
+  };
+}
+
+export async function runScheduledEveningWeather(
+  deps: ScheduledWeatherDependencies,
+  task: { id: string; agentId: string; trigger: unknown },
+  handOffDefault = false,
+): Promise<string> {
+  return runWeatherImpactEvening(scheduledWeatherSources(deps), task, handOffDefault);
+}
+
+export async function prepareLookAheadWeather(
+  deps: ScheduledWeatherDependencies,
+  task: { id: string; agentId: string; trigger: unknown },
+) {
+  if (!isCodeJobEnabled('weather-impact.evening')) return null;
+  const prepare = await prepareEveningWeather(scheduledWeatherSources(deps), task, 'look-ahead');
+  return typeof prepare === 'string' ? null : prepare;
+}
+
 export async function runCodeJob(
   deps: {
     db: Db;
+    builtInEveningLookAhead?: boolean;
     router: ModelRouter;
     workspace?: WorkspaceReader;
     documentProcessor?: DocumentProcessorConfig;
@@ -285,6 +338,7 @@ export async function runCodeJob(
      */
     calendarReader?: BriefingCalendarReader;
     thanksgivingPackSources?: ThanksgivingPackSources;
+    schoolPickupReader?: BriefingSchoolPickupReader;
     outdoorCalendarReader?: OutdoorCalendarReader;
     outdoorVenue?: OutdoorVenueDependencies;
     householdCalendarLink?: HouseholdCalendarConsumerLink;
@@ -659,29 +713,7 @@ export async function runCodeJob(
     case 'weather-impact.evening': {
       if (!isCodeJobEnabled(job)) return { done: true, summary: 'Weather impact: disabled' };
       await deps.heartbeat?.();
-      const notices = deps.persistence?.ownerNotices;
-      if (deps.persistence?.driver === 'firestore' && !notices)
-        throw new Error('Weather impact owner notice storage is unavailable');
-      const noticeStore = notices ?? deps.db;
-      const summary = await runWeatherImpactEvening(
-        {
-          executionContext:
-            deps.persistence?.executionContext ?? createPostgresExecutionContextRepository(deps.db),
-          outdoorCalendarReader: deps.outdoorCalendarReader,
-          outdoorVenue: deps.outdoorVenue,
-          notices: {
-            observationFence: (agentId) => ownerNoticeObservationFence(noticeStore, agentId),
-            readBriefingPublication: (agentId, taskId) => {
-              if (!notices) return readPostgresSavedBriefing(deps.db, agentId, taskId);
-              if (!notices.readBriefingPublication)
-                throw new Error('Weather impact readback is unavailable');
-              return notices.readBriefingPublication(agentId, taskId);
-            },
-            postWithDecisionFence: (input) => postOwnerNoticeWithDecisionFence(noticeStore, input),
-          },
-        },
-        task,
-      );
+      const summary = await runScheduledEveningWeather(deps, task, deps.builtInEveningLookAhead);
       return { done: true, summary };
     }
     case 'renewal.digest': {
