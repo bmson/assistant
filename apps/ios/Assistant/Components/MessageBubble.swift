@@ -4459,8 +4459,8 @@ struct RichResponseCards: View {
             }
             if let messageId = invitationRsvpMessageId, let model,
                id.hasPrefix("evening-commitment:") || id.hasPrefix("commitment-due:") {
-                SavedCommitmentCardAction { apply in
-                    try await model.savedCommitmentCard(messageId: messageId, cardId: id, apply: apply)
+                SavedCommitmentCardAction(timeZone: timeZone ?? .current) { action in
+                    try await model.savedCommitmentCard(messageId: messageId, cardId: id, action: action)
                 }
                 .id("\(messageId)/\(id)")
             }

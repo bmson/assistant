@@ -1,8 +1,10 @@
 import { loadConfig } from '@assistant/config';
 import {
   commitmentCardBinding,
+  commitmentCanSnoozeForOneHour,
   commitmentDueMomentKey,
   commitmentReminderOperationId,
+  commitmentSnoozeOperationId,
 } from '@assistant/persistence';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
 import {
@@ -34,9 +36,13 @@ async function handle(request: Request) {
   )
     return mobileJson({ error: 'Invalid saved commitment card' }, { status: 400 });
   const apply = request.method === 'POST';
+  let snooze = false;
   if (apply) {
-    const body = await readMobileMutationBody(request, [], { allowEmptyObject: true });
+    const body = await readMobileMutationBody(request, ['action'], { allowEmptyObject: true });
     if (!body.ok) return body.response;
+    if (body.value.action !== undefined && body.value.action !== 'snooze')
+      return mobileJson({ error: 'Unsupported commitment action' }, { status: 400 });
+    snooze = body.value.action === 'snooze';
     const config = loadConfig();
     if (
       config.RESTORE_REHEARSAL ||
@@ -68,15 +74,25 @@ async function handle(request: Request) {
       : !cardId.startsWith(`evening-commitment:${id}:`)
   )
     return unavailable();
-  const decision = {
-    ...binding.data,
-    operationId: commitmentReminderOperationId(agentId, binding.data),
-  };
   const service = getCommitmentReminderService(agentId);
-  const receipt = await service.decide('resolve-reminder', decision, apply);
-  if (receipt) return mobileJson({ status: 'done', receipt });
+  if (!snooze) {
+    const decision = {
+      ...binding.data,
+      operationId: commitmentReminderOperationId(agentId, binding.data),
+    };
+    const receipt = await service.decide('resolve-reminder', decision, apply);
+    if (receipt?.status === 'resolved') return mobileJson({ status: 'done', receipt });
+  }
+  if (snooze || !apply) {
+    const decision = {
+      ...binding.data,
+      operationId: commitmentSnoozeOperationId(agentId, binding.data),
+    };
+    const receipt = await service.decide('snooze-reminder', decision, apply);
+    if (receipt?.status === 'snoozed') return mobileJson({ status: 'snoozed', receipt });
+  }
   return !apply && (await hasCurrentCommitmentDueOccurrence({ agentId, ...binding.data }))
-    ? mobileJson({ status: 'active' })
+    ? mobileJson({ status: 'active', canSnooze: commitmentCanSnoozeForOneHour(dueAt, new Date()) })
     : unavailable();
 }
 
