@@ -18,6 +18,7 @@ import {
   type Records,
   type Signal,
   type SignalQuery,
+  selectInvitationReminder,
   signalQueryTimes,
   signalsValidAt,
 } from '@assistant/persistence';
@@ -276,13 +277,18 @@ export async function readFirestoreInvitationReminder(
       (await tx.get(store.doc('conversations', conversationId))).get('agentId')
     : canonical.get('agentId');
   if (sourceOwner !== owner.id) return null;
-  const prior = await tx.get(
-    store.doc(
-      'commitmentDigestMentions',
-      invitationReminderReceiptId(owner.id, candidate.momentKey),
+  const keys = [
+    ...new Set([candidate.firstKey, ...candidate.eligible.map(({ momentKey }) => momentKey)]),
+  ];
+  const prior = await tx.getAll(
+    ...keys.map((momentKey) =>
+      store.doc('commitmentDigestMentions', invitationReminderReceiptId(owner.id, momentKey)),
     ),
   );
-  return prior.exists ? null : candidate;
+  const receipts = prior.flatMap((snapshot) =>
+    snapshot.exists ? [decodeRecord<Records['commitmentDigestMentions']>(snapshot.data())] : [],
+  );
+  return selectInvitationReminder(candidate, receipts, slot);
 }
 
 export async function readFirestoreInvitationReminders(
