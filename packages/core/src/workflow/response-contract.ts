@@ -5266,6 +5266,13 @@ function namedWatchCancellationReply(
       unsupported: [],
     };
   }
+  if (value.cancelled === false && value.reason === 'target_mismatch') {
+    return {
+      text: 'The selected watch did not match the name you gave. Which watch should I cancel?',
+      blocked: false,
+      unsupported: [],
+    };
+  }
   if (value.cancelled === false && value.reason === 'ambiguous' && Array.isArray(value.matches)) {
     const choices = value.matches.slice(0, 5).flatMap((option) => {
       const match = record(option);

@@ -463,8 +463,11 @@ export function registerWatchTools(
               matches: matches.map((row) => ({ name: row.name, watchId: row.id })),
             };
           const target = matches[0];
-          if (!target || (watchId && watchId !== target.id)) {
+          if (!target) {
             return { cancelled: false, reason: 'not_found', query: explicitName };
+          }
+          if (watchId && watchId !== target.id) {
+            return { cancelled: false, reason: 'target_mismatch', query: explicitName };
           }
           watchId = target.id;
           matchedName = target.name;
