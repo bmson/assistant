@@ -1,5 +1,6 @@
 'use client';
 
+import type { DailyHealthSummary } from '@assistant/persistence';
 import { useEffect, useState, useTransition } from 'react';
 import { btn, Card, SectionHeading } from '@/lib/ui';
 
@@ -12,7 +13,7 @@ type Sharing = {
   briefingEnabled?: boolean;
   operationId: string | null;
   revision: string | null;
-  latest: { date: string } | null;
+  latest: { date: string; summary: DailyHealthSummary } | null;
 };
 type Readback = {
   ownerId: string;
@@ -21,6 +22,19 @@ type Readback = {
   kinds: Sharing[];
   suggestLighterDay?: true;
 };
+
+function summaryText(summary: DailyHealthSummary) {
+  switch (summary.kind) {
+    case 'steps':
+      return `${summary.count} steps`;
+    case 'workouts':
+      return `${summary.count} workouts · ${summary.minutes} min`;
+    case 'sleepWake':
+      return summary.asleepMinutes === null
+        ? 'Sleep & wake summary'
+        : `${summary.asleepMinutes} min asleep`;
+  }
+}
 
 async function readSharing(): Promise<Readback> {
   const response = await fetch(route, { cache: 'no-store' });
@@ -107,7 +121,7 @@ export function DerivedHealthPanel() {
                     {!item.enabled
                       ? 'Off'
                       : item.latest
-                        ? `Latest summary: ${item.latest.date}`
+                        ? `${summaryText(item.latest.summary)} · ${item.latest.date}`
                         : 'On · No summary available'}
                   </p>
                 </div>
