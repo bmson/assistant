@@ -31,12 +31,39 @@ export interface PulseCommitmentNotificationTarget {
   expectedUpdatedAt?: string;
 }
 
-export type SavedNotificationMessageKind = 'briefing' | 'reminder' | 'topic-watch';
+export type SavedNotificationMessageKind = 'briefing' | 'reminder' | 'topic-watch' | 'pulse-review';
 
 export function isSavedNotificationMessageKind(
   value: unknown,
 ): value is SavedNotificationMessageKind {
-  return value === 'briefing' || value === 'reminder' || value === 'topic-watch';
+  return (
+    value === 'briefing' ||
+    value === 'reminder' ||
+    value === 'topic-watch' ||
+    value === 'pulse-review'
+  );
+}
+
+/** Pulse notices whose saved cards offer review without a notification-side decision. */
+export function isPulseReviewNotificationCard(card: {
+  kind?: unknown;
+  id?: unknown;
+  category?: unknown;
+}): boolean {
+  if (card.kind !== 'proactive-alert' || typeof card.id !== 'string') return false;
+  switch (card.category) {
+    case 'event':
+      // Practice changes use the originating mail key, but are event cards.
+      return /^(event-lead|calendar-(unverified|cancelled|moved|declined)|mail-action):.+/.test(
+        card.id,
+      );
+    case 'email':
+      return card.id.startsWith('bill-due:');
+    case 'commitment':
+      return card.id.startsWith('situation-change:');
+    default:
+      return false;
+  }
 }
 
 /** Navigation identity returned by a committed proactive chat publication. */

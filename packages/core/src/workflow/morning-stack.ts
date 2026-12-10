@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import {
   type BriefingDelivery,
-  eligibleMorningPromise,
+  eligibleRankedPromise,
   type GroundedBill,
+  inMomentHorizon,
   morningPromiseRevision,
   ownerLocalDay,
   type Records,
@@ -98,7 +99,9 @@ export function selectMorningStack(input: {
     ),
   );
   const commitments = input.commitments.flatMap((row) => {
-    if (!eligibleMorningPromise(row, now, timeZone)) return [];
+    if (!eligibleRankedPromise(row, now)) return [];
+    const dueToday = ownerLocalDay(timeZone, row.dueAt) === today;
+    if (!dueToday && !inMomentHorizon(row.dueAt, now, 'digest')) return [];
     const due = row.dueAt.toISOString();
     return [
       moment(
@@ -110,7 +113,10 @@ export function selectMorningStack(input: {
         text(row.nextAction),
         timeZone,
       ),
-    ];
+    ].map((candidate) => {
+      if (!dueToday) candidate.part.data.urgencyLabel = 'Upcoming';
+      return candidate;
+    });
   });
   const calendar = input.calendar.filter(
     ({ event }) =>

@@ -157,12 +157,16 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const send = vi
           .fn<ApnsClient['send']>()
           .mockResolvedValue({ ok: true, apnsId: 'fictional-apns' });
+        const owner = { id: agentId, name: 'Fictional owner', timezone: 'UTC' };
+        const persistence = firestore
+          ? createFirestoreExecutionPersistence(firestore, agentId, SPACE)
+          : undefined;
+        const nudgePolicy = postgres?.nudgePolicy ?? persistence?.nudgePolicy;
+        if (!nudgePolicy) throw new Error('Missing installation notification policy');
         const pushed = await runPulse(
           {
             db: postgres?.db ?? ({} as PulseDatabase),
-            ...(firestore
-              ? { persistence: createFirestoreExecutionPersistence(firestore, agentId, SPACE) }
-              : {}),
+            ...(persistence ? { persistence } : {}),
             emailThreadReader: async ({ threadId }) => ({
               threadId,
               latestMessageId: providerMessageId,
@@ -171,7 +175,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
             notifyOwner: (notice) =>
               notifyOwnerByPush(
                 {
-                  owner: async () => ({ id: agentId, name: 'Fictional owner' }),
+                  owner: async () => owner,
+                  admitAmbientSleepWindow: (id, now) => {
+                    if (id !== owner.id) throw new Error('Wrong installation owner');
+                    return nudgePolicy.evaluate(owner, {
+                      urgency: 'ambient',
+                      sleepWindowOnly: true,
+                      now,
+                    });
+                  },
                   notificationOutbox: outbox,
                   apns: { configured: () => true, send } as unknown as ApnsClient,
                   devices: {

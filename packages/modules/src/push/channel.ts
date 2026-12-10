@@ -129,6 +129,7 @@ const ATTENTION_CATEGORY = 'ASSISTANT_ATTENTION';
 const UPDATE_CATEGORY = 'ASSISTANT_UPDATE';
 const COMMITMENT_CATEGORY = 'ASSISTANT_COMMITMENT';
 const SNOOZABLE_COMMITMENT_CATEGORY = 'ASSISTANT_COMMITMENT_SNOOZABLE';
+const PULSE_REVIEW_CATEGORY = 'ASSISTANT_PULSE_REVIEW';
 const SHIPMENT_CATEGORY = 'ASSISTANT_SHIPMENT';
 const WATCHDOG_BODY = 'Scheduled checks need attention. Open Assistant for details.';
 const ANSWER_READY_TTL_MS = 15 * 60_000;
@@ -548,7 +549,9 @@ export async function notifyOwnerByPush(
             ? COMMITMENT_CATEGORY
             : resolutionVersion !== undefined
               ? PULSE_MAIL_RESOLUTION_CATEGORY
-              : UPDATE_CATEGORY,
+              : savedMessage?.kind === 'pulse-review'
+                ? PULSE_REVIEW_CATEGORY
+                : UPDATE_CATEGORY,
       data: {
         ...privatePushRoute(agent.id, healthCanary),
         ...shipmentData,

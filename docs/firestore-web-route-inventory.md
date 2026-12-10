@@ -89,6 +89,14 @@ Classification:
 
 Nothing is Degraded, Gated, or SQL. No web route reaches SQL in Firestore mode.
 
+## Saved commitment card
+
+`GET` and `POST /api/mobile/v1/chat/commitment-card` check the owner, saved message and due occurrence. Done uses the existing commitment resolution receipt.
+
+## Saved invitation RSVP
+
+`GET` and `POST /api/mobile/v1/chats/[id]/messages/[messageId]/invitation-rsvp` reopen or review an eligible owner invitation. The saved source and mailbox are checked before any one-time approval. Sending still requires approval.
+
 ## Mobile API (`/api/mobile/v1`)
 
 Calendar background refresh uses `calendars` GET with `verifySnapshot=1` to confirm snapshot availability from the same consent and cache read. The response contains sharing metadata and an availability flag. Event data stays on the server.

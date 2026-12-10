@@ -1,0 +1,128 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+
+type State =
+  | { status: 'active'; canSnooze?: boolean }
+  | { status: 'done' }
+  | { status: 'snoozed'; receipt: { snoozedUntil: string } };
+type Action = 'done' | 'snooze';
+
+export function CommitmentCardAction({
+  conversationId,
+  messageId,
+  cardId,
+  timeZone,
+}: {
+  conversationId: string;
+  messageId: string;
+  cardId: string;
+  timeZone: string;
+}) {
+  const endpoint = `/api/mobile/v1/chat/commitment-card?${new URLSearchParams({ conversationId, messageId, cardId })}`;
+  const [state, setState] = useState<State | null>(null);
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const inflight = useRef(false);
+  const revision = useRef(0);
+
+  useEffect(() => {
+    let disposed = false;
+    const refresh = () => {
+      if (inflight.current) return;
+      const startedAt = ++revision.current;
+      void read(endpoint)
+        .then((next) => {
+          if (!disposed && startedAt === revision.current) setState(next);
+        })
+        .catch(() => {});
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => {
+      disposed = true;
+      window.removeEventListener('focus', refresh);
+    };
+  }, [endpoint]);
+
+  async function decide(action: Action) {
+    if (inflight.current) return;
+    inflight.current = true;
+    revision.current += 1;
+    setPending(true);
+    setFailed(false);
+    try {
+      const saved = await read(endpoint, action).catch(() => read(endpoint));
+      setState(saved);
+      setFailed(saved?.status !== (action === 'snooze' ? 'snoozed' : 'done'));
+    } catch {
+      setFailed(true);
+    } finally {
+      inflight.current = false;
+      setPending(false);
+    }
+  }
+
+  const actionClass = 'rounded-lg border border-edge px-3 py-2 text-sm';
+  return (
+    <>
+      {state?.status === 'done' ? <p role="status">Done</p> : null}
+      {state?.status === 'snoozed' ? (
+        <p role="status">
+          Reminder snoozed until{' '}
+          {new Intl.DateTimeFormat(undefined, {
+            dateStyle: 'medium',
+            timeStyle: 'short',
+            timeZone,
+          }).format(new Date(state.receipt.snoozedUntil))}
+        </p>
+      ) : null}
+      {state?.status === 'active' ? (
+        <div className="flex flex-wrap gap-2">
+          {state.canSnooze ? (
+            <button
+              type="button"
+              className={actionClass}
+              disabled={pending}
+              onClick={() => decide('snooze')}
+            >
+              Snooze 1 hour
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className={actionClass}
+            disabled={pending}
+            onClick={() => decide('done')}
+          >
+            {pending ? 'Saving…' : 'Mark done'}
+          </button>
+        </div>
+      ) : null}
+      {failed ? (
+        <p role="status">Couldn’t confirm the change. Reopen the saved card to check.</p>
+      ) : null}
+    </>
+  );
+}
+
+async function read(endpoint: string, action?: Action): Promise<State | null> {
+  const result = await fetch(
+    endpoint,
+    action
+      ? {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(action === 'snooze' ? { action } : {}),
+          cache: 'no-store',
+        }
+      : { cache: 'no-store' },
+  );
+  if (result.status === 404) return null;
+  if (!result.ok) throw new Error('Commitment card unavailable');
+  const state = await result.json();
+  if (state.status === 'active' || state.status === 'done') return state;
+  return state.status === 'snoozed' && Number.isFinite(Date.parse(state.receipt?.snoozedUntil))
+    ? state
+    : null;
+}
