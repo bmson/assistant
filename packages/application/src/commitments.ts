@@ -11,13 +11,12 @@ import {
   snoozeCommitmentReminder,
 } from '@assistant/core/memory/commitments';
 import type { Db } from '@assistant/db';
-import { commitmentIsLinkedAppointment, commitmentWasRescheduled } from '@assistant/persistence';
-
 import type {
   CommitmentReminderDecision,
   CommitmentResolutionReceipt,
   CommitmentSnoozeReceipt,
 } from '@assistant/persistence';
+import { commitmentIsLinkedAppointment, commitmentWasRescheduled } from '@assistant/persistence';
 
 export { commitmentReminderDecision } from '@assistant/persistence';
 
