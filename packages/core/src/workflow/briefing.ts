@@ -1672,38 +1672,36 @@ async function composeBriefing(
     ].slice(0, 6);
     const calendarBirthdayItems = (window: BriefingCalendarWindow | null | undefined) =>
       morningStack && window?.complete
-        ? window.events
-            .flatMap((event) => {
-              const title = collapseWhitespace(event.summary);
-              if (
-                !event.allDay ||
-                event.status !== 'confirmed' ||
-                !event.calendarId ||
-                !event.eventId ||
-                event.start !== intendedDate ||
-                !/^.{1,120}['’]s birthday$/iu.test(title) ||
-                dueReminders.some(
-                  ({ contactName }) =>
-                    title.replace(/’/gu, "'").toLowerCase() ===
-                    `${contactName}'s birthday`.toLowerCase(),
-                )
+        ? window.events.flatMap((event) => {
+            const title = collapseWhitespace(event.summary);
+            if (
+              !event.allDay ||
+              event.status !== 'confirmed' ||
+              !event.calendarId ||
+              !event.eventId ||
+              event.start !== intendedDate ||
+              !/^.{1,120}['’]s birthday$/iu.test(title) ||
+              dueReminders.some(
+                ({ contactName }) =>
+                  title.replace(/’/gu, "'").toLowerCase() ===
+                  `${contactName}'s birthday`.toLowerCase(),
               )
-                return [];
-              return [
-                {
-                  title,
-                  detail: 'Call them to wish them a happy birthday if you’d like.',
-                  birthdaySource: {
-                    calendarId: event.calendarId,
-                    eventId: event.eventId,
-                    start: event.start,
-                  },
+            )
+              return [];
+            return [
+              {
+                title,
+                detail: 'Call them to wish them a happy birthday if you’d like.',
+                birthdaySource: {
+                  calendarId: event.calendarId,
+                  eventId: event.eventId,
+                  start: event.start,
                 },
-              ];
-            })
-            .slice(0, 1)
+              },
+            ];
+          })
         : [];
-    let calendarBirthdays = calendarBirthdayItems(calendar);
+    let calendarBirthdays = calendarBirthdayItems(calendar).slice(0, 1);
     const reminderOccasionIds = new Set(reminders.map((source) => source.occasionId));
     const occasionItems = (includeBirthdayReminders = true) =>
       [
@@ -2687,6 +2685,18 @@ async function composeBriefing(
       result.suggested += 1;
     }
 
+    const dropUnavailableCalendarBirthday = (window: BriefingCalendarWindow | null) => {
+      const [birthday] = calendarBirthdays;
+      if (
+        !birthday ||
+        calendarBirthdayItems(window).some((item) => isDeepStrictEqual(item, birthday))
+      ) {
+        return false;
+      }
+      calendarBirthdays = [];
+      result.personalOccasions = occasionItems().length;
+      return true;
+    };
     const discardHandoff = () => {
       handoff = null;
       result.calendarConflicts = overlaps.conflictCount;
@@ -2712,16 +2722,7 @@ async function composeBriefing(
             timeMax: agendaUntil,
           })
           .catch(() => null);
-        const stillCurrent = calendarBirthdayItems(current).some(
-          ({ birthdaySource, title }) =>
-            title === calendarBirthday.title &&
-            birthdaySource.calendarId === calendarBirthday.birthdaySource.calendarId &&
-            birthdaySource.eventId === calendarBirthday.birthdaySource.eventId &&
-            birthdaySource.start === calendarBirthday.birthdaySource.start,
-        );
-        if (!stillCurrent) {
-          calendarBirthdays = [];
-          result.personalOccasions = occasionItems().length;
+        if (dropUnavailableCalendarBirthday(current)) {
           result.composedFallback = true;
           lead = fallbackLead();
         }
@@ -2821,6 +2822,7 @@ async function composeBriefing(
               : null;
             if (!calendar?.complete)
               quietOutcome = { kind: 'unavailable', reason: 'calendar_unavailable' };
+            dropUnavailableCalendarBirthday(calendar);
             ({ overlaps, conflicts, salient, briefingAgenda } = projectCalendar(calendar));
             result.calendarEvents = calendar?.events.length ?? 0;
             result.calendarConflicts = Math.max(
