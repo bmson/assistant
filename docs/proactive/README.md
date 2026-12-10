@@ -144,7 +144,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked morning stack on first open and scheduled fallback                    |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review               |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics and opt-in monthly renewal digest                           |
-| E4  | Card actions                                                           | 3     | M    | —          | in review (saved mail, shipment, commitment and invitation actions)                   |
+| E4  | Card actions                                                           | 3     | M    | —          | in review (saved mail, shipment, commitment and invitation actions)          |
 | E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | iPhone quiet hours and daily alert limit, with routine Pulse kinds in review |
 | E6  | Internal notices out of the owner's chats                              | 3     | S    | A4         | in progress (Activity diagnostics and Calendar owner notices)                |
 | E7  | Per-person and per-day views                                           | 4     | M    | C6         | Person agenda, confirmed occasions and iPhone Today view                     |
