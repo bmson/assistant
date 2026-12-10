@@ -29,6 +29,7 @@ import type { ModelRouter } from '../../model-router/router.js';
 import type {
   EveningCalendarReader,
   EveningSchoolCalendarReader,
+  EveningSchoolWeekReader,
 } from '../../proactive/evening-calendar.js';
 import type { EveningDeliveryReader } from '../../proactive/evening-look-ahead.js';
 import type { ThanksgivingPackSources } from '../../proactive/thanksgiving-pack.js';
@@ -210,6 +211,7 @@ export interface ExecutorDeps {
   observeCalendarDigest?: (ownerId: string, now: Date) => Promise<void>;
   eveningCalendarReader?: EveningCalendarReader;
   eveningSchoolCalendarReader?: EveningSchoolCalendarReader;
+  eveningSchoolWeekReader?: EveningSchoolWeekReader;
   /** Replace the unedited built-in prompt through ordinary agent composition. */
   builtInEveningLookAhead?: boolean;
   /** Supplied when the deterministic evening delivery producer is composed. */

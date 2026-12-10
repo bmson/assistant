@@ -20,6 +20,7 @@ import type { WeeklyCareReader } from '../workflow/executor/care-read.js';
 import {
   type EveningCalendarReader,
   type EveningSchoolCalendarReader,
+  type EveningSchoolWeekReader,
   eveningCalendarCard,
   eveningConflictCards,
   eveningSchoolClosureCard,
@@ -44,6 +45,7 @@ type EveningLookAheadDependencies = Pick<
 > & {
   calendarReader?: EveningCalendarReader;
   schoolCalendarReader?: EveningSchoolCalendarReader;
+  schoolWeekReader?: EveningSchoolWeekReader;
   deliveryReader?: EveningDeliveryReader;
   composed?: {
     readSchedule: (agentId: string, name: string) => Promise<Records['schedules'] | null>;
@@ -79,8 +81,13 @@ async function publishComposedEvening(
     const calendar = await (!skipCalendar && deps.calendarReader
       ? eveningCalendarCard(deps.calendarReader, schedule, startedAt, agentId).catch(() => null)
       : null);
-    const school = await (deps.schoolCalendarReader
-      ? eveningSchoolClosureCard(deps.schoolCalendarReader, schedule, agentId).catch(() => null)
+    const school = await (deps.schoolCalendarReader && deps.schoolWeekReader
+      ? eveningSchoolClosureCard(
+          deps.schoolCalendarReader,
+          deps.schoolWeekReader,
+          schedule,
+          agentId,
+        ).catch(() => null)
       : null);
     const overlaps = await (deps.composed?.readCalendar
       ? eveningConflictCards(deps.composed.readCalendar, schedule, agentId).catch(() => [])
