@@ -145,14 +145,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
           afterInputs?: () => Promise<void>,
           heartbeat?: () => Promise<void>,
         ) => {
-          const router = {
-            async object() {
-              await afterInputs?.();
-              return draft();
-            },
-          } as unknown as Parameters<typeof runBriefing>[0]['router'];
+          const router = { object: draft } as unknown as Parameters<
+            typeof runBriefing
+          >[0]['router'];
+          const recheck = heartbeat ?? afterInputs;
           return runBriefing(
-            { db, persistence, router, notifyOwner, ...(heartbeat ? { heartbeat } : {}) },
+            { db, persistence, router, notifyOwner, ...(recheck ? { heartbeat: recheck } : {}) },
             {
               agentId,
               now,
