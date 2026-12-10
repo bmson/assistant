@@ -23,9 +23,29 @@ export interface PingDecision {
   reason?: PingSuppression;
 }
 
+export interface PulsePingOrigin {
+  momentId: string;
+  deliveryKey: string;
+}
+
+export function matchesPulsePingOrigin(
+  origin: PulsePingOrigin,
+  moment: { id: string; agentId: string; momentKey: string },
+  agentId: string,
+): boolean {
+  return (
+    moment.agentId === agentId &&
+    moment.id === origin.momentId &&
+    typeof moment.momentKey === 'string' &&
+    Boolean(moment.momentKey.trim()) &&
+    origin.deliveryKey === notificationDeliveryKey('pulse-notice', moment.momentKey)
+  );
+}
+
 export interface OutOfBandPingInput {
   urgency: PingUrgency;
   channel?: string;
+  pulseOrigin?: PulsePingOrigin;
   now?: Date;
 }
 

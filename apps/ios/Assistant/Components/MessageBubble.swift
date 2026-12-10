@@ -336,7 +336,9 @@ struct MessageBubble: View {
                     onSend: retry,
                     onRefresh: refreshCard,
                     cardFormActions: cardFormActions,
-                    cardFormTaskRevision: cardFormTaskRevision
+                    cardFormTaskRevision: cardFormTaskRevision,
+                    pulseMailContext: pulseMailCardContext,
+                    deliveryNotice: deliveryNoticeContext(for: responseCards)
                 )
             }
 
@@ -346,6 +348,28 @@ struct MessageBubble: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
+    }
+
+    private var pulseMailCardContext: PulseMailCardContext? {
+        guard let model, let conversationId = model.conversationId, message.isDurableLogRow,
+              let part = message.parts.first(where: {
+                  $0.type == "data-card" && $0.data?.objectValue?["pulseMailSource"]?.string != nil
+              }),
+              let id = part.data?.objectValue?["id"]?.string else { return nil }
+        return PulseMailCardContext(cardId: id, messageId: message.id) { choice, feedback in
+            await model.pulseMailCard(conversationId: conversationId, messageId: message.id,
+                choice: choice, feedback: feedback)
+        }
+    }
+
+    private func deliveryNoticeContext(for responseCards: [MessageResponseCard]) -> DeliveryNoticeContext? {
+        guard let model, let conversationId = model.conversationId, message.isDurableLogRow,
+              responseCards.contains(where: { $0.id.hasPrefix("delivery-today:gmail:") }) else { return nil }
+        let messageId = message.id
+        return DeliveryNoticeContext(messageId: messageId) { cardId, choice in
+            try await model.deliveryNotice(conversationId: conversationId, messageId: messageId,
+                                           cardId: cardId, choice: choice)
+        }
     }
 
     private func sendPhaseLabel(_ phase: ChatSendDisplayPhase) -> some View {
@@ -2875,18 +2899,26 @@ struct RichResponseCards: View {
     let onRefresh: ((String, String?) async -> String?)?
     let cardFormActions: NativeCardFormActions?
     let cardFormTaskRevision: Int
+    let deliveryNotice: DeliveryNoticeContext?
+
+    let pulseMailContext: PulseMailCardContext?
 
     init(cards: [MessageResponseCard], onSend: ((String) -> Void)? = nil,
          onRefresh: ((String, String?) async -> String?)? = nil,
          cardFormActions: NativeCardFormActions? = nil,
-         cardFormTaskRevision: Int = 0) {
+         cardFormTaskRevision: Int = 0,
+         pulseMailContext: PulseMailCardContext? = nil,
+         deliveryNotice: DeliveryNoticeContext? = nil) {
         self.cards = cards
         self.onSend = onSend
         self.onRefresh = onRefresh
         self.cardFormActions = cardFormActions
         self.cardFormTaskRevision = cardFormTaskRevision
+        self.pulseMailContext = pulseMailContext
+        self.deliveryNotice = deliveryNotice
     }
 
+    @Environment(\.shipmentNotificationScroll) private var shipmentNotificationScroll
     @Environment(AppModel.self) private var model: AppModel?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -3018,8 +3050,9 @@ struct RichResponseCards: View {
                 knowledgeGraphCard(title: title, edges: edges, complete: complete)
             case let .calendarConflicts(_, title, conflicts, complete):
                 calendarConflictsCard(title: title, conflicts: conflicts, complete: complete)
-            case let .proactiveAlert(_, category, urgency, title, summary, startsAt, dueAt, timeZone, details):
+            case let .proactiveAlert(id, category, urgency, title, summary, startsAt, dueAt, timeZone, details):
                 proactiveAlertCard(
+                    id: id,
                     category: category,
                     urgency: urgency,
                     title: title,
@@ -4354,6 +4387,7 @@ struct RichResponseCards: View {
     }
 
     private func proactiveAlertCard(
+        id: String,
         category: String,
         urgency: String,
         title: String,
@@ -4363,9 +4397,38 @@ struct RichResponseCards: View {
         timeZone: TimeZone?,
         details: [MessageResponseCard.Detail]
     ) -> some View {
-        ProactiveAlertContent(category: category, urgency: urgency, title: title, summary: summary,
+        let alert = ProactiveAlertContent(category: category, urgency: urgency, title: title, summary: summary,
             startsAt: startsAt, dueAt: dueAt, timeZone: timeZone, details: details)
-            .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 20)
+        return Group {
+            if let deliveryNotice, id.hasPrefix("delivery-today:gmail:") {
+                DeliveryNoticeCard(title: title, load: { try await deliveryNotice.load(id, $0) }) {
+                    alert
+                }
+                .id("\(deliveryNotice.messageId)/\(id)")
+            } else {
+        VStack(alignment: .leading, spacing: 10) {
+            alert
+            if let context = pulseMailContext, context.cardId == id {
+                PulseMailCardActions(context: context, timeZone: timeZone ?? .current)
+                    .id(context.messageId)
+            }
+        }
+            }
+        }
+        .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 20)
+        .background {
+            if let focus = model?.notificationMessageFocus, focus.shipmentCardID == id,
+               focus.messageID == deliveryNotice?.messageId, let shipmentNotificationScroll {
+                Color.clear.onGeometryChange(for: CGFloat?.self) { proxy in
+                    guard proxy.size.height > 0,
+                          let viewport = proxy.bounds(of: .scrollView(axis: .vertical)),
+                          viewport.height > 0 else { return nil }
+                    return proxy.frame(in: .named("assistantTranscriptContent")).midY - viewport.height / 2
+                } action: { position in
+                    if let position { shipmentNotificationScroll(focus, position) }
+                }
+            }
+        }
     }
 
     private func generatedCard(_ card: MessageResponseCard.GeneratedCard) -> some View {

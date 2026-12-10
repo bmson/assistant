@@ -1,7 +1,7 @@
 import {
   type PulseDeliveryClaim,
   pulseDeliveryReadLimit,
-  type ReadPulseDeliveryClaims,
+  type ReadSavedPulseDeliveryClaims,
 } from '@assistant/persistence';
 
 // These producers share proactiveMoments for pacing and deduplication.
@@ -23,8 +23,8 @@ const labels = {
   other: 'Other Pulse kinds',
 } as const;
 
-export async function pulseDeliveriesView(
-  read: ReadPulseDeliveryClaims,
+export async function savedPulseDeliveriesView(
+  read: ReadSavedPulseDeliveryClaims,
   agentId: string,
   asOf: Date,
 ) {

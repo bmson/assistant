@@ -74,6 +74,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
             browserProfilePath: null,
             credentialRefs: {},
             homeWeather: null,
+            weeklyReconnect: null,
             createdAt: now,
             updatedAt: now,
           };
@@ -616,6 +617,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
             browserProfilePath: null,
             credentialRefs: {},
             homeWeather: null,
+            weeklyReconnect: null,
             createdAt: now,
             updatedAt: now,
           };

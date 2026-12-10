@@ -1,6 +1,24 @@
 {
   "indexes": [
     {
+      "collectionGroup": "weeklySignalEvidence",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "agentId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "grantRevision",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "observedAt",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "memoryImportLineage",
       "queryScope": "COLLECTION",
       "fields": [
@@ -2402,6 +2420,20 @@
         { "fieldPath": "kind", "order": "ASCENDING" },
         { "fieldPath": "subjectPersonIds", "arrayConfig": "CONTAINS" },
         { "fieldPath": "at", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "pulseCardRatings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "agentId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "deliveredAt",
+          "order": "ASCENDING"
+        }
       ]
     },
     {

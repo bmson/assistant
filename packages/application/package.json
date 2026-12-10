@@ -20,7 +20,10 @@
     "./security-incidents": "./src/security-incidents.ts",
     "./calendar-duplicates": "./src/calendar-duplicates.ts",
     "./goals": "./src/goals.ts",
+    "./leave-trip": "./src/leave-trip.ts",
     "./saved-places": "./src/saved-places.ts",
+    "./news-profile": "./src/news-profile.ts",
+    "./news-selection": "./src/news-selection.ts",
     "./home-weather": "./src/home-weather.ts",
     "./health": "./src/health.ts",
     "./imports": "./src/imports.ts",
@@ -58,6 +61,7 @@
     "./google-household-calendar": "./src/google-household-calendar.ts",
     "./household-handoff": "./src/household-handoff.ts",
     "./household-calendar-consent": "./src/household-calendar-consent.ts",
+    "./household-mail-consent": "./src/household-mail-consent.ts",
     "./school-rhythm": "./src/school-rhythm.ts",
     "./weekly-care-plan": "./src/weekly-care-plan.ts"
   },
@@ -72,6 +76,7 @@
     "ai": "^7.0.173",
     "drizzle-orm": "^0.45.4",
     "google-auth-library": "^10.9.1",
+    "saxes": "6.0.0",
     "zod": "^4.6.7"
   }
 }

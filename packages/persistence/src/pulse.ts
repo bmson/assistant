@@ -7,8 +7,10 @@ import {
 } from './bill-email-evidence.js';
 import type { BriefingBookingOccurrence } from './briefing.js';
 import type { CalendarRecoveryObservation } from './calendar-recovery.js';
+import type { FixedLeaveLead, LeaveTripAdmission } from './leave-trip.js';
 import { ownerLocalDay } from './nudge-policy.js';
 import { type PracticeChangeMailFact, practiceChangeFromMail } from './practice-change-mail.js';
+import { isPulseKindDisabled } from './pulse-kind-preferences.js';
 import type { Records } from './records.js';
 import { RENEWAL_DIGEST_MESSAGE_PART } from './renewal-schedule.js';
 import type { SituationPackView } from './situations-schema.js';
@@ -17,6 +19,30 @@ import type { SituationPackView } from './situations-schema.js';
 export function commitmentDueMomentKey(id: string, dueAt: Date): string {
   if (!Number.isFinite(dueAt.getTime())) throw new Error('Invalid commitment due occurrence');
   return `commitment-due:${id}:${dueAt.toISOString()}`;
+}
+
+export function isCanonicalNotificationDueAt(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) return false;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString() === value;
+}
+
+export function matchesCommitmentDueOccurrence(
+  row:
+    | Pick<Records['commitments'], 'id' | 'agentId' | 'dueAt' | 'status' | 'resolvedAt'>
+    | undefined,
+  target: { agentId: string; id: string; dueAt: string },
+): boolean {
+  return Boolean(
+    row &&
+      row.agentId === target.agentId &&
+      row.id === target.id &&
+      row.resolvedAt == null &&
+      ['open', 'stale', 'snoozed'].includes(row.status) &&
+      row.dueAt instanceof Date &&
+      Number.isFinite(row.dueAt.getTime()) &&
+      row.dueAt.toISOString() === target.dueAt,
+  );
 }
 
 /** One stored calendar event: what the previous read saw, to diff the next read against. */
@@ -49,6 +75,29 @@ export interface PulseMail {
   securityRevision?: number | null;
   securityDisposition?: string | null;
   securityDecisionRevision?: number | null;
+}
+
+/**
+ * Retain the ordinary first page of eligible mail observations for an in-flight
+ * re-enable. Muted mail cannot consume the entire discovery allowance for
+ * enabled practice changes or incident follow-ups.
+ */
+export function pulseMailCandidatePool(limit: number, disabledKinds: string[]) {
+  const rows: PulseMail[] = [];
+  let enabled = 0;
+  return {
+    rows,
+    add(row: PulseMail): boolean {
+      const muted = isPulseKindDisabled(
+        row.practiceChange ? 'practice-change' : 'mail-action',
+        Boolean(row.securityIncidentId && row.securityRevision),
+        disabledKinds,
+      );
+      if (!muted) enabled++;
+      if (!muted || rows.length < limit) rows.push(row);
+      return enabled >= limit;
+    },
+  };
 }
 
 export interface PulseBillMailQuery {
@@ -159,6 +208,7 @@ export function tripPackMayPublish(
 }
 
 export interface PulseCommitment {
+  updatedAt?: Date;
   id: string;
   title: string;
   nextAction: string;
@@ -305,6 +355,8 @@ export interface PulseNoticeInput {
   securityIncident?: { id: string; revision: number };
   /** Recheck the current ingested source and owner decision inside admission. */
   emailSource?: PulseEmailSourceFence;
+  leaveTripSource?: LeaveTripAdmission;
+  fixedLeaveLead?: FixedLeaveLead;
   renewalDigest?: readonly RenewalDigestItem[];
   bookingSource?: PulseBookingSourceFence;
 }
@@ -316,8 +368,17 @@ export type PulseNoticeOutcome =
       messageId: string;
       conversationId: string;
       suggestionCreated: boolean;
+      mailResolutionVersion?: number;
     }
-  | { status: 'already-said' | 'min-gap' | 'daily-cap' | 'stale-source' | 'permission-revoked' };
+  | {
+      status:
+        | 'already-said'
+        | 'min-gap'
+        | 'daily-cap'
+        | 'stale-source'
+        | 'kind-disabled'
+        | 'permission-revoked';
+    };
 
 /** Shared bounds and preference semantics for both transactional adapters. */
 export function pulseDailyCap(maximum: number, owner: number | null): number {
@@ -331,6 +392,11 @@ export function pulseDailyCap(maximum: number, owner: number | null): number {
 }
 
 export function validatePulseNotice(input: PulseNoticeInput): void {
+  if (
+    (input.moment.kind === 'leave-by') !== !!input.leaveTripSource ||
+    (input.fixedLeaveLead && input.moment.kind !== 'event-lead')
+  )
+    throw new Error('Invalid leave-trip admission source');
   if (input.moment.kind === 'renewal' || input.renewalDigest) {
     const items = input.renewalDigest;
     if (
@@ -445,6 +511,8 @@ export interface PulseRepository {
   deliveredSince(agentId: string, since: Date): Promise<number>;
   /** The owner's own ambient daily cap, or null when they set none. */
   ambientDailyCap(agentId: string): Promise<number | null>;
+  /** Current Upcoming events choice, read only for an active weekly audit. */
+  eventLeadDisabled?(agentId: string): Promise<boolean>;
   /** Keys of every moment of this kind already delivered. */
   momentKeys(agentId: string, kind: string): Promise<string[]>;
   recordCalendarRecovery?(

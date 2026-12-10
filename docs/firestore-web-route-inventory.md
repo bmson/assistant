@@ -2,9 +2,25 @@
 
 > Historical source inventory, last updated 2026-09-26. Route totals and classifications below are retained as a dated snapshot, not a current route-drift check or production receipt. Reconcile against `apps/web/app` and the proxy before relying on an individual row. See the [runtime support matrix](runtime-support-matrix.md) and [cutover checklist](firestore-cutover-checklist.md).
 
+## Scheduled personal news
+
+`POST /api/internal/briefing-news` serves the daily briefing worker on both stores. Owner web requires a dedicated service credential, the current installation and owner, a live scheduled briefing lease, an exact saved profile revision, and the installed feeds module. The request accepts no source URL. The route is inert without the service credential and does not use an owner browser session.
+
 ## G4 local Calendar consent
 
 `GET` and `POST /api/household-calendar-sharing` use the household consent repository in either local store. The Settings preview, agenda, and briefing links all require the owner session. An agenda or briefing link is scoped to the current grant and becomes inert on withdrawal. The independent adult uses an invitation, verified Google sign-in, and a separate browser session. The authenticated B2 mobile Settings response can include the sharing status. The existing Google Calendar callback handles the distinct `g4.` flow. This capability is off by default and unavailable in production.
+
+## G4 local Mail consent
+
+`GET` and `POST /api/household-mail-sharing` handle a separate invitation, mail-specific sign-in, participant approval and withdrawal, and the owner’s live Settings count. Only the selected user-created Gmail label’s unread count reaches the authenticated owner. Permission checks use the consent record without calling Gmail. This local preview is off by default.
+
+## D4 local leave times
+
+The existing `GET` and `POST /settings` route serves the owner-only Leave times preview in Firestore. The Settings actions save and reopen the selected occurrence, confirmed saved places, and per-trip route permission. The owner can withdraw permission from the same panel.
+
+## E4 saved Pulse mail actions
+
+`GET` and `POST /api/mobile/v1/chats/[id]/messages/[messageId]/mail-obligation` read and update the authenticated owner's saved mail card. Both stores verify the conversation, delivery and source message before accepting an obligation decision or private feedback.
 
 ## Household driving
 
@@ -16,15 +32,18 @@ require a matching verified Google account, a one-time browser challenge, and
 a current plan revision. Suggestion and approval decisions use their existing
 mobile routes.
 
-## November mobile additions
+## Later mobile additions
 
 `GET` and `PUT /api/mobile/v1/connections/google-calendar/household` use the authenticated owner's personal Google connection repository in either store. Setup exposes roster metadata and saved choices. A dated preview uses those choices to request household event details and work free/busy. An unavailable roster cannot establish completeness or accept edits.
 
 | Route                                                                                                                                    | Firestore behavior                                                                                                                                                                  |
 | ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`, `POST /api/mobile/v1/chat/delivery-notice`                                                                                        | Reads or decides one owner-owned Morning Briefing shipment notice. Both stores verify the saved card, delivery record, and current admitted mail source.                            |
+| `GET, POST /api/mobile/v1/payroll`                                                                                                       | Owner-authenticated signing grant, signed import, opt-out and same-record notice readback.                                                                                          |
 | `GET /api/mobile/v1/proactive-health`                                                                                                    | Owner-scoped source, producer and mail health, budget and phone-alert holds by reason, and urgent text usage. An unavailable read returns 503.                                      |
 | `GET`, `PATCH /api/mobile/v1/settings/quiet-hours`                                                                                       | The authenticated owner reads or changes their quiet window, with the saved timezone and canonical saved times.                                                                     |
 | `GET`, `PATCH /api/mobile/v1/settings/daily-alert-limit`                                                                                 | Reads the saved owner-local limit or updates only its value, returning the stored value and timezone.                                                                               |
+| `GET`, `PATCH /api/mobile/v1/settings/pulse-kinds`                                                                                       | Reads registered routine Pulse kinds and applies only the submitted owner choices.                                                                                                  |
 | `GET`, `PATCH /api/mobile/v1/recall/sources/[sourceKey]`                                                                                 | Reads or updates a versioned recall preference through the existing repository. The mobile route validates the 64-character source key and checks the expected revision on updates. |
 | `GET /api/mobile/v1/memory/[id]/snapshot`                                                                                                | Reads one saved note through the owner-scoped snapshot handler.                                                                                                                     |
 | `POST /api/mobile/v1/memory/[id]/correction/authorize`, `POST …/correction/[operationId]/apply`, `GET …/correction/[operationId]/status` | Uses the existing mobile owner authorization, signed correction and operation status handlers.                                                                                      |
@@ -100,7 +119,9 @@ Handlers that were SQL, Gated, or Degraded in the 2026-09-23 snapshot, and what 
 | `health` GET                                                                                                                                                                                          | Ready |                                                                                                                           |
 | `ready` GET                                                                                                                                                                                           | Ready | `checkWebReadiness()` probes for exactly one configured owner; no SQL connection.                                         |
 | `files` GET                                                                                                                                                                                           | Ready | `downloadOwnerArtifact()` gates on `FirestoreWorkspaceFileLookup`.                                                        |
-| `people/family-occasions` POST                                                                                                                                                                        | Ready | Owner-initiated preview and explicit confirmation through the portable People and occasion repositories.                  |
+| `people/family-occasions` POST                                                                                                                                                                        | Ready | Owner preview, date confirmation and optional birthday shipping lead through the portable occasion repositories.          |
+| `people/reconnect-cadence` POST                                                                                                                                                                       | Ready | Same-origin owner opt-in or removal of contact cadence preferences.                                                       |
+| `people/weekly-reconnect` POST                                                                                                                                                                        | Ready | Same-origin signed-in owner consent and reconnect decisions with persisted readback.                                      |
 | `profile-export` GET                                                                                                                                                                                  | Ready | `FirestorePrivacyExportRepository`                                                                                        |
 | `shell/status` GET                                                                                                                                                                                    | Ready |                                                                                                                           |
 | `live/scoreboard` GET                                                                                                                                                                                 | Ready | Same as the mobile route.                                                                                                 |

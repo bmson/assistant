@@ -1,28 +1,37 @@
 import { randomUUID } from 'node:crypto';
 import type {
   DigestScheduleRepository,
+  SavedNewsSearchRepository,
   ScheduleOccurrence,
   ScheduleRecord,
   TaskCreateResult,
 } from '@assistant/persistence';
 import {
+  CALENDAR_DIGEST_PULSE_SCHEDULE,
   digestLifecycle,
   digestSchedulePatch,
   GOAL_SUPERSEDED_PROGRESS,
   GOAL_TASK_TERMINAL,
   goalOccurrenceIsCurrent,
+  isWeeklySignalSchedule,
+  newsSearchFromTemplate,
   occurrenceIsCurrent,
   RENEWAL_DIGEST_TEMPLATE_KEY,
   reactivatedBriefingTemplate,
+  SAVED_NEWS_SEARCH,
+  SAVED_NEWS_SEARCH_CRON,
+  savedNewsSearchTemplate,
   scheduleBatch,
   scheduleCanRun,
   scheduleMatches,
   scheduleTime,
+  updateSavedNewsBriefingConsent,
   validateScheduleCreate,
   WEEKLY_REVIEW_TEMPLATE_KEY,
 } from '@assistant/persistence';
 import { and, asc, eq, isNull, lte, notInArray, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
+import { decideScheduleSeed } from './schedule-seed.js';
 import { goals, schedules, tasks } from './schema.js';
 import { createTask } from './task-creation-repository.js';
 
@@ -61,7 +70,9 @@ async function commitSerializable<T>(db: Db, commit: (tx: Tx) => Promise<T>): Pr
   }
 }
 
-export function createPostgresScheduleRepository(db: Db): DigestScheduleRepository {
+export function createPostgresScheduleRepository(
+  db: Db,
+): DigestScheduleRepository & SavedNewsSearchRepository {
   return {
     kind: 'schedule-repository',
 
@@ -161,6 +172,72 @@ export function createPostgresScheduleRepository(db: Db): DigestScheduleReposito
       });
     },
 
+    async readSavedNewsSearch(agentId, scheduleId) {
+      const row = await this.getByName(agentId, SAVED_NEWS_SEARCH);
+      if (scheduleId && row?.id !== scheduleId) return null;
+      const grant = newsSearchFromTemplate(row?.taskTemplate);
+      return grant && !row?.enabled ? { ...grant, ownerScope: null } : grant;
+    },
+
+    async setSavedNewsBriefingConsent(agentId, searchRevision, priorConsentRevision, consent) {
+      return db.transaction(async (tx) => {
+        const [candidate] = await tx
+          .select({ id: schedules.id })
+          .from(schedules)
+          .where(and(eq(schedules.agentId, agentId), eq(schedules.name, SAVED_NEWS_SEARCH)));
+        if (!candidate) return false;
+        await lockSchedule(tx, candidate.id);
+        const row = await lockedSchedule(tx, candidate.id);
+        if (row?.agentId !== agentId || row.name !== SAVED_NEWS_SEARCH) return false;
+        const grant = updateSavedNewsBriefingConsent(
+          row,
+          searchRevision,
+          priorConsentRevision,
+          consent,
+        );
+        if (!grant) return false;
+        await tx
+          .update(schedules)
+          .set({
+            taskTemplate: { ...(row.taskTemplate as object), newsSearch: grant },
+            updatedAt: sql`now()`,
+          })
+          .where(eq(schedules.id, row.id));
+        return true;
+      });
+    },
+
+    async saveNewsSearch(agentId, expectedRevision, grant) {
+      const updates = {
+        taskTemplate: savedNewsSearchTemplate(grant),
+        enabled: grant.ownerScope !== null,
+        nextRunAt: null,
+      };
+      if (expectedRevision === null) {
+        const rows = await db
+          .insert(schedules)
+          .values({ ...updates, agentId, name: SAVED_NEWS_SEARCH, cron: SAVED_NEWS_SEARCH_CRON })
+          .onConflictDoNothing()
+          .returning({ id: schedules.id });
+        return rows.length === 1;
+      }
+      return db.transaction(async (tx) => {
+        const [candidate] = await tx
+          .select({ id: schedules.id })
+          .from(schedules)
+          .where(and(eq(schedules.agentId, agentId), eq(schedules.name, SAVED_NEWS_SEARCH)));
+        if (!candidate) return false;
+        await lockSchedule(tx, candidate.id);
+        const row = await lockedSchedule(tx, candidate.id);
+        if (newsSearchFromTemplate(row?.taskTemplate)?.revision !== expectedRevision) return false;
+        await tx
+          .update(schedules)
+          .set({ ...updates, updatedAt: sql`now()` })
+          .where(eq(schedules.id, candidate.id));
+        return true;
+      });
+    },
+
     async setOwnerEnabled(agentId, scheduleId, enabled) {
       return db.transaction(async (tx) => {
         await lockSchedule(tx, scheduleId);
@@ -169,6 +246,8 @@ export function createPostgresScheduleRepository(db: Db): DigestScheduleReposito
           !current ||
           current.agentId !== agentId ||
           current.name.startsWith('reminder:') ||
+          isWeeklySignalSchedule(current.name) ||
+          current.name === SAVED_NEWS_SEARCH ||
           digestLifecycle(current)
         )
           return false;
@@ -314,4 +393,46 @@ export function createPostgresScheduleRepository(db: Db): DigestScheduleReposito
       });
     },
   };
+}
+
+/** Upgrade only the enabled, unedited seed at the existing schedule identity. */
+export async function updatePostgresDefaultPulseCadence(db: Db, agentId: string, nextAt: Date) {
+  const schedule = CALENDAR_DIGEST_PULSE_SCHEDULE;
+  const key = `assistant.schedule.${schedule.name}`;
+  await db.transaction(async (tx) => {
+    const matches = await tx
+      .select()
+      .from(schedules)
+      .where(and(eq(schedules.agentId, agentId), eq(schedules.name, schedule.name)))
+      .limit(2);
+    const [existing] = matches;
+    if (
+      matches.length !== 1 ||
+      !existing?.enabled ||
+      existing.cron !== schedule.previousCron ||
+      existing.seedTemplateRevision !== schedule.revision - 1
+    )
+      return;
+    await lockSchedule(tx, existing.id);
+    const current = await lockedSchedule(tx, existing.id);
+    if (
+      !current?.enabled ||
+      current.cron !== schedule.previousCron ||
+      current.seedTemplateRevision !== schedule.revision - 1
+    )
+      return;
+    const definition = { cron: schedule.cron, taskTemplate: schedule.taskTemplate };
+    const decision = decideScheduleSeed(current, { key, revision: schedule.revision, definition });
+    if (decision.kind !== 'update') return;
+    await tx
+      .update(schedules)
+      .set({
+        cron: definition.cron,
+        seedTemplateRevision: decision.seedTemplateRevision,
+        seedDefinition: definition,
+        nextRunAt: nextAt,
+        updatedAt: new Date(),
+      })
+      .where(eq(schedules.id, current.id));
+  });
 }

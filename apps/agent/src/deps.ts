@@ -10,7 +10,10 @@ import {
   repoRoot,
   validateAgentPersistenceConfig,
 } from '@assistant/config';
-import { householdCalendarProtectionEnabled } from '@assistant/config/google-calendar';
+import {
+  calendarChangeDigestEnabled,
+  householdCalendarProtectionEnabled,
+} from '@assistant/config/google-calendar';
 import {
   createConnectedModelProviders,
   type DocumentProcessorConfig,
@@ -353,6 +356,8 @@ function dashboardOwnerNotifier(deps: AgentDeps): OwnerNotifier {
         emailObserverEffectFence,
         applicationConfirmationNoticeFence,
       ));
+    if (sourceConversationId === destination)
+      return notificationLeg('dashboard', 'skipped', 'already-in-source-conversation');
     return persistDashboardNotice(deps, persistence, {
       agentId: agent.id,
       conversationId: destination,
@@ -602,6 +607,8 @@ function firestoreDashboardOwnerNotifier(deps: AgentDeps): OwnerNotifier {
           emailObserverEffectFence,
           applicationConfirmationNoticeFence,
         ));
+      if (conversationId === destinationId)
+        return notificationLeg('dashboard', 'skipped', 'already-in-source-conversation');
       return persistDashboardNotice(deps, persistence, {
         agentId,
         conversationId: destinationId,
@@ -662,6 +669,9 @@ export function policyGatedOutOfBand(
         return inner.notifyOwner(input);
       const decision = await evaluateOutOfBandPing(policy, await owner(), {
         urgency: input.urgency ?? 'interrupt',
+        ...(input.pulseMomentId && input.deliveryKey?.startsWith('pulse-notice:')
+          ? { pulseOrigin: { momentId: input.pulseMomentId, deliveryKey: input.deliveryKey } }
+          : {}),
         ...(input.deliveryKey?.startsWith('curiosity-notice:')
           ? { channel: curiosityNudgeChannel(input.deliveryKey) }
           : {}),
@@ -878,6 +888,7 @@ export function composeFirestoreAgent(config: Config): AgentDeps {
     store,
     config.FIRESTORE_AGENT_ID,
     embeddingSpace,
+    calendarChangeDigestEnabled(config),
   );
   const documentExtractionRepository = new FirestoreDocumentExtractionRepository(
     store,
@@ -1148,7 +1159,7 @@ export function composePostgresAgent(config: Config): AgentDeps {
     sourceWritesFenced: config.POSTGRES_SOURCE_WRITES_FENCED && !config.RESTORE_REHEARSAL,
     readOnly: config.RESTORE_REHEARSAL,
   });
-  const persistence = createPostgresExecutionPersistence(db);
+  const persistence = createPostgresExecutionPersistence(db, calendarChangeDigestEnabled(config));
   const modelConnections = createPostgresModelConnectionRepository(db);
   const providerSource = estimatedCostRuntimeSource(config);
   const router = new ModelRouter(
