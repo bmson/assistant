@@ -786,9 +786,22 @@ export function vehicleServicePreviewEnabled(
   );
 }
 
-/** D4 is a default-off local preview until timing and delivery are qualified. */
-export function leaveTripsEnabled(config: Pick<Config, 'PROACTIVE_LEAVE_TRIPS_ENABLED'>) {
-  return config.PROACTIVE_LEAVE_TRIPS_ENABLED && process.env.NODE_ENV !== 'production';
+/** D4 respects the installation's opt-in and active queue driver. */
+export function leaveTripsEnabled(
+  config: Pick<
+    Config,
+    | 'PROACTIVE_LEAVE_TRIPS_ENABLED'
+    | 'QUEUE_DRIVER'
+    | 'RESTORE_REHEARSAL'
+    | 'ASSISTANT_RELEASE_WRITES_PAUSED'
+  >,
+) {
+  return (
+    config.PROACTIVE_LEAVE_TRIPS_ENABLED &&
+    config.QUEUE_DRIVER !== 'inert' &&
+    !config.RESTORE_REHEARSAL &&
+    !config.ASSISTANT_RELEASE_WRITES_PAUSED
+  );
 }
 
 /** Current local authority for publishing a saved direct-mail gift arrival. */

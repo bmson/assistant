@@ -11,6 +11,7 @@ export type OwnerNoticePurpose =
   | 'answer-ready'
   | 'task-attention'
   | 'leave-now'
+  | 'leave-by'
   | 'watchdog-outage'
   | 'health-canary';
 
@@ -132,6 +133,10 @@ export function notificationDeliveryKey(namespace: string, ...identity: string[]
     throw new Error('notification delivery identity is incomplete');
   const digest = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
   return `${namespace}:${digest}`;
+}
+
+export function notificationOutboxDeliveryKey(agentId: string, deliveryKey: string): string {
+  return notificationDeliveryKey('outbox', agentId, deliveryKey);
 }
 
 /** Stable dashboard message identity for one durable outbox leg, shared with erasure cleanup. */

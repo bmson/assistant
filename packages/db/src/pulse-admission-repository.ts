@@ -7,6 +7,7 @@ import {
   isPulseRatingCard,
   leaveTripAdmissionCurrent,
   leaveTripMomentPrefix,
+  leaveTripSupersedesFixedLead,
   PULSE_TRIP_PROPOSAL_HISTORY_LIMIT,
   type PulseRenewalRecheck,
   type PulseRepository,
@@ -95,7 +96,12 @@ export function createPostgresPulseAdmissionRepository(
             ? await readPostgresLeaveTrip(tx, input.agentId)
             : null;
         if (input.fixedLeaveLead) {
-          if (leaveTrip && isLeaveTripOccurrence(leaveTrip.plan, input.fixedLeaveLead))
+          if (
+            leaveTrip &&
+            !input.fixedLeaveLead.allowWhileTripPending &&
+            leaveTripSupersedesFixedLead(leaveTrip) &&
+            isLeaveTripOccurrence(leaveTrip.plan, input.fixedLeaveLead)
+          )
             return { status: 'already-said' as const };
           const prefix = leaveTripMomentPrefix(input.agentId, input.fixedLeaveLead);
           if (prefix) {
@@ -329,7 +335,11 @@ export function createPostgresPulseAdmissionRepository(
             .from(notificationPrefs)
             .where(eq(notificationPrefs.agentId, input.agentId));
           if (
-            isPulseKindDisabled(input.moment.kind, Boolean(input.securityIncident), prefs?.disabled)
+            isPulseKindDisabled(
+              input.leaveTripSource ? 'event-lead' : input.moment.kind,
+              Boolean(input.securityIncident),
+              prefs?.disabled,
+            )
           )
             return { status: 'kind-disabled' as const };
           const cap = pulseDailyCap(input.pacing.dailyCap, prefs?.cap ?? null);

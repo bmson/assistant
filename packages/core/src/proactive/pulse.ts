@@ -62,6 +62,7 @@ import {
 } from 'drizzle-orm';
 import { getAgent } from '../chat.js';
 import { loadConfig } from '../config.js';
+import { mapKitCredentials } from '../maps/apple.js';
 import { withSpan } from '../otel.js';
 import {
   collapseWhitespace,
@@ -365,8 +366,13 @@ export async function persistNextPulseMoment(
       },
       ...(moment.securityIncident ? { securityIncident: moment.securityIncident } : {}),
       ...(moment.emailSource ? { emailSource: moment.emailSource } : {}),
-      ...(input.fenceFixedLeaveLead && moment.kind === 'event-lead' && moment.eventLeadSource
-        ? { fixedLeaveLead: moment.eventLeadSource }
+      ...(moment.kind === 'event-lead' && moment.eventLeadSource
+        ? {
+            fixedLeaveLead: {
+              ...moment.eventLeadSource,
+              allowWhileTripPending: !input.fenceFixedLeaveLead,
+            },
+          }
         : {}),
       ...(moment.bookingSource ? { bookingSource: moment.bookingSource } : {}),
       notice: {
@@ -1420,7 +1426,7 @@ export async function runPulse(
   const now = opts.now ?? new Date();
   const config = loadConfig();
   const rankingDedupeV2 = config.PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED;
-  const fenceFixedLeaveLead = leaveTripsEnabled(config);
+  const fenceFixedLeaveLead = leaveTripsEnabled(config) && !!mapKitCredentials(config);
   const context = deps.persistence?.executionContext;
   const store = deps.persistence?.pulse ?? postgresPulseRepository(db);
 
@@ -1656,7 +1662,7 @@ export async function runPulse(
           return null;
         })
       : null);
-    const selectedLeads = eventLeadMoments(salient, now, rankingDedupeV2, fenceFixedLeaveLead);
+    const selectedLeads = eventLeadMoments(salient, now, rankingDedupeV2, true);
     const bookings = await store.tripBookings?.(agent.id).catch(() => {
       console.error('pulse: trip booking evidence unavailable');
       return null;

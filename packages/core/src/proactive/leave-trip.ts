@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   LEAVE_TRIP_BUFFER_MS,
   LEAVE_TRIP_FRESH_MS,
+  LEAVE_TRIP_PUSH_TEXT,
   LEAVE_TRIP_TOLERANCE_MS,
   type LeaveTripCalendarReader,
   type LeaveTripOccurrence,
@@ -10,7 +11,7 @@ import {
   type LeaveTripRepository,
   leaveTripMomentKey,
   leaveTripPlaces,
-  notificationDeliveryKey,
+  leaveTripPushKey,
   type PulseRepository,
   type SavedPlacesRepository,
 } from '@assistant/persistence';
@@ -38,6 +39,22 @@ export interface LeaveTripWakeDeps {
   notify?: ProactiveNotifier;
 }
 
+/** The durable row is the source of scheduling truth after callbacks and failed enqueues. */
+export async function dispatchLeaveTripWake(
+  deps: LeaveTripWakeDeps,
+  agentId: string,
+  enqueue: (revision: string, dueAt: string) => Promise<void>,
+  clock = () => new Date(),
+  expectedRevision?: string,
+) {
+  const result = await runLeaveTripWake(deps, agentId, clock, expectedRevision);
+  if ((expectedRevision && result === 'idle') || result === 'early') return result;
+  const { record } = await deps.trips.read(agentId);
+  if (record?.nextWakeAt && (await deps.trips.alertsEnabled(agentId)))
+    await enqueue(record.revision, record.nextWakeAt);
+  return result;
+}
+
 export function leaveTripLocalTime(value: string, timeZone: string) {
   return new Intl.DateTimeFormat('en-US', {
     timeZone,
@@ -58,14 +75,57 @@ function sameEvent(left: LeaveTripOccurrence, right: LeaveTripOccurrence) {
   );
 }
 
+function sameOccurrenceDetails(left: LeaveTripOccurrence, right: LeaveTripOccurrence) {
+  return (
+    left.start === right.start &&
+    left.end === right.end &&
+    left.location === right.location &&
+    left.venueZone === right.venueZone &&
+    left.title === right.title
+  );
+}
+
+/** Revalidate the published occurrence and independent grant before a phone attempt. */
+export async function leaveTripPushDeadline(
+  trips: Pick<LeaveTripRepository, 'deliveryRecord'>,
+  calendar: LeaveTripCalendarReader,
+  agentId: string,
+  deliveryKey: string,
+  now: Date,
+) {
+  const record = await trips.deliveryRecord(agentId, deliveryKey);
+  if (!record?.leaveBy) return null;
+  const leaveBy = Date.parse(record.leaveBy);
+  const deadline = leaveBy + LEAVE_TRIP_TOLERANCE_MS;
+  if (+now < leaveBy || +now >= deadline) return null;
+  const { plan } = record;
+  const source = await calendar(agentId, plan.occurrence, plan);
+  const event = source?.event;
+  if (
+    !event ||
+    typeof event === 'string' ||
+    source.connectionId !== plan.connectionId ||
+    source.subject !== plan.subject ||
+    source.selectionRevision !== plan.selectionRevision ||
+    !sameEvent(event, plan.occurrence) ||
+    !sameOccurrenceDetails(event, plan.occurrence)
+  )
+    return null;
+  return (await trips.deliveryRecord(agentId, deliveryKey)) ? deadline : null;
+}
+
 export async function runLeaveTripWake(
   deps: LeaveTripWakeDeps,
   agentId: string,
   clock = () => new Date(),
+  expectedRevision?: string,
 ) {
   const { record, generation } = await deps.trips.read(agentId);
   const now = clock();
-  if (!record?.nextWakeAt || Date.parse(record.nextWakeAt) > +now) return 'idle';
+  if (!record?.nextWakeAt || (expectedRevision && record.revision !== expectedRevision))
+    return 'idle';
+  if (Date.parse(record.nextWakeAt) > +now) return expectedRevision ? 'early' : 'idle';
+  if (!(await deps.trips.alertsEnabled(agentId))) return 'preference-held';
   const claimed = {
     ...record,
     revision: randomUUID(),
@@ -128,10 +188,7 @@ export async function runLeaveTripWake(
         trafficCheckedAt: null,
         outcome: null,
       });
-    if (
-      event.start !== claimed.plan.occurrence.start ||
-      event.location !== claimed.plan.occurrence.location
-    ) {
+    if (!sameOccurrenceDetails(event, claimed.plan.occurrence)) {
       // Record the new occurrence before working on it. The old lease can no
       // longer admit a notice, including when another worker saw it in flight.
       return reschedule(+clock(), {
@@ -144,18 +201,13 @@ export async function runLeaveTripWake(
       });
     }
 
+    const pause = () => reschedule(+clock(), { outcome: 'preference-held' });
     const verify = async () => {
+      if (!(await deps.trips.alertsEnabled(agentId))) return 'disabled';
       const latest = await readSource();
       if (latest === 'cancelled') return 'cancelled';
       if (!latest || typeof latest === 'string' || !sameEvent(latest, event)) return 'unconfirmed';
-      if (
-        latest.start !== event.start ||
-        latest.location !== event.location ||
-        latest.venueZone !== event.venueZone ||
-        latest.title !== event.title ||
-        latest.end !== event.end
-      )
-        return 'changed';
+      if (!sameOccurrenceDetails(latest, event)) return 'changed';
       if (!(await readPlaces(plan))) return 'unconfirmed';
       const current = await deps.trips.read(agentId);
       return current.generation === generation && current.record?.revision === claimed.revision
@@ -185,6 +237,7 @@ export async function runLeaveTripWake(
     }
     // A provider error is independent of an observed cancellation or move.
     if (changed === 'current') changed = await verify();
+    if (changed === 'disabled') return pause();
     if (changed === 'cancelled') return finish('cancelled', 'event-cancelled');
     if (changed === 'changed') return reschedule(+clock(), { outcome: 'event-changed' });
     if (changed !== 'current') return finish('needs-review', 'event-or-permission-unconfirmed');
@@ -262,6 +315,7 @@ export async function runLeaveTripWake(
         ],
       },
     });
+    if (notice.status === 'kind-disabled') return pause();
     if (notice.status !== 'persisted')
       return finish(notice.status === 'stale-source' ? 'needs-review' : 'held', notice.status);
 
@@ -280,16 +334,20 @@ export async function runLeaveTripWake(
     } else if (deps.notify) {
       try {
         const result = await deps.notify({
-          deliveryKey: notificationDeliveryKey('leave-by-push', key),
+          deliveryKey: leaveTripPushKey(published),
+          purpose: 'leave-by',
           urgency: 'ambient',
           conversationId: notice.conversationId,
-          text: 'It’s time to leave. Open Assistant for your trip details.',
+          text: LEAVE_TRIP_PUSH_TEXT,
         });
         const legs =
           result?.legs.filter(({ channel }) => channel !== 'dashboard' && channel !== 'sms') ?? [];
         outcome = legs.some(({ status }) => status === 'delivered')
           ? 'push-acknowledged'
-          : legs.some(({ status }) => status === 'held')
+          : legs.some(
+                ({ status, reason }) =>
+                  status === 'held' || reason === 'quiet-hours' || reason === 'daily-cap',
+              )
             ? 'push-held'
             : legs.some(({ status }) => status === 'pending')
               ? 'push-pending'

@@ -10,6 +10,7 @@ import {
 import { selectNewsStories, selectObservedNewsStory } from '@assistant/application/news-selection';
 import { leaveTripsEnabled } from '@assistant/config';
 import { isModuleEnabled } from '@assistant/config/modules';
+import { getTaskQueue } from '@assistant/core/queue';
 import {
   createPostgresLeaveTripRepository,
   createPostgresPayrollSourceRepository,
@@ -3360,7 +3361,6 @@ export async function getPostgresResearchAssignments() {
 /** The caller authenticates the owner before reading or changing trip permission. */
 export async function leaveTripSettingsPorts() {
   const config = loadConfig();
-  if (!leaveTripsEnabled(config)) throw new Error('Leave trip preview is disabled');
   const { agentId, repository: places } = await savedPlacesSettingsPorts();
   const trips =
     config.PERSISTENCE_DRIVER === 'firestore'
@@ -3368,7 +3368,12 @@ export async function leaveTripSettingsPorts() {
       : createPostgresLeaveTripRepository(getDb());
   const { repository } = googleCalendarConnectionRuntime();
   const calendar = leaveTripCalendar(config, { googleCalendarConnection: repository });
-  return { agentId, places, trips, calendar };
+  const enabled = leaveTripsEnabled(config);
+  const enqueue =
+    enabled && config.QUEUE_DRIVER === 'cloudtasks'
+      ? (revision: string, dueAt: string) => getTaskQueue().enqueueLeaveTrip(revision, dueAt)
+      : undefined;
+  return { agentId, places, trips, calendar, enabled, enqueue };
 }
 
 async function weeklyAuditSettingsPorts() {

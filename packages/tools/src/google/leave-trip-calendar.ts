@@ -6,6 +6,7 @@ import {
   isLeaveTripDetailPurpose,
   type LeaveTripCalendarReader,
   type LeaveTripOccurrence,
+  type LeaveTripOption,
   leaveTripOccurrenceRef,
   leaveTripZone,
   normalizeLeaveTripInstant,
@@ -200,7 +201,8 @@ export function leaveTripCalendar(
       const current = await authority(agentId);
       if (!current) return [];
       const signal = AbortSignal.timeout(8_000);
-      const events: LeaveTripOccurrence[] = [];
+      const events: LeaveTripOption[] = [];
+      const { connectionId, selectionRevision } = current.binding;
       for (const { id } of current.choices.slice(0, 10)) {
         const roster = await ownerCalendar(current.account, id, signal);
         if (!roster) continue;
@@ -219,7 +221,8 @@ export function leaveTripCalendar(
         if (!(await ownerCalendar(current.account, id, signal))) continue;
         for (const raw of page.items ?? []) {
           const event = eligibleEvent(raw, id, roster.timeZone, ownerEmail);
-          if (event && Date.parse(event.start) > +now) events.push(event);
+          if (event && Date.parse(event.start) > +now)
+            events.push({ ...event, connectionId, selectionRevision });
         }
       }
       return events.sort((a, b) => a.start.localeCompare(b.start)).slice(0, 40);

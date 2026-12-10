@@ -81,13 +81,10 @@ export default async function SettingsPage() {
       .then((service) => service.view())
       .catch(() => undefined),
   ]);
-  const leaveTrip = leaveTripsEnabled(config)
-    ? await leaveTripSettingsPorts()
-        .then(async ({ trips, agentId }) =>
-          leaveTripSettingsView((await trips.read(agentId)).record),
-        )
-        .catch(() => undefined)
-    : undefined;
+  const leaveEnabled = leaveTripsEnabled(config);
+  const leaveTrip = await leaveTripSettingsPorts()
+    .then(async ({ trips, agentId }) => leaveTripSettingsView((await trips.read(agentId)).record))
+    .catch(() => undefined);
   let mcpConnections: ComponentProps<typeof McpConnectionsPanel>['connections'] | null = null;
   try {
     mcpConnections = await listOwnerMcpConnections();
@@ -158,13 +155,14 @@ export default async function SettingsPage() {
         )}
       </section>
       <SavedPlacesPanel initial={savedPlaces} />
-      {leaveTrip !== undefined ? (
+      {leaveTrip !== undefined && (leaveEnabled || leaveTrip) ? (
         <LeaveTripPanel
           initial={leaveTrip}
+          setupEnabled={leaveEnabled}
           places={savedPlaces?.places ?? []}
           defaultZone={config.ASSISTANT_TIMEZONE}
         />
-      ) : leaveTripsEnabled(config) ? (
+      ) : leaveEnabled ? (
         <p role="alert">Leave time settings could not be loaded.</p>
       ) : null}
       <HomeWeatherForm choice={homeWeather} />

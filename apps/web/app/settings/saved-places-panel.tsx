@@ -14,6 +14,7 @@ const categories = {
   school: 'School',
   work: 'Work',
   venue: 'Regular venue',
+  home: 'Home',
 } as const;
 
 const fieldClass = 'rounded-lg border border-edge bg-surface px-3 py-2';
@@ -187,6 +188,7 @@ export function SavedPlacesPanel({ initial }: { initial?: SavedPlacesSnapshot })
                       setEditor({ ...editor, details: { ...editor.details, category } });
                     }}
                   >
+                    <option value="home">Home</option>
                     <option value="school">School</option>
                     <option value="work">Work</option>
                     <option value="venue">Regular venue</option>
