@@ -194,6 +194,8 @@ Bounded retries and exponential backoff prevent an ordinary failure from churnin
 
 ### Long-running goals
 
+In owner chat, ask for the status of a named goal or mission, or ask to cancel it by its exact saved name or ID. For a mission, use its saved title, or its instruction if untitled, or the Activity ID. If several records match, the reply asks which one. Goal cancellation stops the goal's schedule and queued work. Mission cancellation uses the Activity lifecycle and stops future mission wakes. A session that already exists has its own Activity entry. Saved records remain available for readback.
+
 A goal holds the outcome and automation settings. A schedule launches bounded mission work. Mission context and updates preserve continuity across sessions. A work chat is the natural detailed log; selected mirrored updates go to Notifications. A deadline shapes work without keeping a model invocation open until that deadline.
 
 Owner chat can save a daily or weekly digest with a topic and local clock time. It uses the configured owner time zone and publishes each run in the chat where the schedule was first saved. Equivalent topic and timing settings reuse the same schedule. The confirmation and a fresh digest list show the saved schedule ID, delivery chat and next run. An explicit request to use a different chat surfaces the existing destination. Confirming “Move it here” in that chat updates the same schedule for the next uncommitted run. Cancelling a named digest stops future runs and keeps it visible as cancelled. Deleting it removes it from the digest list and retains a disabled record so retries cannot recreate it. Starting an explicitly requested long-term goal still uses goal approval.
