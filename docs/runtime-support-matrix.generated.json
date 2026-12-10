@@ -5,8 +5,8 @@
     "packages/config/src/index.ts": "a057213eb37848f66217ba2ce5468efa4346d0a1b5143f6f418529e4eb0a66c7",
     "apps/agent/src/deps.ts": "0a4263f12b415b4e5d70d11305886d7c1fe6489f21e3f3d5525ed96a41db4873",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "340e33af2a29e55fd22f19de5e8ab5fa01b7670f02bde2b0755eda6fb8d20d6b",
-    "apps/web/proxy.ts": "f9d6f27d81c13c025b016b33834bf6f62d26c600e888da4b7c6ddbfda1b1896b",
+    "apps/web/lib/server.ts": "5a5e5cf26f41b8d935c2d613a691a1268513de327f6f79778521908d22788669",
+    "apps/web/proxy.ts": "36c26bbfc1d2034cc0c345c9e893b682f2e533ccfed768660d54f7d3e3f12b5b",
     "packages/db/drizzle/meta/_journal.json": "a1dc7f8d4120a475e22c7a9a1a9b9c48c57e223ff9f7c9fd53d2696f020660ae",
     "infra/gcp/release-contracts.json": "a6d18cffee3de2ec41627761d33eb0a8cd699279ae12e979ff1685e023254082"
   },
@@ -75,7 +75,7 @@
     }
   },
   "agentWebSchemaCompatible": true,
-  "webApiRouteCount": 135,
+  "webApiRouteCount": 137,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {
       "methods": ["GET"],
@@ -205,6 +205,10 @@
       "methods": ["POST"],
       "sha256": "e05355b355491e52c60dece42c3d232c5aa5ceb0f06c50e4dcced622313b18da"
     },
+    "apps/web/app/api/mobile/v1/chat/commitment-card/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "cb63e7353e949b17c19cd465faa875ee4b71d8b6de3327be61913b5dc5aae489"
+    },
     "apps/web/app/api/mobile/v1/chat/delivery-notice/route.ts": {
       "methods": ["GET", "POST"],
       "sha256": "8b91d9ec5b71a8bf5ec8b60b0c24c419bf9f5917942ecaf1fc11dcb2351ad292"
@@ -232,6 +236,10 @@
     "apps/web/app/api/mobile/v1/chat/status/route.ts": {
       "methods": ["GET"],
       "sha256": "ede4a4f39d356d1d36761a9bcccaa430c487052b8b48b040fff7b9d1329985ec"
+    },
+    "apps/web/app/api/mobile/v1/chats/[id]/messages/[messageId]/invitation-rsvp/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "bf75b89efe7634920f1c25bd87be72119dbfebb0defa4c72665b8a300614ac3a"
     },
     "apps/web/app/api/mobile/v1/chats/[id]/messages/[messageId]/mail-obligation/route.ts": {
       "methods": ["GET", "POST"],

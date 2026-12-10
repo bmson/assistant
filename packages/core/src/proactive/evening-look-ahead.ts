@@ -333,6 +333,11 @@ export async function runEveningLookAhead(
           id: `evening-commitment:${candidate.id}:${tomorrow}`,
           category: 'commitment',
           urgencyLabel: 'Due tomorrow',
+          commitmentAction: {
+            id: candidate.id,
+            dueAt,
+            expectedUpdatedAt: candidate.updatedAt.toISOString(),
+          },
           title: truncateAtBoundary(candidate.title, 180),
           summary: truncateAtBoundary(candidate.nextAction, 240),
           dueAt,

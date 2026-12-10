@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { emailIngestReadable } from './email-ingest-readiness.js';
+import { completeSenderLines } from './email-provenance-text.js';
 import { type InvitationSignal, invitationProviderSource } from './invitation-signal.js';
 import { ownerLocalDay } from './nudge-policy.js';
 import type { Records } from './records.js';
@@ -17,6 +18,50 @@ export interface InvitationReminder {
   providerMessageId: string;
   deadline: string | null;
   eventDate: string | null;
+  emailReply?: InvitationEmailReplyAnchor;
+}
+
+export interface InvitationEmailReplyAnchor {
+  signalId: string;
+  momentKey: string;
+  threadId: string;
+  providerMessageId: string;
+}
+
+/** Require an instruction from the verified sender in the complete, admitted mail. */
+export function invitationExplicitlyRequestsEmailReply(
+  text: string,
+  provenance: Records['emailIngest']['emailContentProvenance'],
+): boolean {
+  if (!provenance) return false;
+  const lines = completeSenderLines(text, provenance);
+  return lines.some((line) =>
+    /^Please (?:RSVP by replying to this email|reply to this email (?:with|to confirm) your RSVP)(?: by \d{4}-\d{2}-\d{2})?\.?$/iu.test(
+      line,
+    ),
+  );
+}
+
+export function withInvitationEmailReply(
+  reminder: InvitationReminder,
+  signal: InvitationSignal,
+  source: Records['emailIngest'],
+  text: string,
+): InvitationReminder {
+  if (
+    source.admittedSourceKind !== 'message' ||
+    !invitationExplicitlyRequestsEmailReply(text, source.emailContentProvenance)
+  )
+    return reminder;
+  return {
+    ...reminder,
+    emailReply: {
+      signalId: reminder.signalId,
+      momentKey: reminder.momentKey,
+      providerMessageId: reminder.providerMessageId,
+      threadId: signal.threadId,
+    },
+  };
 }
 
 function hash(fields: string[]): string {

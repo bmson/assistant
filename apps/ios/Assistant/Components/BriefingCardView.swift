@@ -5,6 +5,8 @@ import SwiftUI
 /// owner. Older agenda rows without a card zone use the configured owner zone.
 struct BriefingCardView: View {
     let card: MessageResponseCard.BriefingCard
+    private let invitationRsvpMessageId: String?
+    private let openApprovals: (() -> Void)?
 
     @Environment(AppModel.self) private var model: AppModel?
     @State private var isSyncingPhoneCalendars = false
@@ -34,9 +36,12 @@ struct BriefingCardView: View {
 
     private let ownerTimeZoneID: String?
 
-    init(card: MessageResponseCard.BriefingCard, ownerTimeZoneID: String? = nil) {
+    init(card: MessageResponseCard.BriefingCard, ownerTimeZoneID: String? = nil,
+         invitationRsvpMessageId: String? = nil, openApprovals: (() -> Void)? = nil) {
         self.card = card
         self.ownerTimeZoneID = ownerTimeZoneID
+        self.invitationRsvpMessageId = invitationRsvpMessageId
+        self.openApprovals = openApprovals
     }
 
     var body: some View {
@@ -666,8 +671,14 @@ struct BriefingCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let sourceURL = item.sourceURL {
-                Link("Open source message", destination: sourceURL)
-                    .font(.caption)
+                Link(destination: sourceURL) {
+                    Text(item.sourceLabel).font(.caption)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+            }
+            if let messageId = invitationRsvpMessageId, let signalId = item.invitationRsvpSignalId {
+                InvitationRsvpRow(messageId: messageId, signalId: signalId, openApprovals: openApprovals)
             }
         }
         let metadata = Text(item.meta)
@@ -758,5 +769,81 @@ private extension View {
 #else
         self
 #endif
+    }
+}
+
+private struct InvitationRsvpRow: View {
+    @Environment(AppModel.self) private var model: AppModel?
+    let messageId: String
+    let signalId: String
+    let openApprovals: (() -> Void)?
+    @State private var status: InvitationRsvpReadback?
+    @State private var showingChoices = false
+    @State private var busy = false
+    @State private var error = false
+
+    private var statusText: String? {
+        switch status?.status {
+        case "preparing": "Preparing approval…"
+        case "approval_pending": "Awaiting approval"
+        case "not_approved": "Reply was not approved"
+        case "accepted": "Accepted"
+        case "declined": "Declined"
+        case "sent": "Reply submitted. Invitation status is unconfirmed."
+        case "unconfirmed": "Reply status could not be confirmed."
+        case "unavailable": "This invitation is no longer available."
+        default: nil
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if status?.status == "available" {
+                Button("Review RSVP") { showingChoices = true }
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            if let status, status.status != "available" {
+                Text("From \(status.mailbox) to \(status.organizer) · Gmail thread \(status.threadId)")
+                if let choice = status.choice { Text("Choice · \(choice)") }
+                if let approval = status.approval {
+                    Button("Approval \(approval.shortCode) · \(approval.status)") { openApprovals?() }
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                if let receipt = status.receipt { Text("Gmail receipt \(receipt.messageId)") }
+            }
+            if let statusText { Text(statusText) }
+            if error { Text("RSVP status could not be confirmed.") }
+        }
+        .font(.caption)
+        .task(id: busy) {
+            guard !busy else { return }
+            repeat {
+                guard let value = await model?.invitationRsvp(messageId: messageId, signalId: signalId) else { return }
+                status = value
+                guard ["preparing", "approval_pending"].contains(value.status) else { return }
+                do { try await Task.sleep(for: .seconds(2.5)) } catch { return }
+            } while !Task.isCancelled
+        }
+        .confirmationDialog("Review RSVP", isPresented: $showingChoices, titleVisibility: .visible) {
+            Button("Accept") { review("accepted") }
+            Button("Decline") { review("declined") }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            if let status {
+                Text("From \(status.mailbox) to \(status.organizer) · Gmail thread \(status.threadId). The reply requires approval.")
+            }
+        }
+    }
+
+    private func review(_ choice: String) {
+        guard !busy else { return }
+        busy = true
+        error = false
+        Task {
+            defer { busy = false }
+            let saved = await model?.invitationRsvp(messageId: messageId, signalId: signalId, choice: choice)
+            if let saved { status = saved }
+            else { error = true }
+        }
     }
 }

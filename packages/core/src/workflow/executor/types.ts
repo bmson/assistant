@@ -109,6 +109,7 @@ export interface ToolContextLike {
     revision: string;
     current: () => Promise<{ to: string; body: string } | null>;
   };
+  invitationRsvp?: import('@assistant/persistence').InvitationRsvpSendBinding;
   taskId: string;
   /** Current lease token for an executor-bound dispatch. */
   taskLeaseToken?: string | null;
