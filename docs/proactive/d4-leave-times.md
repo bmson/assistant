@@ -26,7 +26,7 @@ as installation-local. Saved places are part of the portable records. A
 compatible Firestore import can restore those places, and the owner must
 confirm a new trip on the destination before a route can be requested.
 
-At schema 0170 the default export still reports incomplete coverage because
+At schema 0177 the default export still reports incomplete coverage because
 `derived_health`, `news_feedback`, `news_profiles`, `payroll_sources`, and
 `weekly_signal_evidence` have no portable representation. Withdrawing the
 trip clears the leave-trip export guard. Use the manifest to verify the

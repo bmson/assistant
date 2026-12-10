@@ -11,6 +11,7 @@ import {
   agents,
   ambientSnapshots,
   commitments,
+  contacts,
   conversations,
   locationPings,
   messages,
@@ -35,13 +36,15 @@ type CommitmentVisibility = 'open' | 'resolvable' | 'closed';
 
 /** Shared owner-visible commitment filter for chat, resolution and closed-loop views. */
 export async function listEligibleOwnerCommitments(
-  db: Db,
+  db: Pick<Db, 'select'>,
   input: {
     agentId: string;
     limit: number;
     visibility: CommitmentVisibility;
     now?: Date;
     dueWindow?: CommitmentDueWindow;
+    personId?: string;
+    commitmentId?: string;
   },
 ) {
   const visibility =
@@ -106,6 +109,8 @@ export async function listEligibleOwnerCommitments(
     .where(
       and(
         eq(commitments.agentId, input.agentId),
+        input.personId === undefined ? undefined : eq(commitments.personContactId, input.personId),
+        input.commitmentId === undefined ? undefined : eq(commitments.id, input.commitmentId),
         visibility,
         input.dueWindow
           ? and(
@@ -121,6 +126,51 @@ export async function listEligibleOwnerCommitments(
     .orderBy(desc(commitments.updatedAt))
     .limit(boundedCommitmentLimit(input.limit));
   return rows.map(({ commitment }) => commitment);
+}
+
+export async function setPostgresCommitmentPerson(
+  db: Db,
+  ownerId: string,
+  commitmentId: string,
+  personId: string | null,
+  expectedPersonId: string | null,
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    await lockPostgresPrivacyObservationFence(tx, ownerId);
+    if (personId !== null) {
+      const [person] = await tx
+        .select({ trust: contacts.trust })
+        .from(contacts)
+        .where(eq(contacts.id, personId))
+        .for('key share')
+        .limit(1);
+      if (!person || person.trust === 'owner') return false;
+    }
+    const [eligible] = await listEligibleOwnerCommitments(tx, {
+      agentId: ownerId,
+      commitmentId,
+      limit: 1,
+      visibility: 'resolvable',
+    });
+    if (!eligible) return false;
+    if (eligible.personContactId === personId) return true;
+    const updated = await tx
+      .update(commitments)
+      .set({ personContactId: personId })
+      .where(
+        and(
+          eq(commitments.agentId, ownerId),
+          eq(commitments.id, commitmentId),
+          inArray(commitments.status, ['open', 'snoozed', 'stale']),
+          isNull(commitments.resolvedAt),
+          expectedPersonId === null
+            ? isNull(commitments.personContactId)
+            : eq(commitments.personContactId, expectedPersonId),
+        ),
+      )
+      .returning({ id: commitments.id });
+    return updated.length === 1;
+  });
 }
 
 export async function readPostgresHomeWeather(db: Pick<Db, 'select'>, agentId: string) {
@@ -200,10 +250,11 @@ export function createPostgresOwnerContextRepository(db: Db): OwnerContextReposi
       return row ?? null;
     },
 
-    async listOpenCommitments({ agentId, now, limit, dueWindow }) {
+    async listOpenCommitments({ agentId, now, limit, dueWindow, personId }) {
       return listEligibleOwnerCommitments(db, {
         agentId,
         now,
+        personId,
         limit: boundedOpenCommitmentLimit(limit),
         visibility: 'open',
         dueWindow,

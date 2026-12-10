@@ -38,8 +38,10 @@ const pinnedPredecessors = new Map([
   [167, 'fd764e4e05798b7de39988924d5a5d0106cff849'],
   [168, '84e1f93e0cc23f8f82a547e4a5d110dd5a172285'],
   [169, '02a164b4c029dafba73599d29e7dc19cdb985e86'],
+  [177, '6a07df4987fb4e3f98be3f2f506e174d72f5ed35'],
   [170, '8993f59aa2149495ccf4d738c91a9fc3fa23f66e'],
 ]);
+const predecessorSchema = candidateSchema === 177 ? 170 : candidateSchema - 1;
 const publicPredecessor = pinnedPredecessors.get(candidateSchema);
 assert.ok(publicPredecessor);
 const predecessorImage = process.env.H2_PREDECESSOR_IMAGE ?? '';
@@ -619,6 +621,7 @@ try {
       [167, 'ad5c1f19be44eb5b16156ae181be4a4cdb6cd0cca3344b270105d00618ba2f3a'],
       [168, '4b2c0ac68eec288873da170ec8fea48ce94367823e4d03b16e8a3f4eaadccd15'],
       [169, 'b76ccf5ad4a077ebb41d656688be13ddf9341ec45da3d4980913eee723efe1ec'],
+      [177, '2db9e0894262a1e358e15d049a0b105b072d73f481eec51b30d03d2a5d2cca11'],
       [170, '856ccb494da765438de3b8f9a79efad65ef6fb05657fb99414d51a8829d2074b'],
     ]).get(candidateSchema),
   );
@@ -626,7 +629,7 @@ try {
   databaseCreated = true;
   await superDb.$client.unsafe(`comment on database "${dbName}" is '${marker}'`);
   await migrate('predecessor', predecessorImage, predecessorSource);
-  assert.deepEqual([...(await ledger())], expected.slice(0, candidateSchema));
+  assert.deepEqual([...(await ledger())], expected.slice(0, predecessorSchema + 1));
   if (candidateSchema === 165) {
     assert.equal(Number((await pgSql('select count(*) from derived_health'))[0]?.count), 0);
     assert.equal(
@@ -689,8 +692,8 @@ try {
       );
   }
   const baseline = [...(await prior())];
-  await output(`postgres-0${candidateSchema - 1}-populated.json`, {
-    ledger: expected.slice(0, candidateSchema),
+  await output(`postgres-0${predecessorSchema}-populated.json`, {
+    ledger: expected.slice(0, predecessorSchema + 1),
     baseline,
     predecessorMode,
   });
@@ -725,7 +728,7 @@ try {
     assert.deepEqual([...(await prior())], baseline);
     if (payrollBaseline) assert.deepEqual([...(await payrollRows())], [...payrollBaseline]);
     await output('postgres-ledger-repeat.json', {
-      counts: [candidateSchema, candidateSchema + 1, candidateSchema + 1],
+      counts: [predecessorSchema + 1, candidateSchema + 1, candidateSchema + 1],
       ledger: expected,
       priorRecordsPreserved: true,
       prior: baseline,

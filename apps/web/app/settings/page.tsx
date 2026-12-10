@@ -33,6 +33,7 @@ import { McpConnectionsPanel } from './mcp-connections';
 import { MobileTokenPanel } from './mobile-token';
 import { NewsPanel } from './news-panel';
 import { SavedPlacesPanel } from './saved-places-panel';
+import { SleepWindowForm } from './sleep-window-form';
 import { StandingApprovals } from './standing-approvals';
 import { WeeklyAuditControls } from './weekly-audit-controls';
 
@@ -188,6 +189,13 @@ export default async function SettingsPage() {
           </form>
         </section>
       ) : null}
+      <SleepWindowForm
+        start={settings.notificationPrefs.sleepStart}
+        end={settings.notificationPrefs.sleepEnd}
+        windDown={settings.notificationPrefs.windDownEnabled}
+        shortNight={settings.notificationPrefs.shortNightEnabled}
+        timezone={settings.agent.timezone}
+      />
       <StandingApprovals policies={standingPolicies} />
     </PageShell>
   );

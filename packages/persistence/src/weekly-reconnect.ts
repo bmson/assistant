@@ -16,6 +16,7 @@ const suggestion = z.object({
   elapsedDays: z.number().int().nonnegative(),
   reconnectEveryDays: z.number().int().positive(),
   sourceRef: z.string().min(1),
+  sourceKind: z.enum(['email', 'calendar', 'message']).optional(),
   occurredAt: instant,
   status: z.enum(['pending', 'accepted', 'snoozed', 'never']),
   version: z.number().int().nonnegative(),
@@ -33,8 +34,8 @@ export const weeklyReconnectState = z.object({
       asOf: instant,
       coverage: z.object({
         email: z.enum(['outside_permission', 'unavailable', 'observed_only']),
-        calendar: z.literal('outside_permission'),
-        message: z.literal('outside_permission'),
+        calendar: z.enum(['outside_permission', 'unavailable', 'observed_only']),
+        message: z.enum(['outside_permission', 'unavailable', 'observed_only']),
       }),
       suggestions: z.array(suggestion).max(3),
     })
@@ -135,6 +136,7 @@ export function buildReconnectBatch(
               elapsedDays: person.elapsedDays,
               reconnectEveryDays: person.reconnectEveryDays,
               sourceRef: observed.sourceRef,
+              ...(observed.sourceKind !== 'email' ? { sourceKind: observed.sourceKind } : {}),
               occurredAt: observed.occurredAt,
               status: 'pending',
               version: 0,
@@ -202,7 +204,8 @@ function stillGrounded(
 ) {
   const person = people.get(suggestion.personId);
   return person?.evidence === 'observed' &&
-    person.lastObservedContact?.sourceRef === suggestion.sourceRef &&
+    person.lastObservedContact?.sourceKind === (suggestion.sourceKind ?? 'email') &&
+    person.lastObservedContact.sourceRef === suggestion.sourceRef &&
     person.lastObservedContact.occurredAt === suggestion.occurredAt &&
     person.reconnectEveryDays === suggestion.reconnectEveryDays
     ? person

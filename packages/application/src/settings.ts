@@ -14,7 +14,7 @@ import {
 import type { ApprovalPolicyRepository } from '@assistant/persistence';
 import { createSettingsFacade, type SettingsPersistence } from './settings-port.js';
 
-export type { NotificationPrefsView, SettingsOverview } from './settings-port.js';
+export type { NotificationPrefsView, SettingsOverview, SleepWindowInput } from './settings-port.js';
 export {
   createSettingsFacade,
   parseDailyAlertCap,

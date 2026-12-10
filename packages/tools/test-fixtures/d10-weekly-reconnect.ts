@@ -1,16 +1,25 @@
 import {
   agents,
+  contacts,
   createDb,
+  createPostgresProfilePeopleReadRepository,
   createPostgresRelationshipCadenceRepository,
+  googleCalendarConnections,
+  googleHouseholdCalendarChoices,
   messages,
   notificationOutbox,
+  postgresContactFieldImport,
   tasks,
 } from '@assistant/db';
 import {
   createFirestoreRelationshipCadenceRepository,
   createInstallationStore,
+  FirestoreProfilePeopleCommandRepository,
+  FirestoreProfilePeopleReadRepository,
 } from '@assistant/firestore';
 import {
+  type ContactFieldImport,
+  type GoogleCalendarConnectionState,
   readWeeklyReconnectState,
   type WeeklyReconnectRepository,
   type WeeklyReconnectState,
@@ -37,13 +46,80 @@ export async function createWeeklyReconnectFixture(driver: 'postgres' | 'firesto
     if (db) await db.update(agents).set(values).where(eq(agents.id, agentId));
     if (store) await store.doc('agents', agentId).update(values);
   }
+  async function writeCalendar(value: GoogleCalendarConnectionState | null) {
+    const { household, ...connection } = value ?? { household: undefined, connection: null };
+    const settings =
+      household && connection.connection
+        ? {
+            ...household,
+            connectionId: connection.connection.id,
+          }
+        : null;
+    if (db) {
+      if (!value) {
+        await db
+          .delete(googleHouseholdCalendarChoices)
+          .where(eq(googleHouseholdCalendarChoices.agentId, agentId));
+        await db
+          .delete(googleCalendarConnections)
+          .where(eq(googleCalendarConnections.agentId, agentId));
+      } else {
+        await db
+          .insert(googleCalendarConnections)
+          .values({ agentId, state: connection })
+          .onConflictDoUpdate({
+            target: googleCalendarConnections.agentId,
+            set: { state: connection },
+          });
+        if (settings)
+          await db
+            .insert(googleHouseholdCalendarChoices)
+            .values({ agentId, settings })
+            .onConflictDoUpdate({
+              target: googleHouseholdCalendarChoices.agentId,
+              set: { settings },
+            });
+      }
+    }
+    if (store) {
+      const ref = store.doc('googleCalendarConnections', agentId);
+      if (value) await ref.set({ agentId, state: connection });
+      else await ref.delete();
+      const choiceRef = store.doc('googleHouseholdCalendarChoices', agentId);
+      if (settings) await choiceRef.set({ agentId, settings });
+      else await choiceRef.delete();
+    }
+  }
   return {
     agentId,
     installationId: fixture.installationId,
     people: fixture.people,
     admitMail: fixture.admitMail,
     updateEmails: fixture.updateEmails,
+    async renamePerson(personId: string, name: string) {
+      if (db) await db.update(contacts).set({ name }).where(eq(contacts.id, personId));
+      if (store) await store.doc('contacts', personId).update({ name });
+    },
     write,
+    async importField(input: ContactFieldImport) {
+      if (store)
+        return new FirestoreProfilePeopleCommandRepository(store, agentId).importContactField(
+          input,
+        );
+      if (db) return postgresContactFieldImport(db, agentId, input);
+      throw new Error('Missing disposable People store');
+    },
+    async contact(personId: string) {
+      if (store)
+        return new FirestoreProfilePeopleReadRepository(store, agentId).getContact(personId);
+      if (db) return createPostgresProfilePeopleReadRepository(db, agentId).getContact(personId);
+      throw new Error('Missing disposable People store');
+    },
+    async setPhones(personId: string, phones: string[]) {
+      if (store) await store.doc('contacts', personId).update({ phones });
+      if (db) await db.update(contacts).set({ phones }).where(eq(contacts.id, personId));
+    },
+    writeCalendar,
     async persisted() {
       const value = store
         ? (await store.doc('agents', agentId).get()).get('weeklyReconnect')

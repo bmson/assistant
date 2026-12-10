@@ -5,9 +5,17 @@ import {
   type CadenceContact,
   type CadenceMail,
   cadenceAuthorizedSenders,
+  cadenceEncounters,
   cadenceMailFields,
   cadencePreference,
   cadenceSenderIsConfirmed,
+  cadenceTextReceipts,
+  confirmEncounterOption,
+  decideContactTextReceipt,
+  type EncounterRepository,
+  encounterOptions,
+  encounterRevision,
+  encounterView,
   personCadenceSettings,
   type Records,
   type RelationshipCadenceRepository,
@@ -16,13 +24,19 @@ import {
   reconnectOccurrenceIsCurrent,
   reconnectWeek,
   relationshipCadencePreference,
+  type SyntheticTextReceiptSource,
   sameCadencePreference,
+  savedEncounter,
+  type TextReceiptRepository,
+  textReceiptView,
   updateWeeklyReconnect,
   type WeeklyReconnectRepository,
   weeklyReconnectNeedsEvidence,
   weeklyReconnectView,
+  withdrawRelationshipEncounter,
 } from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
+import { readFirestoreEncounterCalendar } from './google-calendar-connections.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
 
@@ -30,7 +44,12 @@ export function createFirestoreRelationshipCadenceRepository(
   store: InstallationStore,
   agentId: string,
   directMailEnabled: boolean,
-): RelationshipCadenceRepository & WeeklyReconnectRepository {
+  calendarEvidenceEnabled = false,
+  textSource: SyntheticTextReceiptSource | null = null,
+): RelationshipCadenceRepository &
+  WeeklyReconnectRepository &
+  EncounterRepository &
+  TextReceiptRepository {
   async function loadOwner(tx: Transaction) {
     const rows = await tx.get(store.collection('agents').limit(2));
     const owner = rows.docs[0];
@@ -79,6 +98,9 @@ export function createFirestoreRelationshipCadenceRepository(
           'identityAuthority',
           'emails',
           'relationshipCadence',
+          ...(textSource ? ['phones', 'phoneImportReceipts'] : []),
+          'relationshipTextReceipt',
+          'relationshipEncounter',
         )
         .limit(CADENCE_PERSON_LIMIT + 1),
     );
@@ -87,6 +109,15 @@ export function createFirestoreRelationshipCadenceRepository(
       const row = contact(snapshot);
       return row ? [row] : [];
     });
+  }
+
+  async function calendarState(tx: Transaction) {
+    if (!calendarEvidenceEnabled) return null;
+    try {
+      return await readFirestoreEncounterCalendar(tx, store, agentId);
+    } catch {
+      return null;
+    }
   }
 
   async function readCadence(
@@ -127,15 +158,43 @@ export function createFirestoreRelationshipCadenceRepository(
       timeZone: owner.timeZone,
       contacts,
       mail,
+      texts: cadenceTextReceipts(contacts, agentId, textSource, asOf),
+      encounters: cadenceEncounters(
+        contacts,
+        contacts.some(
+          (person) =>
+            person.relationshipCadence && person.relationshipEncounter?.withdrawnAt === null,
+        )
+          ? await calendarState(tx)
+          : null,
+        agentId,
+        asOf,
+      ),
       asOf,
     });
   }
 
   return {
-    async getPersonSettings(personId) {
+    async getPersonSettings(personId, now = new Date()) {
       return store.db.runTransaction(async (tx) => {
         const owner = await loadOwner(tx);
-        return personCadenceSettings(personId, owner.mailbox, await loadContacts(tx));
+        const people = await loadContacts(tx);
+        const settings = personCadenceSettings(personId, owner.mailbox, people);
+        const person = people.find((row) => row.id === personId);
+        if (!settings || !person) return settings;
+        const source =
+          person.relationshipEncounter && !person.relationshipEncounter.withdrawnAt
+            ? await calendarState(tx)
+            : null;
+        const encounter = person.relationshipEncounter
+          ? encounterView(person, people, source, agentId, now)
+          : null;
+        const textReceipt = textReceiptView(person, people, agentId, textSource, now);
+        return {
+          ...settings,
+          ...(encounter ? { encounter } : {}),
+          ...(textReceipt ? { textReceipt } : {}),
+        };
       });
     },
     read(asOf) {
@@ -206,6 +265,68 @@ export function createFirestoreRelationshipCadenceRepository(
         );
         tx.update(owner.ref, { weeklyReconnect: { ...state, batch } });
         return batch.suggestions.length ? 'saved' : 'quiet';
+      });
+    },
+    previewEncounter(event, now) {
+      return store.db.runTransaction(async (tx) => {
+        await loadOwner(tx);
+        return encounterOptions(event, await loadContacts(tx), now);
+      });
+    },
+    confirmEncounter(event, personId, review, now) {
+      return store.db.runTransaction(async (tx) => {
+        await loadOwner(tx);
+        const ref = store.doc('contacts', personId);
+        const person = contact(await tx.get(ref));
+        if (!person) return false;
+        const value = confirmEncounterOption(
+          event,
+          person,
+          await loadContacts(tx),
+          review,
+          await calendarState(tx),
+          agentId,
+          now,
+        );
+        if (!value) return false;
+        tx.update(ref, encodeRecord({ relationshipEncounter: value, updatedAt: store.now() }));
+        return true;
+      });
+    },
+    withdrawEncounter(personId, revision, now) {
+      return store.db.runTransaction(async (tx) => {
+        await loadOwner(tx);
+        const ref = store.doc('contacts', personId);
+        const person = contact(await tx.get(ref));
+        const saved = person && savedEncounter(person);
+        if (!saved || encounterRevision(saved) !== revision) return false;
+        const value = withdrawRelationshipEncounter(saved, now);
+        tx.update(ref, encodeRecord({ relationshipEncounter: value, updatedAt: store.now() }));
+        return true;
+      });
+    },
+    decideTextReceipt(personId, command, now) {
+      return store.db.runTransaction(async (tx) => {
+        await loadOwner(tx);
+        const ref = store.doc('contacts', personId);
+        const person = contact(await tx.get(ref));
+        if (!person || person.trust === 'owner') return null;
+        const directory = command.action === 'withdraw' ? [] : await loadContacts(tx);
+        const decision = decideContactTextReceipt(
+          person,
+          directory,
+          agentId,
+          textSource,
+          command,
+          now,
+        );
+        if (decision.outcome === 'conflict') return null;
+        if (decision.outcome === 'unchanged') return decision.state.revision;
+        tx.update(
+          ref,
+          encodeRecord({ relationshipTextReceipt: decision.state, updatedAt: store.now() }),
+        );
+        return decision.state.revision;
       });
     },
     async savePreference(personId, input, previous) {

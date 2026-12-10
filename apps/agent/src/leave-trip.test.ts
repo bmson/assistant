@@ -88,6 +88,7 @@ async function fixture(driver: 'postgres' | 'firestore') {
         connection: createFirestoreGoogleCalendarConnectionRepository(store),
         pulse: new FirestorePulseRepository(store),
       }),
+      settings: new FirestoreSettingsRepository(store, agentId),
       outbox: new FirestoreNotificationOutboxRepository(store, agentId),
       readOutbox: async () =>
         (await store.collection('notificationOutbox').get()).docs.map((doc) => doc.data()),
@@ -130,6 +131,7 @@ async function fixture(driver: 'postgres' | 'firestore') {
       connection: createPostgresGoogleCalendarConnectionRepository(db),
       pulse: createPostgresPulseAdmissionRepository(db),
     }),
+    settings: createPostgresSettingsRepository(db),
     outbox: createPostgresNotificationOutboxRepository(db),
     readOutbox: () =>
       db.select().from(notificationOutbox).where(eq(notificationOutbox.agentId, agentId)),
@@ -374,6 +376,11 @@ describe.each([
           devices: { listActive: async () => listedDevices, invalidate: async () => {} },
           notificationOutbox: state.outbox satisfies NotificationOutboxRepository,
           owner: ownerRecord,
+          admitAmbientSleepWindow: async (id, now) => {
+            const agent = await ownerRecord();
+            if (id !== agent.id) throw new Error('Push outbox owner changed');
+            return state.policy.evaluate(agent, { urgency: 'ambient', sleepWindowOnly: true, now });
+          },
           admitLeaveTrip: leaveTripPushAdmission(ownerRecord, state.policy, trips, provider.read),
         };
         const notify = vi.fn((input: Parameters<typeof notifyOwnerByPush>[1]) =>
@@ -740,6 +747,51 @@ describe.each([
             new Date('2026-12-02T22:39:00Z'),
           ),
         ).toBeNull();
+        // A saved sleep window holds a grant-bound push after an earlier delivery was admitted.
+        const sleepDevice = { token: 'synthetic-sleep-device', environment: 'sandbox' as const };
+        listedDevices.push(sleepDevice);
+        const sleepDeviceKey = pushDeviceKey(sleepDevice.token);
+        expect(
+          await state.settings.updateSleepWindow(agentId, {
+            sleepStartMin: 15 * 60 + 30,
+            sleepEndMin: 7 * 60,
+          }),
+        ).toBe(true);
+        await state.outbox.prepare({
+          agentId,
+          deliveryKey: key,
+          adapter: 'push',
+          legKey: `push:${sleepDeviceKey}`,
+          destination: { deviceKey: sleepDeviceKey, environment: sleepDevice.environment },
+          payload: {
+            purpose: 'leave-by',
+            urgency: 'ambient',
+            title: 'Assistant',
+            body: 'Synthetic sleep-window retry',
+            category: 'ASSISTANT_UPDATE',
+          },
+          now: new Date(),
+        });
+        await drainPushNotificationOutbox(push);
+        expect(transport).toHaveBeenCalledTimes(2);
+        expect(await state.readOutbox()).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              deliveryKey: key,
+              legKey: `push:${sleepDeviceKey}`,
+              status: 'skipped',
+              result: expect.objectContaining({ reason: 'sleep-window' }),
+            }),
+          ]),
+        );
+        expect(await trip(trips, agentId)).toEqual(publication);
+        expect(
+          await state.settings.updateSleepWindow(agentId, {
+            sleepStartMin: null,
+            sleepEndMin: null,
+          }),
+        ).toBe(true);
+
         const revokedDevice = { token: 'synthetic-new-device', environment: 'sandbox' as const };
         listedDevices.push(revokedDevice);
         const deviceKey = pushDeviceKey(revokedDevice.token);

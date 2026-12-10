@@ -45,6 +45,10 @@ import {
   type PersonGroup,
   turningAge,
 } from './people-presentation.js';
+import {
+  type FamilyRelationshipReviewKey,
+  familyRelationshipReviewKey,
+} from './people-relationship-review.js';
 import { getPersonProfile, type MemorySnapshot, type PersonProfile } from './profile/queries.js';
 
 export type {
@@ -139,6 +143,7 @@ export interface PersonRelation {
   reviewStatus: 'unreviewed' | 'confirmed' | 'rejected';
   assertionTiming?: 'unspecified' | 'present' | 'past';
   sourceMemoryId?: string;
+  familyReview?: FamilyRelationshipReviewKey;
 }
 
 /** A connection to something that is not a person — a place, employer, event. */
@@ -344,12 +349,15 @@ export async function getPersonDossier(
     const otherLabel = edge.other.label;
 
     if (edge.other.kind === 'person') {
+      const otherContactId = contactIdFromCanonicalKey(edge.other.canonicalKey);
+      const familyReview = familyRelationshipReviewKey(edge, otherContactId);
       relations.push({
         id: edge.id,
         sentence: presentation.sentence,
         label: presentation.label,
         otherLabel,
-        otherContactId: contactIdFromCanonicalKey(edge.other.canonicalKey),
+        otherContactId,
+        ...(familyReview ? { familyReview } : {}),
         otherEntityId: edge.other.id,
         validFrom: edge.validFrom,
         validUntil: edge.validUntil,

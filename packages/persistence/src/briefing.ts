@@ -73,6 +73,7 @@ export interface BriefingRepository {
     slot: InvitationReminderSlot,
     now: Date,
   ): Promise<InvitationReminder[]>;
+  shortNightEnabled?(agentId: string): Promise<boolean>;
   deliveries(agentId: string, now: Date, timeZone: string): Promise<BriefingDelivery[]>;
   eveningDeliveries?(agentId: string, now: Date, date: string): Promise<BriefingDelivery[]>;
   inputs(

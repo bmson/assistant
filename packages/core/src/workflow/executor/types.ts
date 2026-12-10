@@ -42,6 +42,8 @@ import type { HouseholdHandoffReader } from '../household-conflict.js';
 import type { OutdoorCalendarReader, OutdoorVenueDependencies } from '../outdoor-event-weather.js';
 import type { OwnerIntent } from '../owner-intent.js';
 import type { RepairRepositoryReader } from '../self-repair.js';
+import type { ShortNightBriefingSource } from '../short-night-briefing.js';
+import type { WakeBriefAuthorization } from '../wake-brief-authorization.js';
 
 /** Structural port implemented by @assistant/tools' ToolDispatcher — keeps core free of a package cycle. */
 export interface DispatcherPort {
@@ -196,6 +198,8 @@ export interface ExecutorDeps {
    * then has no calendar section.
    */
   newsBriefingReader?: NewsBriefingReader;
+  isWakeBriefAuthorized?: WakeBriefAuthorization;
+  shortNightSource?: ShortNightBriefingSource;
   calendarReader?: BriefingCalendarReader;
   thanksgivingPackSources?: ThanksgivingPackSources;
   weeklySignalRuntime?: import('../../proactive/weekly-signal-collection.js').WeeklySignalRuntime;
