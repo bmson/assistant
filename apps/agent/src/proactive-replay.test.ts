@@ -1202,6 +1202,16 @@ describe('frozen proactive replay', () => {
 
           const shipmentPushes: string[] = [];
           const apns = capturePush(shipmentPushes);
+          const admitAmbientSleepWindow = async (id: string, now: Date) => {
+            if (id !== owner.id || !persistence.nudgePolicy) {
+              throw new Error('Missing owner notification policy for the replay');
+            }
+            return persistence.nudgePolicy.evaluate(owner, {
+              urgency: 'ambient',
+              sleepWindowOnly: true,
+              now,
+            });
+          };
           const notifyBriefing: NonNullable<
             Parameters<typeof runBriefing>[0]['notifyOwner']
           > = async (input) => {
@@ -1214,6 +1224,7 @@ describe('frozen proactive replay', () => {
                   listActive: async () => [{ token: 'fictional-device', environment: 'sandbox' }],
                   invalidate: async () => {},
                 },
+                admitAmbientSleepWindow,
                 notificationOutbox: persistence.notificationOutbox,
               },
               input,
@@ -1730,6 +1741,7 @@ describe('frozen proactive replay', () => {
                         ],
                         invalidate: async () => {},
                       },
+                      admitAmbientSleepWindow,
                       notificationOutbox: persistence.notificationOutbox,
                     },
                     input,
@@ -1888,6 +1900,7 @@ describe('frozen proactive replay', () => {
                         ],
                         invalidate: async () => {},
                       },
+                      admitAmbientSleepWindow,
                       notificationOutbox: persistence.notificationOutbox,
                     },
                     input,

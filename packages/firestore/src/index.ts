@@ -170,6 +170,7 @@ export {
   firestorePulseDeliveryClaims,
   firestorePulsePhoneHoldClaims,
 } from './proactive-health.js';
+export * from './proactive-publishing-costs.js';
 export { FirestoreProfileOverviewRepository } from './profile-full-overview.js';
 export { FirestoreProfileLibraryRepository } from './profile-library.js';
 export { createFirestoreProfileMemoryCommandPersistence } from './profile-memory-commands.js';
