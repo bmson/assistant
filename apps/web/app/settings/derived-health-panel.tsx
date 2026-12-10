@@ -1,7 +1,7 @@
 'use client';
 
 import type { DailyHealthSummary } from '@assistant/persistence';
-import { useEffect, useState, useTransition } from 'react';
+import { useCallback, useEffect, useRef, useState, useTransition } from 'react';
 import { btn, Card, SectionHeading } from '@/lib/ui';
 
 const route = '/api/mobile/v1/derived-health';
@@ -13,13 +13,15 @@ type Sharing = {
   briefingEnabled?: boolean;
   operationId: string | null;
   revision: string | null;
-  latest: { date: string; summary: DailyHealthSummary } | null;
 };
 type Readback = {
   ownerId: string;
   scope: string;
   revision: string | null;
   kinds: Sharing[];
+};
+type PrivateReadback = Omit<Readback, 'kinds'> & {
+  kinds: Array<Sharing & { latest: { date: string; summary: DailyHealthSummary } | null }>;
   suggestLighterDay?: true;
 };
 
@@ -37,7 +39,7 @@ function summaryText(summary: DailyHealthSummary) {
 }
 
 async function readSharing(): Promise<Readback> {
-  const response = await fetch(route, { cache: 'no-store' });
+  const response = await fetch(`${route}?view=controls`, { cache: 'no-store' });
   if (!response.ok) throw new Error('Health sharing unavailable');
   return response.json();
 }
@@ -46,6 +48,25 @@ export function DerivedHealthPanel() {
   const [sharing, setSharing] = useState<Readback | null>(null);
   const [status, setStatus] = useState('Checking sharing settings…');
   const [pending, startTransition] = useTransition();
+  const [privateRead, setPrivateRead] = useState<PrivateReadback | null>(null);
+  const privateRequest = useRef<AbortController | null>(null);
+
+  const hideSummaries = useCallback(() => {
+    privateRequest.current?.abort();
+    privateRequest.current = null;
+    setPrivateRead(null);
+  }, []);
+
+  useEffect(() => {
+    const hideWhenBackgrounded = () => {
+      if (document.visibilityState === 'hidden') hideSummaries();
+    };
+    document.addEventListener('visibilitychange', hideWhenBackgrounded);
+    return () => {
+      document.removeEventListener('visibilitychange', hideWhenBackgrounded);
+      privateRequest.current?.abort();
+    };
+  }, [hideSummaries]);
 
   useEffect(() => {
     let active = true;
@@ -65,6 +86,7 @@ export function DerivedHealthPanel() {
 
   function change(kind: Kind, enabled: boolean, briefingEnabled?: boolean) {
     if (!sharing || pending) return;
+    hideSummaries();
     startTransition(async () => {
       setStatus('');
       const operationId = crypto.randomUUID();
@@ -103,6 +125,34 @@ export function DerivedHealthPanel() {
     });
   }
 
+  function showSummaries() {
+    if (!sharing || pending) return;
+    hideSummaries();
+    const request = new AbortController();
+    privateRequest.current = request;
+    startTransition(async () => {
+      setStatus('');
+      try {
+        const response = await fetch(route, { cache: 'no-store', signal: request.signal });
+        if (!response.ok) throw new Error('Health summaries unavailable');
+        const fresh: PrivateReadback = await response.json();
+        if (request.signal.aborted) return;
+        if (
+          fresh.ownerId !== sharing.ownerId ||
+          fresh.scope !== sharing.scope ||
+          fresh.revision !== sharing.revision
+        ) {
+          setSharing(null);
+          setStatus('Sharing changed. Reload Settings to check the current permission.');
+          return;
+        }
+        setPrivateRead(fresh);
+      } catch {
+        if (!request.signal.aborted) setStatus('Health summaries are unavailable.');
+      }
+    });
+  }
+
   return (
     <section className="grid gap-4">
       <SectionHeading title="Health summary sharing" />
@@ -117,13 +167,7 @@ export function DerivedHealthPanel() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <p>{labels[item.kind]}</p>
-                  <p className="text-sm text-muted">
-                    {!item.enabled
-                      ? 'Off'
-                      : item.latest
-                        ? `${summaryText(item.latest.summary)} · ${item.latest.date}`
-                        : 'On · No summary available'}
-                  </p>
+                  <p className="text-sm text-muted">{item.enabled ? 'Sharing enabled' : 'Off'}</p>
                 </div>
                 <button
                   type="button"
@@ -152,8 +196,34 @@ export function DerivedHealthPanel() {
               ) : null}
             </div>
           ))}
-          {sharing?.suggestLighterDay ? (
-            <p className="text-sm text-muted">Consider moving one flexible item to another day.</p>
+          {sharing?.kinds.some((item) => item.enabled) ? (
+            <button
+              type="button"
+              className={btn.outline}
+              disabled={pending}
+              onClick={privateRead ? hideSummaries : showSummaries}
+            >
+              {privateRead ? 'Hide health summaries' : 'View health summaries'}
+            </button>
+          ) : null}
+          {privateRead ? (
+            <div className="grid gap-2">
+              {privateRead.kinds
+                .filter(({ enabled }) => enabled)
+                .map(({ kind, latest }) => (
+                  <p key={kind} className="text-sm text-muted">
+                    {labels[kind]} ·{' '}
+                    {latest
+                      ? `${summaryText(latest.summary)} · ${latest.date}`
+                      : 'No summary available'}
+                  </p>
+                ))}
+              {privateRead.suggestLighterDay ? (
+                <p className="text-sm text-muted">
+                  Consider moving one flexible item to another day.
+                </p>
+              ) : null}
+            </div>
           ) : null}
           <p className="text-sm text-muted" role="status">
             {status}

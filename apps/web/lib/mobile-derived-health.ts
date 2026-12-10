@@ -76,12 +76,21 @@ export async function handleDerivedHealth(request: Request) {
       };
     };
     if (request.method === 'GET') {
+      const controlsOnly = new URL(request.url).searchParams.get('view') === 'controls';
       const value = await repository.transact(
         owner.ownerId,
-        (state, generation, shortNightEnabled) => ({
-          result: readDerivedHealth(state, context(generation), shortNightEnabled),
-        }),
-        { readShortNightPreference: true },
+        (state, generation, shortNightEnabled) => {
+          const read = readDerivedHealth(state, context(generation), shortNightEnabled);
+          if (!controlsOnly) return { result: read };
+          const { suggestLighterDay: _suggestion, kinds, ...identity } = read;
+          return {
+            result: {
+              ...identity,
+              kinds: kinds.map(({ latest: _latest, ...kind }) => kind),
+            },
+          };
+        },
+        controlsOnly ? undefined : { readShortNightPreference: true },
       );
       return response(200, value);
     }
