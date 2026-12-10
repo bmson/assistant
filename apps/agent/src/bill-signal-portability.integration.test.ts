@@ -57,7 +57,9 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         databaseUrl: source.databaseUrl,
         target,
       });
-      expect(bundle.manifest.coverage.complete).toBe(true);
+      expect(bundle.manifest.coverage.complete, JSON.stringify(bundle.manifest.coverage)).toBe(
+        true,
+      );
       expect(bundle.manifest.tables.signals.count).toBe(2);
       const wrongOwner = bundle.records.map((row) =>
         row.table === 'signals' && row.id === payment.id

@@ -13,7 +13,6 @@ import { getAgent } from '@assistant/core/chat';
 import {
   agents,
   conversations,
-  createDb,
   createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
   createPostgresNotificationOutboxRepository,
@@ -74,6 +73,8 @@ import {
   createBasic5AuthCookie,
 } from './basic5-browser-acceptance-support.js';
 
+import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+
 const ownerEmail = 'h3-fixture@example.test';
 const hour = 3_600_000;
 const retainedMeeting = 'Synthetic consultation';
@@ -95,6 +96,8 @@ async function dismissInChat(input: {
   momentId: string;
   messageId: string;
   storeId: string | undefined;
+  databaseUrl?: string;
+  targetToken?: string;
   readStatus: () => Promise<unknown>;
   settleBriefingCost: () => Promise<void>;
   commitment: { momentId: string; messageId: string; cardId: string };
@@ -137,8 +140,8 @@ async function dismissInChat(input: {
       env: {
         ...basic5IsolatedWebEnvironment({
           source: process.env,
-          databaseUrl: process.env.DATABASE_URL ?? '',
-          targetToken: process.env.ASSISTANT_TEST_TARGET_TOKEN ?? '',
+          databaseUrl: input.databaseUrl ?? process.env.DATABASE_URL ?? '',
+          targetToken: input.targetToken ?? process.env.ASSISTANT_TEST_TARGET_TOKEN ?? '',
           ownerEmail,
           ownerName: 'Synthetic owner',
           authSecret: secret,
@@ -381,7 +384,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
         testDatabaseUrl: process.env.TEST_DATABASE_URL,
         token: process.env.ASSISTANT_TEST_TARGET_TOKEN,
       });
-    const db = isFirestore ? undefined : createDb(required(process.env.DATABASE_URL));
+    const isolated = isFirestore ? undefined : await createIsolatedTestDatabase();
+    const db = isolated?.db;
     const store = storeId
       ? createInstallationStore({ projectId: 'demo-assistant-test', installationId: storeId })
       : undefined;
@@ -1097,6 +1101,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
         await dismissInChat({
           owner,
           storeId,
+          databaseUrl: isolated?.databaseUrl,
+          targetToken: isolated?.token,
           conversationId: notice.conversationId,
           suggestionId: selected,
           momentId: notice.momentId,
@@ -1142,7 +1148,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         if (sqlOwner)
           await db.update(agents).set({ timezone: sqlOwner.timezone }).where(eq(agents.id, owner));
         await db.delete(agents).where(eq(agents.id, foreign));
-        await db.$client.end();
+        await isolated?.close();
       }
     }
   }, 240_000);
