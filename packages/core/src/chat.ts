@@ -63,6 +63,7 @@ import {
   briefingMessageKey,
   briefingSchoolPickupIsCurrent,
   commitmentDueMomentKey,
+  EVENING_WEATHER_RECEIPT_TASK_LIMIT,
   eveningDelivery,
   eveningPublicationIsCurrent,
   eveningPublicationKey,
@@ -70,6 +71,7 @@ import {
   eveningSourceIds,
   eveningWeatherMomentKey,
   eveningWeatherScheduleIsCurrent,
+  eveningWeatherTaskRange,
   expiredBirthdayPreparations,
   giftLocalDay,
   giftThankYouIsDue,
@@ -92,7 +94,9 @@ import {
   publishedShipmentCardId,
   sameBirthdayGift,
   sameBriefingDelivery,
+  sameEveningWeatherTask,
   sameNewsAuthority,
+  savedEveningWeatherOccurrences,
   schoolDeadlineMomentKey,
 } from '@assistant/persistence';
 import {
@@ -102,9 +106,11 @@ import {
   eq,
   getTableColumns,
   gt,
+  gte,
   inArray,
   isNotNull,
   isNull,
+  lte,
   ne,
   or,
   sql,
@@ -986,8 +992,43 @@ export async function postOwnerNoticeWithDecisionFence(
           ),
         );
       const seen = new Set(existing.map(({ key }) => key));
+      const checkedAt = new Date();
+      const range = eveningWeatherTaskRange(weather, checkedAt);
+      const priorTasks = await tx
+        .select()
+        .from(tasks)
+        .where(
+          and(
+            eq(tasks.agentId, input.agentId),
+            gte(tasks.externalEventId, range.first),
+            lte(tasks.externalEventId, range.last),
+          ),
+        )
+        .limit(EVENING_WEATHER_RECEIPT_TASK_LIMIT + 1);
+      const priorKeys = priorTasks
+        .filter((task) => sameEveningWeatherTask(task, input.agentId, weather, checkedAt))
+        .map(({ id }) => briefingMessageKey(id));
+      if (priorKeys.length && priorTasks.length <= EVENING_WEATHER_RECEIPT_TASK_LIMIT) {
+        const saved = await tx
+          .select(getTableColumns(messages))
+          .from(messages)
+          .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+          .where(
+            and(
+              eq(conversations.agentId, input.agentId),
+              inArray(messages.channelMessageId, priorKeys),
+            ),
+          );
+        for (const message of saved) {
+          if (!message.taskId || message.channelMessageId !== briefingMessageKey(message.taskId))
+            continue;
+          for (const occurrence of savedEveningWeatherOccurrences(message.taskId, message))
+            seen.add(eveningWeatherMomentKey(weather.tomorrow, occurrence));
+        }
+      }
       const inactiveWeatherOccurrences =
         owner &&
+        priorTasks.length <= EVENING_WEATHER_RECEIPT_TASK_LIMIT &&
         eveningWeatherScheduleIsCurrent(
           weather,
           input.agentId,
