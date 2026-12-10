@@ -70,9 +70,8 @@ import {
 import Image from 'next/image';
 import type { ReactNode } from 'react';
 import { useEffect, useRef, useState } from 'react';
-import { ConfirmCalendarEncounter } from '@/app/people/reconnect-encounter';
-
 import { z } from 'zod';
+import { ConfirmCalendarEncounter } from '@/app/people/reconnect-encounter';
 import { chip, focusRing, microLabelClass } from '@/lib/ui';
 import {
   CalendarHouseholdComparison,
