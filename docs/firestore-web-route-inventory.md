@@ -34,7 +34,7 @@ mobile routes.
 
 ## Later mobile additions
 
-`GET` and `PUT /api/mobile/v1/connections/google-calendar/household` use the authenticated owner's personal Google connection repository in either store. Setup exposes roster metadata and saved choices. A dated preview uses those choices to request household event details and work free/busy. An unavailable roster cannot establish completeness or accept edits.
+`GET` and `PUT /api/mobile/v1/connections/google-calendar/household` use the authenticated owner's personal Google connection repository in either store. Setup exposes roster metadata and saved choices. A dated preview uses those choices to request household event details and work free/busy. An unavailable roster cannot establish completeness or accept edits. The opt-in rota capability confirms or clears one dedicated source and checks bounded, title-free duty metadata. Clearing requires no provider request.
 
 | Route                                                                                                                                    | Firestore behavior                                                                                                                                                                  |
 | ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -43,6 +43,7 @@ import {
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
   savedPulseMailResolution,
+  vehicleServiceFromMail,
 } from '@assistant/persistence';
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, not, or, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
@@ -2648,6 +2649,11 @@ export function createPostgresEmailSyncRepository(
         if (renewal) {
           await txDb.insert(signals).values({ ...renewal, record: renewal });
         }
+        const service =
+          input.recordVehicleService && sourceKind === 'message'
+            ? vehicleServiceFromMail(ingest, sourceText, sourceId)
+            : null;
+        if (service) await txDb.insert(signals).values({ ...service, record: service });
         const observerIds: string[] = [];
         for (const observer of snapshot) {
           const id = emailObserverWorkId(

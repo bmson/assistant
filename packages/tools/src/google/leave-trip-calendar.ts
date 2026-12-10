@@ -114,9 +114,21 @@ export function leaveTripCalendar(
       !account ||
       account.connectionId !== connection.id ||
       account.subject !== connection.account.subject ||
-      account.household?.settings.revision !== selection.revision
+      !account.assertCalendarSettingsCurrent
     )
       return null;
+    // Attribution-only edits can have a different revision from the base
+    // Calendar selection. The saved trip and both store fences use the base
+    // revision. The personal client separately checks its attributed snapshot.
+    const current = await persistence.googleCalendarConnection?.get(agentId);
+    if (
+      current?.connection?.id !== connection.id ||
+      current.connection.account.subject !== connection.account.subject ||
+      current.connection.status !== 'connected' ||
+      current.household?.revision !== selection.revision
+    )
+      return null;
+    await account.assertCalendarSettingsCurrent();
     const choices = selection.choices.filter(
       ({ id, purpose }) =>
         leaveTripOccurrenceRef.shape.calendarId.safeParse(id).success &&

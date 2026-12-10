@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { type Config, isModuleEnabled } from '@assistant/config';
+import { type Config, isModuleEnabled, vehicleServicePreviewEnabled } from '@assistant/config';
 import type { ModelRouter, Trust } from '@assistant/core';
 import {
   buildEmailContentProvenance,
@@ -2236,6 +2236,7 @@ async function processDirectAdmission(
       preparedClassification: classification,
     },
     ...(invitation ? { invitation } : {}),
+    ...(vehicleServicePreviewEnabled(deps.config) ? { recordVehicleService: true } : {}),
     observers: directObserverIdentities(deps),
     expectedPrivacyGeneration: input.observationFence,
     ...(input.lease ? { lease: input.lease } : {}),

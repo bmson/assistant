@@ -409,6 +409,7 @@ export interface EmailAdmissionCommitInput {
   finalizedIngest: NewEmailIngest;
   schoolDeadline?: SchoolDeadlineAdmission;
   invitation?: InvitationAdmission;
+  recordVehicleService?: boolean;
   observers: readonly EmailObserverIdentity[];
   expectedPrivacyGeneration: string | null;
   lease?: EmailSyncLease;

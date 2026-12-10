@@ -127,6 +127,12 @@ export interface CareCoverageDay {
   camp: 'scheduled' | 'none' | 'unverified';
   coverage: 'covered' | 'uncovered' | 'exempt' | 'not-needed' | 'unverified';
   gaps: CareInterval[];
+  /** Positive owner evidence for the scheduled review. Other care never inherits this policy. */
+  confirmedOwnerCare?: {
+    interval: CareInterval;
+    camp?: CareInterval;
+    primaryDutyBlocksCare: boolean;
+  };
 }
 
 const serialize = ({ start, end }: Interval): CareInterval => ({
@@ -154,6 +160,23 @@ export type CareCoverageWeek =
     };
 
 const exactInterval = ({ start, end }: CareInterval) => calendarSourceInterval({ start, end });
+
+/** Duty can affect only the part of the required window covered by the owner's own plan. */
+export function primaryDutyCareImpact(day: CareCoverageDay, shift: CareInterval): CareInterval[] {
+  const owner = day.confirmedOwnerCare;
+  if (!owner || !day.requiredCare) return [];
+  const required = exactInterval(day.requiredCare);
+  const care = exactInterval(owner.interval);
+  const duty = exactInterval(shift);
+  if (!required || !care || !duty) return [];
+  const window = {
+    start: Math.max(required.start, care.start, duty.start),
+    end: Math.min(required.end, care.end, duty.end),
+  };
+  if (window.start >= window.end) return [];
+  const camp = owner.camp && exactInterval(owner.camp);
+  return subtract(window, camp ? [camp] : []).map(serialize);
+}
 
 function calendarIntervals(
   events: readonly CalendarEvidence[] | null,
@@ -434,6 +457,13 @@ export async function readWeeklyCareCoverage(
           return {
             ...result,
             camp: camp && overlaps(camp, required) ? 'scheduled' : 'none',
+            ...(ownerCare && {
+              confirmedOwnerCare: {
+                interval: serialize(ownerCare),
+                ...(camp && { camp: serialize(camp) }),
+                primaryDutyBlocksCare: confirmed.primaryDutyBlocksCare === true,
+              },
+            }),
             coverage: gaps.length ? 'uncovered' : 'covered',
             gaps: gaps.map(serialize),
           };

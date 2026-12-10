@@ -435,6 +435,7 @@ export async function runCodeJobPhase(
       await runEveningLookAhead(
         {
           calendarReader: deps.eveningCalendarReader,
+          householdTravelReader: deps.householdTravelReviewReader,
           deliveryReader: deps.eveningDeliveryReader,
           executionContext:
             deps.persistence?.executionContext ?? createPostgresExecutionContextRepository(db),
@@ -467,6 +468,7 @@ export async function runCodeJobPhase(
         outdoorVenue: deps.outdoorVenue,
         householdCalendarLink: deps.householdCalendarLink,
         householdAgendaReader: deps.householdAgendaReader,
+        householdTravelReviewReader: deps.householdTravelReviewReader,
         householdHandoffReader: deps.householdHandoffReader,
         calendarEventReader: deps.calendarEventReader,
         observeCalendarDigest: deps.observeCalendarDigest,
