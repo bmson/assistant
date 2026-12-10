@@ -66,7 +66,7 @@ export interface ReminderDeliveryInput {
 }
 
 export type ReminderDeliveryOutcome =
-  | { delivered: true; conversationId: string }
+  | { delivered: true; conversationId: string; messageId: string }
   | { delivered: false };
 
 /**

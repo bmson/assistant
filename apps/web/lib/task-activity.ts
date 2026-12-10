@@ -1,4 +1,10 @@
 import {
+  postgresPulseCardRatingsView,
+  postgresPulsePhoneHoldsView,
+  pulseCardRatingsView,
+  pulsePhoneHoldsView,
+} from '@assistant/application/proactive-health';
+import {
   type ActivityFilter,
   type ActivityStatus,
   archiveActivity,
@@ -18,7 +24,6 @@ import {
   getTaskDetailWithRepository,
   listActivity,
   listActivityWithRepository,
-  pulseDeliveriesView,
   raiseTaskBudget,
   raiseTaskBudgetWithRepository,
   restoreActivity,
@@ -29,6 +34,7 @@ import {
   revisePendingChecklistWithRepository,
   revokeTaskAutonomy,
   revokeTaskAutonomyWithRepository,
+  savedPulseDeliveriesView,
   type TaskDetail,
   taskActivityChecklistCancellationPolicy,
   taskActivityChecklistCorrectionPolicy,
@@ -38,7 +44,9 @@ import {
   FirestoreTaskActivityCommandRepository,
   FirestoreTaskActivityRepository,
   firestorePlanReviewDismissals,
-  firestorePulseDeliveryClaims,
+  firestorePulseCardRatings,
+  firestorePulsePhoneHoldClaims,
+  firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import type {
   ActivityArchiveScope,
@@ -219,13 +227,41 @@ export async function getActivityPulseDeliveries(asOf: Date) {
   try {
     if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
       const { id } = await getAgentIdentity();
-      return await pulseDeliveriesView(
-        firestorePulseDeliveryClaims(getFirestoreInstallationStore()),
+      return await savedPulseDeliveriesView(
+        firestoreSavedPulseDeliveryClaims(getFirestoreInstallationStore()),
         id,
         asOf,
       );
     }
     return await getPostgresPulseDeliveries(getDb(), asOf);
+  } catch {
+    return null;
+  }
+}
+
+export async function getActivityPulsePhoneHolds(asOf: Date) {
+  try {
+    const { id } = await getAgentIdentity();
+    if (!id) return null;
+    return loadConfig().PERSISTENCE_DRIVER === 'firestore'
+      ? pulsePhoneHoldsView(
+          firestorePulsePhoneHoldClaims(getFirestoreInstallationStore()),
+          id,
+          asOf,
+        )
+      : postgresPulsePhoneHoldsView(getDb(), id, asOf);
+  } catch {
+    return null;
+  }
+}
+
+export async function getActivityPulseCardRatings(asOf: Date) {
+  try {
+    const { id } = await getAgentIdentity();
+    if (!id) return null;
+    return loadConfig().PERSISTENCE_DRIVER === 'firestore'
+      ? pulseCardRatingsView(firestorePulseCardRatings(getFirestoreInstallationStore()), id, asOf)
+      : postgresPulseCardRatingsView(getDb(), id, asOf);
   } catch {
     return null;
   }

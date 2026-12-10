@@ -64,6 +64,8 @@ export interface ToolContext {
   requestTimeZone?: string;
   /** Runtime-bound fixture copied from a successful current-task sports result. */
   verifiedReminderEvent?: ReminderEventDependency;
+  /** Current owner authorization for a single deterministic news read. */
+  savedNewsSearchRead?: import('@assistant/persistence').SavedNewsSearchRead;
   /**
    * One runtime-forced public research read for an owner compound-trip request.
    * This is created only by the executor after it replaces the matching forced

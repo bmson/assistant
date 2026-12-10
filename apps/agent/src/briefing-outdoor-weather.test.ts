@@ -1079,6 +1079,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
       'withdrawn',
       'invoice withdrawn',
       'built-in replacement',
+      'older D5 receipt after a custom time',
       'venue removed',
       'rescheduled',
       'cancelled',
@@ -1088,7 +1089,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
     async (scenario) => {
       const state = await fixture(driver, () => new Date());
       const evening = new Date('2026-11-20T03:30:00Z');
-      const replacement = scenario === 'built-in replacement';
+      const olderReceipt = scenario === 'older D5 receipt after a custom time';
+      const replacement = scenario === 'built-in replacement' || olderReceipt;
       const morning = new Date('2026-11-20T15:45:00Z');
       const wake = new Date('2026-11-20T14:10:00Z');
       const target = Date.parse('2026-11-20T18:45:00Z');
@@ -1138,6 +1140,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           +wake - HOUR,
         ),
       ];
+      let beforeCutover = false;
       let providerReads = 0;
       let mutated = false;
       let venueIdentity: { id: string; revision: string } | undefined;
@@ -1193,13 +1196,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
             expect(decodeURIComponent(url.pathname.split('/').at(-2) ?? '')).toBe(OWNER_SOURCE);
             if (scenario === 'incomplete' && mutated) return new Response(null, { status: 503 });
             return Response.json({
-              items: events.map((event) => {
-                if (!mutated || event.id !== 'qualified') return event;
-                if (scenario === 'cancelled') return { ...event, status: 'cancelled' };
-                if (scenario === 'rescheduled')
-                  return testEvent('qualified', qualifyingTitle, venue, dryHour);
-                return event;
-              }),
+              items: events
+                .filter(({ id }) => !beforeCutover || id !== 'already-started')
+                .map((event) => {
+                  if (!mutated || event.id !== 'qualified') return event;
+                  if (scenario === 'cancelled') return { ...event, status: 'cancelled' };
+                  if (scenario === 'rescheduled')
+                    return testEvent('qualified', qualifyingTitle, venue, dryHour);
+                  return event;
+                }),
             });
           }
           if (url.hostname === 'maps-api.apple.com') {
@@ -1385,6 +1390,61 @@ for (const driver of ['postgres', 'firestore'] as const) {
             body: 'The school art show is November 26.\nPlease submit the art order form by 2026-11-20.',
           });
         }
+        let olderWeather: SavedBriefing | undefined;
+        if (olderReceipt) {
+          const weatherSchedule = await repo.getByName(
+            agentId,
+            WEATHER_IMPACT_EVENING_SCHEDULE.name,
+          );
+          if (!weatherSchedule) throw new Error('Missing D5 schedule');
+          const edit = async (
+            values: Partial<Pick<Records['schedules'], 'cron' | 'enabled' | 'nextRunAt'>>,
+          ) => {
+            if (state.store)
+              await state.store.doc('schedules', weatherSchedule.id).update(encodeRecord(values));
+            else
+              await state.db
+                .update(schedules)
+                .set(values)
+                .where(eq(schedules.id, weatherSchedule.id));
+          };
+          const pausedAt = new Date(+evening - HOUR / 2);
+          vi.setSystemTime(pausedAt);
+          await edit({ cron: '0 19 * * *', nextRunAt: pausedAt });
+          const [queued] = await runDueSchedules(repo, DISPLAY_ZONE, { now: pausedAt });
+          expect(queued?.schedule).toBe(weatherSchedule.name);
+          if (!queued) throw new Error('Missing queued D5 occurrence');
+          await edit({ enabled: false });
+          const callsBeforePause = weatherCalls.length;
+          expect(await executeTask(synthetic, queued.taskId)).toMatchObject({ outcome: 'done' });
+          expect(weatherCalls).toHaveLength(callsBeforePause);
+          expect(await state.readFresh(queued.taskId)).toBeUndefined();
+
+          const customAt = new Date(+evening - HOUR / 4);
+          vi.setSystemTime(customAt);
+          await edit({ cron: '15 19 * * *', enabled: true, nextRunAt: customAt });
+          const [custom] = await runDueSchedules(repo, DISPLAY_ZONE, { now: customAt });
+          expect(custom?.schedule).toBe(weatherSchedule.name);
+          if (!custom) throw new Error('Missing separate custom D5 occurrence');
+          const writer = vi.mocked(postOwnerNoticeWithDecisionFence);
+          const save = writer.getMockImplementation();
+          if (!save) throw new Error('Missing normal notice writer');
+          // Before the cutover, D5 saved the same card and task receipt with no per-event claim.
+          writer.mockImplementationOnce((store, { eveningWeather, ...legacy }) => {
+            expect(eveningWeather?.occurrences).toHaveLength(1);
+            return save(store, legacy);
+          });
+          beforeCutover = true;
+          expect(await executeTask(synthetic, custom.taskId)).toMatchObject({
+            outcome: 'done',
+            detail: 'Weather impact: evening heads-up saved',
+          });
+          olderWeather = await state.readFresh(custom.taskId);
+          expect(olderWeather?.text).toContain(qualifyingTitle);
+          expect((await repo.getByName(agentId, weatherSchedule.name))?.cron).toBe('15 19 * * *');
+          beforeCutover = false;
+          await edit({ cron: WEATHER_IMPACT_EVENING_SCHEDULE.cron, nextRunAt: evening });
+        }
         vi.setSystemTime(evening);
         const sweeps = await Promise.all([
           runDueSchedules(repo, DISPLAY_ZONE, { now: evening }),
@@ -1552,11 +1612,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
           if (invoice) expect(savedParts).not.toContain(invoice.momentKey);
           expect(morningSaved?.text).not.toContain(INVOICE_ID);
         }
-        expect(eveningItems).toHaveLength(2);
+        expect(eveningItems).toHaveLength(olderReceipt ? 1 : 2);
         expect(
           eveningItems.find((item) => item.title === 'Outdoor practice before the morning slot'),
         ).toBeDefined();
-        const eveningImpact = eveningItems.find((item) => item.title === qualifyingTitle);
+        if (olderReceipt)
+          expect(eveningItems.some((item) => item.title === qualifyingTitle)).toBe(false);
+        const eveningImpact = impacts(olderWeather ?? eveningSaved, 'Weather impact tomorrow').find(
+          (item) => item.title === qualifyingTitle,
+        );
         expect(eveningImpact).toMatchObject({
           title: qualifyingTitle,
           detail: expect.stringContaining('12:00 AM GMT+5:30'),

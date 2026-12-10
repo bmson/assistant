@@ -8,7 +8,7 @@ function isLoopbackHostname(hostname: string): boolean {
   return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
 }
 
-function hasLocalChatPreview(request: NextRequest, authUrl: string, enabled: boolean): boolean {
+function hasLoopbackWebPreview(request: NextRequest, authUrl: string, enabled: boolean): boolean {
   if (
     process.env.NODE_ENV !== 'development' ||
     !enabled ||
@@ -55,9 +55,14 @@ export function proxy(request: NextRequest) {
     path === '/chat/all' ||
     /^\/chat\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(path);
   const localChatPage =
-    hasLocalChatPreview(request, runtimeConfig.AUTH_URL, runtimeConfig.WEB_APP_PREVIEW_ENABLED) &&
+    hasLoopbackWebPreview(request, runtimeConfig.AUTH_URL, runtimeConfig.WEB_APP_PREVIEW_ENABLED) &&
     chatPage &&
     ['GET', 'HEAD', 'POST'].includes(request.method);
+  // H2 rehearsals use the real owner page behind the local, read-only preview.
+  const localImprovementsRead =
+    path === '/improvements' &&
+    request.method === 'GET' &&
+    hasLoopbackWebPreview(request, runtimeConfig.AUTH_URL, runtimeConfig.WEB_APP_PREVIEW_ENABLED);
   // Browser chat is an owner surface. The page and every action/API still
   // enforce the owner session; this narrow route exception only lets those
   // existing checks run in production.
@@ -85,16 +90,21 @@ export function proxy(request: NextRequest) {
       { status: 503 },
     );
   }
+  // This exact service endpoint authenticates the worker and verifies the persisted claim.
+  if (path === '/api/internal/briefing-news' && request.method === 'POST')
+    return NextResponse.next();
   if (path === '/api/oauth/mcp/client-metadata' && ['GET', 'HEAD'].includes(request.method))
     return NextResponse.next();
   // Browser chat and administration pages are owner surfaces. Native APIs
   // retain their existing persistence and authentication boundaries below.
   const adminPage = ['/settings', '/security', '/signin', '/setup'].includes(path);
-  // Reach only the existing owner-checked Costs page and cap Server Action.
   const activityPage =
     path === '/tasks' ||
     /^\/tasks\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(path);
   const ownerActivityRead = activityPage && ['GET', 'HEAD'].includes(request.method);
+  // These exact pages and their existing Server Actions check the owner.
+  const ownerActivityAction = activityPage && request.method === 'POST';
+  // Reach only the existing owner-checked Costs page and cap Server Action.
   const costsPage = path === '/costs' && ['GET', 'POST'].includes(request.method);
   // The review page authenticates the owner before rendering. Its separate
   // API handlers enforce authorization for reads and decisions.
@@ -114,7 +124,13 @@ export function proxy(request: NextRequest) {
   // authenticates its owner before any configured-owner read.
   if (memoryBrowsePage && !memoryBrowseRead)
     return Response.json({ error: 'Memory browsing is read-only.' }, { status: 405 });
-  if (path === '/api/people/family-occasions')
+  if (
+    [
+      '/api/people/family-occasions',
+      '/api/people/reconnect-cadence',
+      '/api/people/weekly-reconnect',
+    ].includes(path)
+  )
     return request.method === 'POST'
       ? NextResponse.next()
       : Response.json(
@@ -153,6 +169,12 @@ export function proxy(request: NextRequest) {
   // Public branding assets must reach Next's static-file handler in either
   // persistence mode, including the isolated shipping-image smoke check.
   if (asset && ['GET', 'HEAD'].includes(request.method)) return NextResponse.next();
+  // This exact page has its own owner check and no mutation actions.
+  if (path === '/improvements/weekly') {
+    return request.method === 'GET'
+      ? NextResponse.next()
+      : Response.json({ error: 'Weekly Improvements is read-only.' }, { status: 405 });
+  }
   if (!path.startsWith('/api/') && !path.startsWith('/_next/') && !asset) {
     if (
       path === '/' ||
@@ -161,7 +183,9 @@ export function proxy(request: NextRequest) {
         !spendingRequestPage &&
         !auditPage &&
         !localChatPage &&
+        !localImprovementsRead &&
         !ownerActivityRead &&
+        !ownerActivityAction &&
         !ownerChatPage &&
         !memoryBrowseRead)
     ) {
@@ -212,10 +236,13 @@ export function proxy(request: NextRequest) {
     /^\/api\/mobile\/v1\/cards\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   const chatMessagePath =
     /^\/api\/mobile\/v1\/chats\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/messages\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const pulseMailCardPath =
+    /^\/api\/mobile\/v1\/chats\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/messages\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/mail-obligation$/i;
   const securityReviewIdPath = /^\/api\/mobile\/v1\/security-reviews\/([^/]+)$/;
   if (
     path.startsWith('/api/auth/') ||
     (path === '/api/oauth/google-calendar/callback' && ['GET', 'POST'].includes(request.method)) ||
+    (path === '/api/household-mail-sharing' && ['GET', 'POST'].includes(request.method)) ||
     (path === '/api/household-calendar-sharing' && ['GET', 'POST'].includes(request.method)) ||
     (path === '/api/oauth/mcp/callback' && request.method === 'GET') ||
     (/^\/api\/mobile\/v1\/mcp\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/oauth$/i.test(
@@ -286,6 +313,7 @@ export function proxy(request: NextRequest) {
     // uploaded bytes go to the workspace store and the records to Firestore.
     (path === '/import' && ['GET', 'POST'].includes(request.method)) ||
     (path === '/api/import/upload' && request.method === 'POST') ||
+    (path === '/api/mobile/v1/payroll' && ['GET', 'POST'].includes(request.method)) ||
     (path === '/api/mobile/v1/imports' && request.method === 'POST') ||
     (path === '/skills' && ['GET', 'POST'].includes(request.method)) ||
     (path === '/approvals' && ['GET', 'POST'].includes(request.method)) ||
@@ -299,12 +327,14 @@ export function proxy(request: NextRequest) {
     ) &&
       ['GET', 'POST'].includes(request.method)) ||
     ownerActivityRead ||
+    ownerActivityAction ||
     (chatPage && ['GET', 'HEAD', 'POST'].includes(request.method)) ||
     (['/icon.svg', '/apple-icon.png', '/favicon.ico', '/manifest.webmanifest'].includes(path) &&
       request.method === 'GET') ||
     ((path === '/api/chat' || path === '/api/mobile/v1/chat') && request.method === 'POST') ||
     (path === '/api/chat/cancel' && request.method === 'POST') ||
     (path === '/api/mobile/v1/chat/cancel' && request.method === 'POST') ||
+    (path === '/api/mobile/v1/chat/delivery-notice' && ['GET', 'POST'].includes(request.method)) ||
     (path === '/api/mobile/v1/chat/forms' && request.method === 'POST') ||
     ((path === '/api/chat/status' || path === '/api/mobile/v1/chat/status') &&
       request.method === 'GET') ||
@@ -404,7 +434,8 @@ export function proxy(request: NextRequest) {
       request.method === 'POST') ||
     (path === '/api/mobile/v1/settings' && request.method === 'PATCH') ||
     ((path === '/api/mobile/v1/settings/quiet-hours' ||
-      path === '/api/mobile/v1/settings/daily-alert-limit') &&
+      path === '/api/mobile/v1/settings/daily-alert-limit' ||
+      path === '/api/mobile/v1/settings/pulse-kinds') &&
       (request.method === 'GET' || request.method === 'PATCH')) ||
     (/^\/api\/mobile\/v1\/settings\/reminders\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
       path,
@@ -420,7 +451,8 @@ export function proxy(request: NextRequest) {
       request.method === 'POST') ||
     (path === '/api/mobile/v1/chats' && request.method === 'POST') ||
     (chatIdPath.test(path) && ['GET', 'POST'].includes(request.method)) ||
-    (chatMessagePath.test(path) && request.method === 'POST')
+    (chatMessagePath.test(path) && request.method === 'POST') ||
+    (pulseMailCardPath.test(path) && ['GET', 'POST'].includes(request.method))
   ) {
     return NextResponse.next();
   }

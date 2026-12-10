@@ -883,6 +883,74 @@ final class APIClientRetryTests: XCTestCase {
         StubURLProtocol.beginTestCase(testCaseID)
     }
 
+    func testShipmentNoticeReadsTheSameSavedCardAfterSnoozeExpiryAndDone() async throws {
+        let conversationId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        let messageId = "briefing:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        let cardId = "delivery-today:gmail:synthetic-shipment"
+        let snooze = DeliveryNoticeChoice(decision: .snooze, expectedVersion: 0)
+        let done = DeliveryNoticeChoice(decision: .done, expectedVersion: 1)
+        let deadline = "2026-12-12T16:15:00.000Z"
+        func response(_ status: String, _ version: Int, _ operation: UUID?, _ until: String? = nil) throws -> StubURLProtocol.Outcome {
+            let body = try JSONSerialization.data(withJSONObject: [
+                "status": status, "version": version, "operationId": operation?.uuidString as Any? ?? NSNull(),
+                "snoozedUntil": until as Any? ?? NSNull(), "canSnooze": status == "active",
+                "timeZone": "America/Los_Angeles"
+            ])
+            return .success(status: 200, body: body)
+        }
+        let deferred = try response("snoozed", 1, snooze.operationId, deadline)
+        let settled = try response("done", 2, done.operationId)
+        StubURLProtocol.prime([
+            try response("active", 0, nil), deferred, deferred,
+            try response("active", 1, snooze.operationId, deadline), settled, settled
+        ])
+        let client = makeClient()
+        func load(_ choice: DeliveryNoticeChoice? = nil) async throws -> DeliveryNoticeState {
+            let state = try await client.deliveryNotice(
+                conversationId: conversationId, messageId: messageId, cardId: cardId, choice: choice
+            )
+            return try XCTUnwrap(state)
+        }
+
+        let initial = try await load()
+        let snoozed = try await load(snooze)
+        let reopened = try await load()
+        let expired = try await load()
+        let completed = try await load(done)
+        let readback = try await load()
+        XCTAssertEqual(initial.status, .active)
+        XCTAssertEqual(snoozed.status, .snoozed)
+        XCTAssertEqual(reopened.status, .snoozed)
+        XCTAssertEqual(reopened.operationId, snooze.operationId)
+        XCTAssertEqual(reopened.snoozedUntil, deadline)
+        XCTAssertEqual(expired.status, .active)
+        XCTAssertEqual(expired.version, 1)
+        XCTAssertEqual(expired.operationId, snooze.operationId)
+        XCTAssertEqual(expired.snoozedUntil, deadline)
+        XCTAssertEqual(completed.status, .done)
+        XCTAssertEqual(readback.status, .done)
+        XCTAssertEqual(readback.operationId, done.operationId)
+        XCTAssertEqual(readback.version, 2)
+
+        XCTAssertEqual(StubURLProtocol.attempts, ["GET", "POST", "GET", "GET", "POST", "GET"])
+        let scope = [
+            URLQueryItem(name: "conversationId", value: conversationId),
+            URLQueryItem(name: "messageId", value: messageId),
+            URLQueryItem(name: "cardId", value: cardId)
+        ]
+        for url in StubURLProtocol.urls {
+            XCTAssertEqual(url.path, "/api/mobile/v1/chat/delivery-notice")
+            XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems, scope)
+        }
+        for (index, choice) in [(1, snooze), (4, done)] {
+            let body = try XCTUnwrap(StubURLProtocol.bodies.dropFirst(index).first)
+            let request = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            XCTAssertEqual(request["decision"] as? String, choice.decision.rawValue)
+            XCTAssertEqual(request["expectedVersion"] as? Int, choice.expectedVersion)
+            XCTAssertEqual(request["operationId"] as? String, choice.operationId.uuidString)
+        }
+    }
+
     func testContactBirthdayLostResponseChecksOnlyTheSameOperation() async throws {
         let person = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
         let date = try XCTUnwrap(ContactBirthdayDate(components: DateComponents(month: 2, day: 29)))
@@ -8864,6 +8932,183 @@ extension APIClientRetryTests {
         XCTAssertEqual(Set(paths.prefix(2)), ["/api/mobile/v1/bootstrap", "/api/mobile/v1/overview"],
             "Both startup reads leave together; navigation still waits for authenticated bootstrap")
         XCTAssertEqual(paths.last, "/api/mobile/v1/chats/\(notificationSideID)")
+    }
+
+    private var pulseNotificationMessageID: String { "00000000-0000-4000-8000-000000000041" }
+    private var pulseNotificationSiblingID: String { "00000000-0000-4000-8000-000000000042" }
+
+    private func pulseNotificationChat(includeTarget: Bool) throws -> Data {
+        func mailCard(_ id: String, title: String) -> ChatMessage {
+            .init(id: id, role: .assistant, parts: [
+                .init(type: "data-card", data: .object([
+                    "kind": .string("proactive-alert"),
+                    "category": .string("email"),
+                    "id": .string("mail-action:\(id)"),
+                    "title": .string(title),
+                ]))
+            ])
+        }
+        let chat = notificationConversation(notificationSideID)
+        let target = includeTarget ? [mailCard(pulseNotificationMessageID, title: "Return library books")] : []
+        return try JSONEncoder().encode(ConversationView(
+            conversation: chat.conversation, agentName: chat.agentName, agentTimezone: chat.agentTimezone,
+            messages: target + [mailCard(pulseNotificationSiblingID, title: "Confirm garden club date")],
+            models: [], goalTitle: nil, canArchive: true, cursor: nil, asyncTurn: nil,
+            notificationMessageOutsideWindow: includeTarget ? true : nil
+        ))
+    }
+
+    @MainActor
+    private func pulseNotificationResponse(
+        _ manager: NotificationManager, owner: String
+    ) async throws -> AssistantNotificationDestination {
+        await manager.handleResponse(actionIdentifier: UNNotificationDefaultActionIdentifier, userInfo: [
+            "aps": ["category": "ASSISTANT_UPDATE"],
+            "route": "chat",
+            "agentId": owner,
+            "conversationId": notificationSideID,
+            "messageId": pulseNotificationMessageID,
+        ])
+        return try XCTUnwrap(manager.pendingDestination)
+    }
+
+    func testCommitmentNotificationRequiresTheExactSavedDueOccurrence() throws {
+        let dueAt = "2026-12-20T19:30:00.000Z"
+        var data: [AnyHashable: Any] = [
+            "route": "chat", "agentId": notificationOwner, "conversationId": notificationSideID,
+            "commitmentMessageId": pulseNotificationMessageID,
+            "commitmentId": pulseNotificationSiblingID, "commitmentDueAt": dueAt,
+        ]
+        let destination = try XCTUnwrap(AssistantNotificationDestination(userInfo: data))
+        XCTAssertEqual(destination.messageID, pulseNotificationMessageID)
+        XCTAssertEqual(destination.commitmentOccurrence?.cardKey,
+                       "commitment-due:\(pulseNotificationSiblingID):\(dueAt)")
+        XCTAssertFalse(destination.belongsTo(ownerID: "other-owner"))
+        data["commitmentMessageId"] = nil
+        XCTAssertNil(AssistantNotificationDestination(userInfo: data))
+        data["commitmentId"] = nil
+        data["commitmentDueAt"] = nil
+        let generic = try XCTUnwrap(AssistantNotificationDestination(userInfo: data))
+        XCTAssertEqual(generic.conversationID, notificationSideID)
+        XCTAssertNil(generic.messageID)
+    }
+
+    func testShipmentDefaultResponseSharesTheSavedTargetAndLeavesGenericOpenAlone() throws {
+        let messageID = "briefing:\(pulseNotificationMessageID)"
+        let cardID = "delivery-today:gmail:fictional"
+        let operation = UUID()
+        var payload: [AnyHashable: Any] = [
+            "route": "chat", "agentId": notificationOwner, "conversationId": notificationSideID,
+            "shipmentMessageId": messageID, "shipmentCardId": cardID,
+            "snoozeOperationId": operation.uuidString,
+        ]
+        let open = try XCTUnwrap(NotificationManager.responseDestination(
+            UNNotificationDefaultActionIdentifier,
+            category: NotificationManager.shipmentCategory, userInfo: payload
+        ))
+        XCTAssertEqual(open.messageID, messageID)
+        XCTAssertEqual(open.shipmentCardID, cardID)
+        XCTAssertNil(open.shipmentChoice)
+
+        let snooze = try XCTUnwrap(NotificationManager.responseDestination(
+            NotificationManager.shipmentSnoozeAction,
+            category: NotificationManager.shipmentCategory, userInfo: payload
+        ))
+        XCTAssertEqual(snooze.shipmentChoice?.target.messageID, messageID)
+        XCTAssertEqual(snooze.shipmentChoice?.target.cardID, cardID)
+        XCTAssertEqual(snooze.shipmentChoice?.operationID, operation)
+        XCTAssertNil(snooze.messageID)
+
+        let generic = try XCTUnwrap(NotificationManager.responseDestination(
+            UNNotificationDefaultActionIdentifier,
+            category: NotificationManager.updateCategory, userInfo: payload
+        ))
+        XCTAssertEqual(generic.conversationID, notificationSideID)
+        XCTAssertNil(generic.messageID)
+        XCTAssertNil(generic.shipmentCardID)
+
+        payload["shipmentCardId"] = "../other-card"
+        XCTAssertNil(NotificationManager.responseDestination(
+            UNNotificationDefaultActionIdentifier,
+            category: NotificationManager.shipmentCategory, userInfo: payload
+        ))
+    }
+
+    @MainActor
+    func testPulseMailNotificationOpensExactSavedCardAfterBootstrapAndOnRepeat() async throws {
+        let center = UNUserNotificationCenter.current()
+        let previousDelegate = center.delegate
+        let manager = NotificationManager(center: center)
+        defer { center.delegate = previousDelegate }
+        let model = AppModel(apiClient: makeClient())
+        model.scenePhaseDidChange(.background)
+
+        StubURLProtocol.prime([])
+        let first = try await pulseNotificationResponse(manager, owner: notificationOwner)
+        await model.openNotificationDestination(first)
+        manager.consumePendingDestination(first)
+        XCTAssertTrue(StubURLProtocol.attempts.isEmpty)
+        XCTAssertNil(model.notificationMessageFocus)
+
+        let chatPath = "/api/mobile/v1/chats/\(notificationSideID)"
+        let savedChat = try pulseNotificationChat(includeTarget: true)
+        StubURLProtocol.prime([], paths: [
+            "/api/mobile/v1/bootstrap": [.success(status: 200, body: try notificationBootstrap())],
+            "/api/mobile/v1/overview": [.success(status: 401, body: Data())],
+            chatPath: [.success(status: 200, body: savedChat)],
+        ])
+        await model.refreshAll(reportFailure: false)
+        XCTAssertEqual(model.conversationId, notificationSideID)
+        XCTAssertEqual(model.notificationMessageFocus?.messageID, pulseNotificationMessageID)
+        XCTAssertEqual(model.notificationMessageOutsideWindowID, pulseNotificationMessageID)
+        let firstFocus = model.notificationMessageFocus
+        XCTAssertEqual(StubURLProtocol.urls.last?.query, "messageId=\(pulseNotificationMessageID)")
+        XCTAssertTrue(StubURLProtocol.requestTimeline.allSatisfy { $0.method == "GET" })
+        model.present(.settings)
+
+        StubURLProtocol.prime([.success(status: 200, body: savedChat)])
+        let replay = try await pulseNotificationResponse(manager, owner: notificationOwner)
+        await model.openNotificationDestination(replay)
+        manager.consumePendingDestination(replay)
+        XCTAssertEqual(model.notificationMessageFocus?.messageID, pulseNotificationMessageID)
+        XCTAssertNotEqual(model.notificationMessageFocus, firstFocus)
+        XCTAssertEqual(StubURLProtocol.urls.map(\.path), [chatPath])
+    }
+
+    @MainActor
+    func testPulseMailNotificationRejectsStaleCardAndForeignOwner() async throws {
+        let center = UNUserNotificationCenter.current()
+        let previousDelegate = center.delegate
+        let manager = NotificationManager(center: center)
+        defer { center.delegate = previousDelegate }
+        let model = try await notificationModel()
+        model.present(.settings)
+        StubURLProtocol.prime([])
+        let foreign = try await pulseNotificationResponse(manager, owner: "foreign-owner")
+        await model.openNotificationDestination(foreign)
+        manager.consumePendingDestination(foreign)
+        XCTAssertTrue(StubURLProtocol.attempts.isEmpty)
+        XCTAssertEqual(model.presentedRoute, .settings)
+        XCTAssertNil(model.notificationMessageFocus)
+
+        let coldModel = AppModel(apiClient: makeClient())
+        coldModel.scenePhaseDidChange(.background)
+        coldModel.present(.settings)
+        let stale = try await pulseNotificationResponse(manager, owner: notificationOwner)
+        await coldModel.openNotificationDestination(stale)
+        manager.consumePendingDestination(stale)
+        StubURLProtocol.prime([], paths: [
+            "/api/mobile/v1/bootstrap": [.success(status: 200, body: try notificationBootstrap())],
+            "/api/mobile/v1/overview": [.success(status: 401, body: Data())],
+            "/api/mobile/v1/chats/\(notificationSideID)": [
+                .success(status: 200, body: try pulseNotificationChat(includeTarget: false)),
+            ],
+        ])
+        await coldModel.refreshAll()
+        XCTAssertNil(coldModel.notificationMessageFocus)
+        XCTAssertEqual(coldModel.presentedRoute, .settings)
+        XCTAssertEqual(coldModel.conversationId, notificationPrimaryID)
+        XCTAssertEqual(coldModel.errorMessage, "This notification’s card is no longer available.")
     }
 
     @MainActor

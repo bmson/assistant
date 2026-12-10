@@ -1,3 +1,44 @@
+import { randomUUID } from 'node:crypto';
+import {
+  createCommitmentReminderService,
+  createPostgresCommitmentReminderService,
+} from '@assistant/application/commitments';
+import {
+  createNewsProfileService,
+  type NewsProfileEdit,
+} from '@assistant/application/news-profile';
+import { selectNewsStories, selectObservedNewsStory } from '@assistant/application/news-selection';
+import { leaveTripsEnabled } from '@assistant/config';
+import { isModuleEnabled } from '@assistant/config/modules';
+import {
+  createPostgresLeaveTripRepository,
+  createPostgresPayrollSourceRepository,
+  createPostgresRelationshipCadenceRepository,
+  previousPostgresNews,
+  readPostgresNewsClaim,
+  readPostgresSavedBriefing,
+} from '@assistant/db';
+import {
+  createFirestoreLeaveTripRepository,
+  createFirestorePayrollSourceRepository,
+  createFirestoreRelationshipCadenceRepository,
+  previousFirestoreNews,
+  readFirestoreNewsClaim,
+  readFirestoreSavedBriefing,
+} from '@assistant/firestore';
+import { feedsModule, installOwnerWebModules } from '@assistant/modules/owner-web';
+import {
+  calendarDigestChangeInHorizon,
+  type NewsBriefingRequest,
+  type NewsBriefingResult,
+  sameNewsAuthority,
+  savedNewsSearchChoice,
+  savedNewsSearchScope,
+  supportedWeeklyAuditPulse,
+  weeklyPulseAccountKey,
+} from '@assistant/persistence';
+import { leaveTripCalendar } from '@assistant/tools/modules/google';
+import composition from '../../../assistant.config.js';
 // Server-only singletons. Cached on globalThis so Next dev hot-reload doesn't
 // leak postgres connection pools on every recompile.
 
@@ -10,6 +51,7 @@ import {
   applyImprovementProposal,
   archiveChatConversation,
   archiveInactiveChats,
+  type ChatConversationViewInput,
   type ChatHistoryStageObserver,
   cancelChatTurn,
   changeChatModel,
@@ -94,10 +136,12 @@ import {
 } from '@assistant/application';
 import { readAuditInvestigation } from '@assistant/application/audit-investigation';
 import type { CallsPorts } from '@assistant/application/calls';
+import { pulseCardRating, pulseMailCard, pulseMailFeedback } from '@assistant/application/chat';
 import type { GoalInput } from '@assistant/application/goals';
 import { createGoogleCalendarConnectionService } from '@assistant/application/google-calendar-connection';
 import { createGoogleHouseholdCalendarService } from '@assistant/application/google-household-calendar';
 import { createHouseholdCalendarConsentService } from '@assistant/application/household-calendar-consent';
+import { createHouseholdMailConsentService } from '@assistant/application/household-mail-consent';
 import { GRAPH_EXTRACTION_VERSION } from '@assistant/application/knowledge-graph';
 import type { ModelProviderPorts } from '@assistant/application/model-providers';
 import { listPeopleDirectoryPage, personSummaryFromStoredRow } from '@assistant/application/people';
@@ -127,6 +171,7 @@ import {
   validateRestoreRehearsalConfig,
 } from '@assistant/config';
 import {
+  calendarChangeDigestEnabled,
   googleHouseholdExtendedPurposesReady,
   householdCalendarAuthority,
   householdCalendarProtectionEnabled,
@@ -158,6 +203,7 @@ import {
   anomalies,
   assertPostgresInstallationOwner,
   assertPostgresRestoreRehearsalReadOnly,
+  commitments,
   createDb,
   createPostgresApplicationChatPersistence,
   createPostgresAuditInvestigationRepository,
@@ -173,28 +219,36 @@ import {
   createPostgresGoogleCalendarConnectionRepository,
   createPostgresHomeWeatherRepository,
   createPostgresHouseholdCalendarConsentRepository,
+  createPostgresHouseholdMailConsentRepository,
   createPostgresMcpOAuthRepository,
   createPostgresModelCatalogRepository,
   createPostgresModelConnectionRepository,
   createPostgresModelRoutingRepository,
+  createPostgresNewsProfileRepository,
   createPostgresOccasionToolReadRepository,
   createPostgresOwnerContextRepository,
   createPostgresProactiveCanaryRepository,
   createPostgresProfilePeopleReadRepository,
+  createPostgresPulseCardRatingRepository,
+  createPostgresPulseMailFeedbackRepository,
   createPostgresRecallSurfacingRepository,
   createPostgresResearchAssignmentRepository,
   createPostgresSavedPlacesRepository,
+  createPostgresScheduleRepository,
   createPostgresSchoolRhythmRepository,
   createPostgresSelfRepairRepository,
   createPostgresTaskDiscoveryRepository,
   createPostgresToolExecutionRepository,
   createPostgresWeeklyCarePlanRepository,
+  createPostgresWeeklySignalAudit,
+  createPostgresWeeklySignalCollection,
   type Db,
   documents,
   files,
   improvementProposals,
   mcpConnections,
   type PostgresAgentResolutionStageObserver,
+  postgresDeliveryNotice,
   readPostgresBriefingHealth,
   readPostgresSchoolDeadlinePreference,
   setPostgresSchoolDeadlinePreference,
@@ -211,14 +265,18 @@ import {
   createFirestoreExecutionPersistence,
   createFirestoreGoogleCalendarConnectionRepository,
   createFirestoreHouseholdCalendarConsentRepository,
+  createFirestoreHouseholdMailConsentRepository,
   createFirestoreMcpOAuthRepository,
+  createFirestoreNewsProfileRepository,
   createFirestoreProactiveCanaryRepository,
   createFirestoreProfileMemoryCommandPersistence,
   createFirestoreSavedPlacesRepository,
   createFirestoreSchoolRhythmRepository,
   createFirestoreSettingsPersistence,
   createFirestoreWeeklyCarePlanRepository,
+  createFirestoreWeeklySignalCollection,
   createInstallationStore,
+  decodeRecord,
   FirestoreActiveJobLookup,
   FirestoreApplicationChatPersistence,
   FirestoreAuditInvestigationRepository,
@@ -237,12 +295,16 @@ import {
   FirestoreModelCatalogRepository,
   FirestoreModelConnectionRepository,
   FirestoreOccasionToolRepository,
+  FirestoreOwnerAuthRepository,
   FirestoreOwnerContextRepository,
   FirestoreOwnerKnowledgeGraphFactRepository,
   FirestoreProactiveHealthRepository,
   FirestoreProfilePeopleReadRepository,
+  FirestorePulseCardRatingRepository,
+  FirestorePulseMailFeedbackRepository,
   FirestoreRecallFeedbackRepository,
   FirestoreRecallSurfacingRepository,
+  FirestoreScheduleRepository,
   FirestoreSelfRepairRepository,
   FirestoreShellStatusRepository,
   FirestoreSkillMutationRepository,
@@ -251,6 +313,7 @@ import {
   FirestoreWorkspaceAnomalyRepository,
   FirestoreWorkspaceFileLookup,
   FirestoreWorkspaceImprovementRepository,
+  firestoreDeliveryNotice,
   getFirestoreClosedCommitmentOverview,
   getFirestoreMobilePeopleDirectoryPage,
   readFirestoreBriefingHealth,
@@ -262,9 +325,12 @@ import { FirestoreSkillLibraryRepository } from '@assistant/firestore/skill-libr
 import {
   allowsManualMcpCredential,
   embeddingSpaceIdentityKey,
+  matchesCommitmentDueOccurrence,
   POSTGRES_EMBEDDING_DIMENSIONS,
+  type PulseKindChanges,
   type QuietHoursWindow,
   type RecallSurfacingRepository,
+  type Records,
   type SelfRepairRepository,
   validateEmbedding,
 } from '@assistant/persistence';
@@ -287,6 +353,7 @@ import {
   GoogleClient,
   isVerifiedOwnedGoogleCalendar,
   readFamilyOccasionCalendar,
+  weeklyAuditCalendarOptions,
 } from '@assistant/tools/modules/google';
 import {
   GcsWorkspaceStore,
@@ -412,6 +479,39 @@ export async function getCallsPorts(): Promise<CallsPorts> {
     calls: createPostgresCallSessionRepository(getDb()),
     agentId: (await getAgent(getDb())).id,
   };
+}
+
+/** Bound to the installation's direct inbox. Household and personal source connections stay separate. */
+export async function getRelationshipCadence() {
+  const config = loadConfig();
+  const enabled =
+    config.EMAIL_INGEST_MODE === 'direct' && config.ASSISTANT_MODULES.includes('google');
+  if (config.PERSISTENCE_DRIVER === 'firestore') {
+    if (validateAgentPersistenceConfig(config).length)
+      throw new Error('Relationship cadence persistence is unavailable');
+    return createFirestoreRelationshipCadenceRepository(
+      getFirestoreInstallationStore(),
+      config.FIRESTORE_AGENT_ID,
+      enabled,
+    );
+  }
+  const db = getDb();
+  return createPostgresRelationshipCadenceRepository(
+    db,
+    await assertPostgresInstallationOwner(db),
+    enabled,
+  );
+}
+
+export async function getPayrollSource() {
+  const config = loadConfig();
+  if (config.PERSISTENCE_DRIVER === 'firestore')
+    return createFirestorePayrollSourceRepository(
+      getFirestoreInstallationStore(),
+      config.FIRESTORE_AGENT_ID,
+    );
+  const db = getDb();
+  return createPostgresPayrollSourceRepository(db, await assertPostgresInstallationOwner(db));
 }
 
 /** Reuse one Firestore client across requests in a web process. */
@@ -575,6 +675,14 @@ export async function readPostgresOwnerEditorViewInputs(
   return { ownerId, context, snapshot: { ...snapshot, ownerId } };
 }
 
+export async function listPostgresWeeklyMissedSignalReports() {
+  const db = getDb();
+  const ownerId = await assertPostgresInstallationOwner(db).catch(() => null);
+  return ownerId
+    ? createPostgresWeeklySignalAudit(db).listReports(ownerId, weeklyAuditConfiguredAccountKey())
+    : [];
+}
+
 export function getDb(): Db {
   const config = loadConfig();
   if (config.PERSISTENCE_DRIVER === 'firestore') {
@@ -610,7 +718,7 @@ export async function withPostgresMemoryBrowseRead<T>(read: (db: Db) => Promise<
   });
 }
 
-export function getEmailObligationRepository() {
+export function getEmailObligationRepository(ownerId?: string) {
   const config = loadConfig();
   if (config.PERSISTENCE_DRIVER === 'firestore') {
     const problems = validateAgentPersistenceConfig(config);
@@ -620,7 +728,7 @@ export function getEmailObligationRepository() {
       config.FIRESTORE_AGENT_ID,
     );
   }
-  return createPostgresEmailSyncRepository(getDb());
+  return createPostgresEmailSyncRepository(getDb(), ownerId);
 }
 
 export function getGeneratedCards() {
@@ -759,6 +867,293 @@ export async function homeWeatherSettingsPorts() {
   };
 }
 
+export function newsSettingsWritesAllowed() {
+  const config = loadConfig();
+  return (
+    !config.ASSISTANT_RELEASE_WRITES_PAUSED &&
+    !config.RESTORE_REHEARSAL &&
+    !(config.PERSISTENCE_DRIVER === 'postgres' && config.POSTGRES_SOURCE_WRITES_FENCED)
+  );
+}
+
+async function composeNewsProfile(interactive: boolean) {
+  const config = loadConfig();
+  const { authMode } = await import('@/auth');
+  const eligible =
+    config.AUTH_SECRET.length >= 32 && (authMode === 'google' || authMode === 'passkey');
+  const scope = [
+    config.PERSISTENCE_DRIVER,
+    config.ASSISTANT_WORKSPACE_ID,
+    config.OWNER_EMAIL,
+    config.AUTH_URL,
+    authMode,
+  ];
+  if (config.PERSISTENCE_DRIVER === 'firestore') {
+    const problems = validateAgentPersistenceConfig(config);
+    if (problems.length) throw new Error('News profile storage is unavailable');
+    const store = getFirestoreInstallationStore();
+    if (
+      store.installationId !== config.ASSISTANT_WORKSPACE_ID ||
+      store.projectId !== config.GCP_PROJECT ||
+      store.databaseId !== config.FIRESTORE_DATABASE_ID
+    ) {
+      throw new Error('News installation scope changed');
+    }
+    const agentId = config.FIRESTORE_AGENT_ID;
+    await assertFirestoreInstallationOwner(store, agentId);
+    const ownerAuth = authMode === 'passkey' ? new FirestoreOwnerAuthRepository(store) : null;
+    return createNewsProfileService({
+      agentId,
+      repository: createFirestoreNewsProfileRepository(store),
+      authority: async () => {
+        await assertFirestoreInstallationOwner(store, agentId);
+        if (!eligible || config.RESTORE_REHEARSAL) return null;
+        const state = await ownerAuth?.state();
+        if (state && !state.claimed) return null;
+        if (state && interactive) {
+          const { currentOwnerSession } = await import('./owner-auth/runtime');
+          const session = await currentOwnerSession();
+          if (!session || state.sessionGeneration !== session.gen) {
+            throw new Error('Owner session changed');
+          }
+        }
+        return {
+          secret: config.AUTH_SECRET,
+          scope: [
+            ...scope,
+            config.GCP_PROJECT,
+            store.databaseId,
+            state?.claimedAt?.toISOString() ?? '',
+            state?.sessionGeneration ?? 0,
+          ],
+        };
+      },
+    });
+  }
+  const db = getDb();
+  const agentId = await assertPostgresInstallationOwner(db);
+  const database = new URL(config.DATABASE_URL);
+  return createNewsProfileService({
+    agentId,
+    repository: createPostgresNewsProfileRepository(db),
+    authority: async () => {
+      await assertPostgresInstallationOwner(db, agentId);
+      if (!eligible || config.RESTORE_REHEARSAL || config.POSTGRES_SOURCE_WRITES_FENCED) {
+        return null;
+      }
+      return { secret: config.AUTH_SECRET, scope: [...scope, database.host, database.pathname] };
+    },
+  });
+}
+
+export async function savedNewsSearchSettings() {
+  const config = loadConfig();
+  const { authMode } = await import('@/auth');
+  const store = config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreInstallationStore() : null;
+  const db = store ? null : getDb();
+  const agentId = store
+    ? await assertFirestoreInstallationOwner(store, config.FIRESTORE_AGENT_ID)
+    : db && (await assertPostgresInstallationOwner(db));
+  if (!agentId) throw new Error('Saved news owner unavailable');
+  const repository = store
+    ? new FirestoreScheduleRepository(store)
+    : db && createPostgresScheduleRepository(db);
+  if (!repository) throw new Error('Saved news storage unavailable');
+  const scope = async () => {
+    if (
+      (authMode !== 'google' && authMode !== 'passkey') ||
+      authMode !== config.OWNER_AUTH_MODE ||
+      config.AUTH_SECRET.length < 32 ||
+      !newsSettingsWritesAllowed()
+    )
+      return null;
+    const ownerEpoch: string[] = [authMode];
+    let storage: string[];
+    if (store) {
+      if (!store.projectId || store.installationId !== config.ASSISTANT_WORKSPACE_ID) return null;
+      storage = ['firestore', store.projectId, store.databaseId ?? '(default)'];
+      if (authMode === 'passkey') {
+        const { currentOwnerSession } = await import('./owner-auth/runtime');
+        const [state, session] = await Promise.all([
+          new FirestoreOwnerAuthRepository(store).state(),
+          currentOwnerSession(),
+        ]);
+        if (!state.claimedAt || !session || session.gen !== state.sessionGeneration) return null;
+        ownerEpoch.push(state.claimedAt.toISOString(), String(state.sessionGeneration));
+      }
+    } else {
+      const database = new URL(config.DATABASE_URL);
+      storage = ['postgres', database.host, database.pathname];
+    }
+    return savedNewsSearchScope({
+      installationId: config.ASSISTANT_WORKSPACE_ID,
+      ownerEmail: config.OWNER_EMAIL,
+      storage,
+      ownerEpoch,
+    });
+  };
+
+  return {
+    async view() {
+      const grant = await repository.readSavedNewsSearch(agentId);
+      if (!grant) return null;
+      const { ownerScope, ...choice } = grant;
+      const current = await scope();
+      return {
+        ...choice,
+        enabled: current !== null && ownerScope === current,
+      };
+    },
+    async setBriefingConsent(revision: string, consentRevision: string | null, enabled: boolean) {
+      const [grant, ownerScope] = await Promise.all([
+        repository.readSavedNewsSearch(agentId),
+        scope(),
+      ]);
+      if (!ownerScope || grant?.ownerScope !== ownerScope || grant.revision !== revision)
+        return false;
+      return repository.setSavedNewsBriefingConsent(agentId, revision, consentRevision, {
+        revision: randomUUID(),
+        enabled,
+      });
+    },
+    async edit(
+      expectedRevision: string | null,
+      command: 'save' | 'enable' | 'disable',
+      input: unknown,
+    ) {
+      if (!newsSettingsWritesAllowed()) return false;
+      const current = await repository.readSavedNewsSearch(agentId);
+      if ((current?.revision ?? null) !== expectedRevision) return false;
+      const choice = command === 'save' ? savedNewsSearchChoice.parse(input) : current;
+      if (!choice) return false;
+      const ownerScope = command === 'enable' ? await scope() : null;
+      if (command === 'enable' && !ownerScope) return false;
+      const { topic, query, count } = choice;
+      return repository.saveNewsSearch(agentId, expectedRevision, {
+        topic,
+        query,
+        count,
+        ownerScope,
+        revision: randomUUID(),
+      });
+    },
+  };
+}
+
+function installedFeedReader(read: Awaited<ReturnType<typeof composeNewsProfile>>['read']) {
+  const modules = installOwnerWebModules(composition, {
+    config: loadConfig(),
+    optedInFeed: { read },
+  });
+  return modules.exportsOf(feedsModule);
+}
+
+export async function newsSettingsService() {
+  const profile = await composeNewsProfile(true);
+  const reader = installedFeedReader(profile.read);
+  return {
+    view: async () => ({ ...(await profile.view()), feedModuleEnabled: !!reader }),
+    storyFeedback: profile.storyFeedback,
+    edit: (revision: string | null, change: NewsProfileEdit) =>
+      change.kind === 'enable' && !reader ? Promise.resolve(false) : profile.edit(revision, change),
+    read: (revision: string) =>
+      reader?.read(revision) ?? Promise.resolve({ kind: 'disabled' } as const),
+  };
+}
+
+/** Internal read-only capability. A future job must authorize its invocation separately. */
+export async function readSavedNewsFeed(revision: string) {
+  const reader = installedFeedReader(async (selectedRevision) =>
+    (await composeNewsProfile(false)).read(selectedRevision),
+  );
+  if (!reader) return { kind: 'disabled' } as const;
+  try {
+    return await reader.read(revision);
+  } catch {
+    return { kind: 'unavailable' } as const;
+  }
+}
+
+/** Called only after the dedicated service route authenticates the worker. */
+export async function readScheduledNews(
+  request: NewsBriefingRequest,
+): Promise<NewsBriefingResult | null> {
+  const config = loadConfig();
+  if (request.installationId !== config.ASSISTANT_WORKSPACE_ID || !newsSettingsWritesAllowed())
+    return null;
+
+  const read = request.source === 'query' ? null : await composeNewsProfile(false);
+  if (read && !installedFeedReader(read.read)) return null;
+  const { authMode } = await import('@/auth');
+  const store = config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreInstallationStore() : null;
+  const db = store ? null : getDb();
+  const passkey = authMode === 'passkey';
+  const current = () =>
+    store
+      ? readFirestoreNewsClaim(store, request, passkey)
+      : db
+        ? readPostgresNewsClaim(db, request)
+        : Promise.resolve(null);
+  const before = await current();
+  if (!before) return null;
+  const published = store
+    ? await readFirestoreSavedBriefing(store, request.agentId, request.taskId)
+    : db
+      ? await readPostgresSavedBriefing(db, request.agentId, request.taskId)
+      : null;
+  if (published) return null;
+  const previous = store
+    ? await previousFirestoreNews(store, before)
+    : db
+      ? await previousPostgresNews(db, before)
+      : [];
+  const prefetch = await current();
+  if (!prefetch || !sameNewsAuthority(before.fence, prefetch.fence)) return null;
+  if (prefetch.query) {
+    if (
+      config.AUTH_SECRET.length < 32 ||
+      authMode !== config.OWNER_AUTH_MODE ||
+      (authMode !== 'google' && authMode !== 'passkey')
+    )
+      return null;
+    const epoch = prefetch.fence.passkey;
+    const database = store ? null : new URL(config.DATABASE_URL);
+    const scope = savedNewsSearchScope({
+      installationId: config.ASSISTANT_WORKSPACE_ID,
+      ownerEmail: config.OWNER_EMAIL,
+      storage: store
+        ? ['firestore', store.projectId ?? '', store.databaseId ?? '(default)']
+        : ['postgres', database?.host ?? '', database?.pathname ?? ''],
+      ownerEpoch: [
+        authMode,
+        ...(epoch ? [new Date(epoch.claimedAt).toISOString(), String(epoch.generation)] : []),
+      ],
+    });
+    if (!scope || scope !== prefetch.query.ownerScope) return null;
+    const stories = selectObservedNewsStory(
+      prefetch.query.story,
+      previous,
+      prefetch.query.feedback,
+    );
+    return stories.length ? { fence: prefetch.fence, stories } : null;
+  }
+  if (!read) return null;
+  const result = await readSavedNewsFeed(request.revision);
+  if (result.kind !== 'read') return null;
+  const [profile, after] = await Promise.all([read.view(), current()]);
+  if (
+    !profile.enabled ||
+    profile.revision !== request.revision ||
+    profile.feedUrl !== result.source ||
+    !after ||
+    !sameNewsAuthority(before.fence, after.fence) ||
+    !installedFeedReader(read.read)
+  )
+    return null;
+  const stories = selectNewsStories(result.items, profile, new Date(), previous);
+  return stories.length ? { fence: after.fence, stories } : null;
+}
+
 /** Compose the school reminder setting against the configured installation owner. */
 export async function schoolDeadlineSettingsPorts() {
   const config = loadConfig();
@@ -875,6 +1270,14 @@ export async function mobileDailyAlertLimit(ownerId: string, cap?: number | null
     cap === undefined
       ? settings.getDailyAlertLimit(ownerId)
       : settings.updateDailyAlertLimit(ownerId, cap),
+  );
+}
+
+export async function mobilePulseKindSettings(ownerId: string, changes?: PulseKindChanges) {
+  return withMobileNotificationSettings(ownerId, (settings) =>
+    changes
+      ? settings.updatePulseKindSettings(ownerId, changes)
+      : settings.getPulseKindSettings(ownerId),
   );
 }
 
@@ -1101,6 +1504,27 @@ function createApplication(options: { profileMemory?: ProfileMemoryCommandPersis
     restoreChat: (conversationId: string) => restoreChatConversation(db, conversationId),
     hideChatMessage: (conversationId: string, messageId: string) =>
       hideChatMessage(db, conversationId, messageId),
+    pulseMailCard: (
+      conversationId: string,
+      messageId: string,
+      choice?: Parameters<typeof pulseMailCard>[4],
+    ) => pulseMailCard(db, getEmailObligationRepository(), conversationId, messageId, choice),
+    pulseCardRating: (
+      target: Parameters<typeof pulseCardRating>[2],
+      choice?: Parameters<typeof pulseCardRating>[3],
+    ) => pulseCardRating(db, createPostgresPulseCardRatingRepository(db), target, choice),
+    pulseMailFeedback: (
+      conversationId: string,
+      messageId: string,
+      choice?: Parameters<typeof pulseMailFeedback>[4],
+    ) =>
+      pulseMailFeedback(
+        db,
+        createPostgresPulseMailFeedbackRepository(db),
+        conversationId,
+        messageId,
+        choice,
+      ),
     unhideChatMessage: (conversationId: string, messageId: string) =>
       unhideChatMessage(db, conversationId, messageId),
     acknowledgeMessageDelivery: (conversationId: string, messageId: string, clientId: string) =>
@@ -1111,7 +1535,7 @@ function createApplication(options: { profileMemory?: ProfileMemoryCommandPersis
       observeStage?: ChatHistoryStageObserver,
       observePostgresAgentResolutionStage?: PostgresAgentResolutionStageObserver,
     ) => listChatHistory(db, archived, observeStage, observePostgresAgentResolutionStage),
-    getChatConversation: (conversationId: string, input: { taskId?: string; cursor?: string }) =>
+    getChatConversation: (conversationId: string, input: ChatConversationViewInput) =>
       getChatConversationView(db, conversationId, input),
     getChatUpdates: (input: {
       conversationId: string;
@@ -1155,6 +1579,14 @@ function createApplication(options: { profileMemory?: ProfileMemoryCommandPersis
       }),
     checkReadiness: () => checkReadiness(db),
   };
+}
+
+export function getCommitmentReminderService(ownerId: string) {
+  if (loadConfig().PERSISTENCE_DRIVER !== 'firestore')
+    return createPostgresCommitmentReminderService(getDb(), ownerId);
+  return createCommitmentReminderService(
+    new FirestoreCommitmentMutationRepository(getFirestoreInstallationStore(), ownerId),
+  );
 }
 
 export function getApplication(): ReturnType<typeof createApplication> {
@@ -1972,6 +2404,27 @@ function createFirestoreChatApplication() {
     restoreChat: (conversationId: string) => restoreChatConversation(chat, conversationId),
     hideChatMessage: (conversationId: string, messageId: string) =>
       hideChatMessage(chat, conversationId, messageId),
+    pulseMailCard: (
+      conversationId: string,
+      messageId: string,
+      choice?: Parameters<typeof pulseMailCard>[4],
+    ) => pulseMailCard(chat, getEmailObligationRepository(), conversationId, messageId, choice),
+    pulseCardRating: (
+      target: Parameters<typeof pulseCardRating>[2],
+      choice?: Parameters<typeof pulseCardRating>[3],
+    ) => pulseCardRating(chat, new FirestorePulseCardRatingRepository(store), target, choice),
+    pulseMailFeedback: (
+      conversationId: string,
+      messageId: string,
+      choice?: Parameters<typeof pulseMailFeedback>[4],
+    ) =>
+      pulseMailFeedback(
+        chat,
+        new FirestorePulseMailFeedbackRepository(store),
+        conversationId,
+        messageId,
+        choice,
+      ),
     unhideChatMessage: (conversationId: string, messageId: string) =>
       unhideChatMessage(chat, conversationId, messageId),
     acknowledgeMessageDelivery: (conversationId: string, messageId: string, clientId: string) =>
@@ -1982,7 +2435,7 @@ function createFirestoreChatApplication() {
       observeStage?: ChatHistoryStageObserver,
       _observePostgresAgentResolutionStage?: PostgresAgentResolutionStageObserver,
     ) => listChatHistory(chat, archived, observeStage),
-    getChatConversation: (conversationId: string, input: { taskId?: string; cursor?: string }) =>
+    getChatConversation: (conversationId: string, input: ChatConversationViewInput) =>
       getChatConversationView(chatReads, conversationId, input),
     cancelChatTurn: (input: { conversationId: string; clientOperationId: string }) =>
       cancelChatTurn(chat, input),
@@ -2039,6 +2492,42 @@ function getFirestoreChatApplication() {
 
 export function embedFirestoreSkillText(text: string): Promise<number[]> {
   return getFirestoreChatApplication().embedSkillText(text);
+}
+
+/** Owner and saved due occurrence are checked independently of the notification. */
+export async function hasCurrentCommitmentDueOccurrence(target: {
+  agentId: string;
+  id: string;
+  dueAt: string;
+}): Promise<boolean> {
+  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
+    const saved = await getFirestoreInstallationStore().doc('commitments', target.id).get();
+    const row = saved.data();
+    return matchesCommitmentDueOccurrence(
+      row ? decodeRecord<Records['commitments']>(row) : undefined,
+      target,
+    );
+  }
+  const [row] = await getDb()
+    .select({
+      id: commitments.id,
+      agentId: commitments.agentId,
+      dueAt: commitments.dueAt,
+      resolvedAt: commitments.resolvedAt,
+      status: commitments.status,
+    })
+    .from(commitments)
+    .where(and(eq(commitments.id, target.id), eq(commitments.agentId, target.agentId)))
+    .limit(1);
+  return matchesCommitmentDueOccurrence(row, target);
+}
+
+export function readOrDecideDeliveryNotice(
+  target: import('@assistant/persistence').DeliveryNoticeTarget,
+) {
+  return loadConfig().PERSISTENCE_DRIVER === 'firestore'
+    ? firestoreDeliveryNotice(getFirestoreInstallationStore(), target)
+    : postgresDeliveryNotice(getDb(), target);
 }
 
 export function getChatApplication() {
@@ -2374,6 +2863,59 @@ export async function loadOwnerMemoryCorrectionAuthorizationState(
   });
 }
 
+export async function householdMailRuntime() {
+  const config = loadConfig();
+  const epoch = config.GOOGLE_HOUSEHOLD_MAIL_EPOCH;
+  const clientId = config.GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_ID;
+  const clientSecret = config.GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_SECRET;
+  if (
+    (process.env.NODE_ENV !== 'test' && process.env.NODE_ENV !== 'development') ||
+    !config.GOOGLE_HOUSEHOLD_MAIL_PREVIEW_ENABLED ||
+    config.RESTORE_REHEARSAL ||
+    config.ASSISTANT_RELEASE_WRITES_PAUSED ||
+    !epoch ||
+    !clientId ||
+    !clientSecret ||
+    [config.GOOGLE_OAUTH_CLIENT_ID, config.AUTH_GOOGLE_ID].includes(clientId) ||
+    !/^[a-f0-9]{64}$/i.test(config.MCP_ENC_KEY)
+  )
+    return null;
+  const callback = URL.parse(config.GOOGLE_HOUSEHOLD_MAIL_OAUTH_CALLBACK_URL);
+  if (
+    callback?.protocol !== 'https:' ||
+    callback.username ||
+    callback.password ||
+    callback.pathname !== '/api/household-mail-sharing' ||
+    callback.search ||
+    callback.hash ||
+    callback.origin !== URL.parse(config.AUTH_URL)?.origin
+  )
+    return null;
+  const firestore = config.PERSISTENCE_DRIVER === 'firestore';
+  if (firestore && validateAgentPersistenceConfig(config).length) return null;
+  const store = firestore ? getFirestoreInstallationStore() : null;
+  const ownerId = store
+    ? config.FIRESTORE_AGENT_ID
+    : await assertPostgresInstallationOwner(getDb());
+  if (store) await assertFirestoreInstallationOwner(store, ownerId);
+  return createHouseholdMailConsentService({
+    ownerId,
+    ownerEmail: config.OWNER_EMAIL,
+    assistantEmail: config.ASSISTANT_EMAIL,
+    installation: JSON.stringify([
+      config.ASSISTANT_WORKSPACE_ID,
+      config.PERSISTENCE_DRIVER,
+      ...(store ? [config.GCP_PROJECT, config.FIRESTORE_DATABASE_ID] : []),
+    ]),
+    epoch,
+    secret: config.MCP_ENC_KEY,
+    oauth: { clientId, clientSecret, callbackUrl: callback.href },
+    repository: store
+      ? createFirestoreHouseholdMailConsentRepository(store)
+      : createPostgresHouseholdMailConsentRepository(getDb()),
+  });
+}
+
 export async function householdCalendarConsentRuntime(expectedOwnerId?: string) {
   const config = loadConfig();
   // Other consumers need their own consent integration before deployment.
@@ -2419,9 +2961,32 @@ function googleCalendarConnectionRuntime() {
     throw new Error('Calendar connection unavailable');
   const repository =
     config.PERSISTENCE_DRIVER === 'firestore'
-      ? createFirestoreGoogleCalendarConnectionRepository(getFirestoreInstallationStore())
-      : createPostgresGoogleCalendarConnectionRepository(getDb());
+      ? createFirestoreGoogleCalendarConnectionRepository(
+          getFirestoreInstallationStore(),
+          calendarChangeDigestEnabled(config),
+        )
+      : createPostgresGoogleCalendarConnectionRepository(
+          getDb(),
+          calendarChangeDigestEnabled(config),
+        );
   return { repository, oauth: googleCalendarOAuthConfig(config) };
+}
+
+/** Current, owner-scoped Calendar changes for the ordinary Notifications view. */
+export async function getCalendarChangeDigest() {
+  if (!calendarChangeDigestEnabled(loadConfig())) return [];
+  try {
+    const { id } = await getAgentIdentity();
+    const { repository } = googleCalendarConnectionRuntime();
+    const result = await repository.readCalendarDigest?.(id);
+    const now = Date.now();
+    return (result?.state.changes ?? []).filter((change) =>
+      calendarDigestChangeInHorizon(change, now),
+    );
+  } catch {
+    // A withdrawn or unavailable source must not block the Notifications view.
+    return [];
+  }
 }
 
 /** Optional personal Calendar onboarding, using the installation's existing store. */
@@ -2782,6 +3347,118 @@ export function getMcpOAuthManagementService(): McpOAuthManagementService | null
 export async function getPostgresResearchAssignments() {
   const db = getDb();
   return createPostgresResearchAssignmentRepository(db, (await getAgent(db)).id);
+}
+
+/** The caller authenticates the owner before reading or changing trip permission. */
+export async function leaveTripSettingsPorts() {
+  const config = loadConfig();
+  if (!leaveTripsEnabled(config)) throw new Error('Leave trip preview is disabled');
+  const { agentId, repository: places } = await savedPlacesSettingsPorts();
+  const trips =
+    config.PERSISTENCE_DRIVER === 'firestore'
+      ? createFirestoreLeaveTripRepository(getFirestoreInstallationStore())
+      : createPostgresLeaveTripRepository(getDb());
+  const { repository } = googleCalendarConnectionRuntime();
+  const calendar = leaveTripCalendar(config, { googleCalendarConnection: repository });
+  return { agentId, places, trips, calendar };
+}
+
+async function weeklyAuditSettingsPorts() {
+  const config = loadConfig();
+  const firestore = config.PERSISTENCE_DRIVER === 'firestore';
+  if (firestore && validateAgentPersistenceConfig(config).length)
+    throw new Error('Weekly audit owner is unavailable');
+  const db = firestore ? null : getDb();
+  const agentId = db ? await assertPostgresInstallationOwner(db) : config.FIRESTORE_AGENT_ID;
+  const repository = db
+    ? createPostgresWeeklySignalCollection(db)
+    : createFirestoreWeeklySignalCollection(getFirestoreInstallationStore());
+  const accountKey =
+    (isModuleEnabled(config, 'google') || isModuleEnabled(config, 'calendar')) &&
+    config.GOOGLE_OAUTH_CLIENT_SECRET &&
+    weeklyPulseAccountKey(
+      config.ASSISTANT_EMAIL,
+      config.GOOGLE_OAUTH_CLIENT_ID,
+      config.BOT_GOOGLE_REFRESH_TOKEN,
+    );
+  const scheduleRepository = db
+    ? createPostgresScheduleRepository(db)
+    : new FirestoreScheduleRepository(getFirestoreInstallationStore());
+  return {
+    agentId,
+    repository,
+    config,
+    accountKey,
+    pulse: () => scheduleRepository.getByName(agentId, 'pulse').then(supportedWeeklyAuditPulse),
+  };
+}
+
+export async function weeklyAuditSettings() {
+  const { agentId, repository, config, accountKey, pulse } = await weeklyAuditSettingsPorts();
+  const [revision, authority] = await Promise.all([
+    repository.revision(agentId),
+    repository.current(agentId),
+  ]);
+  return {
+    revision,
+    enabled: Boolean(authority),
+    calendarId: accountKey && (await pulse()) ? config.ASSISTANT_EMAIL : null,
+  };
+}
+
+export async function changeWeeklyAuditSettings(input: {
+  revision: string | null;
+  calendarId: string | null;
+}): Promise<boolean> {
+  const { agentId, repository, config, accountKey, pulse } = await weeklyAuditSettingsPorts();
+  if (input.calendarId === null)
+    return repository.change(agentId, input.revision, null, new Date());
+  if (
+    !accountKey ||
+    input.calendarId !== config.ASSISTANT_EMAIL ||
+    input.revision !== (await repository.revision(agentId)) ||
+    (await repository.current(agentId))
+  )
+    return false;
+  const pulseBinding = await pulse();
+  if (!pulseBinding) return false;
+  const client = new GoogleClient({
+    clientId: config.GOOGLE_OAUTH_CLIENT_ID,
+    clientSecret: config.GOOGLE_OAUTH_CLIENT_SECRET,
+    refreshToken: config.BOT_GOOGLE_REFRESH_TOKEN,
+  });
+  const allowed = await weeklyAuditCalendarOptions(
+    client,
+    config.ASSISTANT_EMAIL,
+    async () => input.revision === (await repository.revision(agentId)),
+  );
+  if (!allowed.some((option) => option.id === input.calendarId)) return false;
+  const settings = await getWorkspaceSettings();
+  const now = new Date();
+  return repository.change(
+    agentId,
+    input.revision,
+    {
+      ...pulseBinding,
+      revision: randomUUID(),
+      accountId: accountKey,
+      calendarId: input.calendarId,
+      enrolledAt: now.toISOString(),
+      timeZone: settings.agent.timezone,
+    },
+    now,
+  );
+}
+
+export function weeklyAuditConfiguredAccountKey() {
+  const config = loadConfig();
+  return isModuleEnabled(config, 'google') || isModuleEnabled(config, 'calendar')
+    ? weeklyPulseAccountKey(
+        config.ASSISTANT_EMAIL,
+        config.GOOGLE_OAUTH_CLIENT_ID,
+        config.BOT_GOOGLE_REFRESH_TOKEN,
+      )
+    : null;
 }
 
 /** Shared composition for the authenticated Settings panel and the adult’s scoped invitation. */

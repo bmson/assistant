@@ -140,7 +140,7 @@ function organizerLabel(organizer: string): string | null {
  * "you need to leave" would nudge the owner about a meeting they take at their
  * desk — the exact false positive the anticipation layer forbids.
  */
-function isPhysicalLocation(location: string): boolean {
+export function isPhysicalLocation(location: string): boolean {
   const trimmed = location.trim();
   if (trimmed.length === 0) return false;
   const withoutUrls = trimmed.replace(/https?:\/\/[^\s]+/gi, '').trim();

@@ -44,6 +44,11 @@ function moment(
   };
 }
 
+function withDeliveryDate(shipment: ReturnType<typeof moment>, deliveryDate: string) {
+  shipment.part.data.details.push({ label: 'Delivery date', value: deliveryDate });
+  return shipment;
+}
+
 export function morningCommitmentKey(row: Records['commitments']) {
   return `morning-commitment:${row.id}:${row.dueAt?.getTime()}`;
 }
@@ -79,14 +84,17 @@ export function selectMorningStack(input: {
       ]
     : [];
   const shipments = input.deliveries.map(({ momentKey, shipmentReference, deliveryDate }) =>
-    moment(
-      momentKey,
-      'email',
-      Infinity,
-      `Delivery ${shipmentReference} expected today`,
-      `The carrier moved the delivery to ${deliveryDate}.`,
-      'Is someone home?',
-      timeZone,
+    withDeliveryDate(
+      moment(
+        momentKey,
+        'email',
+        Infinity,
+        `Delivery ${shipmentReference} expected today`,
+        `The carrier moved the delivery to ${deliveryDate}.`,
+        'Is someone home?',
+        timeZone,
+      ),
+      deliveryDate,
     ),
   );
   const commitments = input.commitments.flatMap((row) => {
