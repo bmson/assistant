@@ -385,9 +385,22 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
     await turn('Watch my inbox for library craft fair.', create(otherTopic));
     const beforeAmbiguous = await read();
     expect(beforeAmbiguous).toHaveLength(2);
-    const ambiguous = await turn('Cancel the library watch.', cancel('library'));
+    const ambiguous = await turn('Delete the library watch.', cancel('library'));
     expect(ambiguous.ledger[0]?.result).toMatchObject({ cancelled: false, reason: 'ambiguous' });
     expect(ambiguous.published).toContain('Which watch should I cancel?');
+    expect(await read()).toEqual(beforeAmbiguous);
+
+    const otherWatch = beforeAmbiguous.find((watch) => watch.name === otherTopic);
+    if (!otherWatch) throw new Error('Missing second topic watch');
+    const mismatchedWatch = await turn('Delete the library book sale watch.', {
+      name: 'watch.cancel',
+      input: { watchId: otherWatch.id },
+    });
+    expect(mismatchedWatch.ledger[0]?.result).toMatchObject({
+      cancelled: false,
+      reason: 'target_mismatch',
+    });
+    expect(mismatchedWatch.published).toContain('Which watch should I cancel?');
     expect(await read()).toEqual(beforeAmbiguous);
 
     const missingWatch = await turn('Delete the library hours watch.', cancel('library hours'));
@@ -413,6 +426,13 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
       ]),
     });
     expect(fresh.published).toContain('cancelled');
+    const alreadyCancelled = await turn('Delete the library book sale watch.', cancel(topic));
+    expect(alreadyCancelled.taskId).not.toBe(stopped.taskId);
+    expect(alreadyCancelled.ledger[0]?.result).toMatchObject({
+      cancelled: false,
+      reason: 'not_found',
+    });
+    expect(alreadyCancelled.published).toBe('I couldn’t find an active watch matching that name.');
     await inbound(randomUUID(), 'Library book sale', 'Another authenticated matching message.');
     const finalNotices = await notices();
     expect(finalNotices).toEqual(firstNotice);
@@ -775,7 +795,9 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
         firstNotice,
         ambiguous,
         missingWatch,
+        mismatchedWatch,
         stopped,
+        alreadyCancelled,
         cancelledRow,
         fresh,
         finalNotices,
