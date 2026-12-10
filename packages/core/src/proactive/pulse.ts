@@ -35,6 +35,7 @@ import {
   PULSE_TRIP_BOOKING_SCAN_LIMIT,
   type PulseBookingSourceFence,
   type PulseCalendarSnapshot,
+  type PulseCommitment,
   type PulseEmailSourceFence,
   type PulseMail,
   type PulseNoticeOutcome,
@@ -237,6 +238,7 @@ export interface PulseMoment {
   bookingSource?: PulseBookingSourceFence;
   securityIncident?: { id: string; revision: number };
   emailSource?: PulseEmailSourceFence;
+  commitmentDeadline?: PulseCommitment;
   commitmentOccurrence?: { commitmentId: string; dueAt: string; expectedUpdatedAt?: string };
 }
 
@@ -365,6 +367,7 @@ export async function persistNextPulseMoment(
       },
       ...(moment.securityIncident ? { securityIncident: moment.securityIncident } : {}),
       ...(moment.emailSource ? { emailSource: moment.emailSource } : {}),
+      ...(moment.commitmentDeadline ? { commitmentDeadline: moment.commitmentDeadline } : {}),
       ...(input.fenceFixedLeaveLead && moment.kind === 'event-lead' && moment.eventLeadSource
         ? { fixedLeaveLead: moment.eventLeadSource }
         : {}),
@@ -1003,6 +1006,7 @@ export function commitmentMoment(
   const nextAction = collapseWhitespace(row.nextAction);
   return {
     kind: 'commitment-due',
+    commitmentDeadline: row,
     commitmentOccurrence: {
       commitmentId: row.id,
       dueAt: row.dueAt.toISOString(),
