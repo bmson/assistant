@@ -157,10 +157,19 @@ export function openEmailReplyCommitment(
 export function readEmailReplyBinding(
   source: Partial<Records['emailIngest']> | null,
   row: Partial<Records['commitments']> | null,
+  message: Pick<
+    Records['messages'],
+    'id' | 'channelMessageId' | 'conversationId' | 'hiddenAt'
+  > | null,
 ): LinkedEmailReply | null {
   if (
     !source ||
     !row?.id ||
+    !message ||
+    message.hiddenAt != null ||
+    message.id !== row.sourceMessageId ||
+    message.conversationId !== row.conversationId ||
+    message.channelMessageId !== source.channelMessageId ||
     !emailIngestReadable(source) ||
     source.admittedSourceKind !== 'message' ||
     !source.admittedSourceId ||

@@ -81,6 +81,13 @@ import {
 } from './schema.js';
 import { createPostgresSecurityIncidentRepository } from './security-incident-repository.js';
 
+const replySourceMessage = {
+  id: messages.id,
+  channelMessageId: messages.channelMessageId,
+  conversationId: messages.conversationId,
+  hiddenAt: messages.hiddenAt,
+};
+
 function observerRegistrySnapshot(
   observers: EmailAdmissionCommitInput['observers'],
 ): Array<{ key: string; version: number; workClass: string }> {
@@ -215,7 +222,7 @@ export function createPostgresEmailSyncRepository(
         .where(eq(maintenanceCursors.name, emailReplyScanCheckpoint(scope)));
       const after = emailReplyScanAfter(checkpoint?.cursor, scope);
       const rows = await db
-        .select({ row: commitments, source: emailIngest })
+        .select({ row: commitments, source: emailIngest, message: replySourceMessage })
         .from(commitments)
         .innerJoin(messages, eq(messages.id, commitments.sourceMessageId))
         .innerJoin(
@@ -239,8 +246,8 @@ export function createPostgresEmailSyncRepository(
         .orderBy(asc(commitments.sourceOccurrenceKey))
         .limit(limit);
       return {
-        bindings: rows.flatMap(({ row, source }) => {
-          const binding = readEmailReplyBinding(source, row);
+        bindings: rows.flatMap(({ row, source, message }) => {
+          const binding = readEmailReplyBinding(source, row, message);
           return binding ? [binding] : [];
         }),
         after,
@@ -315,12 +322,18 @@ export function createPostgresEmailSyncRepository(
             ),
           )
           .for('update');
-        const [row] = await tx
-          .select()
+        const [target] = await tx
+          .select({ row: commitments, message: replySourceMessage })
           .from(commitments)
+          .innerJoin(messages, eq(messages.id, commitments.sourceMessageId))
           .where(and(eq(commitments.agentId, agentId), eq(commitments.id, commitmentId)))
           .for('update');
-        if (!isDeepStrictEqual(readEmailReplyBinding(source ?? null, row ?? null), input.binding))
+        if (
+          !isDeepStrictEqual(
+            readEmailReplyBinding(source ?? null, target?.row ?? null, target?.message ?? null),
+            input.binding,
+          )
+        )
           return false;
         await tx
           .update(commitments)

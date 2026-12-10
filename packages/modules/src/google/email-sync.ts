@@ -64,6 +64,7 @@ import {
 } from './application-confirmations.js';
 import { bulkByHeaders, scoreEmailImportanceOutcome } from './email-importance.js';
 import { observableMailLabels } from './email-observation-scope.js';
+import { repeatedAppointmentReply } from './referenced-appointment-reply.js';
 import { emailIngestForwarded, gmailSyncEnabled } from './runtime.js';
 
 /**
@@ -996,22 +997,84 @@ function tracksReplyRequest(input: Parameters<typeof processDirectAdmission>[1])
   );
 }
 
-function replyParent(payload: GmailPayload | undefined): string | null {
+function replyLineage(payload: GmailPayload | undefined) {
   const parents = headerValues(payload, 'in-reply-to');
   const referenceHeaders = headerValues(payload, 'references');
   if (parents.length > 1 || referenceHeaders.length > 1) return null;
   const references = referenceHeaders[0]?.split(/\s+/u) ?? [];
-  if (!references.every((value) => exactEmailMessageId(value))) return null;
-  const recent = references.at(-1) ?? null;
-  if (!parents.length) return recent;
-  const parent = exactEmailMessageId(parents[0]);
-  return parent && (!recent || recent === parent) ? parent : null;
+  if (
+    references.length > 80 ||
+    new Set(references).size !== references.length ||
+    !references.every((value) => exactEmailMessageId(value))
+  )
+    return null;
+  const last = references.at(-1);
+  const parent = parents.length ? exactEmailMessageId(parents[0]) : last;
+  if (!parent || (last && last !== parent)) return null;
+  // References alone can identify the immediate parent, but cannot establish
+  // more remote obligations without an independent In-Reply-To header.
+  return { parent, earlier: parents.length ? references.slice(0, -1) : [] };
 }
 
-function providerSentReply(binding: LinkedEmailReply, message: GmailMessage) {
+function earlierAppointmentReply(
+  binding: LinkedEmailReply,
+  original: GmailMessage,
+  sent: GmailMessage,
+  thread: readonly GmailMessage[],
+  parentId: string,
+  sentAt: Date,
+  replyLines: readonly string[],
+): boolean {
+  const parents = thread.filter(
+    ({ payload }) => exactEmailMessageId(singleHeader(payload, 'message-id')) === parentId,
+  );
+  const [parent] = parents;
+  if (!parent || parents.length !== 1 || parent.id === sent.id || parent.id === original.id)
+    return false;
+  const parentAt = gmailReceivedAt(parent);
+  if (
+    gmailReceivedAt(original)?.getTime() !== binding.originalReceivedAt.getTime() ||
+    !parentAt ||
+    parentAt <= binding.originalReceivedAt ||
+    parentAt >= sentAt
+  )
+    return false;
+
+  const requests: string[] = [];
+  for (const { payload, labelIds, threadId } of [original, parent]) {
+    const replyTo = headerValues(payload, 'reply-to');
+    if (
+      threadId !== binding.threadId ||
+      !labelIds ||
+      labelIds.some((label) => ['SENT', 'DRAFT', 'SPAM', 'TRASH'].includes(label)) ||
+      singleAddress(singleHeader(payload, 'from')) !== binding.correspondent ||
+      !gmailSenderAuthenticated(payload, binding.correspondent) ||
+      (replyTo.length > 0 &&
+        (replyTo.length !== 1 || singleAddress(replyTo[0]) !== binding.correspondent))
+    )
+      return false;
+    const body = extractGmailText(payload);
+    if (
+      !body ||
+      body.length > 2_000 ||
+      emailQuotesExternalContent(payload, gmailHeader(payload, 'subject'), body)
+    )
+      return false;
+    requests.push(body);
+  }
+  return repeatedAppointmentReply(requests, replyLines);
+}
+
+function providerSentReply(
+  binding: LinkedEmailReply,
+  message: GmailMessage,
+  original: GmailMessage,
+  thread: readonly GmailMessage[],
+) {
   const { payload, labelIds, id } = message;
   const sentMessageId = exactEmailMessageId(singleHeader(payload, 'message-id'));
   const sentAt = gmailReceivedAt(message);
+  const lineage = replyLineage(payload);
   if (
     !/^[a-zA-Z0-9_-]{1,160}$/u.test(id) ||
     id === binding.originalProviderId ||
@@ -1022,7 +1085,9 @@ function providerSentReply(binding: LinkedEmailReply, message: GmailMessage) {
     singleAddress(singleHeader(payload, 'to')) !== binding.correspondent ||
     headerValues(payload, 'cc').length ||
     headerValues(payload, 'bcc').length ||
-    replyParent(payload) !== binding.originalMessageId ||
+    !lineage ||
+    (lineage.parent !== binding.originalMessageId &&
+      !lineage.earlier.includes(binding.originalMessageId)) ||
     !sentMessageId ||
     sentMessageId === binding.originalMessageId ||
     !sentAt ||
@@ -1044,6 +1109,20 @@ function providerSentReply(binding: LinkedEmailReply, message: GmailMessage) {
     },
     true,
   );
+  if (
+    lineage.parent !== binding.originalMessageId &&
+    !earlierAppointmentReply(
+      binding,
+      original,
+      message,
+      thread,
+      lineage.parent,
+      sentAt,
+      completeSenderLines(fullBody, provenance),
+    )
+  )
+    return null;
+
   const authored = provenance.spans
     .filter((span) => span.author === 'sender')
     .map((span) => fullBody.slice(span.start, span.end))
@@ -2928,22 +3007,25 @@ async function settleObservedSentReplies(
       if ((error as { status?: number }).status === 404) continue;
       throw error;
     }
-    if (thread.id !== threadId || !thread.messages?.length || thread.messages.length > 80) continue;
+    const messages = thread.messages;
+    if (thread.id !== threadId || !messages?.length || messages.length > 80) continue;
     for (const binding of entries) {
-      const originals = thread.messages.filter(
+      const originals = messages.filter(
         (message) =>
           exactEmailMessageId(singleHeader(message.payload, 'message-id')) ===
           binding.originalMessageId,
       );
+      const [original] = originals;
       if (
         originals.length !== 1 ||
-        originals[0]?.id !== binding.originalProviderId ||
-        originals[0].threadId !== binding.threadId ||
-        singleAddress(singleHeader(originals[0].payload, 'from')) !== binding.correspondent
+        !original ||
+        original.id !== binding.originalProviderId ||
+        original.threadId !== binding.threadId ||
+        singleAddress(singleHeader(original.payload, 'from')) !== binding.correspondent
       )
         continue;
-      const matches = thread.messages.flatMap((message) => {
-        const receipt = providerSentReply(binding, message);
+      const matches = messages.flatMap((message) => {
+        const receipt = providerSentReply(binding, message, original, messages);
         return receipt ? [receipt] : [];
       });
       const [receipt] = matches;
