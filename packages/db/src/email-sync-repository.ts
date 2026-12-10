@@ -35,6 +35,7 @@ import {
   emailReplyScanCheckpoint,
   encodeEmailReplyScanAfter,
   invitationExplicitlyRequestsEmailReply,
+  invitationProviderRsvpURL,
   invitationProviderSource,
   invitationReminderReceiptId,
   isConfirmedOpenEmailObligation,
@@ -277,11 +278,17 @@ export function createPostgresEmailSyncRepository(
               isNull(messages.hiddenAt),
             ),
           );
-        return message &&
+        if (!message) return readback;
+        if (
           source.subject &&
           invitationExplicitlyRequestsEmailReply(message.text, source.emailContentProvenance)
-          ? { ...readback, emailReplySubject: source.subject }
-          : readback;
+        )
+          return { ...readback, emailReplySubject: source.subject };
+        const providerRsvpURL = invitationProviderRsvpURL(
+          message.text,
+          source.emailContentProvenance,
+        );
+        return providerRsvpURL ? { ...readback, providerRsvpURL } : readback;
       });
     },
     async checkpointInvitationResponse(input) {

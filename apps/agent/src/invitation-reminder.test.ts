@@ -572,7 +572,7 @@ describe('first invitation reminder', () => {
                   items: [
                     expect.objectContaining({
                       title: invitation.title,
-                      source: { href: sourceHref },
+                      source: { href: sourceHref, label: 'Review invitation' },
                     }),
                   ],
                 }),

@@ -21,7 +21,7 @@ import {
   selectInvitationReminder,
   signalQueryTimes,
   signalsValidAt,
-  withInvitationEmailReply,
+  withInvitationResponseChannel,
 } from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import {
@@ -292,7 +292,7 @@ export async function readFirestoreInvitationReminder(
   const selected = selectInvitationReminder(candidate, receipts, slot);
   const text = canonical.get('text');
   return selected
-    ? withInvitationEmailReply(selected, signal, source, typeof text === 'string' ? text : '')
+    ? withInvitationResponseChannel(selected, signal, source, typeof text === 'string' ? text : '')
     : null;
 }
 

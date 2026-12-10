@@ -39,7 +39,7 @@ export async function currentInvitationRsvpDraft(
   now: Date,
 ) {
   const target = await invitationRsvpTarget(ports, agentId, input.scope);
-  if (!target) return null;
+  if (!target || target.anchor.channel !== 'email') return null;
   const { current, sync } = target;
   const signal = current.invitation;
   const owner = await ports.executionContext.getAgent(agentId);
@@ -116,10 +116,37 @@ export async function readInvitationRsvp(
   ports: Ports,
   agentId: string,
   scope: InvitationRsvpScope,
+  emailAuthorized = true,
 ) {
   const target = await invitationRsvpTarget(ports, agentId, scope);
   if (!target) return null;
   const signal = target.current.invitation;
+  if (target.anchor.channel === 'provider') {
+    const owner = await ports.executionContext.getAgent(agentId);
+    const now = new Date();
+    const day = owner ? ownerLocalDay(owner.timezone, now) : '';
+    const providerRsvpURL =
+      target.anchor.providerRsvpURL === target.current.providerRsvpURL &&
+      owner?.email.toLowerCase() === signal.recipient &&
+      signal.lifecycle === 'active' &&
+      signal.id === scope.signalId &&
+      signal.requestsRsvp &&
+      signal.organizerEvidence.pending &&
+      signal.responseStatus === 'awaiting' &&
+      !signal.reply &&
+      signal.validFrom <= now.toISOString() &&
+      (!signal.eventDate || signal.eventDate > day) &&
+      (!signal.rsvpDeadline || signal.rsvpDeadline >= day)
+        ? target.current.providerRsvpURL
+        : undefined;
+    return {
+      status: providerRsvpURL ? 'provider_available' : 'unavailable',
+      providerRsvpURL,
+      organizer: signal.organizer,
+      mailbox: signal.recipient,
+      threadId: signal.threadId,
+    };
+  }
   const task = await ports.tasks.findOwnerTaskByExternalEvent?.(
     agentId,
     invitationRsvpEventId(agentId, scope),
@@ -127,6 +154,7 @@ export async function readInvitationRsvp(
   if (!task)
     return {
       status:
+        emailAuthorized &&
         target.current.emailReplySubject &&
         signal.id === scope.signalId &&
         signal.responseStatus === 'awaiting'
@@ -195,8 +223,9 @@ export async function requestInvitationRsvp(
   agentId: string,
   input: InvitationRsvpRequest,
   now: Date,
+  emailAuthorized = true,
 ) {
-  const prior = await readInvitationRsvp(ports, agentId, input.scope);
+  const prior = await readInvitationRsvp(ports, agentId, input.scope, emailAuthorized);
   if (!prior || prior.status !== 'available') return prior;
   if (!(await currentInvitationRsvpDraft(ports, agentId, input, now))) return null;
   await enqueueTask(ports.tasks, {

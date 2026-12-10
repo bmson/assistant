@@ -107,6 +107,7 @@ const declinedAt = new Date('2026-11-18T17:00:00.000Z');
 const observedDeclineAt = new Date('2026-11-18T18:00:00.000Z');
 const pendingQuote = 'We are still awaiting your RSVP.';
 const party = 'Fixture winter party';
+const providerRsvpURL = 'https://calendar.google.com/calendar/event?eid=synthetic-event-18';
 const observer = {
   key: 'google.direct-email-routing',
   version: 1,
@@ -168,10 +169,11 @@ const savedCards = (parts: unknown): SavedCard[] =>
 for (const driver of ['postgres', 'firestore'] as const) {
   it
     .skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)
-    .each(['frozen', 'email reply'] as const)(
+    .each(['frozen', 'email reply', 'provider link'] as const)(
     `replays the %s pending party invitation at 48 hours on ${driver}`,
     async (scenario) => {
       const emailReply = scenario === 'email reply';
+      const providerLink = scenario === 'provider link';
       let now = receivedAt;
       const sql = driver === 'postgres' ? await createIsolatedTestDatabase() : null;
       const store = driver === 'firestore' ? emulatorStore(() => now) : null;
@@ -265,7 +267,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const pending = add(
           's18-pending',
           party,
-          invitation('WINTER-18', party) + (emailReply ? emailReplyProof : ''),
+          invitation('WINTER-18', party) +
+            (emailReply
+              ? emailReplyProof
+              : providerLink
+                ? `\nPlease RSVP at ${providerRsvpURL}`
+                : ''),
         );
         const forRejection = emailReply
           ? add(
@@ -375,7 +382,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           persistence,
           config: {
             ...agent.config,
-            ...(emailReply ? { ASSISTANT_EMAIL: ownerEmail } : {}),
+            ...(emailReply || providerLink ? { ASSISTANT_EMAIL: ownerEmail } : {}),
             EMAIL_INGEST_MODE: 'direct',
             GMAIL_SYNC_ENABLED: 'true',
             ASSISTANT_MODULES: ['google'],
@@ -677,7 +684,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         // Stop if the saved contract changes so action support can be exercised
         // through its actual entry point instead of awarding guessed credit.
         expect(rawActions).toEqual([]);
-        if (!emailReply && current) {
+        if (!emailReply && !providerLink && current) {
           expect(
             notices.every((message) => !savedInvitationRsvpAnchor(message.parts, current.id)),
           ).toBe(true);
@@ -708,6 +715,40 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(restarted.emailSync).toBeDefined();
         expect(await readMail(pending, restarted.emailSync)).toEqual(source);
         expect(outbound).not.toHaveBeenCalled();
+
+        if (providerLink) {
+          const delivery = notices.find((message) => message.id === published?.messageId);
+          if (!delivery || !current) throw new Error('Missing saved provider invitation');
+          const scope = {
+            conversationId: delivery.conversationId,
+            messageId: delivery.id,
+            signalId: current.id,
+          };
+          expect(savedInvitationRsvpAnchor(delivery.parts, current.id)).toMatchObject({
+            channel: 'provider',
+            providerRsvpURL,
+          });
+          const readback = await readInvitationRsvp(restarted, ownerId, scope, false);
+          expect(readback).toMatchObject({ status: 'provider_available', providerRsvpURL });
+          expect(
+            await requestInvitationRsvp(restarted, ownerId, { scope, choice: 'declined' }, now),
+          ).toEqual(readback);
+          expect(afterApproval.pending).toEqual(beforeApproval.pending);
+          expect(outbound).not.toHaveBeenCalled();
+          const changedText = pending.body.replace('synthetic-event-18', 'synthetic-event-19');
+          if (sql) {
+            await sql.db
+              .update(messages)
+              .set({ text: changedText })
+              .where(eq(messages.id, source.message.id));
+          } else {
+            await store?.doc('messages', source.message.id).update({ text: changedText });
+          }
+          expect(await readInvitationRsvp(restarted, ownerId, scope)).toMatchObject({
+            status: 'unavailable',
+          });
+          return;
+        }
 
         if (emailReply) {
           expect(current).toBeDefined();
@@ -773,6 +814,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
               status: 'available',
               mailbox: ownerEmail,
               organizer,
+            });
+            expect(await readInvitationRsvp(restarted, ownerId, scope, false)).toMatchObject({
+              status: 'unavailable',
             });
             expect(await currentInvitationRsvpDraft(restarted, ownerId, choice, now)).toMatchObject(
               {
