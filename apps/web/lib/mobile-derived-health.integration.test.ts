@@ -8,7 +8,6 @@ import {
   readyG2Activation,
   recoverG2Activation,
 } from '@assistant/config/g2-activation';
-import { createPostgresSettingsRepository } from '@assistant/db';
 import {
   createInstallationStore,
   FirestoreMaintenanceRepository,
@@ -161,6 +160,7 @@ describe.each(['postgres', 'firestore'] as const)('G2 canonical consent on %s', 
       let loadRaw: () => Promise<unknown>;
       let runRetention: () => Promise<unknown>;
       let readGeneralStores: () => Promise<unknown>;
+      let enableSuggestion: (enabled: boolean) => Promise<boolean>;
       let init: RequestInit;
       let replacement: RequestInit | undefined;
       let revokeDevice: (() => Promise<void>) | undefined;
@@ -175,6 +175,7 @@ describe.each(['postgres', 'firestore'] as const)('G2 canonical consent on %s', 
           assertPostgresInstallationOwner,
           createPostgresPrivacyErasureRepository,
           createPostgresPrivacyExportRepository,
+          createPostgresSettingsRepository,
           postgresDerivedHealth,
         } = await import('@assistant/db');
         const { exportWorkspaceSnapshot } = await import(
@@ -182,6 +183,13 @@ describe.each(['postgres', 'firestore'] as const)('G2 canonical consent on %s', 
         );
         fixture.ownerId = await assertPostgresInstallationOwner(installation.db);
         repository = postgresDerivedHealth(installation.db);
+        const settings = createPostgresSettingsRepository(installation.db);
+        enableSuggestion = (shortNightEnabled) =>
+          settings.updateSleepWindow(fixture.ownerId, {
+            sleepStartMin: null,
+            sleepEndMin: null,
+            shortNightEnabled,
+          });
         const { purgeExpired } = await import('../../../packages/core/src/workflow/maintenance.js');
         runRetention = () => purgeExpired(installation.db);
         privacy = createPostgresPrivacyErasureRepository(installation.db);
@@ -241,6 +249,13 @@ describe.each(['postgres', 'firestore'] as const)('G2 canonical consent on %s', 
         vi.stubEnv('CANARY_ENABLED', 'false');
         vi.stubEnv('RESTORE_REHEARSAL', 'false');
         repository = firestoreDerivedHealth(store);
+        const settings = new FirestoreSettingsRepository(store, ownerId);
+        enableSuggestion = (shortNightEnabled) =>
+          settings.updateSleepWindow(ownerId, {
+            sleepStartMin: null,
+            sleepEndMin: null,
+            shortNightEnabled,
+          });
         runRetention = () =>
           new FirestoreMaintenanceRepository(
             store,
@@ -531,15 +546,6 @@ describe.each(['postgres', 'firestore'] as const)('G2 canonical consent on %s', 
           })
         ).status,
       ).toBe(200);
-      const settings = fixture.store
-        ? new FirestoreSettingsRepository(fixture.store, fixture.ownerId)
-        : createPostgresSettingsRepository(fixture.db as NonNullable<typeof fixture.db>);
-      const enableSuggestion = (shortNightEnabled: boolean) =>
-        settings.updateSleepWindow(fixture.ownerId, {
-          sleepStartMin: null,
-          sleepEndMin: null,
-          shortNightEnabled,
-        });
       expect(await read(init)).not.toHaveProperty('suggestLighterDay');
       expect(await enableSuggestion(true)).toBe(true);
       const permitted = await read(init);
