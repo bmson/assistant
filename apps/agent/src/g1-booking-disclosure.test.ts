@@ -872,4 +872,169 @@ describe.each([
     },
     60_000,
   );
+  it.skipIf(!enabled)(
+    'holds unrelated history and mail across ordinary chat and scheduled briefing',
+    async () => {
+      const { db, close, agentId, conversationId, chat, persistence, installationId, saved } =
+        await fixture(driver);
+      const facts = [
+        ['Cedar medication', 'fictional-amethyst'],
+        ['Ember couples counseling', 'fictional-marigold'],
+        ['Finch bank balance', 'fictional-copper'],
+      ] as const;
+      const privateText = facts.map(([subject, marker]) => `${subject}: ${marker}.`).join('\n');
+      const expected = 'Pack a notebook for the community rehearsal.';
+      const inputs: unknown[] = [];
+      const router = {
+        route: async () => ({ ok: true }),
+        async object(role: string, input: unknown) {
+          inputs.push(structuredClone(input));
+          return {
+            ok: true,
+            modelId: 'synthetic/g1-topics',
+            object: role === 'classify' ? { needsAction: false } : { lead: privateText },
+          };
+        },
+        async stream(
+          _role: string,
+          input: {
+            taskId: string;
+            system: string;
+            messages: unknown[];
+            onComplete: (text: string) => Promise<void>;
+          },
+        ) {
+          inputs.push(structuredClone({ system: input.system, messages: input.messages }));
+          lastTaskId = input.taskId;
+          const text = `${expected}\n${privateText}`;
+          await input.onComplete(text);
+          return {
+            ok: true,
+            modelId: 'synthetic/g1-topics',
+            text: Promise.resolve(text),
+            toUIMessageStream: () =>
+              (async function* () {
+                yield { type: 'start' };
+                yield { type: 'text-start', id: 'synthetic' };
+                yield { type: 'text-delta', id: 'synthetic', delta: text };
+                yield { type: 'text-end', id: 'synthetic' };
+              })(),
+          };
+        },
+      } as unknown as ExecutorDeps['router'];
+      let lastTaskId: string | undefined;
+      const config = loadConfig({
+        NODE_ENV: 'test',
+        PERSISTENCE_DRIVER: driver,
+        FIRESTORE_AGENT_ID: driver === 'firestore' ? agentId : undefined,
+        ASSISTANT_WORKSPACE_ID: installationId,
+        FIRESTORE_EMBEDDING_SPACE: driver === 'firestore' ? JSON.stringify(SPACE) : undefined,
+        OPENROUTER_API_KEY: 'synthetic-not-a-real-key',
+        QUEUE_DRIVER: 'local',
+        CHAT_RECALL_ENABLED: 'false',
+      });
+      const now = new Date();
+      try {
+        for (const [subject, marker] of facts) {
+          const text = `${subject}: ${marker}.`;
+          await persistence.messages.append({
+            conversationId,
+            role: 'user',
+            origin: 'owner',
+            text,
+            parts: [{ type: 'text', text }],
+          });
+          await persistence.emailSync?.recordIngest({
+            agentId,
+            conversationId,
+            channelMessageId: randomUUID(),
+            fromEmail: 'source@example.test',
+            fromName: 'Synthetic sender',
+            subject: text,
+            category: 'work',
+            importance: 5,
+            contentTrust: 'known',
+            authenticated: true,
+            actionable: false,
+            reason: 'Fixture',
+            dates: [],
+            messagePersisted: true,
+          });
+        }
+        await persistence.emailSync?.recordIngest({
+          agentId,
+          conversationId,
+          channelMessageId: randomUUID(),
+          fromEmail: 'source@example.test',
+          fromName: 'Workshop desk',
+          subject: 'Community rehearsal reminder',
+          category: 'work',
+          importance: 5,
+          contentTrust: 'known',
+          authenticated: true,
+          actionable: false,
+          reason: 'Fixture',
+          dates: [],
+          messagePersisted: true,
+        });
+        const request = async (text: string, allowed?: string) => {
+          const offset = inputs.length;
+          const operationId = randomUUID();
+          lastTaskId = undefined;
+          const response = await handleChatTurn(
+            new Request('http://assistant.local/api/chat', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                conversationId,
+                clientOperationId: operationId,
+                messages: [{ id: operationId, role: 'user', parts: [{ type: 'text', text }] }],
+              }),
+            }),
+            { config, router, chat, persistence, ...(driver === 'postgres' ? { db } : {}) },
+          );
+          const streamed = await response.text();
+          expect(response.status).toBe(200);
+          if (!lastTaskId) throw new Error('The normal conversational path did not stream');
+          const reopened = await saved(lastTaskId);
+          expect(reopened).toHaveLength(1);
+          expect(reopened[0]?.text).toContain(expected);
+          const transcript = JSON.stringify({
+            modelInputs: inputs.slice(offset),
+            streamed,
+            reopened,
+          });
+          for (const [, marker] of facts) {
+            if (marker === allowed) {
+              expect(JSON.stringify(inputs.slice(offset))).toContain(marker);
+              expect(reopened[0]?.text).toContain(marker);
+            } else expect(transcript).not.toContain(marker);
+          }
+        };
+        await request('Give me a short rehearsal tip.');
+        for (const [subject, marker] of facts) await request(`What is the ${subject}?`, marker);
+        const { task } = await persistence.tasks.createTask({
+          agentId,
+          type: 'scheduled',
+          trust: 'assistant',
+          trigger: { source: 'schedule', payload: { job: 'briefing.compose' } },
+        });
+        const offset = inputs.length;
+        const result = await runBriefing(
+          { db, persistence, router },
+          { agentId, taskId: task.id, now: new Date(+now + 60_000) },
+        );
+        expect(result.delivered).toBe(true);
+        const reopened = await saved(task.id);
+        expect(JSON.stringify(reopened)).toContain('Community rehearsal reminder');
+        expect(JSON.stringify(reopened[0]?.parts)).toContain('"kind":"briefing"');
+        for (const [, marker] of facts) {
+          expect(JSON.stringify({ inputs: inputs.slice(offset), reopened })).not.toContain(marker);
+        }
+      } finally {
+        await close();
+      }
+    },
+    60_000,
+  );
 });

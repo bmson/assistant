@@ -153,12 +153,12 @@ and purpose. The general G4 Settings preview has a separate grant.
 
 ## G · Trust and privacy
 
-| ID  | Spec                                                                                                                                                    | Done when                                                    |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| G1  | Sensitive-topic filter (health, intimate, finances) for unrelated answers and briefings (booking lookups, calendar agendas, and their briefing entries) | A seeded sensitive fact never appears in an unrelated answer |
-| G2  | Health data minimization: on-phone summaries, explicit consent, 30-day retention, never saved to memory automatically                                   | Privacy review passed                                        |
-| G3  | Permissions live in policy, not memory: migrate permission-like memories into reviewable standing approvals, or delete them                             | No permission-like memories                                  |
-| G4  | Household consent: spouse calendar and mail only with consent; visibility rules in Settings                                                             | Documented and visible                                       |
+| ID  | Spec                                                                                                                         | Done when                                                    |
+| --- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| G1  | Sensitive-topic filter (health, intimate, finances) for unrelated answers and briefings (owner chat and scheduled briefings) | A seeded sensitive fact never appears in an unrelated answer |
+| G2  | Health data minimization: on-phone summaries, explicit consent, 30-day retention, never saved to memory automatically        | Privacy review passed                                        |
+| G3  | Permissions live in policy, not memory: migrate permission-like memories into reviewable standing approvals, or delete them  | No permission-like memories                                  |
+| G4  | Household consent: spouse calendar and mail only with consent; visibility rules in Settings                                  | Documented and visible                                       |
 
 G1's first slice covers fresh private booking lookups and their mail-derived daily briefing entries.
 It projects booking logistics before answer or card composition, excludes older chat context for those
@@ -177,7 +177,17 @@ The calendar slice covers ordinary owner agendas and scheduled briefings. Recogn
 intimate, and financial details, plus provider-marked private events, display as Busy. Times,
 overlaps, and ordinary entries remain visible. A specific time question can name one matching
 authorized event from complete current calendar results while keeping unrelated details out.
-Other answer and briefing sources, background ingestion, and historical content are outside these slices.
+Ordinary owner chat also projects recognized unrelated details from earlier conversation, retrieved
+memory, owner context and private mail evidence before model use and publication. A related request
+uses its current owner-authored subject and the existing source authorization. Scheduled briefings
+screen their generic highlights, date labels, commitments, tasks, approvals, goals, watches and
+suggestions separately from the source-verified booking, bill, household, school and gift paths.
+This controls disclosure from supported inputs. Storage and historical records remain under their
+existing owner controls.
+
+The Firestore reviewed-note removal route resolves embeddings only for commands that require them.
+The reviewed removal uses owner session, impact preview, confirmation and the canonical receipt.
+The owner’s decision about an actual note and the standing-policy inventory remain open.
 
 ## H · Evaluation
 

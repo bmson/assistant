@@ -15,6 +15,7 @@ import {
   currentSchoolDeadlineCandidates,
   hasEveningCommitmentCheck,
   ownerLocalDay,
+  sensitiveDisclosure,
   type ToolCallEffectOutcome,
 } from '@assistant/persistence';
 import type { ModelMessage } from 'ai';
@@ -69,6 +70,7 @@ import {
 } from '../owner-intent.js';
 import { PLANNER_VERSION, PlanningUnavailableError, planTask } from '../planner.js';
 import { detectPersonalReadRequest } from '../read-intent.js';
+import { sensitiveAnswerWindow } from '../sensitive-answer.js';
 import {
   budgetResumeAt,
   isMissionSessionTask,
@@ -300,8 +302,10 @@ export async function preparePlanningRecall(rc: RunContext): Promise<boolean> {
           ? 'The owner explicitly asked about an earlier situation-pack decision, but that private decision lookup was unavailable. Do not invent or guess the remembered choice; state the lookup limitation briefly.'
           : 'The owner explicitly asked about an earlier situation-pack decision, and no matching confirmed choice was found in the active packs. This does not prove the owner never stated it; answer from the current conversation or ask one focused question.'
         : undefined;
+    const privacy = sensitiveDisclosure(text);
     const situationEvidence = situationLookupNotice ?? '';
-    state.recall = layered.sources.length > 0 ? layered.sources : undefined;
+    const sources = layered.sources.filter((source) => privacy.text(source.label) === source.label);
+    state.recall = sources.length > 0 ? sources : undefined;
     const status =
       layered.historyFailed && (!graphEnabled || layered.graphFailed) ? 'unavailable' : 'complete';
     state.plannerState = {
@@ -1480,7 +1484,8 @@ export async function runPlanPhase(rc: RunContext): Promise<ExecuteResult | { pl
       return bookingModelWindow(window, ownerText);
     const disclosure =
       resolved?.kind === 'combined' ? undefined : calendarDisclosureForRead(read, ownerText);
-    return disclosure ? calendarDisclosureWindow(window, disclosure) : window;
+    const projected = sensitiveAnswerWindow(window, sensitiveDisclosure(ownerText));
+    return disclosure ? calendarDisclosureWindow(projected, disclosure) : projected;
   };
   const lease = task;
   if (isMissionSessionTask(task) && !missionSessionInstruction(task)) {
