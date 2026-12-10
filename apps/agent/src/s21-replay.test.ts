@@ -71,6 +71,12 @@ async function installation(driver: 'postgres' | 'firestore') {
   const threadReads: string[] = [];
   let notifyCalls = 0;
   const writes: string[] = [];
+  const sentReads: Array<{
+    profile?: string;
+    threadId?: string;
+    full?: boolean;
+    sent?: Array<{ id: string; headers: { name: string; value: string }[] }>;
+  }> = [];
   const mail = new Map<
     string,
     {
@@ -126,8 +132,10 @@ async function installation(driver: 'postgres' | 'firestore') {
       throw new Error('Synthetic intake is read-only');
     }
     const path = new URL(url);
-    if (path.pathname.endsWith('/profile'))
+    if (path.pathname.endsWith('/profile')) {
+      sentReads.push({ profile: owner.email });
       return { emailAddress: owner.email, historyId: String(historyId) };
+    }
     if (path.pathname.endsWith('/history'))
       return {
         history: [...newIds]
@@ -137,7 +145,19 @@ async function installation(driver: 'postgres' | 'firestore') {
     if (path.pathname.includes('/threads/')) {
       const thread = path.pathname.split('/').at(-1);
       if (thread) threadReads.push(thread);
-      return { id: thread, messages: [...mail.values()].filter((row) => row.threadId === thread) };
+      const messages = [...mail.values()].filter((row) => row.threadId === thread);
+      sentReads.push({
+        threadId: thread,
+        full: path.searchParams.get('format') === 'full',
+        sent: messages
+          .filter(
+            ({ labelIds }) =>
+              labelIds.includes('SENT') &&
+              !labelIds.some((label) => ['DRAFT', 'TRASH', 'SPAM'].includes(label)),
+          )
+          .map(({ id, payload }) => ({ id, headers: payload.headers })),
+      });
+      return { id: thread, messages };
     }
     const message = mail.get(path.pathname.split('/').at(-1) ?? '');
     if (!message) throw new Error('Unexpected synthetic provider read');
@@ -282,6 +302,7 @@ async function installation(driver: 'postgres' | 'firestore') {
     email: owner.email,
     providerSentAt: (key: string) => new Date(Number(mail.get(key.slice(6))?.internalDate)),
     threadReads: () => [...threadReads],
+    sentReads: () => [...sentReads],
     notifyCalls: () => notifyCalls,
     writes: () => [...writes],
     stop: async () => {
@@ -363,8 +384,32 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const sentEvidence = `Reply sent. Evidence: ${sentKey} ${sentMessageId}`;
         const pollAt = now();
         const beforeNotify = home.notifyCalls();
+        const readsBeforePoll = home.sentReads().length;
         const sweep = await worker.sweep();
         expect(sweep).toMatchObject({ status: 200 });
+        const pollReadbacks = home.sentReads().slice(readsBeforePoll);
+        const matchingThreadRead = pollReadbacks.findIndex(
+          ({ threadId, full, sent }) =>
+            threadId === thread &&
+            full === true &&
+            sent?.some(({ id, headers }) => {
+              const header = (name: string) => headers.find((entry) => entry.name === name)?.value;
+              return (
+                id === sentKey.slice(6) &&
+                header('Message-ID') === sentMessageId &&
+                header('From') === home.email &&
+                header('To') === sender &&
+                header('In-Reply-To') === originalMessageIds[1] &&
+                header('References') === originalMessageIds.slice(0, 2).join(' ')
+              );
+            }),
+        );
+        const authenticatedSentRead =
+          matchingThreadRead > 0 &&
+          pollReadbacks
+            .slice(0, matchingThreadRead)
+            .some(({ profile }) => profile === home.email) &&
+          pollReadbacks.slice(matchingThreadRead + 1).some(({ profile }) => profile === home.email);
         await home.stop();
         worker = await home.worker();
         const closed = await worker.closed();
@@ -382,6 +427,18 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const repeatedClosed = await worker.closed();
         const repeatedOpen = await worker.open();
         const closedIds = new Set(closed.map(({ id }) => id));
+        const unrelatedId = exactIds[2];
+        const bothOpenBeforeSend = exactIds
+          .slice(0, 2)
+          .every((id) => before.some((row) => row.id === id));
+        const sentReadOnly = home.writes().length === 0;
+        const unrelatedPreserved =
+          stillOpen.some(({ id }) => id === unrelatedId) &&
+          JSON.stringify(settled[2]) === JSON.stringify(commitmentsBefore[2]?.row);
+        const repeatStable =
+          JSON.stringify(settled) === JSON.stringify(reopened) &&
+          JSON.stringify(closed) === JSON.stringify(repeatedClosed) &&
+          JSON.stringify(stillOpen) === JSON.stringify(repeatedOpen);
         const quiet = (
           name: string,
           reason: string,
@@ -420,12 +477,21 @@ for (const driver of ['postgres', 'firestore'] as const) {
                   {
                     kind: 'commitment-closed',
                     exactSource:
+                      authenticatedSentRead &&
+                      admitted[index]?.authenticated === true &&
+                      admitted[index]?.providerThreadId === thread &&
+                      admitted[index]?.sourceMessageId === originalMessageIds[index] &&
+                      row.sourceMessageId === admitted[index]?.admittedSourceId &&
                       row.resolution === sentEvidence &&
                       row.sourceMessageId === commitmentsBefore[index]?.row?.sourceMessageId,
                     elapsedMinutes,
                     durableCard: visible && row.id === commitmentsBefore[index]?.row?.id,
                     durablePushAcknowledged: false,
                     groundedCard:
+                      bothOpenBeforeSend &&
+                      sentReadOnly &&
+                      unrelatedPreserved &&
+                      repeatStable &&
                       row.title === commitmentsBefore[index]?.row?.title &&
                       !!row.resolvedAt &&
                       localDate.format(new Date(row.resolvedAt)) ===
@@ -444,19 +510,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
             home.notifyCalls() - repeatNotify,
           ),
         );
-        const unrelatedId = exactIds[2];
         const result = scoreReplayCase(dentistReschedulingReplay, ticks, {
-          bothOpenBeforeSend: exactIds
-            .slice(0, 2)
-            .every((id) => before.some((row) => row.id === id)),
-          sentReadOnly: home.writes().length === 0,
-          unrelatedPreserved:
-            stillOpen.some(({ id }) => id === unrelatedId) &&
-            JSON.stringify(settled[2]) === JSON.stringify(commitmentsBefore[2]?.row),
-          repeatStable:
-            JSON.stringify(settled) === JSON.stringify(reopened) &&
-            JSON.stringify(closed) === JSON.stringify(repeatedClosed) &&
-            JSON.stringify(stillOpen) === JSON.stringify(repeatedOpen),
+          bothOpenBeforeSend,
+          sentReadOnly,
+          unrelatedPreserved,
+          repeatStable,
+          authenticatedSentRead,
+          sentReadbacks: JSON.stringify(pollReadbacks),
           admits: JSON.stringify(admitted),
           commitmentsBefore: JSON.stringify(commitmentsBefore),
           providerSent: JSON.stringify({

@@ -629,22 +629,14 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               occurrences,
               expiresAt,
             };
-            const dismissalReader = school.readDismissals.bind(school);
-            if (dismissalReader) {
-              pages.push({ items: [] }, { items: [] });
-              expect(await dismissalReader(request)).toEqual([]);
-            }
+            pages.push({ items: [] }, { items: [] });
+            expect(await school.readDismissals(request)).toEqual([]);
             quiet('same-name decoy', 'calendar not selected');
-            if (dismissalReader) {
-              pages.push(
-                { items: [notice()] },
-                { items: [notice({ summary: 'Early dismissal' })] },
-              );
-              expect(await dismissalReader(request)).toEqual([]);
-              pages.push({ items: [old] }, { items: [corrected] });
-            }
+            pages.push({ items: [notice()] }, { items: [notice({ summary: 'Early dismissal' })] });
+            expect(await school.readDismissals(request)).toEqual([]);
             quiet('withheld or conflicting evidence', 'source withheld');
-            const correctedEvidence = dismissalReader ? await dismissalReader(request) : [];
+            pages.push({ items: [old] }, { items: [corrected] });
+            const correctedEvidence = await school.readDismissals(request);
             if (correctedEvidence.length)
               expect(correctedEvidence).toMatchObject([
                 {
@@ -772,7 +764,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             // A new source read sees the cancellation, while the committed Sunday
             // occurrence is stable across retries.
             sundayPage = cancellation;
-            if (dismissalReader) expect(await dismissalReader(request)).toEqual([]);
+            expect(await school.readDismissals(request)).toEqual([]);
             quiet('cancelled school notice', 'event cancelled');
             const proof = process.env.ASSISTANT_D8_DISMISSAL_PROOF_DIR;
             if (proof) {
@@ -867,8 +859,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               const reopened = await persistence.executionContext.getTask(ownerId, morningTask.id);
               expect(reopened?.status).toBe('done');
               expect(reopened?.progress?.slice(0, 200)).toBe(execution.detail);
-              if (dismissalReader)
-                expect(exactCalendarReads - sourceReadsBefore).toBeGreaterThan(0);
+              expect(exactCalendarReads - sourceReadsBefore).toBeGreaterThan(0);
               expect(reopened?.progress).not.toContain('calendar_unavailable');
               const savedBriefings = (await readTaskMessages(morningTask.id)).filter((message) =>
                 savedBriefingMatches(message, morningTask.id),
@@ -970,8 +961,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             expect((await school.readGrants({ ...request, now: fixtureTime }))?.sources).toEqual(
               {},
             );
-            if (dismissalReader)
-              expect(await dismissalReader({ ...request, now: fixtureTime })).toEqual([]);
+            expect(await school.readDismissals({ ...request, now: fixtureTime })).toEqual([]);
             expect(exactCalendarReads).toBe(readsBeforeWithdrawal);
             expect(await readCursor(cursorKey)).toBe(cursor);
             expect(await readTaskMessages(task.id)).toEqual(messages);
@@ -993,7 +983,6 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                   sundayOccurrence: task.externalEventId,
                   sundayMessageId: sundayMessage?.id ?? null,
                   sundayRetry: JSON.stringify(repeated),
-                  dismissalReaderAvailable: Boolean(dismissalReader),
                   sundayDecision: cursor,
                   morningReadbacks: JSON.stringify(morningEvidence),
                   decoyReads,
