@@ -49,6 +49,9 @@ export function approvedTripFixture(runtime: AgentDeps, agentId: string) {
       const destination = await place(input.venue, input.address);
       return async (now: Date) => {
         const current = await trips.read(agentId);
+        const presented = await calendar.read(agentId, input);
+        if (!presented || typeof presented.event === 'string')
+          throw new Error('The selected Calendar occurrence was unavailable for confirmation');
         const saved = await saveLeaveTrip(
           { agentId, trips, places, calendar: calendar.read },
           {
@@ -63,6 +66,8 @@ export function approvedTripFixture(runtime: AgentDeps, agentId: string) {
             expectedStart: input.start.toISOString(),
             expectedLocation: input.venue,
             expectedGrantId: current.record?.plan.grantId ?? null,
+            expectedConnectionId: presented.connectionId,
+            expectedSelectionRevision: presented.selectionRevision,
           },
           now,
         );

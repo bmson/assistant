@@ -478,6 +478,7 @@ describe('D2 through the normal schedule and code job', () => {
               choices: [{ id: school, purpose: 'school' }],
             }),
           ).toBe(true);
+          const openedBeforeRejectedSources = openNotifications.mock.calls.length;
           for (const [index, authority] of (['foreign', 'missing'] as const).entries()) {
             rosterAuthority = authority;
             const before = provider.mock.calls.length;
@@ -491,7 +492,7 @@ describe('D2 through the normal schedule and code job', () => {
             expect(paths).toHaveLength(1);
             expect(paths[0]).toContain('/calendarList/');
             expect((await read(id))?.state).toEqual({ baseline: [], changes: [] });
-            expect(openNotifications).toHaveBeenCalledExactlyOnceWith(id);
+            expect(openNotifications).toHaveBeenCalledTimes(openedBeforeRejectedSources);
             expect(notifyOwner).not.toHaveBeenCalled();
           }
         } finally {
