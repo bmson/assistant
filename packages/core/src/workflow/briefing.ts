@@ -19,7 +19,6 @@ import {
   readPostgresBirthdayGift,
   readPostgresEmailBillStatus,
   readPostgresGiftThankYou,
-  readPostgresGroundedBillNomination,
   readPostgresInvitationReminders,
   readPostgresSavedBriefing,
   readPostgresSchoolDeadlinePreference,
@@ -1478,27 +1477,21 @@ async function composeBriefing(
     }
     const billWindow =
       intendedDate && opts.taskId ? { day: intendedDate, timeZone: agent.timezone, now } : null;
-    let groundedBill =
-      billWindow && groundedBillMorning(billWindow)
-        ? await (portable
-            ? (deps.persistence?.dream?.billNomination(agent.id, billWindow) ??
-              Promise.resolve(null))
-            : readPostgresGroundedBillNomination(db, agent.id, billWindow)
-          ).catch(() => {
-            console.error('briefing: verified morning anticipation unavailable');
-            return null;
-          })
-        : null;
-
-    const promiseNomination =
-      billWindow && groundedBillMorning(billWindow)
-        ? await (portable ? deps.persistence?.dream : postgresDream(db))
-            ?.promiseNomination(agent.id, billWindow.day, now)
-            .catch(() => {
+    const dreamStore = portable ? deps.persistence?.dream : postgresDream(db);
+    const [initialGroundedBill, promiseNomination] =
+      dreamStore && billWindow && groundedBillMorning(billWindow)
+        ? await Promise.all([
+            dreamStore.billNomination(agent.id, billWindow).catch(() => {
+              console.error('briefing: verified invoice anticipation unavailable');
+              return null;
+            }),
+            dreamStore.promiseNomination(agent.id, billWindow.day, now).catch(() => {
               console.error('briefing: saved promise nomination unavailable');
               return null;
-            })
-        : null;
+            }),
+          ])
+        : [null, null];
+    let groundedBill = initialGroundedBill;
 
     // The calendar read is the one input that can fail noisily (an expired
     // grant, a provider outage): it degrades to no section rather than
