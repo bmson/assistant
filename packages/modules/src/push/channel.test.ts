@@ -452,6 +452,7 @@ describe('answer-ready push delivery', () => {
       body: 'Your reply is ready.',
       category: 'ASSISTANT_UPDATE',
       expiresAt: expect.any(Number),
+      retryBeforeDispatch: false,
       data: { route: 'chat', agentId: 'owner', conversationId },
     });
     expect(JSON.stringify([...rows.values()])).not.toContain(answer.text);
@@ -555,6 +556,7 @@ describe('watchdog push policy', () => {
       body: 'Scheduled checks need attention. Open Assistant for details.',
       category: 'ASSISTANT_UPDATE',
       expiresAt: 0,
+      retryBeforeDispatch: false,
       data: { route: 'chat', agentId: 'owner' },
     });
     deps.admitWatchdog.mockResolvedValue({ deliver: false, reason: 'daily-cap' });

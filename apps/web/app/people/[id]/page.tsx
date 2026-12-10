@@ -40,6 +40,7 @@ import { buildOwnerEditorView } from '@/lib/owner-editor-view';
 import { savedNoteCreatedLabel, savedNoteValidityLabel } from '@/lib/saved-note-date-display';
 import {
   assertPostgresInstallationOwner,
+  getAgentTimezone,
   getFirestoreInstallationStore,
   getRelationshipCadence,
   readPostgresOwnerEditorViewInputs,
@@ -319,9 +320,13 @@ export default async function PersonPage({
     contact.trust !== 'owner' && search?.addNote !== '1'
       ? await Promise.resolve()
           .then(() => getRelationshipCadence())
-          .then((repo) => repo.getPersonSettings(contact.id))
+          .then((repo) => repo.getPersonSettings(contact.id, now))
           .catch(() => null)
       : null;
+  const encounterTimeZone =
+    cadence?.encounter || cadence?.textReceipt
+      ? await getAgentTimezone().catch(() => undefined)
+      : undefined;
   const selectedRelation = requestedConnectionId
     ? relations.find((relation) => relation.id.toLowerCase() === requestedConnectionId)
     : undefined;
@@ -428,7 +433,12 @@ export default async function PersonPage({
         />
       ) : null}
       {cadence ? (
-        <ReconnectCadenceForm key={contact.id} personId={contact.id} {...cadence} />
+        <ReconnectCadenceForm
+          key={contact.id}
+          personId={contact.id}
+          {...cadence}
+          timeZone={encounterTimeZone}
+        />
       ) : null}
       <OwnerEditorContextualHost editor={editor ? { ...editor, personReturnTo: backHref } : null}>
         <div className="mt-4 flex flex-wrap gap-2">

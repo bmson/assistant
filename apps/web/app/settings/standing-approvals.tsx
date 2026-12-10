@@ -6,7 +6,10 @@ import { PhoneCallPolicyDetails } from './phone-call-policy-details';
 
 export function StandingApprovals({ policies }: { policies: StandingApprovalPolicyView[] }) {
   return (
-    <section className="grid gap-4 border-t border-edge/70 pt-8">
+    <section
+      id="standing-approvals"
+      className="scroll-mt-6 grid gap-4 border-t border-edge/70 pt-8"
+    >
       <div className="grid gap-2">
         <SectionHeading title="Standing approvals" />
         <p className="max-w-[64ch] text-sm leading-6 text-muted">

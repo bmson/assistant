@@ -24,6 +24,7 @@ import {
   calendarChangeDigests,
   commitmentSnoozeReceipts,
   commitments,
+  contacts,
   conversations,
   documentChunks,
   documents,
@@ -312,6 +313,20 @@ async function ensureActiveErasure(db: Db, agentId: string): Promise<void> {
     );
     if (digestTable?.present)
       await tx.delete(calendarChangeDigests).where(eq(calendarChangeDigests.agentId, agentId));
+    const contactEvidenceColumns = await tx.execute<{ attname: string }>(sql`
+      select attname from pg_attribute where attrelid = 'contacts'::regclass and not attisdropped
+        and attname in ('relationship_encounter', 'relationship_text_receipt')
+    `);
+    if (contactEvidenceColumns.some(({ attname }) => attname === 'relationship_encounter'))
+      await tx
+        .update(contacts)
+        .set({ relationshipEncounter: null })
+        .where(sql`${contacts.relationshipEncounter} is not null`);
+    if (contactEvidenceColumns.some(({ attname }) => attname === 'relationship_text_receipt'))
+      await tx
+        .update(contacts)
+        .set({ relationshipTextReceipt: null })
+        .where(sql`${contacts.relationshipTextReceipt} is not null`);
     await tx
       .update(agents)
       .set({ homeWeather: null, weeklyReconnect: null })
