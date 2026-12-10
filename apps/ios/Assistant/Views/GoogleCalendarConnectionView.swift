@@ -168,6 +168,11 @@ struct AssistantWindowReader: UIViewRepresentable {
 
 @MainActor
 private struct GoogleHouseholdCalendarView: View {
+    private struct SharingRefresh: Equatable {
+        let connectionVersion: Int
+        let scenePhase: ScenePhase
+    }
+
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @State private var setup: GoogleHouseholdCalendarSetup?
@@ -182,26 +187,33 @@ private struct GoogleHouseholdCalendarView: View {
     @State private var rotaCandidate: GoogleHouseholdCalendarSetup.Source?
     @State private var confirmRota = false
     @State private var rotaReadback: GoogleOnCallReadback?
+    @State private var loadedConnectionVersion: Int?
+    @State private var sharing: GoogleHouseholdCalendarSetup.ParticipantSharing?
+    @State private var sharingConnectionVersion: Int?
 
     var body: some View {
         AssistantSettingsList {
-            if let sharing = setup?.participantSharing {
+            if let sharing, sharingConnectionVersion == model.activityConnectionVersion {
                 Section("Other adult’s calendar sharing") {
-                    if let calendar = sharing.calendar {
-                        Text(calendar)
-                    }
-                    LabeledContent("Settings preview", value: sharing.label)
-                        .accessibilityIdentifier("household-participant-sharing-state")
-                    if let agenda = sharing.agenda {
-                        LabeledContent("Agenda", value: agenda.label)
-                    }
-                    if let briefing = sharing.briefing {
-                        LabeledContent("Scheduled briefing", value: briefing.label)
+                    if sharing.state == "unavailable" {
+                        Text("Couldn’t check sharing")
+                            .accessibilityIdentifier("household-participant-sharing-state")
+                    } else {
+                        LabeledContent("Settings preview", value: sharing.settings.readback)
+                            .accessibilityIdentifier("household-participant-sharing-state")
+                        if let agenda = sharing.agenda {
+                            LabeledContent("Agenda", value: agenda.readback)
+                                .accessibilityIdentifier("household-participant-sharing-agenda")
+                        }
+                        if let briefing = sharing.briefing {
+                            LabeledContent("Scheduled briefing", value: briefing.readback)
+                                .accessibilityIdentifier("household-participant-sharing-briefing")
+                        }
                     }
                     if let url = model.googleCalendarRequestContext()?.client.householdCalendarSharingSettingsURL {
                         Link("Manage sharing in web Settings", destination: url)
                     }
-                    Text("Only the adult who owns the calendar can choose what to share. The household owner can see shared times in the uses the adult allows.")
+                    Text("Only the adult who owns the calendar can choose what to share. Their choices apply separately to Settings preview, Agenda and Scheduled briefing.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
             }
@@ -388,27 +400,48 @@ private struct GoogleHouseholdCalendarView: View {
             Button("Cancel", role: .cancel) {}
         } message: { source in
             if let setup {
-                Text("Allow the assistant to check duty and shift times from \(rotaLabel(source, setup)) on \(setup.accountEmail ?? "your connected Google account").")
+                Text("Allow the assistant to check duty and shift times from \(source.name) (\(source.id)) on \(setup.accountEmail ?? "your connected Google account").")
             }
         }
         .task(id: model.activityConnectionVersion) {
+            let version = model.activityConnectionVersion
+            guard loadedConnectionVersion != version || setup == nil else { return }
             operation = nil
             await reload()
+            if !Task.isCancelled { loadedConnectionVersion = version }
+        }
+        .task(id: SharingRefresh(connectionVersion: model.activityConnectionVersion, scenePhase: scenePhase)) {
+            guard scenePhase == .active else { return }
+            await refreshSharing()
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { rotaReadback = nil }
+            if phase != .active {
+                sharing = nil
+                rotaReadback = nil
+            }
         }
         .onDisappear {
             operation = nil
-            setup = nil
-            draft = [:]
-            subjectDraft = [:]
-            attendeeDraft = [:]
-            clearBindings = []
-            driverEdits = [:]
+            sharing = nil
             preview = nil
             rotaReadback = nil
         }
+    }
+
+    private func refreshSharing() async {
+        guard let context = model.googleCalendarRequestContext() else {
+            sharing = nil
+            return
+        }
+        let readback: GoogleHouseholdCalendarSetup.ParticipantSharing?
+        do {
+            readback = try await context.client.googleHouseholdCalendarSharing()
+        } catch {
+            readback = .unavailable
+        }
+        guard !Task.isCancelled, model.googleCalendarConnectionIsCurrent(context) else { return }
+        sharing = readback
+        sharingConnectionVersion = context.version
     }
 
     private func usualDriverEditor(
@@ -659,6 +692,10 @@ private struct GoogleHouseholdCalendarView: View {
     private func reload() async {
         setup = nil
         draft = [:]
+        subjectDraft = [:]
+        attendeeDraft = [:]
+        clearBindings = []
+        driverEdits = [:]
         await perform(failure: "The calendar list is unavailable. Reload to try again.") { client in
             let value = try await client.googleHouseholdCalendar()
             return { apply(value) }

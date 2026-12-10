@@ -217,13 +217,21 @@ describe.each(types)('household Calendar through mobile routes on %s', (driver) 
                 accessRole: 'owner',
                 dataOwner: 'personal@example.test',
               },
-              { id: work, summary: 'Work', accessRole: 'reader' },
+              rotaRoster
+                ? {
+                    id: work,
+                    summary: 'Work',
+                    accessRole: 'owner',
+                    dataOwner: 'personal@example.test',
+                  }
+                : { id: work, summary: 'Work', accessRole: 'reader' },
               ...(rotaRoster
                 ? [rotaId, decoyId].map((id) => ({
                     id,
                     summary: 'Duty rota',
                     accessRole: 'owner',
-                    dataOwner: 'personal@example.test',
+                    dataOwner:
+                      id === rotaId ? 'personal@example.test' : 'different-owner@example.test',
                     timeZone: 'America/Los_Angeles',
                   }))
                 : []),
@@ -891,12 +899,19 @@ describe.each(types)('household Calendar through mobile routes on %s', (driver) 
       resetConfigForTest();
       const setup = await (await GET(rotaRequest())).json();
       expect(setup.calendars).toEqual(
-        expect.arrayContaining(
-          [rotaId, decoyId].map((id) =>
-            expect.objectContaining({ id, name: 'Duty rota', canSelectOnCall: true }),
-          ),
-        ),
+        expect.arrayContaining([
+          expect.objectContaining({ id: rotaId, name: 'Duty rota', canSelectOnCall: true }),
+          expect.objectContaining({ id: decoyId, name: 'Duty rota', canShowDetails: false }),
+        ]),
       );
+      expect(setup.calendars.find(({ id }: { id: string }) => id === decoyId)).not.toHaveProperty(
+        'canSelectOnCall',
+      );
+      providerCalls.length = 0;
+      expect((await PUT(rotaRequest('', { ...selection, onCallCalendarId: decoyId }))).status).toBe(
+        409,
+      );
+      expect(providerCalls).toEqual(['roster']);
       expect((await PUT(rotaRequest('', { ...selection, onCallCalendarId: work }))).status).toBe(
         409,
       );
@@ -1138,6 +1153,12 @@ describe.each(types)('household Calendar through mobile routes on %s', (driver) 
       };
       const pending = read();
       await entered.promise;
+      vi.stubEnv('GOOGLE_ON_CALL_ROTA_PREVIEW_ENABLED', 'false');
+      resetConfigForTest();
+      expect(await (await GET(rotaRequest())).json()).toMatchObject({
+        onCallAvailable: false,
+        onCall: { id: rotaId },
+      });
       providerCalls.length = 0;
       rosterMode = 'unavailable';
       try {
@@ -1151,20 +1172,27 @@ describe.each(types)('household Calendar through mobile routes on %s', (driver) 
         resume.resolve();
       }
       expect(await pending).toEqual({ state: 'unknown' });
+
       if (first.state !== 'ready') throw new Error('Expected a valid secondary shift receipt');
       expect(await second.stillCurrent(nextWeek.at)).toBe(false);
       rosterMode = 'ready';
       const cleared = await (await GET(rotaRequest())).json();
-      expect(cleared.onCall).toBeNull();
+      expect(cleared).toMatchObject({ onCall: null, onCallAvailable: false });
       expect((await repository.get(owner))?.household?.choices).toEqual(
         expect.arrayContaining([...stored, { id: rotaId, purpose: 'ignore' }]),
       );
       attributionEvent = undefined;
+      vi.stubEnv('GOOGLE_HOUSEHOLD_CONSENT_PREVIEW_ENABLED', 'true');
+      resetConfigForTest();
+      providerCalls.length = 0;
       const ordinary = await (await GET(rotaRequest(window(cleared.revision)))).json();
       expect(ordinary.rows).toMatchObject([
         { title: 'Family appointment' },
         { title: 'Busy', calendar: 'Work' },
       ]);
+      expect(providerCalls).toContain(`busy:${work}`);
+      expect(providerCalls).not.toContain(`events:${work}`);
+      expect(providerCalls.every((call) => !call.includes(decoyId))).toBe(true);
       console.info(
         'B2_ROTA_RECEIPT',
         JSON.stringify({

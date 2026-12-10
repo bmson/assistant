@@ -1636,6 +1636,14 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         return try await perform(googleHouseholdCalendarRequest(url: url), as: GoogleOnCallReadback.self)
     }
 
+    func googleHouseholdCalendarSharing() async throws -> GoogleHouseholdCalendarSetup.ParticipantSharing? {
+        struct SharingResponse: Decodable {
+            let participantSharing: GoogleHouseholdCalendarSetup.ParticipantSharing?
+        }
+        let url = googleHouseholdCalendarURL.appending(queryItems: [.init(name: "sharing", value: "1")])
+        return try await perform(googleHouseholdCalendarRequest(url: url), as: SharingResponse.self).participantSharing
+    }
+
     func saveGoogleHouseholdCalendar(_ input: GoogleHouseholdCalendarSave) async throws -> GoogleHouseholdCalendarSetup {
         var request = googleHouseholdCalendarRequest(url: googleHouseholdCalendarURL)
         request.httpMethod = "PUT"

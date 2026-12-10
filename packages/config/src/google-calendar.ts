@@ -8,14 +8,22 @@ export type GoogleCalendarOAuthConfig = {
 export function googleOnCallRotaReady(
   config: Pick<
     Config,
-    'GOOGLE_ON_CALL_ROTA_PREVIEW_ENABLED' | 'GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED'
+    | 'GOOGLE_ON_CALL_ROTA_PREVIEW_ENABLED'
+    | 'GOOGLE_ON_CALL_ROTA_COMPATIBILITY_CONFIRMED'
+    | 'GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED'
+    | 'RESTORE_REHEARSAL'
+    | 'ASSISTANT_RELEASE_WRITES_PAUSED'
   >,
   mode = process.env.NODE_ENV,
 ): boolean {
   return (
-    (mode === 'development' || mode === 'test') &&
     config.GOOGLE_ON_CALL_ROTA_PREVIEW_ENABLED &&
-    config.GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED
+    config.GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED &&
+    !config.RESTORE_REHEARSAL &&
+    !config.ASSISTANT_RELEASE_WRITES_PAUSED &&
+    (mode === 'development' ||
+      mode === 'test' ||
+      (mode === 'production' && config.GOOGLE_ON_CALL_ROTA_COMPATIBILITY_CONFIRMED))
   );
 }
 export function googleHouseholdExtendedPurposesReady(
