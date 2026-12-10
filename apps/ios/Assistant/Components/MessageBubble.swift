@@ -3834,13 +3834,17 @@ struct RichResponseCards: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                             }
-                            let metadata = [file.mimeType, file.size, file.modifiedTime.isEmpty ? "" : cardDate(file.modifiedTime)]
+                            let modifiedAt = CardText.driveModifiedTimeLabel(
+                                file.modifiedTime, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone
+                            )
+                            let metadata = [file.mimeType, file.size, modifiedAt ?? ""]
                                 .filter { !$0.isEmpty }
                                 .joined(separator: " · ")
                             if !metadata.isEmpty {
                                 Text(metadata)
                                     .font(.caption)
                                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                                    .accessibilityIdentifier("assistant.drive.\(file.id).metadata")
                             }
                         }
                         Spacer(minLength: 0)
@@ -4883,11 +4887,6 @@ struct RichResponseCards: View {
         return "\(messages.count) \(messages.count == 1 ? "email" : "emails")"
     }
 
-    private func cardDate(_ value: String) -> String {
-        guard let date = cardTimestamp(value) else { return value }
-        return date.formatted(date: .abbreviated, time: .shortened)
-    }
-
     private func cardTime(_ value: String, timeZone: TimeZone = .current) -> String {
         guard let date = cardTimestamp(value) else { return value }
         return date.formatted(Date.FormatStyle(timeZone: timeZone).hour().minute())
@@ -5775,6 +5774,24 @@ enum CardText {
               let instant = iso8601.date(from: value) ?? iso8601Fractional.date(from: value) else {
             return "Next run time unavailable"
         }
+        return instant.formatted(
+            Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, timeZone: timeZone)
+                .timeZone(.localizedGMT(.short))
+        )
+    }
+
+    static func driveModifiedTimeLabel(
+        _ value: String, ownerTimeZoneID: String?, locale: Locale = .autoupdatingCurrent
+    ) -> String? {
+        let day = String(value.prefix(10))
+        guard let ownerTimeZoneID, let timeZone = TimeZone(identifier: ownerTimeZoneID),
+              value.range(
+                of: #"^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)\z"#,
+                options: .regularExpression
+              ) != nil,
+              let calendarDay = isoCalendarDay.date(from: day),
+              isoCalendarDay.string(from: calendarDay) == day,
+              let instant = iso8601.date(from: value) ?? iso8601Fractional.date(from: value) else { return nil }
         return instant.formatted(
             Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, timeZone: timeZone)
                 .timeZone(.localizedGMT(.short))

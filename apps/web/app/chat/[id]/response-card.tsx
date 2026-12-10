@@ -1745,6 +1745,7 @@ function DriveResultsCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   const renderFile = (file: Raw, index: number) => {
     const url = cardHref(file.url);
     const name = str(file.name) || 'Untitled file';
+    const modifiedAt = driveModifiedTimeLabel(str(file.modifiedTime), timeZone);
     return (
       <li key={str(file.id) || index} className="flex min-w-0 items-baseline gap-2 text-sm">
         {url ? (
@@ -1759,11 +1760,7 @@ function DriveResultsCard({ data, timeZone }: { data: Raw; timeZone: string }) {
         ) : (
           <span className="min-w-0 truncate font-medium text-strong">{name}</span>
         )}
-        {str(file.modifiedTime) ? (
-          <span className="shrink-0 text-xs text-muted">
-            {shortDate(str(file.modifiedTime), timeZone)}
-          </span>
-        ) : null}
+        {modifiedAt ? <span className="shrink-0 text-xs text-muted">{modifiedAt}</span> : null}
       </li>
     );
   };
@@ -1778,6 +1775,18 @@ function DriveResultsCard({ data, timeZone }: { data: Raw; timeZone: string }) {
       </CardOverflow>
     </CardShell>
   );
+}
+
+function driveModifiedTimeLabel(value: string, timeZone: string): string | undefined {
+  // Drive and Reminder wire timestamps both describe offset-bearing instants.
+  if (!timeZone || !reminderInstant.safeParse(value).success || !Number.isFinite(Date.parse(value)))
+    return undefined;
+  try {
+    return shortDate(value, timeZone, true);
+  } catch (error) {
+    if (error instanceof RangeError) return undefined;
+    throw error;
+  }
 }
 
 function DocumentResultsCard({ data }: { data: Raw }) {
@@ -3399,11 +3408,7 @@ function validSearchResult(value: unknown): boolean {
 
 function validDriveFile(value: unknown): boolean {
   const file = rec(value);
-  return (
-    !!file &&
-    (hasText(file.name) || hasText(file.url)) &&
-    (!hasText(file.modifiedTime) || validDateText(file.modifiedTime))
-  );
+  return !!file && (hasText(file.name) || hasText(file.url));
 }
 
 function validDocumentPassage(value: unknown): boolean {
