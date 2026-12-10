@@ -69,7 +69,8 @@ await withMobileSmokeServer(async (baseUrl, serverRunning, target) => {
       new URL(rootDestination, baseUrl).href !== `${baseUrl}/settings`
     )
       throw new Error('The private smoke root did not redirect to Settings.');
-    await restrictQaBrowserContext(context, baseUrl, serverRunning);
+    const activityForms = new Set<string>();
+    await restrictQaBrowserContext(context, baseUrl, serverRunning, activityForms);
     const page = await context.newPage();
     page.on('pageerror', (error) => failures.push(error.message));
     for (const viewport of [
@@ -194,7 +195,10 @@ await withMobileSmokeServer(async (baseUrl, serverRunning, target) => {
           throw new Error(`Browse mutation ${method} ${path} must be rejected before dispatch`);
       }
     }
+    activityForms.add(`${baseUrl}/tasks`);
+    activityForms.add(`${baseUrl}/tasks?view=archived`);
     await checkActivityArchive(page, baseUrl, target);
+    activityForms.clear();
     const missingTask = '00000000-0000-4000-8000-000000000098';
     for (const path of ['/tasks', `/tasks/${missingTask}`]) {
       const result = await request(path, { method: 'PATCH' });
