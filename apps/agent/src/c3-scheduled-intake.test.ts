@@ -270,12 +270,13 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
         (db ? createPostgresSignalRepository(db) : createFirestoreSignalRepository(store!)).list({
           agentId: owner.id,
           kind: 'gift-arrival',
+          asOf: now(),
         }),
-      currentGift: (gift: GiftArrivalSignal, viewer: string) =>
+      currentGift: (gift: GiftArrivalSignal, configuredOwnerEmail: string) =>
         db
-          ? db.transaction((tx) => readPostgresGiftArrivalSource(tx, gift, viewer))
+          ? db.transaction((tx) => readPostgresGiftArrivalSource(tx, gift, configuredOwnerEmail))
           : store!.db.runTransaction((tx) =>
-              readFirestoreGiftArrivalSource(store!, tx, gift, viewer),
+              readFirestoreGiftArrivalSource(store!, tx, gift, configuredOwnerEmail),
             ),
       withdrawGiftSource: async (id: string) => {
         if (db) await db.update(messages).set({ hiddenAt: now() }).where(eq(messages.id, id));
