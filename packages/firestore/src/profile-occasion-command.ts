@@ -216,8 +216,8 @@ export class FirestoreProfileOccasionCommandRepository implements ProfileOccasio
       };
       const dateKeyRef = occasionDateKeyRef(this.store, agentId, dateIdentity);
       if (operationId) {
-        const [dateKey, operation] = await tx.getAll(dateKeyRef, this.store.doc('occasions', id));
-        if (dateKey.exists || operation.exists) return null;
+        const existing = await tx.getAll(dateKeyRef, this.store.doc('occasions', id));
+        if (existing.some((snapshot) => snapshot.exists)) return null;
       }
       const now = this.store.now();
       if (!canConfirmOccasionBirthday(input, winner, now)) return null;
