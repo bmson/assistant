@@ -87,8 +87,9 @@ import {
 import {
   contactAliasChatTool,
   contactAliasReply,
-  parseContactAliasEdit,
   parseContactAliasRead,
+  parseContactDetailsRead,
+  parseContactEdit,
 } from '../contact-alias-chat.js';
 import {
   CONVERSATION_REASONING_DIRECTIVE,
@@ -738,12 +739,14 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       : ownerChatTool === 'occasions.update'
         ? parseOccasionCorrection(ctx.directOwnerChatText ?? '')
         : ownerChatTool === 'contacts.update'
-          ? parseContactAliasEdit(ctx.directOwnerChatText ?? '')
+          ? parseContactEdit(ctx.directOwnerChatText ?? '')
           : ownerChatTool === 'contacts.aliases'
             ? parseContactAliasRead(ctx.directOwnerChatText ?? '')
-            : ownerChatTool === 'memory.forget'
-              ? parseMemoryForget(ctx.directOwnerChatText ?? '')
-              : undefined;
+            : ownerChatTool === 'contacts.details'
+              ? parseContactDetailsRead(ctx.directOwnerChatText ?? '')
+              : ownerChatTool === 'memory.forget'
+                ? parseMemoryForget(ctx.directOwnerChatText ?? '')
+                : undefined;
   const memoryWrite = directOwner && !restrictedChecklistResume && isMemoryWriteRequest(ownerText);
   const detectedLookups =
     directOwner && !restrictedChecklistResume
@@ -3256,9 +3259,9 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       plan ? `\n${renderPlan(plan)}` : '',
       ownerChatTool
         ? ownerChatTool === 'contacts.update'
-          ? '\nUse contacts.update for the exact ordered replacement alias list. Submit an empty list only for an explicit clear. The owner must confirm before a change.'
-          : ownerChatTool === 'contacts.aliases'
-            ? '\nUse contacts.aliases with the exact full saved name and use only its current result.'
+          ? '\nUse contacts.update with the exact requested name, alias list or relationship label. Submit an empty array or label only for an explicit clear. The owner must confirm before a change.'
+          : ownerChatTool === 'contacts.aliases' || ownerChatTool === 'contacts.details'
+            ? `\nUse ${ownerChatTool} with the exact full saved name and use only its current result.`
             : ownerChatTool === 'memory.forget'
               ? '\nUse memory.forget with the exact quoted phrase. Wait for the owner’s confirmation before claiming removal.'
               : `\nThe owner requested a saved-occasion change. Use ${ownerChatTool} with the stated full saved name, occasion kind or label, saved date and any supplied corrected date. Ask for missing details. Use the current tool result for the reply.`

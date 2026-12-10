@@ -15,6 +15,7 @@ import {
   currentSchoolDeadlineCandidates,
   hasEveningCommitmentCheck,
   ownerLocalDay,
+  SAVED_NEWS_SEARCH,
   sensitiveDisclosure,
   type ToolCallEffectOutcome,
 } from '@assistant/persistence';
@@ -512,6 +513,20 @@ export async function runCodeJobPhase(
       return completed ? { outcome: 'done', detail: summary } : LOST_LEASE;
     }
   }
+  if (job === SAVED_NEWS_SEARCH) {
+    const result = (await deps.savedNewsSearch?.(lease)) ?? 'unavailable';
+    const summary = {
+      inactive: 'Saved news search inactive.',
+      unavailable: 'Saved news source unavailable.',
+      'no-result': 'Saved news search returned no public article.',
+      read: 'Read one article from the saved news search.',
+    }[result];
+    const completed = await completeTask(deps.persistence?.tasks ?? db, lease, {
+      status: 'done',
+      progress: summary,
+    });
+    return completed ? { outcome: 'done', detail: summary } : LOST_LEASE;
+  }
   if (job) {
     const outcome = await runCodeJob(
       {
@@ -524,15 +539,22 @@ export async function runCodeJobPhase(
         importJobRepository: deps.importJobRepository,
         calendarReader: deps.calendarReader,
         thanksgivingPackSources: deps.thanksgivingPackSources,
+        weeklySignalRuntime: deps.weeklySignalRuntime,
+        weeklyAuditEvidence: deps.weeklyAuditEvidence,
+        newsBriefingReader: deps.newsBriefingReader,
         schoolPickupReader: deps.schoolPickupReader,
+        isWakeBriefAuthorized: deps.isWakeBriefAuthorized,
+        shortNightSource: deps.shortNightSource,
+        householdAgendaReader: deps.householdAgendaReader,
+        householdHandoffReader: deps.householdHandoffReader,
         outdoorCalendarReader: deps.outdoorCalendarReader,
         outdoorVenue: deps.outdoorVenue,
         householdCalendarLink: deps.householdCalendarLink,
-        householdAgendaReader: deps.householdAgendaReader,
-        householdHandoffReader: deps.householdHandoffReader,
         calendarEventReader: deps.calendarEventReader,
+        observeCalendarDigest: deps.observeCalendarDigest,
         emailThreadReader: deps.emailThreadReader,
         repairRepositoryReader: deps.repairRepositoryReader,
+        weeklyReconnectJob: deps.weeklyReconnectJob,
         renewalDigestJob: deps.renewalDigestJob,
         weeklyReviewJob: deps.weeklyReviewJob,
         calendarCancellationEnabled:

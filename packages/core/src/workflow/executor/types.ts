@@ -10,9 +10,14 @@ import type {
   FinalChannelDeliveryResult,
   HouseholdCalendarConsumerLink,
   ImportJobRepository,
+  NewsBriefingReader,
   NotificationDeliveryResult,
   OwnerNoticePurpose,
+  PulseCommitmentNotificationTarget,
+  PulseMailNotificationTarget,
   ReminderEventDependency,
+  SavedMessageNotificationTarget,
+  ShipmentNotificationTarget,
 } from '@assistant/persistence';
 import type { ZodType } from 'zod';
 import type { StagedJobPending } from '../../code-exec.js';
@@ -36,6 +41,8 @@ import type { HouseholdHandoffReader } from '../household-conflict.js';
 import type { OutdoorCalendarReader, OutdoorVenueDependencies } from '../outdoor-event-weather.js';
 import type { OwnerIntent } from '../owner-intent.js';
 import type { RepairRepositoryReader } from '../self-repair.js';
+import type { ShortNightBriefingSource } from '../short-night-briefing.js';
+import type { WakeBriefAuthorization } from '../wake-brief-authorization.js';
 
 /** Structural port implemented by @assistant/tools' ToolDispatcher — keeps core free of a package cycle. */
 export interface DispatcherPort {
@@ -105,6 +112,7 @@ export interface ToolContextLike {
     current: () => Promise<{ to: string; body: string } | null>;
   };
   taskId: string;
+  /** Current lease token for an executor-bound dispatch. */
   taskLeaseToken?: string | null;
   /** Server-derived creation key for one accepted, saved birthday proposal. */
   acceptedBirthdayGiftPlan?: string;
@@ -117,6 +125,8 @@ export interface ToolContextLike {
   /** Typed provenance and directly authored scope for this task's latest owner turn. */
   ownerIntent?: OwnerIntent;
   directOwnerMemorySource?: { id: string; text: string };
+  /** Current owner authorization for a single deterministic news read. */
+  savedNewsSearchRead?: import('@assistant/persistence').SavedNewsSearchRead;
   /** One executor-bound public research call for a source-grounded compound trip. */
   authorizedCompoundTripPublicRead?:
     | { taskId: string; toolName: 'web.search'; query: string }
@@ -156,6 +166,9 @@ export interface ToolContextLike {
 }
 
 export interface ExecutorDeps {
+  savedNewsSearch?: (
+    task: import('@assistant/persistence').TaskLease,
+  ) => Promise<import('../saved-news-search.js').SavedNewsSearchCoverage>;
   db: Db;
   /** Shared adapters for migrated executor operations; domain helpers still require Db. */
   persistence?: ExecutionPersistence;
@@ -183,8 +196,13 @@ export interface ExecutorDeps {
    * from the google module's client. Absent without that module — the briefing
    * then has no calendar section.
    */
+  newsBriefingReader?: NewsBriefingReader;
+  isWakeBriefAuthorized?: WakeBriefAuthorization;
+  shortNightSource?: ShortNightBriefingSource;
   calendarReader?: BriefingCalendarReader;
   thanksgivingPackSources?: ThanksgivingPackSources;
+  weeklySignalRuntime?: import('../../proactive/weekly-signal-collection.js').WeeklySignalRuntime;
+  weeklyAuditEvidence?: import('../../proactive/weekly-signal-audit.js').WeeklyAuditEvidenceReader;
   schoolPickupReader?: BriefingSchoolPickupReader;
   outdoorCalendarReader?: OutdoorCalendarReader;
   outdoorVenue?: OutdoorVenueDependencies;
@@ -193,6 +211,7 @@ export interface ExecutorDeps {
   householdAgendaReader?: BriefingHouseholdAgendaReader;
   householdHandoffReader?: HouseholdHandoffReader;
   calendarEventReader?: CalendarEventReader;
+  observeCalendarDigest?: (ownerId: string, now: Date) => Promise<void>;
   eveningCalendarReader?: EveningCalendarReader;
   eveningSchoolCalendarReader?: EveningSchoolCalendarReader;
   /** Replace the unedited built-in prompt through ordinary agent composition. */
@@ -202,6 +221,7 @@ export interface ExecutorDeps {
   emailThreadReader?: EmailThreadHeadReader;
   repairRepositoryReader?: RepairRepositoryReader;
   renewalDigestJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
+  weeklyReconnectJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
   weeklyReviewJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
   /** True only when the active dispatcher exposes the bound cancellation tool. */
   calendarCancellationEnabled?: boolean;
@@ -245,14 +265,19 @@ export interface ExecutorDeps {
    * pass `ambient`, which subjects the ping to quiet hours and the daily cap.
    *
    * `conversationId` names the thread that already holds this notice, so the
-   * dashboard leg can skip mirroring a second copy; the phone legs ignore it.
+   * dashboard leg can skip mirroring a second copy and push can open it.
    */
   notifyOwner?: (input: {
     deliveryKey?: string;
+    pulseMomentId?: string;
     purpose?: OwnerNoticePurpose;
     taskId?: string;
     conversationId: string | null;
     text: string;
+    pulseMailTarget?: PulseMailNotificationTarget;
+    pulseCommitmentTarget?: PulseCommitmentNotificationTarget;
+    savedMessageTarget?: SavedMessageNotificationTarget;
+    shipmentTarget?: ShipmentNotificationTarget;
     urgency?: 'ambient' | 'interrupt';
     applicationConfirmationNoticeFence?: ApplicationConfirmationNoticeFence;
   }) => Promise<NotificationDeliveryResult | void>;

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { resetConfigForTest } from '@assistant/config';
 import { createInstallationStore, FirestoreScheduleRepository } from '@assistant/firestore';
 import { NextRequest } from 'next/server';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderToReadableStream } from 'react-dom/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const auth = vi.hoisted(() => ({ owner: vi.fn() }));
@@ -143,8 +143,9 @@ describe.skipIf(!localEmulator)('Firestore owner settings page with PostgreSQL o
     expect(proxy(new NextRequest('http://localhost/settings', { method: 'POST' })).status).toBe(
       200,
     );
-    const html = renderToStaticMarkup(await page.default());
+    const html = await new Response(await renderToReadableStream(await page.default())).text();
     expect(html).toContain('Mobile app connection');
+    expect(html).toContain('href="/improvements/weekly"');
     expect(html).toContain('id="connected-tools"');
     expect(html).toContain('Connect Streamable HTTP MCP servers here.');
     expect(html).toContain('https://assistant.test');
@@ -184,6 +185,48 @@ describe.skipIf(!localEmulator)('Firestore owner settings page with PostgreSQL o
     expect(prefs.get('quietEndMin')).toBe(6 * 60 + 15);
     expect(prefs.get('ambientDailyCap')).toBe(5);
     expect((await store.doc('agents', agentId).get()).get('signature')).toBe('Regards, assistant');
+  });
+
+  it('saves and reopens the owner-confirmed overnight window in Settings', async () => {
+    const input = {
+      sleepStart: '22:15',
+      sleepEnd: '07:30',
+      windDownEnabled: true,
+      shortNightEnabled: true,
+    };
+    auth.owner.mockRejectedValueOnce(new Error('owner authentication required'));
+    await expect(actions.updateSleepWindow(input)).rejects.toThrow('owner authentication required');
+    const before = await store.doc('notificationPrefs', agentId).get();
+    await expect(actions.updateSleepWindow(input)).resolves.toEqual({});
+    const prefs = await store.doc('notificationPrefs', agentId).get();
+    expect(prefs.data()).toMatchObject({
+      sleepStartMin: 22 * 60 + 15,
+      sleepEndMin: 7 * 60 + 30,
+      windDownEnabled: true,
+      shortNightEnabled: true,
+      quietStartMin: before.get('quietStartMin'),
+    });
+    const html = await new Response(await renderToReadableStream(await page.default())).text();
+    expect(html).toContain('Overnight notifications');
+    expect(html).toContain('value="22:15"');
+    expect(html).toContain('value="07:30"');
+    expect(html).toContain('Quiet wind-down');
+    expect(html).toContain('Offer a lighter day after a short night');
+    await expect(
+      actions.updateSleepWindow({
+        sleepStart: '',
+        sleepEnd: '',
+        windDownEnabled: false,
+        shortNightEnabled: false,
+      }),
+    ).resolves.toEqual({});
+    expect((await store.doc('notificationPrefs', agentId).get()).data()).toMatchObject({
+      sleepStartMin: null,
+      sleepEndMin: null,
+      windDownEnabled: false,
+      shortNightEnabled: false,
+      quietStartMin: before.get('quietStartMin'),
+    });
   });
 
   it('rejects invalid notification preferences without changing Firestore settings', async () => {

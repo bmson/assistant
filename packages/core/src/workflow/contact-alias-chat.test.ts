@@ -3,6 +3,8 @@ import {
   contactAliasReply,
   parseContactAliasEdit,
   parseContactAliasRead,
+  parseContactDetailsRead,
+  parseContactEdit,
 } from './contact-alias-chat.js';
 
 describe('explicit saved-alias requests', () => {
@@ -47,5 +49,33 @@ describe('explicit saved-alias requests', () => {
     expect(contactAliasReply(request, [{ ...receipt, fromCurrentTask: false }])?.confirmed).toBe(
       false,
     );
+  });
+});
+
+describe('explicit People name and relationship edits', () => {
+  it('parses one supplied field and accepts an empty label only for clear', () => {
+    expect(parseContactEdit('Rename my saved contact Mira Birch to Mira Alder.')).toEqual({
+      subject: 'Mira Birch',
+      newName: 'Mira Alder',
+    });
+    expect(
+      parseContactEdit('Set my saved contact Mira Alder’s relationship label to reading partner.'),
+    ).toEqual({
+      subject: 'Mira Alder',
+      relationship: 'reading partner',
+    });
+    expect(parseContactEdit('Clear my saved contact Mira Alder’s relationship label.')).toEqual({
+      subject: 'Mira Alder',
+      relationship: '',
+    });
+    expect(
+      parseContactEdit('Set my saved contact Mira Alder’s relationship label to.'),
+    ).toBeUndefined();
+    expect(
+      parseContactEdit('Rename my saved contact Mira Birch to Mira Alder. Clear her aliases.'),
+    ).toBeUndefined();
+    expect(parseContactDetailsRead('Show saved details for Mira Alder.')).toEqual({
+      subject: 'Mira Alder',
+    });
   });
 });

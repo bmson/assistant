@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ProviderBilling } from '@assistant/application/provider-billing';
+import type { WeeklyAuditReport } from '@assistant/persistence';
 import type { UIMessage } from 'ai';
 import { type ComponentType, createElement, type ReactNode } from 'react';
 import { renderToString } from 'react-dom/server';
@@ -647,20 +648,50 @@ vi.mock('@assistant/application/tasks', () => ({
 }));
 vi.mock('@/lib/task-activity', () => ({
   listTaskActivity: async () => data().activity,
-  getActivityPulseDeliveries: vi.fn(async () =>
-    state.empty
+  getActivityProactivePublications: vi.fn(async () => ({
+    publishingCosts: null,
+    deliveries: state.empty
       ? { delivered: 0, recordOnly: 0, byKind: [] }
       : {
           delivered: 1,
           recordOnly: 0,
           byKind: [{ label: 'Commitments due', delivered: 1, recordOnly: 0 }],
         },
-  ),
+  })),
+  getActivityPulsePhoneHolds: async () => ({ total: 0, byKind: [] }),
+  getActivityPulseCardRatings: async () => [],
   getActivityPlanReviewDismissals: async () =>
     state.empty ? { eligible: 0, dismissed: 0 } : { eligible: 2, dismissed: 1 },
   getTaskActivityDetail: async () => data().task,
 }));
 vi.mock('@/lib/workspace-reviews', () => ({
+  listWeeklyMissedSignalReports: async (): Promise<WeeklyAuditReport[]> =>
+    state.empty
+      ? []
+      : [
+          {
+            scheduleId: visualId,
+            grantRevision: visualId,
+            scopeKey: 'fictional-weekly-calendar',
+            startDate: '2026-10-12',
+            endDate: '2026-10-18',
+            timeZone: 'UTC',
+            coverage: 'complete',
+            eligible: 1,
+            delivered: 0,
+            quiet: 0,
+            misses: 1,
+            unresolved: 0,
+            top: [
+              {
+                key: 'fictional-event-occurrence',
+                sourceRef: 'fictional-event-source',
+                deadline: '2026-10-15T12:00:00Z',
+                stage: 'timing',
+              },
+            ],
+          },
+        ],
   listOpenAnomalies: async () =>
     state.empty
       ? []
@@ -863,6 +894,11 @@ const products: PageEntry[] = [
   { name: 'goals', route: '/goals', module: './goals/page' },
   { name: 'import', route: '/import', module: './import/page' },
   { name: 'improvements', route: '/improvements', module: './improvements/page' },
+  {
+    name: 'improvements-weekly',
+    route: '/improvements/weekly',
+    module: './improvements/weekly/page',
+  },
   { name: 'packs', route: '/packs', module: './packs/page' },
   { name: 'people', route: '/people', module: './people/page' },
   {
@@ -1033,13 +1069,23 @@ it.each(fixtureStates)(
     const html = renderToString(await fixtureLayout(child));
     if (page.productName === 'activity') {
       expect(html).toContain('Plan needs review suggestions');
-      expect(html).toContain('Pulse in-app deliveries');
+      expect(html).toContain('Proactive in-app deliveries');
       expect(html).toContain(
         page.empty ? 'saved Chat notice in the last 24 hours.' : 'Commitments due',
       );
       expect(html).toContain(
         page.empty ? 'No linked suggestions in the last 24 hours.' : '1 of 2 dismissed',
       );
+    }
+    if (page.productName === 'improvements-weekly') {
+      if (page.empty) {
+        expect(html).toContain('No weekly reports are available.');
+        expect(html).not.toContain('fictional-event-source');
+      } else {
+        expect(html.replaceAll('<!-- -->', '')).toContain('Week of 2026-10-12');
+        expect(html).toContain('In-app notice arrived after the lead window');
+        expect(html).toContain('fictional-event-source');
+      }
     }
     if (page.productName === 'spending-request') {
       expect(html).toContain('Review spending request');
@@ -1131,7 +1177,7 @@ it('requires an owner before rendering a spending request', async () => {
   }
 });
 
-it('accounts for all 36 source routes and asserts the legacy person redirect', async () => {
+it('accounts for all 37 source routes and asserts the legacy person redirect', async () => {
   const directory = process.env.PRODUCT_VISUAL_QA_DIR;
   const manifest: Array<Record<string, unknown>> = fixtureStates.map((page) => ({
     name: page.name,
@@ -1146,7 +1192,9 @@ it('accounts for all 36 source routes and asserts the legacy person redirect', a
       ? 'owner-chat-route'
       : page.productName === 'spending-request'
         ? 'owner-spending-review-route'
-        : 'retained-product-redirected-by-proxy',
+        : page.productName === 'improvements-weekly'
+          ? 'owner-weekly-improvements-route'
+          : 'retained-product-redirected-by-proxy',
     evidence:
       'Actual source component with synthetic read dependencies; route admission and live account behavior are not exercised.',
     persistenceFixture:
@@ -1175,7 +1223,7 @@ it('accounts for all 36 source routes and asserts the legacy person redirect', a
           : [],
     );
   const all = pageFiles(path.resolve(process.cwd(), 'apps/web/app'));
-  expect(all).toHaveLength(36);
+  expect(all).toHaveLength(37);
   const rendered = new Set(
     products.map((entry) => path.resolve('apps/web/app', `${entry.module.slice(2)}.tsx`)),
   );
@@ -1202,6 +1250,7 @@ it('accounts for all 36 source routes and asserts the legacy person redirect', a
           sourcePageCount: all.length,
           reachableConsolePages: 6,
           reachableChatPages: 3,
+          reachableWeeklyImprovementsPages: 1,
           rootRedirect: '/settings',
           retainedProductSourcePages: 25,
           before: process.env.PRODUCT_VISUAL_QA_BEFORE === '1',
@@ -1216,8 +1265,11 @@ it('accounts for all 36 source routes and asserts the legacy person redirect', a
 it('keeps unavailable Pulse delivery data separate from zero in Activity', async () => {
   state.path = '/tasks';
   state.empty = true;
-  const { getActivityPulseDeliveries } = await import('@/lib/task-activity');
-  vi.mocked(getActivityPulseDeliveries).mockResolvedValueOnce(null);
+  const { getActivityProactivePublications } = await import('@/lib/task-activity');
+  vi.mocked(getActivityProactivePublications).mockResolvedValueOnce({
+    deliveries: null,
+    publishingCosts: null,
+  });
   const { default: Page } = await import('./tasks/page');
   const html = renderToString(await Page({ searchParams: Promise.resolve({}) }));
   expect(html).toContain('Pulse delivery counts are unavailable.');

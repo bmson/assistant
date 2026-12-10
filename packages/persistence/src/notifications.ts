@@ -5,6 +5,8 @@ import type { GiftThankYouReference } from './gift-thank-you.js';
 import type { GroundedBill, GroundedBillWindow } from './grounded-bill.js';
 import type { HouseholdHandoffPublication } from './household-handoff.js';
 import type { InvitationReminder, InvitationReminderSlot } from './invitation-reminder.js';
+import type { NewsBriefingFence } from './news-briefing.js';
+import type { BirthdayReminder } from './occasion-reminders.js';
 import type { SchoolDeadlinePublication } from './school-deadline-reminder.js';
 /**
  * The owner's Notifications chat: where background work without a chat of its
@@ -70,13 +72,15 @@ export interface OwnerNoticeDecisionFenceInput {
   requiredSuggestionSourceRefs: readonly string[];
   schoolDeadlines?: SchoolDeadlinePublication;
   deliveries?: readonly BriefingDelivery[];
+  birthdayReminders?: readonly BirthdayReminder[];
+  securityIncidents: readonly { incidentId: string; revision: number }[];
+  newsBriefing?: NewsBriefingFence;
   morningCommitments?: readonly MorningCommitment[];
   birthdayGift?: BirthdayGiftReference;
   giftThankYou?: GiftThankYouReference;
   groundedBill?: { bill: GroundedBill; window: GroundedBillWindow };
   invitationReminders?: { slot: InvitationReminderSlot; items: readonly InvitationReminder[] };
   schoolPickups?: readonly BriefingSchoolPickupPublication[];
-  securityIncidents: readonly { incidentId: string; revision: number }[];
   householdHandoff?: HouseholdHandoffPublication;
 }
 
@@ -86,6 +90,7 @@ export type OwnerNoticeDecisionFenceResult =
       conversationId: string;
       messageId?: string;
       replayed?: boolean;
+      shipmentCardId?: string;
       morningStackCount?: number;
       householdHandoffPublished?: boolean;
     }
@@ -93,6 +98,8 @@ export type OwnerNoticeDecisionFenceResult =
       status: 'stale';
       inactiveBirthdayGift?: true;
       inactiveInvitationReminderKeys?: string[];
+      inactiveNewsBriefing?: boolean;
+      inactiveBirthdayReminderKeys?: string[];
       inactiveGiftThankYou?: true;
       inactiveSuggestionSourceRefs: string[];
       inactiveSchoolDeadlineIds?: string[];

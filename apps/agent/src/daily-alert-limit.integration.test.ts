@@ -214,6 +214,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           await f.seedLegacy();
           legacy = await readCap();
           expect(legacy).toEqual({ timezone, ambientDailyCap: 0 });
+          await expect(facade.updateDailyAlertLimit(f.agentId, 0)).rejects.toThrow('unavailable');
           const now = new Date('2026-08-27T18:00:00Z');
           expect(await policy.evaluate(await owner(), { urgency: 'ambient', now })).toEqual({
             deliver: false,

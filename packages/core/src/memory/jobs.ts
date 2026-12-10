@@ -1,10 +1,12 @@
 import {
+  conversations,
   createPostgresAuditInvestigationRepository,
   createPostgresExecutionContextRepository,
   createPostgresMessageRepository,
   createPostgresScheduleRepository,
   createPostgresSelfRepairRepository,
   createPostgresTaskRepository,
+  createPostgresWeeklySignalAudit,
   type Db,
   readPostgresSavedBriefing,
   type ScheduleRow,
@@ -18,9 +20,15 @@ import type {
   ExecutionPersistence,
   HouseholdCalendarConsumerLink,
   ImportJobRepository,
+  NewsBriefingReader,
   ReminderEventDependency,
 } from '@assistant/persistence';
-import { repairNoticeNeedsOwner } from '@assistant/persistence';
+import {
+  repairNoticeNeedsOwner,
+  SAVED_NEWS_SEARCH,
+  WEEKLY_SIGNAL_AUDIT,
+  WEEKLY_SIGNAL_COLLECTOR,
+} from '@assistant/persistence';
 import { and, eq, sql } from 'drizzle-orm';
 import {
   getOrCreateNotificationsConversation,
@@ -40,6 +48,15 @@ import {
 } from '../proactive/pipeline-health.js';
 import { pulseSummary, runPulse } from '../proactive/pulse.js';
 import type { ThanksgivingPackSources } from '../proactive/thanksgiving-pack.js';
+import {
+  runWeeklySignalAudit,
+  type WeeklyAuditEvidenceReader,
+} from '../proactive/weekly-signal-audit.js';
+import {
+  collectWeeklySignals,
+  type WeeklySignalRuntime,
+  weeklyPulseObserver,
+} from '../proactive/weekly-signal-collection.js';
 import { fetchScoreboard, leagueByKey, type ScoreboardGame } from '../sports/index.js';
 import { runAnomalyScan } from '../workflow/anomaly.js';
 import {
@@ -62,6 +79,8 @@ import { createHostedRepairWorker } from '../workflow/repair-hosted.js';
 import { createRepairPatchReviewer } from '../workflow/repair-review.js';
 import { runSelfMaintenance } from '../workflow/self-maintenance.js';
 import { type RepairRepositoryReader, runRepairCycle } from '../workflow/self-repair.js';
+import type { ShortNightBriefingSource } from '../workflow/short-night-briefing.js';
+import type { WakeBriefAuthorization } from '../workflow/wake-brief-authorization.js';
 import { runWatchSuggest } from '../workflow/watch-suggest.js';
 import { prepareEveningWeather, runWeatherImpactEvening } from '../workflow/weather-impact.js';
 import { refreshAmbientSnapshot } from './ambient.js';
@@ -114,6 +133,7 @@ export function isExactCompletedSportsOccurrence(
  * and resume from its checkpoint — that's how imports survive interruption.
  */
 export type CodeJobName =
+  | typeof SAVED_NEWS_SEARCH
   | 'memory.extract'
   | 'email.extract'
   | 'reminder.notify'
@@ -121,6 +141,7 @@ export type CodeJobName =
   | 'weather-impact.evening'
   | 'renewal.digest'
   | 'weekly-review.compose'
+  | 'reconnect.weekly'
   | 'memory.consolidate'
   | 'memory.sweep_loops'
   | 'memory.graph_sync'
@@ -130,6 +151,8 @@ export type CodeJobName =
   | 'voice.ingest'
   | 'anomaly.scan'
   | 'skill.reflect'
+  | typeof WEEKLY_SIGNAL_COLLECTOR.job
+  | typeof WEEKLY_SIGNAL_AUDIT.job
   | 'self.improve'
   | 'documents.extract'
   | 'documents.process'
@@ -143,6 +166,7 @@ export type CodeJobName =
   | 'graph.curiosity';
 
 const CODE_JOBS: ReadonlySet<string> = new Set([
+  SAVED_NEWS_SEARCH,
   'memory.extract',
   'email.extract',
   'reminder.notify',
@@ -150,6 +174,7 @@ const CODE_JOBS: ReadonlySet<string> = new Set([
   'weather-impact.evening',
   'renewal.digest',
   'weekly-review.compose',
+  'reconnect.weekly',
   'memory.consolidate',
   'memory.sweep_loops',
   'memory.graph_sync',
@@ -160,6 +185,8 @@ const CODE_JOBS: ReadonlySet<string> = new Set([
   'anomaly.scan',
   'skill.reflect',
   'self.improve',
+  WEEKLY_SIGNAL_AUDIT.job,
+  WEEKLY_SIGNAL_COLLECTOR.job,
   'documents.extract',
   'documents.process',
   'ambient.refresh',
@@ -200,6 +227,7 @@ export function isCodeJobEnabled(job: string): boolean {
  */
 const FIRESTORE_PORTABLE_CODE_JOBS: ReadonlySet<string> = new Set([
   'reminder.notify',
+  SAVED_NEWS_SEARCH,
   'memory.extract',
   'memory.sweep_loops',
   'memory.consolidate',
@@ -208,6 +236,7 @@ const FIRESTORE_PORTABLE_CODE_JOBS: ReadonlySet<string> = new Set([
   'weather-impact.evening',
   'renewal.digest',
   'weekly-review.compose',
+  'reconnect.weekly',
   'chat.segment',
   'ambient.refresh',
   'health.monitor',
@@ -222,6 +251,8 @@ const FIRESTORE_PORTABLE_CODE_JOBS: ReadonlySet<string> = new Set([
   'self.maintain',
   'self.repair',
   'self.improve',
+  WEEKLY_SIGNAL_AUDIT.job,
+  WEEKLY_SIGNAL_COLLECTOR.job,
   'memory.graph_date_backfill',
   'graph.curiosity',
   'documents.process',
@@ -336,8 +367,11 @@ export async function runCodeJob(
      * Calendar read for the briefing, injected by the composition root when
      * the google module is installed (core holds no provider credentials).
      */
+    newsBriefingReader?: NewsBriefingReader;
     calendarReader?: BriefingCalendarReader;
     thanksgivingPackSources?: ThanksgivingPackSources;
+    weeklyAuditEvidence?: WeeklyAuditEvidenceReader;
+    weeklySignalRuntime?: WeeklySignalRuntime;
     schoolPickupReader?: BriefingSchoolPickupReader;
     outdoorCalendarReader?: OutdoorCalendarReader;
     outdoorVenue?: OutdoorVenueDependencies;
@@ -345,6 +379,7 @@ export async function runCodeJob(
     householdAgendaReader?: BriefingHouseholdAgendaReader;
     householdHandoffReader?: HouseholdHandoffReader;
     calendarEventReader?: CalendarEventReader;
+    observeCalendarDigest?: (ownerId: string, now: Date) => Promise<void>;
     emailThreadReader?: EmailThreadHeadReader;
     calendarCancellationEnabled?: boolean;
     /** Synthetic provider seam for event-completion reminders; production uses the built-in scores reader. */
@@ -355,12 +390,15 @@ export async function runCodeJob(
      * open the app to find it, which is exactly the silence this exists to fix.
      */
     notifyOwner?: ProactiveNotifier;
+    isWakeBriefAuthorized?: WakeBriefAuthorization;
+    shortNightSource?: ShortNightBriefingSource;
     persistence?: ExecutionPersistence;
     documentExtractionRepository?: DocumentExtractionRepository;
     /** Firestore-backed import lifecycle selected by the Firestore agent composition. */
     importJobRepository?: ImportJobRepository;
     heartbeat?: () => Promise<void>;
     repairRepositoryReader?: RepairRepositoryReader;
+    weeklyReconnectJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
     renewalDigestJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
     weeklyReviewJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
     /**
@@ -411,6 +449,8 @@ export async function runCodeJob(
   }
 
   switch (job) {
+    case SAVED_NEWS_SEARCH:
+      return { done: true, summary: 'Saved news search unavailable.' };
     case 'reminder.notify': {
       const payload = (
         task.trigger as {
@@ -496,6 +536,20 @@ export async function runCodeJob(
       // one-time delivered stamp in one fenced write. Every reminder they fire
       // carries its schedule occurrence, so a missing one is refused rather
       // than delivered without the cancellation and duplicate fences.
+      const notifyCommittedReminder = async (conversationId: string, messageId: string) => {
+        const pinged = await pingOwner(deps.notifyOwner, {
+          taskId: task.id,
+          conversationId,
+          text: reminderText,
+          savedMessageTarget: {
+            kind: 'reminder',
+            agentId: task.agentId,
+            conversationId,
+            messageId,
+          },
+        });
+        return { done: true, summary: `reminder: delivered${pinged ? ' and pinged' : ''}` };
+      };
       const reminderDelivery = deps.persistence?.reminderDelivery;
       if (reminderDelivery) {
         const occurrenceId =
@@ -517,12 +571,7 @@ export async function runCodeJob(
             done: true,
             summary: 'reminder: not delivered (cancelled, already delivered, or lease lost)',
           };
-        const pinged = await pingOwner(deps.notifyOwner, {
-          taskId: task.id,
-          conversationId: outcome.conversationId,
-          text: reminderText,
-        });
-        return { done: true, summary: `reminder: delivered${pinged ? ' and pinged' : ''}` };
+        return notifyCommittedReminder(outcome.conversationId, outcome.messageId);
       }
 
       const managedSchedule = Boolean(scheduleId || scheduleName?.startsWith('reminder:'));
@@ -544,7 +593,7 @@ export async function runCodeJob(
         return { done: true, summary: 'reminder: cancelled before delivery' };
       }
 
-      const deliver = async (database: Db, schedule?: ScheduleRow): Promise<CodeJobOutcome> => {
+      const deliver = async (database: Db, schedule?: ScheduleRow) => {
         const template = (schedule?.taskTemplate ?? {}) as {
           reminderKind?: 'once' | 'recurring' | 'event_completion';
           reminderCancelledAt?: string;
@@ -555,24 +604,27 @@ export async function runCodeJob(
           template.reminderDeliveredAt ||
           (schedule && template.reminderKind !== 'once' && !schedule.enabled)
         ) {
-          return { done: true, summary: 'reminder: cancelled before delivery' };
+          return null;
         }
         const conversationId =
           task.conversationId ??
           (await getOrCreateNotificationsConversation(database, task.agentId));
-        await persistMessage(database, {
+        const [ownedChat] = await database
+          .select({ id: conversations.id })
+          .from(conversations)
+          .where(and(eq(conversations.id, conversationId), eq(conversations.agentId, task.agentId)))
+          .limit(1);
+        if (!ownedChat) return null;
+        const saved = await persistMessage(database, {
           conversationId,
           taskId: task.id,
+          ...(schedule ? { channelMessageId: `scheduled-reminder:${task.id}` } : {}),
           role: 'assistant',
           origin: 'assistant',
           parts: reminderMessageParts(task.id, reminderText),
           text: reminderText,
         });
-        const pinged = await pingOwner(deps.notifyOwner, {
-          taskId: task.id,
-          conversationId,
-          text: reminderText,
-        });
+        if (!saved) return null;
         if (schedule && template.reminderKind === 'event_completion') {
           await database
             .update(schedules)
@@ -592,25 +644,24 @@ export async function runCodeJob(
             })
             .where(eq(schedules.id, schedule.id));
         }
-        return {
-          done: true,
-          summary: `reminder: delivered${pinged ? ' and pinged' : ''}`,
-        };
+        return { conversationId: saved.conversationId, messageId: saved.id };
       };
 
-      if (!initialSchedule) return deliver(deps.db);
-      return deps.db.transaction(async (tx) => {
-        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${initialSchedule.id}))`);
-        const [lockedSchedule] = await tx
-          .select()
-          .from(schedules)
-          .where(eq(schedules.id, initialSchedule.id))
-          .limit(1);
-        if (!lockedSchedule) {
-          return { done: true, summary: 'reminder: cancelled before delivery' };
-        }
-        return deliver(tx as unknown as Db, lockedSchedule);
-      });
+      // The phone worker may read immediately on another connection.
+      const saved = !initialSchedule
+        ? await deliver(deps.db)
+        : await deps.db.transaction(async (tx) => {
+            await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${initialSchedule.id}))`);
+            const [lockedSchedule] = await tx
+              .select()
+              .from(schedules)
+              .where(eq(schedules.id, initialSchedule.id))
+              .limit(1);
+            return lockedSchedule ? deliver(tx as unknown as Db, lockedSchedule) : null;
+          });
+      if (!saved)
+        return { done: true, summary: 'reminder: not delivered (cancelled or already delivered)' };
+      return notifyCommittedReminder(saved.conversationId, saved.messageId);
     }
     case 'memory.extract': {
       await deps.heartbeat?.();
@@ -702,13 +753,39 @@ export async function runCodeJob(
         ),
       };
     }
-    case 'pulse.check': {
+    case WEEKLY_SIGNAL_COLLECTOR.job: {
       await deps.heartbeat?.();
+      const captured =
+        deps.weeklySignalRuntime && (await collectWeeklySignals(deps.weeklySignalRuntime, task));
       return {
         done: true,
-        summary: pulseSummary(await runPulse(deps, { taskId: task.id, agentId: task.agentId })),
+        summary: captured ? 'Weekly audit evidence captured' : 'Weekly audit collection skipped',
+      };
+    }
+    case 'pulse.check': {
+      await deps.heartbeat?.();
+      const weeklyAuditObserver = deps.weeklySignalRuntime
+        ? await weeklyPulseObserver(deps.weeklySignalRuntime, task).catch(() => undefined)
+        : undefined;
+      return {
+        done: true,
+        summary: pulseSummary(
+          await runPulse(
+            { ...deps, weeklyAuditObserver },
+            {
+              taskId: task.id,
+              agentId: task.agentId,
+              now: deps.weeklySignalRuntime?.now(),
+            },
+          ),
+        ),
         pulseCompleted: true,
       };
+    }
+    case 'reconnect.weekly': {
+      await deps.heartbeat?.();
+      if (!deps.weeklyReconnectJob) throw new Error('Weekly reconnect job is unavailable');
+      return deps.weeklyReconnectJob(task);
     }
     case 'weather-impact.evening': {
       if (!isCodeJobEnabled(job)) return { done: true, summary: 'Weather impact: disabled' };
@@ -733,8 +810,16 @@ export async function runCodeJob(
         taskId: task.id,
         agentId: task.agentId,
         trigger: task.trigger,
+        ...(deps.newsBriefingReader ? { readNews: () => deps.newsBriefingReader?.(task) } : {}),
         weatherImpact: isCodeJobEnabled('weather-impact.evening'),
       });
+      if (result.deferredUntil) {
+        return {
+          done: false,
+          summary: 'Waiting for the ordinary briefing time.',
+          runAfter: result.deferredUntil,
+        };
+      }
       return { done: true, summary: briefingSummary(result), briefingOutcome: result.outcome };
     }
     case 'memory.consolidate': {
@@ -838,6 +923,17 @@ export async function runCodeJob(
         done: true,
         summary: `skill reflection: ${r.skillsDrafted} skill(s) drafted from ${r.tasksReviewed} reviewed task(s)`,
       };
+    }
+    case WEEKLY_SIGNAL_AUDIT.job: {
+      const store = deps.persistence?.weeklySignalAudit ?? createPostgresWeeklySignalAudit(deps.db);
+      await deps.heartbeat?.();
+      const filed = await runWeeklySignalAudit(
+        store,
+        task,
+        deps.weeklyAuditEvidence,
+        deps.weeklySignalRuntime,
+      );
+      return { done: true, summary: filed ? 'Weekly audit filed' : 'Weekly audit skipped' };
     }
     case 'self.improve': {
       await deps.heartbeat?.();

@@ -70,6 +70,8 @@ import {
 import Image from 'next/image';
 import type { ReactNode } from 'react';
 import { useEffect, useRef, useState } from 'react';
+import { z } from 'zod';
+import { ConfirmCalendarEncounter } from '@/app/people/reconnect-encounter';
 import { chip, focusRing, microLabelClass } from '@/lib/ui';
 import {
   CalendarHouseholdComparison,
@@ -83,7 +85,11 @@ import type { CardFormDraft, CardFormIdentity } from './card-form-operations';
 import { requestCardPolling } from './card-refresh-events';
 import { CardRefreshReceiptStorageError, submitCardRefresh } from './card-refresh-operations';
 import { CardSteps, cardStepsOf } from './card-steps';
+import { DeliveryNotice } from './delivery-notice';
 import { type CardRefreshAttempt, cardIsRefreshing } from './generated-card-state';
+import { NewsStoryFeedback } from './news-story-feedback';
+import { PulseCardRating } from './pulse-card-rating';
+import { PulseMailActions } from './pulse-mail-actions';
 import { RouteCard } from './route-card';
 import { savedMailDateLabel } from './saved-mail-date';
 import { ScoreboardCard } from './scoreboard-card';
@@ -219,7 +225,7 @@ function availabilityInterval(start: string, end: string, timeZone: string): str
   return startDate === endDate ? `${startDate} · ${times}` : `${startDate} ${times} → ${endDate}`;
 }
 
-function shortDate(value: string, timeZone: string): string {
+function shortDate(value: string, timeZone: string, showOffset = false): string {
   const date = new Date(value);
   if (Number.isNaN(date.valueOf())) return value;
   return new Intl.DateTimeFormat('en-US', {
@@ -228,6 +234,7 @@ function shortDate(value: string, timeZone: string): string {
     hour: 'numeric',
     minute: '2-digit',
     timeZone,
+    ...(showOffset ? { timeZoneName: 'shortOffset' } : {}),
   }).format(date);
 }
 
@@ -690,6 +697,61 @@ function BriefingList({ section }: { section: Raw }) {
   );
 }
 
+function newsArticleHref(value: unknown): string | undefined {
+  if (typeof value !== 'string') return;
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:' && !url.username && !url.password) return url.href;
+  } catch {
+    // The card can show the headline without an article link.
+  }
+}
+
+function BriefingNews({
+  section,
+  conversationId,
+  messageId,
+}: {
+  section: Raw;
+  conversationId?: string;
+  messageId?: string;
+}) {
+  return (
+    <div>
+      <BriefingHeading>{str(section.title)}</BriefingHeading>
+      <ul className="flex flex-col gap-2 text-sm">
+        {recs(section.items)
+          .slice(0, 5)
+          .map((item, index) => {
+            const href = newsArticleHref(item.url);
+            return (
+              <li key={str(item.title)}>
+                {href ? (
+                  <a href={href} rel="noreferrer" className="font-medium text-strong underline">
+                    {str(item.title)}
+                  </a>
+                ) : (
+                  <span className="text-strong">{str(item.title)}</span>
+                )}
+                <p className="text-xs text-muted">{str(item.detail)}</p>
+                {conversationId && messageId && (
+                  <NewsStoryFeedback
+                    conversationId={conversationId}
+                    messageId={messageId}
+                    index={index}
+                  />
+                )}
+              </li>
+            );
+          })}
+      </ul>
+      <a href="/settings#news" className="mt-2 inline-block text-xs text-accent underline">
+        News settings
+      </a>
+    </div>
+  );
+}
+
 /**
  * The daily briefing: its one-line lead, then short labelled sections built
  * from the same rows the text fallback lists. Mirrors BriefingCardView on iOS.
@@ -879,7 +941,17 @@ function SharedCalendarDisclosure({ path, timeZone }: { path: string; timeZone: 
   );
 }
 
-function BriefingCard({ data, timeZone }: { data: Raw; timeZone: string }) {
+function BriefingCard({
+  data,
+  timeZone,
+  conversationId,
+  messageId,
+}: {
+  data: Raw;
+  timeZone: string;
+  conversationId?: string;
+  messageId?: string;
+}) {
   const sections = recs(data.sections).filter(validBriefingSection);
   return (
     <CardShell
@@ -902,6 +974,15 @@ function BriefingCard({ data, timeZone }: { data: Raw; timeZone: string }) {
           switch (str(section.type)) {
             case 'agenda':
               return <BriefingAgenda key={key} section={section} />;
+            case 'news':
+              return (
+                <BriefingNews
+                  key={key}
+                  section={section}
+                  conversationId={conversationId}
+                  messageId={messageId}
+                />
+              );
             case 'weather':
               return <BriefingWeather key={key} section={section} />;
             default:
@@ -1195,6 +1276,38 @@ function CalendarAgendaCard({ data, timeZone }: { data: Raw; timeZone: string })
   );
 }
 
+function CalendarEncounterAction({ event, timeZone }: { event: Raw; timeZone?: string }) {
+  const calendarId = str(event.calendarId);
+  const eventId = str(event.eventId);
+  const start = str(event.start);
+  const originalStartTime = str(event.originalStartTime) || undefined;
+  const hasOffset = (value: string) => /(?:Z|[+-]\d{2}:\d{2})$/u.test(value);
+  const end = str(event.end);
+  if (
+    !calendarId ||
+    !eventId ||
+    calendarId.startsWith('iphone:') ||
+    event.sourceIntegrity !== 'consistent' ||
+    event.probableMatch === true ||
+    event.status !== 'confirmed' ||
+    event.allDay === true ||
+    !hasOffset(end) ||
+    !hasOffset(start) ||
+    ((event.recurringEventId || originalStartTime) && !hasOffset(originalStartTime ?? '')) ||
+    !(Date.parse(end) <= Date.now())
+  )
+    return null;
+  return (
+    <ConfirmCalendarEncounter
+      calendarId={calendarId}
+      eventId={eventId}
+      start={start}
+      originalStartTime={originalStartTime}
+      timeZone={timeZone}
+    />
+  );
+}
+
 function CalendarEventCard({ data }: { data: Raw }) {
   const calendar = link(data.calendarLink);
   const meeting = link(data.meetingLink);
@@ -1231,6 +1344,7 @@ function CalendarEventCard({ data }: { data: Raw }) {
           ) : null}
         </div>
       ) : null}
+      <CalendarEncounterAction event={data} timeZone={str(data.timeZone) || undefined} />
     </CardShell>
   );
 }
@@ -1277,7 +1391,7 @@ function CalendarDayCard({ data, timeZone }: { data: Raw; timeZone: string }) {
               <span className="font-mono text-xs font-semibold text-accent">
                 {calendarEventTime(event, timeZone)}
               </span>
-              <span className="min-w-0">
+              <div className="min-w-0">
                 <span className="block text-sm font-semibold text-strong">{str(event.title)}</span>
                 {str(event.location) ? (
                   <span className="mt-1 flex items-start gap-1.5 text-xs leading-5 text-muted">
@@ -1294,7 +1408,8 @@ function CalendarDayCard({ data, timeZone }: { data: Raw; timeZone: string }) {
                     {meeting ? <CardLink href={meeting.url} label={meeting.label} /> : null}
                   </span>
                 ) : null}
-              </span>
+                <CalendarEncounterAction event={event} timeZone={timeZone} />
+              </div>
             </li>
           );
         })}
@@ -1330,7 +1445,17 @@ function AgendaCard({ data }: { data: Raw }) {
   );
 }
 
-function ProactiveAlertCard({ data, timeZone }: { data: Raw; timeZone: string }) {
+function ProactiveAlertCard({
+  data,
+  timeZone,
+  conversationId,
+  messageId,
+}: {
+  data: Raw;
+  timeZone: string;
+  conversationId?: string;
+  messageId?: string;
+}) {
   const category = str(data.category);
   const Icon = category === 'email' ? Mail : category === 'commitment' ? Bell : Clock;
   const details = pairs(data.details);
@@ -1354,6 +1479,24 @@ function ProactiveAlertCard({ data, timeZone }: { data: Raw; timeZone: string })
             ]}
           />
         </div>
+      ) : null}
+      {conversationId &&
+      messageId &&
+      data.pulseRatingAvailable === true &&
+      typeof data.id === 'string' ? (
+        <PulseCardRating
+          key={JSON.stringify([conversationId, messageId, data.id])}
+          conversationId={conversationId}
+          messageId={messageId}
+          cardId={data.id}
+        />
+      ) : null}
+      {conversationId && messageId && typeof data.pulseMailSource === 'string' ? (
+        <PulseMailActions
+          conversationId={conversationId}
+          messageId={messageId}
+          timeZone={timeZone}
+        />
       ) : null}
     </CardShell>
   );
@@ -1706,14 +1849,30 @@ function StatusCard({ data }: { data: Raw }) {
   );
 }
 
-function ReminderCard({ data }: { data: Raw }) {
+const reminderInstant = z.iso.datetime({ offset: true }).regex(/T\d{2}:\d{2}:\d{2}/);
+
+function reminderNextRunLabel(value: string, timeZone: string): string {
+  if (!timeZone || !reminderInstant.safeParse(value).success || !Number.isFinite(Date.parse(value)))
+    return 'Time unavailable';
+  try {
+    return shortDate(value, timeZone, true);
+  } catch (error) {
+    if (error instanceof RangeError) return 'Time unavailable';
+    throw error;
+  }
+}
+
+function ReminderCard({ data, timeZone }: { data: Raw; timeZone: string }) {
+  const nextFires = str(data.nextFires);
   return (
     <CardShell icon={Bell} label="Reminder">
       <p className="text-sm font-medium text-strong">{str(data.title)}</p>
       <div className="mt-1.5">
         <DetailRows
           items={[
-            ...(str(data.nextFires) ? [{ label: 'Next', value: str(data.nextFires) }] : []),
+            ...(nextFires
+              ? [{ label: 'Next', value: reminderNextRunLabel(nextFires, timeZone) }]
+              : []),
             ...(str(data.schedule) ? [{ label: 'Schedule', value: str(data.schedule) }] : []),
           ]}
         />
@@ -1727,6 +1886,7 @@ function DriveResultsCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   const renderFile = (file: Raw, index: number) => {
     const url = cardHref(file.url);
     const name = str(file.name) || 'Untitled file';
+    const modifiedAt = driveModifiedTimeLabel(str(file.modifiedTime), timeZone);
     return (
       <li key={str(file.id) || index} className="flex min-w-0 items-baseline gap-2 text-sm">
         {url ? (
@@ -1741,11 +1901,7 @@ function DriveResultsCard({ data, timeZone }: { data: Raw; timeZone: string }) {
         ) : (
           <span className="min-w-0 truncate font-medium text-strong">{name}</span>
         )}
-        {str(file.modifiedTime) ? (
-          <span className="shrink-0 text-xs text-muted">
-            {shortDate(str(file.modifiedTime), timeZone)}
-          </span>
-        ) : null}
+        {modifiedAt ? <span className="shrink-0 text-xs text-muted">{modifiedAt}</span> : null}
       </li>
     );
   };
@@ -1760,6 +1916,18 @@ function DriveResultsCard({ data, timeZone }: { data: Raw; timeZone: string }) {
       </CardOverflow>
     </CardShell>
   );
+}
+
+function driveModifiedTimeLabel(value: string, timeZone: string): string | undefined {
+  // Drive and Reminder wire timestamps both describe offset-bearing instants.
+  if (!timeZone || !reminderInstant.safeParse(value).success || !Number.isFinite(Date.parse(value)))
+    return undefined;
+  try {
+    return shortDate(value, timeZone, true);
+  } catch (error) {
+    if (error instanceof RangeError) return undefined;
+    throw error;
+  }
 }
 
 function DocumentResultsCard({ data }: { data: Raw }) {
@@ -3009,6 +3177,7 @@ function ResponseCardView({
   data,
   timeZone,
   conversationId,
+  messageId,
   formSessionScope,
   formDraft,
   formError,
@@ -3022,6 +3191,7 @@ function ResponseCardView({
   data: Raw;
   timeZone: string;
   conversationId?: string;
+  messageId?: string;
   formSessionScope?: string;
   formDraft?: CardFormDraft | null;
   formError?: string | null;
@@ -3048,7 +3218,12 @@ function ResponseCardView({
           data={data}
         />
       ) : (
-        <BriefingCard data={data} timeZone={timeZone} />
+        <BriefingCard
+          data={data}
+          timeZone={timeZone}
+          conversationId={conversationId}
+          messageId={messageId}
+        />
       );
     case 'route':
       return (
@@ -3079,7 +3254,7 @@ function ResponseCardView({
     case 'status':
       return <StatusCard data={data} />;
     case 'reminder':
-      return <ReminderCard data={data} />;
+      return <ReminderCard data={data} timeZone={timeZone} />;
     case 'drive-results':
       return <DriveResultsCard data={data} timeZone={timeZone} />;
     case 'document-results':
@@ -3088,8 +3263,30 @@ function ResponseCardView({
       return <KnowledgeGraphCard data={data} />;
     case 'calendar-conflicts':
       return <CalendarConflictsCard data={data} timeZone={timeZone} />;
-    case 'proactive-alert':
-      return <ProactiveAlertCard data={data} timeZone={timeZone} />;
+    case 'proactive-alert': {
+      const alert = (
+        <ProactiveAlertCard
+          data={data}
+          timeZone={timeZone}
+          conversationId={conversationId}
+          messageId={messageId}
+        />
+      );
+      const id = str(data.id);
+      return conversationId && messageId && id.startsWith('delivery-today:gmail:') ? (
+        <DeliveryNotice
+          key={JSON.stringify([conversationId, messageId, id])}
+          conversationId={conversationId}
+          messageId={messageId}
+          cardId={id}
+          title={str(data.title)}
+        >
+          {alert}
+        </DeliveryNotice>
+      ) : (
+        alert
+      );
+    }
     case 'generated-card':
       return (
         <GeneratedCard
@@ -3318,6 +3515,16 @@ function validBriefingSection(value: unknown): boolean {
   if (section.type === 'agenda') return rows(section.items, (item) => validAgendaItem(item, true));
   if (section.type === 'weather')
     return hasText(section.temperature) || hasText(section.condition) || hasText(section.range);
+  if (section.type === 'news')
+    return (
+      Array.isArray(section.items) &&
+      section.items.length > 0 &&
+      section.items.length <= 5 &&
+      section.items.every((value) => {
+        const item = rec(value);
+        return !!item && hasText(item.title) && hasText(item.detail);
+      })
+    );
   if (['attention', 'mail', 'upcoming', 'goals', 'watches'].includes(str(section.type)))
     return rows(section.items, validBriefingItem);
   // Unknown section variants use the text-list fallback today, but cannot be
@@ -3381,11 +3588,7 @@ function validSearchResult(value: unknown): boolean {
 
 function validDriveFile(value: unknown): boolean {
   const file = rec(value);
-  return (
-    !!file &&
-    (hasText(file.name) || hasText(file.url)) &&
-    (!hasText(file.modifiedTime) || validDateText(file.modifiedTime))
-  );
+  return !!file && (hasText(file.name) || hasText(file.url));
 }
 
 function validDocumentPassage(value: unknown): boolean {
@@ -3695,6 +3898,7 @@ export function ResponseCards({
   cards,
   timeZone,
   conversationId,
+  messageId,
   formSessionScope,
   formDraft,
   formError,
@@ -3708,6 +3912,7 @@ export function ResponseCards({
   cards: Raw[];
   timeZone: string;
   conversationId?: string;
+  messageId?: string;
   formSessionScope?: string;
   formDraft?: CardFormDraft | null;
   formError?: string | null;
@@ -3752,6 +3957,7 @@ export function ResponseCards({
           data={card}
           timeZone={timeZone}
           conversationId={conversationId}
+          messageId={messageId}
           formSessionScope={formSessionScope}
           formDraft={formDraft}
           formError={formError}
@@ -3775,6 +3981,7 @@ export function ResponseCards({
                 data={card}
                 timeZone={timeZone}
                 conversationId={conversationId}
+                messageId={messageId}
                 formSessionScope={formSessionScope}
                 formDraft={formDraft}
                 formError={formError}

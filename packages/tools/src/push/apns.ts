@@ -21,6 +21,8 @@ export interface ApnsAlert {
   category?: string;
   /** Last useful delivery time in Unix milliseconds. */
   expiresAt?: number;
+  /** Let a durable caller recheck admission before reconnecting and resending. */
+  retryBeforeDispatch?: boolean;
   /** Extra payload keys the app reads from userInfo (route, approvalId, …). */
   data?: Record<string, string>;
 }
@@ -111,6 +113,7 @@ export class ApnsClient {
       // Only a failure before a stream exists may get a fresh attempt.
       // Once dispatch is possible, the unknown result above prevents replay.
       this.sessions.delete(APNS_HOSTS[alert.environment]);
+      if (alert.retryBeforeDispatch === false) throw err;
       try {
         return await this.request(
           this.session(APNS_HOSTS[alert.environment]),

@@ -387,18 +387,228 @@ beforeAll(async () => {
         .update(await readFile(join(folder, '0152_weekly_care_plans.sql')))
         .digest('hex'),
     ).toBe(expectedCarePlanHash);
-    expect(journal.entries.at(-1)).toMatchObject({
+    expect(journal.entries[152]).toMatchObject({
       idx: 152,
       tag: '0152_weekly_care_plans',
       when: expectedCarePlanTime,
     });
+    const expectedMailConsentHash =
+      '4df4b8ac44b5075af58a53c5b6af193ff475f45e18773c432c2fa5a00a083127';
+    const expectedMailConsentTime = 1795753810167;
+    expect(
+      createHash('sha256')
+        .update(await readFile(join(folder, '0153_household_mail_consents.sql')))
+        .digest('hex'),
+    ).toBe(expectedMailConsentHash);
+    expect(journal.entries[153]).toMatchObject({
+      idx: 153,
+      tag: '0153_household_mail_consents',
+      when: expectedMailConsentTime,
+    });
+    const expectedDigestHash = 'efa0ad11fb096da78472d962e1447b45f6e9559971c6786566382dec8401eed7';
+    const expectedDigestTime = 1795755321865;
+    expect(
+      createHash('sha256')
+        .update(await readFile(join(folder, '0154_calendar_change_digests.sql')))
+        .digest('hex'),
+    ).toBe(expectedDigestHash);
+    expect(journal.entries[154]).toMatchObject({
+      idx: 154,
+      tag: '0154_calendar_change_digests',
+      when: expectedDigestTime,
+    });
+    const expectedReminderHash = '6046672659e20fdd67a622a6405fbfdfc6c9611cf16abed2bb6d0aa00a4fdca9';
+    const expectedReminderTime = 1795760031103;
+    expect(
+      createHash('sha256')
+        .update(await readFile(join(folder, '0155_occasion_reminders.sql')))
+        .digest('hex'),
+    ).toBe(expectedReminderHash);
+    expect(journal.entries[155]).toMatchObject({
+      idx: 155,
+      tag: '0155_occasion_reminders',
+      when: expectedReminderTime,
+    });
+    const expectedLeaveTripHash =
+      'f57fc7d44df2707ca08b5ce99f3e0ec574722bde3ec685df50f90cd877a88b4f';
+    const expectedLeaveTripTime = 1795763903698;
+    expect(
+      createHash('sha256')
+        .update(await readFile(join(folder, '0156_leave_trips.sql')))
+        .digest('hex'),
+    ).toBe(expectedLeaveTripHash);
+    expect(journal.entries[156]).toMatchObject({
+      idx: 156,
+      tag: '0156_leave_trips',
+      when: expectedLeaveTripTime,
+    });
+    const expectedFeedbackHash = 'd2a0bed198116af1eb1768a2013370a56228624673e6b7b7db10237067be9c6e';
+    const expectedFeedbackTime = 1795768399035;
+    expect(
+      createHash('sha256')
+        .update(await readFile(join(folder, '0157_pulse_mail_feedback.sql')))
+        .digest('hex'),
+    ).toBe(expectedFeedbackHash);
+    expect(journal.entries[157]).toMatchObject({
+      idx: 157,
+      tag: '0157_pulse_mail_feedback',
+      when: expectedFeedbackTime,
+    });
+    const expectedPreparationHash =
+      '55c893f92e04bf8d80aca21a4d031b6bc35a6cb7f08799843132810a1ff4e1aa';
+    const expectedPreparationTime = 1795772937420;
+    expect(
+      createHash('sha256')
+        .update(await readFile(join(folder, '0158_birthday_preparation_receipt.sql')))
+        .digest('hex'),
+    ).toBe(expectedPreparationHash);
+    expect(journal.entries[158]).toMatchObject({
+      idx: 158,
+      tag: '0158_birthday_preparation_receipt',
+      when: expectedPreparationTime,
+    });
+    const expectedNewsHash = '6698cebcbdcfd80641ef0be8d3e4fa9416886ce87e42615375336cb635745000';
+    const expectedNewsTime = 1795774301743;
+    expect(
+      createHash('sha256')
+        .update(await readFile(join(folder, '0159_news_profile.sql')))
+        .digest('hex'),
+    ).toBe(expectedNewsHash);
+    expect(journal.entries[159]).toMatchObject({
+      idx: 159,
+      tag: '0159_news_profile',
+      when: expectedNewsTime,
+    });
+    const expectedHoldHash = '79cd2a82a74dbe2199fafb0efcafce612df35eb03d7e86533a5b017449357925';
+    const expectedHoldTime = 1795776343960;
+    const holdTag = '0160_proactive_ping_pulse_origin';
+    expect(
+      createHash('sha256')
+        .update(await readFile(join(folder, `${holdTag}.sql`)))
+        .digest('hex'),
+    ).toBe(expectedHoldHash);
+    expect(journal.entries[160]).toMatchObject({
+      idx: 160,
+      tag: holdTag,
+      when: expectedHoldTime,
+    });
+    const expectedPreferenceHash =
+      '0c94c7d2433155a2264f5195fda3bae883fe3e762a26906d5f0dbf607bc10887';
+    const expectedPreferenceTime = 1795778303562;
+    const preferenceTag = '0161_pulse_kind_preferences';
+    expect(
+      createHash('sha256')
+        .update(await readFile(join(folder, `${preferenceTag}.sql`)))
+        .digest('hex'),
+    ).toBe(expectedPreferenceHash);
+    expect(journal.entries[161]).toMatchObject({
+      idx: 161,
+      tag: preferenceTag,
+      when: expectedPreferenceTime,
+    });
+    const expectedAuditHash = '3688f0148f33803e69c6d45a063c76e58dea346da644df64923ee3f6846983d0';
+    const expectedAuditTime = 1795778760983;
+    const expectedRatingHash = '9fb98398bef56dde80ca41395f2d843ec559d41cadd333df37cd326ddba5adc8';
+    const expectedRatingTime = 1795784399726;
+    const expectedStructuralHash =
+      '5bc4591f6a206db2a91bb84a59326db418a5951188ec711ccc9e84258dccf72f';
+    const expectedStructuralTime = 1795786926166;
+    const expectedNewsFeedbackHash =
+      '8abcb4ab072c94f51af8647dab95b6b1561608159dc4e2f7066f9f818634d7e9';
+    const expectedNewsFeedbackTime = 1795810150899;
+    const notificationMigrationTail = [
+      [
+        166,
+        '0166_payroll_sources',
+        1796200181812,
+        '6719b0785e074c712847d9c04993a3551aa3f467b1405bb26b2c3ea3e42f274b',
+      ],
+      [
+        167,
+        '0167_relationship_cadence',
+        1796201431578,
+        'ad5c1f19be44eb5b16156ae181be4a4cdb6cd0cca3344b270105d00618ba2f3a',
+      ],
+      [
+        168,
+        '0168_weekly_reconnect',
+        1796203787494,
+        '4b2c0ac68eec288873da170ec8fea48ce94367823e4d03b16e8a3f4eaadccd15',
+      ],
+      [
+        169,
+        '0169_commitment_notification_resolution',
+        1796242571362,
+        'b76ccf5ad4a077ebb41d656688be13ddf9341ec45da3d4980913eee723efe1ec',
+      ],
+      [
+        170,
+        '0170_commitment_notification_snooze',
+        1796244034705,
+        '856ccb494da765438de3b8f9a79efad65ef6fb05657fb99414d51a8829d2074b',
+      ],
+      [
+        171,
+        '0171_relationship_encounter',
+        1796244034706,
+        'd052825b6c3f19b4182950afcaace9f03898eadf2442b832f8329fe2f501cde2',
+      ],
+      [
+        172,
+        '0172_owner_note_removal',
+        1796331270344,
+        '70515ef842f59110d8946f9f819479820c80ee826569209fca49c3644481326b',
+      ],
+      [
+        173,
+        '0173_notification_sleep_window',
+        1796331794296,
+        '59a1948a974b46f484279dbf3580d3728e56acc77333b149af80bd7dad2dd9c7',
+      ],
+      [
+        174,
+        '0174_contact_phone_import_receipts',
+        1796334658245,
+        'ea92f5b19626fdce96abd4a53bf80f3cba604e42f73923ce1f1abd5e319a1f89',
+      ],
+      [
+        175,
+        '0175_relationship_text_receipt',
+        1796334658246,
+        'e05e7ad6bc4fb88549601c331190fbdacc1ba820495ac51475bf4e70df70f5c0',
+      ],
+      [
+        176,
+        '0176_sleep_delivery_options',
+        1796334658247,
+        'cef0db7112d4dee9020d13d52af5347e75f3cd6ddea353bc67b2db853c04f1f1',
+      ],
+      [
+        177,
+        '0177_e7_commitment_person',
+        1796334658248,
+        '2db9e0894262a1e358e15d049a0b105b072d73f481eec51b30d03d2a5d2cca11',
+      ],
+    ] as const;
+    for (const [idx, tag, when, hash] of [
+      [162, '0162_weekly_signal_evidence', expectedAuditTime, expectedAuditHash],
+      [163, '0163_pulse_card_ratings', expectedRatingTime, expectedRatingHash],
+      [164, '0164_derived_health', expectedStructuralTime, expectedStructuralHash],
+      [165, '0165_news_feedback', expectedNewsFeedbackTime, expectedNewsFeedbackHash],
+      ...notificationMigrationTail,
+    ] as const) {
+      expect(journal.entries[idx]).toMatchObject({ idx, tag, when });
+      expect(
+        createHash('sha256')
+          .update(await readFile(join(folder, `${tag}.sql`)))
+          .digest('hex'),
+      ).toBe(hash);
+    }
     const [endpoint] = await client`
       SELECT hash, created_at::text AS "createdAt"
       FROM drizzle.__drizzle_migrations ORDER BY id DESC LIMIT 1`;
-    expect(endpoint).toEqual({
-      hash: expectedCarePlanHash,
-      createdAt: String(expectedCarePlanTime),
-    });
+    const [, , endpointTime, endpointHash] = notificationMigrationTail[11];
+    expect(endpoint).toEqual({ hash: endpointHash, createdAt: String(endpointTime) });
     const [ledgerCount] =
       await client`SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations`;
     expect(ledgerCount?.count).toBe(journal.entries.length);
@@ -406,14 +616,28 @@ beforeAll(async () => {
       SELECT hash,created_at::text AS "createdAt"
       FROM drizzle.__drizzle_migrations ORDER BY id`;
     expect(ledgerBeforeRerun).toHaveLength(journal.entries.length);
-    expect(ledgerBeforeRerun.slice(-5)).toEqual([
+    expect(ledgerBeforeRerun.slice(-30)).toEqual([
       { hash: expectedAttributionHash, createdAt: String(expectedAttributionTime) },
       { hash: expectedCalendarConsentHash, createdAt: String(expectedCalendarConsentTime) },
       { hash: expectedSchoolRhythmsHash, createdAt: String(expectedSchoolRhythmsTime) },
       { hash: expectedReceiptHash, createdAt: String(expectedReceiptTime) },
       { hash: expectedCarePlanHash, createdAt: String(expectedCarePlanTime) },
+      { hash: expectedMailConsentHash, createdAt: String(expectedMailConsentTime) },
+      { hash: expectedDigestHash, createdAt: String(expectedDigestTime) },
+      { hash: expectedReminderHash, createdAt: String(expectedReminderTime) },
+      { hash: expectedLeaveTripHash, createdAt: String(expectedLeaveTripTime) },
+      { hash: expectedFeedbackHash, createdAt: String(expectedFeedbackTime) },
+      { hash: expectedPreparationHash, createdAt: String(expectedPreparationTime) },
+      { hash: expectedNewsHash, createdAt: String(expectedNewsTime) },
+      { hash: expectedHoldHash, createdAt: String(expectedHoldTime) },
+      { hash: expectedPreferenceHash, createdAt: String(expectedPreferenceTime) },
+      { hash: expectedAuditHash, createdAt: String(expectedAuditTime) },
+      { hash: expectedRatingHash, createdAt: String(expectedRatingTime) },
+      { hash: expectedStructuralHash, createdAt: String(expectedStructuralTime) },
+      { hash: expectedNewsFeedbackHash, createdAt: String(expectedNewsFeedbackTime) },
+      ...notificationMigrationTail.map(([, , when, hash]) => ({ hash, createdAt: String(when) })),
     ]);
-    expect(ledgerBeforeRerun.slice(-19).map(({ hash }) => hash)).toEqual([
+    expect(ledgerBeforeRerun.slice(-44).map(({ hash }) => hash)).toEqual([
       expectedOwnerMemoryHash,
       expectedWitnessHash,
       expectedCalendarHash,
@@ -433,6 +657,20 @@ beforeAll(async () => {
       expectedSchoolRhythmsHash,
       expectedReceiptHash,
       expectedCarePlanHash,
+      expectedMailConsentHash,
+      expectedDigestHash,
+      expectedReminderHash,
+      expectedLeaveTripHash,
+      expectedFeedbackHash,
+      expectedPreparationHash,
+      expectedNewsHash,
+      expectedHoldHash,
+      expectedPreferenceHash,
+      expectedAuditHash,
+      expectedRatingHash,
+      expectedStructuralHash,
+      expectedNewsFeedbackHash,
+      ...notificationMigrationTail.map(([, , , hash]) => hash),
     ]);
     await client.end();
     client = undefined;
