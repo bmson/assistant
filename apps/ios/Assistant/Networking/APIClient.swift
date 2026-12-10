@@ -59,6 +59,7 @@ enum APIError: LocalizedError {
     case invalidServerURL
     case invalidResponse
     case chatTurnCancelledBeforeAdmission(conversationId: String, clientOperationId: String)
+    case emailRecipientNeedsConfirmation
     case unauthorized
     case server(status: Int, message: String)
     case decoding(model: String, detail: String)
@@ -71,6 +72,7 @@ enum APIError: LocalizedError {
         case .invalidServerURL: "Enter a valid Assistant server URL."
         case .invalidResponse: "The server returned an unreadable response."
         case .chatTurnCancelledBeforeAdmission: "This turn was cancelled before it was admitted."
+        case .emailRecipientNeedsConfirmation: "Enter the email address for this recipient."
         case .unauthorized: "The access key was not accepted by this Assistant server."
         case let .server(status, message) where status == 428 && message == "review_required":
             "Open this person again to review their current details before saving."
@@ -188,8 +190,10 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         try await get("api/mobile/v1/bootstrap")
     }
 
-    func phoneCalendarSharing() async throws -> PhoneCalendarSharingRead {
-        try await get("api/mobile/v1/calendars")
+    func phoneCalendarSharing(verifySnapshot: Bool = false) async throws -> PhoneCalendarSharingRead {
+        let url = configuration.baseURL.appending(path: "api/mobile/v1/calendars")
+        let readURL = verifySnapshot ? url.appending(queryItems: [.init(name: "verifySnapshot", value: "1")]) : url
+        return try await perform(makeRequest(url: readURL), as: PhoneCalendarSharingRead.self)
     }
 
     func configurePhoneCalendarSharing(_ body: PhoneCalendarSharingCommandBody) async throws -> PhoneCalendarSharingMutationResult {
@@ -274,6 +278,10 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
 
     func proactiveHealth() async throws -> NoticingHealth {
         try await get("api/mobile/v1/proactive-health")
+    }
+
+    func today() async throws -> TodayResponse {
+        try await get("api/mobile/v1/today")
     }
 
     func overview() async throws -> OverviewResponse {
@@ -1983,6 +1991,18 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         try await get("api/mobile/v1/memory/people/\(id)")
     }
 
+    func confirmedPersonOccasions(id: String) async throws -> ConfirmedPersonOccasions {
+        var components = URLComponents(
+            url: configuration.baseURL.appending(path: "api/mobile/v1/memory/people/\(id)"),
+            resolvingAgainstBaseURL: false
+        )
+        components?.queryItems = [URLQueryItem(name: "view", value: "occasions")]
+        guard let url = components?.url else { throw APIError.invalidResponse }
+        let result = try await perform(makeRequest(url: url), as: ConfirmedPersonOccasions.self)
+        guard result.personId == id else { throw APIError.invalidResponse }
+        return result
+    }
+
     /// The People directory. Separate from `memory/people`, which is the
     /// editing contract — this is the read the People screens render from.
     func people() async throws -> PersonDirectoryResponse {
@@ -2005,6 +2025,23 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
 
     func personCard(id: String) async throws -> PersonCard {
         try await get("api/mobile/v1/people/\(id)")
+    }
+
+    func importContactBirthday(
+        personId: String, submission: ContactBirthdaySubmission, checking: Bool
+    ) async throws -> ContactBirthdayImportResult {
+        let url = configuration.baseURL.appending(path: "api/mobile/v1/memory/people/\(personId)/contact-birthday")
+        if checking {
+            let statusURL = url.appending(queryItems: [URLQueryItem(name: "operationId", value: submission.operationId)])
+            let response = try await perform(makeRequest(url: statusURL), as: ContactBirthdayImportResult.self)
+            guard response.outcome != .alreadySaved else { throw APIError.invalidResponse }
+            return response
+        }
+        var request = makeRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = try JSONEncoder().encode(submission)
+        return try await perform(request, as: ContactBirthdayImportResult.self)
     }
 
     func personAgenda(id: String, anchor: Date, timeZone: String?) async throws -> PersonAgenda {
@@ -2187,6 +2224,16 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         try await approvalAction(id: id, body: ApprovalActionBody(action: "remember", payload: nil))
     }
 
+    func approveReviewedEmail(id: String, revision: String, choice: String) async throws -> ApprovalResult {
+        try await approvalAction(
+            id: id,
+            body: ApprovalActionBody(action: "approve_email_body", payload: .object([
+                "revision": .string(revision),
+                "choice": .string(choice)
+            ]))
+        )
+    }
+
     func editAndApprove(id: String, payload: JSONValue) async throws -> ApprovalResult {
         try await approvalAction(id: id, body: ApprovalActionBody(action: "edit", payload: payload))
     }
@@ -2305,7 +2352,8 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         autonomous: Bool,
         force: Bool,
         spoken: Bool,
-        clientMessageId: String
+        clientMessageId: String,
+        confirmedEmail: ConfirmedEmailBody? = nil
     ) throws -> Data {
         let body = ChatRequest(
             conversationId: conversationId,
@@ -2314,6 +2362,7 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
             autonomous: autonomous,
             force: force,
             spoken: spoken,
+            confirmedEmail: confirmedEmail,
             messages: [.init(
                 id: clientMessageId,
                 role: "user",
@@ -2372,6 +2421,11 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
                 throw APIError.chatTurnCancelledBeforeAdmission(
                     conversationId: conversationId, clientOperationId: clientOperationId
                 )
+            }
+            if http.statusCode == 422,
+               let envelope = try? JSONDecoder().decode(ChatErrorCode.self, from: errorData),
+               envelope.code == "email_recipient_needs_confirmation" {
+                throw APIError.emailRecipientNeedsConfirmation
             }
             try await validate(http, data: errorData)
         }
@@ -2781,6 +2835,8 @@ struct ChatCreateReceipt: Decodable, Sendable {
     let conversationId: String
 }
 
+private struct ChatErrorCode: Decodable { let code: String }
+
 private struct ChatRequest: Encodable {
     let conversationId: String
     let clientOperationId: String
@@ -2792,6 +2848,7 @@ private struct ChatRequest: Encodable {
     /// This turn will be heard rather than read. The server answers it in a
     /// register that survives being spoken: short, no tables, no Markdown.
     let spoken: Bool
+    let confirmedEmail: ConfirmedEmailBody?
     let messages: [RequestMessage]
 }
 

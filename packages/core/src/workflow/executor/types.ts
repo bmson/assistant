@@ -1,6 +1,7 @@
 import type { Db, TaskRow } from '@assistant/db';
 import type {
   ApplicationConfirmationNoticeFence,
+  BriefingSchoolPickupReader,
   BudgetRetry,
   DocumentExtractionRepository,
   EmailThreadHeadReader,
@@ -25,7 +26,11 @@ import type { DocumentProcessorConfig } from '../../memory/document-processor.js
 import type { WorkspaceReader } from '../../memory/import.js';
 import type { CodeJobOutcome, ReminderSportsScoreboardReader } from '../../memory/jobs.js';
 import type { ModelRouter } from '../../model-router/router.js';
-import type { EveningCalendarReader } from '../../proactive/evening-calendar.js';
+import type {
+  EveningCalendarReader,
+  EveningSchoolCalendarReader,
+  EveningSchoolWeekReader,
+} from '../../proactive/evening-calendar.js';
 import type { EveningDeliveryReader } from '../../proactive/evening-look-ahead.js';
 import type { ThanksgivingPackSources } from '../../proactive/thanksgiving-pack.js';
 import type {
@@ -106,7 +111,10 @@ export interface ToolContextLike {
     current: () => Promise<{ to: string; body: string } | null>;
   };
   taskId: string;
+  /** Current lease token for an executor-bound dispatch. */
   taskLeaseToken?: string | null;
+  /** Server-derived creation key for one accepted, saved birthday proposal. */
+  acceptedBirthdayGiftPlan?: string;
   agentId: string;
   conversationId?: string;
   /** Text from the persisted admission of a direct owner dashboard chat turn. */
@@ -116,6 +124,8 @@ export interface ToolContextLike {
   /** Typed provenance and directly authored scope for this task's latest owner turn. */
   ownerIntent?: OwnerIntent;
   directOwnerMemorySource?: { id: string; text: string };
+  /** Current owner authorization for a single deterministic news read. */
+  savedNewsSearchRead?: import('@assistant/persistence').SavedNewsSearchRead;
   /** One executor-bound public research call for a source-grounded compound trip. */
   authorizedCompoundTripPublicRead?:
     | { taskId: string; toolName: 'web.search'; query: string }
@@ -155,6 +165,9 @@ export interface ToolContextLike {
 }
 
 export interface ExecutorDeps {
+  savedNewsSearch?: (
+    task: import('@assistant/persistence').TaskLease,
+  ) => Promise<import('../saved-news-search.js').SavedNewsSearchCoverage>;
   db: Db;
   /** Shared adapters for migrated executor operations; domain helpers still require Db. */
   persistence?: ExecutionPersistence;
@@ -187,6 +200,7 @@ export interface ExecutorDeps {
   thanksgivingPackSources?: ThanksgivingPackSources;
   weeklySignalRuntime?: import('../../proactive/weekly-signal-collection.js').WeeklySignalRuntime;
   weeklyAuditEvidence?: import('../../proactive/weekly-signal-audit.js').WeeklyAuditEvidenceReader;
+  schoolPickupReader?: BriefingSchoolPickupReader;
   outdoorCalendarReader?: OutdoorCalendarReader;
   outdoorVenue?: OutdoorVenueDependencies;
   householdCalendarLink?: HouseholdCalendarConsumerLink;
@@ -197,6 +211,10 @@ export interface ExecutorDeps {
   calendarEventReader?: CalendarEventReader;
   observeCalendarDigest?: (ownerId: string, now: Date) => Promise<void>;
   eveningCalendarReader?: EveningCalendarReader;
+  eveningSchoolCalendarReader?: EveningSchoolCalendarReader;
+  eveningSchoolWeekReader?: EveningSchoolWeekReader;
+  /** Replace the unedited built-in prompt through ordinary agent composition. */
+  builtInEveningLookAhead?: boolean;
   /** Supplied when the deterministic evening delivery producer is composed. */
   eveningDeliveryReader?: EveningDeliveryReader;
   emailThreadReader?: EmailThreadHeadReader;

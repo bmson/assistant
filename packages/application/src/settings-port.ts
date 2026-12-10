@@ -14,6 +14,7 @@ import {
   pulseMomentKinds,
   reminderScheduleIsActive,
   reminderScheduleTemplate,
+  SAVED_NEWS_SEARCH,
 } from '@assistant/persistence';
 
 export interface PulseKindSettings {
@@ -242,7 +243,10 @@ export function createSettingsFacade(
       return {
         agent,
         schedules: scheduleRows.filter(
-          (row) => !row.name.startsWith('goal:') && !row.name.startsWith('reminder:'),
+          (row) =>
+            row.name !== SAVED_NEWS_SEARCH &&
+            !row.name.startsWith('goal:') &&
+            !row.name.startsWith('reminder:'),
         ),
         reminders: reminderSchedules.filter(reminderScheduleIsActive).map((row) => {
           const template = reminderScheduleTemplate(row.taskTemplate);

@@ -22,6 +22,27 @@ function termPattern(term: string) {
   return new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${escaped}(?![\\p{L}\\p{M}\\p{N}])`, 'u');
 }
 
+export function selectObservedNewsStory(
+  story: NewsPreviewStory,
+  previouslyPublished: ReadonlyArray<Pick<NewsPreviewStory, 'title' | 'url'>>,
+  feedback: NewsFeedbackRule[],
+): NewsPreviewStory[] {
+  const term = normalizeNewsTerm(story.reason.value);
+  const title = normalizeNewsTerm(story.title);
+  const identity = storyIdentity(story);
+  const muted = feedback.some(
+    (rule) =>
+      (rule.kind === 'story' && rule.key === identity) ||
+      (rule.kind === 'topic' && termPattern(normalizeNewsTerm(rule.label)).test(title)),
+  );
+  return term &&
+    termPattern(term).test(title) &&
+    !muted &&
+    !previouslyPublished.some((prior) => storyIdentity(prior) === identity)
+    ? [story]
+    : [];
+}
+
 export function selectNewsStories(
   items: NewsFeedItem[],
   profile: { topics: string[]; places: string[]; feedback?: NewsFeedbackRule[] },

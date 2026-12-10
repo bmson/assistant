@@ -570,6 +570,71 @@ struct PersonRelationshipEvidenceScreen: View {
 
 /// One person, in full: identity, birthday and how you met, grouped connections,
 /// and recent happenings, with direct access to relationship evidence.
+private struct ConfirmedPersonOccasionsScreen: View {
+    @Environment(AppModel.self) private var model
+    let personId: String
+    let connectionVersion: Int
+    @State private var result: ConfirmedPersonOccasions?
+    @State private var unavailable = false
+    @State private var loading = false
+
+    var body: some View {
+        List {
+            if model.activityConnectionVersion != connectionVersion {
+                Text("Open this person again to see their occasions.")
+            } else if let result {
+                Section {
+                    Text(result.name).font(.headline)
+                    if !result.relationship.isEmpty {
+                        Text(result.relationship).foregroundStyle(.secondary)
+                    }
+                }
+                Section("Saved occasions") {
+                    if result.occasions.isEmpty {
+                        Text("No confirmed occasions for this person.")
+                    }
+                    ForEach(result.occasions) { occasion in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(occasion.label.isEmpty ? occasion.kind.sentenceCaseIdentifier : occasion.label)
+                            Text(dateLabel(occasion)).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            } else if unavailable {
+                Text("This person’s occasions are unavailable.")
+                Button("Try again") { Task { await load() } }
+            } else {
+                ProgressView("Loading occasions")
+            }
+        }
+        .navigationTitle("Occasions")
+        .navigationBarTitleDisplayMode(.inline)
+        .assistantSubmenuChrome()
+        .task { await load() }
+        .refreshable { await load() }
+    }
+
+    private func load() async {
+        guard !loading, model.activityConnectionVersion == connectionVersion else { return }
+        loading = true
+        defer { loading = false }
+        result = nil
+        unavailable = false
+        do {
+            result = try await model.loadConfirmedPersonOccasions(id: personId)
+        } catch {
+            unavailable = true
+        }
+    }
+
+    private func dateLabel(_ occasion: ConfirmedPersonOccasions.Occasion) -> String {
+        let months = AssistantFormatters.monthSymbols
+        guard (1...months.count).contains(occasion.month) else { return "Date unavailable" }
+        return ["\(occasion.day) \(months[occasion.month - 1])", occasion.year.map { String($0) }]
+            .compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
 struct PersonCardScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
@@ -663,6 +728,14 @@ struct PersonCardScreen: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .assistantPanel(in: colorScheme)
         }
+
+        NavigationLink {
+            ConfirmedPersonOccasionsScreen(personId: personId, connectionVersion: model.activityConnectionVersion)
+        } label: {
+            Label("Occasions", systemImage: "gift")
+        }
+        .buttonStyle(AssistantActionButtonStyle(kind: .secondary, fillsWidth: true))
+        .accessibilityIdentifier("assistant.person.occasions")
 
         let groups = PersonRelationGroup.group(card.relations, personName: card.name)
         let family = groups.filter { !$0.roles.isEmpty }

@@ -17,6 +17,7 @@ import {
   proactiveMoments,
   readPostgresBirthdayGift,
   readPostgresEmailBillStatus,
+  readPostgresGiftThankYou,
   readPostgresGroundedBillNomination,
   readPostgresInvitationReminders,
   readPostgresSavedBriefing,
@@ -28,12 +29,18 @@ import {
   watches,
   watchFires,
 } from '@assistant/db';
-import type { HouseholdCalendarConsumerLink, NewsBriefingResult } from '@assistant/persistence';
+import type {
+  BriefingSchoolPickupPublication,
+  BriefingSchoolPickupReader,
+  HouseholdCalendarConsumerLink,
+  NewsBriefingResult,
+} from '@assistant/persistence';
 import {
   admittedBillEmailEvidence,
   type BirthdayGiftReference,
   type BriefingInputs,
   type BriefingRunOutcome,
+  birthdayGiftPlanOrigin,
   birthdayGiftTarget,
   birthdayReminders,
   briefingDeliveryFromSource,
@@ -1293,6 +1300,7 @@ export async function runBriefing(
     db: Db;
     router: ModelRouter;
     calendarReader?: BriefingCalendarReader;
+    schoolPickupReader?: BriefingSchoolPickupReader;
     outdoorCalendarReader?: OutdoorCalendarReader;
     outdoorVenue?: OutdoorVenueDependencies;
     householdCalendarLink?: HouseholdCalendarConsumerLink;
@@ -1394,6 +1402,29 @@ async function composeBriefing(
       mailConfig.GMAIL_SYNC_ENABLED !== 'false'
         ? invitationReminderSlot(occurrence.due, agent.timezone)
         : null;
+    const scheduledAt = occurrence?.due;
+    const readSchoolPickups = async (): Promise<BriefingSchoolPickupPublication[]> => {
+      if (
+        !opts.taskId ||
+        !intendedDate ||
+        !scheduledAt ||
+        zonedParts(agent.timezone, scheduledAt).date !== intendedDate ||
+        !deps.schoolPickupReader
+      )
+        return [];
+      const at = opts.now ?? new Date();
+      const rows = await deps
+        .schoolPickupReader({ ownerId: agent.id, scheduledAt, now: at })
+        .catch(() => []);
+      return rows
+        .filter(({ ownerId }) => ownerId === agent.id)
+        .map((item) => ({
+          ...item,
+          ownerDay: intendedDate,
+          ownerTimeZone: agent.timezone,
+        }));
+    };
+    let schoolPickups: BriefingSchoolPickupPublication[] = [];
     const occurrenceExpired = () =>
       intendedDate !== undefined &&
       intendedDate !== zonedParts(agent.timezone, opts.now ?? new Date()).date;
@@ -1540,18 +1571,21 @@ async function composeBriefing(
       row.sourceRef.startsWith('booking:') ||
       bookingMailIds.has(row.sourceRef.split(':payment_due:', 1)[0] ?? '');
     const hasBookingSuggestion = openSuggestionRows.some(isBookingSuggestion);
-    let openSuggestions = openSuggestionRows.map((row) =>
-      isBookingSuggestion(row)
-        ? {
-            ...row,
-            summary: row.bookingCancellation
-              ? 'Review a booking cancellation'
-              : row.sourceRef.startsWith('booking:')
-                ? 'Review a booking calendar suggestion'
-                : 'Review a booking payment reminder',
-          }
-        : row,
-    );
+    // Birthday gift plans are presented alongside their private gift card.
+    let openSuggestions = openSuggestionRows
+      .filter((row) => row.origin !== birthdayGiftPlanOrigin)
+      .map((row) =>
+        isBookingSuggestion(row)
+          ? {
+              ...row,
+              summary: row.bookingCancellation
+                ? 'Review a booking cancellation'
+                : row.sourceRef.startsWith('booking:')
+                  ? 'Review a booking calendar suggestion'
+                  : 'Review a booking payment reminder',
+            }
+          : row,
+      );
     const securityCandidates = await emailSync.listSecurityAttentionCandidates(
       agent.id,
       MAX_SECURITY_INCIDENTS,
@@ -1577,6 +1611,18 @@ async function composeBriefing(
         if (giftIdea) break;
       }
     }
+    let giftThanks =
+      opts.taskId && intendedDate
+        ? await (portable
+            ? (portable.notices.readGiftThankYou?.(agent.id, now) ?? Promise.resolve(null))
+            : readPostgresGiftThankYou(db, agent.id, now).then(
+                (arrival) => arrival?.reference ?? null,
+              )
+          ).catch(() => {
+            console.error('briefing: verified gift arrivals unavailable');
+            return null;
+          })
+        : null;
     let stackCommitments = inputs.commitments ?? [];
     const birthdayRows = new Map<string, NonNullable<BriefingInputs['occasions']>>();
     if (opts.taskId && intendedDate) {
@@ -1965,12 +2011,15 @@ async function composeBriefing(
           .catch(() => null)
       : null;
     const readNews = intendedDate && opts.taskId ? opts.readNews : undefined;
+    schoolPickups = await readSchoolPickups();
     const hasBriefingContent = (securityIncidents: number) =>
       Boolean(householdTravel) ||
+      schoolPickups.length > 0 ||
       deliveries.length > 0 ||
       schoolDeadlines.length > 0 ||
       invitationReminders.length > 0 ||
       Boolean(giftIdea) ||
+      Boolean(giftThanks) ||
       Boolean(groundedBill) ||
       hasOtherNews(securityIncidents);
     if (!readNews && !hasBriefingContent(securityCandidates.length + (priorClaims?.length ?? 0))) {
@@ -2272,7 +2321,7 @@ async function composeBriefing(
       if (
         !hasOtherNews(claimedSecurity.length) &&
         !groundedBill &&
-        (giftIdea || schoolDeadlines.length > 0 || invitationReminders.length > 0)
+        (giftIdea || giftThanks || schoolDeadlines.length > 0 || invitationReminders.length > 0)
       )
         return '';
       return briefingHeadline(result);
@@ -2333,6 +2382,27 @@ async function composeBriefing(
           ? listSection('attention', 'Household driving', [householdSetupConflict])
           : undefined,
         weatherSection(weatherResponseCards(ambient)[0]),
+        schoolPickups.length
+          ? {
+              type: 'attention' as const,
+              title: 'School pickup',
+              items: schoolPickups.map(({ date, pickupAt, source, timeZone, childLabel }) => {
+                const time = new Intl.DateTimeFormat('en-US', {
+                  timeZone,
+                  hour: 'numeric',
+                  minute: '2-digit',
+                  timeZoneName: 'short',
+                }).format(new Date(pickupAt));
+                return {
+                  title: `Early dismissal · pickup at ${time}`,
+                  detail: collapseWhitespace(childLabel).slice(0, 80),
+                  date,
+                  pickupAt,
+                  schoolOccurrence: source,
+                };
+              }),
+            }
+          : undefined,
         listSection('upcoming', 'People and important dates', occasionItems()),
         schoolDeadlines.length
           ? {
@@ -2450,7 +2520,7 @@ async function composeBriefing(
           ),
       ].join('\n\n');
     let body = buildBody();
-    if (!body && !giftIdea) return result;
+    if (!body && !giftIdea && !giftThanks) return result;
     const householdCalendarLink = opts.taskId
       ? await deps
           .householdCalendarLink?.({
@@ -2547,6 +2617,8 @@ async function composeBriefing(
         result.outcome = { kind: 'aborted' };
         return result;
       }
+      const refreshPickup = publishAttempt === 0 && schoolPickups.length > 0;
+      if (refreshPickup) schoolPickups = await readSchoolPickups();
       if (handoff && !(await handoff.isPublicationCurrent().catch(() => false))) {
         discardHandoff();
         if (!news && !hasBriefingContent(claimedSecurity.length)) {
@@ -2578,7 +2650,7 @@ async function composeBriefing(
         result.outcome = { kind: 'aborted' };
         return result;
       }
-      if (outdoorCalendar || result.composedFallback) {
+      if (refreshPickup || outdoorCalendar || result.composedFallback) {
         // Authority can change while proposals are saved or between fenced publication attempts.
         sections = await buildSections(true);
         if (occurrenceExpired()) {
@@ -2589,6 +2661,11 @@ async function composeBriefing(
         body = buildBody();
         card = buildCard();
         parts[0] = { type: 'data-card', data: card };
+      }
+      if (!news && !hasBriefingContent(claimedSecurity.length)) {
+        await settleSecurity('unknown');
+        result.outcome = quietOutcome;
+        return result;
       }
       if (
         morningStack &&
@@ -2667,9 +2744,11 @@ async function composeBriefing(
               }
             : {}),
           ...(giftIdea ? { birthdayGift: giftIdea } : {}),
+          ...(giftThanks ? { giftThankYou: giftThanks } : {}),
           ...(groundedBill && billWindow
             ? { groundedBill: { bill: groundedBill, window: billWindow } }
             : {}),
+          ...(schoolPickups.length ? { schoolPickups } : {}),
           now,
           observationFence,
           ...(news ? { newsBriefing: news.fence } : {}),
@@ -2726,7 +2805,10 @@ async function composeBriefing(
         result.openCommitments = life.commitments.length;
       }
       if (publication.inactiveBirthdayGift) giftIdea = null;
+      if (publication.inactiveGiftThankYou) giftThanks = null;
       if (publication.inactiveGroundedBill) groundedBill = null;
+      const inactiveSchoolChildren = new Set(publication.inactiveSchoolChildIds);
+      schoolPickups = schoolPickups.filter(({ childId }) => !inactiveSchoolChildren.has(childId));
       const inactiveDeliveries = new Set(publication.inactiveDeliveryKeys);
       deliveries = deliveries.filter((delivery) => !inactiveDeliveries.has(delivery.momentKey));
       const inactiveInvitations = new Set(publication.inactiveInvitationReminderKeys);
@@ -2785,7 +2867,7 @@ async function composeBriefing(
       if (!outdoorCalendar) {
         sections = await buildSections();
         body = buildBody();
-        if (!body && !giftIdea) return result;
+        if (!body && !giftIdea && !giftThanks) return result;
         card = buildCard();
         parts[0] = { type: 'data-card', data: card };
       }

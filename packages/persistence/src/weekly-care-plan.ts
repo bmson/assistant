@@ -73,9 +73,15 @@ export const weeklyCarePlanKey = (ownerId: string, childId: string, weekStart: s
     .update(JSON.stringify([ownerId, childId, weekStart]))
     .digest('hex');
 
+export type SchoolRhythmFence = SchoolCareAuthority & {
+  source?: { calendarId: string };
+  schoolId?: string;
+  timeZone?: string;
+};
+
 /** The selected school and confirmed role must still authorize the saved C6 record. */
 export function weeklyCareSchoolPermissionCurrent(
-  input: SchoolCareAuthority,
+  input: SchoolRhythmFence,
   schoolValue: unknown,
   base: import('./google-calendar-connection.js').GoogleCalendarConnectionState | null,
   household: import('./google-calendar-connection.js').GoogleCalendarConnectionState | null,
@@ -88,6 +94,9 @@ export function weeklyCareSchoolPermissionCurrent(
       ownerId === input.ownerId &&
       childId === input.childId &&
       revision === input.schoolRevision &&
+      (input.schoolId === undefined || input.schoolId === school.data.schoolId) &&
+      (!input.source || input.source.calendarId === permission.calendarId) &&
+      (input.timeZone === undefined || input.timeZone === school.data.settings?.timeZone) &&
       base?.ownerId === ownerId &&
       base.connection?.status === 'connected' &&
       base.connection.id === permission.connectionId &&

@@ -25,6 +25,8 @@ import {
   createPostgresSchoolRhythmRepository,
   createPostgresWeeklyCarePlanRepository,
   maintenanceCursors,
+  messages,
+  readPostgresSavedBriefing,
   schedules,
   tasks,
 } from '@assistant/db';
@@ -33,11 +35,15 @@ import {
   createFirestoreWeeklyCarePlanRepository,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
+  readFirestoreSavedBriefing,
 } from '@assistant/firestore';
 import {
   CARE_LEAD_SCHEDULE,
+  DAILY_BRIEFING,
+  eveningPublicationKey,
   GOOGLE_CALENDAR_READ_SCOPE,
   type PhoneCalendarSnapshotInput,
+  TOMORROW_CHECK_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
   type WeeklyCarePlanInput,
 } from '@assistant/persistence';
@@ -88,9 +94,19 @@ const event = (calendarId: string, summary: string, start: string, end: string, 
 for (const driver of ['PostgreSQL', 'Firestore'] as const) {
   it
     .skipIf(driver === 'Firestore' && !process.env.FIRESTORE_EMULATOR_HOST)
-    .each(['timely', 'missed', 'unknown', 'lead-unknown', 'withdrawn', 'plan-withdrawn'] as const)(
+    .each([
+      'timely',
+      'missed',
+      'unknown',
+      'lead-unknown',
+      'withdrawn',
+      'plan-withdrawn',
+      'Sunday dismissal',
+      'Evening exceptions',
+    ] as const)(
     `replays S05 and S11 through saved school care on ${driver} (%s lead)`,
     async (leadCase) => {
+      const scenario = leadCase;
       if (!process.env.ASSISTANT_TEST_TARGET_TOKEN || process.env.NODE_ENV === 'production')
         throw new Error('Use pnpm test with isolated targets');
       let fixtureTime = now;
@@ -396,7 +412,12 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               accessTokenEncrypted: encryptStoredCredential('fixture-access'),
               scopes: ['openid', 'email', GOOGLE_CALENDAR_READ_SCOPE],
               connectedAt: earlyPrep.toISOString(),
-              accessTokenExpiresAt: new Date(+now + 3_600_000).toISOString(),
+              accessTokenExpiresAt: new Date(
+                +now +
+                  (scenario === 'Sunday dismissal' || scenario === 'Evening exceptions'
+                    ? 30 * 86_400_000
+                    : 3_600_000),
+              ).toISOString(),
             },
             earlyPrep,
           ),
@@ -450,14 +471,47 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
           },
         );
         expect(saved.active).toBe(true);
+        const schoolZone = 'America/New_York';
+        const decoyId = 'same-name-decoy@example.test';
+        const eventPath = `/calendars/${encodeURIComponent(selected)}/events?`;
+        const notice = (overrides: Record<string, unknown> = {}) => ({
+          id: 'school-break-hours',
+          etag: '"revision-1"',
+          summary: 'School-wide early dismissal — pickup 1:00 PM',
+          status: 'confirmed',
+          start: { date: weekStart },
+          end: { date: '2026-11-28' },
+          ...overrides,
+        });
+        const pages: unknown[] = [];
+        let expectedReadDay: string | undefined;
+        let exactCalendarReads = 0;
         let providerReads = 0;
         let revokeOnRead = false;
+        let eveningEvents: unknown[] = [];
+        let rosterUnavailable = false;
         const provider = vi
           .spyOn(GoogleClient.prototype, 'api')
           .mockImplementation(async (path) => {
+            if (path.startsWith(`https://www.googleapis.com/calendar/v3${eventPath}`)) {
+              exactCalendarReads++;
+              if (scenario === 'Sunday dismissal') {
+                const request = new URL(path);
+                const expectedEnd = expectedReadDay
+                  ? new Date(+new Date(expectedReadDay) + 86_400_000).toISOString().slice(0, 10)
+                  : '2026-11-30';
+                expect(request.searchParams.get('timeMin')).toBe(
+                  `${expectedReadDay ?? weekStart}T05:00:00.000Z`,
+                );
+                expect(request.searchParams.get('timeMax')).toBe(`${expectedEnd}T05:00:00.000Z`);
+                expect(request.searchParams.get('showDeleted')).toBe('true');
+              }
+              return pages.shift() ?? { items: eveningEvents };
+            }
             if (!path.startsWith('https://www.googleapis.com/calendar/v3/users/me/calendarList?'))
               throw new Error('Only the current Calendar roster is read for saved school settings');
             providerReads++;
+            if (rosterUnavailable) throw new Error('Synthetic school roster unavailable');
             if (revokeOnRead && providerReads === 2) {
               expect(
                 await connection.saveHousehold(ownerId, connectionId, selectionRevision, {
@@ -474,10 +528,443 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                   accessRole: 'owner',
                   dataOwner: 'synthetic@example.test',
                 },
+                ...(scenario === 'Sunday dismissal'
+                  ? [
+                      {
+                        id: decoyId,
+                        summary: 'Fixture School',
+                        accessRole: 'owner',
+                        dataOwner: 'synthetic@example.test',
+                      },
+                    ]
+                  : []),
               ],
             };
           });
         try {
+          if (scenario === 'Evening exceptions') {
+            if (!saved.settings) throw new Error('Missing school settings');
+            await schoolSettings.save(ownerId, childId, saved.revision, saved.authorityRevision, {
+              ...saved.settings,
+              timeZone: 'Asia/Tokyo',
+            });
+            const runtime = { ...agent, persistence, ...(sql ? { db: sql.db } : {}) };
+            const actualStore = runtime.firestoreStore;
+            const scheduleRepo = sql
+              ? createPostgresScheduleRepository(sql.db)
+              : actualStore && new FirestoreScheduleRepository(actualStore);
+            if (!scheduleRepo) throw new Error('Missing schedule store');
+            const clockAt = (time: Date) => {
+              fixtureTime = time;
+              vi.setSystemTime(time);
+            };
+            const first = new Date('2026-11-19T03:30:00Z');
+            clockAt(new Date(+first - 60_000));
+            const definition = TOMORROW_CHECK_SCHEDULE;
+            const timer = await scheduleRepo.ensure({
+              ...definition,
+              agentId: ownerId,
+              enabled: true,
+              nextRunAt: first,
+            });
+            if (sql) {
+              await sql.db.update(schedules).set({ enabled: false });
+              await sql.db
+                .update(schedules)
+                .set({ enabled: true, nextRunAt: first })
+                .where(eq(schedules.id, timer.id));
+            }
+            const runNight = async (offset: number, tomorrow: string) => {
+              clockAt(new Date(+first + offset * 86_400_000));
+              const runs = await runDueSchedules(scheduleRepo, timeZone, { now: fixtureTime });
+              const found = runs.filter(({ schedule }) => schedule === definition.name);
+              expect(found).toHaveLength(1);
+              const [run] = found;
+              if (!run) throw new Error('Missing default 19:30 evening run');
+              const result = await executeTask(
+                executorDeps(runtime, () => fixtureTime),
+                run.taskId,
+              );
+              expect(result.outcome).toBe('done');
+              expect(
+                (await runDueSchedules(scheduleRepo, timeZone, { now: fixtureTime })).filter(
+                  ({ schedule }) => schedule === definition.name,
+                ),
+              ).toEqual([]);
+              const key = eveningPublicationKey(ownerId, {
+                combined: true,
+                scheduleId: timer.id,
+                timeZone,
+                tomorrow,
+              });
+              const receipt = sql
+                ? (
+                    await sql.db.select().from(messages).where(eq(messages.channelMessageId, key))
+                  )[0]
+                : (await actualStore?.doc('messages', key).get())?.data();
+              const readback = receipt
+                ? (await chat.listMessagesByIds(ownerId, receipt.conversationId, [receipt.id]))?.[0]
+                : undefined;
+              return { result, readback };
+            };
+            const closed = (start: string, end: string) =>
+              notice({
+                summary: 'No school',
+                start: { date: start },
+                end: { date: end },
+              });
+            eveningEvents = [closed('2026-11-20', '2026-11-21')];
+            rosterUnavailable = true;
+            const unverified = await runNight(0, '2026-11-19');
+            expect(unverified).toMatchObject({
+              result: { detail: 'evening: no verified findings' },
+            });
+            expect(unverified.readback).toBeUndefined();
+            rosterUnavailable = false;
+            eveningEvents = [closed('2026-11-21', '2026-11-23')];
+            for (const [offset, date] of [
+              [1, '2026-11-20'],
+              [2, '2026-11-21'],
+            ] as const) {
+              const routine = await runNight(offset, date);
+              expect(routine).toMatchObject({
+                result: { detail: 'evening: no verified findings' },
+              });
+              expect(routine.readback).toBeUndefined();
+            }
+            eveningEvents = [closed('2026-11-23', '2026-11-24')];
+            const exception = await runNight(3, '2026-11-22');
+            expect(exception.readback?.parts).toContainEqual(
+              expect.objectContaining({
+                data: expect.objectContaining({
+                  title: 'School closure on a selected calendar',
+                  details: expect.arrayContaining([
+                    { label: 'Date', value: 'Monday, November 23, 2026' },
+                  ]),
+                }),
+              }),
+            );
+            eveningEvents = [];
+            const early = await runNight(4, '2026-11-23');
+            expect(early.readback?.parts).toContainEqual(
+              expect.objectContaining({
+                data: expect.objectContaining({
+                  title: 'Earlier school pickup tomorrow',
+                  details: [{ label: 'Pickup', value: 'Tomorrow 8:10 PM' }],
+                }),
+              }),
+            );
+            return;
+          }
+          if (scenario === 'Sunday dismissal') {
+            if (!saved.settings) throw new Error('Missing school settings');
+            await schoolSettings.save(ownerId, childId, saved.revision, saved.authorityRevision, {
+              ...saved.settings,
+              timeZone: schoolZone,
+              adjustments: [],
+            });
+            const sunday = new Date('2026-11-23T02:00:00Z'); // Sunday 18:00 Pacific
+            const sundayClock = () => sunday;
+            vi.setSystemTime(sunday);
+            fixtureTime = sunday;
+            const push = vi.fn(async () => {
+              throw new Error('Unexpected notification');
+            });
+            const runtime = {
+              ...agent,
+              persistence,
+              ...(sql ? { db: sql.db } : {}),
+              outOfBandNotifier: { notifyOwner: push, notifyApprovals: push },
+            };
+            const school = savedSchoolCareSources(runtime);
+            if (!school) throw new Error('Missing selected school scope');
+            const request = { ownerId, weekStart, timeZone, now: sunday };
+            // The roster contains the same-name decoy. Only the selected source
+            // can supply its event data, even when that calendar is empty.
+            pages.push({ items: [] }, { items: [] });
+            expect(await school.readDismissals(request)).toEqual([]);
+            for (const finalPage of [
+              { items: [{ id: 'school-break-hours', status: 'cancelled' }] },
+              { items: [notice()], nextPageToken: 'more' },
+              { items: [notice({ end: { date: friday } })] },
+              { items: [notice({ summary: 'Early dismissal' })] },
+              { items: [notice({ summary: 'School closes at 1:00 PM' })] },
+              { items: [notice({ summary: 'School-wide early dismissal — pickup 3:00 PM' })] },
+              {
+                items: [
+                  notice(),
+                  notice({
+                    id: 'conflict',
+                    summary: 'School-wide early dismissal — pickup 2:00 PM',
+                  }),
+                ],
+              },
+            ]) {
+              pages.push({ items: [notice()] }, finalPage);
+              expect(await school.readDismissals(request)).toEqual([]);
+            }
+            const old = notice({ summary: 'School-wide early dismissal — pickup 12:30 PM' });
+            const corrected = notice({ etag: '"revision-2"' });
+            pages.push({ items: [old] }, { items: [corrected] });
+            const correctedEvidence = await school.readDismissals(request);
+            expect(correctedEvidence).toMatchObject([
+              {
+                ownerId,
+                childId,
+                schoolId: expect.any(String),
+                calendarId: selected,
+                weekStart,
+                timeZone: schoolZone,
+                pickup: '13:00',
+                occurrences: [
+                  {
+                    date: weekStart,
+                    pickupAt: '2026-11-23T18:00:00.000Z',
+                    eventId: 'school-break-hours',
+                    revision: '"revision-2"',
+                  },
+                  ...['24', '25', '26', '27'].map((day) => ({
+                    date: `2026-11-${day}`,
+                    pickupAt: `2026-11-${day}T18:00:00.000Z`,
+                    eventId: 'school-break-hours',
+                    revision: '"revision-2"',
+                  })),
+                ],
+              },
+            ]);
+            const [publication] = correctedEvidence;
+            if (!publication) throw new Error('Missing corrected evidence');
+            const exactFinding = createHash('sha256')
+              .update(
+                JSON.stringify([
+                  'school-dismissal',
+                  childId,
+                  publication.schoolId,
+                  publication.schoolRevision,
+                  selected,
+                  weekStart,
+                  schoolZone,
+                  publication.occurrences,
+                ]),
+              )
+              .digest('hex');
+            const actualStore = runtime.firestoreStore;
+            const schedulesRepo = sql
+              ? createPostgresScheduleRepository(sql.db)
+              : actualStore && new FirestoreScheduleRepository(actualStore);
+            if (!schedulesRepo) throw new Error('Missing schedule store');
+            const prep = new Date(+sunday - 60_000);
+            if (sql) {
+              await sql.db.update(schedules).set({ enabled: false });
+              await sql.db
+                .update(schedules)
+                .set({ enabled: true, nextRunAt: null })
+                .where(eq(schedules.name, WEEKLY_REVIEW_SCHEDULE.name));
+            } else if (actualStore) {
+              await ensureWeeklyReviewSchedule(actualStore, ownerId, prep);
+            }
+            await runDueSchedules(schedulesRepo, timeZone, { now: prep });
+            const [scheduled] = await runDueSchedules(schedulesRepo, timeZone, { now: sunday });
+            if (!scheduled) throw new Error('Missing Sunday occurrence');
+            const task = await persistence.executionContext.getTask(ownerId, scheduled.taskId);
+            if (!task) throw new Error('Missing Sunday task');
+            for (const invalidated of [
+              { ...publication, schoolRevision: randomUUID() },
+              { ...publication, expiresAt: sunday },
+            ]) {
+              expect(
+                await weeklyReviewJob(
+                  runtime,
+                  task,
+                  sundayClock,
+                  undefined,
+                  async () => null,
+                  async () => [invalidated],
+                ),
+              ).toMatchObject({
+                done: false,
+                summary: 'Weekly review waiting for source coverage',
+              });
+            }
+            const executor = executorDeps(runtime, sundayClock);
+            const run = executor.weeklyReviewJob;
+            if (!run) throw new Error('Missing Sunday job');
+            // Both concurrent readers receive the same authoritative publication.
+            pages.push(...Array.from({ length: 4 }, () => ({ items: [corrected] })));
+            const results = await Promise.all([executeTask(executor, task.id), run(task)]);
+            expect(results).toMatchObject([
+              { outcome: 'done', detail: 'Weekly review saved' },
+              { done: true, summary: 'Weekly review saved' },
+            ]);
+            const readsBeforeRetry = exactCalendarReads;
+            const cancellation = { items: [{ id: 'school-break-hours', status: 'cancelled' }] };
+            pages.push(cancellation, cancellation);
+            expect(await run(task)).toMatchObject({ done: true, summary: 'Weekly review saved' });
+            expect(exactCalendarReads).toBe(readsBeforeRetry);
+            const cursorKey = `weekly-review-v1:${ownerId}`;
+            const cursor = actualStore
+              ? (await actualStore.doc('maintenanceCursors', cursorKey).get()).get('cursor')
+              : sql &&
+                (
+                  await sql.db
+                    .select()
+                    .from(maintenanceCursors)
+                    .where(eq(maintenanceCursors.name, cursorKey))
+                )[0]?.cursor;
+            const decision = JSON.parse(cursor ?? 'null');
+            const { conversations: threads } = await chat.listConversations(ownerId, {
+              archived: false,
+            });
+            const messages = (
+              await Promise.all(threads.map(({ id }) => chat.listMessages(ownerId, id)))
+            )
+              .flatMap((page) => page?.messages ?? [])
+              .filter(({ taskId }) => taskId === task.id);
+            expect(messages).toHaveLength(1);
+            expect(messages[0]).toMatchObject({
+              id: decision.messageId,
+              parts: expect.arrayContaining([
+                {
+                  type: 'data-card',
+                  data: expect.objectContaining({
+                    review: 'weekly',
+                    date: '2026-11-23 to 2026-11-29',
+                    sections: [
+                      {
+                        type: 'attention',
+                        title: 'Week-ahead logistics',
+                        items: [
+                          {
+                            title: 'Early dismissal all week, pickups at 1:00 PM EST',
+                            detail: 'Fixture Child',
+                          },
+                        ],
+                      },
+                    ],
+                  }),
+                },
+              ]),
+              createdAt: sunday,
+            });
+            expect(decision).toMatchObject({ week: weekStart, delivered: [exactFinding] });
+            expect(
+              provider.mock.calls.some(([path]) => path.includes(encodeURIComponent(decoyId))),
+            ).toBe(false);
+            expect(push).not.toHaveBeenCalled();
+            // A new source read sees the cancellation, while the committed Sunday
+            // occurrence is stable across retries.
+            expect(await school.readDismissals(request)).toEqual([]);
+
+            const daily = await schedulesRepo.ensure({
+              agentId: ownerId,
+              name: DAILY_BRIEFING,
+              cron: '45 7 * * *',
+              taskTemplate: { type: 'scheduled', job: 'briefing.compose' },
+              nextRunAt: null,
+            });
+            await schedulesRepo.setOwnerEnabled(ownerId, daily.id, true);
+            await runDueSchedules(schedulesRepo, timeZone, { now: sunday });
+            const morningExecutor = executorDeps(runtime, () => fixtureTime);
+            const fireMorning = async (date: string) => {
+              expectedReadDay = date;
+              fixtureTime = new Date(`${date}T15:45:00Z`);
+              vi.setSystemTime(fixtureTime);
+              const fires = (
+                await runDueSchedules(schedulesRepo, timeZone, {
+                  now: fixtureTime,
+                })
+              ).filter(({ schedule }) => schedule === DAILY_BRIEFING);
+              expect(fires).toHaveLength(1);
+              const [fired] = fires;
+              if (!fired) throw new Error('Missing scheduled morning occurrence');
+              return fired.taskId;
+            };
+            const readMorning = (taskId: string) =>
+              sql
+                ? readPostgresSavedBriefing(sql.db, ownerId, taskId)
+                : actualStore && readFirestoreSavedBriefing(actualStore, ownerId, taskId);
+            const mornings = [];
+            const initial = notice({ summary: 'School-wide early dismissal — pickup 12:30 PM' });
+            for (const { date, pickupAt } of publication.occurrences) {
+              const taskId = await fireMorning(date);
+              pages.push({ items: [initial] }, { items: [corrected] });
+              expect(await executeTask(morningExecutor, taskId)).toMatchObject({ outcome: 'done' });
+              const morning = await readMorning(taskId);
+              if (!morning) throw new Error('Missing scheduled morning pickup publication');
+              const [saved] =
+                (await chat.listMessagesByIds(ownerId, morning.conversationId, [
+                  morning.messageId,
+                ])) ?? [];
+              expect(saved).toMatchObject({
+                taskId,
+                text: expect.stringContaining('Early dismissal · pickup at 1:00 PM EST'),
+                parts: expect.arrayContaining([
+                  expect.objectContaining({
+                    type: 'data-card',
+                    data: expect.objectContaining({
+                      sections: expect.arrayContaining([
+                        {
+                          type: 'attention',
+                          title: 'School pickup',
+                          items: [
+                            {
+                              title: 'Early dismissal · pickup at 1:00 PM EST',
+                              detail: 'Fixture Child',
+                              date,
+                              pickupAt,
+                              schoolOccurrence: {
+                                calendarId: selected,
+                                eventId: corrected.id,
+                                revision: corrected.etag,
+                              },
+                            },
+                          ],
+                        },
+                      ]),
+                    }),
+                  }),
+                ]),
+              });
+              expect(saved?.text).not.toMatch(/12:30|school-break-hours/);
+              expect(pages).toHaveLength(0);
+              expect(await readMorning(taskId)).toEqual(morning);
+              mornings.push({ date, taskId, publication: morning, saved });
+            }
+            const cancelledTaskId = await fireMorning('2026-11-30');
+            pages.push(
+              { items: [notice({ start: { date: '2026-11-30' }, end: { date: '2026-12-05' } })] },
+              cancellation,
+            );
+            expect(await executeTask(morningExecutor, cancelledTaskId)).toMatchObject({
+              outcome: 'done',
+            });
+            expect(pages).toHaveLength(0);
+            expect(await readMorning(cancelledTaskId)).toBeNull();
+            expect(push).not.toHaveBeenCalled();
+
+            const proof = process.env.ASSISTANT_D8_DISMISSAL_PROOF_DIR;
+            if (proof) {
+              await writeFile(
+                join(proof, `sunday-${driver.toLowerCase()}.json`),
+                JSON.stringify(
+                  {
+                    occurrence: task.externalEventId,
+                    ownerTimeZone: timeZone,
+                    schoolTimeZone: schoolZone,
+                    decision,
+                    publication,
+                    message: messages[0],
+                    mornings,
+                    cancelledTaskId,
+                    pushCalls: push.mock.calls.length,
+                  },
+                  null,
+                  2,
+                ),
+              );
+            }
+            return;
+          }
           const durable = await readInChat(undefined, now, 'durable');
           expect(durable).toContain(
             '2026-11-24 · Fixture Child · Early dismissal · Pick up at 1:10 PM',

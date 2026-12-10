@@ -615,6 +615,7 @@ export function buildRawEmail(input: {
   subject: string;
   body: string;
   html?: string;
+  literalBody?: boolean;
   inReplyTo?: string;
   references?: string;
   attachments?: EmailAttachment[];
@@ -656,7 +657,16 @@ export function buildRawEmail(input: {
     ].join('\r\n');
   } else {
     bodyHeaderLines = ['Content-Type: text/plain; charset=UTF-8'];
-    bodyContent = input.body;
+    if (input.literalBody) {
+      bodyHeaderLines.push('Content-Transfer-Encoding: base64');
+      bodyContent =
+        Buffer.from(input.body, 'utf8')
+          .toString('base64')
+          .match(/.{1,76}/g)
+          ?.join('\r\n') ?? '';
+    } else {
+      bodyContent = input.body;
+    }
   }
 
   const attachments = input.attachments ?? [];

@@ -20,6 +20,7 @@ import {
   maintenanceCursors,
   messages,
   postgresSchoolCareCurrent,
+  postgresSchoolPickupCurrent,
   postgresWeeklyCareCurrent,
   proactiveMoments,
   readLockedPostgresHouseholdCalendar,
@@ -30,6 +31,7 @@ import {
   decodeRecord,
   FirestoreOwnerNoticeRepository,
   firestoreSchoolCareCurrent,
+  firestoreSchoolPickupCurrent,
   firestoreWeeklyCareCurrent,
   readFirestoreHouseholdCalendarInTransaction,
   readPrivacyErasureFence,
@@ -46,6 +48,7 @@ import {
 } from '@assistant/persistence';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { AgentDeps } from './deps.js';
+import type { WeeklySchoolReader } from './school-dismissal.js';
 import { weeklyOnCallFindings } from './weekly-on-call.js';
 import {
   firestoreVehicleCards,
@@ -124,6 +127,7 @@ export async function weeklyReviewJob(
   calendarReader: WeeklyCalendarReader | undefined,
   readCare?: ReadCare,
   readOnCall?: GoogleOnCallReader,
+  readSchool?: WeeklySchoolReader,
 ) {
   const trigger = task.trigger as {
     source?: string;
@@ -367,6 +371,16 @@ export async function weeklyReviewJob(
     ),
   ];
 
+  // The final provider read precedes the transaction, which fences local authority and evidence age.
+  const school = lead
+    ? []
+    : ((await readSchool?.({ ownerId: agentId, weekStart: monday, timeZone, now: clock() }).catch(
+        () => [],
+      )) ?? []);
+  const schoolEvidence = school.filter(
+    (item) => item.ownerId === agentId && item.weekStart === monday,
+  );
+
   // The final remote read detects provider cancellations and corrections.
   // The store can fence local consent and expiry, but cannot lock Google.
   const rotaReceipt =
@@ -404,6 +418,7 @@ export async function weeklyReviewJob(
     staleSchools: Set<string>,
     received: Set<string>,
     bindings: ReturnType<typeof currentBindings>,
+    boundSchool: Awaited<ReturnType<WeeklySchoolReader>>,
   ) {
     const seen = new Set(previous?.delivered ?? []);
     const expiredCare = Boolean(care && care.expiresAt <= at);
@@ -439,7 +454,44 @@ export async function weeklyReviewJob(
           at,
         ).map(({ identity, ...finding }) => ({ ...finding, key: findingKey(identity) }))
       : [];
-    const fresh = [...(bindings.calendar ? calendarFindings : []), ...currentCare, ...rotaFindings];
+    const currentSchool = boundSchool.filter(
+      ({ expiresAt, occurrences }) =>
+        expiresAt > at && occurrences.every(({ pickupAt }) => Date.parse(pickupAt) > +at),
+    );
+    const stalePickup = schoolEvidence.length !== currentSchool.length;
+    rejectedWrite ||= stalePickup;
+    const schoolFindings = currentSchool.flatMap((item): Finding[] => {
+      const first = item.occurrences[0];
+      if (!first) return [];
+      const localTime = new Intl.DateTimeFormat('en-US', {
+        timeZone: item.timeZone,
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZoneName: 'short',
+      }).format(new Date(first.pickupAt));
+      return [
+        {
+          key: findingKey([
+            'school-dismissal',
+            item.childId,
+            item.schoolId,
+            item.schoolRevision,
+            item.calendarId,
+            monday,
+            item.timeZone,
+            item.occurrences,
+          ]),
+          title: `Early dismissal all week, pickups at ${localTime}`,
+          detail: item.childLabel.replace(/\s+/g, ' ').trim().slice(0, 80),
+        },
+      ];
+    });
+    const fresh = [
+      ...schoolFindings,
+      ...(bindings.calendar ? calendarFindings : []),
+      ...currentCare,
+      ...rotaFindings,
+    ];
     const items = [...new Map(fresh.map((finding) => [finding.key, finding])).values()].filter(
       ({ key }) => !seen.has(key) && !received.has(key),
     );
@@ -479,8 +531,9 @@ export async function weeklyReviewJob(
         : [card]
     ).map((data) => ({ type: 'data-card', data }));
     return {
+      schoolExpiresAt: currentSchool.map(({ expiresAt }) => expiresAt),
       receiptKeys: items.filter(({ careGap, closure }) => careGap || closure).map(({ key }) => key),
-      complete: complete && bindings.calendar && !expiredSources && !partialRota,
+      complete: complete && bindings.calendar && !expiredSources && !partialRota && !stalePickup,
       itemCount: items.length,
       decision: {
         week: scope,
@@ -542,12 +595,30 @@ export async function weeklyReviewJob(
         const received = new Set(
           receiptKeys.filter((key) => receivedNames.has(careReceiptName(agentId, key))),
         );
+        const boundSchool = [];
+        for (const item of schoolEvidence) {
+          if (
+            await firestoreSchoolPickupCurrent(tx, store, agentId, {
+              ...item,
+              source: { calendarId: item.calendarId },
+            })
+          )
+            boundSchool.push(item);
+        }
         const bindings = currentBindings(
           rotaReceipt || calendar?.selection
             ? await readFirestoreHouseholdCalendarInTransaction(tx, store, agentId)
             : null,
         );
-        const candidate = prepare(previous, clock(), staleCare, staleSchools, received, bindings);
+        const candidate = prepare(
+          previous,
+          clock(),
+          staleCare,
+          staleSchools,
+          received,
+          bindings,
+          boundSchool,
+        );
         const service = !checkVehicle
           ? []
           : await firestoreVehicleCards(store, tx, agentId, clock(), 7 - candidate.itemCount);
@@ -558,7 +629,15 @@ export async function weeklyReviewJob(
             : null;
         at = clock();
         if (windowFor(timeZone, at)?.scope !== scope) return null;
-        const draft = prepare(previous, at, staleCare, staleSchools, received, bindings);
+        const draft = prepare(
+          previous,
+          at,
+          staleCare,
+          staleSchools,
+          received,
+          bindings,
+          boundSchool,
+        );
         const { decision: next, text, parts } = draft;
         const vehicle = service.slice(0, 7 - draft.itemCount);
         if (vehicle.length && !next.messageId) next.messageId = randomUUID();
@@ -635,12 +714,30 @@ export async function weeklyReviewJob(
         const received = new Set(
           receiptKeys.filter((key) => receivedNames.has(careReceiptName(agentId, key))),
         );
+        const boundSchool = [];
+        for (const item of schoolEvidence) {
+          if (
+            await postgresSchoolPickupCurrent(tx as unknown as Db, agentId, {
+              ...item,
+              source: { calendarId: item.calendarId },
+            })
+          )
+            boundSchool.push(item);
+        }
         const bindings = currentBindings(
           rotaReceipt || calendar?.selection
             ? await readLockedPostgresHouseholdCalendar(tx as unknown as Db, agentId)
             : null,
         );
-        const candidate = prepare(previous, clock(), staleCare, staleSchools, received, bindings);
+        const candidate = prepare(
+          previous,
+          clock(),
+          staleCare,
+          staleSchools,
+          received,
+          bindings,
+          boundSchool,
+        );
         const service = !checkVehicle
           ? []
           : await sqlVehicleCards(tx, agentId, clock(), 7 - candidate.itemCount);
@@ -661,7 +758,15 @@ export async function weeklyReviewJob(
             : [];
         at = clock();
         if (windowFor(timeZone, at)?.scope !== scope) return null;
-        const draft = prepare(previous, at, staleCare, staleSchools, received, bindings);
+        const draft = prepare(
+          previous,
+          at,
+          staleCare,
+          staleSchools,
+          received,
+          bindings,
+          boundSchool,
+        );
         const { decision: next, text, parts } = draft;
         const vehicle = service.slice(0, 7 - draft.itemCount);
         if (vehicle.length && !next.messageId) next.messageId = randomUUID();
@@ -686,7 +791,8 @@ export async function weeklyReviewJob(
           if (
             windowFor(timeZone, writeAt)?.scope !== scope ||
             (careCurrent && care && care.expiresAt > at && care.expiresAt <= writeAt) ||
-            (bindings.rota && rotaExpiry > +at && rotaExpiry <= +writeAt)
+            (bindings.rota && rotaExpiry > +at && rotaExpiry <= +writeAt) ||
+            draft.schoolExpiresAt.some((expiresAt) => expiresAt <= writeAt)
           )
             throw new WeeklyReviewEvidenceExpired();
           await tx.insert(messages).values({

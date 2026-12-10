@@ -59,6 +59,7 @@
     "./situations": "./src/situations.ts",
     "./situations-schema": "./src/situations-schema.ts",
     "./sports": "./src/sports/index.ts",
+    "./workflow/saved-news-search": "./src/workflow/saved-news-search.ts",
     "./workflow/anomaly": "./src/workflow/anomaly.ts",
     "./workflow/approval-policies": "./src/workflow/approvals.ts",
     "./workflow/approvals": "./src/workflow/approvals.ts",

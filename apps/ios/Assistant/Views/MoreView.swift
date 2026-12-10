@@ -1,6 +1,11 @@
 import SwiftUI
 
 struct MoreView: View {
+    private let phoneCalendarStore: PhoneCalendarStore?
+
+    init(phoneCalendarStore: PhoneCalendarStore? = nil) {
+        self.phoneCalendarStore = phoneCalendarStore
+    }
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -115,7 +120,7 @@ struct MoreView: View {
                     Label("Google Calendar", systemImage: "calendar.badge.plus")
                 }
                 NavigationLink {
-                    PhoneCalendarsView()
+                    PhoneCalendarsView(store: phoneCalendarStore)
                 } label: {
                     Label("iPhone calendars", systemImage: "calendar")
                 }
@@ -1943,6 +1948,7 @@ private struct DailyAlertLimitSection: View {
                     .keyboardType(.numberPad)
                     .multilineTextAlignment(.trailing)
                     .accessibilityLabel("Maximum routine alerts per day")
+                    .accessibilityIdentifier("assistant.noticing.dailyAlertLimit")
                     .focused(editingLimit)
                     .disabled(saving)
                 }
@@ -2031,8 +2037,6 @@ private struct DailyAlertLimitSection: View {
         draft = result.ambientDailyCap.flatMap { $0 > 0 ? String($0) : nil } ?? ""
     }
 }
-
-
 
 private struct PulseKindSettingsView: View {
     @Environment(AppModel.self) private var model
