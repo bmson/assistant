@@ -7,7 +7,6 @@ import {
   createPostgresEmailSyncRepository,
   createPostgresOccasionToolReadRepository,
   createPostgresOwnerContextRepository,
-  createPostgresSettingsRepository,
   type Db,
   emailBookingOccurrences,
   emailIngest,
@@ -139,13 +138,15 @@ import {
 } from './outdoor-event-weather.js';
 import { weatherResponseCards } from './response-cards.js';
 import { startOfZonedDay, zonedParts } from './schedule-time.js';
-import { type ShortNightBriefingSource, shouldOfferLighterDay } from './short-night-briefing.js';
 import {
   createSuggestion,
   inactiveSuggestionSourceRefs,
   listOpenSuggestions,
 } from './suggestions.js';
-import { type WakeBriefAuthorization, wakeBriefDeferral } from './wake-brief-authorization.js';
+import {
+  readEarlyBriefingAuthority,
+  type WakeBriefAuthorization,
+} from './wake-brief-authorization.js';
 import { currentWeatherImpact, weatherImpactEligible } from './weather-impact.js';
 
 /**
@@ -1274,6 +1275,7 @@ type BriefingPersistence = Pick<
 function briefingOccurrence(
   trigger: unknown,
   timeZone: string,
+  now: Date,
 ): { date: string; due?: Date } | undefined {
   const event = trigger as {
     source?: unknown;
@@ -1284,6 +1286,7 @@ function briefingOccurrence(
       scheduleId?: unknown;
       occurrenceId?: unknown;
       wakeDispatchedAt?: unknown;
+      ordinaryDueAt?: unknown;
     };
   } | null;
   const payload = event?.payload;
@@ -1302,14 +1305,15 @@ function briefingOccurrence(
   const wake = /^wake:(\d{4}-\d{2}-\d{2})$/.exec(occurrence);
   if (wake?.[1]) {
     const date = wake[1];
-    if (typeof payload.wakeDispatchedAt !== 'string') return { date };
-    const due = new Date(payload.wakeDispatchedAt);
+    const timestamp = payload.wakeDispatchedAt ?? payload.ordinaryDueAt;
+    if (typeof timestamp !== 'string') return { date };
+    const due = new Date(timestamp);
     if (
       Number.isFinite(due.getTime()) &&
-      due.toISOString() === payload.wakeDispatchedAt &&
+      due.toISOString() === timestamp &&
       zonedParts(timeZone, due).date === date
     )
-      return { date, due };
+      return { date, due: payload.wakeDispatchedAt ? due : new Date(Math.min(+now, +due)) };
     return { date };
   }
   const due = new Date(occurrence);
@@ -1339,7 +1343,6 @@ export async function runBriefing(
     calendarCancellationEnabled?: boolean;
     notifyOwner?: ProactiveNotifier;
     isWakeBriefAuthorized?: WakeBriefAuthorization;
-    shortNightSource?: ShortNightBriefingSource;
     heartbeat?: () => Promise<void>;
     persistence?: BriefingPersistence;
   },
@@ -1421,7 +1424,7 @@ async function composeBriefing(
       }
     }
 
-    const occurrence = briefingOccurrence(opts.trigger, agent.timezone);
+    const occurrence = briefingOccurrence(opts.trigger, agent.timezone, now);
     const intendedDate = occurrence?.date;
     const morningStack = intendedDate !== undefined && opts.taskId !== undefined;
     if (morningStack) result.morningStackCount = 0;
@@ -1464,10 +1467,16 @@ async function composeBriefing(
       return result;
     }
 
-    const checkWakeDeferral = () =>
-      wakeBriefDeferral(opts.trigger, agent.id, opts.now ?? new Date(), deps.isWakeBriefAuthorized);
-    const deferredUntil = await checkWakeDeferral();
-    if (deferredUntil) return { ...result, deferredUntil };
+    const readEarlyAuthority = () =>
+      readEarlyBriefingAuthority(
+        opts.trigger,
+        agent.id,
+        opts.now ?? new Date(),
+        deps.isWakeBriefAuthorized,
+      );
+    const initialEarly = await readEarlyAuthority();
+    if (initialEarly && !initialEarly.authority)
+      return { ...result, deferredUntil: initialEarly.dueAt };
 
     // Payroll is a separate private in-app item from the ordinary scheduled job.
     // Its transaction selects and rechecks current evidence without exposing it
@@ -2645,7 +2654,6 @@ async function composeBriefing(
           : undefined,
       ].filter((section): section is BriefingSection => section !== undefined);
     let sections = await buildSections();
-    let lighterDay: BriefingSection | undefined;
     const deliveryParts = () =>
       (morningStack ? [] : deliveries).map(({ momentKey, shipmentReference, deliveryDate }) => ({
         type: 'data-card',
@@ -2921,39 +2929,10 @@ async function composeBriefing(
         result.outcome = { kind: 'aborted' };
         return result;
       }
-      const deferredUntil = await checkWakeDeferral();
-      if (deferredUntil) {
+      const early = await readEarlyAuthority();
+      if (early && !early.authority) {
         await settleSecurity('unknown', claimedAtDraft);
-        return { ...result, deferredUntil };
-      }
-      if (lighterDay) sections = sections.filter((section) => section !== lighterDay);
-      if (intendedDate && opts.taskId && deps.shortNightSource) {
-        const optedIn = async () => {
-          if (portable) return (await portable.briefing.shortNightEnabled?.(agent.id)) === true;
-          const prefs = await createPostgresSettingsRepository(db).getNotificationPrefs(agent.id);
-          return prefs?.shortNightEnabled === true;
-        };
-        if (await shouldOfferLighterDay(deps.shortNightSource, agent, intendedDate, now, optedIn)) {
-          lighterDay = {
-            type: 'upcoming',
-            title: 'Plan your day',
-            items: [
-              {
-                title: 'Short night, lighter day?',
-                detail: 'Consider moving one flexible item to another day.',
-              },
-            ],
-          };
-          sections.push(lighterDay);
-        }
-      }
-      body = buildBody();
-      card = buildCard();
-      parts[0] = { type: 'data-card', data: card };
-      if (occurrenceExpired()) {
-        await settleSecurity('unknown');
-        result.outcome = { kind: 'aborted' };
-        return result;
+        return { ...result, deferredUntil: early.dueAt };
       }
       let publication: OwnerNoticeDecisionFenceResult;
       try {
@@ -2961,6 +2940,15 @@ async function composeBriefing(
           agentId: agent.id,
           text: body,
           ...(opts.taskId ? { taskId: opts.taskId, deduplicateBriefing: true } : {}),
+          ...(early?.authority
+            ? {
+                privateEarlyBriefing: {
+                  timeZone: agent.timezone,
+                  occurrenceId: early.occurrenceId,
+                  ...early.authority,
+                },
+              }
+            : {}),
           extraParts: [parts[0], ...selected, ...parts.slice(1), ...deliveryParts()],
           ...(deliveries.length ? { deliveries } : {}),
           ...(schoolDeadlines.length && preference && cutoffDate && intendedDate
@@ -3027,6 +3015,10 @@ async function composeBriefing(
         if (publication.householdHandoffPublished) result.suggested += 1;
         publicationReceipt = publication;
         break;
+      }
+      if (publication.inactiveEarlyBriefing && early) {
+        await settleSecurity('unknown', claimedAtDraft);
+        return { ...result, deferredUntil: early.dueAt };
       }
 
       if (publication.inactiveNewsBriefing) news = null;

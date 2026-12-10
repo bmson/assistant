@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { ownerLocalDay } from './nudge-policy.js';
+import { nextCivilDay } from './evening-look-ahead.js';
+import { ownerLocalDay, ownerLocalMinutes } from './nudge-policy.js';
 import { civilMidnight } from './phone-calendar-sharing.js';
 
 export const derivedHealthKinds = ['sleepWake', 'steps', 'workouts'] as const;
@@ -39,8 +40,14 @@ export const healthConsentCommand = identity
     revision: z.uuid().nullable(),
     operationId: z.uuid(),
     cancelOperationId: z.uuid().optional(),
+    briefingEnabled: z.boolean().optional(),
   })
-  .refine((command) => !command.enabled || command.cancelOperationId === undefined);
+  .refine((command) => !command.enabled || command.cancelOperationId === undefined)
+  .refine(
+    (command) =>
+      command.briefingEnabled === undefined ||
+      (command.kind === 'sleepWake' && (command.enabled || !command.briefingEnabled)),
+  );
 
 export const healthSummaryCommand = identity.extend({
   revision: z.uuid(),
@@ -54,17 +61,119 @@ export type HealthSummaryCommand = z.infer<typeof healthSummaryCommand>;
 const storedSummary = z.strictObject({
   date: z.iso.date(),
   expiresAt: z.iso.datetime(),
+  receivedAt: z.iso.datetime().optional(),
   summary: dailyHealthSummary,
 });
-const consent = z.strictObject({ enabled: z.boolean(), operationId: z.uuid(), revision: z.uuid() });
+const consent = z.strictObject({
+  enabled: z.boolean(),
+  operationId: z.uuid(),
+  revision: z.uuid(),
+  briefingEnabled: z.literal(true).optional(),
+});
 export const derivedHealthRecord = z.strictObject({
   scope: identity.shape.scope,
   publisher: z.string().min(1).max(80),
   revision: z.uuid(),
   consent: z.partialRecord(derivedHealthKind, consent),
   summaries: z.array(storedSummary).max(93),
+  earlyBriefing: z
+    .strictObject({
+      occurrenceId: z.string().max(150),
+      consentRevision: z.uuid(),
+      expiresAt: z.iso.datetime(),
+    })
+    .optional(),
 });
 export type DerivedHealthRecord = z.infer<typeof derivedHealthRecord>;
+
+export const WAKE_WINDOW_MS = 15 * 60_000;
+
+export function timelySleepSummary(record: DerivedHealthRecord, timeZone: string, now: Date) {
+  const day = ownerLocalDay(timeZone, now);
+  const entry = record.summaries.find(
+    ({ date, summary }) => date === day && summary.kind === 'sleepWake',
+  );
+  if (
+    !entry?.receivedAt ||
+    entry.summary.kind !== 'sleepWake' ||
+    entry.summary.wakeMinute === null ||
+    Date.parse(entry.expiresAt) <= +now
+  )
+    return null;
+  const minute = entry.summary.wakeMinute;
+  // Try both clock-change offsets. Repeated or skipped civil minutes are ambiguous.
+  const dayStarts = new Set([
+    civilMidnight(day, timeZone),
+    civilMidnight(nextCivilDay(day), timeZone) - 86_400_000,
+  ]);
+  const matches = [...dayStarts]
+    .map((start) => new Date(start + minute * 60_000))
+    .filter(
+      (at) => ownerLocalDay(timeZone, at) === day && ownerLocalMinutes(timeZone, at) === minute,
+    );
+  const wake = matches.length === 1 ? matches[0] : undefined;
+  const receipt = Date.parse(entry.receivedAt);
+  if (!wake || receipt < +wake || receipt - +wake > WAKE_WINDOW_MS || receipt > +now) return null;
+  return {
+    estimatedWakeAt: wake,
+    asleepMinutes: entry.summary.asleepMinutes,
+    observationKey: createHash('sha256').update(JSON.stringify(entry)).digest('hex'),
+  };
+}
+
+export function earlyBriefingGrant(value: unknown, occurrenceId: string, now: Date) {
+  const parsed = derivedHealthRecord.safeParse(value);
+  if (!parsed.success) return null;
+  const grant = parsed.data.consent.sleepWake;
+  const claim = parsed.data.earlyBriefing;
+  return grant?.enabled &&
+    grant.briefingEnabled &&
+    claim?.occurrenceId === occurrenceId &&
+    claim.consentRevision === grant.revision &&
+    Date.parse(claim.expiresAt) > +now
+    ? { revision: grant.revision, publisher: parsed.data.publisher, scope: parsed.data.scope }
+    : null;
+}
+
+export type PrivateEarlyBriefing = {
+  scope: string;
+  consentRevision: string;
+  publisher: string;
+  timeZone: string;
+  observationKey: string;
+  expiresAt: Date;
+};
+
+export function savePrivateEarlyBriefing(
+  value: unknown,
+  claim: PrivateEarlyBriefing,
+  occurrenceId: string,
+  now: Date,
+): DerivedHealthRecord | null {
+  const parsed = derivedHealthRecord.safeParse(value);
+  if (!parsed.success) return null;
+  const state = parsed.data;
+  const grant = state.consent.sleepWake;
+  if (
+    state.scope !== claim.scope ||
+    state.publisher !== claim.publisher ||
+    !grant?.enabled ||
+    !grant.briefingEnabled ||
+    grant.revision !== claim.consentRevision ||
+    timelySleepSummary(state, claim.timeZone, now)?.observationKey !== claim.observationKey ||
+    !(claim.expiresAt > now) ||
+    +claim.expiresAt - +now > 86_400_000
+  )
+    return null;
+  return {
+    ...state,
+    earlyBriefing: {
+      occurrenceId,
+      consentRevision: grant.revision,
+      expiresAt: claim.expiresAt.toISOString(),
+    },
+  };
+}
 
 export interface DerivedHealthRepository {
   transact<T>(
@@ -72,10 +181,12 @@ export interface DerivedHealthRepository {
     observe: (
       state: DerivedHealthRecord | null,
       privacyGeneration: string | null,
+      shortNightEnabled: boolean,
     ) => {
       result: T;
       next?: DerivedHealthRecord | null;
     },
+    options?: { readShortNightPreference: true },
   ): Promise<T>;
 }
 
@@ -87,6 +198,15 @@ export function derivedHealthScope(
   return createHash('sha256')
     .update(JSON.stringify([installationId, sandbox, generation]))
     .digest('hex');
+}
+
+export function ownerDerivedHealthScope(
+  workspaceId: string,
+  timeZone: string,
+  activation: string,
+  generation: string | null,
+) {
+  return derivedHealthScope(JSON.stringify([workspaceId, timeZone]), activation, generation);
 }
 
 export type HealthContext = {
@@ -103,18 +223,33 @@ export function pruneDerivedHealth(state: DerivedHealthRecord | null, now: Date)
   const summaries = state.summaries.filter(
     ({ expiresAt }) => Date.parse(expiresAt) > now.getTime(),
   );
-  if (summaries.length !== state.summaries.length) return { ...state, summaries };
+  const { earlyBriefing, ...rest } = state;
+  const activeClaim = earlyBriefing && Date.parse(earlyBriefing.expiresAt) > +now;
+  if (summaries.length !== state.summaries.length || (earlyBriefing && !activeClaim))
+    return { ...rest, summaries, ...(activeClaim ? { earlyBriefing } : {}) };
 }
 
-export function readDerivedHealth(current: DerivedHealthRecord | null, context: HealthContext) {
+export function readDerivedHealth(
+  current: DerivedHealthRecord | null,
+  context: HealthContext,
+  shortNightEnabled = false,
+) {
   const state = current?.scope === context.scope ? current : null;
   const ours = state?.publisher === context.publisher ? state : null;
   const active = (pruneDerivedHealth(ours, context.now) ?? ours)?.summaries ?? [];
+  const sleepGrant = ours?.consent.sleepWake;
+  const duration =
+    ours && shortNightEnabled && sleepGrant?.enabled && sleepGrant.briefingEnabled
+      ? timelySleepSummary(ours, context.timeZone, context.now)?.asleepMinutes
+      : null;
   return {
     ownerId: context.ownerId,
     scope: context.scope,
     timeZone: context.timeZone,
     revision: state?.revision ?? null,
+    ...(typeof duration === 'number' && duration > 0 && duration < 6 * 60
+      ? { suggestLighterDay: true as const }
+      : {}),
     kinds: derivedHealthKinds.map((kind) => {
       const grant = ours?.consent[kind];
       const latest = grant?.enabled
@@ -125,9 +260,14 @@ export function readDerivedHealth(current: DerivedHealthRecord | null, context: 
       return {
         kind,
         enabled: grant?.enabled ?? false,
+        ...(kind === 'sleepWake'
+          ? { briefingEnabled: grant?.enabled === true && grant.briefingEnabled === true }
+          : {}),
         operationId: grant?.operationId ?? null,
         revision: grant?.revision ?? null,
-        latest: latest ?? null,
+        latest: latest
+          ? { date: latest.date, expiresAt: latest.expiresAt, summary: latest.summary }
+          : null,
       };
     }),
   };
@@ -138,6 +278,7 @@ export function changeDerivedHealthConsent(
   context: HealthContext,
   command: HealthConsentCommand,
 ) {
+  if (!healthConsentCommand.safeParse(command).success) return { result: null };
   const state = current?.scope === context.scope ? current : null;
   const ours = state?.publisher === context.publisher ? state : null;
   const cancelled =
@@ -156,10 +297,16 @@ export function changeDerivedHealthConsent(
     publisher: context.publisher,
     scope: context.scope,
     revision: result.revision,
+    ...(command.kind !== 'sleepWake' &&
+    ours?.earlyBriefing &&
+    Date.parse(ours.earlyBriefing.expiresAt) > +context.now
+      ? { earlyBriefing: ours.earlyBriefing }
+      : {}),
     consent: {
       ...ours?.consent,
       [command.kind]: {
         enabled: command.enabled,
+        ...(command.briefingEnabled ? { briefingEnabled: true } : {}),
         operationId: command.operationId,
         revision: result.revision,
       },
@@ -200,16 +347,24 @@ export function writeDerivedHealthSummary(
   if (context.now.getTime() >= expiry) return { result: false };
   if (prior && Date.parse(prior.expiresAt) <= context.now.getTime()) return { result: false };
   const next = pruneDerivedHealth(current, context.now) ?? current;
+  const summary = parsed.data.summary;
+  const replayed =
+    prior && JSON.stringify(dailyHealthSummary.parse(prior.summary)) === JSON.stringify(summary);
+  const { earlyBriefing, ...withoutClaim } = next;
   return {
     result: true,
     next: {
-      ...next,
+      ...withoutClaim,
+      ...(earlyBriefing && (summary.kind !== 'sleepWake' || replayed) ? { earlyBriefing } : {}),
       summaries: [
         ...next.summaries.filter((entry) => entry !== prior),
         {
           date: command.date,
           expiresAt: prior?.expiresAt ?? new Date(expiry).toISOString(),
-          summary: command.summary,
+          ...(summary.kind === 'sleepWake'
+            ? { receivedAt: (replayed && prior.receivedAt) || context.now.toISOString() }
+            : {}),
+          summary,
         },
       ],
     },

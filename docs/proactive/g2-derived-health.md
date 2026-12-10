@@ -18,7 +18,17 @@ Each summary expires 30 × 24 hours after the beginning of its owner-local day. 
 | Managed Firestore snapshot, scheduled backup, or PITR | A full copy can retain the synthetic document and old grants. Local emulator tests do not establish exclusion or deletion for these copies.                                                                     |
 | Restore                                               | Supported local restore rotates the service-owned activation authority before the preview can reopen. Grants from the restored store remain off. Erasure of a live store does not remove historical raw copies. |
 
-The server route is off by default. An explicit `G2_SYNTHETIC_SANDBOX` UUID and initialized `G2_ACTIVATION_DIRECTORY` permit it only in development or tests using loopback PostgreSQL or a loopback Firestore emulator with a demo project. Production builds, Cloud Run, and remote stores keep it closed. The native preview is debug-only. G2 has no integration with device health APIs, model/Chat inputs, memory extraction, indexing, signals, or push delivery. Validation and settlement errors are generic and payloads stay out of logs and consent receipts.
+The server route is off by default. An explicit `G2_SYNTHETIC_SANDBOX` UUID and initialized `G2_ACTIVATION_DIRECTORY` permit it only in development or tests using loopback PostgreSQL or a loopback Firestore emulator with a demo project. Production builds, Cloud Run, and remote stores keep it closed. The native preview is debug-only. G2 does not integrate with device health APIs, model inputs, memory extraction, indexing or signals. Validation and settlement errors are generic and payloads stay out of logs and consent receipts.
+
+## Synthetic morning briefing
+
+With Sleep & wake sharing enabled, the debug preview offers **Use for morning briefings**, which starts off. Changing that choice clears the previously shared sleep sample. HealthKit access on the phone and the G2 sleep summary grant do not enable briefing use by themselves.
+
+An accepted same-day wake can advance the ordinary brief when the summary arrived within 15 minutes of the observed wake and the sweep runs within the same window. Foreground and cron use the same daily claim. The worker verifies the current grant again in the publication transaction. The ordinary briefing remains available when the observation is missing, late, stale, unclear or withdrawn. The owner's overnight window continues to govern ambient push.
+
+The early authorization stays alongside the G2 record under the installation-local transfer exclusion. It expires at the ordinary briefing time and is removed on sleep-sharing withdrawal or when the sleep summary changes. Ordinary task triggers carry the scheduled fallback time. Saved messages, cards, search, push content and workspace transfer contain no health-derived content or consent identifiers.
+
+**Check today’s suggestion** requests a fresh, uncached read in the private preview. The optional suggestion requires the current publisher, current sleep sharing and briefing-use consent, the owner's separate short-night preference, and a timely same-day report of less than six hours of sleep. The suggestion is only displayed in that preview. It makes no medical assessment.
 
 The service account owns a private directory outside the database, emulator data, and every backup or transfer root. Configure its absolute path and run `pnpm exec tsx scripts/g2-activation.ts init` once for a new disposable preview. Leave this directory in place for ordinary restarts. The preview stays closed when the authority is absent, unreadable, damaged, or bound to a different store. A new directory must be provisioned explicitly and generates a new authority.
 

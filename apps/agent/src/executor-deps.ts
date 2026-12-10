@@ -51,6 +51,7 @@ import { scheduledNewsReader } from './briefing-news-reader.js';
 import { calendarDigestObserver } from './calendar-change-digest.js';
 import { readOwnerWeeklyCareCoverage } from './care-coverage.js';
 import { type AgentDeps, agentServices } from './deps.js';
+import { deviceSleepBriefing } from './device-sleep-briefing.js';
 import { outdoorCalendarReader } from './outdoor-calendar-reader.js';
 import { renewalDigestJob } from './renewal-digest-job.js';
 import { repairRepositoryReader } from './repair-repository.js';
@@ -146,6 +147,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
   const savedSchool = savedSchoolCareSources(deps);
   const careSources = deps.careCoverageSources ?? savedSchool;
   const services = agentServices(deps);
+  const { isWakeBriefAuthorized } = deviceSleepBriefing(deps, clock);
   const channels = deps.modules.channels;
   const verifiedOwnedOnly = householdCalendarProtectionEnabled(deps.config);
   const calendarReadClient = () => {
@@ -247,6 +249,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
   };
   return {
     db: deps.db,
+    isWakeBriefAuthorized,
     ...(accountKey &&
     !deps.config.RESTORE_REHEARSAL &&
     !deps.config.ASSISTANT_RELEASE_WRITES_PAUSED &&

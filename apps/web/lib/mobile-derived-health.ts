@@ -3,9 +3,9 @@ import { hasG2DeviceEnrollment, readyG2Activation } from '@assistant/config/g2-a
 import { OwnerAuthRejectedError } from '@assistant/firestore';
 import {
   changeDerivedHealthConsent,
-  derivedHealthScope,
   healthConsentCommand,
   healthSummaryCommand,
+  ownerDerivedHealthScope,
   readDerivedHealth,
   writeDerivedHealthSummary,
 } from '@assistant/persistence';
@@ -41,7 +41,7 @@ export async function handleDerivedHealth(request: Request) {
       )
         return mobileUnauthorized();
       publisher = `device:${principal.deviceId}`;
-      if (request.method !== 'GET') authenticatedDeviceId = principal.deviceId;
+      authenticatedDeviceId = principal.deviceId;
     } else {
       // Browser owner sessions use the same canonical read and write as the app.
       // A shared mobile bearer has installation authority only.
@@ -64,8 +64,9 @@ export async function handleDerivedHealth(request: Request) {
       if (readyG2Activation(config) !== activation) throw new G2ActivationChanged();
       return {
         ownerId: owner.ownerId,
-        scope: derivedHealthScope(
-          JSON.stringify([config.ASSISTANT_WORKSPACE_ID, timeZone]),
+        scope: ownerDerivedHealthScope(
+          config.ASSISTANT_WORKSPACE_ID,
+          timeZone,
           activation,
           generation,
         ),
@@ -75,9 +76,13 @@ export async function handleDerivedHealth(request: Request) {
       };
     };
     if (request.method === 'GET') {
-      const value = await repository.transact(owner.ownerId, (state, generation) => ({
-        result: readDerivedHealth(state, context(generation)),
-      }));
+      const value = await repository.transact(
+        owner.ownerId,
+        (state, generation, shortNightEnabled) => ({
+          result: readDerivedHealth(state, context(generation), shortNightEnabled),
+        }),
+        { readShortNightPreference: true },
+      );
       return response(200, value);
     }
     const body = await readBoundedJson(request, 2048);
