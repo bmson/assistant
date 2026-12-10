@@ -31,7 +31,7 @@ export async function newsSource(input: NewsSourceFixtureInput) {
     const result = await change('disable');
     expect(result).toMatchObject({
       receipt: { message: 'This whole feed is muted.' },
-      saved: { enabled: false, sourceAuthority: null },
+      saved: { feedUrl, sourceAuthority: null },
     });
     return result;
   };
