@@ -87,9 +87,9 @@ const ownerEmail = 'h3-fixture@example.test';
 const hour = 3_600_000;
 const activityOnly = process.env.H3_ACTIVITY_READBACK_ONLY === '1';
 const savedDeliveryCount = activityOnly ? 13 : 12;
-const retainedMeeting = 'Synthetic consultation';
+const retainedMeeting = 'Synthetic planning meeting';
 const withdrawnBirthday = 'Fixture Cousin’s birthday';
-const withdrawnMeetings = ['Synthetic intake', 'Synthetic workshop'];
+const withdrawnMeetings = ['Synthetic kickoff', 'Synthetic workshop'];
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const emulator = process.env.FIRESTORE_EMULATOR_HOST ?? '';
 const safeEmulator = /^(127\.0\.0\.1|localhost):\d+$/.test(emulator);
@@ -766,8 +766,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
         end: new Date(morning.getTime() + (index + 1.5) * hour).toISOString(),
         calendar: 'Fixture calendar',
         allDay: false,
-        location: 'Synthetic clinic',
-        organizer: 'clinic@example.test',
+        location: 'Synthetic conference room',
+        organizer: 'conference@example.test',
         attendees: [`${ownerEmail} (needsAction)`],
       }));
       const birthday = {
