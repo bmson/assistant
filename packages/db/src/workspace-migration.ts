@@ -1,16 +1,22 @@
 import {
   assertSupportedMigrationTables,
+  CALENDAR_DIGEST_RUNTIME_TABLE,
   checksumV3,
   compositeMigrationId,
   deterministicMigrationCompare,
   ESTIMATED_COST_AUTHORITY_TABLES,
   householdHandoffAfterTransfer,
   INSTALLATION_RUNTIME_EXCLUSIONS_V2,
+  INSTALLATION_RUNTIME_EXCLUSIONS_V3,
+  INSTALLATION_RUNTIME_EXCLUSIONS_V4,
   isOwnerEditorRuntimeCursorName,
+  LEAVE_TRIP_RUNTIME_TABLE,
+  leaveTripRecord,
   MIGRATION_TABLES,
   type MigrationBundle,
   type MigrationManifest,
   type MigrationRecord,
+  type MigrationRuntimeExclusions,
   type MigrationTable,
   type MigrationTarget,
   migrationBundleChecksum,
@@ -19,6 +25,7 @@ import {
   OWNER_EDITOR_RUNTIME_EXCLUSIONS_V1,
   portableAnniversaryReadback,
   portableHouseholdCalendarConsent,
+  portableHouseholdMailConsent,
   serializeMigrationTimestamp,
   serializeMigrationValueV3,
   serializeMigrationVector,
@@ -197,7 +204,13 @@ export async function exportWorkspaceSnapshot(
       const sourceTableNames = new Set(sourceTables.map((row) => row.table_name));
       const tables = requestedTables.filter(
         (table) =>
-          table !== 'household_calendar_consents' || options.tables || sourceTableNames.has(table),
+          options.tables ||
+          ![
+            'household_calendar_consents',
+            'household_mail_consents',
+            'commitment_snooze_receipts',
+          ].includes(table) ||
+          sourceTableNames.has(table),
       );
       for (const table of ESTIMATED_COST_AUTHORITY_TABLES) {
         if (!sourceTableNames.has(table)) continue;
@@ -210,11 +223,45 @@ export async function exportWorkspaceSnapshot(
           );
         }
       }
-      const runtimeExclusions = ESTIMATED_COST_AUTHORITY_TABLES.every((table) =>
-        sourceTableNames.has(table),
-      )
-        ? INSTALLATION_RUNTIME_EXCLUSIONS_V2
-        : OWNER_EDITOR_RUNTIME_EXCLUSIONS_V1;
+      const digestTableExists = sourceTableNames.has(CALENDAR_DIGEST_RUNTIME_TABLE);
+      if (completeRequested && digestTableExists) {
+        // Digest baselines bind to the installation's current Calendar consent.
+        // Fail closed if there is content we cannot transfer.
+        const [row] = await connection<
+          { present: boolean }[]
+        >`select exists (select 1 from calendar_change_digests) as present`;
+        if (row?.present)
+          throw new Error('Unsupported portability: Calendar digest storage is not empty');
+      }
+      const leaveTripTableExists = sourceTableNames.has(LEAVE_TRIP_RUNTIME_TABLE);
+      if (completeRequested && leaveTripTableExists) {
+        // A portable restore cannot inherit route authority or resume the old wake.
+        const [row] = await connection<
+          { agent_id: string; revision: string; record: unknown }[]
+        >`select agent_id, revision, record from leave_trips where agent_id = ${options.agentId}`;
+        if (row) {
+          const trip = leaveTripRecord.safeParse(row.record);
+          if (
+            !trip.success ||
+            trip.data.agentId !== row.agent_id ||
+            trip.data.revision !== row.revision ||
+            trip.data.status !== 'revoked' ||
+            trip.data.nextWakeAt !== null
+          )
+            throw new Error(
+              'Unsupported portability: withdraw leave-trip route permission before a complete workspace export',
+            );
+        }
+      }
+      let runtimeExclusions: MigrationRuntimeExclusions = OWNER_EDITOR_RUNTIME_EXCLUSIONS_V1;
+      if (ESTIMATED_COST_AUTHORITY_TABLES.every((table) => sourceTableNames.has(table))) {
+        runtimeExclusions = INSTALLATION_RUNTIME_EXCLUSIONS_V2;
+        if (digestTableExists) {
+          runtimeExclusions = leaveTripTableExists
+            ? INSTALLATION_RUNTIME_EXCLUSIONS_V4
+            : INSTALLATION_RUNTIME_EXCLUSIONS_V3;
+        }
+      }
       const timestampRows = await connection<
         { table_name: MigrationTable; column_name: string }[]
       >`select table_name, column_name from information_schema.columns where table_schema = 'public' and data_type in ('timestamp with time zone', 'timestamp without time zone') order by table_name, ordinal_position`;
@@ -229,7 +276,12 @@ export async function exportWorkspaceSnapshot(
         const definition = identifiers(table);
         const select = projection(table, timestampColumns);
         let rows: Record<string, unknown>[];
-        if (Number(agentCount) === 1) {
+        if (table === 'commitment_snooze_receipts') {
+          rows = await connection.unsafe(
+            `select ${select}, c.agent_id, x.commitment_id::text || ':' || x.operation_id::text as id from commitment_snooze_receipts x join commitments c on c.id = x.commitment_id where c.agent_id = $1 order by x.commitment_id, x.operation_id`,
+            [options.agentId],
+          );
+        } else if (Number(agentCount) === 1) {
           // A complete customer transfer is installation-scoped. The single-agent
           // assertion above is the ownership boundary and keeps indirect/global rows.
           rows = await connection.unsafe(
@@ -290,7 +342,9 @@ export async function exportWorkspaceSnapshot(
           const portableRow =
             table === 'household_calendar_consents'
               ? { ...row, state: portableHouseholdCalendarConsent(row.state) }
-              : omitInstallationLocalMemoryWitnessColumns(table, row);
+              : table === 'household_mail_consents'
+                ? { ...row, state: portableHouseholdMailConsent() }
+                : omitInstallationLocalMemoryWitnessColumns(table, row);
           const rawId = portableRow[definition.id];
           if (rawId === undefined || rawId === null)
             throw new Error(`Missing ${table}.${definition.id}`);

@@ -33,6 +33,7 @@ export {
   createPostgresEstimatedCostApprovalRepository,
 } from './cost-repository.js';
 export { admitPostgresCuriosityQuestion } from './curiosity-admission-repository.js';
+export { postgresDeliveryNotice } from './delivery-notice.js';
 export { createPostgresDeviceTokenRepository } from './device-token-repository.js';
 export { createPostgresDocumentProcessorRepository } from './document-processor-repository.js';
 export { createPostgresDocumentSearchRepository } from './document-search-repository.js';
@@ -67,8 +68,13 @@ export {
   prepareRestoredHouseholdCalendarConsent,
 } from './household-calendar-consent.js';
 export { createPostgresHouseholdHandoffRepository } from './household-handoffs.js';
+export {
+  createPostgresHouseholdMailConsentRepository,
+  prepareRestoredHouseholdMailConsent,
+} from './household-mail-consent.js';
 export { assertPostgresInstallationOwner } from './installation-owner.js';
 export { createPostgresKnowledgeGraphSyncRepository } from './knowledge-graph-sync-repository.js';
+export { createPostgresLeaveTripRepository } from './leave-trips.js';
 export { createPostgresLocationPingRepository } from './location-ping-repository.js';
 export * from './mcp-oauth-repository.js';
 export { createPostgresMemoryEmbeddingRefreshRepository } from './memory-embedding-refresh-repository.js';
@@ -81,9 +87,14 @@ export { createPostgresModelCatalogRepository } from './model-catalog-repository
 export * from './model-config.js';
 export { createPostgresModelConnectionRepository } from './model-connection-repository.js';
 export { createPostgresModelRoutingRepository } from './model-routing-repository.js';
+export * from './news-briefing.js';
+export { createPostgresNewsProfileRepository } from './news-profile-repository.js';
 export { createPostgresNotificationOutboxRepository } from './notification-outbox-repository.js';
 export { createPostgresNotificationsConversationRepository } from './notifications-conversation-repository.js';
-export { createPostgresNudgePolicyRepository } from './nudge-policy-repository.js';
+export {
+  createPostgresNudgePolicyRepository,
+  postgresPulsePhoneHoldClaims,
+} from './nudge-policy-repository.js';
 export { createPostgresOccasionCorrectionRepository } from './occasion-correction-repository.js';
 export { createPostgresOccasionToolReadRepository } from './occasion-tool-read-repository.js';
 export * from './owner-call-operation-repository.js';
@@ -102,6 +113,7 @@ export * from './owner-editor-people.js';
 export * from './owner-editor-recovery.js';
 export * from './owner-editor-repository.js';
 export * from './owner-editor-retention.js';
+export { createPostgresPayrollSourceRepository } from './payroll-source.js';
 export { createPostgresPhoneCalendarSharingRepository } from './phone-calendar-sharing-repository.js';
 export {
   assertPostgresPrivacyObservationFence,
@@ -122,17 +134,26 @@ export {
 } from './profile-memory-management-repository.js';
 export { createPostgresProfileVoiceOverviewRepository } from './profile-overview-repository.js';
 export { createPostgresProfilePeopleReadRepository } from './profile-people-read-repository.js';
-export { createPostgresPulseAdmissionRepository } from './pulse-admission-repository.js';
+export {
+  createPostgresPulseAdmissionRepository,
+  postgresPulseDeliveryClaims,
+} from './pulse-admission-repository.js';
+export * from './pulse-card-rating-repository.js';
 export * from './pulse-deliveries.js';
+export { createPostgresPulseMailFeedbackRepository } from './pulse-mail-feedback-repository.js';
 export * from './pulse-plan-review-dismissals.js';
 export { createPostgresRecallFeedbackRepository } from './recall-feedback-repository.js';
 export { createPostgresRecallMetricsRepository } from './recall-metrics-repository.js';
 export { createPostgresRecallSurfacingRepository } from './recall-surfacing-repository.js';
+export { createPostgresRelationshipCadenceRepository } from './relationship-cadence.js';
 export { createPostgresReminderRepository } from './reminder-repository.js';
 export * from './research-assignment-repository.js';
 export { assertPostgresRestoreRehearsalReadOnly } from './restore-readonly.js';
 export { createPostgresSavedPlacesRepository } from './saved-places.js';
-export { createPostgresScheduleRepository } from './schedule-repository.js';
+export {
+  createPostgresScheduleRepository,
+  updatePostgresDefaultPulseCadence,
+} from './schedule-repository.js';
 export * from './schema.js';
 export * from './school-deadline-briefing.js';
 export * from './school-deadline-reconciliation.js';
@@ -160,5 +181,7 @@ export { createPostgresToolExecutionRepository } from './tool-execution-reposito
 export { createPostgresVoiceContextRepository } from './voice-context-repository.js';
 export { createPostgresWatchRepository } from './watch-repository.js';
 export * from './weekly-care-plans.js';
+export { createPostgresWeeklySignalAudit } from './weekly-signal-audit.js';
+export { createPostgresWeeklySignalCollection } from './weekly-signal-collection.js';
 export { createPostgresWorkspaceFileLookup } from './workspace-file-lookup.js';
 export * from './write-fence.js';

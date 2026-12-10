@@ -17,7 +17,7 @@ private struct FixtureArguments {
             guard allowed.contains(key), values[key] == nil else { return nil }
             values[key] = args[index + 1]
         }
-        let scenes = ["approvals", "email-review", "email-compose", "email-talk", "email-compose-rewrite", "email-talk-rewrite", "email-ambiguous", "email-ambiguous-rewrite", "email-recipient", "proactive", "household-calendar", "calendar-recovery", "calendar-race",
+        let scenes = ["approvals", "email-review", "email-compose", "email-talk", "email-compose-rewrite", "email-talk-rewrite", "email-ambiguous", "email-ambiguous-rewrite", "email-recipient", "proactive", "pulse-mail", "household-calendar", "calendar-recovery", "calendar-race",
                       "noticing-healthy", "noticing-attention", "noticing-unavailable", "noticing-cap", "school-rhythm", "school-rhythm-screen",
                       "commitments", "reschedule", "reschedule-reopen"]
         guard let scene = values["--fixture-case"], scenes.contains(scene),
@@ -115,6 +115,16 @@ private struct FixtureRoot: View {
                         Text(FixtureTransport.state.emailReceipt)
                             .font(.caption2).accessibilityIdentifier("fixture.email.receipt")
                     }
+                } else if arguments.scene == "pulse-mail", let model {
+                    ScrollView {
+                        ForEach(model.messages) { message in
+                            MessageBubble(message: message, userPrompt: nil, isStreaming: false,
+                                openApprovals: {}, runForReal: nil, retry: nil, decideApproval: nil)
+                                .padding(.horizontal, 16)
+                        }
+                    }
+                    .environment(model)
+                    .accessibilityIdentifier("fixture.surface.pulse-mail")
                 } else if arguments.scene == "school-rhythm-screen", let model {
                     NavigationStack { SchoolRhythmEditor(childId: "fixture-child") }
                         .environment(model)
@@ -225,6 +235,28 @@ private struct FixtureRoot: View {
             guard let store = UserDefaults(suiteName: suite) else { throw APIError.invalidResponse }
             store.removePersistentDomain(forName: suite)
             defaults = store
+            if arguments.scene == "pulse-mail" {
+                // The test uses only the fixed loopback fixture server and a non-secret test token.
+                let client = APIClient(configuration: .init(
+                    baseURL: URL(string: "http://127.0.0.1:56649")!, token: "synthetic-e4-pulse-fixture"))
+                let model = AppModel(apiClient: client, defaults: store,
+                    storeConnectionToken: { _ in }, enqueueAutomaticSpeech: { _ in },
+                    scheduleLocalNotification: { _, _, _, _, _, _ in false },
+                    registerNotificationHandlers: { _ in }, systemSurfaces: FixtureSystemSurfaces(),
+                    phoneCalendarSharing: PhoneCalendarSharingCoordinator(source: FixtureCalendarSource(),
+                        recordStore: FixtureCalendarRecords(), installationID: "synthetic-installation"),
+                    captureCurrentPlace: { nil },
+                    cardFormMobileSessionFactory: { _, _ in throw APIError.invalidResponse })
+                let conversation = "42420000-0000-4000-8000-000000000004"
+                await model.connect()
+                guard await model.openConversation(id: conversation),
+                      model.messages.contains(where: { $0.parts.contains(where: {
+                          $0.data?.objectValue?["pulseMailSource"]?.string == "gmail:synthetic-e4-mail"
+                      }) }) else { throw APIError.invalidResponse }
+                self.model = model
+                ready = true
+                return
+            }
             if arguments.isCalendar {
                 try await prepareCalendar(defaults: store)
                 return

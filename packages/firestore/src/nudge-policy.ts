@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   curiosityNudgePingId,
   insideQuietHours,
+  matchesPulsePingOrigin,
   type NudgePolicyRepository,
   type OutOfBandPingInput,
   ownerLocalMidnightUtc,
@@ -128,6 +129,16 @@ export class FirestoreNudgePolicyRepository implements NudgePolicyRepository {
             if (reserved) return decision;
           }
 
+          const origin = opts.pulseOrigin;
+          let pulseMomentId: string | undefined;
+          if (!decision.deliver && decision.reason && origin?.momentId) {
+            const claim = await tx.get(this.store.doc('proactiveMoments', origin.momentId));
+            if (claim.exists && claim.id === documentKey(origin.momentId)) {
+              const moment = decodeRecord<Records['proactiveMoments']>(claim.data());
+              if (matchesPulsePingOrigin(origin, moment, agent.id)) pulseMomentId = moment.id;
+            }
+          }
+
           // All reads precede writes; the callback has no external side effects.
           if (midnight)
             tx.set(this.store.doc('coordination', `ambient-pings:${agent.id}`), {
@@ -145,6 +156,7 @@ export class FirestoreNudgePolicyRepository implements NudgePolicyRepository {
               channel,
               delivered: decision.deliver,
               reason: decision.reason ?? null,
+              ...(pulseMomentId ? { pulseMomentId } : {}),
               // The evaluation's own clock, as in PostgreSQL: a caller pinning
               // `now` lands its row inside the day it judged.
               createdAt: now,

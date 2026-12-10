@@ -1,0 +1,206 @@
+/** D2 tracks occurrences independently of the interrupt ledger. Only the calendar
+ * adapter can establish that an observation belongs to a currently permitted source. */
+export const CALENDAR_DIGEST_LOOKAHEAD_MS = 14 * 24 * 60 * 60 * 1000;
+
+export interface CalendarDigestOccurrence {
+  sourceId: string;
+  calendarId: string;
+  occurrenceId: string;
+  providerEventId: string;
+  redacted?: true;
+  /** Time of the source revision, deliberately independent of worker arrival order. */
+  updatedAt: number;
+  revision: string;
+  event: { title: string; start: string; end: string; location: string | null } | null;
+}
+
+export interface CalendarDigestChange {
+  previous: NonNullable<CalendarDigestOccurrence['event']>;
+  current: CalendarDigestOccurrence['event'];
+  detectedAt: number;
+  occurrence: CalendarDigestOccurrence;
+}
+
+export interface CalendarDigestState {
+  baseline: CalendarDigestOccurrence[];
+  changes: CalendarDigestChange[];
+}
+
+function identity(row: CalendarDigestOccurrence): string {
+  return JSON.stringify([row.sourceId, row.calendarId, row.occurrenceId]);
+}
+
+function inHorizon(start: string, now: number): boolean {
+  const time = Date.parse(start);
+  return time >= now && time <= now + CALENDAR_DIGEST_LOOKAHEAD_MS;
+}
+
+export function calendarDigestChangeInHorizon(change: CalendarDigestChange, now: number) {
+  return (
+    inHorizon(change.previous.start, now) ||
+    Boolean(change.current && inHorizon(change.current.start, now))
+  );
+}
+
+function changed(
+  before: NonNullable<CalendarDigestOccurrence['event']>,
+  after: CalendarDigestOccurrence['event'],
+): boolean {
+  return (
+    after === null ||
+    Date.parse(before.start) !== Date.parse(after.start) ||
+    Date.parse(before.end) !== Date.parse(after.end) ||
+    before.location !== after.location
+  );
+}
+
+/** Apply positive source evidence. An omitted event or an incomplete page never
+ * advances its baseline. The caller must persist both outputs in the same commit. */
+export function reconcileCalendarDigest(
+  state: CalendarDigestState,
+  observations: readonly CalendarDigestOccurrence[],
+  detectedAt: number,
+): CalendarDigestState {
+  const baseline = new Map(state.baseline.map((row) => [identity(row), row]));
+  const changes = new Map(
+    state.changes
+      .filter((change) => calendarDigestChangeInHorizon(change, detectedAt))
+      .map((change) => [identity(change.occurrence), change]),
+  );
+  const present = new Map<string, CalendarDigestOccurrence>();
+  const ambiguous = new Set<string>();
+
+  for (const row of observations) {
+    if (!Number.isFinite(row.updatedAt) || !row.revision) continue;
+    if (
+      row.event &&
+      (!Number.isFinite(Date.parse(row.event.start)) || !Number.isFinite(Date.parse(row.event.end)))
+    )
+      continue;
+    const key = identity(row);
+    const candidate = present.get(key);
+    if (!candidate || candidate.updatedAt < row.updatedAt) {
+      present.set(key, row);
+      ambiguous.delete(key);
+    } else if (row.updatedAt === candidate.updatedAt && row.revision !== candidate.revision) {
+      ambiguous.add(key);
+    }
+  }
+
+  for (const [key, row] of present) {
+    if (ambiguous.has(key)) continue;
+    const previous = baseline.get(key);
+    if (previous && row.updatedAt <= previous.updatedAt) continue;
+    const relevant = Boolean(
+      (previous?.event && inHorizon(previous.event.start, detectedAt)) ||
+        (row.event && inHorizon(row.event.start, detectedAt)) ||
+        changes.has(key),
+    );
+    if (!relevant) continue;
+    if (row.redacted) {
+      baseline.set(key, row);
+      changes.delete(key);
+      continue;
+    }
+    baseline.set(key, row);
+    const oldChange = changes.get(key);
+    // A newer confirmed event supersedes a cancellation. Use its previously
+    // known details if it also moved while it was cancelled.
+    const before =
+      previous?.event ?? (oldChange?.current === null ? oldChange.previous : undefined);
+    if (oldChange?.current === null && row.event) changes.delete(key);
+    if (before && changed(before, row.event)) {
+      changes.set(key, {
+        previous: before,
+        current: row.event,
+        detectedAt,
+        occurrence: row,
+      });
+    }
+  }
+
+  return {
+    baseline: [...baseline.values()].filter(
+      (row) =>
+        (row.event && inHorizon(row.event.start, detectedAt)) ||
+        changes.has(identity(row)) ||
+        (row.redacted && row.updatedAt >= detectedAt - CALENDAR_DIGEST_LOOKAHEAD_MS),
+    ),
+    changes: [...changes.values()].sort(
+      (a, b) =>
+        a.detectedAt - b.detectedAt || identity(a.occurrence).localeCompare(identity(b.occurrence)),
+    ),
+  };
+}
+
+export interface CalendarDigestAuthority {
+  sourceId: string;
+  selectionRevision: string;
+  calendarIds: string[];
+}
+
+export interface CalendarDigestObservation {
+  authority: CalendarDigestAuthority;
+  observedAt: number;
+  erasureFence: string | null;
+  occurrences: CalendarDigestOccurrence[];
+  revokedCalendarIds: string[];
+}
+
+export interface CalendarDigestRepository {
+  readCalendarDigest(ownerId: string): Promise<{
+    authority: CalendarDigestAuthority;
+    erasureFence: string | null;
+    state: CalendarDigestState;
+  } | null>;
+  commitCalendarDigest(ownerId: string, input: CalendarDigestObservation): Promise<boolean>;
+}
+
+/** A finite per-owner payload shared by the two stores. No description,
+ * attendees, private events, or free/busy ranges are persisted. */
+export function applyCalendarDigestObservation(
+  previous: CalendarDigestState,
+  input: CalendarDigestObservation,
+): CalendarDigestState {
+  const eligible = new Set(
+    input.authority.calendarIds.filter((id) => !input.revokedCalendarIds.includes(id)),
+  );
+  const permits = (row: CalendarDigestOccurrence) =>
+    row.sourceId === input.authority.sourceId && eligible.has(row.calendarId);
+  const result = reconcileCalendarDigest(
+    {
+      baseline: previous.baseline.filter(permits),
+      changes: previous.changes.filter((change) => permits(change.occurrence)),
+    },
+    input.occurrences.filter(permits),
+    input.observedAt,
+  );
+  // Firestore documents have a fixed size limit. Bound the shared format
+  // before either driver writes, and leave the prior baseline intact on overflow.
+  if (new TextEncoder().encode(JSON.stringify(result)).length > 650_000)
+    throw new Error('Calendar digest storage capacity exceeded');
+  return result;
+}
+
+export function sameCalendarDigestAuthority(
+  a: CalendarDigestAuthority | null | undefined,
+  b: CalendarDigestAuthority,
+): boolean {
+  return Boolean(
+    a &&
+      a.sourceId === b.sourceId &&
+      a.selectionRevision === b.selectionRevision &&
+      JSON.stringify(a.calendarIds) === JSON.stringify(b.calendarIds),
+  );
+}
+
+const PREVIOUS_PULSE_CRON = '*/20 * * * *';
+
+export const CALENDAR_DIGEST_PULSE_SCHEDULE = {
+  name: 'pulse',
+  cron: '*/10 * * * *',
+  previousCron: PREVIOUS_PULSE_CRON,
+  priorCrons: { 1: PREVIOUS_PULSE_CRON } as Readonly<Record<number, string>>,
+  revision: 2,
+  taskTemplate: { type: 'scheduled', budgetUsdLimit: '0.02', job: 'pulse.check' },
+} as const;

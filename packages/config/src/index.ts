@@ -181,6 +181,8 @@ const ConfigSchema = z.object({
    */
   INTERNAL_AUTH_MODE: z.enum(['oidc', 'shared-secret']).default('oidc'),
   INTERNAL_API_SECRET: z.string().default(''),
+  /** Dedicated agent-to-owner-web credential. Empty disables scheduled news. */
+  NEWS_BRIEFING_SERVICE_SECRET: z.string().default(''),
   /** Service URL used to derive a distinct OIDC audience for each internal route. */
   INTERNAL_OIDC_AUDIENCE: z.string().default(''),
   INTERNAL_OIDC_SERVICE_ACCOUNT: z.string().default(''),
@@ -203,6 +205,12 @@ const ConfigSchema = z.object({
   GOOGLE_CALENDAR_OAUTH_CALLBACK_URL: z.string().default(''),
   /** Local qualification for the extended Household Calendar purposes. */
   GOOGLE_HOUSEHOLD_CONSENT_PREVIEW_ENABLED: booleanString,
+  GOOGLE_HOUSEHOLD_MAIL_PREVIEW_ENABLED: booleanString,
+  GOOGLE_HOUSEHOLD_MAIL_EPOCH: z.union([z.literal(''), z.uuid()]).default(''),
+  GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_ID: z.string().default(''),
+  GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_SECRET: z.string().default(''),
+  GOOGLE_HOUSEHOLD_MAIL_OAUTH_CALLBACK_URL: z.string().default(''),
+  CALENDAR_CHANGE_DIGEST_PREVIEW_ENABLED: booleanString,
   GOOGLE_HOUSEHOLD_CONSENT_EPOCH: z.union([z.literal(''), z.uuid()]).default(''),
   GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_ENABLED: booleanString,
   GOOGLE_OUTDOOR_EVENT_FORECASTS_ENABLED: booleanString,
@@ -428,6 +436,7 @@ const ConfigSchema = z.object({
   PROACTIVE_CARDS_ENABLED: enabledBooleanString,
   // Inactive until legacy-key migration and mixed-version writer barriers are reviewed.
   PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED: booleanString,
+  PROACTIVE_LEAVE_TRIPS_ENABLED: booleanString,
   /** Explicit opt-in: graph-backed personal-memory recall, layered over chat recall. */
   GRAPH_RAG_ENABLED: booleanString,
   /**
@@ -534,6 +543,7 @@ export function validateRestoreRehearsalConfig(
     'OPENROUTER_API_KEY',
     'AUTH_GOOGLE_SECRET',
     'GOOGLE_OAUTH_CLIENT_SECRET',
+    'GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_SECRET',
     'BOT_GOOGLE_REFRESH_TOKEN',
     'TWILIO_ACCOUNT_SID',
     'TWILIO_AUTH_TOKEN',
@@ -628,6 +638,7 @@ export const FIRESTORE_PORTABLE_MODULES: readonly AssistantModule[] = [
   'sms',
   'documents',
   'google',
+  'feeds',
 ];
 
 /**
@@ -761,6 +772,11 @@ export function configuredOwnerPhoneRecipientFingerprint(recipientE164: string):
   return createHash('sha256')
     .update(JSON.stringify(['configured-owner-phone-v1', configured]))
     .digest('hex');
+}
+
+/** D4 is a default-off local preview until timing and delivery are qualified. */
+export function leaveTripsEnabled(config: Pick<Config, 'PROACTIVE_LEAVE_TRIPS_ENABLED'>) {
+  return config.PROACTIVE_LEAVE_TRIPS_ENABLED && process.env.NODE_ENV !== 'production';
 }
 
 /** Current local authority for publishing a saved direct-mail gift arrival. */

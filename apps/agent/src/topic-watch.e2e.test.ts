@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { handleChatTurn } from '@assistant/application';
-import { getChatUpdates } from '@assistant/application/chat';
+import { getChatConversationView, getChatUpdates } from '@assistant/application/chat';
 import { loadConfig } from '@assistant/config';
 import { executeTask, type ModelRouter } from '@assistant/core';
 import {
@@ -16,11 +18,11 @@ import {
   createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
 } from '@assistant/firestore';
-import { noopOwnerNotifier, watchesModule } from '@assistant/modules';
+import { noopOwnerNotifier, type OwnerNotifier, watchesModule } from '@assistant/modules';
 import type { EmailObserverSource } from '@assistant/persistence';
 import { ToolDispatcher, ToolRegistry } from '@assistant/tools';
 import { LocalWorkspaceStore } from '@assistant/tools/workspace';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   disposeStore,
@@ -29,6 +31,10 @@ import {
 } from '../../../packages/firestore/src/test-store.js';
 import { drainEmailObservers } from '../../../packages/modules/src/email-observers.js';
 import { emailContentProvenance } from '../../../packages/modules/src/google/email-sync.js';
+
+import { notifyOwnerByPush } from '../../../packages/modules/src/push/channel.js';
+import { drainWatchFireEffects } from '../../../packages/modules/src/watches/fire.js';
+import { capturePush } from './capture-push.fixture.js';
 
 const fixedClock = () => new Date('2026-11-19T17:00:00.000Z');
 const timezone = 'America/Los_Angeles';
@@ -209,6 +215,23 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
 
     const observe = hooks?.emailObservers?.[0];
     if (!observe) throw new Error('The watches module did not register its email observer');
+    const pushes: string[] = [];
+    const apns = capturePush(pushes);
+    const owner = await chat.resolveAgent();
+    const notifyOwner = vi.fn<OwnerNotifier['notifyOwner']>(async (input) =>
+      notifyOwnerByPush(
+        {
+          apns,
+          owner: async () => owner,
+          devices: {
+            listActive: async () => [{ token: 'synthetic-watch-device', environment: 'sandbox' }],
+            invalidate: async () => {},
+          },
+          notificationOutbox: persistence.notificationOutbox,
+        },
+        input,
+      ),
+    );
     const observedSources: EmailObserverSource[] = [];
     const services = {
       config,
@@ -218,7 +241,7 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
       dispatcher,
       workspace,
       persistence,
-      ownerNotifier: noopOwnerNotifier,
+      ownerNotifier: { ...noopOwnerNotifier, notifyOwner },
       emailObservers: [],
       durableEmailObservers: (hooks?.durableEmailObservers ?? []).map((handler) => ({
         ...handler,
@@ -368,12 +391,120 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
     await inbound(randomUUID(), 'Library book sale', 'This source failed authentication.', false);
     expect(await notices()).toEqual([]);
     expect((await read()).find((row) => row.id === saved.id)?.fireCount).toBe(0);
+    // The message commits, then the dashboard worker disappears before settling its effect.
+    const interrupted = vi.spyOn(persistence.watches, 'finishFireEffect');
+    interrupted.mockImplementationOnce(async (input) => {
+      expect(input.status).toBe('delivered');
+      return false;
+    });
     await inbound(messageId, 'Community update', 'Our LIBRARY BOOK SALE takes place Saturday.');
     const firstNotice = await notices();
     expect(firstNotice).toHaveLength(1);
-    expect(firstNotice[0]).toMatchObject({ channelMessageId: noticeId });
+    const [published] = firstNotice;
+    if (!published) throw new Error('Expected a committed topic watch message');
+    expect(published.channelMessageId).toBe(noticeId);
+    expect(notifyOwner).not.toHaveBeenCalled();
+    const phone = (await persistence.watches.pendingFireEffects(agentId)).find(
+      (effect) => effect.watchId === saved.id && effect.kind === 'owner_notification',
+    );
+    if (!phone) throw new Error('Expected an unclaimed phone effect');
+    expect(phone).toMatchObject({ status: 'pending', attempts: 0 });
+    const sibling = (await persistence.watches.fireEffectsForFire(agentId, phone.fireId)).find(
+      (effect) => effect.kind === 'dashboard_notice',
+    );
+    if (!sibling?.leaseUntil) throw new Error('Expected an interrupted dashboard lease');
+    expect(sibling.status).toBe('sending');
+    interrupted.mockRestore();
+
+    // Model a bounded sweep that picks the phone effect without its older sibling.
+    const pending = vi
+      .spyOn(persistence.watches, 'pendingFireEffects')
+      .mockResolvedValueOnce([phone]);
+    const deliveryDeps = {
+      watches: persistence.watches,
+      messages: persistence.messages,
+      notifyOwner,
+    };
+    await drainWatchFireEffects(
+      deliveryDeps,
+      agentId,
+      undefined,
+      new Date(sibling.leaseUntil.getTime() + 1),
+    );
+    pending.mockRestore();
+    expect(notifyOwner).toHaveBeenCalledOnce();
+    expect(pushes).toHaveLength(1);
+    const expectedTarget = {
+      kind: 'topic-watch' as const,
+      agentId,
+      conversationId: opened.conversationId,
+      messageId: published.id,
+    };
+    expect(notifyOwner.mock.calls[0]?.[0]).toMatchObject({ savedMessageTarget: expectedTarget });
+    expect(notifyOwner.mock.calls[0]?.[0].conversationId).toBeUndefined();
+    const [payload] = pushes;
+    if (!payload) throw new Error('Missing generated system payload');
+    expect(JSON.parse(payload)).toMatchObject({
+      aps: { category: 'ASSISTANT_UPDATE' },
+      route: 'chat',
+      agentId,
+      conversationId: opened.conversationId,
+      messageId: published.id,
+      messageKind: 'topic-watch',
+    });
+    const effects = await persistence.watches.fireEffectsForFire(agentId, phone.fireId);
+    expect(effects.find(({ kind }) => kind === 'dashboard_notice')).toMatchObject({
+      status: 'delivered',
+      result: {
+        agentId,
+        conversationId: opened.conversationId,
+        channelMessageId: noticeId,
+        messageId: published.id,
+      },
+    });
+    expect(effects.find(({ kind }) => kind === 'owner_notification')).toMatchObject({
+      status: 'delivered',
+      attempts: 1,
+    });
+    const readOpen = () =>
+      getChatConversationView(chat, opened.conversationId, { savedMessageTarget: expectedTarget });
+    const exact = await readOpen();
+    expect(exact?.notificationMessageId).toBe(published.id);
+    expect(exact?.messages.find(({ id }) => id === published.id)?.parts).toEqual(published.parts);
+    expect(
+      await getChatConversationView(chat, active.conversationId, {
+        savedMessageTarget: { ...expectedTarget, conversationId: active.conversationId },
+      }),
+    ).toBeNull();
+    expect(
+      await getChatConversationView(chat, opened.conversationId, {
+        savedMessageTarget: { ...expectedTarget, agentId: randomUUID() },
+      }),
+    ).toBeNull();
+    expect(await chat.setMessageHidden(agentId, opened.conversationId, published.id, true)).toBe(
+      true,
+    );
+    expect(await readOpen()).toBeNull();
+    expect(await chat.setMessageHidden(agentId, opened.conversationId, published.id, false)).toBe(
+      true,
+    );
+    const evidence = process.env.ASSISTANT_TOPIC_WATCH_OPEN_EVIDENCE;
+    if (evidence) {
+      writeFileSync(join(evidence, `${persistence.driver}-topic-watch.apns`), payload);
+      writeFileSync(
+        join(evidence, `${persistence.driver}-topic-watch.json`),
+        JSON.stringify({
+          target: expectedTarget,
+          message: published,
+          owner,
+          conversation: exact?.conversation,
+        }),
+      );
+    }
+
     await inbound(messageId, 'Community update', 'Our LIBRARY BOOK SALE takes place Saturday.');
-    expect(await notices()).toEqual(firstNotice);
+    expect(notifyOwner).toHaveBeenCalledOnce();
+    expect((await notices()).map(({ id }) => id)).toEqual([published.id]);
     expect((await read()).find((row) => row.id === saved.id)?.fireCount).toBe(1);
     expect(
       (await chat.listMessages(agentId, active.conversationId, { limit: 50 }))?.messages.some(
@@ -412,6 +543,66 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
     expect(finalNotices).toEqual(firstNotice);
     expect((await read()).find((row) => row.id === saved.id)).toEqual(cancelledRow);
 
+    // A hidden row is unavailable before the deferred notification is claimed.
+    const hiddenWatch = (await read()).find((row) => row.id !== saved.id);
+    if (!hiddenWatch?.conversationId) throw new Error('Missing second topic watch');
+    const hiddenProviderId = randomUUID();
+    const secondInterruption = vi
+      .spyOn(persistence.watches, 'finishFireEffect')
+      .mockResolvedValueOnce(false);
+    await inbound(hiddenProviderId, 'Library craft fair update', 'The fair opens at ten.');
+    secondInterruption.mockRestore();
+    const hiddenRow = (await chat.listMessages(agentId, hiddenWatch.conversationId))?.messages.find(
+      (row) => row.channelMessageId === `watch-fire:${hiddenWatch.id}:${hiddenProviderId}`,
+    );
+    if (!hiddenRow) throw new Error('Missing committed second watch message');
+    const hiddenEffect = (await persistence.watches.pendingFireEffects(agentId)).find(
+      (effect) => effect.watchId === hiddenWatch.id && effect.kind === 'owner_notification',
+    );
+    if (!hiddenEffect) throw new Error('Missing deferred second watch push');
+    const hiddenDashboard = (
+      await persistence.watches.fireEffectsForFire(agentId, hiddenEffect.fireId)
+    ).find((effect) => effect.kind === 'dashboard_notice');
+    if (!hiddenDashboard?.leaseUntil) throw new Error('Missing second watch dashboard lease');
+    expect(
+      await chat.setMessageHidden(agentId, hiddenWatch.conversationId, hiddenRow.id, true),
+    ).toBe(true);
+    await drainWatchFireEffects(
+      deliveryDeps,
+      agentId,
+      hiddenEffect.fireId,
+      new Date(hiddenDashboard.leaseUntil.getTime() + 1),
+    );
+    expect(notifyOwner).toHaveBeenCalledOnce();
+    expect(
+      (await persistence.watches.fireEffectsForFire(agentId, hiddenEffect.fireId)).find(
+        (effect) => effect.kind === 'owner_notification',
+      ),
+    ).toMatchObject({ status: 'skipped', attempts: 0 });
+
+    const senderWatch = await persistence.watches.create({
+      agentId,
+      conversationId: opened.conversationId,
+      kind: 'email',
+      tier: 'notify',
+      name: 'Fictional sender',
+      match: { expectedSenderEmails: [from] },
+      maxFires: 1,
+      expiresAt: new Date(Date.now() + 24 * 60 * 60_000),
+    });
+    const senderProviderId = randomUUID();
+    await inbound(senderProviderId, 'Office hours', 'An ordinary sender announcement.');
+    expect(notifyOwner).toHaveBeenCalledTimes(2);
+    expect(notifyOwner.mock.calls[1]?.[0].savedMessageTarget).toBeUndefined();
+    expect(JSON.parse(pushes[1] ?? '{}')).toMatchObject({ route: 'chat', agentId });
+    expect(JSON.parse(pushes[1] ?? '{}')).not.toHaveProperty('messageId');
+    expect((await chat.listMessages(agentId, opened.conversationId))?.messages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          channelMessageId: `watch-fire:${senderWatch.id}:${senderProviderId}`,
+        }),
+      ]),
+    );
     const beforeImportance = await read();
     registry.register(
       {

@@ -10,7 +10,7 @@ export interface PulseDeliveryClaim {
   hasSavedNotice: boolean;
 }
 
-export type ReadPulseDeliveryClaims = (
+export type ReadSavedPulseDeliveryClaims = (
   agentId: string,
   asOf: Date,
 ) => Promise<PulseDeliveryClaim[]>;

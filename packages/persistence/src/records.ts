@@ -1,11 +1,14 @@
 import type { BillEmailEvidence } from './bill-email-evidence.js';
 import type { CalendarAccount } from './calendar-accounts.js';
+import type { CalendarDigestAuthority, CalendarDigestState } from './calendar-change-digest.js';
+import type { CommitmentResolutionReceipt } from './commitment-resolution.js';
+import type { CommitmentSnoozeReceipt } from './commitment-snooze.js';
 import type { DocumentExtractionMetadata } from './document-extraction-metadata.js';
-/** Portable record shapes. PostgreSQL compatibility is checked by records.test.ts.
- * These types are owned by persistence: change them intentionally, not on every SQL migration. */
 import type { HomeWeatherSettings } from './home-weather.js';
 import type { HouseholdHandoffRecord } from './household-handoff.js';
 import type { KnowledgeGraphAssertion } from './knowledge-graph-sync.js';
+import type { NewsFeedbackRule } from './news-feedback.js';
+import type { NewsProfile } from './news-profile.js';
 import type {
   OwnerCallGrantOperation,
   OwnerCallGrantOperationSlot,
@@ -13,19 +16,29 @@ import type {
 import type { OwnerEditorOperationRecord } from './owner-editor.js';
 import type { OwnerCorrection } from './owner-memory-correction.js';
 import type { OwnerMemoryWriteWitness } from './owner-memory-write-witness.js';
+import type { PayrollSourceState } from './payroll-source.js';
 import type { OwnerCallActionGrantUsage } from './phone-call-owner-action-grant.js';
+import type { RelationshipCadencePreference } from './relationship-cadence.js';
 import type { SavedPlaceRecord } from './saved-places.js';
 import type { SchoolRhythmRecord } from './school-rhythm.js';
 import type { Signal } from './signals.js';
-
 import type { WeeklyCarePlanRecord } from './weekly-care-plan.js';
+/** Portable record shapes. PostgreSQL compatibility is checked by records.test.ts.
+ * These types are owned by persistence: change them intentionally, not on every SQL migration. */
+import type { WeeklyReconnectState } from './weekly-reconnect.js';
 
 export interface Records {
+  newsProfiles: NewsProfile;
+  payrollSources: { agentId: string; state: PayrollSourceState };
+  newsFeedback: { agentId: string; rules: NewsFeedbackRule[] };
+  derivedHealth: { agentId: string; state: unknown };
   weeklyCarePlans: { id: string; agentId: string; revision: string; record: WeeklyCarePlanRecord };
   savedPlaces: SavedPlaceRecord;
+  leaveTrips: import('./leave-trip.js').LeaveTripRecord;
   schoolRhythms: { id: string; agentId: string; revision: string; record: SchoolRhythmRecord };
   householdHandoffs: HouseholdHandoffRecord;
   householdCalendarConsents: { agentId: string; state: unknown };
+  householdMailConsents: { agentId: string; state: unknown };
   signals: {
     id: string;
     agentId: string;
@@ -98,6 +111,7 @@ export interface Records {
     browserProfilePath: string | null;
     credentialRefs: unknown;
     homeWeather: HomeWeatherSettings | null;
+    weeklyReconnect: WeeklyReconnectState | null;
     createdAt: Date;
     updatedAt: Date;
   };
@@ -267,6 +281,8 @@ export interface Records {
     /** A manual owner reopen is a new occurrence linked to the closed source row. */
     reopenedFromId: string | null;
     reopenOperationId: string | null;
+    /** Older Firestore commitments predate notification Resolve receipts. */
+    notificationResolveReceipt?: CommitmentResolutionReceipt | null;
     kind: string;
     details: string;
     dueAt: Date | null;
@@ -275,6 +291,11 @@ export interface Records {
     resolution: string | null;
     confidence: string;
     contentHash: string;
+  };
+  commitmentSnoozeReceipts: {
+    commitmentId: string;
+    operationId: string;
+    receipt: CommitmentSnoozeReceipt;
   };
   conversationSegments: {
     id: string;
@@ -564,6 +585,7 @@ export interface Records {
     trust: string;
     /** Null/absent legacy metadata is unknown and cannot authorize inferred renames. */
     identityAuthority?: 'owner' | 'inferred' | null;
+    relationshipCadence?: RelationshipCadencePreference | null;
     aliases: string[];
     emails: string[];
     phones: string[];
@@ -681,6 +703,10 @@ export interface Records {
     year: number | null;
     recurrence: string;
     leadDays: number;
+    shippingLeadDays?: number | null;
+    shipReminderOccurrence?: string | null;
+    preparationReminderOccurrence?: string | null;
+    wishReminderOccurrence?: string | null;
   };
   importSources: {
     id: string;
@@ -1191,9 +1217,19 @@ export interface Records {
     quietStartMin: number | null;
     quietEndMin: number | null;
     ambientDailyCap: number | null;
+    disabledPulseKinds?: string[] | null;
+  };
+  weeklySignalEvidence: {
+    id: string;
+    agentId: string;
+    grantRevision: string;
+    observedAt: Date;
+    expiresAt: Date;
+    evidence: unknown;
   };
   proactivePings: {
     id: string;
+    pulseMomentId?: string | null;
     createdAt: Date;
     agentId: string;
     channel: string;
@@ -1242,6 +1278,12 @@ export interface Records {
     momentKey: string;
     pinged: boolean;
     deliveredAt: Date;
+  };
+  calendarChangeDigests: {
+    agentId: string;
+    authority: CalendarDigestAuthority;
+    state: CalendarDigestState;
+    observedAt: Date;
   };
   calendarEventSnapshots: {
     id: string;
@@ -1424,6 +1466,25 @@ export interface Records {
     historyTier: string;
     historyUsed: number;
     sourceCount: number;
+  };
+  pulseCardRatings: {
+    messageId: string;
+    agentId: string;
+    momentId: string;
+    cardId: string;
+    deliveredAt: Date;
+    verdict: 'useful' | 'not_useful' | null;
+    revision: number;
+    operationId: string | null;
+    ratedAt: Date | null;
+  };
+  pulseMailFeedback: {
+    messageId: string;
+    agentId: string;
+    cardId: string;
+    reason: string;
+    operationId: string;
+    savedAt: Date;
   };
   recallFeedback: {
     id: string;

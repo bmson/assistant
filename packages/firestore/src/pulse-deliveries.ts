@@ -2,12 +2,14 @@ import {
   hasPulseNoticeCard,
   pulseDeliveryReadLimit,
   pulseDeliveryWindowStart,
-  type ReadPulseDeliveryClaims,
+  type ReadSavedPulseDeliveryClaims,
   type Records,
 } from '@assistant/persistence';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
-export function firestorePulseDeliveryClaims(store: InstallationStore): ReadPulseDeliveryClaims {
+export function firestoreSavedPulseDeliveryClaims(
+  store: InstallationStore,
+): ReadSavedPulseDeliveryClaims {
   return (agentId, asOf) =>
     store.db.runTransaction(
       async (tx) => {

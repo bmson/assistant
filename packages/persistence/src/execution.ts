@@ -55,6 +55,7 @@ import type {
 import type { NudgePolicyRepository } from './nudge-policy.js';
 import type { OwnerCardCompilationRepository } from './owner-card-compilation.js';
 import type { AmbientSnapshotRepository, OwnerContextRepository } from './owner-context.js';
+import type { PayrollSourceRepository } from './payroll-source.js';
 import type { ProactiveCanaryRepository } from './proactive-canaries.js';
 import type { ProfileContact } from './profile-people-read.js';
 import type { PulseRepository } from './pulse.js';
@@ -73,6 +74,7 @@ import type { SuggestionRepository } from './suggestions.js';
 import type { TaskRepository } from './task-lifecycle.js';
 import type { VoiceContextRepository } from './voice-context.js';
 import type { WatchRepository } from './watches.js';
+import type { WeeklySignalAuditRepository } from './weekly-signal-audit.js';
 
 /** One store supplies every migrated executor operation. Remaining domain ports are separate. */
 export interface ExecutionPersistence {
@@ -168,6 +170,7 @@ export interface ExecutionPersistence {
   readonly anomalyScan?: AnomalyScanRepository;
   /** Present where background producers post their dashboard copy portably. */
   readonly ownerNotices?: OwnerNoticeRepository;
+  readonly payrollSource?: (agentId: string) => PayrollSourceRepository;
   /** Present where producers record one-tap suggestions portably. */
   readonly suggestions?: SuggestionRepository;
   readonly readAcceptedHouseholdSuggestion?: SuggestionRepository['acceptedForTask'];
@@ -187,6 +190,7 @@ export interface ExecutionPersistence {
   readonly dream?: DreamRepository;
   /** Present where the `self.improve` job has a portable adapter. */
   readonly selfImprovement?: SelfImprovementRepository;
+  readonly weeklySignalAudit?: WeeklySignalAuditRepository;
   /** Present where the `memory.graph_date_backfill` job has a portable adapter. */
   readonly graphDateBackfill?: GraphDateBackfillRepository;
   /** Present where the `graph.curiosity` job has a portable adapter. */
