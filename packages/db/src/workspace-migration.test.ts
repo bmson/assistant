@@ -3,7 +3,7 @@ import {
   type DeliverySignal,
   deliveryDayKey,
   deliverySignalId,
-  INSTALLATION_RUNTIME_EXCLUSIONS_V4,
+  INSTALLATION_RUNTIME_EXCLUSIONS_V5,
   idempotencyIdentityDigest,
   type LeaveTripRecord,
   leaveTripAddressHash,
@@ -51,10 +51,9 @@ describe('portable memory witness filtering', () => {
 const databaseUrl = process.env.DATABASE_URL;
 const enabled = Boolean(databaseUrl && new URL(databaseUrl).pathname.endsWith('_test'));
 
-// These 0170 tables have no portable representation. A default export must
-// disclose them even after installation-local leave-trip authority is withdrawn.
-const nonportableSchema170Tables = [
-  'derived_health',
+// The expectation is independent of the exporter's list: a newly added PostgreSQL
+// table must acquire an explicit transfer policy.
+const emptyOnlyTables = [
   'news_feedback',
   'news_profiles',
   'payroll_sources',
@@ -256,9 +255,13 @@ describe.skipIf(!enabled)('PostgreSQL workspace migration export', () => {
         record = ${JSON.stringify(withdrawn)}::jsonb where agent_id = ${ownerId}`;
       const recovered = await exportWorkspaceSnapshot(options);
       expect(recovered.manifest.coverage).toMatchObject({
-        complete: false,
-        omittedTables: nonportableSchema170Tables,
-        runtimeExclusions: INSTALLATION_RUNTIME_EXCLUSIONS_V4,
+        complete: true,
+        omittedTables: [],
+        runtimeExclusions: {
+          ...INSTALLATION_RUNTIME_EXCLUSIONS_V5,
+          version: 6,
+          verifiedEmptyTables: emptyOnlyTables,
+        },
       });
       expect(recovered.manifest.tables).not.toHaveProperty('leave_trips');
       expect(
@@ -273,11 +276,59 @@ describe.skipIf(!enabled)('PostgreSQL workspace migration export', () => {
     });
   });
 
+  it('reports each nonempty unrepresented table and never treats an unknown table as empty', async () => {
+    if (!databaseUrl) return;
+    await withDisposableTestDatabase(async (client, isolatedUrl) => {
+      const agentId = randomUUID();
+      const email = `${agentId}@example.test`;
+      const workspace = `workspace/${agentId}`;
+      await client`insert into agents (id, name, email, workspace_prefix)
+        values (${agentId}, 'Test owner', ${email}, ${workspace})`;
+      await client`insert into news_profiles (agent_id) values (${agentId})`;
+      await client`insert into news_feedback (agent_id, rules) values (${agentId}, '[]'::jsonb)`;
+      await client`insert into payroll_sources (agent_id, state)
+        values (${agentId}, '{"grant":null,"records":{}}'::jsonb)`;
+      await client`insert into weekly_signal_evidence (id, agent_id, grant_revision, observed_at, expires_at, evidence)
+        values ('test-week', ${agentId}, ${randomUUID()}, now(), now() + interval '7 days', '{}'::jsonb)`;
+      const options = {
+        databaseUrl: isolatedUrl,
+        agentId,
+        target: {
+          projectId: 'demo-assistant-test',
+          databaseId: '(default)',
+          installationId: 'empty-tables',
+        },
+      };
+      const allPresent = await exportWorkspaceSnapshot(options);
+      expect(allPresent.manifest.coverage).toMatchObject({
+        complete: false,
+        omittedTables: emptyOnlyTables,
+        runtimeExclusions: INSTALLATION_RUNTIME_EXCLUSIONS_V5,
+      });
+
+      await client`delete from news_feedback where agent_id = ${agentId}`;
+      await client`delete from weekly_signal_evidence where agent_id = ${agentId}`;
+      await client`create table future_workspace_table (id uuid primary key)`;
+      const mixed = await exportWorkspaceSnapshot(options);
+      expect(mixed.manifest.coverage).toMatchObject({
+        complete: false,
+        omittedTables: ['future_workspace_table', 'news_profiles', 'payroll_sources'],
+        runtimeExclusions: {
+          ...INSTALLATION_RUNTIME_EXCLUSIONS_V5,
+          version: 6,
+          verifiedEmptyTables: ['news_feedback', 'weekly_signal_evidence'],
+        },
+      });
+    });
+  });
+
   it('exports every declared PostgreSQL table for a single-owner installation', async () => {
     if (!databaseUrl) return;
     await withDisposableTestDatabase(async (client, isolatedUrl) => {
       const owner = { id: ids.agent };
       await client`insert into agents (id, name, email, workspace_prefix) values (${owner.id}, 'Migration test owner', ${`${owner.id}@example.test`}, ${`workspace/${owner.id}`})`;
+      await client`insert into derived_health (agent_id, state)
+        values (${owner.id}, '{"publisher":"g2-synthetic-local-only","summaries":[{"kind":"steps","count":0}]}'::jsonb)`;
       await client`insert into models (id, label, capabilities, enabled) values ('synthetic/migration-export', 'Migration export model', '{}'::jsonb, true)`;
       await client`insert into tasks (id, agent_id, type, status, trust) values (${ids.task}, ${owner.id}, 'adhoc', 'waiting_event', 'owner')`;
       const modelToolCallId = 'model-call-private-identity';
@@ -410,13 +461,13 @@ describe.skipIf(!enabled)('PostgreSQL workspace migration export', () => {
         where table_schema = 'public' and table_type = 'BASE TABLE'
         order by table_name
       `;
-      const runtimeExclusions = new Set<string>(INSTALLATION_RUNTIME_EXCLUSIONS_V4.tables);
+      const runtimeExclusions = new Set<string>(INSTALLATION_RUNTIME_EXCLUSIONS_V5.tables);
       expect(
         physicalTables.map((row) => row.table_name).filter((name) => !runtimeExclusions.has(name)),
-      ).toEqual(
-        [...MIGRATION_TABLES.map(({ table }) => table), ...nonportableSchema170Tables].sort(),
-      );
+      ).toEqual([...MIGRATION_TABLES.map(({ table }) => table), ...emptyOnlyTables].sort());
       expect(Object.keys(complete.manifest.tables)).toHaveLength(MIGRATION_TABLES.length);
+      expect(complete.manifest.tables).not.toHaveProperty('derived_health');
+      expect(JSON.stringify(complete)).not.toContain('g2-synthetic-local-only');
       const exportedModel = complete.records.find((record) => record.table === 'models');
       expect(exportedModel?.data).toHaveProperty('promptCostPerMTok');
       expect(exportedModel?.data).toHaveProperty('completionCostPerMTok');
@@ -427,7 +478,7 @@ describe.skipIf(!enabled)('PostgreSQL workspace migration export', () => {
         )?.data.voiceToolReceipts,
       ).toEqual([voiceReceipt]);
       expect(complete.manifest.coverage).toEqual({
-        complete: false,
+        complete: true,
         supportedTables: expect.arrayContaining([
           'agents',
           'messages',
@@ -440,8 +491,12 @@ describe.skipIf(!enabled)('PostgreSQL workspace migration export', () => {
           'owner_call_grant_operation_slots',
           'owner_call_grant_usage',
         ]),
-        omittedTables: nonportableSchema170Tables,
-        runtimeExclusions: INSTALLATION_RUNTIME_EXCLUSIONS_V4,
+        omittedTables: [],
+        runtimeExclusions: {
+          ...INSTALLATION_RUNTIME_EXCLUSIONS_V5,
+          version: 6,
+          verifiedEmptyTables: emptyOnlyTables,
+        },
       });
       const tupleDocumentId = (parts: string[]) =>
         createHash('sha256').update(JSON.stringify(parts), 'utf8').digest('hex');
