@@ -338,6 +338,12 @@ export async function runLeaveTripWake(
           purpose: 'leave-by',
           urgency: 'ambient',
           conversationId: notice.conversationId,
+          savedMessageTarget: {
+            kind: 'pulse-review',
+            agentId,
+            conversationId: notice.conversationId,
+            messageId: notice.messageId,
+          },
           text: LEAVE_TRIP_PUSH_TEXT,
         });
         const legs =

@@ -13,6 +13,7 @@ import type {
   EmailSyncLease,
   EmailSyncRepository,
   PreparedEmailScore,
+  PulseMailNotificationDecision,
   PulseMailResolutionTarget,
   RecoverableDirectIngest,
 } from '@assistant/persistence';
@@ -57,6 +58,7 @@ import {
   prepareInvitationObservation,
   prepareRenewalSignal,
   prepareSchoolDeadline,
+  pulseMailNotificationWakeAt,
   pulseMailResolutionSource,
   readEmailReplyBinding,
   safeEmailObserverErrorCode,
@@ -1049,7 +1051,11 @@ export function createPostgresEmailSyncRepository(
       if (input.agentId && input.agentId !== owner.agentId) return false;
       return updateEmailObligation(db, owner.agentId, input);
     },
-    async resolvePulseMailObligation(target: PulseMailResolutionTarget, now: Date) {
+    async resolvePulseMailObligation(
+      target: PulseMailResolutionTarget,
+      now: Date,
+      decision: PulseMailNotificationDecision = 'resolve',
+    ) {
       const owner = await this.mailbox();
       if (owner.agentId !== target.agentId) return null;
       return db.transaction(async (tx) => {
@@ -1068,7 +1074,7 @@ export function createPostgresEmailSyncRepository(
           )
           .for('update', { of: messages });
         if (!message) return null;
-        const card = savedPulseMailResolution(message.row, target);
+        const card = savedPulseMailResolution(message.row, target, decision);
         if (!card) return null;
         if (card.receipt) return card.receipt;
         const [source] = await tx
@@ -1096,12 +1102,13 @@ export function createPostgresEmailSyncRepository(
           !(await updateEmailObligation(tx, owner.agentId, {
             channelMessageId: card.channelMessageId,
             expectedVersion: target.expectedVersion,
-            decision: 'resolve',
+            decision,
+            ...(decision === 'snooze' ? { snoozedUntil: pulseMailNotificationWakeAt(now) } : {}),
             now,
           }))
         )
           return null;
-        const result = card.resolve(now);
+        const result = card.decide(now);
         await tx
           .update(messages)
           .set({ parts: result.parts })

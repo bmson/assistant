@@ -1,5 +1,4 @@
 import {
-  isInboxTopicWatch,
   type WatchCreateInput,
   type WatchRepository,
   watchDashboardMessageText,
@@ -31,7 +30,9 @@ async function ensureFireEffects(
   fire: typeof watchFires.$inferSelect,
 ): Promise<void> {
   const exactDashboard = Boolean(
-    watch.conversationId && isInboxTopicWatch(watch) && fire.triggerRef.startsWith('gmail:'),
+    watch.conversationId &&
+      ((watch.kind === 'email' && fire.triggerRef.startsWith('gmail:')) ||
+        (watch.kind === 'web' && fire.triggerRef.startsWith('web:'))),
   );
   const rows: Array<typeof watchFireEffects.$inferInsert> = [
     {

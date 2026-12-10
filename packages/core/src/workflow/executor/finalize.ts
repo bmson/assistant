@@ -4,6 +4,7 @@ import {
   createPostgresExecutionEvidenceRepository,
   createPostgresExecutionJobRepository,
   createPostgresGeneratedCardRepository,
+  createPostgresMessageRepository,
   createPostgresNotificationsConversationRepository,
   type Db,
   type TaskRow,
@@ -266,6 +267,9 @@ async function persistFinalConversationOnce(
     taskId: task.id,
     role: 'assistant',
     origin: 'assistant',
+    ...(task.trust === 'owner' && task.type === 'chat_turn' && task.conversationId
+      ? { channelMessageId: `task-final:${task.id}` }
+      : {}),
     parts: assistantMessageParts(body, recall, {
       contractNotice,
       cues,
@@ -579,7 +583,18 @@ export async function finalizePendingResponse(
     task.type === 'chat_turn' &&
     pending.terminalStatus !== 'needs_attention'
   ) {
-    await notifyOwnerOfDeliveredAnswer(deps, task, pending.text);
+    const messages = deps.persistence?.messages ?? createPostgresMessageRepository(deps.db);
+    const messageId = task.conversationId
+      ? await messages
+          .readVisibleNoticeId?.({
+            agentId: task.agentId,
+            conversationId: task.conversationId,
+            channelMessageId: `task-final:${task.id}`,
+            text: pending.text,
+          })
+          .catch((error) => console.error('answer-ready saved reply read failed', error))
+      : null;
+    await notifyOwnerOfDeliveredAnswer(deps, task, pending.text, messageId ?? null);
   }
   return { outcome: pending.outcome, detail: pending.progress.slice(0, 200) };
 }

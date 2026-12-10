@@ -84,11 +84,11 @@ function fixtureMailId(channelMessageId: string) {
 for (const driver of ['postgres', 'firestore'] as const) {
   it
     .skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)
-    .each(['mail', 'security'] as const)(
+    .each(['resolve', 'snooze', 'security'] as const)(
     `publishes and replays the exact %s card decision on ${driver}`,
     { timeout: 60_000 },
-    async (kind) => {
-      const security = kind === 'security';
+    async (action) => {
+      const security = action === 'security';
       const postgres = driver === 'postgres' ? await createPulseMailPostgresFixture() : undefined;
       const firestore = driver === 'firestore' ? emulatorStore() : undefined;
       try {
@@ -348,19 +348,19 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(chatResponse.status).toBe(200);
         const view = (await chatResponse.json()) as { messages: { id: string }[] };
         const saved = view.messages.find((message) => message.id === messageId);
-        const resolve = (input: PulseMailResolutionTarget) =>
-          decide({ decision: 'resolve-notification', ...input });
+        const apply = (input: PulseMailResolutionTarget) =>
+          decide({ decision: `${action}-notification`, ...input });
         expect(
           (
             await decide(
-              { decision: 'resolve-notification', ...target },
+              { decision: `${action}-notification`, ...target },
               {
                 authorization: 'Bearer wrong',
               },
             )
           ).status,
         ).toBe(401);
-        if (firestore && process.env.E8_MAIL_FIXTURE_DIR && alert) {
+        if (action === 'resolve' && firestore && process.env.E8_MAIL_FIXTURE_DIR && alert) {
           const [owner, conversation, message, source] = await firestore.db.getAll(
             firestore.doc('agents', agentId),
             firestore.doc('conversations', conversationId),
@@ -398,33 +398,52 @@ for (const driver of ['postgres', 'firestore'] as const) {
           { ...target, messageId: randomUUID() },
           { ...target, expectedVersion: 2 },
         ])
-          expect((await resolve(bad)).status).toBe(409);
+          expect((await apply(bad)).status).toBe(409);
         await setSource({ obligationVersion: 2 });
-        expect((await resolve(target)).status).toBe(409);
+        expect((await apply(target)).status).toBe(409);
         await setSource({ obligationVersion: 1, actionable: false });
-        expect((await resolve(target)).status).toBe(409);
+        expect((await apply(target)).status).toBe(409);
         await setSource({ actionable: true });
         expect(await obligationReadback()).toMatchObject([
           { channelMessageId, obligationVersion: 1, obligationStatus: 'open' },
         ]);
 
-        const [first, repeat] = await Promise.all([resolve(target), resolve(target)]);
+        const [first, repeat] = await Promise.all([apply(target), apply(target)]);
         expect(first.status).toBe(200);
         expect(repeat.status).toBe(200);
         const receipt = await first.json();
         expect(receipt).toMatchObject({
-          status: 'resolved',
+          status: action === 'resolve' ? 'resolved' : 'snoozed',
           version: 2,
-          resolvedAt: expect.any(String),
+          ...(action === 'resolve'
+            ? { resolvedAt: expect.any(String) }
+            : { snoozedUntil: expect.any(String) }),
         });
         expect(await repeat.json()).toEqual(receipt);
+        const competing = action === 'resolve' ? 'snooze-notification' : 'resolve-notification';
+        expect((await decide({ decision: competing, ...target })).status).toBe(409);
+        if (action === 'snooze') {
+          expect(await obligationReadback()).toMatchObject([
+            { channelMessageId, obligationVersion: 2, obligationStatus: 'snoozed' },
+          ]);
+          expect(
+            (await decide({ channelMessageId, decision: 'resolve', expectedVersion: 2 })).status,
+          ).toBe(200);
+          const recovered = await apply(target);
+          expect(recovered.status).toBe(200);
+          expect(await recovered.json()).toEqual(receipt);
+          expect(await obligationReadback()).toMatchObject([
+            { channelMessageId, obligationVersion: 3, obligationStatus: 'resolved' },
+          ]);
+          return;
+        }
         expect(await obligationReadback()).toMatchObject([
           { channelMessageId, obligationVersion: 2, obligationStatus: 'resolved' },
         ]);
         expect(
           (await decide({ channelMessageId, decision: 'reopen', expectedVersion: 2 })).status,
         ).toBe(200);
-        const retried = await resolve(target);
+        const retried = await apply(target);
         expect(retried.status).toBe(200);
         expect(await retried.json()).toEqual(receipt);
         expect(await obligationReadback()).toMatchObject([

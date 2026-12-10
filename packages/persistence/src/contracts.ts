@@ -183,4 +183,7 @@ export interface MessageRepository {
   readonly kind: 'message-repository';
   /** Duplicate channel deliveries return undefined, as in the existing API. */
   append(input: AppendMessageInput): Promise<Records['messages'] | undefined>;
+  readVisibleNoticeId?(
+    input: import('./notification-delivery.js').SavedNoticeLookup,
+  ): Promise<string | null>;
 }

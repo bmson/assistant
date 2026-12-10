@@ -82,6 +82,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
           expect(effects.map((effect) => effect.status).sort()).toEqual(['delivered', 'unknown']);
           const dashboardEffect = effects.find((effect) => effect.kind === 'dashboard_notice');
           if (!dashboardEffect) throw new Error('dashboard effect missing');
+          expect(dashboardEffect.result).toMatchObject({
+            conversationId: watch.conversationId,
+            messageId: expect.any(String),
+          });
           await store
             .doc('watchFireEffects', dashboardEffect.id)
             .update({ status: 'failed', updatedAt: new Date() });

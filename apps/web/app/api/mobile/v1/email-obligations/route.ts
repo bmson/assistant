@@ -3,7 +3,7 @@ import {
   listOwnerEmailObligations,
   resolveOwnerPulseMailObligation,
 } from '@assistant/application/email-obligations';
-import { pulseMailResolutionTarget } from '@assistant/persistence';
+import { pulseMailNotificationWakeAt, pulseMailResolutionTarget } from '@assistant/persistence';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
 import { getEmailObligationRepository } from '@/lib/server';
 import {
@@ -32,19 +32,23 @@ export async function POST(request: Request): Promise<Response> {
     'messageId',
   ]);
   if (!mutationBody.ok) return mutationBody.response;
-  if (mutationBody.value.decision === 'resolve-notification') {
+  const notificationDecision = mutationBody.value.decision;
+  if (
+    notificationDecision === 'resolve-notification' ||
+    notificationDecision === 'snooze-notification'
+  ) {
     const target = pulseMailResolutionTarget.safeParse(mutationBody.value);
     if (!target.success || 'channelMessageId' in mutationBody.value)
       return mobileJson({ error: 'Invalid mail notification target.' }, { status: 400 });
     const owner = await resolveAuthenticatedInstallationOwner();
     if (!owner.ok) return mobileJson({ error: 'Mail obligation unavailable.' }, { status: 503 });
-    const receipt =
-      target.data.agentId === owner.ownerId
-        ? await resolveOwnerPulseMailObligation(
-            getEmailObligationRepository(owner.ownerId),
-            target.data,
-          )
-        : null;
+    const repository =
+      target.data.agentId === owner.ownerId ? getEmailObligationRepository(owner.ownerId) : null;
+    const receipt = repository
+      ? notificationDecision === 'snooze-notification'
+        ? await resolveOwnerPulseMailObligation(repository, target.data, new Date(), 'snooze')
+        : await resolveOwnerPulseMailObligation(repository, target.data)
+      : null;
     return receipt
       ? mobileJson(receipt)
       : mobileJson({ error: 'Mail obligation unavailable.' }, { status: 409 });
@@ -77,7 +81,7 @@ export async function POST(request: Request): Promise<Response> {
     expectedVersion: expectedVersion as number,
     decision: decision as 'confirm_open' | 'resolve' | 'snooze' | 'reopen',
     now,
-    ...(decision === 'snooze' ? { snoozedUntil: new Date(now.getTime() + 24 * 3600_000) } : {}),
+    ...(decision === 'snooze' ? { snoozedUntil: pulseMailNotificationWakeAt(now) } : {}),
   });
   return changed
     ? mobileJson({ ok: true })

@@ -291,7 +291,10 @@ final class AppModel {
             notificationNavigationVersion += 1
             pendingNotificationDestination = nil
             notificationMessageFocus = nil
-            showMailResolutionReceipt = false
+            mailNotificationReceipt = nil
+            notificationSavedCard = nil
+            notificationActivity = nil
+            notificationCall = nil
         }
     }
     var presentedRoute: AssistantRoute? {
@@ -498,7 +501,10 @@ final class AppModel {
     @ObservationIgnored private var suggestionAnswers: [String: SuggestionAnswer] = [:]
     @ObservationIgnored private var suggestionsBeingAnswered: Set<String> = []
     @ObservationIgnored private var pendingNotificationDestination: AssistantNotificationDestination?
-    var showMailResolutionReceipt = false
+    var mailNotificationReceipt: (title: String, message: String)?
+    private(set) var notificationSavedCard: SavedCardRecord?
+    private(set) var notificationActivity: ActivityStatusResponse?
+    private(set) var notificationCall: CallCheckinNotificationTarget?
     private(set) var notificationMessageFocus: NotificationMessageFocus?
     var commitmentNotificationFeedback: String?
     private(set) var notificationMessageOutsideWindowID: String?
@@ -965,6 +971,9 @@ final class AppModel {
     }
 
     func present(_ route: AssistantRoute) {
+        notificationSavedCard = nil
+        notificationActivity = nil
+        notificationCall = nil
         if route == .chat {
             returnToChat()
         } else {
@@ -973,6 +982,9 @@ final class AppModel {
     }
 
     func returnToChat() {
+        notificationSavedCard = nil
+        notificationActivity = nil
+        notificationCall = nil
         presentedRoute = nil
     }
 
@@ -1010,6 +1022,51 @@ final class AppModel {
                 continue
             }
             if destination.messageID != nil { notificationMessageFocus = nil }
+            if let target = destination.callCheckin {
+                notificationCall = target
+                presentedRoute = .activity
+                continue
+            }
+            if let taskID = destination.activityTaskID {
+                let connection = connectionVersion
+                do {
+                    let status = try await client.activityStatus(id: taskID)
+                    guard version == notificationNavigationVersion,
+                          connectionIsCurrent(client, version: connection),
+                          self.bootstrap?.identity.id == bootstrap.identity.id else { continue }
+                    guard status.id.lowercased() == taskID else { throw APIError.invalidResponse }
+                    notificationCall = nil
+                    notificationActivity = status
+                    clearRecoveredError(from: .notification)
+                    presentedRoute = .activity
+                } catch {
+                    guard version == notificationNavigationVersion,
+                          connectionIsCurrent(client, version: connection),
+                          !isRequestCancellation(error) else { continue }
+                    errorMessage = "This notification’s task is no longer available."
+                    errorSource = .notification
+                }
+                continue
+            }
+            if let cardID = destination.savedCardID {
+                let connection = connectionVersion
+                func isCurrent() -> Bool {
+                    version == notificationNavigationVersion && connectionIsCurrent(client, version: connection)
+                        && self.bootstrap?.identity.id == bootstrap.identity.id
+                }
+                do {
+                    let card = try await client.savedNotificationCard(id: cardID)
+                    guard isCurrent() else { continue }
+                    notificationSavedCard = card
+                    clearRecoveredError(from: .notification)
+                    presentedRoute = .cards
+                } catch {
+                    guard isCurrent(), !isRequestCancellation(error) else { continue }
+                    errorMessage = "This notification’s card is no longer available."
+                    errorSource = .notification
+                }
+                continue
+            }
             guard destination.route == .chat else {
                 present(destination.route)
                 continue
@@ -1017,20 +1074,24 @@ final class AppModel {
             // Route-only notifications from older servers belong to the main
             // conversation, not whichever side chat happened to be selected.
             let target = destination.conversationID ?? bootstrap.conversation.conversation.id
-            var recordedMailResolution = false
+            var savedMailReceipt: (title: String, message: String)?
             do {
                 if let expectedVersion = destination.mailResolutionVersion,
                    let agentID = destination.agentID, let messageID = destination.messageID {
-                    try await client.resolvePulseMailObligation(
+                    let wakeAt = try await client.decidePulseMailObligation(
                         agentID: agentID,
                         conversationID: target,
                         messageID: messageID,
-                        expectedVersion: expectedVersion
+                        expectedVersion: expectedVersion, snooze: destination.snoozeMail
                     )
                     guard version == notificationNavigationVersion,
                           self.client?.configuration == client.configuration,
                           self.bootstrap?.identity.id == bootstrap.identity.id else { continue }
-                    recordedMailResolution = true
+                    if let wakeAt, let date = ISO8601DateFormatter.assistant.date(from: wakeAt) {
+                        savedMailReceipt = ("Obligation snoozed", "Snoozed until \(date.formatted(date: .abbreviated, time: .shortened)).")
+                    } else {
+                        savedMailReceipt = ("Resolution recorded", "The resolution for this notification was recorded.")
+                    }
                 }
                 let conversation = try await client.conversation(
                     id: target,
@@ -1065,7 +1126,7 @@ final class AppModel {
                 dismissHiddenMessageUndo()
                 setActiveConversation(conversation)
                 returnToChat()
-                if recordedMailResolution { showMailResolutionReceipt = true }
+                if let savedMailReceipt { mailNotificationReceipt = savedMailReceipt }
                 if let notificationMessage {
                     clearRecoveredError(from: .notification)
                     if conversation.notificationMessageOutsideWindow == true {
@@ -1088,14 +1149,16 @@ final class AppModel {
                 // A failed card-targeted read keeps the current view. It must
                 // not present an unrelated card as the result of the tap.
                 if destination.messageID != nil {
-                    if destination.mailResolutionVersion != nil && !recordedMailResolution {
-                        errorMessage = "Couldn’t confirm that the mail obligation was resolved."
+                    if destination.mailResolutionVersion != nil && savedMailReceipt == nil {
+                        errorMessage = destination.snoozeMail
+                            ? "Couldn’t confirm that the mail obligation was snoozed."
+                            : "Couldn’t confirm that the mail obligation was resolved."
                     } else if case APIError.server(status: 404, message: _) = error, destination.commitmentOccurrence != nil {
                         errorMessage = "This commitment reminder is no longer available."
                     } else if case APIError.server(status: 404, message: _) = error, destination.shipmentCardID != nil {
                         errorMessage = "This notification’s card is no longer available."
                     } else {
-                        if recordedMailResolution { showMailResolutionReceipt = true }
+                        if let savedMailReceipt { mailNotificationReceipt = savedMailReceipt }
                         errorMessage = "Couldn’t open that notification’s card."
                     }
                     errorSource = .notification
@@ -1193,7 +1256,11 @@ final class AppModel {
                           let id = data["id"]?.string else { return false }
                     return id.hasPrefix("reminder-fired:") && data["title"]?.string?.isEmpty == false
                 }
-        case .topicWatch:
+        case .answerReady:
+            return view.notificationMessageId == message.id && message.role == .assistant && !message.parts.isEmpty
+        case .forwardedMail:
+            return view.notificationMessageId == message.id && message.role == .user && !message.textBubbles.isEmpty
+        case .topicWatch, .missionReport, .applicationNotice, .graphCuriosity:
             return view.notificationMessageId == message.id && message.role == .assistant &&
                 !message.textBubbles.isEmpty
         case .pulseReview:

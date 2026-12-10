@@ -33,6 +33,7 @@ import {
   isPulseReviewNotificationCard,
   isSavedNotificationMessageId,
   isSavedNotificationMessageKind,
+  matchesSavedNoticeText,
   PULSE_MAIL_RESOLUTION_PART,
   parseBirthdayGiftReference,
   parseGiftThankYouReference,
@@ -1115,16 +1116,39 @@ async function readSavedNotificationMessage(
     return;
   const [row] =
     (await persistence.listMessagesByIds(agentId, conversationId, [target.messageId])) ?? [];
-  if (
-    row?.id !== target.messageId ||
-    row.conversationId !== conversationId ||
-    row.role !== 'assistant' ||
-    row.origin !== 'assistant'
-  )
-    return;
+  if (row?.id !== target.messageId || row.conversationId !== conversationId) return;
+  if (target.kind === 'forwarded-mail') {
+    return row.role === 'user' && row.channelMessageId?.startsWith('gmail:') && row.text.trim()
+      ? row
+      : undefined;
+  }
+  if (row.role !== 'assistant' || row.origin !== 'assistant') return;
+  if (target.kind === 'graph-curiosity') {
+    return persistedParts(row).some((part) => {
+      const marker = part as { type?: unknown; data?: { id?: unknown } } | null;
+      return marker?.type === 'data-curiosity-notice' && marker.data?.id === row.id;
+    })
+      ? row
+      : undefined;
+  }
   if (target.kind === 'topic-watch') {
     const text = watchDashboardMessageText(row.channelMessageId, row.parts);
     return text !== null && text === row.text ? row : undefined;
+  }
+  if (target.kind === 'answer-ready') {
+    return row.taskId && row.channelMessageId === `task-final:${row.taskId}` && row.text.trim()
+      ? row
+      : undefined;
+  }
+  if (target.kind === 'mission-report' || target.kind === 'application-notice') {
+    const key = row.channelMessageId;
+    if (typeof key !== 'string' || !matchesSavedNoticeText(row.parts, row.text)) return;
+    const matches =
+      target.kind === 'mission-report'
+        ? Boolean(row.taskId && key.startsWith(`mission:${row.taskId}:`))
+        : key.startsWith('application-watch-expired:') ||
+          Boolean(row.taskId && key.startsWith(`application-confirmation-notice:${row.taskId}:`));
+    return matches ? row : undefined;
   }
   return hasSavedNotificationCard(row, target.kind) ? row : undefined;
 }

@@ -606,7 +606,16 @@ describe.each([
         expect(saved.messages.join(' ')).toContain('2:08 PM MST');
         expect(saved.messages.join(' ')).toContain('3:40 PM CST');
         expect(saved.messages.join(' ')).toContain('10-minute buffer');
-        expect(notify).toHaveBeenCalledTimes(1);
+        expect(notify).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            savedMessageTarget: expect.objectContaining({
+              kind: 'pulse-review',
+              agentId,
+              conversationId: expect.any(String),
+              messageId: expect.any(String),
+            }),
+          }),
+        );
         expect(transport).not.toHaveBeenCalled();
         expect(await state.readOutbox()).toMatchObject([
           { status: 'skipped', attempts: 1, result: { reason: 'quiet-hours' } },

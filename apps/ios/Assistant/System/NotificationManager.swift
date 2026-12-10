@@ -16,6 +16,11 @@ enum SavedNotificationMessageKind: String, Sendable {
     case reminder
     case topicWatch = "topic-watch"
     case pulseReview = "pulse-review"
+    case missionReport = "mission-report"
+    case applicationNotice = "application-notice"
+    case answerReady = "answer-ready"
+    case graphCuriosity = "graph-curiosity"
+    case forwardedMail = "forwarded-mail"
 }
 
 struct ShipmentNotificationTarget: Equatable, Sendable {
@@ -49,6 +54,12 @@ struct ShipmentNotificationChoice: Equatable, Sendable {
     }
 }
 
+struct CallCheckinNotificationTarget: Equatable, Sendable {
+    let callID: String
+    let checkinID: String
+    let revision: Int
+}
+
 struct AssistantNotificationDestination: Equatable, Sendable {
     let route: AssistantRoute
     let agentID: String?
@@ -58,15 +69,20 @@ struct AssistantNotificationDestination: Equatable, Sendable {
     let commitmentDecision: CommitmentReminderDecision?
     let messageKind: SavedNotificationMessageKind?
 
+    let savedCardID: String?
+    let activityTaskID: String?
+    let callCheckin: CallCheckinNotificationTarget?
     let mailResolutionVersion: Int?
+    let snoozeMail: Bool
 
     let shipmentChoice: ShipmentNotificationChoice?
     let shipmentCardID: String?
 
-    init?(userInfo: [AnyHashable: Any], commitmentAction: CommitmentReminderDecision.Action? = nil, resolveMail: Bool = false,
+    init?(userInfo: [AnyHashable: Any], commitmentAction: CommitmentReminderDecision.Action? = nil, resolveMail: Bool = false, snoozeMail: Bool = false,
           shipmentChoice: ShipmentNotificationChoice? = nil, shipmentOpen: ShipmentNotificationTarget? = nil) {
         guard let rawRoute = userInfo["route"] as? String,
               let route = AssistantRoute(rawValue: rawRoute) else { return nil }
+        self.snoozeMail = snoozeMail
         self.route = route == .settings && userInfo["section"] as? String == "noticing" ? .noticing : route
         if let value = userInfo["agentId"] {
             guard let owner = value as? String, !owner.isEmpty, owner.count <= 128 else { return nil }
@@ -75,6 +91,31 @@ struct AssistantNotificationDestination: Equatable, Sendable {
             agentID = nil
         }
         conversationID = Self.uuid(userInfo["conversationId"])
+        if userInfo["callId"] != nil || userInfo["checkinId"] != nil || userInfo["checkinRevision"] != nil {
+            guard route == .activity, agentID != nil, userInfo["activityTaskId"] == nil,
+                  let callID = Self.uuid(userInfo["callId"]),
+                  let checkin = userInfo["checkinId"] as? String, !checkin.isEmpty, checkin.count <= 128,
+                  let rawRevision = userInfo["checkinRevision"] as? String,
+                  let revision = Int(rawRevision), revision > 0 else { return nil }
+            callCheckin = CallCheckinNotificationTarget(callID: callID, checkinID: checkin, revision: revision)
+        } else {
+            callCheckin = nil
+        }
+        if let value = userInfo["activityTaskId"] {
+            guard route == .activity, agentID != nil, userInfo["messageId"] == nil,
+                  let id = Self.uuid(value) else { return nil }
+            activityTaskID = id
+        } else {
+            activityTaskID = nil
+        }
+        if let value = userInfo["savedCardId"] {
+            guard route == .cards, agentID != nil, userInfo["messageId"] == nil,
+                  userInfo["messageKind"] == nil, userInfo["commitmentId"] == nil,
+                  let id = Self.uuid(value) else { return nil }
+            savedCardID = id
+        } else {
+            savedCardID = nil
+        }
         if let value = userInfo["messageKind"] {
             guard let rawKind = value as? String,
                   let kind = SavedNotificationMessageKind(rawValue: rawKind) else { return nil }
@@ -88,7 +129,7 @@ struct AssistantNotificationDestination: Equatable, Sendable {
             guard route == .chat, agentID != nil, conversationID != nil,
                   messageKind == nil, userInfo["messageId"] == nil,
                   userInfo["commitmentMessageId"] == nil, userInfo["commitmentId"] == nil,
-                  userInfo["commitmentDueAt"] == nil, !resolveMail, commitmentAction == nil else { return nil }
+                  userInfo["commitmentDueAt"] == nil, !resolveMail, !snoozeMail, commitmentAction == nil else { return nil }
             commitmentOccurrence = nil
             commitmentDecision = nil
             mailResolutionVersion = nil
@@ -136,7 +177,7 @@ struct AssistantNotificationDestination: Equatable, Sendable {
             guard messageKind == nil else { return nil }
             messageID = nil
         }
-        if resolveMail {
+        if resolveMail || snoozeMail {
             guard messageKind == nil, messageID != nil, let agentID, Self.uuid(agentID) == agentID,
                   let value = userInfo["mailResolutionVersion"] as? String,
                   let version = Int(value), (1...2_147_483_646).contains(version) else { return nil }
@@ -197,6 +238,9 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     nonisolated static let resolveCommitmentAction = "ASSISTANT_COMMITMENT_RESOLVE"
     nonisolated static let mailObligationCategory = "ASSISTANT_MAIL_OBLIGATION"
     nonisolated static let resolveMailAction = "ASSISTANT_RESOLVE_MAIL_OBLIGATION"
+    nonisolated static let snoozeMailAction = "ASSISTANT_SNOOZE_MAIL_OBLIGATION"
+    nonisolated static let approvalReviewCategory = "ASSISTANT_APPROVAL_REVIEW"
+    nonisolated static let reviewApprovalsAction = "ASSISTANT_REVIEW_APPROVALS"
     nonisolated static let shipmentCategory = "ASSISTANT_SHIPMENT"
     nonisolated static let shipmentSnoozeAction = "ASSISTANT_SHIPMENT_SNOOZE"
     nonisolated static let shipmentDoneAction = "ASSISTANT_SHIPMENT_DONE"
@@ -383,7 +427,7 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     nonisolated static func foregroundPresentationOptions(
         for category: String
     ) -> UNNotificationPresentationOptions {
-        category == attentionCategory ? [.banner, .sound] : []
+        category == attentionCategory || category == approvalReviewCategory ? [.banner, .sound] : []
     }
 
     nonisolated func userNotificationCenter(
@@ -428,9 +472,19 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
                   destination.messageKind == .pulseReview else { return nil }
             return destination
         }
-        if actionIdentifier == resolveMailAction {
+        if category == approvalReviewCategory || actionIdentifier == reviewApprovalsAction {
+            guard category == approvalReviewCategory,
+                  actionIdentifier == reviewApprovalsAction || actionIdentifier == UNNotificationDefaultActionIdentifier,
+                  let destination = AssistantNotificationDestination(userInfo: userInfo),
+                  destination.route == .approvals, destination.agentID != nil else { return nil }
+            return destination
+        }
+        if actionIdentifier == resolveMailAction || actionIdentifier == snoozeMailAction {
             guard category == mailObligationCategory else { return nil }
-            return AssistantNotificationDestination(userInfo: userInfo, resolveMail: true)
+            return AssistantNotificationDestination(
+                userInfo: userInfo, resolveMail: actionIdentifier == resolveMailAction,
+                snoozeMail: actionIdentifier == snoozeMailAction
+            )
         }
         if category == mailObligationCategory && actionIdentifier != UNNotificationDefaultActionIdentifier { return nil }
         if actionIdentifier == snoozeCommitmentAction {
@@ -461,7 +515,7 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         approvalID: String?
     ) async {
         guard let destination else { return }
-        if actionIdentifier == Self.resolveMailAction {
+        if actionIdentifier == Self.resolveMailAction || actionIdentifier == Self.snoozeMailAction {
             guard destination.mailResolutionVersion != nil else { return }
             pendingDestination = destination
             return
@@ -469,6 +523,9 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         if actionIdentifier == Self.reviewPulseAction {
             pendingDestination = destination
             return
+        }
+        if destination.savedCardID != nil || destination.activityTaskID != nil || destination.callCheckin != nil {
+            guard actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
         }
         if destination.messageID != nil, destination.commitmentDecision == nil,
            actionIdentifier != UNNotificationDefaultActionIdentifier {
@@ -527,7 +584,20 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         let reviewPulseCard = UNNotificationAction(
             identifier: Self.reviewPulseAction, title: "Review card", options: [.authenticationRequired, .foreground]
         )
+        let snoozeMail = UNNotificationAction(
+            identifier: Self.snoozeMailAction, title: "Snooze for 1 day", options: [.authenticationRequired, .foreground]
+        )
+        let reviewApprovals = UNNotificationAction(
+            identifier: Self.reviewApprovalsAction, title: "Review approvals", options: [.authenticationRequired, .foreground]
+        )
         center.setNotificationCategories([
+            UNNotificationCategory(
+                identifier: Self.approvalReviewCategory,
+                actions: [reviewApprovals],
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: "Decision ready",
+                options: []
+            ),
             UNNotificationCategory(
                 identifier: Self.pulseReviewCategory,
                 actions: [reviewPulseCard],
@@ -551,7 +621,7 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
             ),
             UNNotificationCategory(
                 identifier: Self.mailObligationCategory,
-                actions: [resolveMail],
+                actions: [snoozeMail, resolveMail],
                 intentIdentifiers: [],
                 hiddenPreviewsBodyPlaceholder: "Mail obligation",
                 options: []

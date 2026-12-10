@@ -32,7 +32,7 @@ function payloadRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
-async function readTopicWatchTarget(
+async function readWatchTarget(
   deps: WatchFireDeps,
   dashboard: WatchFireEffect,
 ): Promise<SavedMessageNotificationTarget | null> {
@@ -93,8 +93,7 @@ async function deliverEffect(
       text: payload.text,
       channelMessageId: payload.channelMessageId,
     });
-    const target =
-      payload.exactDashboard === true ? await readTopicWatchTarget(deps, effect) : null;
+    const target = payload.exactDashboard === true ? await readWatchTarget(deps, effect) : null;
     const status = payload.exactDashboard === true && !target ? 'skipped' : 'delivered';
     await deps.watches.finishFireEffect({
       agentId: effect.agentId,
@@ -256,10 +255,10 @@ export async function drainWatchFireEffects(
       return;
     attempted.add(effect.id);
 
-    const exactTopic =
+    const exactWatch =
       effect.kind === 'owner_notification' && payloadRecord(effect.payload).exactDashboard === true;
     let savedMessageTarget: SavedMessageNotificationTarget | null = null;
-    if (exactTopic) {
+    if (exactWatch) {
       try {
         const readDashboard = async () =>
           (await deps.watches.fireEffectsForFire(agentId, effect.fireId)).find(
@@ -277,17 +276,17 @@ export async function drainWatchFireEffects(
           dashboard?.status === 'delivered' &&
           payloadRecord(dashboard.payload).text === payloadRecord(effect.payload).text
         ) {
-          savedMessageTarget = await readTopicWatchTarget(deps, dashboard);
+          savedMessageTarget = await readWatchTarget(deps, dashboard);
         }
       } catch (error) {
         // No provider call can be uncertain while the phone effect is unclaimed.
-        console.error('Unable to recover the topic watch dashboard message', error);
+        console.error('Unable to recover the watch dashboard message', error);
         result.failed += 1;
         return;
       }
     }
 
-    if (exactTopic && !savedMessageTarget) {
+    if (exactWatch && !savedMessageTarget) {
       await deps.watches.skipUnavailableTopicWatchNotification({
         agentId,
         effectId: effect.id,
@@ -306,7 +305,7 @@ export async function drainWatchFireEffects(
       const status = await deliverEffect(deps, effect, savedMessageTarget ?? undefined);
       if (status === 'unknown') result.unknown += 1;
       else if (status === 'failed') result.failed += 1;
-      else if (!exactTopic || status === 'delivered') result.delivered += 1;
+      else if (!exactWatch || status === 'delivered') result.delivered += 1;
     } catch (error) {
       if (effect.kind === 'owner_notification') {
         // The request threw before a typed receipt was available.

@@ -958,9 +958,9 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         return try await perform(makeRequest(url: url), as: ConversationView.self)
     }
 
-    func resolvePulseMailObligation(agentID: String, conversationID: String, messageID: String, expectedVersion: Int) async throws {
+    func decidePulseMailObligation(agentID: String, conversationID: String, messageID: String, expectedVersion: Int, snooze: Bool) async throws -> String? {
         struct ResolutionBody: Encodable {
-            let decision = "resolve-notification"
+            let decision: String
             let agentId: String
             let conversationId: String
             let messageId: String
@@ -969,17 +969,21 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         struct ResolutionReceipt: Decodable {
             let status: String
             let version: Int
+            let snoozedUntil: String?
         }
         var request = makeRequest(url: configuration.baseURL.appending(path: "api/mobile/v1/email-obligations"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.httpBody = try JSONEncoder().encode(ResolutionBody(
+            decision: snooze ? "snooze-notification" : "resolve-notification",
             agentId: agentID, conversationId: conversationID, messageId: messageID, expectedVersion: expectedVersion
         ))
         let receipt = try await perform(request, as: ResolutionReceipt.self)
-        guard receipt.status == "resolved", receipt.version == expectedVersion + 1 else {
+        guard receipt.status == (snooze ? "snoozed" : "resolved"), receipt.version == expectedVersion + 1,
+              !snooze || receipt.snoozedUntil != nil else {
             throw APIError.invalidResponse
         }
+        return receipt.snoozedUntil
     }
 
     func savedSecurityCard(conversationId: String, messageId: String, cardId: String,
@@ -1135,6 +1139,16 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
 
     func cards() async throws -> SavedCardsResponse {
         try await get("api/mobile/v1/cards")
+    }
+
+    func savedNotificationCard(id: String) async throws -> SavedCardRecord {
+        let url = configuration.baseURL.appending(path: "api/mobile/v1/cards").appending(queryItems: [
+            URLQueryItem(name: "cardId", value: id),
+        ])
+        let response = try await perform(makeRequest(url: url), as: SavedCardsResponse.self)
+        guard response.cards.count == 1, let card = response.cards.first,
+              card.id.lowercased() == id, card.status == "active" else { throw APIError.invalidResponse }
+        return card
     }
 
     func refreshCard(

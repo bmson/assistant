@@ -11,7 +11,8 @@ import type { InvitationEmailReplyAnchor } from './invitation-reminder.js';
 import type { InvitationRsvpScope } from './invitation-rsvp.js';
 import type { InvitationResponseCheckpoint, InvitationSignal } from './invitation-signal.js';
 import type {
-  PulseMailResolutionReceipt,
+  PulseMailNotificationDecision,
+  PulseMailNotificationReceipt,
   PulseMailResolutionTarget,
 } from './pulse-mail-resolution.js';
 import type { Records } from './records.js';
@@ -780,7 +781,8 @@ export interface EmailSyncRepository {
   resolvePulseMailObligation(
     input: PulseMailResolutionTarget,
     now: Date,
-  ): Promise<PulseMailResolutionReceipt | null>;
+    decision?: PulseMailNotificationDecision,
+  ): Promise<PulseMailNotificationReceipt | null>;
   /** Current occurrence token used to fence accepted mail-derived calendar tasks. */
   isBookingOccurrenceCurrent(input: {
     agentId: string;
