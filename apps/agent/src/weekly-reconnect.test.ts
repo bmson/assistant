@@ -1,12 +1,15 @@
+import { randomUUID } from 'node:crypto';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { runDueSchedules } from '@assistant/core';
 import {
   agents,
+  createPostgresProfilePeopleReadRepository,
   createPostgresRelationshipCadenceRepository,
   createPostgresScheduleRepository,
   type Db,
   notificationOutbox,
   notificationPrefs,
+  postgresContactFieldImport,
   proactivePings,
   schedules,
   tasks,
@@ -14,9 +17,12 @@ import {
 import {
   createFirestoreRelationshipCadenceRepository,
   decodeRecord,
+  FirestoreProfilePeopleCommandRepository,
+  FirestoreProfilePeopleReadRepository,
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
 import {
+  type ContactFieldImport,
   type Records,
   readWeeklyReconnectState,
   WEEKLY_RECONNECT_SCHEDULE,
@@ -230,12 +236,50 @@ for (const driver of ['postgres', 'firestore'] as const) {
             snoozeAt,
           ),
         ).toMatchObject({ ok: true });
-        await fixture.admitMail(unknown, new Date(+later - 50 * day));
+        const selected = store
+          ? await new FirestoreProfilePeopleReadRepository(store, agentId).getContact(unknown.id)
+          : await createPostgresProfilePeopleReadRepository(db as Db, agentId).getContact(
+              unknown.id,
+            );
+        if (!selected) throw new Error('Missing fictional selected person');
+        const importNumber: ContactFieldImport = {
+          kind: 'phone',
+          contactId: unknown.id,
+          operationId: randomUUID(),
+          selection: { value: '+12025550110', expectedContactRevision: selected.identityRevision },
+        };
+        const imported = store
+          ? await new FirestoreProfilePeopleCommandRepository(store, agentId).importContactField(
+              importNumber,
+            )
+          : await postgresContactFieldImport(db as Db, agentId, importNumber);
+        expect(imported.outcome).toBe('saved');
+        const view = (await repository.getPersonSettings(unknown.id, later))?.textReceipt;
+        const phone = view?.report?.numbers[0];
+        if (!view || !phone) throw new Error('Missing text exchange review');
+        expect(
+          await repository.decideTextReceipt(
+            unknown.id,
+            {
+              action: 'report',
+              binding: phone.binding,
+              localTime: '2026-01-23T12:00',
+              timeZone: zone,
+              revision: view.revision,
+            },
+            later,
+          ),
+        ).toBe(view.revision + 1);
         await fixture.admitMail(third, new Date(+later - 40 * day));
         const nextTask = await taskFor(later);
         expect(await run(nextTask, later)).toMatchObject({ summary: 'Weekly reconnect saved' });
-        expect((await read()).batch?.suggestions.map(({ personId }) => personId)).toEqual([
-          unknown.id,
+        expect((await read()).batch?.suggestions).toMatchObject([
+          {
+            personId: unknown.id,
+            sourceKind: 'message',
+            ownerReported: true,
+            occurredAt: '2026-01-23T20:00:00.000Z',
+          },
         ]);
         expect((await read()).never).toEqual([never.id, third.id]);
         expect(

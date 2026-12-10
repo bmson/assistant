@@ -127,7 +127,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | C5  | Rebuild occasions                                                      | 1     | M    | C4         | in progress (family date review merged, owner check open)                    |
 | C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | Selected household school sources and attribution in Settings                |
 | C7  | Time-off and coverage model                                            | 2     | M    | C6         | Saved school care plans and Sunday coverage gaps                             |
-| C8  | Relationship cadence                                                   | 4     | M    | C4         | in review (People opt-in, encounter and text receipt review)                 |
+| C8  | Relationship cadence                                                   | 4     | M    | C4         | in review (mail, confirmed meetings, owner-reported texts)                   |
 | D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1, C2     | Ordinary morning brief carries eligible 48-hour RSVP reminders               |
 | D2  | 14-day change detection and change digest                              | 3     | M    | D1         | [local preview](d2-calendar-change-digest.md)                                |
 | D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | in review (ordinary briefing and approved handoff)                           |

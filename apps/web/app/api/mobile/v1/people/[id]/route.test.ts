@@ -292,7 +292,7 @@ describe.skipIf(!localEmulator)('Firestore mobile person card with PostgreSQL of
       group: 'family',
       location: 'Reykjavík',
       factCount: 4,
-      lastContact: expect.any(String),
+      lastContact: null,
       birthday: expect.stringContaining('turns'),
       reminder: { headline: expect.stringContaining('birthday is today') },
       eventsAreRecent: true,
