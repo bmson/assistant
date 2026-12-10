@@ -2504,12 +2504,14 @@ async function composeBriefing(
               type: 'attention' as const,
               title: 'RSVP reminders',
               items: invitationReminders.map(
-                ({ title, deadline, providerMessageId, emailReply }) => ({
+                ({ title, deadline, providerMessageId, emailReply, providerRsvp }) => ({
                   title,
                   detail: 'RSVP requested · no confirmed response on record',
                   ...(emailReply ? { invitationEmailReply: emailReply } : {}),
+                  ...(providerRsvp ? { invitationProviderRsvp: providerRsvp } : {}),
                   ...(deadline ? { meta: `Reply by ${deadline}` } : {}),
                   source: {
+                    label: 'Review invitation',
                     href: `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(providerMessageId)}`,
                   },
                 }),

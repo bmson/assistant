@@ -20,6 +20,7 @@ export interface InvitationReminder {
   deadline: string | null;
   eventDate: string | null;
   emailReply?: InvitationEmailReplyAnchor;
+  providerRsvp?: InvitationEmailReplyAnchor & { providerRsvpURL: string };
 }
 
 export interface InvitationEmailReplyAnchor {
@@ -43,7 +44,25 @@ export function invitationExplicitlyRequestsEmailReply(
   );
 }
 
-export function withInvitationEmailReply(
+/** Admit only a sender-authored instruction pointing at a provider event view. */
+export function invitationProviderRsvpURL(
+  text: string,
+  provenance: Records['emailIngest']['emailContentProvenance'],
+): string | undefined {
+  if (!provenance) return;
+  const links = new Set(
+    completeSenderLines(text, provenance).flatMap((line) => {
+      const match =
+        /^Please RSVP at (https:\/\/calendar\.google\.com\/calendar\/event\?eid=[A-Za-z0-9_-]{8,512})\.?$/u.exec(
+          line,
+        );
+      return match?.[1] ? [match[1]] : [];
+    }),
+  );
+  return links.size === 1 ? [...links][0] : undefined;
+}
+
+export function withInvitationResponseChannel(
   reminder: InvitationReminder,
   signal: InvitationSignal,
   source: Records['emailIngest'],
@@ -51,18 +70,20 @@ export function withInvitationEmailReply(
 ): InvitationReminder {
   if (
     source.admittedSourceKind !== 'message' ||
-    !invitationExplicitlyRequestsEmailReply(text, source.emailContentProvenance)
+    !reminder.momentKey.startsWith('rsvp-pending:first:')
   )
     return reminder;
-  return {
-    ...reminder,
-    emailReply: {
-      signalId: reminder.signalId,
-      momentKey: reminder.momentKey,
-      providerMessageId: reminder.providerMessageId,
-      threadId: signal.threadId,
-    },
+  const anchor = {
+    signalId: reminder.signalId,
+    momentKey: reminder.momentKey,
+    providerMessageId: reminder.providerMessageId,
+    threadId: signal.threadId,
   };
+  if (invitationExplicitlyRequestsEmailReply(text, source.emailContentProvenance))
+    return { ...reminder, emailReply: anchor };
+  const providerRsvpURL = invitationProviderRsvpURL(text, source.emailContentProvenance);
+  if (providerRsvpURL) return { ...reminder, providerRsvp: { ...anchor, providerRsvpURL } };
+  return reminder;
 }
 
 function hash(fields: string[]): string {

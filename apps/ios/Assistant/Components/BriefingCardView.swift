@@ -791,18 +791,24 @@ private struct InvitationRsvpRow: View {
         case "declined": "Declined"
         case "sent": "Reply submitted. Invitation status is unconfirmed."
         case "unconfirmed": "Reply status could not be confirmed."
-        case "unavailable": "This invitation is no longer available."
+        case "unavailable": "An RSVP action is unavailable. You can review the invitation."
         default: nil
         }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
+            if status?.status == "provider_available", let raw = status?.providerRsvpURL,
+               raw.range(of: #"^https://calendar\.google\.com/calendar/event\?eid=[A-Za-z0-9_-]{8,512}$"#, options: .regularExpression) != nil,
+               let url = URL(string: raw) {
+                Link("Open RSVP in Google Calendar", destination: url)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+            }
             if status?.status == "available" {
                 Button("Review RSVP") { showingChoices = true }
                     .frame(minWidth: 44, minHeight: 44)
             }
-            if let status, status.status != "available" {
+            if let status, !["available", "provider_available"].contains(status.status) {
                 Text("From \(status.mailbox) to \(status.organizer) · Gmail thread \(status.threadId)")
                 if let choice = status.choice { Text("Choice · \(choice)") }
                 if let approval = status.approval {

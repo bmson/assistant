@@ -654,7 +654,9 @@ function BriefingWeather({ section }: { section: Raw }) {
 }
 
 function sourceMailLabel(value: unknown): string {
-  return value === 'Open bill email' || value === 'Open booking email'
+  return value === 'Open bill email' ||
+    value === 'Open booking email' ||
+    value === 'Review invitation'
     ? value
     : 'Open source message';
 }
@@ -699,11 +701,15 @@ function BriefingList({
                 {sourceMessageLink(item.source, sourceMailLabel(rec(item.source)?.label))}
                 {conversationId &&
                 messageId &&
-                /^[a-f0-9]{64}$/.test(str(rec(item.invitationEmailReply)?.signalId)) ? (
+                /^[a-f0-9]{64}$/.test(
+                  str(rec(item.invitationEmailReply ?? item.invitationProviderRsvp)?.signalId),
+                ) ? (
                   <InvitationRsvp
                     conversationId={conversationId}
                     messageId={messageId}
-                    signalId={str(rec(item.invitationEmailReply)?.signalId)}
+                    signalId={str(
+                      rec(item.invitationEmailReply ?? item.invitationProviderRsvp)?.signalId,
+                    )}
                   />
                 ) : null}
               </span>

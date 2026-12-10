@@ -2587,9 +2587,15 @@ export async function savedInvitationRsvp(
   const owner = firestore
     ? config.FIRESTORE_AGENT_ID
     : await assertPostgresInstallationOwner(getDb());
+  const emailAuthorized = Boolean(
+    config.ASSISTANT_MODULES?.includes('google') &&
+      config.GOOGLE_OAUTH_CLIENT_ID &&
+      config.GOOGLE_OAUTH_CLIENT_SECRET &&
+      config.BOT_GOOGLE_REFRESH_TOKEN,
+  );
   return choice
-    ? requestInvitationRsvp(ports, owner, { scope, choice }, new Date())
-    : readInvitationRsvp(ports, owner, scope);
+    ? requestInvitationRsvp(ports, owner, { scope, choice }, new Date(), emailAuthorized)
+    : readInvitationRsvp(ports, owner, scope, emailAuthorized);
 }
 
 export function getChatApplication() {

@@ -7,6 +7,7 @@ type RsvpStatus = {
   mailbox: string;
   organizer: string;
   threadId: string;
+  providerRsvpURL?: string;
   choice?: 'accepted' | 'declined';
   approval?: { id: string; shortCode: string; status: string } | null;
   receipt?: { messageId: string; threadId: string } | null;
@@ -19,7 +20,7 @@ const statusText: Record<string, string> = {
   accepted: 'Accepted',
   declined: 'Declined',
   sent: 'Reply submitted. Invitation status is unconfirmed.',
-  unavailable: 'This invitation is no longer available.',
+  unavailable: 'An RSVP action is unavailable. You can review the invitation.',
   unconfirmed: 'Reply status could not be confirmed.',
 };
 
@@ -95,6 +96,15 @@ export function InvitationRsvp({
   }
 
   if (!state) return null;
+  if (state.status === 'provider_available') {
+    const href = state.providerRsvpURL;
+    return href &&
+      /^https:\/\/calendar\.google\.com\/calendar\/event\?eid=[A-Za-z0-9_-]{8,512}$/.test(href) ? (
+      <a className="mt-2 block text-xs text-accent" href={href} target="_blank" rel="noreferrer">
+        Open RSVP in Google Calendar
+      </a>
+    ) : null;
+  }
   return (
     <span className="mt-2 block text-xs text-muted" aria-live="polite">
       {state.status === 'available' && !open ? (

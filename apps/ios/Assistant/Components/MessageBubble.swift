@@ -1706,9 +1706,10 @@ enum MessageResponseCard: Identifiable {
                                 options: .regularExpression
                             ) != nil ? URL(string: href) : nil
                             let label = item["source"]?.objectValue?["label"]?.string ?? ""
-                            let sourceLabel = ["Open bill email", "Open booking email"].contains(label)
+                            let sourceLabel = ["Open bill email", "Open booking email", "Review invitation"].contains(label)
                                 ? label : "Open source message"
-                            let signalId = item["invitationEmailReply"]?.objectValue?["signalId"]?.string
+                            let anchor = item["invitationEmailReply"] ?? item["invitationProviderRsvp"]
+                            let signalId = anchor?.objectValue?["signalId"]?.string
                             return ListItem(
                                 title: text(item, "title"), detail: text(item, "detail"), meta: text(item, "meta"),
                                 sourceURL: sourceURL,

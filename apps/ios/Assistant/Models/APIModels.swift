@@ -4666,6 +4666,7 @@ struct InvitationRsvpReadback: Decodable, Sendable {
     let mailbox: String
     let organizer: String
     let threadId: String
+    let providerRsvpURL: String?
     let choice: String?
     let approval: Approval?
     let receipt: Receipt?

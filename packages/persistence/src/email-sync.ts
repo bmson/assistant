@@ -530,7 +530,10 @@ export interface EmailSyncRepository {
   readInvitationRsvpDelivery?(
     agentId: string,
     scope: InvitationRsvpScope,
-  ): Promise<InvitationEmailReplyAnchor | null>;
+  ): Promise<
+    | (InvitationEmailReplyAnchor & { channel: 'email' | 'provider'; providerRsvpURL?: string })
+    | null
+  >;
   /** Find a unique current admitted invitation for the exact owner thread. */
   currentInvitation?(
     agentId: string,
@@ -539,6 +542,7 @@ export interface EmailSyncRepository {
     invitation: InvitationSignal;
     providerMessageId: string;
     emailReplySubject?: string;
+    providerRsvpURL?: string;
     privacyGeneration: string | null;
   } | null>;
   /** Recheck owner, revision and consent under the same fence as ordinary admission. */

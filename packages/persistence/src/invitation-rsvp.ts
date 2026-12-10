@@ -13,6 +13,12 @@ export const invitationRsvpAnchor = z
   })
   .strict();
 
+const providerAnchor = invitationRsvpAnchor.extend({
+  providerRsvpURL: z
+    .string()
+    .regex(/^https:\/\/calendar\.google\.com\/calendar\/event\?eid=[A-Za-z0-9_-]{8,512}$/u),
+});
+
 export const invitationRsvpScope = z
   .object({
     messageId: z
@@ -75,12 +81,20 @@ export function savedInvitationRsvpAnchor(parts: unknown, signalId: string) {
     return part.data.sections.flatMap((section: unknown) => {
       const row = section as {
         type?: unknown;
-        items?: Array<{ invitationEmailReply?: unknown }>;
+        items?: Array<{ invitationEmailReply?: unknown; invitationProviderRsvp?: unknown }>;
       } | null;
       if (row?.type !== 'attention' || !Array.isArray(row.items)) return [];
       return row.items.flatMap((item) => {
-        const parsed = invitationRsvpAnchor.safeParse(item?.invitationEmailReply);
-        return parsed.success && parsed.data.signalId === signalId ? [parsed.data] : [];
+        return (['email', 'provider'] as const).flatMap((channel) => {
+          const raw =
+            channel === 'email' ? item?.invitationEmailReply : item?.invitationProviderRsvp;
+          const parsed = (channel === 'email' ? invitationRsvpAnchor : providerAnchor).safeParse(
+            raw,
+          );
+          return parsed.success && parsed.data.signalId === signalId
+            ? [{ ...parsed.data, channel }]
+            : [];
+        });
       });
     });
   });

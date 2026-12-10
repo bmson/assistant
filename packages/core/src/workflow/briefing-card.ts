@@ -46,8 +46,9 @@ export interface BriefingAgendaItem {
 
 export interface BriefingListItem {
   title: string;
-  source?: { href: string; label?: 'Open booking email' | 'Open bill email' };
+  source?: { href: string; label?: 'Open booking email' | 'Open bill email' | 'Review invitation' };
   invitationEmailReply?: import('@assistant/persistence').InvitationEmailReplyAnchor;
+  invitationProviderRsvp?: import('@assistant/persistence').InvitationReminder['providerRsvp'];
   detail?: string;
   /** A short right-aligned tag: an approval code, a date, a count. */
   meta?: string;

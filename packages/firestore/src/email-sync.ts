@@ -46,6 +46,7 @@ import {
   emailReplyScanCheckpoint,
   encodeEmailReplyScanAfter,
   invitationExplicitlyRequestsEmailReply,
+  invitationProviderRsvpURL,
   invitationProviderSource,
   invitationReminderReceiptId,
   isConfirmedOpenEmailObligation,
@@ -364,11 +365,14 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
       )
         return readback;
       const chat = await tx.get(this.store.doc('conversations', conversationId));
-      return chat.get('agentId') === agentId &&
+      if (chat.get('agentId') !== agentId) return readback;
+      if (
         source.subject &&
         invitationExplicitlyRequestsEmailReply(text, source.emailContentProvenance)
-        ? { ...readback, emailReplySubject: source.subject }
-        : readback;
+      )
+        return { ...readback, emailReplySubject: source.subject };
+      const providerRsvpURL = invitationProviderRsvpURL(text, source.emailContentProvenance);
+      return providerRsvpURL ? { ...readback, providerRsvpURL } : readback;
     });
   }
 
