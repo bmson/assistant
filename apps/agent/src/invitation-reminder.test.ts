@@ -523,6 +523,7 @@ describe('first invitation reminder', () => {
           const invitation = await seed('CLUB-RSVP', {
             received: new Date(+now - 2 * DAY),
             providerMessageId,
+            deadline: '2030-11-29',
           });
           const eventTitle = 'Library workshop setup';
           const calendarReader: BriefingCalendarReader = async () => ({
@@ -593,6 +594,30 @@ describe('first invitation reminder', () => {
           ]);
           expect((await briefing(mixedTask, calendarReader)).outcome).toEqual(mixed.outcome);
           expect(await newReceipts()).toEqual(firstReceipts);
+
+          now = new Date(+DUE + 6 * DAY);
+          vi.setSystemTime(now);
+          expect((await briefing(await makeTask(now))).outcome).toEqual({ kind: 'quiet' });
+          now = new Date(+DUE + 7 * DAY);
+          vi.setSystemTime(now);
+          const deadlineTask = await makeTask(now);
+          const deadlineNotice = await briefing(deadlineTask);
+          const deadlineKey = `rsvp-pending:deadline:${invitation.invitationIdentity}:2030-11-29`;
+          const deadlineReceipt = (await newReceipts()).find(
+            (row) => row.momentKey === deadlineKey,
+          );
+          if (!deadlineReceipt) throw new Error('Missing three-day RSVP receipt');
+          expect(deadlineNotice.outcome).toEqual({
+            kind: 'delivered',
+            messageId: deadlineReceipt.messageId,
+          });
+          expect(deadlineReceipt.messageId).not.toBe(mixed.outcome.messageId);
+          expect(JSON.stringify((await readMessage(deadlineReceipt.messageId))?.parts)).toContain(
+            sourceHref,
+          );
+          expect((await briefing(deadlineTask)).outcome).toEqual(deadlineNotice.outcome);
+          expect((await briefing(await makeTask(now))).outcome).toEqual({ kind: 'quiet' });
+          expect(await newReceipts()).toHaveLength(2);
         } finally {
           vi.useRealTimers();
           if (store) await disposeStore(store);
