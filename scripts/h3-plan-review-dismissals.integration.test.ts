@@ -555,6 +555,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
         taskTemplate: TOMORROW_CHECK_SCHEDULE.taskTemplate,
         enabled: true,
         nextRunAt: now,
+        lastRunAt: null,
+        seedTemplateKey: null,
+        seedTemplateRevision: null,
+        seedDefinition: null,
+        seedReviewRequired: false,
         updatedAt: now,
         createdAt: now,
       };
