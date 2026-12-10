@@ -266,6 +266,26 @@ export async function prospectiveSettingsBrowser({
         ).toEqual(report.top.map(({ key }) => key));
         const body = await article.innerText();
         for (const text of countsOf(report)) expect(body).toContain(text);
+        if (family === 'shipment') {
+          const rows = await article.locator('[data-occurrence-key]').evaluateAll((nodes) =>
+            nodes.map((node) => ({
+              key: node.getAttribute('data-occurrence-key'),
+              deadline: node.querySelector('time')?.getAttribute('datetime'),
+              reason: node.textContent?.split(' · ')[0],
+            })),
+          );
+          expect(rows).toEqual(
+            report.top.map(({ key, deadline }) => ({
+              key,
+              deadline,
+              reason: 'Shipment notice could not be saved',
+            })),
+          );
+          await writeFile(
+            resolve(output, `${driver}-rendered-miss-reasons.json`),
+            JSON.stringify(rows, null, 2),
+          );
+        }
         expect(await article.getByRole('button').count()).toBe(0);
         await article.screenshot({
           path: resolve(output, `${driver}-prospective-improvements.png`),
