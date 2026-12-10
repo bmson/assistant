@@ -1,6 +1,8 @@
 import type { BillEmailEvidence } from './bill-email-evidence.js';
 import type { CalendarAccount } from './calendar-accounts.js';
 import type { CalendarDigestAuthority, CalendarDigestState } from './calendar-change-digest.js';
+import type { CommitmentResolutionReceipt } from './commitment-resolution.js';
+import type { CommitmentSnoozeReceipt } from './commitment-snooze.js';
 import type { DocumentExtractionMetadata } from './document-extraction-metadata.js';
 import type { HomeWeatherSettings } from './home-weather.js';
 import type { HouseholdHandoffRecord } from './household-handoff.js';
@@ -279,6 +281,8 @@ export interface Records {
     /** A manual owner reopen is a new occurrence linked to the closed source row. */
     reopenedFromId: string | null;
     reopenOperationId: string | null;
+    /** Older Firestore commitments predate notification Resolve receipts. */
+    notificationResolveReceipt?: CommitmentResolutionReceipt | null;
     kind: string;
     details: string;
     dueAt: Date | null;
@@ -287,6 +291,11 @@ export interface Records {
     resolution: string | null;
     confidence: string;
     contentHash: string;
+  };
+  commitmentSnoozeReceipts: {
+    commitmentId: string;
+    operationId: string;
+    receipt: CommitmentSnoozeReceipt;
   };
   conversationSegments: {
     id: string;
