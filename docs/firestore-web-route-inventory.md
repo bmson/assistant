@@ -8,7 +8,7 @@
 
 ## G4 local Calendar consent
 
-`GET` and `POST /api/household-calendar-sharing` use the household consent repository in either local store. The Settings preview, agenda, and briefing links all require the owner session. An agenda or briefing link is scoped to the current grant and becomes inert on withdrawal. The independent adult uses an invitation, verified Google sign-in, and a separate browser session. The authenticated B2 mobile Settings response can include the sharing status. The existing Google Calendar callback handles the distinct `g4.` flow. This capability is off by default and unavailable in production.
+`GET` and `POST /api/household-calendar-sharing` use the household consent repository in either local store. The Settings preview, agenda, and briefing links all require the owner session. An agenda or briefing link is scoped to the current grant and becomes inert on withdrawal. The independent adult uses an invitation, verified Google sign-in, and a separate browser session. The authenticated B2 mobile Settings response can include the sharing status. Its sharing-only read (`GET ?sharing=1`) checks stored per-use consent without loading the owner’s roster. The existing Google Calendar callback handles the distinct `g4.` flow. This capability is off by default and unavailable in production.
 
 ## G4 local Mail consent
 

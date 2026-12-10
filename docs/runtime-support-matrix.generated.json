@@ -2,7 +2,7 @@
   "format": 1,
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
-    "packages/config/src/index.ts": "38802c6d6540673bd17ad310aa49ece1b759a52d89009d729ceee52a137ad061",
+    "packages/config/src/index.ts": "6366c5857ed72528ccbbb648e13c3a56bc77c97f153538f941dcd6d8fd702f0f",
     "apps/agent/src/deps.ts": "28621bcfe1d8d8b55765bce7bd01b44701365c85b24e9d188d9be0b20825b769",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
     "apps/web/lib/server.ts": "a31b3e47447adfafcc3e0240b736fac2d4240e77e9972150e3cdad8f46708c3d",
@@ -259,7 +259,7 @@
     },
     "apps/web/app/api/mobile/v1/connections/google-calendar/household/route.ts": {
       "methods": ["GET", "PUT"],
-      "sha256": "2384e9980620097769ec4649873afbe0ef2289dddbc75d699754671d260a59a6"
+      "sha256": "2dd73ba7af26e3242016d3fb3a7d1a061ce8182660d53855972cdb4f412abf34"
     },
     "apps/web/app/api/mobile/v1/connections/google-calendar/route.ts": {
       "methods": ["DELETE", "GET"],

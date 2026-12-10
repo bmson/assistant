@@ -69,28 +69,32 @@ function capabilities(request: Request) {
 }
 
 // Keep sharing status independent from B2's own-calendar classification and preview.
-async function setupResponse(setup: object, ownerId: string) {
+async function sharingStatus(ownerId: string) {
   try {
     const sharing = await householdCalendarConsentRuntime(ownerId);
-    if (!sharing) return mobileJson(setup);
+    if (!sharing) return {};
     const { grant, agenda, briefing } = await sharing.ownerSettings();
     const status = (entry: typeof grant) => ({
       state: entry?.visibility ?? 'off',
       calendar: entry?.label ?? null,
     });
-    return mobileJson({
-      ...setup,
+    return {
       participantSharing: { ...status(grant), agenda: status(agenda), briefing: status(briefing) },
-    });
+    };
   } catch {
-    return mobileJson({ ...setup, participantSharing: { state: 'unavailable' } });
+    return { participantSharing: { state: 'unavailable' } };
   }
+}
+
+async function setupResponse(setup: object, ownerId: string) {
+  return mobileJson({ ...setup, ...(await sharingStatus(ownerId)) });
 }
 
 export async function GET(request: Request): Promise<Response> {
   const owner = await authenticateMobileOwner(request);
   if (!owner) return mobileUnauthorized();
   const query = new URL(request.url).searchParams;
+  if (query.get('sharing') === '1') return mobileJson(await sharingStatus(owner.ownerId));
   try {
     if (query.has('schoolChildId')) {
       if (!capabilities(request)[2]) return mobileJson({ state: 'unavailable' }, { status: 404 });
