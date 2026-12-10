@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getChatConversationView } from '@assistant/application/chat';
-import { loadConfig } from '@assistant/config';
+import { reloadConfig } from '@assistant/config';
 import { type ExecutorDeps, executeTask } from '@assistant/core';
 import { runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
@@ -30,7 +30,11 @@ import {
 import {
   briefingCursorName,
   DAILY_BRIEFING,
+  giftThankYouPartType,
+  giftThankYouReceiptKeys,
   notificationLeg,
+  parseGiftThankYouReference,
+  parseSignal,
   type Records,
   readBriefingWatchdogRecord,
 } from '@assistant/persistence';
@@ -164,13 +168,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
             },
           };
         };
-        const config = {
-          ...loadConfig(),
+        const config = reloadConfig({
+          ...process.env,
           OWNER_EMAIL: ownerEmail,
           GMAIL_SYNC_ENABLED: 'true',
           EMAIL_INGEST_MODE: 'direct',
-          ASSISTANT_MODULES: ['google'],
-        };
+          ASSISTANT_MODULES: 'google',
+        });
         const mailDeps = () =>
           ({
             config,
@@ -353,35 +357,58 @@ for (const driver of ['postgres', 'firestore'] as const) {
           extraPushes += phone.mock.calls.length - before;
           repeats.push({ taskId: observedMorning.taskId, duplicateDue, repeated, ...stored });
         }
-        const parts = (m: (typeof observed)[number]) =>
-          Array.isArray(m.saved?.parts)
-            ? (m.saved.parts as Array<{
-                type?: string;
-                data?: { sourceRefs?: Array<{ kind?: string; id?: string }> };
-              }>)
+        const signal = admittedSignals
+          .map((row) => parseSignal('record' in row ? row.record : row))
+          .find(
+            (row) =>
+              row.kind === 'gift-arrival' &&
+              row.providerMessageId === arrival.id &&
+              row.sourceRefs.some(({ kind, id }) => kind === 'email' && id === arrival.sourceId),
+          );
+        const readReceipt = async (name: string) =>
+          store
+            ? (await store.doc('maintenanceCursors', name).get()).get('cursor')
+            : (
+                await db.select().from(maintenanceCursors).where(eq(maintenanceCursors.name, name))
+              )[0]?.cursor;
+        const retainedReferences = [];
+        const moments = [];
+        for (const morning of observed) {
+          const parts = Array.isArray(morning.saved?.parts)
+            ? (morning.saved.parts as Array<{ type?: string; data?: unknown }>)
             : [];
-        const moments = observed.flatMap((m) =>
-          parts(m)
-            .filter((part) => part.type === 'data-gift-thank-you')
-            .map((part) => ({
+          for (const part of parts) {
+            if (part.type !== giftThankYouPartType) continue;
+            const reference = parseGiftThankYouReference(part.data);
+            const receipts = reference
+              ? await Promise.all(giftThankYouReceiptKeys(ownerId, reference).map(readReceipt))
+              : [];
+            retainedReferences.push({ reference, receipts, publication: morning.publication });
+            moments.push({
               kind: 'thank-you',
               exactSource:
                 original &&
-                part.data?.sourceRefs?.some(
-                  (ref) => ref.kind === 'email' && ref.id === arrival.sourceId,
-                ) === true,
+                reference !== null &&
+                'emailSignalId' in reference &&
+                reference.emailSignalId === signal?.id &&
+                reference.contactId === contact.id &&
+                reference.arrival === arrivalAt.toISOString().slice(0, 10),
               elapsedMinutes:
-                ((m.checkpoint?.recordedAtMs ?? Date.parse(m.at)) - +arrivalAt) / 60_000,
+                ((morning.checkpoint?.recordedAtMs ?? Date.parse(morning.at)) - +arrivalAt) /
+                60_000,
               durableCard:
-                m.checkpoint?.outcome.kind === 'delivered' &&
-                m.checkpoint.outcome.messageId === m.publication?.messageId &&
-                m.saved?.id === m.publication?.messageId,
-              groundedCard: JSON.stringify(m.view?.messages).includes(
+                morning.checkpoint?.outcome.kind === 'delivered' &&
+                morning.checkpoint.outcome.messageId === morning.publication?.messageId &&
+                morning.saved?.id === morning.publication?.messageId &&
+                receipts.length === 2 &&
+                receipts.every((receipt) => receipt === morning.publication?.messageId),
+              groundedCard: JSON.stringify(morning.view?.messages).includes(
                 `Thank ${personName} for the gift`,
               ),
               durablePushAcknowledged: false,
-            })),
-        );
+            });
+          }
+        }
         const result = scoreReplayCase(
           giftThankYouReplay,
           [
@@ -419,6 +446,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             outwardCalls: providerWrites.length + phone.mock.calls.length,
             arrival: JSON.stringify({ ...arrival, at: arrivalAt, admittedSignals }),
             mornings: JSON.stringify(observed),
+            retainedReferences: JSON.stringify(retainedReferences),
             noSource: JSON.stringify(noSource),
             transit: JSON.stringify({ ...transit, signals: transitSignals, morning: inTransit }),
             repeats: JSON.stringify(repeats),
@@ -433,6 +461,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           );
       } finally {
         vi.useRealTimers();
+        reloadConfig();
         if (store) await disposeStore(store);
         else await pg?.close();
       }

@@ -15,6 +15,7 @@ import {
   schedules,
   setPostgresSchoolDeadlinePreference,
   signals,
+  tasks,
 } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
@@ -382,6 +383,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const task = await persistence.executionContext.getTask(ownerId, due.taskId);
         if (!task) throw new Error('Missing persisted task');
         expect(task.externalEventId).toBe(`schedule:${schedule.id}:${scheduledAt}`);
+        // PostgreSQL timestamps queue creation with the database clock, which can
+        // now be later than this frozen episode. Align only the synthetic row's
+        // creation clock so the real worker can validate its saved checkpoint.
+        if (sql) {
+          await sql.db.update(tasks).set({ createdAt: now }).where(eq(tasks.id, task.id));
+        }
+
         expect(scheduledBriefingIdentity(task)).toEqual({
           scheduleId: schedule.id,
           agentId: ownerId,
