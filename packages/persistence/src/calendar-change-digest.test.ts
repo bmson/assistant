@@ -1,0 +1,112 @@
+import { describe, expect, it } from 'vitest';
+import {
+  CALENDAR_DIGEST_LOOKAHEAD_MS,
+  type CalendarDigestOccurrence,
+  reconcileCalendarDigest,
+} from './calendar-change-digest.js';
+
+const now = Date.parse('2026-11-19T18:00:00Z');
+const boundary = now + CALENDAR_DIGEST_LOOKAHEAD_MS;
+const empty = { baseline: [], changes: [] };
+const practice = {
+  sourceId: 'synthetic-owner',
+  calendarId: 'activities',
+  occurrenceId: 'thursday-practice',
+  providerEventId: 'provider-thursday-practice',
+  updatedAt: now - 100_000,
+  revision: 'one',
+  event: {
+    title: 'Practice',
+    start: new Date(boundary).toISOString(),
+    end: new Date(boundary + 60 * 60_000).toISOString(),
+    location: 'South Field',
+  },
+} satisfies CalendarDigestOccurrence;
+const moved = {
+  ...practice,
+  updatedAt: now + 1,
+  revision: 'two',
+  event: {
+    ...practice.event,
+    start: new Date(boundary + 60 * 60_000).toISOString(),
+    end: new Date(boundary + 2 * 60 * 60_000).toISOString(),
+    location: 'North Field',
+  },
+};
+
+describe('two-week calendar digest reconciliation', () => {
+  it('seeds the inclusive endpoint silently and groups the time and place change', () => {
+    const baseline = reconcileCalendarDigest(empty, [practice], now);
+    expect(baseline).toEqual({ baseline: [practice], changes: [] });
+    expect(reconcileCalendarDigest(empty, [moved], now)).toEqual(empty);
+    const result = reconcileCalendarDigest(baseline, [moved], now + 10 * 60_000);
+    expect(result.changes).toEqual([
+      {
+        previous: practice.event,
+        current: moved.event,
+        occurrence: moved,
+        detectedAt: now + 10 * 60_000,
+      },
+    ]);
+  });
+
+  it('holds conflicting revisions and ignores stale copies, omission, and retry', () => {
+    const baseline = reconcileCalendarDigest(empty, [practice], now);
+    const conflict = { ...moved, revision: 'conflicting', event: null };
+    expect(reconcileCalendarDigest(baseline, [moved, conflict], now + 2)).toEqual(baseline);
+    expect(reconcileCalendarDigest(baseline, [], now + 2)).toEqual(baseline);
+
+    const result = reconcileCalendarDigest(baseline, [moved], now + 2);
+    expect(reconcileCalendarDigest(result, [practice, moved], now + 3)).toEqual(result);
+    const restored = { ...practice, updatedAt: now + 4, revision: 'three' };
+    expect(reconcileCalendarDigest(result, [restored], now + 5).changes[0]).toMatchObject({
+      previous: moved.event,
+      current: practice.event,
+    });
+  });
+
+  it('records a location-only change at day seven and removes a superseded cancellation', () => {
+    const week = now + CALENDAR_DIGEST_LOOKAHEAD_MS / 2;
+    const first = {
+      ...practice,
+      event: {
+        ...practice.event,
+        start: new Date(week).toISOString(),
+        end: new Date(week + 60 * 60_000).toISOString(),
+      },
+    };
+    const baseline = reconcileCalendarDigest(empty, [first], now);
+    const revised = {
+      ...first,
+      revision: 'two',
+      updatedAt: now + 1,
+      event: { ...first.event, location: 'North Field' },
+    };
+    const result = reconcileCalendarDigest(baseline, [revised], now + 5);
+    expect(result.changes[0]).toMatchObject({
+      previous: { location: 'South Field' },
+      current: { start: first.event.start, location: 'North Field' },
+    });
+    const cancelled = reconcileCalendarDigest(
+      result,
+      [{ ...revised, event: null, revision: 'three', updatedAt: now + 6 }],
+      now + 7,
+    );
+    const restored = reconcileCalendarDigest(
+      cancelled,
+      [{ ...revised, revision: 'four', updatedAt: now + 8 }],
+      now + 9,
+    );
+    expect(restored.changes).toEqual([]);
+  });
+
+  it('keeps recurring siblings independent and requires a cancellation observation', () => {
+    const sibling = { ...practice, occurrenceId: 'other-practice' };
+    const baseline = reconcileCalendarDigest(empty, [practice, sibling], now);
+    const cancellation = { ...moved, event: null };
+    expect(reconcileCalendarDigest(baseline, [sibling], now + 2)).toEqual(baseline);
+    expect(reconcileCalendarDigest(baseline, [cancellation, sibling], now + 3).changes).toEqual([
+      { previous: practice.event, current: null, occurrence: cancellation, detectedAt: now + 3 },
+    ]);
+  });
+});

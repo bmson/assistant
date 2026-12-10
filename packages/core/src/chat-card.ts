@@ -250,6 +250,9 @@ function contextualSuggestions(parts: unknown[]): unknown[] {
       : [];
   });
   const context = decisions.length === 1 && contexts.length === 1 ? contexts[0] : undefined;
+  // A bound alert has its own obligation controls. Keep the optional task
+  // proposal separate so its snooze/dismiss applies only to the proposal.
+  const embedded = context?.pulseMailSource ? undefined : context;
   let changed = false;
   const result = parts.map((part) => {
     const value = record(part);
@@ -260,10 +263,10 @@ function contextualSuggestions(parts: unknown[]): unknown[] {
     )
       return part;
     const actionLabel = suggestionActionLabel(String(value.proposedAction ?? ''), context);
-    if (value.actionLabel === actionLabel && (!context || value.contextCard === context))
+    if (value.actionLabel === actionLabel && (!embedded || value.contextCard === embedded))
       return part;
     changed = true;
-    return { ...value, actionLabel, ...(context ? { contextCard: context } : {}) };
+    return { ...value, actionLabel, ...(embedded ? { contextCard: embedded } : {}) };
   });
   return changed ? result : parts;
 }

@@ -647,14 +647,18 @@ export function createPostgresApplicationChatPersistence(
 
     async listMessagesByIds(agentId, conversationId, ids) {
       if (!(await owned(agentId, conversationId))) return null;
-      if (!ids.length) return [];
+      // Firestore can also address a briefing by its task-derived key.
+      const postgresIds = ids.filter((id) =>
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id),
+      );
+      if (!postgresIds.length) return [];
       return db
         .select()
         .from(messages)
         .where(
           and(
             eq(messages.conversationId, conversationId),
-            inArray(messages.id, ids),
+            inArray(messages.id, postgresIds),
             isNull(messages.hiddenAt),
           ),
         )

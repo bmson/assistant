@@ -4,6 +4,17 @@ import UIKit
 import QuartzCore
 #endif
 
+private struct ShipmentNotificationScrollKey: EnvironmentKey {
+    static let defaultValue: ((NotificationMessageFocus, CGFloat) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var shipmentNotificationScroll: ((NotificationMessageFocus, CGFloat) -> Void)? {
+        get { self[ShipmentNotificationScrollKey.self] }
+        set { self[ShipmentNotificationScrollKey.self] = newValue }
+    }
+}
+
 /// Keep controls outside the scroll view’s gesture subtree while the transcript
 /// draws through the complete stage behind them. Both lift as one menu surface.
 struct ConversationColumn<Transcript: View, Composer: View>: View {
@@ -733,6 +744,10 @@ struct TranscriptFollowState {
         followsLatest = true
     }
 
+    mutating func pause() {
+        followsLatest = false
+    }
+
     func shouldPin(userIsDragging: Bool) -> Bool {
         followsLatest && !userIsDragging
     }
@@ -821,6 +836,7 @@ struct ChatTranscriptRows: View, Equatable {
     let cardFormActions: NativeCardFormActions?
     let cardFormStateRevision: Int
     let cardFormTaskRevision: Int
+    var notificationMessageOutsideWindowID: String? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 #if DEBUG
     @Environment(\.chatTranscriptRowGeometryProbe) private var rowGeometryProbe
@@ -831,6 +847,7 @@ struct ChatTranscriptRows: View, Equatable {
             && lhs.sendDisplayState == rhs.sendDisplayState
             && lhs.cardFormStateRevision == rhs.cardFormStateRevision
             && lhs.cardFormTaskRevision == rhs.cardFormTaskRevision
+            && lhs.notificationMessageOutsideWindowID == rhs.notificationMessageOutsideWindowID
     }
 
     var body: some View {
@@ -838,7 +855,18 @@ struct ChatTranscriptRows: View, Equatable {
         let context = TranscriptContext(messages: messages)
         VStack(spacing: AssistantTheme.ConversationSpacing.surfaceGap) {
             ForEach(items) { item in
-                observedRow(item, context: context)
+                Group {
+                    if item.id == notificationMessageOutsideWindowID {
+                        VStack(spacing: AssistantTheme.ConversationSpacing.surfaceGap) {
+                            observedRow(item, context: context)
+                            Text("Recent messages below")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        observedRow(item, context: context)
+                    }
+                }
                     .transition(
                         reduceMotion ? .opacity : .asymmetric(
                             insertion: .opacity
@@ -850,6 +878,7 @@ struct ChatTranscriptRows: View, Equatable {
                     .id(item.id)
             }
         }
+        .scrollTargetLayout()
         // Token growth changes content, not this identity list. New messages
         // reveal once without restarting geometry animation for each token.
         .animation(reduceMotion ? nil : .snappy(duration: 0.3, extraBounce: 0.02), value: messages.map(\.id))
@@ -1508,7 +1537,8 @@ struct ChatView: View {
                                     }
                                 ),
                                 cardFormStateRevision: model.cardFormStateRevision,
-                                cardFormTaskRevision: model.cardFormTaskRevision
+                                cardFormTaskRevision: model.cardFormTaskRevision,
+                                notificationMessageOutsideWindowID: model.notificationMessageOutsideWindowID
                             )
                             .equatable()
                         }
@@ -1521,6 +1551,8 @@ struct ChatView: View {
                         + (floatingNoticeHeight > 0 ? floatingNoticeHeight + 8 : 0))
                     .padding(.leading, AssistantTheme.compactGutter + (crownOnLeadingEdge ? landscapeCrownClearance : 0))
                     .padding(.trailing, AssistantTheme.compactGutter + (crownOnLeadingEdge ? 0 : landscapeCrownClearance))
+                    .coordinateSpace(name: "assistantTranscriptContent")
+                    .environment(\.shipmentNotificationScroll, scrollToShipmentNotificationCard)
                 }
                 // The full-stage viewport includes the crown and composer.
                 // Native clipping at its bounds still lets rows draw behind
@@ -1602,7 +1634,11 @@ struct ChatView: View {
                 .onAppear {
                     positionInitialConversationIfNeeded()
                 }
+                .onChange(of: model.notificationMessageFocus, initial: true) { _, focus in
+                    if let focus { positionNotificationMessage(focus) }
+                }
                 .onChange(of: model.messages) { oldMessages, newMessages in
+                    guard model.notificationMessageFocus == nil else { return }
                     if newMessages.isEmpty {
                         hasPositionedInitialConversation = false
                     } else if !hasPositionedInitialConversation {
@@ -1639,7 +1675,8 @@ struct ChatView: View {
                     // field growing — are followed automatically by the bottom
                     // scroll anchor inside the keyboard's own animation; an
                     // explicit scroll here stepped the transcript in jumps.
-                    guard previousHeight == 0 else { return }
+                    guard previousHeight == 0, model.notificationMessageFocus == nil,
+                          transcriptFollow.followsLatest else { return }
                     var transaction = Transaction()
                     transaction.disablesAnimations = true
                     withTransaction(transaction) {
@@ -3554,11 +3591,46 @@ struct ChatView: View {
         hasUnseenMessages = false
     }
 
+    private func positionNotificationMessage(_ focus: NotificationMessageFocus) {
+        hasPositionedInitialConversation = true
+        transcriptFollow.pause()
+        hasUnseenMessages = false
+        composerFocused = false
+        showingTalk = false
+        if menuOpen { closePullMenu() }
+        guard focus.shipmentCardID == nil else { return }
+        DispatchQueue.main.async {
+            guard model.notificationMessageFocus == focus else { return }
+            // Let the transcript install the new row IDs before targeting one.
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                transcriptScrollPosition.scrollTo(id: focus.messageID, anchor: focus.startsAtTop ? .top : .center)
+            }
+            model.consumeNotificationMessageFocus(focus)
+        }
+    }
+
+    private func scrollToShipmentNotificationCard(_ focus: NotificationMessageFocus, _ contentY: CGFloat) {
+        DispatchQueue.main.async {
+            guard model.notificationMessageFocus == focus else { return }
+            self.positionNotificationMessage(focus)
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                transcriptScrollPosition.scrollTo(y: max(0, contentY))
+            }
+            model.consumeNotificationMessageFocus(focus)
+        }
+    }
+
     private func positionInitialConversationIfNeeded() {
-        guard !model.messages.isEmpty, !hasPositionedInitialConversation else { return }
+        guard !model.messages.isEmpty, !hasPositionedInitialConversation,
+              model.notificationMessageFocus == nil else { return }
         hasPositionedInitialConversation = true
         transcriptFollow.resume()
         DispatchQueue.main.async {
+            guard model.notificationMessageFocus == nil, transcriptFollow.followsLatest else { return }
             transcriptScrollPosition.scrollTo(edge: .bottom)
         }
     }

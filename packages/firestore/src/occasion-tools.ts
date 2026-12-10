@@ -125,6 +125,7 @@ export class FirestoreOccasionToolRepository
               year: row.year,
               recurrence: row.recurrence,
               leadDays: row.leadDays,
+              ...(row.shippingLeadDays == null ? {} : { shippingLeadDays: row.shippingLeadDays }),
               notes: row.notes,
               originTrust: row.originTrust,
               quarantined: row.quarantined,

@@ -1,5 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { Records, WatchCreateInput, WatchRepository } from '@assistant/persistence';
+import {
+  isInboxTopicWatch,
+  type Records,
+  type WatchCreateInput,
+  type WatchRepository,
+  watchDashboardMessageText,
+} from '@assistant/persistence';
 import type { DocumentSnapshot, QueryDocumentSnapshot } from '@google-cloud/firestore';
 import { conversationDocument } from './conversation-document.js';
 import { isEmulatorClosedTransaction } from './emulator-transaction.js';
@@ -46,6 +52,9 @@ function fireEffectRecord(
 }
 
 function effectsForFire(watch: Watch, fire: Records['watchFires'], now: Date): FireEffect[] {
+  const exactDashboard = Boolean(
+    watch.conversationId && isInboxTopicWatch(watch) && fire.triggerRef.startsWith('gmail:'),
+  );
   const effects = [
     fireEffectRecord(
       watch,
@@ -56,6 +65,7 @@ function effectsForFire(watch: Watch, fire: Records['watchFires'], now: Date): F
             conversationId: watch.conversationId,
             text: fire.summary,
             channelMessageId: `watch-fire:${watch.id}:${sourceEventId(fire.triggerRef)}`,
+            ...(exactDashboard ? { exactDashboard } : {}),
           }
         : { reason: 'watch has no conversation' },
       now,
@@ -65,7 +75,7 @@ function effectsForFire(watch: Watch, fire: Records['watchFires'], now: Date): F
       watch,
       fire,
       'owner_notification',
-      { text: fire.summary, urgency: 'ambient' },
+      { text: fire.summary, urgency: 'ambient', ...(exactDashboard ? { exactDashboard } : {}) },
       now,
     ),
   ];
@@ -362,6 +372,46 @@ export class FirestoreWatchRepository implements WatchRepository {
     }
   }
 
+  async readDashboardMessageId({
+    agentId,
+    conversationId,
+    channelMessageId,
+    text,
+  }: Parameters<WatchRepository['readDashboardMessageId']>[0]): Promise<string | null> {
+    return this.store.db.runTransaction(
+      async (tx) => {
+        const [chat, lookup] = await tx.getAll(
+          this.store.doc('conversations', conversationId),
+          this.store.doc('messageChannelIds', channelMessageId),
+        );
+        if (
+          !chat?.exists ||
+          chat.get('id') !== conversationId ||
+          chat.get('agentId') !== agentId ||
+          chat.get('channel') !== 'chat' ||
+          !lookup?.exists ||
+          lookup.get('conversationId') !== conversationId
+        )
+          return null;
+        const id: unknown = lookup.get('messageId');
+        if (typeof id !== 'string' || !id) return null;
+        const message = await tx.get(this.store.doc('messages', id));
+        return message.exists &&
+          message.get('id') === id &&
+          message.get('conversationId') === conversationId &&
+          message.get('channelMessageId') === channelMessageId &&
+          message.get('text') === text &&
+          watchDashboardMessageText(channelMessageId, message.get('parts')) === text &&
+          message.get('role') === 'assistant' &&
+          message.get('origin') === 'assistant' &&
+          message.get('hiddenAt') === null
+          ? id
+          : null;
+      },
+      { readOnly: true },
+    );
+  }
+
   async pendingFireEffects(agentId: string, limit = 100): Promise<FireEffect[]> {
     const cap = Math.max(1, Math.min(500, limit));
     const [pending, failed] = await Promise.all([
@@ -416,6 +466,32 @@ export class FirestoreWatchRepository implements WatchRepository {
         updatedAt: input.now,
       });
       return true;
+    });
+  }
+
+  async skipUnavailableTopicWatchNotification({
+    agentId,
+    effectId,
+    now,
+  }: Parameters<WatchRepository['skipUnavailableTopicWatchNotification']>[0]): Promise<void> {
+    const ref = this.store.doc('watchFireEffects', effectId);
+    await this.store.db.runTransaction(async (tx) => {
+      await assertPrivacyErasureInactiveInTransaction(tx, this.store, agentId);
+      const snapshot = await tx.get(ref);
+      if (
+        !snapshot.exists ||
+        snapshot.get('agentId') !== agentId ||
+        snapshot.get('id') !== effectId ||
+        snapshot.get('kind') !== 'owner_notification' ||
+        !['pending', 'failed'].includes(snapshot.get('status')) ||
+        snapshot.get('payload.exactDashboard') !== true
+      )
+        return;
+      tx.update(ref, {
+        status: 'skipped',
+        result: { reason: 'saved dashboard message unavailable' },
+        updatedAt: now,
+      });
     });
   }
 

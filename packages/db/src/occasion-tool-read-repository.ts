@@ -25,6 +25,7 @@ export function createPostgresOccasionToolReadRepository(
           year: occasions.year,
           recurrence: occasions.recurrence,
           leadDays: occasions.leadDays,
+          shippingLeadDays: occasions.shippingLeadDays,
           originTrust: occasions.originTrust,
           quarantined: occasions.quarantined,
           ownerConfirmed: occasions.ownerConfirmed,
@@ -39,8 +40,9 @@ export function createPostgresOccasionToolReadRepository(
           asc(occasions.day),
           asc(occasions.id),
         );
-      return rows.map(({ deceased, ...row }) => ({
+      return rows.map(({ deceased, shippingLeadDays, ...row }) => ({
         ...row,
+        ...(shippingLeadDays == null ? {} : { shippingLeadDays }),
         notes: '',
         ...(deceased ? { deceased } : {}),
       }));

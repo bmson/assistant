@@ -4,7 +4,9 @@ import {
   isBuiltInTomorrowCheck,
   isCareLeadSchedule,
   isWeeklyReviewSchedule,
+  newsSearchFromTemplate,
   REPAIR_POLL_INTERVAL_MS,
+  SAVED_NEWS_SEARCH,
   type ScheduleRecord,
   type ScheduleRepository,
   scheduleBatch,
@@ -22,6 +24,7 @@ export interface ScheduledTaskTemplate {
   type?: TaskType;
   instruction?: string;
   job?: string;
+  weeklyAuditGrantRevision?: string;
   reminderText?: string;
   reminderKind?: 'once' | 'recurring' | 'event_completion';
   reminderEventDependency?: unknown;
@@ -133,6 +136,8 @@ export async function runScheduleBatch(
       (!weekly || reviewWindow?.dueAt.getTime() === row.nextRunAt.getTime());
     const enabled =
       preparation.action !== 'disable' && !(create && template.reminderKind === 'once');
+    const savedQuery =
+      row.name === SAVED_NEWS_SEARCH ? newsSearchFromTemplate(row.taskTemplate) : null;
     const event = create
       ? InboundEventSchema.parse({
           source: 'schedule',
@@ -145,6 +150,9 @@ export async function runScheduleBatch(
             instruction: preparation.instruction ?? template.instruction ?? row.name,
             ...(template.goalId ? { goalId: template.goalId } : {}),
             ...(template.job ? { job: template.job } : {}),
+            ...(template.weeklyAuditGrantRevision
+              ? { weeklyAuditGrantRevision: template.weeklyAuditGrantRevision }
+              : {}),
             ...(template.reminderText ? { reminderText: template.reminderText } : {}),
             ...(template.reminderKind ? { reminderKind: template.reminderKind } : {}),
             ...(template.reminderEventDependency
@@ -155,6 +163,10 @@ export async function runScheduleBatch(
                   eveningCommitmentCheck: isBuiltInTomorrowCheck(row.name, row.taskTemplate),
                   eveningCron: row.cron,
                 }
+              : {}),
+            ...(savedQuery ? { newsSearchRevision: savedQuery.revision } : {}),
+            ...(savedQuery?.briefingConsent?.enabled
+              ? { newsBriefingConsentRevision: savedQuery.briefingConsent.revision }
               : {}),
             scheduleId: row.id,
             occurrenceId: `schedule:${row.id}:${row.nextRunAt.toISOString()}`,

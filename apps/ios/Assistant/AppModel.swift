@@ -191,7 +191,7 @@ func isRequestCancellation(_ error: Error) -> Bool {
 }
 
 enum AssistantErrorSource {
-    case bootstrap, overview, workspace
+    case bootstrap, overview, workspace, notification
 }
 
 struct AssistantErrorNotice: Equatable {
@@ -261,14 +261,22 @@ struct NotificationTurnSettlements {
     }
 }
 
-/// One model observed per property; unrelated projection refreshes do not
-/// invalidate a screen that only reads its conversation or draft state.
 struct HeldTalkUtterance: Equatable {
     let scope: ComposerDraftScope
     let text: String
     var confirmedEmail: ConfirmedEmailBody? = nil
 }
 
+struct NotificationMessageFocus: Equatable {
+    let messageID: String
+    let startsAtTop: Bool
+    var shipmentCardID: String? = nil
+    // A second tap on the same saved card still requests a new scroll.
+    private let requestID = UUID()
+}
+
+/// One model observed per property; unrelated projection refreshes do not
+/// invalidate a screen that only reads its conversation or draft state.
 @MainActor
 @Observable
 final class AppModel {
@@ -282,6 +290,8 @@ final class AppModel {
             // A slow notice must not replace the owner's newer navigation.
             notificationNavigationVersion += 1
             pendingNotificationDestination = nil
+            notificationMessageFocus = nil
+            showMailResolutionReceipt = false
         }
     }
     var presentedRoute: AssistantRoute? {
@@ -488,6 +498,11 @@ final class AppModel {
     @ObservationIgnored private var suggestionAnswers: [String: SuggestionAnswer] = [:]
     @ObservationIgnored private var suggestionsBeingAnswered: Set<String> = []
     @ObservationIgnored private var pendingNotificationDestination: AssistantNotificationDestination?
+    var showMailResolutionReceipt = false
+    private(set) var notificationMessageFocus: NotificationMessageFocus?
+    var commitmentNotificationFeedback: String?
+    private(set) var notificationMessageOutsideWindowID: String?
+    var notificationDeliveryFeedback: String?
     @ObservationIgnored private var notificationNavigationVersion = 0
     @ObservationIgnored private var conversationIntentGeneration = 0
     @ObservationIgnored private var isResolvingNotification = false
@@ -969,6 +984,10 @@ final class AppModel {
         await resolvePendingNotificationDestination()
     }
 
+    func consumeNotificationMessageFocus(_ focus: NotificationMessageFocus) {
+        if notificationMessageFocus == focus { notificationMessageFocus = nil }
+    }
+
     private func resolvePendingNotificationDestination() async {
         guard !isResolvingNotification else { return }
         isResolvingNotification = true
@@ -978,6 +997,19 @@ final class AppModel {
             let version = notificationNavigationVersion
             pendingNotificationDestination = nil
             guard destination.belongsTo(ownerID: bootstrap.identity.id) else { continue }
+            if let decision = destination.commitmentDecision {
+                await applyCommitmentNotification(decision, client: client, ownerID: bootstrap.identity.id,
+                                                    navigationVersion: version)
+                return
+            }
+            if let choice = destination.shipmentChoice, let conversationID = destination.conversationID {
+                await applyShipmentNotification(
+                    choice, conversationID: conversationID, ownerID: bootstrap.identity.id, client: client,
+                    navigationVersion: version
+                )
+                continue
+            }
+            if destination.messageID != nil { notificationMessageFocus = nil }
             guard destination.route == .chat else {
                 present(destination.route)
                 continue
@@ -985,8 +1017,29 @@ final class AppModel {
             // Route-only notifications from older servers belong to the main
             // conversation, not whichever side chat happened to be selected.
             let target = destination.conversationID ?? bootstrap.conversation.conversation.id
+            var recordedMailResolution = false
             do {
-                let conversation = try await client.conversation(id: target)
+                if let expectedVersion = destination.mailResolutionVersion,
+                   let agentID = destination.agentID, let messageID = destination.messageID {
+                    try await client.resolvePulseMailObligation(
+                        agentID: agentID,
+                        conversationID: target,
+                        messageID: messageID,
+                        expectedVersion: expectedVersion
+                    )
+                    guard version == notificationNavigationVersion,
+                          self.client?.configuration == client.configuration,
+                          self.bootstrap?.identity.id == bootstrap.identity.id else { continue }
+                    recordedMailResolution = true
+                }
+                let conversation = try await client.conversation(
+                    id: target,
+                    notificationMessageID: destination.messageID,
+                    notificationMessageKind: destination.messageKind,
+                    notificationOwnerID: destination.agentID,
+                    commitmentOccurrence: destination.commitmentOccurrence,
+                    shipmentCardID: destination.shipmentCardID
+                )
                 guard version == notificationNavigationVersion,
                       self.client?.configuration == client.configuration,
                       self.bootstrap?.identity.id == bootstrap.identity.id else { continue }
@@ -997,9 +1050,33 @@ final class AppModel {
                     pendingNotificationDestination = destination
                     continue
                 }
+                let notificationMessage: ChatMessage?
+                if let messageID = destination.messageID {
+                    guard let message = conversation.messages.first(where: { $0.id.lowercased() == messageID }),
+                          matchesNotificationMessage(message, destination: destination, view: conversation) else {
+                        errorMessage = "This notification’s card is no longer available."
+                        errorSource = .notification
+                        continue
+                    }
+                    notificationMessage = message
+                } else {
+                    notificationMessage = nil
+                }
                 dismissHiddenMessageUndo()
                 setActiveConversation(conversation)
                 returnToChat()
+                if recordedMailResolution { showMailResolutionReceipt = true }
+                if let notificationMessage {
+                    clearRecoveredError(from: .notification)
+                    if conversation.notificationMessageOutsideWindow == true {
+                        notificationMessageOutsideWindowID = notificationMessage.id
+                    }
+                    notificationMessageFocus = NotificationMessageFocus(
+                        messageID: notificationMessage.id,
+                        startsAtTop: destination.messageKind == .briefing,
+                        shipmentCardID: destination.shipmentCardID
+                    )
+                }
             } catch {
                 guard version == notificationNavigationVersion,
                       self.client?.configuration == client.configuration,
@@ -1008,13 +1085,185 @@ final class AppModel {
                     pendingNotificationDestination = destination
                     continue
                 }
+                // A failed card-targeted read keeps the current view. It must
+                // not present an unrelated card as the result of the tap.
+                if destination.messageID != nil {
+                    if destination.mailResolutionVersion != nil && !recordedMailResolution {
+                        errorMessage = "Couldn’t confirm that the mail obligation was resolved."
+                    } else if case APIError.server(status: 404, message: _) = error, destination.commitmentOccurrence != nil {
+                        errorMessage = "This commitment reminder is no longer available."
+                    } else if case APIError.server(status: 404, message: _) = error, destination.shipmentCardID != nil {
+                        errorMessage = "This notification’s card is no longer available."
+                    } else {
+                        if recordedMailResolution { showMailResolutionReceipt = true }
+                        errorMessage = "Couldn’t open that notification’s card."
+                    }
+                    errorSource = .notification
+                    continue
+                }
                 // Missing or foreign IDs fail at the owner-scoped endpoint.
-                // Retain an authenticated escape rather than a dead-end tap.
+                // Retain an authenticated escape for legacy conversation taps.
                 dismissHiddenMessageUndo()
                 setActiveConversation(bootstrap.conversation)
                 returnToChat()
                 errorMessage = "Couldn’t open that conversation. Showing your main conversation."
             }
+        }
+    }
+
+    private func applyCommitmentNotification(
+        _ decision: CommitmentReminderDecision, client: APIClient, ownerID: String, navigationVersion: Int
+    ) async {
+        let connection = connectionVersion
+        func isCurrent() -> Bool {
+            connectionIsCurrent(client, version: connection)
+                && bootstrap?.identity.id == ownerID
+                && notificationNavigationVersion == navigationVersion
+        }
+        func show(_ receipt: CommitmentReminderReceipt) {
+            let parser = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+            if decision.action == .snooze {
+                guard let until = receipt.snoozedUntil, let wake = try? parser.parse(until) else {
+                    commitmentNotificationFeedback = "The commitment change couldn’t be confirmed."
+                    return
+                }
+                let time = wake.formatted(date: .abbreviated, time: .shortened)
+                commitmentNotificationFeedback = wake > Date()
+                    ? "Snoozed until \(time). It returns to your active commitments then. The original due time stays the same."
+                    : "This snooze ended on \(time). The original due time stayed the same."
+                return
+            }
+            let time = receipt.resolvedAt.flatMap { try? parser.parse($0) }?
+                .formatted(date: .abbreviated, time: .shortened)
+            commitmentNotificationFeedback = time.map { "Commitment resolved on \($0)." } ?? "Commitment resolved."
+        }
+        do {
+            let saved = try await client.commitmentReminderDecision(decision, apply: false)
+            guard isCurrent() else { return }
+            if let saved {
+                show(saved)
+                return
+            }
+            let rejected: Bool
+            do {
+                rejected = try await client.commitmentReminderDecision(decision, apply: true) == nil
+            } catch {
+                guard !isRequestCancellation(error) else { return }
+                // The write may have committed before its response was lost.
+                rejected = false
+            }
+            guard isCurrent() else { return }
+            if let saved = try await client.commitmentReminderDecision(decision, apply: false) {
+                guard isCurrent() else { return }
+                show(saved)
+            } else if isCurrent() {
+                if rejected && decision.action == .snooze {
+                    commitmentNotificationFeedback =
+                        "This commitment changed or no longer has an hour before it’s due. Open it to review."
+                } else {
+                    commitmentNotificationFeedback = rejected
+                        ? "This commitment reminder is no longer available."
+                        : "The commitment change couldn’t be confirmed."
+                }
+            }
+        } catch {
+            guard isCurrent(), !isRequestCancellation(error) else { return }
+            commitmentNotificationFeedback = "The commitment change couldn’t be confirmed."
+        }
+    }
+
+    private func matchesNotificationMessage(
+        _ message: ChatMessage,
+        destination: AssistantNotificationDestination,
+        view: ConversationView
+    ) -> Bool {
+        switch destination.messageKind {
+        case .briefing:
+            return view.notificationMessageId == message.id && message.role == .assistant &&
+                message.parts.contains { part in
+                    if case .briefing? = MessageResponseCard(part: part) { return true }
+                    return false
+                }
+        case .reminder:
+            return view.notificationMessageId == message.id && message.role == .assistant &&
+                message.parts.contains { part in
+                    guard part.type == "data-card", case let .object(data) = part.data,
+                          data["kind"]?.string == "proactive-alert",
+                          data["category"]?.string == "commitment",
+                          let id = data["id"]?.string else { return false }
+                    return id.hasPrefix("reminder-fired:") && data["title"]?.string?.isEmpty == false
+                }
+        case .topicWatch:
+            return view.notificationMessageId == message.id && message.role == .assistant &&
+                !message.textBubbles.isEmpty
+        case nil:
+            if let cardID = destination.shipmentCardID {
+                return view.notificationShipmentCardId == cardID && message.matchesNotificationCard(shipmentCardID: cardID)
+            }
+            let key = destination.commitmentOccurrence?.cardKey
+            return (key == nil || view.notificationCommitmentKey == key) &&
+                message.matchesNotificationCard(commitmentKey: key)
+        }
+    }
+
+    private func applyShipmentNotification(
+        _ selection: ShipmentNotificationChoice, conversationID: String, ownerID: String,
+        client: APIClient, navigationVersion: Int
+    ) async {
+        let target = selection.target
+        let connection = connectionVersion
+        func isCurrent() -> Bool {
+            connectionIsCurrent(client, version: connection)
+                && bootstrap?.identity.id == ownerID
+                && notificationNavigationVersion == navigationVersion
+        }
+        func read() async throws -> DeliveryNoticeState? {
+            try await client.deliveryNotice(conversationId: conversationID, messageId: target.messageID,
+                                            cardId: target.cardID, choice: nil)
+        }
+        func report(_ state: DeliveryNoticeState) {
+            switch (selection.action, state.status) {
+            case (.snooze, .snoozed): notificationDeliveryFeedback = "Delivery snoozed for 30 minutes."
+            case (.snooze, _): notificationDeliveryFeedback = "This delivery’s snooze has ended."
+            case (.done, .done): notificationDeliveryFeedback = "Delivery marked Done."
+            case (.done, _): notificationDeliveryFeedback = "The delivery change couldn’t be confirmed."
+            }
+        }
+
+        do {
+            let current = try await read()
+            guard isCurrent() else { return }
+            guard let current else {
+                notificationDeliveryFeedback = "This delivery notice is no longer available."
+                return
+            }
+            if current.operationId == selection.operationID, current.version == 1 {
+                report(current)
+                return
+            }
+            // This category is emitted only for a newly published card. An old
+            // notification must never adopt a later version read from the card.
+            guard current.version == 0, current.status == .active,
+                  selection.action != .snooze || current.canSnooze else {
+                notificationDeliveryFeedback = "This delivery notice has changed. Open the saved card to see its state."
+                return
+            }
+            let choice = DeliveryNoticeChoice(decision: selection.action, expectedVersion: 0, operationId: selection.operationID)
+            // A lost mutation response may still mean the server saved it.
+            // Reconcile once through the authenticated read for this target.
+            _ = try? await client.deliveryNotice(conversationId: conversationID, messageId: target.messageID,
+                                                cardId: target.cardID, choice: choice)
+            guard isCurrent() else { return }
+            let saved = try await read()
+            guard isCurrent() else { return }
+            if let saved, saved.operationId == selection.operationID, saved.version == 1 {
+                report(saved)
+            } else {
+                notificationDeliveryFeedback = "The delivery change couldn’t be confirmed."
+            }
+        } catch {
+            guard isCurrent(), !isRequestCancellation(error) else { return }
+            notificationDeliveryFeedback = "The delivery change couldn’t be confirmed."
         }
     }
 
@@ -1444,12 +1693,17 @@ final class AppModel {
     private func refreshConversationForNewlyEnabledForms(
         using client: APIClient, wasEnabled: Bool, version: Int
     ) async {
+        // The targeted read already used the enabled capability and may
+        // contain an older card outside the ordinary conversation window.
         guard !wasEnabled, client.nativeCardFormsEnabled,
+              notificationMessageFocus == nil, notificationMessageOutsideWindowID == nil,
               connectionIsCurrent(client, version: version),
               let conversationId else { return }
+        let navigationVersion = notificationNavigationVersion
         do {
             let latest = try await client.conversation(id: conversationId)
             guard connectionIsCurrent(client, version: version),
+                  navigationVersion == notificationNavigationVersion,
                   self.conversationId == conversationId,
                   latest.conversation.id == conversationId else { return }
             setActiveConversation(latest)
@@ -1971,6 +2225,10 @@ final class AppModel {
         sendDisplayState = nil
         cancelRequestedWithoutTaskID = false
         pendingNotificationDestination = nil
+        notificationMessageFocus = nil
+        commitmentNotificationFeedback = nil
+        notificationMessageOutsideWindowID = nil
+        notificationDeliveryFeedback = nil
         notificationNavigationVersion += 1
         notificationTurnSettlements = NotificationTurnSettlements()
         approvalReconciliation?.cancel()
@@ -2162,7 +2420,9 @@ final class AppModel {
             overview = withLocalApprovalDecisions(try read.result.get())
             clearRecoveredError(from: .overview)
         } catch {
-            if reportFailure {
+            // Startup may already have reported the result of an explicit
+            // notification tap. A supplementary read must not replace it.
+            if reportFailure, errorSource != .notification {
                 reportError(error, source: .overview, retry: { [weak self] in
                     guard let self else { return }
                     await self.refreshOverview()
@@ -3031,6 +3291,39 @@ final class AppModel {
         }
     }
 
+    func pulseMailCard(conversationId: String, messageId: String, choice: PulseMailCardChoice? = nil, feedback: PulseMailFeedbackChoice? = nil) async -> PulseMailCardReadback? {
+        guard let client, let ownerID = bootstrap?.identity.id,
+              self.conversationId == conversationId,
+              messages.contains(where: { $0.id == messageId && $0.isDurableLogRow }) else { return nil }
+        let version = connectionVersion
+        let result: PulseMailCardReadback?
+        do {
+            result = try await client.pulseMailCard(conversationId: conversationId, messageId: messageId, choice: choice, feedback: feedback)
+        } catch {
+            guard choice != nil || feedback != nil, connectionIsCurrent(client, version: version) else { return nil }
+            // A failed write response may have lost only the reply. Read the
+            // exact card through the captured connection before allowing another choice.
+            result = try? await client.pulseMailCard(conversationId: conversationId, messageId: messageId, choice: nil)
+        }
+        guard connectionIsCurrent(client, version: version),
+              bootstrap?.identity.id == ownerID, self.conversationId == conversationId else { return nil }
+        return result
+    }
+
+    func deliveryNotice(conversationId: String, messageId: String, cardId: String,
+                        choice: DeliveryNoticeChoice?) async throws -> DeliveryNoticeState? {
+        guard let client, let owner = bootstrap?.identity.id, self.conversationId == conversationId,
+              messages.contains(where: { $0.id == messageId && $0.isDurableLogRow }) else {
+            throw CancellationError()
+        }
+        let version = connectionVersion
+        let state = try await client.deliveryNotice(conversationId: conversationId, messageId: messageId,
+                                                    cardId: cardId, choice: choice)
+        guard connectionIsCurrent(client, version: version), self.conversationId == conversationId,
+              bootstrap?.identity.id == owner else { throw CancellationError() }
+        return state
+    }
+
     func hideMessage(_ message: ChatMessage) async {
         guard let client, let conversationId, message.isDurableLogRow else { return }
         guard let index = messages.firstIndex(where: { $0.id == message.id }) else { return }
@@ -3502,6 +3795,22 @@ final class AppModel {
         guard let client else { throw APIError.invalidServerURL }
         let version = connectionVersion
         let result = try await client.updateDailyAlertLimit(cap)
+        guard connectionIsCurrent(client, version: version) else { throw CancellationError() }
+        return result
+    }
+
+    func loadPulseKinds() async throws -> PulseKindSettings {
+        guard let client else { throw APIError.invalidServerURL }
+        let version = connectionVersion
+        let result = try await client.pulseKindSettings()
+        guard connectionIsCurrent(client, version: version) else { throw CancellationError() }
+        return result
+    }
+
+    func savePulseKinds(_ changes: [String: Bool]) async throws -> PulseKindSettings {
+        guard let client else { throw APIError.invalidServerURL }
+        let version = connectionVersion
+        let result = try await client.updatePulseKindSettings(changes)
         guard connectionIsCurrent(client, version: version) else { throw CancellationError() }
         return result
     }
@@ -4143,6 +4452,32 @@ final class AppModel {
         return cachedCommitments
     }
 
+    func loadPersonOpenItems(id: String) async throws -> PersonOpenItems {
+        guard let client else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        let resources: Set<MobileEditResource> = [.person(id), .personCaches, .commitments]
+        let editRevision = edits.revision(for: resources)
+        let result = try await client.personOpenItems(id: id)
+        guard connectionIsCurrent(client, version: version),
+              edits.revision(for: resources) == editRevision else { throw CancellationError() }
+        return result
+    }
+
+    func setCommitmentPerson(_ commitment: Commitment, personId: String?) async -> Bool {
+        let version = connectionVersion
+        let mutation = CommitmentMutation(
+            action: personId == nil ? "unlink-person" : "link-person",
+            id: commitment.id,
+            personId: personId,
+            expectedPersonId: commitment.personContactId
+        )
+        guard await updateCommitment(mutation) else { return false }
+        await edits.settle()
+        guard connectionVersion == version,
+              let row = cachedCommitments?.first(where: { $0.id == commitment.id }) else { return false }
+        return row.personContactId == personId
+    }
+
     func updateCommitment(_ mutation: CommitmentMutation) async -> Bool {
         return enqueueEdit("Loop changes", draft: [mutation.title, mutation.details, mutation.nextAction].compactMap { $0 }.joined(separator: "\n"), resources: [.commitments], patch: { state in
             guard let index = state.commitments?.firstIndex(where: { $0.id == mutation.id }) else { return }
@@ -4150,6 +4485,8 @@ final class AppModel {
                 if let title = mutation.title { state.commitments?[index].title = title }
                 if let details = mutation.details { state.commitments?[index].details = details }
                 if let next = mutation.nextAction { state.commitments?[index].nextAction = next }
+            } else if mutation.action == "link-person" || mutation.action == "unlink-person" {
+                state.commitments?[index].personContactId = mutation.personId
             } else {
                 state.commitments?.removeAll { $0.id == mutation.id }
             }
@@ -4499,6 +4836,21 @@ final class AppModel {
               edits.revision(for: [.person(id), .personCaches]) == editRevision else {
             throw CancellationError()
         }
+        return result
+    }
+
+    func importContactField(
+        connection: Int, submission: ContactFieldSubmission, checking: Bool
+    ) async throws -> ContactFieldImportResult {
+        guard let client, activityConnectionVersion == connection else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        var result = try await client.importContactField(submission: submission, checking: checking)
+        if !checking, result.verifies(submission), connectionIsCurrent(client, version: version) {
+            result = try await client.importContactField(submission: submission, checking: true)
+        }
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        if result.verifies(submission) { await loadPersonProfile(id: submission.destinationId) }
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
         return result
     }
 
@@ -5473,6 +5825,7 @@ final class AppModel {
             if preservingLocalMessages {
                 merge(response.conversation.messages)
             } else {
+                notificationMessageOutsideWindowID = nil
                 messages = logOrder.ordered(response.conversation.messages.map { withLocalDecisions($0) })
             }
         }
@@ -5491,6 +5844,8 @@ final class AppModel {
     }
 
     private func setActiveConversation(_ conversation: ConversationView) {
+        notificationMessageFocus = nil
+        notificationMessageOutsideWindowID = nil
         if conversation.conversation.id != self.conversationId,
            ordinaryTurn == nil, resumableTurn == nil {
             // A pending form admission belongs to the conversation being left.

@@ -9,7 +9,12 @@ import type {
   ExecutionPersistence,
   FinalChannelDeliveryResult,
   NotificationDeliveryResult,
+  OptedInFeedReader,
   OwnerNoticePurpose,
+  PulseCommitmentNotificationTarget,
+  PulseMailNotificationTarget,
+  SavedMessageNotificationTarget,
+  ShipmentNotificationTarget,
 } from '@assistant/persistence';
 import type { ToolDispatcher } from '@assistant/tools/dispatcher';
 import type { ToolRegistry } from '@assistant/tools/registry';
@@ -64,6 +69,7 @@ export interface OwnerNotifier {
     text: string;
     /** Stable logical notice identity, reused when the source event is replayed. */
     deliveryKey?: string;
+    pulseMomentId?: string;
     purpose?: OwnerNoticePurpose;
     taskId?: string;
     /**
@@ -73,6 +79,10 @@ export interface OwnerNotifier {
      * authenticated navigation destination, while SMS ignores it.
      */
     conversationId?: string | null;
+    pulseMailTarget?: PulseMailNotificationTarget;
+    pulseCommitmentTarget?: PulseCommitmentNotificationTarget;
+    savedMessageTarget?: SavedMessageNotificationTarget;
+    shipmentTarget?: ShipmentNotificationTarget;
     urgency?: OwnerNoticeUrgency;
     /** Optional source fence propagated only by durable email-observer notices. */
     emailObserverEffectFence?: EmailObserverEffectFence;
@@ -289,9 +299,32 @@ export interface ModuleDefinition<Exports = void> {
   absent?: () => Exports;
 }
 
+/** The web role receives owner-authorized ports, never an agent dispatcher. */
+export interface OwnerWebModuleContext {
+  role: 'owner-web';
+  config: Pick<Config, 'ASSISTANT_MODULES'>;
+  optedInFeed: OptedInFeedReader;
+}
+
+export interface OwnerWebModuleDefinition<Exports> {
+  meta: ModuleMeta;
+  createOwnerWeb: (context: OwnerWebModuleContext) => Pick<ModuleRuntime<Exports>, 'exports'>;
+  absent?: () => Exports;
+}
+
+export type InstallableModule<Exports> =
+  | ModuleDefinition<Exports>
+  | OwnerWebModuleDefinition<Exports>;
+
 /** Identity helper that infers a module's export type from its factory. */
 export function defineModule<Exports = void>(
   definition: ModuleDefinition<Exports>,
-): ModuleDefinition<Exports> {
+): ModuleDefinition<Exports>;
+export function defineModule<Exports>(
+  definition: OwnerWebModuleDefinition<Exports>,
+): OwnerWebModuleDefinition<Exports>;
+export function defineModule<Exports>(
+  definition: InstallableModule<Exports>,
+): InstallableModule<Exports> {
   return definition;
 }

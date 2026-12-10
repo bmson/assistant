@@ -53,6 +53,7 @@ import { FirestoreNudgePolicyRepository } from './nudge-policy.js';
 import { FirestoreOwnerCardCompilationRepository } from './owner-card-compilation.js';
 import { FirestoreOwnerContextRepository } from './owner-context.js';
 import { FirestoreOwnerNoticeRepository, firestoreOwnerNotices } from './owner-notices.js';
+import { createFirestorePayrollSourceRepository } from './payroll-source.js';
 import { createFirestoreProactiveCanaryRepository } from './proactive-canaries.js';
 import { FirestoreProfilePeopleReadRepository } from './profile-people-read.js';
 import { FirestorePulseRepository } from './pulse.js';
@@ -74,12 +75,14 @@ import { FirestoreTaskRepository } from './task-lifecycle.js';
 import { FirestoreToolExecutionRepository } from './tool-execution.js';
 import { FirestoreVoiceContextRepository } from './voice-context.js';
 import { FirestoreWatchRepository } from './watches.js';
+import { createFirestoreWeeklySignalAudit } from './weekly-signal-audit.js';
 
 /** Composes migrated operations only; this is not a complete application driver switch. */
 export function createFirestoreExecutionPersistence(
   store: InstallationStore,
   agentId: string,
   skillEmbeddingSpace: EmbeddingSpace,
+  calendarDigestEnabled = false,
 ): ExecutionPersistence & {
   tasks: FirestoreTaskRepository;
   maintenance: FirestoreMaintenanceRepository;
@@ -88,10 +91,17 @@ export function createFirestoreExecutionPersistence(
   const notifications = new FirestoreOwnerNoticeRepository(store, agentId);
   const situationDecisionContext = new FirestoreSituationToolRepository(store, agentId);
   return {
+    payrollSource: (owner) => {
+      if (owner !== agentId) throw new Error('Payroll source is outside this installation');
+      return createFirestorePayrollSourceRepository(store, owner);
+    },
     driver: 'firestore',
     schedules: new FirestoreScheduleRepository(store),
     proactiveCanaries: createFirestoreProactiveCanaryRepository(store),
-    googleCalendarConnection: createFirestoreGoogleCalendarConnectionRepository(store),
+    googleCalendarConnection: createFirestoreGoogleCalendarConnectionRepository(
+      store,
+      calendarDigestEnabled,
+    ),
     listHouseholdCalendarContacts: async (ownerId) => {
       if (ownerId !== agentId) return [];
       const contacts = await new FirestoreProfilePeopleReadRepository(
@@ -166,6 +176,7 @@ export function createFirestoreExecutionPersistence(
     selfRepairAudit: new FirestoreAuditInvestigationRepository(store),
     dream: new FirestoreDreamRepository(store, agentId),
     selfImprovement: new FirestoreSelfImprovementRepository(store, agentId),
+    weeklySignalAudit: createFirestoreWeeklySignalAudit(store),
     graphDateBackfill: new FirestoreGraphDateBackfillRepository(store, agentId),
     graphCuriosity: new FirestoreGraphCuriosityRepository(store, agentId),
   };

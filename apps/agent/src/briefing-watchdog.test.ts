@@ -5,7 +5,12 @@ import {
   recordOwnerForegroundWithRepository,
 } from '@assistant/application';
 import { type ExecutorDeps, executeTask, runBriefing } from '@assistant/core';
-import { runScheduleBatch } from '@assistant/core/workflow/schedules';
+import {
+  maybeFireDeviceWakeBrief,
+  maybeFireWakeBrief,
+  nextRun,
+  runScheduleBatch,
+} from '@assistant/core/workflow/schedules';
 import {
   agents,
   assertPostgresInstallationOwner,
@@ -13,6 +18,7 @@ import {
   conversations,
   createPostgresExecutionPersistence,
   createPostgresScheduleRepository,
+  createPostgresSettingsRepository,
   type Db,
   messages,
   proactiveMoments,
@@ -24,6 +30,7 @@ import {
   createFirestoreExecutionPersistence,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
+  FirestoreSettingsRepository,
 } from '@assistant/firestore';
 import {
   BRIEFING_DEADLINE_MS,
@@ -32,7 +39,7 @@ import {
   DAILY_BRIEFING,
   type ScheduleRepository,
 } from '@assistant/persistence';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, like } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { runPulse } from '../../../packages/core/src/proactive/pulse.js';
 import {
@@ -52,6 +59,9 @@ interface Fixture {
   setClock(now: Date): void;
   addNews(): Promise<void>;
   countSaved(taskId: string): Promise<number>;
+  savedText(taskId: string): Promise<string | null>;
+  setShortNight(enabled: boolean): Promise<boolean>;
+  occurrenceIds(scheduleId: string): Promise<string[]>;
   deleteSaved(taskId: string): Promise<void>;
   open(): Promise<{ ok: true; wakeBriefFired: boolean }>;
   seedCommitment(
@@ -184,6 +194,26 @@ async function postgresFixture(): Promise<Fixture> {
         progress: 'A decision is needed.',
       });
     },
+    async occurrenceIds(id) {
+      const rows = await db
+        .select({ id: tasks.id })
+        .from(tasks)
+        .where(like(tasks.externalEventId, `schedule:${id}:%`));
+      return rows.map((row) => row.id);
+    },
+    setShortNight: (enabled) =>
+      createPostgresSettingsRepository(db).updateSleepWindow(agentId, {
+        sleepStartMin: null,
+        sleepEndMin: null,
+        shortNightEnabled: enabled,
+      }),
+    async savedText(taskId) {
+      const [row] = await db
+        .select({ text: messages.text })
+        .from(messages)
+        .where(eq(messages.channelMessageId, briefingMessageKey(taskId)));
+      return row?.text ?? null;
+    },
     async countSaved(taskId) {
       return (
         await db
@@ -308,6 +338,21 @@ async function firestoreFixture(): Promise<Fixture> {
         progress: 'A decision is needed.',
       });
     },
+    async occurrenceIds(id) {
+      const prefix = `schedule:${id}:`;
+      return (await store.collection('tasks').get()).docs
+        .filter((row) => String(row.get('externalEventId')).startsWith(prefix))
+        .map((row) => String(row.get('id')));
+    },
+    setShortNight: (enabled) =>
+      new FirestoreSettingsRepository(store, agentId).updateSleepWindow(agentId, {
+        sleepStartMin: null,
+        sleepEndMin: null,
+        shortNightEnabled: enabled,
+      }),
+    async savedText(taskId) {
+      return (await store.doc('messages', briefingMessageKey(taskId)).get()).get('text') ?? null;
+    },
     async countSaved(taskId) {
       return Number((await store.doc('messages', briefingMessageKey(taskId)).get()).exists);
     },
@@ -341,8 +386,11 @@ async function exercise(fixture: Fixture) {
       return { occurrence, result, clock };
     }
 
-    const quiet = await dispatch(1);
+    const quietNotify = vi.fn(async () => undefined);
+    const quiet = await dispatch(1, { ...deps, notifyOwner: quietNotify });
     expect(quiet.result.outcome, quiet.result.detail).toBe('done');
+    expect(await fixture.countSaved(quiet.occurrence.taskId)).toBe(0);
+    expect(quietNotify).not.toHaveBeenCalled();
     const health = await fixture.health(new Date(Date.now() + 10_000));
     expect(health).toMatchObject({ ok: true, state: 'quiet' });
     if (!health.recordedAt) throw new Error('Missing quiet outcome timestamp');
@@ -449,11 +497,16 @@ async function exerciseRankedStack(fixture: Fixture) {
     let events = [...calendarEvents].reverse();
     let prompts: string[] = [];
     let withdraw = false;
+    const pendingWithdrawals: Array<() => Promise<void>> = [];
     const ping = vi.fn(async () => undefined);
     const stackDeps: ExecutorDeps = {
       ...deps,
       notifyOwner: ping,
       calendarReader: async () => ({ complete: true, events }),
+      schoolPickupReader: async () => {
+        await pendingWithdrawals.shift()?.();
+        return [];
+      },
       router: {
         object: async (_role: string, input: { prompt: string }) => {
           prompts.push(input.prompt);
@@ -543,6 +596,10 @@ async function exerciseRankedStack(fixture: Fixture) {
     fixture.setClock(clock);
     due.setUTCDate(due.getUTCDate() + 1);
     await fixture.seedCommitment(new Date(clock.getTime() + 2 * HOUR));
+    for (const title of ['Withdrawn source A', 'Withdrawn source B']) {
+      const promise = await fixture.seedCommitment(new Date(clock.getTime() + 2 * HOUR), title);
+      pendingWithdrawals.push(() => promise.withdraw(clock));
+    }
     events = calendarEvents.slice(0, 2).map((event) => ({
       ...event,
       start: new Date(Date.parse(event.start) + 24 * HOUR).toISOString(),
@@ -555,7 +612,8 @@ async function exerciseRankedStack(fixture: Fixture) {
     const nextResult = await executeTask(stackDeps, next.taskId);
     expect(nextResult.outcome, nextResult.detail).toBe('done');
     const short = await readStack(next.taskId, ['Call the library', 'Ranked event 1']);
-    expect(JSON.stringify(short)).not.toContain('Ranked event 0');
+    expect(JSON.stringify(short)).not.toMatch(/Ranked event 0|Withdrawn source [AB]/);
+    expect(pendingWithdrawals).toHaveLength(0);
     expect((await deps.persistence?.tasks.getTask(next.taskId))?.progress).toContain(
       'below target',
     );
@@ -772,5 +830,224 @@ describe('Dream owner promises in the saved E1 stack', () => {
       await exerciseDreamPromise(await firestoreFixture());
     },
     120_000,
+  );
+});
+
+async function exerciseDeviceWake(fixture: Fixture) {
+  const { agentId, repo, deps } = fixture;
+  const agent = { id: agentId, timezone: 'UTC' };
+  const consentRevision = randomUUID();
+  let enabled = true;
+  const authorize = async (ownerId: string, revision: string) =>
+    enabled && ownerId === agentId && revision === consentRevision;
+  const syntheticNotify = vi.fn(async () => ({
+    legs: [{ channel: 'push', status: 'delivered' as const }],
+  }));
+  const execution = { ...deps, isWakeBriefAuthorized: authorize, notifyOwner: syntheticNotify };
+  try {
+    const schedule = await repo.getByName(agentId, DAILY_BRIEFING);
+    if (!schedule) throw new Error('Fixture briefing unavailable');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const setClock = (at: Date) => {
+      fixture.setClock(at);
+      vi.setSystemTime(at);
+    };
+    const setDay = async (date: string) => {
+      const early = new Date(`${date}T06:55:00Z`);
+      setClock(early);
+      const due = nextRun(schedule.cron, agent.timezone, new Date(`${date}T00:00:00Z`));
+      expect(early < due).toBe(true);
+      await fixture.makeDue(schedule.id, due);
+      return {
+        early,
+        due,
+        observation: {
+          estimatedWakeAt: new Date(`${date}T06:42:00Z`),
+          timezone: agent.timezone,
+          consentRevision,
+        },
+      };
+    };
+    const first = await setDay('2026-08-25');
+    await expect(repo.setOwnerEnabled(agentId, schedule.id, false)).resolves.toBe(true);
+    expect(
+      await maybeFireDeviceWakeBrief(repo, agent, first.observation, authorize, first.early),
+    ).toBe(false);
+    expect(await maybeFireWakeBrief(repo, agent, first.early)).toBe(false);
+    expect(await runScheduleBatch(repo, agent.timezone, { now: first.due })).toEqual([]);
+    await expect(repo.setOwnerEnabled(agentId, schedule.id, true)).resolves.toBe(true);
+    await fixture.makeDue(schedule.id, first.due);
+    enabled = false;
+    expect(
+      await maybeFireDeviceWakeBrief(repo, agent, first.observation, authorize, first.early),
+    ).toBe(false);
+    enabled = true;
+    expect(await maybeFireDeviceWakeBrief(repo, agent, null, authorize, first.early)).toBe(false);
+    expect(await fixture.occurrenceIds(schedule.id)).toEqual([]);
+    setClock(first.due);
+    expect(
+      await maybeFireDeviceWakeBrief(repo, agent, first.observation, authorize, first.due),
+    ).toBe(false);
+    const [ordinary] = await runScheduleBatch(repo, agent.timezone, { now: first.due });
+    expect(ordinary?.schedule).toBe(DAILY_BRIEFING);
+
+    const second = await setDay('2026-08-26');
+    const [device, foreground, cron] = await Promise.all([
+      maybeFireDeviceWakeBrief(repo, agent, second.observation, authorize, second.early),
+      maybeFireWakeBrief(repo, agent, second.early),
+      runScheduleBatch(repo, agent.timezone, { now: second.due }),
+    ]);
+    expect(Number(device) + Number(foreground) + cron.length).toBe(1);
+    expect(await fixture.occurrenceIds(schedule.id)).toHaveLength(2);
+
+    const third = await setDay('2026-08-27');
+    expect(
+      await maybeFireDeviceWakeBrief(repo, agent, third.observation, authorize, third.early),
+    ).toBe(true);
+    expect(await maybeFireWakeBrief(repo, agent, third.early)).toBe(false);
+    const previousIds = new Set(await fixture.occurrenceIds(schedule.id));
+    const candidates = await Promise.all(
+      [...previousIds].map((id) => deps.persistence?.executionContext.getTask(agentId, id)),
+    );
+    const task = candidates.find(
+      (row) => row?.externalEventId === `schedule:${schedule.id}:wake:2026-08-27`,
+    );
+    if (!task) throw new Error('Expected the device wake task');
+    expect(JSON.stringify(task.trigger)).not.toContain(
+      third.observation.estimatedWakeAt.toISOString(),
+    );
+
+    await fixture.addNews();
+    const withdrawn = await executeTask(
+      {
+        ...execution,
+        calendarReader: async () => {
+          enabled = false;
+          return { complete: true, events: [] };
+        },
+      },
+      task.id,
+    );
+    expect(withdrawn.outcome, withdrawn.detail).toBe('sleeping');
+    const deferred = await deps.persistence?.executionContext.getTask(agentId, task.id);
+    expect(deferred).toMatchObject({ status: 'sleeping', runAfter: third.due });
+    expect(await fixture.countSaved(task.id)).toBe(0);
+    expect(syntheticNotify).not.toHaveBeenCalled();
+
+    setClock(third.due);
+    expect(await runScheduleBatch(repo, agent.timezone, { now: third.due })).toEqual([]);
+    const fallback = await executeTask(execution, task.id);
+    expect(fallback.outcome, fallback.detail).toBe('done');
+    expect(await fixture.countSaved(task.id)).toBe(1);
+    expect(await executeTask(execution, task.id)).toMatchObject({ outcome: 'not_claimable' });
+    expect(await fixture.occurrenceIds(schedule.id)).toHaveLength(3);
+    expect(syntheticNotify.mock.calls.length).toBeLessThanOrEqual(1);
+
+    const fourth = await setDay('2026-08-28');
+    enabled = true;
+    const alreadyClaimed = new Set(await fixture.occurrenceIds(schedule.id));
+    const accepted = await Promise.all([
+      maybeFireDeviceWakeBrief(repo, agent, fourth.observation, authorize, fourth.early),
+      maybeFireDeviceWakeBrief(repo, agent, fourth.observation, authorize, fourth.early),
+    ]);
+    expect(accepted.sort()).toEqual([false, true]);
+    const added = (await fixture.occurrenceIds(schedule.id)).filter(
+      (id) => !alreadyClaimed.has(id),
+    );
+    expect(added).toHaveLength(1);
+    const [earlyTask] = added;
+    if (!earlyTask) throw new Error('Expected one early briefing');
+    await fixture.addNews();
+    const early = await executeTask(execution, earlyTask);
+    expect(early.outcome, early.detail).toBe('done');
+    expect(await fixture.countSaved(earlyTask)).toBe(1);
+    setClock(fourth.due);
+    expect(await runScheduleBatch(repo, agent.timezone, { now: fourth.due })).toEqual([]);
+    expect(await fixture.occurrenceIds(schedule.id)).toHaveLength(4);
+  } finally {
+    vi.useRealTimers();
+    await fixture.close();
+  }
+}
+
+describe('device wake uses the ordinary daily briefing claim', () => {
+  it('keeps one occurrence and falls back after revocation in PostgreSQL', async () => {
+    await exerciseDeviceWake(await postgresFixture());
+  }, 90_000);
+
+  it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
+    'keeps one occurrence and falls back after revocation in Firestore',
+    async () => exerciseDeviceWake(await firestoreFixture()),
+    90_000,
+  );
+});
+
+async function exerciseShortNight(fixture: Fixture) {
+  const { agentId, repo, deps } = fixture;
+  const agent = { id: agentId, timezone: 'UTC' };
+  try {
+    const schedule = await repo.getByName(agentId, DAILY_BRIEFING);
+    if (!schedule) throw new Error('Missing briefing');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const cases = ['disabled', 'unknown', 'late', 'withdrawn', 'authorized'] as const;
+    for (const [index, scenario] of cases.entries()) {
+      const day = `2026-08-${25 + index}`;
+      const now = new Date(`${day}T06:55:00Z`);
+      fixture.setClock(now);
+      vi.setSystemTime(now);
+      const due = nextRun(schedule.cron, agent.timezone, new Date(`${day}T00:00:00Z`));
+      await fixture.makeDue(schedule.id, due);
+      expect(await fixture.setShortNight(scenario !== 'disabled')).toBe(true);
+      await fixture.addNews();
+
+      const observation = {
+        ownerId: agentId,
+        timezone: agent.timezone,
+        day,
+        receivedAt: new Date(now.getTime() + (scenario === 'late' ? 1000 : -1000)),
+        shortNight: true,
+        consentRevision: randomUUID(),
+      };
+      const read = vi.fn(async () => (scenario === 'unknown' ? null : observation));
+      const isAuthorized = vi.fn(async () => scenario !== 'withdrawn');
+      const notify = vi.fn(async () => ({
+        legs: [{ channel: 'push', status: 'delivered' as const }],
+      }));
+      const before = new Set(await fixture.occurrenceIds(schedule.id));
+      expect(await maybeFireWakeBrief(repo, agent, now)).toBe(true);
+      expect(await maybeFireWakeBrief(repo, agent, now)).toBe(false);
+      const added = (await fixture.occurrenceIds(schedule.id)).filter((id) => !before.has(id));
+      expect(added).toHaveLength(1);
+      const [taskId] = added;
+      if (!taskId) throw new Error('Missing briefing task');
+      const execution = { ...deps, shortNightSource: { read, isAuthorized }, notifyOwner: notify };
+      expect(await executeTask(execution, taskId)).toMatchObject({ outcome: 'done' });
+      expect(await fixture.countSaved(taskId)).toBe(1);
+      const text = await fixture.savedText(taskId);
+      expect(text?.match(/Short night, lighter day\?/g)?.length ?? 0).toBe(
+        scenario === 'authorized' ? 1 : 0,
+      );
+      expect(JSON.stringify(notify.mock.calls)).not.toContain('Short night');
+      if (scenario === 'disabled') expect(read).not.toHaveBeenCalled();
+      if (scenario === 'withdrawn')
+        expect(isAuthorized).toHaveBeenCalledWith(agentId, observation.consentRevision);
+      expect(await runScheduleBatch(repo, agent.timezone, { now: due })).toEqual([]);
+      expect(await executeTask(execution, taskId)).toMatchObject({ outcome: 'not_claimable' });
+      expect(await fixture.countSaved(taskId)).toBe(1);
+    }
+  } finally {
+    vi.useRealTimers();
+    await fixture.close();
+  }
+}
+
+describe('the short-night opt-in adds one suggestion to a saved briefing', () => {
+  it('qualifies permitted observations in PostgreSQL', async () => {
+    await exerciseShortNight(await postgresFixture());
+  }, 90_000);
+  it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
+    'qualifies permitted observations in Firestore',
+    async () => exerciseShortNight(await firestoreFixture()),
+    90_000,
   );
 });

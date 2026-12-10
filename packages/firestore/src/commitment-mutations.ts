@@ -1,11 +1,20 @@
 import { createHash, createHash as hashBytes } from 'node:crypto';
-import { commitmentWasRescheduled } from '@assistant/persistence';
-import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
+import {
+  type CommitmentReminderDecision,
+  commitmentReminderResolution,
+  commitmentReminderSnooze,
+  commitmentSnoozeReceiptId,
+  commitmentWasRescheduled,
+  resolveCommitmentPatch,
+} from '@assistant/persistence';
+import { type DocumentSnapshot, FieldValue, type Transaction } from '@google-cloud/firestore';
+import { FirestoreOwnerContextRepository } from './owner-context.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
 type Commitment = {
   id: string;
+  personContactId?: string | null;
   agentId: string;
   kind: string;
   title: string;
@@ -23,6 +32,8 @@ type Commitment = {
   sourceTaskId?: string | null;
   sourceOccurrenceKey?: string | null;
   dueAt?: Date | null;
+  notificationResolveReceipt?: unknown;
+  notificationSnoozeReceipts?: Record<string, unknown>;
   reopenedFromId?: string | null;
   reopenOperationId?: string | null;
 };
@@ -103,14 +114,108 @@ export class FirestoreCommitmentMutationRepository {
     });
   }
 
+  async setPerson(id: string, personId: string | null, expectedPersonId: string | null) {
+    const ref = this.store.doc('commitments', id);
+    return this.store.db.runTransaction(async (tx) => {
+      await this.ownerFence(tx);
+      const row = validCommitment(await tx.get(ref), this.configuredAgentId);
+      if (!row || !['open', 'snoozed', 'stale'].includes(row.status) || row.resolvedAt)
+        return false;
+      if (personId !== null) {
+        const person = await tx.get(this.store.doc('contacts', personId));
+        const owner = person.get('agentId');
+        if (
+          !person.exists ||
+          person.get('id') !== personId ||
+          person.get('trust') === 'owner' ||
+          (owner !== undefined && owner !== this.configuredAgentId)
+        )
+          return false;
+      }
+      if (typeof row.conversationId !== 'string') return false;
+      const eligible = await new FirestoreOwnerContextRepository(
+        this.store,
+      ).filterEligibleCommitmentProvenance(
+        [{ ...row, conversationId: row.conversationId }],
+        this.configuredAgentId,
+        tx,
+      );
+      if (eligible.length !== 1) return false;
+      const current = row.personContactId ?? null;
+      if (current === personId) return true;
+      if (current !== expectedPersonId) return false;
+      tx.update(ref, { personContactId: personId });
+      return true;
+    });
+  }
+
   resolve(id: string, resolution: string): Promise<boolean> {
-    return this.mutate(id, (_row, now) => ({
-      status: 'resolved',
-      resolvedAt: now,
-      snoozedUntil: null,
-      resolution,
-      updatedAt: now,
-    }));
+    return this.mutate(id, (_row, now) => resolveCommitmentPatch(now, resolution));
+  }
+
+  resolveReminder(input: CommitmentReminderDecision, apply: boolean) {
+    const ref = this.store.doc('commitments', input.id);
+    return this.store.db.runTransaction(async (tx) => {
+      await this.ownerFence(tx);
+      const row = validCommitment(await tx.get(ref), this.configuredAgentId);
+      const result = commitmentReminderResolution(
+        row ? { ...row, dueAt: row.dueAt ?? null } : undefined,
+        this.configuredAgentId,
+        input,
+        this.store.now(),
+        apply,
+      );
+      if (result?.patch)
+        tx.update(ref, { ...result.patch, notificationResolveReceipt: result.receipt });
+      return result?.receipt ?? null;
+    });
+  }
+
+  snoozeReminder(input: CommitmentReminderDecision, apply: boolean) {
+    const ref = this.store.doc('commitments', input.id);
+    const id = commitmentSnoozeReceiptId(input.id, input.operationId);
+    const receiptRef = this.store.doc('commitmentSnoozeReceipts', id);
+    return this.store.db.runTransaction(async (tx) => {
+      await this.ownerFence(tx);
+      const row = validCommitment(await tx.get(ref), this.configuredAgentId);
+      if (!row) return null;
+      const saved = await tx.get(receiptRef);
+      if (
+        saved.exists &&
+        (saved.get('id') !== id ||
+          saved.get('agentId') !== this.configuredAgentId ||
+          saved.get('commitmentId') !== input.id ||
+          saved.get('operationId') !== input.operationId ||
+          saved.get('receipt') == null)
+      )
+        return null;
+      const legacy = row.notificationSnoozeReceipts?.[input.operationId];
+      const result = commitmentReminderSnooze(
+        { ...row, dueAt: row.dueAt ?? null },
+        this.configuredAgentId,
+        input,
+        saved.exists ? saved.get('receipt') : legacy,
+        this.store.now(),
+        apply,
+      );
+      if (!result) return null;
+      if (result.patch) tx.update(ref, result.patch);
+      // Earlier local builds placed receipts on the commitment. Migrate one on replay.
+      if (!saved.exists && apply) {
+        tx.create(receiptRef, {
+          id,
+          agentId: this.configuredAgentId,
+          commitmentId: input.id,
+          operationId: input.operationId,
+          receipt: result.receipt,
+        });
+        if (legacy != null)
+          tx.update(ref, {
+            [`notificationSnoozeReceipts.${input.operationId}`]: FieldValue.delete(),
+          });
+      }
+      return result.receipt;
+    });
   }
 
   snooze(id: string, until: Date): Promise<boolean> {

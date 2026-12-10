@@ -1,21 +1,28 @@
 import {
+  applyCalendarDigestObservation,
+  calendarDigestAuthority,
   createGoogleCalendarConnectionRepository,
   emptyGoogleCalendarConnection,
   type GoogleCalendarConnectionRepository,
   googleCalendarConnectionAfterMigration,
   householdAttributionAfterRestore,
   parseGoogleCalendarConnection,
+  type Records,
   readHouseholdCalendarSettings,
+  sameCalendarDigestAuthority,
   splitHouseholdAttribution,
   withHouseholdAttribution,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
+import { privacyErasureGeneration } from './privacy-erasure.js';
 import { decodeRecord, encodeRecord, type InstallationStore } from './store.js';
 
 export function createFirestoreGoogleCalendarConnectionRepository(
   store: InstallationStore,
+  digestEnabled = false,
 ): GoogleCalendarConnectionRepository {
-  return createGoogleCalendarConnectionRepository({
+  const digestRef = (ownerId: string) => store.doc('calendarChangeDigests', ownerId);
+  const connectionRepository = createGoogleCalendarConnectionRepository({
     async read(ownerId) {
       const [doc, settings] = await store.db.getAll(
         store.doc('googleCalendarConnections', ownerId),
@@ -51,8 +58,10 @@ export function createFirestoreGoogleCalendarConnectionRepository(
         const { state, result } = change(prior);
         if (state.household && state.household !== prior.household) {
           const { selection, attribution } = splitHouseholdAttribution(base, state.household);
-          if (selection)
+          if (selection) {
+            if (digestEnabled) tx.delete(digestRef(ownerId));
             tx.set(householdRef, encodeRecord({ agentId: ownerId, settings: selection }));
+          }
           tx.set(extensionRef, encodeRecord({ agentId: ownerId, settings: attribution }));
         }
         return result;
@@ -67,6 +76,14 @@ export function createFirestoreGoogleCalendarConnectionRepository(
           state: { household, ...state },
           result,
         } = change(prior ?? emptyGoogleCalendarConnection(ownerId));
+        const previousAuthority = calendarDigestAuthority(prior);
+        const authority = calendarDigestAuthority({ ...state, household });
+        if (
+          digestEnabled &&
+          previousAuthority &&
+          (!authority || !sameCalendarDigestAuthority(previousAuthority, authority))
+        )
+          tx.delete(digestRef(ownerId));
         tx.set(
           ref,
           encodeRecord({
@@ -93,6 +110,76 @@ export function createFirestoreGoogleCalendarConnectionRepository(
         return result;
       }),
   });
+
+  if (!digestEnabled) return connectionRepository;
+
+  const readDigestContext = async (tx: Transaction, ownerId: string) => {
+    const [connection, settings, digest, erasure] = await tx.getAll(
+      store.doc('googleCalendarConnections', ownerId),
+      store.doc('googleHouseholdCalendarChoices', ownerId),
+      digestRef(ownerId),
+      store.doc('privacyErasureJobs', ownerId),
+    );
+    if (!erasure) throw new Error('Missing privacy erasure snapshot');
+    const erasureFence = privacyErasureGeneration(erasure, ownerId);
+    const authority = calendarDigestAuthority(
+      connection?.exists ? readState(connection.data(), settings?.data(), ownerId) : null,
+    );
+    const row = decodeRecord<Records['calendarChangeDigests'] | undefined>(digest?.data());
+    if (row && row.agentId !== ownerId) throw new Error('Calendar digest owner mismatch');
+    return { authority, erasureFence, row };
+  };
+
+  return {
+    ...connectionRepository,
+    readCalendarDigest: (ownerId) =>
+      store.db.runTransaction(async (tx) => {
+        const { authority, erasureFence, row } = await readDigestContext(tx, ownerId);
+        if (!authority) return null;
+        const state =
+          row && sameCalendarDigestAuthority(row.authority, authority)
+            ? row.state
+            : { baseline: [], changes: [] };
+        return { authority, erasureFence, state };
+      }),
+    commitCalendarDigest: (ownerId, input) =>
+      store.db.runTransaction(async (tx) => {
+        const { authority, erasureFence, row } = await readDigestContext(tx, ownerId);
+        if (
+          erasureFence !== input.erasureFence ||
+          !sameCalendarDigestAuthority(authority, input.authority)
+        )
+          return false;
+        if (row && row.observedAt.getTime() > input.observedAt) return false;
+        const previous =
+          row && sameCalendarDigestAuthority(row.authority, input.authority)
+            ? row.state
+            : { baseline: [], changes: [] };
+        const state = applyCalendarDigestObservation(previous, input);
+        tx.set(
+          digestRef(ownerId),
+          encodeRecord({
+            agentId: ownerId,
+            state,
+            authority: input.authority,
+            observedAt: new Date(input.observedAt),
+          }),
+        );
+        return true;
+      }),
+  };
+}
+
+export async function readFirestoreEncounterCalendar(
+  tx: Transaction,
+  store: InstallationStore,
+  ownerId: string,
+) {
+  const [connection, settings] = await tx.getAll(
+    store.doc('googleCalendarConnections', ownerId),
+    store.doc('googleHouseholdCalendarChoices', ownerId),
+  );
+  return connection?.exists ? readState(connection.data(), settings?.data(), ownerId) : null;
 }
 
 function readState(value: unknown, settingsValue: unknown, ownerId: string) {

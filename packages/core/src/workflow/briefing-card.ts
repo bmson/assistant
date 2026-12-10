@@ -1,3 +1,4 @@
+import type { NewsBriefingStory } from '@assistant/persistence';
 import {
   collapseWhitespace,
   ownerDate,
@@ -46,12 +47,18 @@ export interface BriefingAgendaItem {
 export interface BriefingListItem {
   title: string;
   source?: { href: string };
+  birthdaySource?: { calendarId: string; eventId: string; start: string };
   detail?: string;
   /** A short right-aligned tag: an approval code, a date, a count. */
   meta?: string;
 }
 
 export type BriefingSection =
+  | {
+      type: 'news';
+      title: string;
+      items: (NewsBriefingStory & { detail: string })[];
+    }
   | {
       type: 'agenda';
       title: string;
@@ -77,6 +84,7 @@ export type BriefingSection =
 
 export interface BriefingCard {
   kind: 'briefing';
+  modelDispatch?: 'briefing-model-not-dispatched-v1';
   householdCalendarLink?: string;
   id: string;
   /** The day the briefing is for, as the owner reads it. */
@@ -330,6 +338,7 @@ export function listSection(
       title: tidy(item.title),
       ...(item.detail && tidy(item.detail) ? { detail: brief(item.detail) } : {}),
       ...(item.meta && tidy(item.meta) ? { meta: tidy(item.meta) } : {}),
+      ...(item.birthdaySource ? { birthdaySource: item.birthdaySource } : {}),
     }))
     .filter((item) => item.title);
   return kept.length ? { type, title, items: kept } : undefined;
@@ -343,6 +352,8 @@ export function listSection(
 export function briefingMarkdown(lead: string, sections: BriefingSection[]): string {
   const blocks = [lead.trim()];
   for (const section of sections) {
+    // Feed content is view-only. Persist it in card parts, outside model history.
+    if (section.type === 'news') continue;
     if (section.type === 'weather') {
       const reading = [
         `${section.temperature}, ${section.condition.toLowerCase()}`,

@@ -1,4 +1,4 @@
-import type { ActivityFilter } from '@assistant/application/tasks';
+import { type ActivityFilter, terminalTaskStatuses } from '@assistant/application/tasks';
 import {
   CalendarClock,
   CircleCheck,
@@ -15,7 +15,9 @@ import { formatUsd, relativeTime, stripMarkdown, truncate } from '@/lib/format';
 import { getEmailObligationRepository } from '@/lib/server';
 import {
   getActivityPlanReviewDismissals,
-  getActivityPulseDeliveries,
+  getActivityProactivePublications,
+  getActivityPulseCardRatings,
+  getActivityPulsePhoneHolds,
   listTaskActivity,
 } from '@/lib/task-activity';
 import {
@@ -30,7 +32,10 @@ import {
   segmentedItemActiveClass,
   segmentedItemClass,
 } from '@/lib/ui';
+import { SubmitButton } from '@/lib/ui-client';
 import { displayTaskStatus, StatusChip, taskTypeLabel, trustLabel } from '@/lib/views';
+import { archiveTask, restoreTask } from './actions';
+import { ProactivePublishingCosts } from './proactive-publications';
 import { SecurityNoticeReview } from './security-notice-review';
 import { SpendingActivityReview } from './spending-activity-review';
 
@@ -94,11 +99,20 @@ export default async function TasksPage({
     : 'all';
   const now = new Date();
   const showPulseActivity = !archived && filter === 'all';
-  const [{ items: rows, archivedCount }, planReview, pulseDeliveries] = await Promise.all([
+  const [
+    { items: rows, archivedCount },
+    planReview,
+    proactivePublications,
+    pulsePhoneHolds,
+    pulseCardRatings,
+  ] = await Promise.all([
     listTaskActivity({ archived, filter }),
     showPulseActivity ? getActivityPlanReviewDismissals(now) : null,
-    showPulseActivity ? getActivityPulseDeliveries(now) : null,
+    showPulseActivity ? getActivityProactivePublications(now) : null,
+    showPulseActivity ? getActivityPulsePhoneHolds(now) : null,
+    showPulseActivity ? getActivityPulseCardRatings(now) : null,
   ]);
+  const pulseDeliveries = proactivePublications?.deliveries ?? null;
   const reviewOwnerId =
     !archived && (filter === 'all' || filter === 'needs-you')
       ? (await getEmailObligationRepository().mailbox()).agentId
@@ -159,12 +173,16 @@ export default async function TasksPage({
       {showPulseActivity ? (
         <section aria-labelledby="pulse-deliveries" className={`${cardShellClass} mt-6 p-4`}>
           <h2 id="pulse-deliveries" className="text-base font-semibold text-strong">
-            Pulse in-app deliveries
+            Proactive in-app deliveries
           </h2>
           {pulseDeliveries === null ? (
             <p className="mt-1 text-sm text-muted">Pulse delivery counts are unavailable.</p>
           ) : (
             <>
+              <p className="mt-1 text-sm text-muted">
+                {pulseDeliveries.delivered + pulseDeliveries.recordOnly} recorded proactive
+                occurrences in the last 24 hours.
+              </p>
               <p className="mt-1 text-sm text-muted">
                 {pulseDeliveries.delivered} {pulseDeliveries.delivered === 1 ? 'card' : 'cards'}{' '}
                 with a saved Chat notice in the last 24 hours.
@@ -188,6 +206,84 @@ export default async function TasksPage({
               ) : null}
             </>
           )}
+          <section aria-labelledby="pulse-phone-holds" className="mt-4 border-t border-edge pt-4">
+            <h3 id="pulse-phone-holds" className="font-semibold text-strong">
+              Phone alerts held
+            </h3>
+            {pulsePhoneHolds ? (
+              <>
+                <p className="mt-1 text-sm text-muted">
+                  {pulsePhoneHolds.total} recorded {pulsePhoneHolds.total === 1 ? 'hold' : 'holds'}{' '}
+                  in the last 24 hours.
+                </p>
+                {pulsePhoneHolds.byKind.map(({ label, reasons }) => (
+                  <div key={label} className="mt-3 text-sm text-strong">
+                    <h4 className="font-medium">{label}</h4>
+                    <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-2">
+                      {reasons.map(({ label: reason, count }) => (
+                        <div key={reason} className="flex justify-between gap-3">
+                          <dt>{reason}</dt>
+                          <dd className="tabular-nums">{count}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </div>
+                ))}
+                <p className="mt-3 text-sm text-muted">
+                  A held phone alert can still have an in-app delivery. Older or unmatched records
+                  may lack a Pulse kind.
+                </p>
+              </>
+            ) : (
+              <p className="mt-1 text-sm text-muted">Phone alert hold counts are unavailable.</p>
+            )}
+          </section>
+        </section>
+      ) : null}
+      {showPulseActivity ? (
+        <section
+          aria-labelledby="pulse-card-usefulness"
+          className={`${cardShellClass} mt-6 p-4 sm:p-5`}
+        >
+          <h2 id="pulse-card-usefulness" className="text-lg font-semibold text-strong">
+            Pulse card usefulness
+          </h2>
+          {pulseCardRatings ? (
+            <>
+              <p className="mt-1 text-sm text-muted">
+                Cards delivered in the last 24 hours. Unrated cards are included in eligible
+                deliveries. Older deliveries without a card rating link have unknown eligibility.
+              </p>
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full text-left text-sm tabular-nums">
+                  <thead>
+                    <tr>
+                      <th scope="col">Card kind</th>
+                      <th scope="col">Eligible</th>
+                      <th scope="col">Rated</th>
+                      <th scope="col">Useful</th>
+                      <th scope="col">Useful rate</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pulseCardRatings.map(({ label, eligible, rated, useful }) => (
+                      <tr key={label}>
+                        <th scope="row" className="py-1 font-medium">
+                          {label}
+                        </th>
+                        <td>{eligible}</td>
+                        <td>{rated}</td>
+                        <td>{useful}</td>
+                        <td>{eligible > 0 ? `${Math.round((useful / eligible) * 100)}%` : '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          ) : (
+            <p className="mt-1 text-sm text-muted">Pulse card ratings are unavailable.</p>
+          )}
         </section>
       ) : null}
 
@@ -204,6 +300,10 @@ export default async function TasksPage({
                 : `${planReview.dismissed} of ${planReview.eligible} dismissed among linked suggestions on cards delivered in the last 24 hours.`}
           </p>
         </section>
+      ) : null}
+
+      {proactivePublications ? (
+        <ProactivePublishingCosts publishingCosts={proactivePublications.publishingCosts} />
       ) : null}
 
       {rows.length === 0 ? (
@@ -236,6 +336,9 @@ export default async function TasksPage({
                 {group.items.map((task, index) => {
                   const Icon = taskIcon[task.status as keyof typeof taskIcon] ?? Clock3;
                   const shownStatus = displayTaskStatus(task.status, !task.stuckWaiting);
+                  const terminal = terminalTaskStatuses.includes(
+                    task.status as (typeof terminalTaskStatuses)[number],
+                  );
                   const spendingOperationId =
                     'estimatedCostOperationId' in task &&
                     typeof task.estimatedCostOperationId === 'string' &&
@@ -248,7 +351,7 @@ export default async function TasksPage({
                     // like a list you can move through, not a static table.
                     <article
                       key={task.id}
-                      className={`grid grid-cols-[2rem_minmax(0,1fr)] gap-3 px-4 py-4 motion-safe:transition-colors hover:bg-sunken/40 sm:items-center sm:px-5 ${
+                      className={`grid grid-cols-[2rem_minmax(0,1fr)] gap-3 px-4 py-4 motion-safe:transition-colors hover:bg-sunken/40 sm:grid-cols-[2rem_minmax(0,1fr)_auto] sm:items-center sm:px-5 ${
                         index > 0 ? 'border-t border-edge' : ''
                       }`}
                     >
@@ -288,6 +391,25 @@ export default async function TasksPage({
                           ]}
                         />
                       </div>
+                      {archived ||
+                      terminal ||
+                      (task.status === 'needs_attention' && !task.hasPendingApproval) ? (
+                        <div className="col-start-2 flex items-center gap-2 sm:col-start-auto sm:justify-end">
+                          {archived ? (
+                            <form action={restoreTask.bind(null, task.id)}>
+                              <SubmitButton size="sm" pendingLabel="Restoring…">
+                                Restore
+                              </SubmitButton>
+                            </form>
+                          ) : (
+                            <form action={archiveTask.bind(null, task.id)}>
+                              <SubmitButton size="sm" pendingLabel="Archiving…">
+                                Archive
+                              </SubmitButton>
+                            </form>
+                          )}
+                        </div>
+                      ) : null}
                     </article>
                   );
                 })}

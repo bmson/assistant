@@ -1,3 +1,4 @@
+import { savedBriefingMatches } from './briefing.js';
 import type { BriefingDelivery } from './briefing-delivery.js';
 import { commitmentIsActive } from './commitment-maintenance.js';
 import { ownerLocalDay } from './nudge-policy.js';
@@ -129,6 +130,90 @@ export interface EveningWeatherFence extends EveningScheduleFence {
 
 export function eveningWeatherMomentKey(date: string, occurrence: string): string {
   return `weather-impact:evening:${date}:${occurrence}`;
+}
+
+// A custom D5 cadence can leave several tasks in one evening. The ordinary
+// timer yields one. Bound historical lookup and keep weather quiet if truncated.
+export const EVENING_WEATHER_RECEIPT_TASK_LIMIT = 96;
+
+export function eveningWeatherTaskRange(fence: EveningWeatherFence, now: Date) {
+  const prefix = `schedule:${fence.weatherScheduleId}:`;
+  // Covers the owner's local day even on a fall DST transition. The task
+  // witness below excludes any immediately adjacent owner-local date.
+  return {
+    first: prefix + new Date(+now - 30 * 3600_000).toISOString(),
+    last: prefix + now.toISOString(),
+  };
+}
+
+export function sameEveningWeatherTask(
+  task: Pick<Records['tasks'], 'agentId' | 'type' | 'trust' | 'externalEventId' | 'trigger'>,
+  agentId: string,
+  fence: EveningWeatherFence,
+  now: Date,
+): boolean {
+  const externalId = task.externalEventId;
+  const prefix = `schedule:${fence.weatherScheduleId}:`;
+  const trigger = task.trigger as {
+    source?: unknown;
+    externalEventId?: unknown;
+    payload?: { job?: unknown; schedule?: unknown; scheduleId?: unknown; occurrenceId?: unknown };
+  } | null;
+  if (
+    task.agentId !== agentId ||
+    task.type !== 'scheduled' ||
+    task.trust !== 'assistant' ||
+    !externalId?.startsWith(prefix) ||
+    trigger?.source !== 'schedule' ||
+    trigger.externalEventId !== externalId ||
+    trigger.payload?.occurrenceId !== externalId ||
+    trigger.payload.scheduleId !== fence.weatherScheduleId ||
+    trigger.payload.schedule !== WEATHER_IMPACT_EVENING_SCHEDULE.name ||
+    trigger.payload.job !== WEATHER_IMPACT_EVENING_SCHEDULE.taskTemplate.job
+  )
+    return false;
+  const due = new Date(externalId.slice(prefix.length));
+  return (
+    Number.isFinite(+due) &&
+    due <= now &&
+    prefix + due.toISOString() === externalId &&
+    nextCivilDay(ownerLocalDay(fence.timeZone, due)) === fence.tomorrow
+  );
+}
+
+export function savedEveningWeatherOccurrences(
+  taskId: string,
+  message: Pick<Records['messages'], 'role' | 'origin' | 'parts' | 'taskId' | 'hiddenAt'>,
+): string[] {
+  if (message.hiddenAt != null || !savedBriefingMatches(message, taskId)) return [];
+  const occurrences = new Set<string>();
+  for (const part of message.parts as unknown[]) {
+    const envelope = part as {
+      type?: unknown;
+      data?: { id?: unknown; kind?: unknown; sections?: unknown };
+    } | null;
+    if (
+      envelope?.type !== 'data-card' ||
+      envelope.data?.kind !== 'briefing' ||
+      envelope.data.id !== `briefing-${taskId}` ||
+      !Array.isArray(envelope.data.sections)
+    )
+      continue;
+    for (const section of envelope.data.sections) {
+      if (
+        section?.type !== 'attention' ||
+        section.title !== 'Weather impact tomorrow' ||
+        !Array.isArray(section.items)
+      )
+        continue;
+      for (const item of section.items) {
+        const evidence = item?.weatherImpact;
+        if (evidence?.phase === 'evening' && typeof evidence.occurrence === 'string')
+          occurrences.add(evidence.occurrence);
+      }
+    }
+  }
+  return [...occurrences];
 }
 
 export function enabledWeatherSchedule(
