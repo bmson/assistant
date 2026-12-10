@@ -1297,6 +1297,7 @@ export async function runBriefing(
     outdoorVenue?: OutdoorVenueDependencies;
     householdCalendarLink?: HouseholdCalendarConsumerLink;
     householdAgendaReader?: BriefingHouseholdAgendaReader;
+    householdTravelReviewReader?: import('../proactive/household-travel-review.js').HouseholdTravelReviewReader;
     householdHandoffReader?: HouseholdHandoffReader;
     calendarCancellationEnabled?: boolean;
     notifyOwner?: ProactiveNotifier;
@@ -1953,8 +1954,19 @@ async function composeBriefing(
         outdoorCoverageIncomplete,
         personalOccasions: occasionItems(includePreparation).length,
       });
+    let householdTravel = morningStack
+      ? await deps
+          .householdTravelReviewReader?.({
+            agentId: agent.id,
+            timeZone: agent.timezone,
+            now,
+            slot: 'morning',
+          })
+          .catch(() => null)
+      : null;
     const readNews = intendedDate && opts.taskId ? opts.readNews : undefined;
     const hasBriefingContent = (securityIncidents: number) =>
+      Boolean(householdTravel) ||
       deliveries.length > 0 ||
       schoolDeadlines.length > 0 ||
       invitationReminders.length > 0 ||
@@ -2543,6 +2555,14 @@ async function composeBriefing(
           return result;
         }
       }
+      if (householdTravel && !(await householdTravel.stillCurrent().catch(() => false))) {
+        householdTravel = null;
+        if (!news && !hasBriefingContent(claimedSecurity.length)) {
+          await settleSecurity('unknown');
+          result.outcome = quietOutcome;
+          return result;
+        }
+      }
       const handoffPublication: HouseholdHandoffPublication | undefined = handoff
         ? {
             planRevision: handoff.planRevision,
@@ -2616,7 +2636,13 @@ async function composeBriefing(
           agentId: agent.id,
           text: body,
           ...(opts.taskId ? { taskId: opts.taskId, deduplicateBriefing: true } : {}),
-          extraParts: [parts[0], ...selected, ...parts.slice(1), ...deliveryParts()],
+          extraParts: [
+            parts[0],
+            ...selected,
+            ...(householdTravel ? [householdTravel.part] : []),
+            ...parts.slice(1),
+            ...deliveryParts(),
+          ],
           ...(deliveries.length ? { deliveries } : {}),
           ...(schoolDeadlines.length && preference && cutoffDate && intendedDate
             ? {

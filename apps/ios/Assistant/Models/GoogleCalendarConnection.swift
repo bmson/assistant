@@ -97,6 +97,7 @@ struct GoogleCalendarRequestContext {
 enum GoogleHouseholdCalendarPurpose: String, Codable, Sendable {
     case household
     case workFreeBusy = "work_free_busy"
+    case onCall = "on_call"
     case school
     case activity
     case holidays
@@ -168,12 +169,19 @@ struct GoogleHouseholdUsualDriver: Codable, Equatable, Sendable {
 }
 
 struct GoogleHouseholdCalendarSetup: Decodable, Sendable {
+    struct OnCallSource: Decodable, Sendable {
+        let id: String
+        let name: String
+        let needsConfirmation: Bool
+    }
+
     struct Source: Decodable, Identifiable, Sendable {
         let id: String
         let name: String
         let canShowDetails: Bool
         let canShowBusy: Bool
         let purpose: GoogleHouseholdCalendarPurpose?
+        let canSelectOnCall: Bool?
         let subjectContactIds: [String]?
         let attendeeSubjectContactIds: [String]?
         let attendeeSubjectIdentities: [GoogleHouseholdCalendarAttendee]?
@@ -229,12 +237,51 @@ struct GoogleHouseholdCalendarSetup: Decodable, Sendable {
     let revision: String?
     let remaining: Int?
     let extendedPurposesAvailable: Bool?
+    let onCallAvailable: Bool?
+    let onCall: OnCallSource?
     let calendars: [Source]
     let accountEmail: String?
     let people: [Person]?
     let unavailableBindings: [UnavailableBinding]?
     let householdRoles: [HouseholdPerson]?
     let participantSharing: ParticipantSharing?
+}
+
+struct GoogleOnCallCalendarSave: Encodable, Sendable {
+    let onCallCalendarId: String?
+    let connectionId: String
+    let revision: String?
+
+    enum CodingKeys: String, CodingKey { case onCallCalendarId, connectionId, revision }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(onCallCalendarId, forKey: .onCallCalendarId)
+        try values.encode(connectionId, forKey: .connectionId)
+        try values.encode(revision, forKey: .revision)
+    }
+}
+
+struct GoogleOnCallReadback: Decodable, Sendable {
+    struct Window: Decodable, Sendable {
+        let timeMin: String
+        let timeMax: String
+    }
+    struct Shift: Decodable, Sendable, Identifiable {
+        let occurrenceId: String
+        let duty: String
+        let start: String
+        let end: String
+        var id: String { occurrenceId }
+    }
+
+    let state: String
+    let calendarId: String?
+    let revision: String?
+    let timeZone: String?
+    let window: Window?
+    let expiresAt: String?
+    let shifts: [Shift]?
 }
 
 struct GoogleHouseholdCalendarSave: Encodable, Sendable {
@@ -360,8 +407,9 @@ struct WeeklyCareDay: Codable, Sendable {
     var kind: Kind
     var camp: Hours?
     var ownerCare: Hours?
+    var primaryDutyBlocksCare: Bool?
 
-    private enum CodingKeys: String, CodingKey { case date, kind, camp, ownerCare }
+    private enum CodingKeys: String, CodingKey { case date, kind, camp, ownerCare, primaryDutyBlocksCare }
 
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
@@ -370,6 +418,9 @@ struct WeeklyCareDay: Codable, Sendable {
         if kind == .confirmed {
             try values.encode(camp, forKey: .camp)
             try values.encode(ownerCare, forKey: .ownerCare)
+            if ownerCare != nil, primaryDutyBlocksCare == true {
+                try values.encode(true, forKey: .primaryDutyBlocksCare)
+            }
         }
     }
 }
@@ -378,6 +429,7 @@ struct WeeklyCareSetup: Decodable, Sendable {
     let revision: String?
     let schoolRevision: String?
     let editable: Bool
+    let primaryDutyPolicyEnabled: Bool?
     let days: [WeeklyCareDay]?
 }
 

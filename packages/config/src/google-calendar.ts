@@ -5,6 +5,19 @@ export type GoogleCalendarOAuthConfig = {
   clientSecret: string;
   callbackUrl: string;
 };
+export function googleOnCallRotaReady(
+  config: Pick<
+    Config,
+    'GOOGLE_ON_CALL_ROTA_PREVIEW_ENABLED' | 'GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED'
+  >,
+  mode = process.env.NODE_ENV,
+): boolean {
+  return (
+    (mode === 'development' || mode === 'test') &&
+    config.GOOGLE_ON_CALL_ROTA_PREVIEW_ENABLED &&
+    config.GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED
+  );
+}
 export function googleHouseholdExtendedPurposesReady(
   config: Pick<
     Config,

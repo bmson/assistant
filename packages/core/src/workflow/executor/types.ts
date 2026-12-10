@@ -192,6 +192,7 @@ export interface ExecutorDeps {
   householdCalendarLink?: HouseholdCalendarConsumerLink;
   weeklyCareReader?: import('./care-read.js').WeeklyCareReader;
   householdAgendaReader?: BriefingHouseholdAgendaReader;
+  householdTravelReviewReader?: import('../../proactive/household-travel-review.js').HouseholdTravelReviewReader;
   householdHandoffReader?: HouseholdHandoffReader;
   calendarEventReader?: CalendarEventReader;
   observeCalendarDigest?: (ownerId: string, now: Date) => Promise<void>;

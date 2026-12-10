@@ -1569,6 +1569,7 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
     private func googleHouseholdCalendarRequest(url: URL) -> URLRequest {
         var request = makeRequest(url: url)
         request.setValue("4", forHTTPHeaderField: "X-Assistant-Household-Calendar-Version")
+        request.setValue("1", forHTTPHeaderField: "X-Assistant-On-Call-Rota-Version")
         return request
     }
 
@@ -1615,6 +1616,24 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
 
     func googleHouseholdCalendar() async throws -> GoogleHouseholdCalendarSetup {
         try await perform(googleHouseholdCalendarRequest(url: googleHouseholdCalendarURL), as: GoogleHouseholdCalendarSetup.self)
+    }
+
+    func saveGoogleOnCallCalendar(_ input: GoogleOnCallCalendarSave) async throws -> String {
+        struct Receipt: Decodable { let revision: String }
+        var request = googleHouseholdCalendarRequest(url: googleHouseholdCalendarURL)
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(input)
+        return try await perform(request, as: Receipt.self).revision
+    }
+
+    func googleOnCallCalendar(week: DateInterval) async throws -> GoogleOnCallReadback {
+        let url = googleHouseholdCalendarURL.appending(queryItems: [
+            .init(name: "onCall", value: "1"),
+            .init(name: "timeMin", value: week.start.ISO8601Format()),
+            .init(name: "timeMax", value: week.end.ISO8601Format())
+        ])
+        return try await perform(googleHouseholdCalendarRequest(url: url), as: GoogleOnCallReadback.self)
     }
 
     func saveGoogleHouseholdCalendar(_ input: GoogleHouseholdCalendarSave) async throws -> GoogleHouseholdCalendarSetup {

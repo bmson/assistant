@@ -13,6 +13,7 @@ import {
 } from '@assistant/persistence';
 import { ownerDateTime, truncateAtBoundary } from '../owner-text.js';
 import { type EveningCalendarReader, eveningCalendarCard } from './evening-calendar.js';
+import type { HouseholdTravelReviewReader } from './household-travel-review.js';
 
 const COMMITMENT_READ_LIMIT = 60;
 
@@ -25,6 +26,7 @@ export type EveningDeliveryReader = (
 export async function runEveningLookAhead(
   deps: Pick<ExecutionPersistence, 'executionContext' | 'ownerContext'> & {
     calendarReader?: EveningCalendarReader;
+    householdTravelReader?: HouseholdTravelReviewReader;
     deliveryReader?: EveningDeliveryReader;
     observationFence(agentId: string): Promise<string | null>;
     publish(input: OwnerNoticeDecisionFenceInput): Promise<OwnerNoticeDecisionFenceResult>;
@@ -60,11 +62,25 @@ export async function runEveningLookAhead(
     return 'evening: unavailable (expired occurrence)';
   const tomorrow = nextCivilDay(day);
   const schedule = { scheduleId: payload.scheduleId, timeZone: owner.timezone, tomorrow };
-  if (deps.calendarReader) {
+  if (deps.calendarReader || deps.householdTravelReader) {
     try {
       const fence = await deps.observationFence(agentId);
-      const card = await eveningCalendarCard(deps.calendarReader, schedule, now, agentId);
-      if (card)
+      const [card, travel] = await Promise.all([
+        deps.calendarReader
+          ? eveningCalendarCard(deps.calendarReader, schedule, now, agentId).catch(() => null)
+          : null,
+        deps
+          .householdTravelReader?.({
+            agentId,
+            timeZone: owner.timezone,
+            now,
+            slot: 'evening',
+          })
+          .catch(() => null),
+      ]);
+      const travelPart =
+        travel && (await travel.stillCurrent().catch(() => false)) ? travel.part : null;
+      if (card || travelPart)
         await deps.publish({
           agentId,
           taskId: task.id,
@@ -74,7 +90,8 @@ export async function runEveningLookAhead(
           suggestionSourceRefs: [],
           requiredSuggestionSourceRefs: [],
           securityIncidents: [],
-          ...card,
+          text: EVENING_LOOK_AHEAD_LABEL,
+          extraParts: [...(card?.extraParts ?? []), ...(travelPart ? [travelPart] : [])],
         });
     } catch {
       // An unavailable provider read or write must not block the commitment pass.

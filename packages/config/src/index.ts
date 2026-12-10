@@ -212,6 +212,7 @@ const ConfigSchema = z.object({
   PROACTIVE_WEATHER_IMPACT_ENABLED: booleanString,
   GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_COMPATIBILITY_CONFIRMED: booleanString,
   GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED: booleanString,
+  GOOGLE_ON_CALL_ROTA_PREVIEW_ENABLED: booleanString,
   /** projects/<id>/topics/<name> — enables Gmail push; local dev polls instead. */
   GMAIL_PUBSUB_TOPIC: z.string().default(''),
   GCP_PROJECT: z.string().default(''),
@@ -432,6 +433,7 @@ const ConfigSchema = z.object({
   // Inactive until legacy-key migration and mixed-version writer barriers are reviewed.
   PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED: booleanString,
   PROACTIVE_LEAVE_TRIPS_ENABLED: booleanString,
+  PROACTIVE_VEHICLE_SERVICE_PREVIEW_ENABLED: booleanString,
   /** Explicit opt-in: graph-backed personal-memory recall, layered over chat recall. */
   GRAPH_RAG_ENABLED: booleanString,
   /**
@@ -767,6 +769,16 @@ export function configuredOwnerPhoneRecipientFingerprint(recipientE164: string):
   return createHash('sha256')
     .update(JSON.stringify(['configured-owner-phone-v1', configured]))
     .digest('hex');
+}
+
+/** The vehicle signal writer and weekly reader qualify together in the local preview. */
+export function vehicleServicePreviewEnabled(
+  config: Pick<Config, 'PROACTIVE_VEHICLE_SERVICE_PREVIEW_ENABLED'>,
+) {
+  return (
+    config.PROACTIVE_VEHICLE_SERVICE_PREVIEW_ENABLED &&
+    ['development', 'test'].includes(process.env.NODE_ENV ?? '')
+  );
 }
 
 /** D4 is a default-off local preview until timing and delivery are qualified. */

@@ -7,3 +7,10 @@ The local worker picks up the durable wake in PostgreSQL or Firestore. It reread
 A time-only move before the notice replaces the pending deadline. A different venue or a change in authority requires owner review. A cancellation stops the wake. The final read and the Pulse admission transaction fence changed evidence and concurrent workers. The notice and Pulse ledger entry are saved atomically with the trip outcome. A covered occurrence suppresses the fixed travel lead. The owner’s notification rules can hold the phone attempt while the card remains in chat.
 
 `PROACTIVE_LEAVE_TRIPS_ENABLED` defaults off. The preview requires the local worker and stays disabled in production. Local verification uses fictional Calendar and Maps responses and an inert notification sink. Hosted qualification checks the exact schema 0156 images and the populated upgrade. Live provider behavior, phone presentation, and workspace transfer of trip permission remain open.
+
+The same saved trip can inform the scheduled evening and morning briefings.
+The evening flags a verified overlap for tomorrow. The morning can also flag
+an insufficient driving window on the appointment day and two days before.
+A route estimate uses the saved endpoints of that trip. A conflicting calendar
+entry alone cannot confirm another person's availability. The separate trip
+wake retains control of the leave-by interrupt.

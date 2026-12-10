@@ -2,10 +2,10 @@
   "format": 1,
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
-    "packages/config/src/index.ts": "916a41ab7bd4eee280e28d26bca416d64a25418faed3732036cd4fb71fc0771d",
+    "packages/config/src/index.ts": "837d21abc70585be7bdaabc74888a6854f0f6b14f482801d7f84d9229c5bbfe8",
     "apps/agent/src/deps.ts": "0a4263f12b415b4e5d70d11305886d7c1fe6489f21e3f3d5525ed96a41db4873",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "280b621e464cb1955e8f817ad76f3c4c1a3a9306c0d2b5080a8c5e69cb645f2b",
+    "apps/web/lib/server.ts": "8ce79f272d59cb1780ebfb2f0c16690f46267cd9f1958d2292f29eca7634d911",
     "apps/web/proxy.ts": "39c1b899bb57b5dede428055abda992b26eed52f214c550e85f513119e3c2f9c",
     "packages/db/drizzle/meta/_journal.json": "a1dc7f8d4120a475e22c7a9a1a9b9c48c57e223ff9f7c9fd53d2696f020660ae",
     "infra/gcp/release-contracts.json": "a6d18cffee3de2ec41627761d33eb0a8cd699279ae12e979ff1685e023254082"
@@ -259,7 +259,7 @@
     },
     "apps/web/app/api/mobile/v1/connections/google-calendar/household/route.ts": {
       "methods": ["GET", "PUT"],
-      "sha256": "9135bf112cf1b3536a0d1779c5df6e7c8d6dd9ad85e3876ba9e4afd4fc340300"
+      "sha256": "2384e9980620097769ec4649873afbe0ef2289dddbc75d699754671d260a59a6"
     },
     "apps/web/app/api/mobile/v1/connections/google-calendar/route.ts": {
       "methods": ["DELETE", "GET"],

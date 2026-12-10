@@ -29,6 +29,7 @@ import {
   type FinalChannelDeliveryResult,
   finalChannelDelivery,
   finalChannelDeliveryReport,
+  isOnCallCalendarPurpose,
   readPhoneCalendars,
   weeklyPulseAccountKey,
 } from '@assistant/persistence';
@@ -46,12 +47,19 @@ import { scheduledNewsReader } from './briefing-news-reader.js';
 import { calendarDigestObserver } from './calendar-change-digest.js';
 import { readOwnerWeeklyCareCoverage } from './care-coverage.js';
 import { type AgentDeps, agentServices } from './deps.js';
+import { householdTravelReviewReader } from './household-travel-review.js';
 import { outdoorCalendarReader } from './outdoor-calendar-reader.js';
 import { renewalDigestJob } from './renewal-digest-job.js';
 import { repairRepositoryReader } from './repair-repository.js';
 import { savedSchoolCareSources } from './saved-school-care.js';
+import { weeklyOnCallReader } from './weekly-on-call.js';
 import { weeklyReconnectJob } from './weekly-reconnect-job.js';
-import { type WeeklyCareCoverage, weeklyReviewJob } from './weekly-review-job.js';
+import {
+  type WeeklyCalendarReader,
+  type WeeklyCareCoverage,
+  weeklyCalendarSelection,
+  weeklyReviewJob,
+} from './weekly-review-job.js';
 
 /**
  * The in-thread version of the parked-approval notice. It deliberately does NOT
@@ -107,11 +115,11 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
     (deps.firestoreStore
       ? createFirestoreHouseholdCalendarConsentRepository(deps.firestoreStore, epoch)
       : createPostgresHouseholdCalendarConsentRepository(deps.db, epoch));
-  const calendarReader: NonNullable<ExecutorDeps['calendarReader']> = async ({
-    timeMin,
-    timeMax,
-    agentId,
-  }) => {
+  type CalendarReader = NonNullable<ExecutorDeps['calendarReader']>;
+  const calendarReader = async (
+    { timeMin, timeMax, agentId }: Parameters<CalendarReader>[0],
+    excludeCalendarIds?: readonly string[],
+  ): ReturnType<CalendarReader> => {
     const client = calendarReadClient();
     if (!client.configured()) return { events: [], complete: false };
     const phoneCache = deps.persistence?.toolExecution;
@@ -128,6 +136,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
         agentId,
         phoneCalendars,
         verifiedOwnedOnly,
+        excludeCalendarIds,
       },
     );
     return {
@@ -174,6 +183,22 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
       await assertPostgresInstallationOwner(deps.db, agentId);
     }
   };
+  const weeklyCalendarReader: WeeklyCalendarReader = async (input) => {
+    const connections = deps.persistence?.googleCalendarConnection;
+    if (!connections || !input.agentId) return calendarReader(input);
+    const prior = await connections.get(input.agentId);
+    const selection = weeklyCalendarSelection(prior);
+    // Clear on-call access changes the calendar's purpose to Ignore.
+    const excluded = prior?.household?.choices
+      .filter(({ purpose }) => purpose === 'ignore' || isOnCallCalendarPurpose(purpose))
+      .map(({ id }) => id);
+    const result = await calendarReader(input, excluded);
+    const current = weeklyCalendarSelection(await connections.get(input.agentId));
+    return selection.connectionId === current.connectionId &&
+      selection.revision === current.revision
+      ? { ...result, selection }
+      : { events: [], complete: false };
+  };
   return {
     db: deps.db,
     ...(accountKey &&
@@ -204,6 +229,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
           },
         }
       : {}),
+    householdTravelReviewReader: householdTravelReviewReader(deps),
     weeklyCareReader: careSources
       ? (request, onAssessment) =>
           readOwnerWeeklyCareCoverage(
@@ -234,7 +260,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
         deps,
         task,
         clock,
-        calendarReadClient().configured() ? calendarReader : undefined,
+        calendarReadClient().configured() ? weeklyCalendarReader : undefined,
         careSources &&
           (async (request) => {
             let witness: Omit<WeeklyCareCoverage, 'days'> | undefined;
@@ -250,6 +276,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
               ? { ...witness, days: coverage.days }
               : null;
           }),
+        weeklyOnCallReader(deps),
       ),
     dispatcher: deps.dispatcher,
     workspace: deps.workspace,
@@ -311,7 +338,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
       },
     },
     observeCalendarDigest: calendarDigestObserver(deps),
-    calendarReader,
+    calendarReader: weeklyCalendarReader,
     emailThreadReader: async (input) => {
       const client = deps.modules.requireExports(googleModule);
       return gmailThreadHeadReader(client)(input);
