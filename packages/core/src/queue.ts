@@ -7,7 +7,7 @@ export interface QueueNotifier {
   notify(taskId: string, generation: number): void;
 }
 let cached: QueueNotifier | undefined;
-let cachedQueue: TaskQueue | undefined;
+let cachedQueue: CloudTasksQueue | undefined;
 
 export function queueTaskId(taskId: string, generation: number): string {
   if (!taskId || !Number.isSafeInteger(generation) || generation < 0) {
@@ -26,11 +26,17 @@ export interface CloudTasksOptions {
   serviceAccountEmail: string;
 }
 
+export type LeaveTripWakeCallback = { kind: 'leave-trip-wake'; revision: string };
+
+export interface CloudTasksQueue extends TaskQueue {
+  enqueueLeaveTrip(revision: string, dueAt: string): Promise<void>;
+}
+
 /** Awaited transport used by durable dispatch and the legacy notification wrapper. */
 export function createCloudTasksQueue(
   options: CloudTasksOptions,
   accessToken: () => Promise<string>,
-): TaskQueue {
+): CloudTasksQueue {
   if (!options.serviceAccountEmail || !options.oidcAudience)
     throw new Error('cloudtasks queue requires INTERNAL_OIDC_AUDIENCE and service account');
   if (
@@ -44,41 +50,61 @@ export function createCloudTasksQueue(
   const callbackUrl = new URL('/internal/tasks/execute', options.agentUrl).toString();
   const callbackAudience = new URL('/internal/tasks/execute', options.oidcAudience).toString();
   const queuePath = `projects/${options.projectId}/locations/${options.location}/queues/${options.queue}`;
+  async function submit(
+    id: string,
+    payload: { taskId: string; generation: number } | LeaveTripWakeCallback,
+    signal?: AbortSignal,
+    scheduleTime?: string,
+  ) {
+    const name = `${queuePath}/tasks/${id}`;
+    signal?.throwIfAborted();
+    const token = await accessToken();
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(15_000);
+    const res = await fetch(`https://cloudtasks.googleapis.com/v2/${queuePath}/tasks`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        task: {
+          name,
+          ...(scheduleTime ? { scheduleTime } : {}),
+          httpRequest: {
+            httpMethod: 'POST',
+            url: callbackUrl,
+            headers: { 'content-type': 'application/json' },
+            oidcToken: {
+              serviceAccountEmail: options.serviceAccountEmail,
+              audience: callbackAudience,
+            },
+            body: Buffer.from(JSON.stringify(payload)).toString('base64'),
+          },
+        },
+      }),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    if (res.ok) return;
+    if (res.status === 409) {
+      const error = (await res.json().catch(() => null)) as {
+        error?: { status?: string };
+      } | null;
+      if (error?.error?.status === 'ALREADY_EXISTS') return;
+    }
+    throw new Error(`Cloud Tasks enqueue failed (${res.status})`);
+  }
   return {
     async enqueue(taskId, generation, signal) {
-      const name = `${queuePath}/tasks/${queueTaskId(taskId, generation)}`;
-      signal?.throwIfAborted();
-      const token = await accessToken();
-      signal?.throwIfAborted();
-      const timeout = AbortSignal.timeout(15_000);
-      const res = await fetch(`https://cloudtasks.googleapis.com/v2/${queuePath}/tasks`, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          task: {
-            name,
-            httpRequest: {
-              httpMethod: 'POST',
-              url: callbackUrl,
-              headers: { 'content-type': 'application/json' },
-              oidcToken: {
-                serviceAccountEmail: options.serviceAccountEmail,
-                audience: callbackAudience,
-              },
-              body: Buffer.from(JSON.stringify({ taskId, generation })).toString('base64'),
-            },
-          },
-        }),
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      });
-      if (res.ok) return;
-      if (res.status === 409) {
-        const error = (await res.json().catch(() => null)) as {
-          error?: { status?: string };
-        } | null;
-        if (error?.error?.status === 'ALREADY_EXISTS') return;
-      }
-      throw new Error(`Cloud Tasks enqueue failed (${res.status})`);
+      return submit(queueTaskId(taskId, generation), { taskId, generation }, signal);
+    },
+    enqueueLeaveTrip(revision, dueAt) {
+      return submit(
+        queueTaskId(`leave-trip-wake:${revision}`, 0),
+        {
+          kind: 'leave-trip-wake',
+          revision,
+        },
+        undefined,
+        dueAt,
+      );
     },
   };
 }
@@ -104,7 +130,7 @@ export function createMetadataTokenProvider(): () => Promise<string> {
 }
 
 /** A local no-op must never acknowledge a durable intent as delivered. */
-export function getTaskQueue(): TaskQueue {
+export function getTaskQueue(): CloudTasksQueue {
   if (cachedQueue) return cachedQueue;
   const config = loadConfig();
   if (config.QUEUE_DRIVER !== 'cloudtasks') throw new Error('Durable dispatch requires cloudtasks');
@@ -113,7 +139,7 @@ export function getTaskQueue(): TaskQueue {
       projectId: config.GCP_PROJECT,
       location: config.GCP_LOCATION,
       queue: config.CLOUD_TASKS_QUEUE,
-      agentUrl: config.AGENT_URL,
+      agentUrl: config.AGENT_URL || config.INTERNAL_OIDC_AUDIENCE,
       oidcAudience: config.INTERNAL_OIDC_AUDIENCE,
       serviceAccountEmail: config.INTERNAL_OIDC_SERVICE_ACCOUNT,
     },

@@ -4,6 +4,8 @@ Engineering companion to the proactive-assistant plan. It gives a coding agent w
 
 The product plan itself (goals, priorities, decisions, the owner's real-data benchmark) is kept privately by the owner. **This repository is public: nothing in these documents, in fixtures, or in commit messages may contain the owner's personal data.** Use the synthetic household in [golden-signals.md](golden-signals.md).
 
+Local vehicle review uses `PROACTIVE_VEHICLE_SERVICE_PREVIEW_ENABLED`. It records authenticated direct dealer mail and displays one booking link for a currently due service or an explicitly missed appointment. The owner opens the link.
+
 ## Documents
 
 | Document                               | Read it when                                                                                                                   |
@@ -53,7 +55,7 @@ Critical paths: A1 → A11 → C2 → D7 (money) and B2 → C6 → D3 (conflict 
 - Intake health, local time, weather evidence, and urgent delivery. [A11 mail pipeline](https://github.com/bmson/assistant/pull/957), [A13 owner time](https://github.com/bmson/assistant/pull/952), [A13 Pulse time](https://github.com/bmson/assistant/pull/968), [A16 weather](https://github.com/bmson/assistant/pull/945), [A17 urgent SMS](https://github.com/bmson/assistant/pull/950), [H4 canaries](https://github.com/bmson/assistant/pull/966).
 - A13 saved Gmail search and thread rows on iPhone show timed dates in the owner's time zone. Literal dates keep their stated day, and unresolved clocks leave the mail row visible.
 
-The B2 iPhone preview uses the connected personal Google account. It accepts Household, School, Activity and Holidays detail choices for calendars owned by that account and work free/busy choices for readable sources. Unclassified and ignored calendars contribute neither events nor busy times to this preview. Spouse consent, other categories, on-call import and the owner’s full roster are open. The choices have their own record on each store so the existing connection payload stays readable by earlier OAuth code.
+The B2 iPhone preview uses the connected personal Google account. It accepts Household, School, Activity and Holidays detail choices for calendars owned by that account and work free/busy choices for readable sources. Unclassified and ignored calendars contribute neither events nor busy times to this preview. The [optional on-call rota](b2-on-call-rota.md) accepts one explicitly selected, owner-controlled source after installation qualification. The picker refreshes per-use [sharing status](g4-household-consent.md) when the sharing profile is available. Broader coverage depends on the calendars and permissions the owner has saved. The choices have their own record on each store so the existing connection payload stays readable by earlier OAuth code.
 
 The B2 reader bridge preserves newer saved purpose values on both stores. A reader that lacks the purpose excludes that calendar before fetching details, reports incomplete coverage, and refuses edits to the affected setup. Use the reader bridge or newer readers when rolling back after new purposes are saved.
 
@@ -69,7 +71,7 @@ The A13 web Gmail review preserves literal calendar dates, displays explicit sen
 
 The local H1 replay at `2dda415724793cb713f7489baabbcd8fea8fd400` covered six of 28 synthetic scenarios on both PostgreSQL and Firestore. Five passed, and S08 recorded a missing revised-date stack item. Each driver measured 7/8 recall, 7/7 precision, and zero quiet violations. The remaining 22 scenarios are unimplemented. Production recall remains unmeasured. [H1 replay](https://github.com/bmson/assistant/pull/972), [D7 bill timing](https://github.com/bmson/assistant/pull/974), [scorecard and coverage](golden-signals.md#running-the-replay).
 
-G4 mail has a local Settings preview for a separately approved unread count. [Household mail](g4-household-mail.md).
+G4 Mail offers an optional Settings view for a separately approved unread count. [Household mail](g4-household-mail.md).
 
 The C2 renewal projection uses authenticated direct mail and retains the admitted owner-scoped source and sender-authored dates. A source that is no longer readable or trusted is ineligible for a renewal notice.
 
@@ -129,14 +131,14 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | C7  | Time-off and coverage model                                            | 2     | M    | C6         | Saved school care plans and Sunday coverage gaps                             |
 | C8  | Relationship cadence                                                   | 4     | M    | C4         | in review (People opt-in, encounter and text receipt review)                 |
 | D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1, C2     | Ordinary morning brief carries eligible 48-hour RSVP reminders               |
-| D2  | 14-day change detection and change digest                              | 3     | M    | D1         | [local preview](d2-calendar-change-digest.md)                                |
-| D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | in review (ordinary briefing and approved handoff)                           |
-| D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | [local preview](d4-leave-times.md)                                           |
+| D2  | 14-day change detection and change digest                              | 3     | M    | D1         | [operator opt-in](d2-calendar-change-digest.md)                              |
+| D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | Household conflict review, timed trip estimates and approved handoffs        |
+| D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | [installed worker, synthetic qualification](d4-leave-times.md)               |
 | D5  | Weather impact on outdoor events                                       | 3     | M    | B6, D1     | Forecasts for outdoor events in morning and evening briefs                   |
 | D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | in review (birthday logistics, gift idea and thank-you merged)               |
 | D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | synthetic delivery (paycheck, charges, bills, renewals)                      |
 | D8  | School: early dismissal, closures, breaks, forms                       | 3     | M    | C2, C6, C7 | Explicit Sunday and daily pickup, school forms and care gaps                 |
-| D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | in progress (rescheduled store deliveries verified)                          |
+| D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | rescheduled delivery and local Sunday maintenance review                     |
 | D10 | Weekly reconnect suggestions                                           | 4     | S    | C8         | in review (weekly delivery and saved owner decisions)                        |
 | D11 | Personal news digest                                                   | 4     | M    | B7         | scheduled section in review, story feedback separate                         |
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8 / G2    | in review (overnight options and [synthetic wake briefing](g2-derived-health.md#synthetic-morning-briefing)) |
@@ -145,11 +147,11 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked stack retains confirmed items when sources change. [Synthetic wake](g2-derived-health.md#synthetic-morning-briefing) |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review               |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics and opt-in monthly renewal digest                           |
-| E4  | Card actions                                                           | 3     | M    | —          | in review (Pulse mail actions and private reason feedback)                   |
+| E4  | Card actions                                                           | 3     | M    | —          | in review (saved mail, shipment, commitment and invitation actions)          |
 | E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | iPhone quiet hours and daily alert limit, with routine Pulse kinds in review |
 | E6  | Internal notices out of the owner's chats                              | 3     | S    | A4         | in progress (Activity diagnostics and Calendar owner notices)                |
 | E7  | Per-person and per-day views                                           | 4     | M    | C6         | Person agenda, confirmed occasions and iPhone Today view                     |
-| E8  | Actionable push notifications                                          | 4     | M    | E4         | in review (exact Open and owner-scoped actions for supported notifications)  |
+| E8  | Actionable push notifications                                          | 4     | M    | E4         | in review (exact Open, Pulse review and owner-scoped actions)                |
 | E9  | More shows only meaningful automations                                 | 3     | S    | A10        | in review (native Automations list)                                          |
 | F1  | Tools: `memory.forget`, `contacts.update`, `occasions.update`/`delete` | 2     | M    | —          | in review (owner-confirmed People and saved-note corrections)                |
 | F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in review (owner-chat watch, digest and reminder routing)                    |

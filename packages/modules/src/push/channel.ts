@@ -1,8 +1,11 @@
 import { truncateAtBoundary } from '@assistant/core/owner-text';
+import { leaveTripPushDeadline } from '@assistant/core/proactive/leave-trip';
 import type {
   ActiveDeviceToken,
   DeviceTokenRepository,
   ExecutionContextRepository,
+  LeaveTripCalendarReader,
+  LeaveTripRepository,
   NotificationOutboxLeg,
   NotificationOutboxRepository,
   NotificationOutboxSendResult,
@@ -26,6 +29,7 @@ import {
   isSavedNotificationMessageId,
   isSavedNotificationMessageKind,
   isWatchdogOutageDeliveryKey,
+  LEAVE_TRIP_PUSH_TEXT,
   type NotificationDeliveryResult,
   type NotificationLegResult,
   notificationDeliveryKey,
@@ -51,6 +55,11 @@ export interface PushChannelDeps {
   admitAmbientSleepWindow?: (agentId: string, now: Date) => Promise<PingDecision>;
   admitAnswerReady?: (deliveryKey: string, now: Date) => Promise<PingDecision>;
   admitHealthCanary?: (deliveryKey: string, day: string, now: Date) => Promise<PingDecision | null>;
+  admitLeaveTrip?: (
+    agentId: string,
+    deliveryKey: string,
+    now: Date,
+  ) => Promise<{ expiresAt: number; decision: PingDecision } | null>;
   admitWatchdog?: (deliveryKey: string, now: Date) => Promise<PingDecision>;
 }
 
@@ -81,6 +90,28 @@ export function healthCanaryAdmission(
   };
 }
 
+export function leaveTripPushAdmission(
+  owner: () => Promise<{ id: string; timezone: string }>,
+  policy: NudgePolicyRepository,
+  trips: LeaveTripRepository,
+  calendar: LeaveTripCalendarReader,
+): NonNullable<PushChannelDeps['admitLeaveTrip']> {
+  return async (agentId, deliveryKey, now) => {
+    const agent = await owner();
+    if (agent.id !== agentId) return null;
+    const expiresAt = await leaveTripPushDeadline(trips, calendar, agentId, deliveryKey, now);
+    const policyTime = new Date(Math.max(+now, Date.now()));
+    if (expiresAt === null || +policyTime >= expiresAt) return null;
+    const decision = await policy.evaluate(agent, {
+      urgency: 'ambient',
+      channel: notificationDeliveryKey('leave-by', deliveryKey),
+      now: policyTime,
+    });
+    if (decision.deliver && !(await trips.deliveryRecord(agentId, deliveryKey))) return null;
+    return { decision, expiresAt };
+  };
+}
+
 /**
  * Push bodies are glanceable plain text: markdown stays on the dashboard.
  *
@@ -98,6 +129,7 @@ const ATTENTION_CATEGORY = 'ASSISTANT_ATTENTION';
 const UPDATE_CATEGORY = 'ASSISTANT_UPDATE';
 const COMMITMENT_CATEGORY = 'ASSISTANT_COMMITMENT';
 const SNOOZABLE_COMMITMENT_CATEGORY = 'ASSISTANT_COMMITMENT_SNOOZABLE';
+const PULSE_REVIEW_CATEGORY = 'ASSISTANT_PULSE_REVIEW';
 const SHIPMENT_CATEGORY = 'ASSISTANT_SHIPMENT';
 const WATCHDOG_BODY = 'Scheduled checks need attention. Open Assistant for details.';
 const ANSWER_READY_TTL_MS = 15 * 60_000;
@@ -112,7 +144,7 @@ async function deliver(
     body: string;
     category: string;
     data?: Record<string, string>;
-    purpose?: 'answer-ready' | 'watchdog-outage' | 'health-canary';
+    purpose?: 'answer-ready' | 'watchdog-outage' | 'health-canary' | 'leave-by';
     healthCanaryDay?: string;
     urgency?: 'ambient';
   },
@@ -225,10 +257,36 @@ async function sendPushOutboxLeg(
       };
     }
   }
+  const leaveTrip = alert.purpose === 'leave-by';
+  // Earlier local previews wrote generic push rows. They have no grant-bound key.
+  if (alert.purpose === undefined && alert.body === LEAVE_TRIP_PUSH_TEXT)
+    return { status: 'skipped', reason: 'leave-trip-authority-unavailable' };
+  let leaveTripExpiry: number | undefined;
+  if (leaveTrip) {
+    if (!deps.admitLeaveTrip)
+      return { status: 'skipped', reason: 'leave-trip-authority-unavailable' };
+    try {
+      const admission = await deps.admitLeaveTrip(row.agentId, row.deliveryKey, now);
+      if (!admission)
+        return { status: 'skipped', reason: 'leave-trip-authority-changed-or-expired' };
+      if (!admission.decision.deliver)
+        return { status: 'skipped', reason: admission.decision.reason ?? 'leave-trip-held' };
+      leaveTripExpiry = admission.expiresAt;
+    } catch {
+      return {
+        status: 'failed',
+        retryable: true,
+        retryAt: retryAt(now, row.attempts),
+        reason: 'leave-trip-authority-read-failed',
+      };
+    }
+  }
   const privateNotice = watchdog || healthCanary;
   const answerReady = alert.purpose === 'answer-ready';
-  const expiresAt = answerReady ? row.createdAt.getTime() + ANSWER_READY_TTL_MS : undefined;
-  if (expiresAt !== undefined && now.getTime() >= expiresAt)
+  const expiresAt = answerReady ? row.createdAt.getTime() + ANSWER_READY_TTL_MS : leaveTripExpiry;
+  if (leaveTripExpiry !== undefined && Math.max(+now, Date.now()) >= leaveTripExpiry)
+    return { status: 'skipped', reason: 'leave-trip-expired' };
+  if (answerReady && expiresAt !== undefined && +now >= expiresAt)
     return { status: 'skipped', reason: 'answer-ready-expired' };
   if (answerReady) {
     if (!deps.admitAnswerReady)
@@ -356,6 +414,12 @@ export async function notifyOwnerByPush(
     return notificationLeg('push', 'skipped', 'health-canary-day-invalid');
   const privateNotice = watchdog || healthCanary;
   const answerReady = input.purpose === 'answer-ready';
+  const leaveTrip = input.purpose === 'leave-by';
+  if (
+    leaveTrip &&
+    (!uuid(input.conversationId) || !input.deliveryKey?.startsWith('leave-by-push:'))
+  )
+    return notificationLeg('push', 'skipped', 'leave-trip-destination-invalid');
   if (answerReady && (!uuid(input.conversationId) || !input.deliveryKey))
     return notificationLeg('push', 'skipped', 'answer-ready-destination-invalid');
   const agent = await deps.owner();
@@ -464,7 +528,7 @@ export async function notifyOwnerByPush(
         input.text,
       ),
     {
-      title: answerReady || privateNotice ? 'Assistant' : agent.name,
+      title: answerReady || leaveTrip || privateNotice ? 'Assistant' : agent.name,
       body: healthCanary
         ? HEALTH_CANARY_PUSH_TEXT
         : watchdog
@@ -476,6 +540,7 @@ export async function notifyOwnerByPush(
       ...(watchdog ? { purpose: 'watchdog-outage' as const } : {}),
       ...(input.urgency === 'ambient' ? { urgency: 'ambient' as const } : {}),
       ...(answerReady ? { purpose: 'answer-ready' as const } : {}),
+      ...(leaveTrip ? { purpose: 'leave-by' as const } : {}),
       category: shipmentData
         ? SHIPMENT_CATEGORY
         : snoozeOperationId
@@ -484,7 +549,9 @@ export async function notifyOwnerByPush(
             ? COMMITMENT_CATEGORY
             : resolutionVersion !== undefined
               ? PULSE_MAIL_RESOLUTION_CATEGORY
-              : UPDATE_CATEGORY,
+              : savedMessage?.kind === 'pulse-review'
+                ? PULSE_REVIEW_CATEGORY
+                : UPDATE_CATEGORY,
       data: {
         ...privatePushRoute(agent.id, healthCanary),
         ...shipmentData,

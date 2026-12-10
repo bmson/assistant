@@ -4,6 +4,7 @@ import {
   type NotificationLegResult,
   notificationDeliveryKey,
   notificationLegEntry,
+  notificationOutboxDeliveryKey,
 } from './notification-delivery.js';
 import type { Records } from './records.js';
 import type { SmsDeliveryAccounting } from './sms-segments.js';
@@ -98,7 +99,7 @@ export async function sendNotificationOutboxLeg(
   // a namespace-separated digest so receipts and exports never reveal it.
   const prepared = await repository.prepare({
     ...preparation,
-    deliveryKey: notificationDeliveryKey('outbox', preparation.agentId, preparation.deliveryKey),
+    deliveryKey: notificationOutboxDeliveryKey(preparation.agentId, preparation.deliveryKey),
   });
   const storedAccounting = (value: unknown): SmsDeliveryAccounting | undefined => {
     if (!value || typeof value !== 'object') return undefined;

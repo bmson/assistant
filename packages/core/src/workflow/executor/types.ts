@@ -29,6 +29,7 @@ import type { ModelRouter } from '../../model-router/router.js';
 import type {
   EveningCalendarReader,
   EveningSchoolCalendarReader,
+  EveningSchoolWeekReader,
 } from '../../proactive/evening-calendar.js';
 import type { EveningDeliveryReader } from '../../proactive/evening-look-ahead.js';
 import type { ThanksgivingPackSources } from '../../proactive/thanksgiving-pack.js';
@@ -110,6 +111,7 @@ export interface ToolContextLike {
     revision: string;
     current: () => Promise<{ to: string; body: string } | null>;
   };
+  invitationRsvp?: import('@assistant/persistence').InvitationRsvpSendBinding;
   taskId: string;
   /** Current lease token for an executor-bound dispatch. */
   taskLeaseToken?: string | null;
@@ -207,11 +209,13 @@ export interface ExecutorDeps {
   householdCalendarLink?: HouseholdCalendarConsumerLink;
   weeklyCareReader?: import('./care-read.js').WeeklyCareReader;
   householdAgendaReader?: BriefingHouseholdAgendaReader;
+  householdTravelReviewReader?: import('../../proactive/household-travel-review.js').HouseholdTravelReviewReader;
   householdHandoffReader?: HouseholdHandoffReader;
   calendarEventReader?: CalendarEventReader;
   observeCalendarDigest?: (ownerId: string, now: Date) => Promise<void>;
   eveningCalendarReader?: EveningCalendarReader;
   eveningSchoolCalendarReader?: EveningSchoolCalendarReader;
+  eveningSchoolWeekReader?: EveningSchoolWeekReader;
   /** Replace the unedited built-in prompt through ordinary agent composition. */
   builtInEveningLookAhead?: boolean;
   /** Supplied when the deterministic evening delivery producer is composed. */

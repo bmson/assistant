@@ -100,6 +100,38 @@ describe('Cloud Tasks queue notifier', () => {
     await pending;
     expect(delivered).toBe(true);
   });
+  it('delays a leave callback and deduplicates by saved revision', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(
+        Response.json({ error: { status: 'ALREADY_EXISTS' } }, { status: 409 }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const queue = createCloudTasksQueue(options, async () => 'test-token');
+    const revision = '00000000-0000-4000-8000-000000000001';
+    const dueAt = '2026-12-02T21:08:00.000Z';
+    await queue.enqueueLeaveTrip(revision, dueAt);
+    await queue.enqueueLeaveTrip(revision, dueAt);
+    await queue.enqueueLeaveTrip('00000000-0000-4000-8000-000000000002', dueAt);
+    const [first, repeated, replacement] = fetchMock.mock.calls.map(
+      (call) => JSON.parse(String(call[1]?.body)).task,
+    );
+    expect(first).toMatchObject({
+      scheduleTime: dueAt,
+      httpRequest: {
+        url: 'https://agent.example.test/internal/tasks/execute',
+        oidcToken: { audience: 'https://agent.example.test/internal/tasks/execute' },
+      },
+    });
+    expect(JSON.parse(Buffer.from(first.httpRequest.body, 'base64').toString())).toEqual({
+      kind: 'leave-trip-wake',
+      revision,
+    });
+    expect(first.name).toBe(repeated.name);
+    expect(first.name).not.toBe(replacement.name);
+  });
   it('rejects transient failures and unrelated conflicts rather than acknowledging delivery', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()

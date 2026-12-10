@@ -10,6 +10,7 @@ import {
 import { selectNewsStories, selectObservedNewsStory } from '@assistant/application/news-selection';
 import { leaveTripsEnabled } from '@assistant/config';
 import { isModuleEnabled } from '@assistant/config/modules';
+import { getTaskQueue } from '@assistant/core/queue';
 import {
   createPostgresLeaveTripRepository,
   createPostgresPayrollSourceRepository,
@@ -175,6 +176,7 @@ import {
 import {
   calendarChangeDigestEnabled,
   googleHouseholdExtendedPurposesReady,
+  googleOnCallRotaReady,
   householdCalendarAuthority,
   householdCalendarProtectionEnabled,
 } from '@assistant/config/google-calendar';
@@ -197,6 +199,10 @@ import {
 import { documentStats } from '@assistant/core/memory/document-catalog';
 import { createConnectedModelProviders, ModelRouter } from '@assistant/core/model-router';
 import {
+  readInvitationRsvp,
+  requestInvitationRsvp,
+} from '@assistant/core/workflow/invitation-rsvp';
+import {
   goalAutomationCadence,
   goalAutomationInstruction,
   nextRun,
@@ -217,6 +223,7 @@ import {
   createPostgresEstimatedCostApprovalRepository,
   createPostgresEstimatedCostQuotePreparer,
   createPostgresEstimatedCostTurnParking,
+  createPostgresExecutionPersistence,
   createPostgresGeneratedCardRepository,
   createPostgresGoogleCalendarConnectionRepository,
   createPostgresHomeWeatherRepository,
@@ -326,6 +333,7 @@ import {
   setFirestoreSchoolDeadlinePreference,
 } from '@assistant/firestore';
 import { FirestoreSkillLibraryRepository } from '@assistant/firestore/skill-library';
+import type { InvitationRsvpChoice, InvitationRsvpScope } from '@assistant/persistence';
 import {
   allowsManualMcpCredential,
   embeddingSpaceIdentityKey,
@@ -357,6 +365,7 @@ import {
   GoogleClient,
   isVerifiedOwnedGoogleCalendar,
   readFamilyOccasionCalendar,
+  readGoogleOnCallRota,
   readSelectedGoogleEncounter,
   weeklyAuditCalendarOptions,
 } from '@assistant/tools/modules/google';
@@ -2552,14 +2561,23 @@ export async function hasCurrentCommitmentDueOccurrence(target: {
   agentId: string;
   id: string;
   dueAt: string;
+  expectedUpdatedAt?: string;
 }): Promise<boolean> {
+  const matches = (
+    row:
+      | Pick<
+          Records['commitments'],
+          'id' | 'agentId' | 'dueAt' | 'status' | 'resolvedAt' | 'updatedAt'
+        >
+      | undefined,
+  ) =>
+    matchesCommitmentDueOccurrence(row, target) &&
+    (target.expectedUpdatedAt === undefined ||
+      (row?.updatedAt instanceof Date && row.updatedAt.toISOString() === target.expectedUpdatedAt));
   if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
     const saved = await getFirestoreInstallationStore().doc('commitments', target.id).get();
     const row = saved.data();
-    return matchesCommitmentDueOccurrence(
-      row ? decodeRecord<Records['commitments']>(row) : undefined,
-      target,
-    );
+    return matches(row ? decodeRecord<Records['commitments']>(row) : undefined);
   }
   const [row] = await getDb()
     .select({
@@ -2568,11 +2586,30 @@ export async function hasCurrentCommitmentDueOccurrence(target: {
       dueAt: commitments.dueAt,
       resolvedAt: commitments.resolvedAt,
       status: commitments.status,
+      updatedAt: commitments.updatedAt,
     })
     .from(commitments)
     .where(and(eq(commitments.id, target.id), eq(commitments.agentId, target.agentId)))
     .limit(1);
-  return matchesCommitmentDueOccurrence(row, target);
+  return matches(row);
+}
+
+export async function savedCommitmentCardParts(
+  agentId: string,
+  conversationId: string,
+  messageId: string,
+) {
+  const chat =
+    loadConfig().PERSISTENCE_DRIVER === 'firestore'
+      ? new FirestoreApplicationChatPersistence(getFirestoreInstallationStore(), agentId)
+      : createPostgresApplicationChatPersistence(getDb());
+  const [row] = (await chat.listMessagesByIds(agentId, conversationId, [messageId])) ?? [];
+  return row?.role === 'assistant' &&
+    row.origin === 'assistant' &&
+    row.hiddenAt == null &&
+    Array.isArray(row.parts)
+    ? row.parts
+    : [];
 }
 
 export function readOrDecideDeliveryNotice(
@@ -2581,6 +2618,40 @@ export function readOrDecideDeliveryNotice(
   return loadConfig().PERSISTENCE_DRIVER === 'firestore'
     ? firestoreDeliveryNotice(getFirestoreInstallationStore(), target)
     : postgresDeliveryNotice(getDb(), target);
+}
+
+export async function savedInvitationRsvp(
+  scope: InvitationRsvpScope,
+  choice?: InvitationRsvpChoice,
+) {
+  const config = loadConfig();
+  const firestore = config.PERSISTENCE_DRIVER === 'firestore';
+  if (
+    choice &&
+    (config.RESTORE_REHEARSAL ||
+      config.ASSISTANT_RELEASE_WRITES_PAUSED ||
+      (!firestore && config.POSTGRES_SOURCE_WRITES_FENCED))
+  )
+    return null;
+  const ports = firestore
+    ? createFirestoreExecutionPersistence(
+        getFirestoreInstallationStore(),
+        config.FIRESTORE_AGENT_ID,
+        parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
+      )
+    : createPostgresExecutionPersistence(getDb());
+  const owner = firestore
+    ? config.FIRESTORE_AGENT_ID
+    : await assertPostgresInstallationOwner(getDb());
+  const emailAuthorized = Boolean(
+    config.ASSISTANT_MODULES?.includes('google') &&
+      config.GOOGLE_OAUTH_CLIENT_ID &&
+      config.GOOGLE_OAUTH_CLIENT_SECRET &&
+      config.BOT_GOOGLE_REFRESH_TOKEN,
+  );
+  return choice
+    ? requestInvitationRsvp(ports, owner, { scope, choice }, new Date(), emailAuthorized)
+    : readInvitationRsvp(ports, owner, scope, emailAuthorized);
 }
 
 export function getChatApplication() {
@@ -2931,7 +3002,6 @@ export async function householdMailRuntime() {
   const clientId = config.GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_ID;
   const clientSecret = config.GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_SECRET;
   if (
-    (process.env.NODE_ENV !== 'test' && process.env.NODE_ENV !== 'development') ||
     !config.GOOGLE_HOUSEHOLD_MAIL_PREVIEW_ENABLED ||
     config.RESTORE_REHEARSAL ||
     config.ASSISTANT_RELEASE_WRITES_PAUSED ||
@@ -3011,6 +3081,9 @@ export async function householdCalendarConsentRuntime(expectedOwnerId?: string) 
     assistantEmail: config.ASSISTANT_EMAIL,
     ownerCalendarIdentity: async () =>
       (await ownerCalendar.get(ownerId))?.connection?.account ?? null,
+    ownerCalendar,
+    readOwnerWorkBusy: (expected, window) =>
+      getGoogleHouseholdCalendarService().workBusy(ownerId, expected, window),
     oauth,
     repository,
     sealKey: config.MCP_ENC_KEY,
@@ -3063,7 +3136,8 @@ export function getGoogleCalendarConnectionService() {
 
 export function getGoogleHouseholdCalendarService() {
   const { repository, oauth } = googleCalendarConnectionRuntime();
-  const ownSourcesOnly = householdCalendarProtectionEnabled(loadConfig());
+  const config = loadConfig();
+  const ownSourcesOnly = householdCalendarProtectionEnabled(config);
   if (!oauth) throw new Error('Personal Calendar unavailable');
   return createGoogleHouseholdCalendarService(
     repository,
@@ -3113,6 +3187,8 @@ export function getGoogleHouseholdCalendarService() {
       };
       return {
         roster: () => fetchHouseholdCalendarRoster(client),
+        readOnCall: (calendarId, accountEmail, window, now) =>
+          readGoogleOnCallRota(client, { calendarId, accountEmail, ...window, now, assertCurrent }),
         details: async (source, window, includeAttendees, preserveCivilDates) => {
           await verifySources([source]);
           const preview = await fetchHouseholdCalendarDetails(
@@ -3133,9 +3209,10 @@ export function getGoogleHouseholdCalendarService() {
         },
       };
     },
-    googleHouseholdExtendedPurposesReady(loadConfig()),
+    googleHouseholdExtendedPurposesReady(config),
     listOwnerHouseholdContacts,
     ownSourcesOnly,
+    googleOnCallRotaReady(config),
   );
 }
 
@@ -3274,12 +3351,14 @@ export function getSchoolRhythmService() {
 
 export function getWeeklyCarePlanService() {
   const school = getSchoolRhythmService();
+  const config = loadConfig();
   const repository =
-    loadConfig().PERSISTENCE_DRIVER === 'firestore'
+    config.PERSISTENCE_DRIVER === 'firestore'
       ? createFirestoreWeeklyCarePlanRepository(getFirestoreInstallationStore())
       : createPostgresWeeklyCarePlanRepository(getDb());
   return createWeeklyCarePlanService({
     repository,
+    primaryDutyPolicyEnabled: googleOnCallRotaReady(config),
     readSchool: async (...args) => (await school.readDay(...args)).care,
   });
 }
@@ -3450,7 +3529,6 @@ export async function getPostgresResearchAssignments() {
 /** The caller authenticates the owner before reading or changing trip permission. */
 export async function leaveTripSettingsPorts() {
   const config = loadConfig();
-  if (!leaveTripsEnabled(config)) throw new Error('Leave trip preview is disabled');
   const { agentId, repository: places } = await savedPlacesSettingsPorts();
   const trips =
     config.PERSISTENCE_DRIVER === 'firestore'
@@ -3458,7 +3536,12 @@ export async function leaveTripSettingsPorts() {
       : createPostgresLeaveTripRepository(getDb());
   const { repository } = googleCalendarConnectionRuntime();
   const calendar = leaveTripCalendar(config, { googleCalendarConnection: repository });
-  return { agentId, places, trips, calendar };
+  const enabled = leaveTripsEnabled(config);
+  const enqueue =
+    enabled && config.QUEUE_DRIVER === 'cloudtasks'
+      ? (revision: string, dueAt: string) => getTaskQueue().enqueueLeaveTrip(revision, dueAt)
+      : undefined;
+  return { agentId, places, trips, calendar, enabled, enqueue };
 }
 
 async function weeklyAuditSettingsPorts() {

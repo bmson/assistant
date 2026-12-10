@@ -8,11 +8,11 @@
 
 ## G4 local Calendar consent
 
-`GET` and `POST /api/household-calendar-sharing` use the household consent repository in either local store. The Settings preview, agenda, and briefing links all require the owner session. An agenda or briefing link is scoped to the current grant and becomes inert on withdrawal. The independent adult uses an invitation, verified Google sign-in, and a separate browser session. The authenticated B2 mobile Settings response can include the sharing status. The existing Google Calendar callback handles the distinct `g4.` flow. This capability is off by default and unavailable in production.
+`GET` and `POST /api/household-calendar-sharing` use the household consent repository in either local store. The Settings preview, agenda, and briefing links all require the owner session. An agenda or briefing link is scoped to the current grant and becomes inert on withdrawal. The independent adult uses an invitation, verified Google sign-in, and a separate browser session. The authenticated B2 mobile Settings response can include the sharing status. Its sharing-only read (`GET ?sharing=1`) checks stored per-use consent without loading the owner’s roster. The existing Google Calendar callback handles the distinct `g4.` flow. This capability is off by default and unavailable in production.
 
 ## G4 local Mail consent
 
-`GET` and `POST /api/household-mail-sharing` handle a separate invitation, mail-specific sign-in, participant approval and withdrawal, and the owner’s live Settings count. Only the selected user-created Gmail label’s unread count reaches the authenticated owner. Permission checks use the consent record without calling Gmail. This local preview is off by default.
+`GET` and `POST /api/household-mail-sharing` handle a separate invitation, mail-specific sign-in, participant approval and withdrawal, and the owner’s live Settings count. Only the selected user-created Gmail label’s unread count reaches the authenticated owner. Permission checks use the consent record without calling Gmail. This optional Settings feature requires an authenticated owner login and is off by default.
 
 ## D4 local leave times
 
@@ -34,7 +34,7 @@ mobile routes.
 
 ## Later mobile additions
 
-`GET` and `PUT /api/mobile/v1/connections/google-calendar/household` use the authenticated owner's personal Google connection repository in either store. Setup exposes roster metadata and saved choices. A dated preview uses those choices to request household event details and work free/busy. An unavailable roster cannot establish completeness or accept edits.
+`GET` and `PUT /api/mobile/v1/connections/google-calendar/household` use the authenticated owner's personal Google connection repository in either store. Setup exposes roster metadata and saved choices. A dated preview uses those choices to request household event details and work free/busy. An unavailable roster cannot establish completeness or accept edits. The opt-in rota capability confirms or clears one dedicated source and checks bounded, title-free duty metadata. Clearing requires no provider request.
 
 | Route                                                                                                                                    | Firestore behavior                                                                                                                                                                  |
 | ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -89,6 +89,14 @@ Classification:
 | Server Action modules (17)                         |    17 |    17 |        0 |     0 |   0 |
 
 Nothing is Degraded, Gated, or SQL. No web route reaches SQL in Firestore mode.
+
+## Saved commitment card
+
+`GET` and `POST /api/mobile/v1/chat/commitment-card` check the owner, saved message and due occurrence. Done uses the existing commitment resolution receipt.
+
+## Saved invitation RSVP
+
+`GET` and `POST /api/mobile/v1/chats/[id]/messages/[messageId]/invitation-rsvp` reopen or review an eligible owner invitation. The saved source and mailbox are checked before any one-time approval. Sending still requires approval.
 
 ## Mobile API (`/api/mobile/v1`)
 
