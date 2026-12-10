@@ -655,6 +655,11 @@ export function getRouter(): ModelRouter {
   return globalCache.__assistantRouter;
 }
 
+/** Resolve model services only when an owner editor command actually needs embeddings. */
+export function getFirestoreOwnerEditorEmbedding() {
+  return getFirestoreChatApplication().ownerGraphEmbedding;
+}
+
 /** The configured, budget-guarded router for the active persistence driver. */
 export function getCalendarDuplicateRouter(): ModelRouter {
   return loadConfig().PERSISTENCE_DRIVER === 'firestore'
@@ -1837,6 +1842,7 @@ function createFirestoreChatApplication() {
   };
   return {
     calendarDuplicateRouter: router,
+    ownerGraphEmbedding,
     recordOwnerLocationPing: async (body: unknown) => {
       const agent = await chat.resolveAgent();
       return recordOwnerLocationPingWithRepository(
