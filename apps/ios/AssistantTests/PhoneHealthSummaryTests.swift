@@ -22,6 +22,21 @@ final class PhoneHealthSummaryTests: XCTestCase {
         }
     }
 
+#if DEBUG
+    func testSharingPreviewUsesExplicitFictionalWakeEvidence() throws {
+        let available = date("2026-11-19T14:55:00Z")
+        let day = PhoneHealthDay(at: available, timeZone: zone)
+        let incomplete = try XCTUnwrap(DerivedHealthSummary.example(
+            .sleepWake, day: day, asOf: date("2026-11-19T14:51:00Z")
+        ))
+        XCTAssertNil(incomplete.wakeMinute)
+
+        let observed = try XCTUnwrap(DerivedHealthSummary.example(.sleepWake, day: day, asOf: available))
+        XCTAssertEqual(observed.wakeMinute, 402)
+        XCTAssertEqual(observed.asleepMinutes, 325)
+    }
+#endif
+
     func testSleepWindowEndingAtCutoffDoesNotEstablishWake() throws {
         let day = PhoneHealthDay(at: date("2026-11-19T15:00:00Z"), timeZone: zone)
         let evidence = [sleep("2026-11-19T07:00:00Z", "2026-11-19T15:00:00Z")]

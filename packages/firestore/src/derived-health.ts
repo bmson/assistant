@@ -9,7 +9,7 @@ export function firestoreDerivedHealth(
 ): DerivedHealthRepository {
   const ownerAuth = new FirestoreOwnerAuthRepository(store);
   return {
-    transact: (ownerId, observe) =>
+    transact: (ownerId, observe, options) =>
       store.db.runTransaction(async (tx) => {
         if (authenticatedDeviceId !== undefined) {
           // Device revocation updates the same document. The check stays in
@@ -25,9 +25,13 @@ export function firestoreDerivedHealth(
         const ref = store.doc('derivedHealth', ownerId);
         const row = await tx.get(ref);
         if (row.exists && row.get('agentId') !== ownerId) throw new Error('Invalid health scope');
+        const prefs = options?.readShortNightPreference
+          ? await tx.get(store.doc('notificationPrefs', ownerId))
+          : null;
         const { next, result } = observe(
           row.exists ? derivedHealthRecord.parse(row.get('state')) : null,
           generation,
+          prefs?.get('agentId') === ownerId && prefs.get('shortNightEnabled') === true,
         );
         if (next) tx.set(ref, { agentId: ownerId, state: next });
         else if (next === null && row.exists) tx.delete(ref);

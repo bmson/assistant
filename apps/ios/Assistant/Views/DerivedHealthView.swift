@@ -52,19 +52,44 @@ struct DerivedHealthSummary: Codable, Equatable {
         }
     }
 
-    static func example(_ kind: DerivedHealthKind) -> Self {
+    static func example(_ kind: DerivedHealthKind, day: PhoneHealthDay, asOf: Date) -> Self? {
         switch kind {
         case .sleepWake:
-            let start = 23 * 60
-            let end = 7 * 60
-            let awakeIntervals = [20, 40]
-            let asleep = (24 * 60 - start) + end - awakeIntervals.reduce(0, +)
-            return Self(kind: kind, sleepStartMinute: start, sleepEndMinute: end, asleepMinutes: asleep)
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = day.timeZone
+            func time(_ hour: Int, _ minute: Int) -> Date? {
+                calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day.start)
+            }
+            func localMinute(_ instant: Date) -> Int {
+                let components = calendar.dateComponents([.hour, .minute], from: instant)
+                return (components.hour ?? 0) * 60 + (components.minute ?? 0)
+            }
+
+            guard let start = time(0, 25), let firstEnd = time(4, 0),
+                  let secondStart = time(4, 52), let wake = time(6, 42),
+                  let awakeEnd = time(6, 52), start < firstEnd, firstEnd < secondStart,
+                  secondStart < wake, wake < awakeEnd, day.contains(wake) else { return nil }
+            // Fictional samples only. Use the same explicit awake evidence
+            // as the phone-only summary without asking HealthKit for data.
+            let asleep = [
+                DateInterval(start: start, end: firstEnd),
+                DateInterval(start: secondStart, end: wake)
+            ]
+            let samples = asleep.map {
+                PhoneSleepSample(interval: $0, source: "local-preview", state: .asleep)
+            } + [PhoneSleepSample(interval: DateInterval(start: wake, end: awakeEnd),
+                                  source: "local-preview", state: .awake)]
+            guard let observed = PhoneSleepSummary.derive(from: samples, day: day, asOf: asOf) else {
+                return nil
+            }
+            let minutesAsleep = asleep.filter { $0.end <= asOf }.reduce(0) { $0 + Int($1.duration / 60) }
+            return Self(kind: kind, sleepStartMinute: localMinute(observed.window.start),
+                        sleepEndMinute: localMinute(observed.window.end), asleepMinutes: minutesAsleep,
+                        wakeMinute: observed.estimatedWake.map(localMinute))
         case .steps:
-            return Self(kind: kind, count: [0, 0, 0].reduce(0, +))
+            return Self(kind: kind, count: 0)
         case .workouts:
-            let durations = [15, 20]
-            return Self(kind: kind, count: durations.count, minutes: durations.reduce(0, +))
+            return Self(kind: kind, count: 2, minutes: 35)
         }
     }
 
@@ -105,6 +130,7 @@ struct DerivedHealthRead: Decodable {
         let operationId: String?
         let revision: String?
         let latest: Entry?
+        let briefingEnabled: Bool?
         var id: DerivedHealthKind { kind }
     }
 
@@ -113,10 +139,12 @@ struct DerivedHealthRead: Decodable {
     let timeZone: String
     let revision: String?
     let kinds: [Kind]
+    let suggestLighterDay: Bool?
 
-    func command(kind: DerivedHealthKind, enabled: Bool, operation: String, cancelling: String?) -> DerivedHealthConsent {
+    func command(kind: DerivedHealthKind, enabled: Bool, operation: String,
+                 cancelling: String?, briefingEnabled: Bool? = nil) -> DerivedHealthConsent {
         DerivedHealthConsent(ownerId: ownerId, scope: scope, revision: revision, operationId: operation,
-                             cancelOperationId: cancelling, kind: kind, enabled: enabled)
+                             cancelOperationId: cancelling, kind: kind, enabled: enabled, briefingEnabled: briefingEnabled)
     }
 
     func sample(for kind: Kind, now: Date = .now) -> DerivedHealthUpload? {
@@ -125,8 +153,10 @@ struct DerivedHealthRead: Decodable {
         let parts = calendar.dateComponents(in: zone, from: now)
         guard let year = parts.year, let month = parts.month, let day = parts.day else { return nil }
         let date = String(format: "%04d-%02d-%02d", year, month, day)
+        let ownerDay = PhoneHealthDay(at: now, timeZone: zone)
+        guard let summary = DerivedHealthSummary.example(kind.kind, day: ownerDay, asOf: now) else { return nil }
         return DerivedHealthUpload(ownerId: ownerId, scope: scope, revision: revision, date: date,
-                                   summary: .example(kind.kind))
+                                   summary: summary)
     }
 }
 
@@ -138,8 +168,9 @@ struct DerivedHealthConsent: Encodable {
     let cancelOperationId: String?
     let kind: DerivedHealthKind
     let enabled: Bool
+    let briefingEnabled: Bool?
 
-    private enum CodingKeys: String, CodingKey { case ownerId, scope, revision, operationId, cancelOperationId, kind, enabled }
+    private enum CodingKeys: String, CodingKey { case ownerId, scope, revision, operationId, cancelOperationId, kind, enabled, briefingEnabled }
 
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
@@ -150,6 +181,7 @@ struct DerivedHealthConsent: Encodable {
         try values.encodeIfPresent(cancelOperationId, forKey: .cancelOperationId)
         try values.encode(kind, forKey: .kind)
         try values.encode(enabled, forKey: .enabled)
+        try values.encodeIfPresent(briefingEnabled, forKey: .briefingEnabled)
     }
 }
 
@@ -179,6 +211,8 @@ struct DerivedHealthView: View {
     @State private var uploading: DerivedHealthKind?
     @State private var error: String?
     @State private var requestVersion = 0
+    @State private var checkingAdvice = false
+    @State private var advice: String?
 
     var body: some View {
         AssistantSettingsList {
@@ -186,7 +220,7 @@ struct DerivedHealthView: View {
                 Text("This preview uses sample data made on this iPhone. Shared summaries expire within 30 days.")
                     .foregroundStyle(.secondary)
                 if let error { AssistantInlineFailure(message: error) }
-                if let readback {
+                if let readback, readback.ownerId == model.bootstrap?.identity.id, model.canPreviewDerivedHealth {
                     ForEach(readback.kinds) { item in
                         Section {
                             Text(status(for: item))
@@ -199,6 +233,25 @@ struct DerivedHealthView: View {
                                 Button("Send sample") { Task { await publish(item) } }
                                     .frame(minHeight: 44)
                                     .disabled(changing || uploading != nil)
+                            }
+                            if item.kind == .sleepWake, item.enabled, pending[item.kind] == nil {
+                                let briefingEnabled = item.briefingEnabled == true
+                                Button(briefingEnabled ? "Stop using for morning briefings" : "Use for morning briefings") {
+                                    Task { await change(.sleepWake, enabled: true, briefingEnabled: !briefingEnabled) }
+                                }
+                                .frame(minHeight: 44)
+                                .disabled(changing || uploading != nil)
+                                Text("Uses shared sleep summaries to time the morning briefing and, if you’ve enabled it, offer a lighter-day suggestion here.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                if briefingEnabled {
+                                    Button("Check today’s suggestion") { Task { await checkAdvice() } }
+                                        .frame(minHeight: 44)
+                                        .disabled(checkingAdvice || changing)
+                                    if let advice, scenePhase == .active {
+                                        Text(advice)
+                                    }
+                                }
                             }
                             if item.enabled || pending[item.kind] != nil {
                                 Button("Stop sharing", role: .destructive) {
@@ -222,7 +275,19 @@ struct DerivedHealthView: View {
         .refreshable { await refresh() }
         .task { await refresh() }
         .onChange(of: scenePhase) { _, phase in
+            advice = nil
             if phase == .active { Task { await refresh() } }
+            else { requestVersion += 1 }
+        }
+        .onChange(of: model.activityConnectionVersion) { _, _ in
+            requestVersion += 1
+            readback = nil
+            advice = nil
+            Task { await refresh() }
+        }
+        .onDisappear {
+            requestVersion += 1
+            advice = nil
         }
         .alert("Share \(confirmation?.title ?? "summary")?", isPresented: Binding(
             get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
@@ -244,6 +309,7 @@ struct DerivedHealthView: View {
 
     private func refresh() async {
         guard !changing else { return }
+        advice = nil
         requestVersion += 1
         let version = requestVersion
         do {
@@ -272,11 +338,13 @@ struct DerivedHealthView: View {
         }
     }
 
-    private func change(_ kind: DerivedHealthKind, enabled: Bool) async {
+    private func change(_ kind: DerivedHealthKind, enabled: Bool, briefingEnabled: Bool? = nil) async {
         guard let readback, !changing else { return }
+        advice = nil
         let outstanding = pending[kind]
         let command = readback.command(kind: kind, enabled: enabled, operation: UUID().uuidString.lowercased(),
-                                       cancelling: outstanding?.enabled == true ? outstanding?.operationId : nil)
+                                       cancelling: outstanding?.enabled == true && !enabled ? outstanding?.operationId : nil,
+                                       briefingEnabled: briefingEnabled)
         pending[kind] = command
         changing = true
         requestVersion += 1
@@ -287,6 +355,7 @@ struct DerivedHealthView: View {
             let entry = result.readback.kinds.first { $0.kind == kind }
             guard entry?.operationId == command.operationId,
                   entry?.enabled == enabled,
+                  briefingEnabled.map({ $0 == (entry?.briefingEnabled == true) }) ?? true,
                   result.receipt.map({ $0.operationId == command.operationId && $0.revision == entry?.revision }) ?? true else {
                 self.error = "Couldn’t confirm that sharing change."
                 return
@@ -297,9 +366,32 @@ struct DerivedHealthView: View {
         }
     }
 
+    private func checkAdvice() async {
+        guard !checkingAdvice, !changing else { return }
+        checkingAdvice = true
+        advice = nil
+        defer { checkingAdvice = false }
+        let version = requestVersion
+        do {
+            let fresh = try await model.readDerivedHealth()
+            guard requestVersion == version, scenePhase == .active else { return }
+            apply(fresh)
+            advice = fresh.suggestLighterDay == true
+                ? "Consider moving one flexible item to another day."
+                : "No suggestion available today."
+        } catch {
+            guard requestVersion == version, scenePhase == .active else { return }
+            readback = nil
+            self.error = "Couldn’t verify sharing. Pull to refresh."
+        }
+    }
+
     private func publish(_ item: DerivedHealthRead.Kind) async {
-        guard let command = readback?.sample(for: item), uploading == nil, !changing,
-              pending[item.kind] == nil else { return }
+        guard uploading == nil, !changing, pending[item.kind] == nil else { return }
+        guard let command = readback?.sample(for: item) else {
+            error = "Today’s sample isn’t available yet."
+            return
+        }
         uploading = item.kind
         let version = requestVersion
         defer { uploading = nil }

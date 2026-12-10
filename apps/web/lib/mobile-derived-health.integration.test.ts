@@ -8,12 +8,14 @@ import {
   readyG2Activation,
   recoverG2Activation,
 } from '@assistant/config/g2-activation';
+import { createPostgresSettingsRepository } from '@assistant/db';
 import {
   createInstallationStore,
   FirestoreMaintenanceRepository,
   FirestoreOwnerAuthRepository,
   FirestorePrivacyErasureRepository,
   FirestorePrivacyExportRepository,
+  FirestoreSettingsRepository,
   firestoreDerivedHealth,
   type InstallationStore,
   ownerSecretVerifier,
@@ -21,8 +23,9 @@ import {
 import {
   type DerivedHealthRecord,
   type DerivedHealthRepository,
-  INSTALLATION_RUNTIME_EXCLUSIONS_V5,
+  EMPTY_ONLY_MIGRATION_TABLES,
   type MigrationBundle,
+  migrationExclusionsWithEmptyTables,
   type PrivacyErasureRepository,
   validateMigrationBundle,
 } from '@assistant/persistence';
@@ -324,6 +327,7 @@ describe.each(['postgres', 'firestore'] as const)('G2 canonical consent on %s', 
         ['sleepWake', 'steps', 'workouts'].map((kind) => ({
           kind,
           enabled: false,
+          ...(kind === 'sleepWake' ? { briefingEnabled: false } : {}),
           revision: null,
           operationId: null,
           latest: null,
@@ -403,7 +407,7 @@ describe.each(['postgres', 'firestore'] as const)('G2 canonical consent on %s', 
       if (exportTransfer) {
         const bundle = await exportTransfer();
         expect(bundle.manifest.coverage.runtimeExclusions).toEqual(
-          INSTALLATION_RUNTIME_EXCLUSIONS_V5,
+          migrationExclusionsWithEmptyTables(EMPTY_ONLY_MIGRATION_TABLES),
         );
         expect(bundle.manifest.coverage.omittedTables).not.toContain('derived_health');
         expect(bundle.manifest.tables).not.toHaveProperty('derived_health');
@@ -484,6 +488,86 @@ describe.each(['postgres', 'firestore'] as const)('G2 canonical consent on %s', 
         ).status,
       ).toBe(200);
       expect((await mutation(POST, 'POST', init, delayedEnable)).status).toBe(409);
+      expect(
+        (await mutation(POST, 'POST', init, { ...enable, briefingEnabled: true })).status,
+      ).toBe(400);
+      const enableSleep = {
+        ...delayedEnable,
+        revision: (await read(init)).revision,
+        operationId: randomUUID(),
+      };
+      expect((await mutation(POST, 'POST', init, enableSleep)).status).toBe(200);
+      expect(controls(await read(init), 'sleepWake')).toMatchObject({
+        enabled: true,
+        briefingEnabled: false,
+      });
+      expect(
+        (
+          await mutation(POST, 'POST', init, {
+            ...enableSleep,
+            revision: (await read(init)).revision,
+            operationId: randomUUID(),
+            briefingEnabled: true,
+          })
+        ).status,
+      ).toBe(200);
+      const sleepGrant = controls(await read(init), 'sleepWake');
+      expect(sleepGrant).toMatchObject({ enabled: true, briefingEnabled: true });
+      const sleepSummary = {
+        kind: 'sleepWake',
+        sleepStartMinute: 1390,
+        sleepEndMinute: 402,
+        asleepMinutes: 325,
+        wakeMinute: 402,
+      };
+      vi.setSystemTime(new Date('2026-12-01T06:55:00.000Z'));
+      expect(
+        (
+          await mutation(PUT, 'PUT', init, {
+            ...identity,
+            revision: sleepGrant?.revision,
+            date: '2026-12-01',
+            summary: sleepSummary,
+          })
+        ).status,
+      ).toBe(200);
+      const settings = fixture.store
+        ? new FirestoreSettingsRepository(fixture.store, fixture.ownerId)
+        : createPostgresSettingsRepository(fixture.db as NonNullable<typeof fixture.db>);
+      const enableSuggestion = (shortNightEnabled: boolean) =>
+        settings.updateSleepWindow(fixture.ownerId, {
+          sleepStartMin: null,
+          sleepEndMin: null,
+          shortNightEnabled,
+        });
+      expect(await read(init)).not.toHaveProperty('suggestLighterDay');
+      expect(await enableSuggestion(true)).toBe(true);
+      const permitted = await read(init);
+      expect(permitted.suggestLighterDay).toBe(true);
+      if (replacement) expect(await read(replacement)).not.toHaveProperty('suggestLighterDay');
+      expect(await enableSuggestion(false)).toBe(true);
+      expect(await read(init)).not.toHaveProperty('suggestLighterDay');
+      expect(await enableSuggestion(true)).toBe(true);
+      const accepted = controls(permitted, 'sleepWake');
+      expect(accepted?.latest).toMatchObject({ summary: sleepSummary });
+      expect(accepted?.latest).not.toHaveProperty('receivedAt');
+      expect(
+        (
+          await mutation(POST, 'POST', init, {
+            ...abortSleep,
+            revision: (await read(init)).revision,
+            operationId: randomUUID(),
+          })
+        ).status,
+      ).toBe(200);
+      expect(controls(await read(init), 'sleepWake')).toMatchObject({
+        enabled: false,
+        briefingEnabled: false,
+        latest: null,
+      });
+      expect(await read(init)).not.toHaveProperty('suggestLighterDay');
+      expect(await enableSuggestion(false)).toBe(true);
+      vi.setSystemTime(new Date(edge.getTime() + 1));
       const reenable = {
         ...enable,
         revision: (await read(init)).revision,

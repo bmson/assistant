@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   ASSISTANT_HEALTH_MONITOR_SCHEDULE,
   CALENDAR_DIGEST_PULSE_SCHEDULE,
+  DAILY_BRIEFING,
   type DigestChange,
   type DigestScheduleRepository,
   digestLifecycle,
@@ -26,6 +27,7 @@ import {
   type ScheduleOccurrence,
   type ScheduleRecord,
   savedNewsSearchTemplate,
+  savePrivateEarlyBriefing,
   scheduleBatch,
   scheduleCanRun,
   scheduleMatches,
@@ -36,6 +38,7 @@ import {
   WEEKLY_REVIEW_TEMPLATE_KEY,
 } from '@assistant/persistence';
 import { createWakeIntent } from './outbox.js';
+import { FirestoreOwnerAuthRepository } from './owner-auth.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
 
@@ -622,6 +625,37 @@ export class FirestoreScheduleRepository
         }
       }
 
+      const privateClaim = input.privateEarlyBriefing;
+      const occurrenceId = input.task?.externalEventId;
+      const healthRef = this.store.doc('derivedHealth', current.agentId);
+      const health = privateClaim ? await tx.get(healthRef) : null;
+      let privateBriefing = null;
+      if (privateClaim) {
+        const owner = await tx.get(this.store.doc('agents', current.agentId));
+        if (
+          owner.get('id') !== current.agentId ||
+          owner.get('timezone') !== privateClaim.timeZone ||
+          input.mode !== 'early' ||
+          current.name !== DAILY_BRIEFING ||
+          !occurrenceId ||
+          health?.get('agentId') !== current.agentId
+        )
+          return null;
+        const deviceId = /^device:([a-f0-9]{24})$/.exec(privateClaim.publisher)?.[1];
+        if (privateClaim.publisher !== 'signed-in-owner') {
+          const device = deviceId
+            ? await new FirestoreOwnerAuthRepository(this.store).getDevice(deviceId, tx)
+            : null;
+          if (!device || device.revokedAt !== null) return null;
+        }
+        privateBriefing = savePrivateEarlyBriefing(
+          health.get('state'),
+          privateClaim,
+          occurrenceId,
+          input.now,
+        );
+        if (!privateBriefing) return null;
+      }
       let taskResult: TaskCreateResult | null = null;
       if (input.task) {
         if (eventSnapshot?.exists && existingTaskSnapshot?.exists) {
@@ -652,6 +686,7 @@ export class FirestoreScheduleRepository
           taskResult = { task, created: true };
         }
       }
+      if (taskResult?.created && privateBriefing) tx.update(healthRef, { state: privateBriefing });
 
       if (taskResult?.created && input.goalGuard) {
         for (const id of input.goalGuard.supersedeTaskIds)
