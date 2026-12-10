@@ -22,6 +22,7 @@ import {
   briefingMessageKey,
   briefingSchoolPickupIsCurrent,
   commitmentDueMomentKey,
+  EVENING_WEATHER_RECEIPT_TASK_LIMIT,
   eveningDelivery,
   eveningPublicationIsCurrent,
   eveningPublicationKey,
@@ -29,6 +30,7 @@ import {
   eveningSourceIds,
   eveningWeatherMomentKey,
   eveningWeatherScheduleIsCurrent,
+  eveningWeatherTaskRange,
   expiredBirthdayPreparations,
   giftLocalDay,
   giftThankYouIsDue,
@@ -53,7 +55,9 @@ import {
   publishedShipmentCardId,
   sameBirthdayGift,
   sameBriefingDelivery,
+  sameEveningWeatherTask,
   sameNewsAuthority,
+  savedEveningWeatherOccurrences,
   schoolDeadlineMomentKey,
   securityIncidentId,
 } from '@assistant/persistence';
@@ -662,6 +666,54 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         ref: this.store.doc('proactiveMoments', proactiveMomentDocumentId(this.agentId, key)),
       }));
       if (weather && weatherClaims.length) {
+        const checkedAt = this.store.now();
+        const range = eveningWeatherTaskRange(weather, checkedAt);
+        const priorTasks = await tx.get(
+          this.store
+            .collection('tasks')
+            .where('externalEventId', '>=', range.first)
+            .where('externalEventId', '<=', range.last)
+            .limit(EVENING_WEATHER_RECEIPT_TASK_LIMIT + 1),
+        );
+        const priorIds = priorTasks.docs
+          .map((doc) => decodeRecord<Records['tasks']>(doc.data()))
+          .filter((task) => sameEveningWeatherTask(task, this.agentId, weather, checkedAt))
+          .map(({ id }) => id);
+        const priorMessages =
+          priorIds.length && priorTasks.size <= EVENING_WEATHER_RECEIPT_TASK_LIMIT
+            ? await tx.getAll(
+                ...priorIds.map((id) => this.store.doc('messages', briefingMessageKey(id))),
+              )
+            : [];
+        const owned = new Set<string>();
+        const messages = priorMessages.flatMap((doc, index) => {
+          if (!doc.exists) return [];
+          const taskId = priorIds[index];
+          const message = decodeRecord<Records['messages']>(doc.data());
+          return taskId &&
+            message.id === briefingMessageKey(taskId) &&
+            typeof message.conversationId === 'string'
+            ? [{ taskId, message }]
+            : [];
+        });
+        const conversationIds = [...new Set(messages.map(({ message }) => message.conversationId))];
+        if (conversationIds.length) {
+          const conversations = await tx.getAll(
+            ...conversationIds.map((id) => this.store.doc('conversations', id)),
+          );
+          for (const conversation of conversations) {
+            if (conversation.exists && conversation.get('agentId') === this.agentId)
+              owned.add(conversation.get('id'));
+          }
+        }
+        const priorOccurrences = new Set(
+          messages.flatMap(({ taskId, message }) =>
+            owned.has(message.conversationId)
+              ? savedEveningWeatherOccurrences(taskId, message)
+              : [],
+          ),
+        );
+
         const [weatherSchedule, lookAhead, existing] = await Promise.all([
           tx.get(this.store.doc('schedules', weather.weatherScheduleId)),
           weather.scheduleId === weather.weatherScheduleId
@@ -669,16 +721,20 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             : tx.get(this.store.doc('schedules', weather.scheduleId)),
           tx.getAll(...weatherClaims.map(({ ref }) => ref)),
         ]);
-        const inactiveWeatherOccurrences = eveningWeatherScheduleIsCurrent(
-          weather,
-          this.agentId,
-          owner.timezone,
-          this.store.now(),
-          decodeRecord<Records['schedules'] | undefined>(weatherSchedule?.data()),
-          decodeRecord<Records['schedules'] | undefined>(lookAhead?.data()),
-        )
-          ? weather.occurrences.filter((_, index) => existing[index]?.exists)
-          : [...weather.occurrences];
+        const inactiveWeatherOccurrences =
+          priorTasks.size <= EVENING_WEATHER_RECEIPT_TASK_LIMIT &&
+          eveningWeatherScheduleIsCurrent(
+            weather,
+            this.agentId,
+            owner.timezone,
+            this.store.now(),
+            decodeRecord<Records['schedules'] | undefined>(weatherSchedule?.data()),
+            decodeRecord<Records['schedules'] | undefined>(lookAhead?.data()),
+          )
+            ? weather.occurrences.filter(
+                (id, index) => existing[index]?.exists || priorOccurrences.has(id),
+              )
+            : [...weather.occurrences];
         if (inactiveWeatherOccurrences.length)
           return {
             status: 'stale',
