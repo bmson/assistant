@@ -45,7 +45,11 @@ export class FirestoreNudgePolicyRepository implements NudgePolicyRepository {
     const channel = opts.channel ?? 'out-of-band';
     const answerReady = channel.startsWith('answer-ready:');
     const watchdog = channel.startsWith('watchdog-outage:');
-    const recheck = answerReady || watchdog || channel.startsWith('health-canary:');
+    const recheck =
+      answerReady ||
+      watchdog ||
+      channel.startsWith('health-canary:') ||
+      channel.startsWith('leave-by:');
     const stable = recheck || channel.startsWith('curiosity-nudge:');
     const id = recheck
       ? stableNudgePingId(agent.id, channel)

@@ -36,6 +36,7 @@ import type { GraphDateBackfillRepository } from './graph-date-backfill.js';
 import type { GraphRecallRepository } from './graph-recall.js';
 import type { HistoryRecallRepository } from './history-recall.js';
 import type { KnowledgeGraphSyncRepository } from './knowledge-graph-sync.js';
+import type { LeaveTripRepository } from './leave-trip.js';
 import type { MaintenanceRepository } from './maintenance.js';
 import type { MemoryConsolidationRepository } from './memory-consolidation.js';
 import type { MemoryExtractionRepository } from './memory-extraction.js';
@@ -118,6 +119,7 @@ export interface ExecutionPersistence {
   readonly watches: WatchRepository;
   readonly notifications: NotificationsConversationRepository;
   /** Durable per-destination owner notification intents and receipts. */
+  readonly leaveTrips?: LeaveTripRepository;
   readonly notificationOutbox: NotificationOutboxRepository;
   readonly goals: GoalRuntimeRepository;
   readonly missions: MissionRepository;

@@ -13,6 +13,7 @@ x-runtime-environment: &runtime-environment
   OWNER_EMAIL: ${OWNER_EMAIL:-owner@example.com}
   OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
   QUEUE_DRIVER: local
+  PROACTIVE_LEAVE_TRIPS_ENABLED: ${PROACTIVE_LEAVE_TRIPS_ENABLED:-false}
   FILES_DRIVER: local
   INTERNAL_AUTH_MODE: shared-secret
   INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-local-compose-only}
