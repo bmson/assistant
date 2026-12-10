@@ -16,6 +16,7 @@ import { runPulse } from '../../packages/core/src/proactive/pulse.js';
 import { decodeRecord, encodeRecord } from '../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../packages/firestore/src/test-store.js';
 import { notifyOwnerByPush } from '../../packages/modules/src/push/channel.js';
+import { replayAmbientSleepAdmission } from '../agent/src/capture-push.fixture.js';
 import { createPulseMailPostgresFixture } from '../agent/src/pulse-mail-postgres.fixture.js';
 
 import { GET as readChat } from './app/api/mobile/v1/chats/[id]/route.js';
@@ -134,6 +135,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const outbox = postgres
           ? postgres.outbox
           : new FirestoreNotificationOutboxRepository(firestore!, agentId);
+        const firestorePersistence =
+          firestore && createFirestoreExecutionPersistence(firestore, agentId, SPACE);
         const chat = postgres
           ? postgres.db
           : new FirestoreApplicationChatPersistence(firestore!, agentId);
@@ -160,9 +163,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const pushed = await runPulse(
           {
             db: postgres?.db ?? ({} as PulseDatabase),
-            ...(firestore
-              ? { persistence: createFirestoreExecutionPersistence(firestore, agentId, SPACE) }
-              : {}),
+            ...(firestorePersistence ? { persistence: firestorePersistence } : {}),
             emailThreadReader: async ({ threadId }) => ({
               threadId,
               latestMessageId: providerMessageId,
@@ -173,6 +174,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
                 {
                   owner: async () => ({ id: agentId, name: 'Fictional owner' }),
                   notificationOutbox: outbox,
+                  admitAmbientSleepWindow: replayAmbientSleepAdmission(
+                    postgres?.nudgePolicy ?? firestorePersistence?.nudgePolicy,
+                    { id: agentId, timezone: 'UTC' },
+                    () => now,
+                  ),
                   apns: { configured: () => true, send } as unknown as ApnsClient,
                   devices: {
                     listActive: async () => [{ token: 'synthetic', environment: 'sandbox' }],

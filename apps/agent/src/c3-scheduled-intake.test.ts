@@ -92,6 +92,7 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
 
   let historyId = 1;
   let threadReads = 0;
+  let onReadThread: (() => Promise<void>) | undefined;
   const mail = new Map<
     string,
     {
@@ -158,6 +159,9 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
       };
     if (path.pathname.includes('/threads/')) {
       threadReads++;
+      const beforeReturn = onReadThread;
+      onReadThread = undefined;
+      await beforeReturn?.();
       const thread = path.pathname.split('/').at(-1);
       return { id: thread, messages: [...mail.values()].filter((row) => row.threadId === thread) };
     }
@@ -308,7 +312,7 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
           : store!.db.runTransaction((tx) =>
               readFirestoreGiftArrivalSource(store!, tx, gift, configuredOwnerEmail),
             ),
-      withdrawGiftSource: async (id: string) => {
+      hideSourceMessage: async (id: string) => {
         if (db) await db.update(messages).set({ hiddenAt: now() }).where(eq(messages.id, id));
         else await store!.doc('messages', id).update(encodeRecord({ hiddenAt: now() }));
       },
@@ -362,6 +366,9 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
     ownerId: owner.id,
     databaseUrl: local?.databaseUrl,
     threadReads: () => threadReads,
+    onNextThreadRead(callback: () => Promise<void>) {
+      onReadThread = callback;
+    },
     stop: async () => {
       await Promise.all(connections.splice(0).map((close) => close()));
     },
@@ -380,6 +387,124 @@ function retain(name: string, evidence: unknown) {
 
 describe('C3 through the scheduled Gmail intake handler', () => {
   for (const driver of ['postgres', 'firestore'] as const) {
+    it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+      `closes an earlier referenced copy of the same appointment request on ${driver}`,
+      async () => {
+        const home = await installation(driver);
+        try {
+          let worker = await home.worker();
+          expect(await worker.sweep()).toMatchObject({ status: 200 });
+          const body =
+            'Please reply by email to move appointment SYN-314 from Tuesday to Thursday.';
+          const other = home.stage(
+            'Please reply by email to move appointment SYN-315 from Tuesday to Thursday.',
+            'clinic',
+            'Other booking',
+          );
+          const differentTime = home.stage(
+            'Please reply by email to move appointment SYN-314 from Tuesday to Friday.',
+            'clinic',
+            'Other change',
+          );
+          const receiptRequest = home.stage(
+            'Please reply by email to confirm the receipt number.',
+            'clinic',
+            'Receipt number',
+          );
+          home.stage(body, 'clinic', 'Unreferenced copy');
+          const withdrawn = home.stage(body, 'clinic', 'Withdrawn copy');
+          const earlier = home.stage(body, 'clinic', 'Prepare the reply');
+          const parent = home.stage(body, 'clinic', 'Send the reply');
+          const secondThread = 'withdrawn-parent-thread';
+          const secondEarlier = home.stage(body, secondThread, 'Other thread earlier request');
+          const secondParent = home.stage(body, secondThread, 'Other thread parent request');
+          expect(await worker.sweep()).toMatchObject({ status: 200, json: { processed: 9 } });
+          const active = await worker.open();
+          expect(active).toHaveLength(9);
+          const sourceIds = await Promise.all(
+            [earlier, parent, withdrawn, secondParent].map(async (key) => {
+              const ingest = await worker.ingest(key);
+              if (!ingest?.admittedSourceId) throw new Error('Expected admitted reply request');
+              return ingest.admittedSourceId;
+            }),
+          );
+          const [earlierId, parentId, withdrawnId, secondParentId] = sourceIds;
+          if (!earlierId || !parentId || !withdrawnId || !secondParentId)
+            throw new Error('Missing source identities');
+          const untouchedIds = active
+            .filter(({ id }) => id !== earlierId && id !== parentId)
+            .map(({ id }) => id);
+          const untouched = await Promise.all(untouchedIds.map((id) => worker.commitment(id)));
+          home.onNextThreadRead(async () => {
+            await worker.hideSourceMessage(withdrawnId);
+            await worker.hideSourceMessage(secondParentId);
+          });
+          const messageId = (key: string) => `<${key.slice(6)}@example.test>`;
+          const send = (thread: string, parentKey: string, references: string[]) =>
+            home.stage(
+              'Please reschedule appointment SYN-314 from Tuesday to Thursday.',
+              thread,
+              'Re: appointment',
+              [
+                { name: 'To', value: sender },
+                { name: 'In-Reply-To', value: messageId(parentKey) },
+                { name: 'References', value: references.map(messageId).join(' ') },
+              ],
+              ['SENT'],
+              home.email,
+            );
+          const reply = send('clinic', parent, [
+            other,
+            differentTime,
+            receiptRequest,
+            withdrawn,
+            earlier,
+            parent,
+          ]);
+          send(secondThread, secondParent, [secondEarlier, secondParent]);
+          expect(await worker.sweep()).toMatchObject({ status: 200 });
+          await home.stop();
+          worker = await home.worker();
+          const closed = await worker.closed();
+          expect(closed.map(({ id }) => id).sort()).toEqual([earlierId, parentId].sort());
+          const settled = await Promise.all(
+            [earlierId, parentId].map((id) => worker.commitment(id)),
+          );
+          for (const [index, id] of [earlierId, parentId].entries()) {
+            expect(settled[index]).toMatchObject({
+              id,
+              sourceMessageId: id,
+              status: 'resolved',
+              resolution: `Reply sent. Evidence: ${reply} ${messageId(reply)}`,
+            });
+          }
+          expect(await Promise.all(untouchedIds.map((id) => worker.commitment(id)))).toEqual(
+            untouched,
+          );
+          expect(await worker.sweep()).toMatchObject({ status: 200 });
+          expect(await worker.closed()).toEqual(closed);
+          expect(
+            await Promise.all([earlierId, parentId].map((id) => worker.commitment(id))),
+          ).toEqual(settled);
+          expect(await Promise.all(untouchedIds.map((id) => worker.commitment(id)))).toEqual(
+            untouched,
+          );
+          retain(`${driver}-referenced-appointment.json`, {
+            reply,
+            earlierId,
+            parentId,
+            withdrawnId,
+            secondParentId,
+            settled,
+            closed,
+            untouched,
+          });
+        } finally {
+          await home.close();
+        }
+      },
+      90_000,
+    );
     it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
       `settles inbox commitments and keeps watch notices separate from private gift mail on ${driver}`,
       async () => {
@@ -513,7 +638,7 @@ describe('C3 through the scheduled Gmail intake handler', () => {
           expect(JSON.stringify([importantNotices, topicNotices, active, closed])).not.toContain(
             giverEmail,
           );
-          await worker.withdrawGiftSource(gift.sourceRefs[0].id);
+          await worker.hideSourceMessage(gift.sourceRefs[0].id);
           expect(await worker.currentGift(gift, giftAuthor)).toBeNull();
           await worker.sweep();
           await worker.drain();
