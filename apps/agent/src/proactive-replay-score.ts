@@ -6,21 +6,44 @@ type DeliveryChannel = 'push' | 'stack';
 type Timing = { earliestMinutes: number; latestMinutes: number };
 type Suppression = { deliveries: 0; phase: 'pending' | 'suppressed'; reason: string };
 
+type DeliveryObservation = {
+  kind: string;
+  exactSource: boolean;
+  elapsedMinutes: number;
+  durableCard: boolean;
+  groundedCard: boolean;
+  durablePushAcknowledged?: boolean;
+};
+
 export interface ReplayTick {
   name: string;
   elapsedMinutes: number;
-  briefing?: { outcome: string | null; mailScanned: number };
+  briefing?: {
+    outcome: string | null;
+    mailScanned?: number;
+    cards?: DeliveryObservation[];
+    occurrenceAt?: string;
+    detail?: string;
+    taskId?: string;
+    messageIds?: string[];
+  };
   candidates: number | null;
   selected: string | null;
   reason: string | null;
-  moments: Array<{
-    kind: string;
-    exactSource: boolean;
-    elapsedMinutes: number;
-    durableCard: boolean;
-    durablePushAcknowledged: boolean;
-    groundedCard: boolean;
-  }>;
+  moments: Array<DeliveryObservation & { durablePushAcknowledged: boolean }>;
+  weeklyReview?: {
+    channel: 'stack';
+    outcome: string;
+    detail: string | null;
+    occurrenceAt: string;
+    executedAt: string;
+    cursorWeek: string | null;
+    cards: DeliveryObservation[];
+  };
+  monthlyDigest?: {
+    messageIds: string[];
+    signals: DeliveryObservation[];
+  };
   ownerNotices: number;
   pushSinkCalls: number;
   pushAcknowledged: boolean;
@@ -34,14 +57,24 @@ export interface ReplayCase {
   ticks: Record<
     string,
     | Suppression
+    | { deliveries: null; unexpectedDelivery?: string }
     | ({ deliveries: 1; kind: string; setup?: true; channel?: DeliveryChannel } & Timing)
   >;
 }
 
-// The three observations overlap for a normal delivery. Excess ledger entries,
+export function deliveryObservations(tick: ReplayTick): DeliveryObservation[] {
+  return [
+    ...tick.moments,
+    ...(tick.briefing?.cards ?? []),
+    ...(tick.weeklyReview?.cards ?? []),
+    ...(tick.monthlyDigest?.signals ?? []),
+  ];
+}
+
+// The observations overlap for a normal delivery. Excess ledger entries,
 // messages or push calls are distinct over-delivery on the observed surface.
 function observedDeliveries(tick: ReplayTick): number {
-  return Math.max(tick.moments.length, tick.ownerNotices, tick.pushSinkCalls);
+  return Math.max(deliveryObservations(tick).length, tick.ownerNotices, tick.pushSinkCalls);
 }
 
 export function scoreReplayCase(
@@ -93,10 +126,16 @@ export function scoreReplayCase(
     }
     const tick = seen[0];
     if (!tick) continue;
+    if (expected.deliveries === null) {
+      if (expected.unexpectedDelivery && observedDeliveries(tick) > 0)
+        findings.push(`${name}: ${expected.unexpectedDelivery}`);
+      continue;
+    }
+    const observations = deliveryObservations(tick);
     const stack = expected.deliveries === 1 && expected.channel === 'stack';
     const expectedPushes = stack ? 0 : expected.deliveries;
     if (
-      tick.moments.length !== expected.deliveries ||
+      observations.length !== expected.deliveries ||
       tick.ownerNotices !== expected.deliveries ||
       tick.pushSinkCalls !== expectedPushes ||
       tick.pushAcknowledged !== (expectedPushes === 1) ||
@@ -110,10 +149,12 @@ export function scoreReplayCase(
       continue;
     }
     const selectedForDelivery =
-      stack && tick.briefing
-        ? tick.briefing.outcome === 'delivered'
+      stack && (tick.briefing || tick.weeklyReview || tick.monthlyDigest)
+        ? tick.briefing?.outcome === 'delivered' ||
+          tick.weeklyReview?.outcome === 'done' ||
+          tick.monthlyDigest !== undefined
         : tick.selected === expected.kind;
-    const grounded = tick.moments.filter(
+    const grounded = observations.filter(
       (moment) =>
         selectedForDelivery &&
         (!stack || tick.ownerNotices > 0) &&
@@ -124,10 +165,10 @@ export function scoreReplayCase(
     );
     if (grounded.length === 0)
       findings.push(`${name}: expected exact-source ${expected.kind} with a durable card`);
-    const onTime = (moment: ReplayTick['moments'][number]) =>
+    const onTime = (moment: DeliveryObservation) =>
       moment.elapsedMinutes >= expected.earliestMinutes &&
       moment.elapsedMinutes <= expected.latestMinutes;
-    if (tick.moments.some((moment) => !onTime(moment)))
+    if (observations.some((moment) => !onTime(moment)))
       findings.push(`${name}: durable moment outside the delivery window`);
     const matches = grounded.filter(onTime);
     if (matches.length > 0) {
@@ -174,7 +215,12 @@ type KindEvidence = {
   kind: string | null;
   delivered: number;
   expectations: Array<ScoredReplayCase['deliveryChecks'][number] & { caseId: string }>;
-  observedTiming: Array<{ caseId: string; tick: string; elapsedMinutes: number }>;
+  observedTiming: Array<{
+    caseId: string;
+    tick: string;
+    elapsedMinutes: number;
+    channel?: DeliveryChannel;
+  }>;
 };
 
 // The caller supplies the observed benchmark cases, excluding the generic control.
@@ -193,16 +239,19 @@ export function scoreReplayKinds(cases: readonly ScoredReplayCase[]) {
       forKind(check.kind).expectations.push({ ...check, caseId: row.id });
     for (const tick of row.ticks) {
       if (tick.expected?.deliveries === 1 && tick.expected.setup) continue;
-      for (const moment of tick.moments) {
+      const observations = deliveryObservations(tick);
+      for (const moment of observations) {
         const kind = forKind(moment.kind);
         kind.delivered++;
         kind.observedTiming.push({
           caseId: row.id,
           tick: tick.name,
           elapsedMinutes: moment.elapsedMinutes,
+          ...(tick.weeklyReview?.cards.includes(moment) && { channel: tick.weeklyReview.channel }),
+          ...(tick.briefing?.cards?.includes(moment) && { channel: 'stack' as const }),
         });
       }
-      const excess = observedDeliveries(tick) - tick.moments.length;
+      const excess = observedDeliveries(tick) - observations.length;
       if (excess > 0) forKind(null).delivered += excess;
     }
   }
@@ -224,10 +273,18 @@ export function scoreReplayKinds(cases: readonly ScoredReplayCase[]) {
     });
 }
 
-export function writeReplayEvidence(driver: ReplayDriver, cases: readonly ScoredReplayCase[]) {
+export function writeReplayEvidence(
+  driver: ReplayDriver,
+  cases: readonly ScoredReplayCase[],
+  suite?: string,
+) {
   const directory = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
   if (directory)
-    writeFileSync(join(directory, `${driver}.json`), `${JSON.stringify(cases, null, 2)}\n`, {
-      flag: 'wx',
-    });
+    writeFileSync(
+      join(directory, `${driver}${suite ? `-${suite}` : ''}.json`),
+      `${JSON.stringify(cases, null, 2)}\n`,
+      {
+        flag: 'wx',
+      },
+    );
 }
