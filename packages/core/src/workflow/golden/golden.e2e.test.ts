@@ -3389,9 +3389,10 @@ describe('golden tasks', () => {
     expect(agendaPayload).toContain('Linear interview prep');
     expect(agendaPayload).toContain('9:30 AM');
     expect(agendaPayload).toContain('Zoom');
-    expect(agendaPayload).toContain('Dentist');
+    expect(agendaPayload).toContain('Busy');
+    expect(agendaPayload).not.toContain('Dentist');
     expect(agendaPayload).toContain('1:00 PM');
-    expect(agendaPayload).toContain('Laugavegur 12');
+    expect(agendaPayload).not.toContain('Laugavegur 12');
     expect(agendaPayload).not.toContain('the afternoon is the tight one');
     expect(agendaPayload).not.toContain("Here's what the calendar has");
     expect(agendaPayload).not.toContain('organizer:');

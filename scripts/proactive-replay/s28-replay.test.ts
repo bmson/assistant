@@ -45,8 +45,8 @@ declare global {
 
 const adapters = import.meta.glob<{
   newsSource(input: NewsSourceFixtureInput): Promise<NewsSourceFixture>;
-}>('../../apps/web/app/settings/s28-candidate.fixture.ts');
-const readerFixture = adapters['../../apps/web/app/settings/s28-candidate.fixture.ts'];
+}>('./s28-candidate.fixture.ts');
+const readerFixture = adapters['./s28-candidate.fixture.ts'];
 const email = 'news-s28-owner@example.test';
 const authSecret = 'synthetic-s28-owner-authentication-secret';
 const serviceSecret = 'synthetic-s28-briefing-service-secret';

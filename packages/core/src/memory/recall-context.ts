@@ -3,7 +3,7 @@ import type { getAgent } from '../chat.js';
 type Db = Parameters<typeof getAgent>[0];
 
 import type { ExecutionPersistence } from '@assistant/persistence';
-import { embeddingSpaceIdentityKey } from '@assistant/persistence';
+import { embeddingSpaceIdentityKey, sensitiveDisclosure } from '@assistant/persistence';
 import type { ModelRouter } from '../model-router/router.js';
 import type { RecallMode } from '../workflow/owner-intent.js';
 import { assembleDiscussionFrame, type DiscussionTurn } from './discussion-frame.js';
@@ -28,9 +28,12 @@ export async function retrieveOwnerContext(input: {
   discussionTurns?: ReadonlyArray<DiscussionTurn>;
 }) {
   const { persistence, router, taskId, agentId, conversationId, graphEnabled } = input;
+  const privacy = sensitiveDisclosure(input.eligibilityText);
   const frame = assembleDiscussionFrame({
     currentText: input.queryText,
-    turns: input.discussionTurns ?? [],
+    turns: (input.discussionTurns ?? [])
+      .map((turn) => ({ ...turn, text: privacy.text(turn.text) }))
+      .filter(({ text }) => text.trim()),
   });
   if (!frame.available) throw new Error('Complete current request exceeds retrieval frame budget');
   const queryText = frame.queryText;
@@ -120,7 +123,10 @@ export async function retrieveOwnerContext(input: {
     queryText,
     eligibilityText: input.eligibilityText,
     mode: input.mode,
-    rankedContext: layered.rankedContext,
+    rankedContext: layered.rankedContext?.filter(
+      ({ text, source }) =>
+        privacy.text(text) === text && privacy.text(source.label) === source.label,
+    ),
     decisions: situations.decisions,
     isSuppressed,
     limit: 8,
