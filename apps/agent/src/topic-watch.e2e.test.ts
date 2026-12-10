@@ -34,7 +34,7 @@ import { emailContentProvenance } from '../../../packages/modules/src/google/ema
 
 import { notifyOwnerByPush } from '../../../packages/modules/src/push/channel.js';
 import { drainWatchFireEffects } from '../../../packages/modules/src/watches/fire.js';
-import { capturePush } from './capture-push.fixture.js';
+import { capturePush, replayAmbientSleepAdmission } from './capture-push.fixture.js';
 
 const fixedClock = () => new Date('2026-11-19T17:00:00.000Z');
 const timezone = 'America/Los_Angeles';
@@ -228,6 +228,11 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
             invalidate: async () => {},
           },
           notificationOutbox: persistence.notificationOutbox,
+          admitAmbientSleepWindow: replayAmbientSleepAdmission(
+            persistence.nudgePolicy,
+            { id: owner.id, timezone },
+            fixedClock,
+          ),
         },
         input,
       ),
