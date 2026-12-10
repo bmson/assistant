@@ -44,14 +44,10 @@ import { postgresPulseRepository } from '../proactive/pulse.js';
  * act outward (a stronger guarantee than a trust-scoped registry). It replays the
  * day's failures as counterfactual footnotes, spots behavioral patterns and saves
  * them as LOW-CONFIDENCE QUARANTINED memories (owner confirms/rejects on Profile),
- * and anticipates likely-tomorrow needs (ProAct-style — arxiv 2605.25971). Owner-
- * facing observations land in `dream_notes` (surfaced in the morning brief, kept 7
- * days) and a consolidated "while you slept" note is recorded in Activity.
- *
- * The full ProAct pre-fetch-and-cache loop (serve a future tool call from a
- * pre-staged cache entry) is a follow-up; v1 pre-stages ANSWERS for the owner
- * (footnotes/anticipations) rather than matching a future tool-cache key. Live
- * weather is already pre-staged by the Phase 25 ambient snapshot.
+ * and nominates verified facts for the regular morning briefing. The briefing
+ * rechecks their sources before publication. Free-text reflections are kept
+ * for inspection in `dream_notes` for 7 days, alongside the nominations.
+ * A consolidated "while you slept" note is recorded in Activity.
  */
 
 const WINDOW_HOURS = 24;
@@ -372,7 +368,7 @@ export async function runDream(
       }
     }
 
-    // Owner-facing notes (footnotes + anticipations) → dream_notes (7-day TTL).
+    // Keep grounded nominations and inspection notes for seven days.
     const expiresAt = new Date(now.getTime() + DREAM_NOTE_TTL_DAYS * 24 * 3600 * 1000);
     const chosenKinds = new Set<(typeof morningFacts)[number]['kind']>();
     const groundedNotes = [];
