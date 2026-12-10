@@ -5,6 +5,7 @@ import {
   type CalendarRecoveryObservation,
   calendarRecoveryCursor,
   commitmentDueMomentKey,
+  commitmentInterruptIsCurrent,
   commitmentIsActive,
   emailBookingOccurrenceId,
   emailIngestReadable,
@@ -584,6 +585,19 @@ export class FirestorePulseRepository implements PulseRepository {
       }
       // Imported ledger-only claims are inert: their notice history is unknown.
       if (byId.exists || !byKey.empty) return { status: 'already-said' };
+      if (input.commitmentDeadline) {
+        const expected = input.commitmentDeadline;
+        const snapshot = await tx.get(this.store.doc('commitments', expected.id));
+        const current = snapshot.exists
+          ? decodeRecord<Records['commitments']>(snapshot.data())
+          : undefined;
+        if (
+          input.moment.kind !== 'commitment-due' ||
+          input.moment.key !== commitmentDueMomentKey(expected.id, expected.dueAt) ||
+          !commitmentInterruptIsCurrent(current, input.agentId, expected, input.now)
+        )
+          return { status: 'stale-source' };
+      }
       const leaveTrip =
         input.leaveTripSource || input.fixedLeaveLead
           ? await readFirestoreLeaveTrip(this.store, tx, input.agentId)

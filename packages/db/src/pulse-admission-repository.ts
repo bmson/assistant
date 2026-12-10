@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import {
   admittedBillEmailEvidence,
+  commitmentDueMomentKey,
+  commitmentInterruptIsCurrent,
   emailIngestReadable,
   isLeaveTripOccurrence,
   isPulseKindDisabled,
@@ -31,6 +33,7 @@ import { postgresLeaveTripAuthority, readPostgresLeaveTrip } from './leave-trips
 import { postgresPrivacyObservationFence } from './privacy-erasure-repository.js';
 import {
   agents,
+  commitments,
   conversations,
   emailBookingOccurrences,
   emailIngest,
@@ -92,6 +95,20 @@ export function createPostgresPulseAdmissionRepository(
             ),
           );
         if (previous) return { status: 'already-said' as const };
+        if (input.commitmentDeadline) {
+          const expected = input.commitmentDeadline;
+          const [current] = await tx
+            .select()
+            .from(commitments)
+            .where(and(eq(commitments.agentId, input.agentId), eq(commitments.id, expected.id)))
+            .for('share');
+          if (
+            input.moment.kind !== 'commitment-due' ||
+            input.moment.key !== commitmentDueMomentKey(expected.id, expected.dueAt) ||
+            !commitmentInterruptIsCurrent(current, input.agentId, expected, input.now)
+          )
+            return { status: 'stale-source' as const };
+        }
         const leaveTrip =
           input.leaveTripSource || input.fixedLeaveLead
             ? await readPostgresLeaveTrip(tx, input.agentId)
