@@ -202,7 +202,11 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
           .doc('emailIngest', uuidFrom(['email-ingest', channelMessageId]))
           .get();
         if (ingest.get('mailbox') !== mailbox) return null;
-        return readEmailReplyBinding(decodeRecord<Records['emailIngest']>(ingest.data()), row);
+        return readEmailReplyBinding(
+          decodeRecord<Records['emailIngest']>(ingest.data()),
+          row,
+          decodeRecord<Records['messages']>(message.data()),
+        );
       }),
     );
     const end: unknown = page.docs.at(-1)?.get('sourceOccurrenceKey');
@@ -268,9 +272,18 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
         ? decodeRecord<Records['emailIngest']>(source.data())
         : null;
       const commitment = row.exists ? decodeRecord<Records['commitments']>(row.data()) : null;
+      if (!commitment?.sourceMessageId) return false;
+      const message = await tx.get(this.store.doc('messages', commitment.sourceMessageId));
       if (
         String(owner.get('email')).toLowerCase() !== mailbox ||
-        !isDeepStrictEqual(readEmailReplyBinding(sourceRecord, commitment), input.binding)
+        !isDeepStrictEqual(
+          readEmailReplyBinding(
+            sourceRecord,
+            commitment,
+            message.exists ? decodeRecord<Records['messages']>(message.data()) : null,
+          ),
+          input.binding,
+        )
       )
         return false;
       tx.update(ref, encodeRecord(sentReplyResolution(input, this.store.now())));
