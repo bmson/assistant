@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import {
   curiosityNudgePingId,
   insideQuietHours,
+  insideSleepWindow,
+  isPingSuppression,
   matchesPulsePingOrigin,
   type NudgePolicyRepository,
   type OutOfBandPingInput,
@@ -65,24 +67,6 @@ export class FirestoreNudgePolicyRepository implements NudgePolicyRepository {
             // Read before any ledger count so a concurrent ambient evaluation
             // for this owner contends here and reruns against the committed slot.
             await tx.get(this.store.doc('coordination', `ambient-pings:${agent.id}`));
-            let reserved = false;
-            if (stable) {
-              const prior = await tx.get(this.store.doc('proactivePings', id));
-              if (prior.exists) {
-                const row = decodeRecord<Records['proactivePings']>(prior.data());
-                if (row.agentId !== agent.id || row.channel !== channel)
-                  throw new Error('Nudge reservation ownership mismatch');
-                if (recheck && row.delivered) reserved = true;
-                else
-                  return {
-                    deliver: row.delivered,
-                    ...(!row.delivered &&
-                    (row.reason === 'quiet-hours' || row.reason === 'daily-cap')
-                      ? { reason: row.reason }
-                      : {}),
-                  };
-              }
-            }
             const prefsSnapshot = await tx.get(this.store.doc('notificationPrefs', agent.id));
             const row = prefsSnapshot.exists
               ? decodeRecord<Records['notificationPrefs']>(prefsSnapshot.data())
@@ -93,11 +77,38 @@ export class FirestoreNudgePolicyRepository implements NudgePolicyRepository {
               ? {
                   quietStartMin: optionalMinutes(row.quietStartMin),
                   quietEndMin: optionalMinutes(row.quietEndMin),
+                  sleepStartMin: optionalMinutes(row.sleepStartMin),
+                  sleepEndMin: optionalMinutes(row.sleepEndMin),
+                  windDownEnabled: row.windDownEnabled === true,
                   ambientDailyCap: optionalMinutes(row.ambientDailyCap),
                 }
               : null;
-            if (prefs && insideQuietHours(prefs, ownerLocalMinutes(agent.timezone, now))) {
+            const minutes = ownerLocalMinutes(agent.timezone, now);
+            const sleepHeld = insideSleepWindow(prefs ?? null, minutes);
+            if (opts.sleepWindowOnly)
+              return sleepHeld ? { deliver: false, reason: 'sleep-window' } : { deliver: true };
+            if (sleepHeld) {
+              decision = { deliver: false, reason: 'sleep-window' };
+            } else if (prefs && insideQuietHours(prefs, minutes)) {
               decision = { deliver: false, reason: 'quiet-hours' };
+            }
+            let reserved = false;
+            if (stable) {
+              const prior = await tx.get(this.store.doc('proactivePings', id));
+              if (prior.exists) {
+                const row = decodeRecord<Records['proactivePings']>(prior.data());
+                if (row.agentId !== agent.id || row.channel !== channel)
+                  throw new Error('Nudge reservation ownership mismatch');
+                if (recheck && row.delivered) reserved = true;
+                else if (row.delivered && sleepHeld) return decision;
+                else
+                  return {
+                    deliver: row.delivered,
+                    ...(!row.delivered && isPingSuppression(row.reason)
+                      ? { reason: row.reason }
+                      : {}),
+                  };
+              }
             }
             if (reserved && answerReady) {
               return decision.deliver && prefs?.ambientDailyCap === 0

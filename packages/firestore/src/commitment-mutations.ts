@@ -8,11 +8,13 @@ import {
   resolveCommitmentPatch,
 } from '@assistant/persistence';
 import { type DocumentSnapshot, FieldValue, type Transaction } from '@google-cloud/firestore';
+import { FirestoreOwnerContextRepository } from './owner-context.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
 type Commitment = {
   id: string;
+  personContactId?: string | null;
   agentId: string;
   kind: string;
   title: string;
@@ -108,6 +110,41 @@ export class FirestoreCommitmentMutationRepository {
       if (!row || !['open', 'snoozed', 'stale'].includes(row.status) || row.resolvedAt)
         return false;
       tx.update(ref, apply(row, this.store.now()));
+      return true;
+    });
+  }
+
+  async setPerson(id: string, personId: string | null, expectedPersonId: string | null) {
+    const ref = this.store.doc('commitments', id);
+    return this.store.db.runTransaction(async (tx) => {
+      await this.ownerFence(tx);
+      const row = validCommitment(await tx.get(ref), this.configuredAgentId);
+      if (!row || !['open', 'snoozed', 'stale'].includes(row.status) || row.resolvedAt)
+        return false;
+      if (personId !== null) {
+        const person = await tx.get(this.store.doc('contacts', personId));
+        const owner = person.get('agentId');
+        if (
+          !person.exists ||
+          person.get('id') !== personId ||
+          person.get('trust') === 'owner' ||
+          (owner !== undefined && owner !== this.configuredAgentId)
+        )
+          return false;
+      }
+      if (typeof row.conversationId !== 'string') return false;
+      const eligible = await new FirestoreOwnerContextRepository(
+        this.store,
+      ).filterEligibleCommitmentProvenance(
+        [{ ...row, conversationId: row.conversationId }],
+        this.configuredAgentId,
+        tx,
+      );
+      if (eligible.length !== 1) return false;
+      const current = row.personContactId ?? null;
+      if (current === personId) return true;
+      if (current !== expectedPersonId) return false;
+      tx.update(ref, { personContactId: personId });
       return true;
     });
   }

@@ -135,6 +135,75 @@ function noWrites(html: string) {
 }
 describe('Memory browse server composition', () => {
   it.each(['postgres', 'firestore'])(
+    'reviews both saved-note lists through owner-only GET routes (%s)',
+    async (driver) => {
+      mocks.driver = driver;
+      const fixture = createProductVisualData(false).library.rows[0];
+      if (!fixture) throw new Error('Expected a fictional note fixture');
+      const note = (id: string, content: string) => ({
+        ...fixture,
+        memory: { ...fixture.memory, id, content },
+      });
+      const query = {
+        view: 'library',
+        permissions: 'review',
+        state: 'review',
+        page: '2',
+        q: 'stale search',
+        domain: 'home',
+        filter: 'verified',
+      };
+      const library = {
+        rows: [
+          note('00000000-0000-4000-8000-000000000031', 'Apply to roles without review.'),
+          note('00000000-0000-4000-8000-000000000032', 'I prefer remote roles.'),
+          note('00000000-0000-4000-8000-000000000033', 'In 2024 I applied to three roles.'),
+        ],
+        total: 64,
+        page: 2,
+        totalPages: 3,
+      };
+      mocks.library.mockResolvedValue(library);
+      mocks.fsLibrary.mockResolvedValue([library, { sources: [], subjects: [] }]);
+
+      const html = renderToStaticMarkup(await Knowledge({ searchParams: Promise.resolve(query) }));
+      const input = expect.objectContaining({
+        state: 'review',
+        query: '',
+        domain: undefined,
+        filter: 'all',
+        page: 2,
+      });
+      if (driver === 'firestore') {
+        expect(mocks.fsLibrary).toHaveBeenCalledWith(input, expect.anything());
+        expect(mocks.pgRead).not.toHaveBeenCalled();
+      } else {
+        expect(mocks.library).toHaveBeenCalledWith(expect.anything(), input);
+        expect(mocks.fsLibrary).not.toHaveBeenCalled();
+      }
+      expect(html).toContain('Review permissions in saved notes');
+      expect(html).toContain('/settings#standing-approvals');
+      expect(html).toContain('/approvals#waiting-for-you');
+      expect(html).toContain('I prefer remote roles.');
+      expect(html).toContain('In 2024 I applied to three roles.');
+      expect(html.match(/Possible permission/g)).toHaveLength(1);
+      expect(html).toContain('state%3Dreview%26view%3Dlibrary%26page%3D2');
+      expect(html).toContain('permissions=review&amp;state=in-use');
+      expect(html).toContain('state=review&amp;page=3');
+      noWrites(html);
+
+      mocks.owner.mockRejectedValueOnce(new Error('synthetic owner required'));
+      mocks.library.mockClear();
+      mocks.fsLibrary.mockClear();
+      await expect(Knowledge({ searchParams: Promise.resolve(query) })).rejects.toThrow(
+        'synthetic owner required',
+      );
+      expect(mocks.library).not.toHaveBeenCalled();
+      expect(mocks.fsLibrary).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['postgres', 'firestore'])(
     'renders legacy and malformed library dates without inventing dates (%s)',
     async (driver) => {
       mocks.driver = driver;
