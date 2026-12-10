@@ -439,7 +439,7 @@
     },
     "apps/web/app/api/mobile/v1/payroll/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "c89d5e37c2a25e12074736a04474ade1a6cce5a94e6a65d8d6d2553fe8a5a8c8"
+      "sha256": "9ebe6a1f788786d2016c5fc9707394893524d4b917931cf9b2e00afeb907a3f9"
     },
     "apps/web/app/api/mobile/v1/people/[id]/route.ts": {
       "methods": ["GET"],

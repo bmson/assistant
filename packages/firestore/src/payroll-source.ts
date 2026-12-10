@@ -79,12 +79,17 @@ export function createFirestorePayrollSourceRepository(
           message?.get('conversationId') === receipt.conversationId &&
           message?.get('taskId') === receipt.taskId &&
           message?.get('hiddenAt') == null &&
-          matchesPayrollMessage(message?.get('parts'), record.id, receipt.revision);
+          matchesPayrollMessage(
+            message?.get('parts'),
+            record.id,
+            receipt.revision,
+            Boolean(receipt.purchase),
+          );
         return payrollRecordView(record, current ? receipt : null);
       }),
     publish: (taskId, now, timeZone) =>
       withState(async (state, tx) => {
-        const publication = planPayrollPublication(state, now, timeZone);
+        const publication = planPayrollPublication(state, taskId, now, timeZone);
         if (!publication.candidates.length) return 0;
         const task = await tx.get(store.doc('tasks', taskId));
         if (
@@ -93,7 +98,7 @@ export function createFirestorePayrollSourceRepository(
             agentId,
           )
         )
-          throw new Error('Payroll task is outside the ordinary scheduled briefing');
+          throw new Error('Private transaction task is outside the ordinary scheduled briefing');
         const notices = new FirestoreOwnerNoticeRepository(store, agentId);
         const destination = await notices.prepareNoticeInTransaction(tx, taskId, 'notifications');
         const messageId = randomUUID();

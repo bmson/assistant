@@ -7,7 +7,9 @@ import { runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
   agents,
   assertPostgresInstallationOwner,
+  commitments,
   contacts,
+  conversations,
   createPostgresApplicationChatPersistence,
   createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
@@ -37,6 +39,7 @@ import {
   birthdayGiftPartType,
   birthdayGiftPlanOrigin,
   birthdayGiftReceipt,
+  commitmentDueMomentKey,
   DAILY_BRIEFING,
   type HouseholdHandoffRecord,
   notificationLeg,
@@ -85,7 +88,7 @@ function unavailable<T>(name: string): T {
 describe('D14 grounded Dream nominations in the scheduled morning briefing', () => {
   for (const driver of ['postgres', 'firestore'] as const) {
     it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
-      `publishes an unpaid invoice at most once on ${driver}`,
+      `publishes only the current Dream facts on ${driver}`,
       async () => {
         const isolated = driver === 'postgres' ? await createIsolatedTestDatabase() : null;
         const agentId = isolated
@@ -273,8 +276,11 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           clock = new Date(iso);
           vi.setSystemTime(clock);
         };
-        let nomination: number | undefined = 1;
+        let nominations = [1];
+        let promiseDraft = false;
         const dreamModel = vi.fn(async (role: string, { prompt }: { prompt: string }) => {
+          if (role === 'draft' && promiseDraft)
+            return { ok: true, object: { lead: (JSON.parse(prompt) as string[])[0] } };
           if (role === 'draft' && (ordinaryNews || readHandoff))
             return {
               ok: true,
@@ -292,7 +298,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               footnotes: [],
               hypotheses: [],
               anticipations: ['Invented ferry ticket at 9 AM.'],
-              billAnticipation: nomination,
+              morningAnticipations: nominations,
             },
           };
         });
@@ -414,7 +420,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             time: clock,
           };
         };
-        const dream = async () => {
+        const dream = async (expectedAnticipations?: number) => {
           const { task } = await persistence.tasks.createTask({
             agentId,
             type: 'scheduled',
@@ -423,6 +429,8 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           });
           const result = await executeTask(executor, task.id);
           expect(result.outcome, result.detail).toBe('done');
+          if (expectedAnticipations !== undefined)
+            expect(result.detail).toContain(`${expectedAnticipations} anticipation(s)`);
         };
         const briefing = async () => {
           const occurrences = await runScheduleBatch(scheduler, owner.timezone, { now: clock });
@@ -497,10 +505,12 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             );
             const key = billDueMomentKey(invoice.fact.identity);
             setClock(`2027-01-${day}T08:30:00Z`);
-            nomination = scenario === 'unsupported' ? 5 : 1;
+            nominations = scenario === 'unsupported' ? [99] : [1, 1];
             const before = dreamModel.mock.calls.length;
             await dream();
-            expect(dreamModel.mock.calls[before]?.[1].prompt).toContain(`${invoiceId}: USD 24.00`);
+            expect(dreamModel.mock.calls[before]?.[1].prompt).toContain(
+              `"${invoiceId}","amount":"USD 24.00"`,
+            );
             if (scenario === 'current') await dream();
             const mixed = scenario.startsWith('mixed');
             const birthday = mixed ? await confirmedBirthday(day) : null;
@@ -813,6 +823,145 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                 }),
               );
           }
+
+          // Both kinds enter through one Dream output and one ordinary scheduled publication.
+          // Keep the saved evidence scoped to this synthetic installation for audit replay.
+          setClock('2027-01-19T19:00:00Z');
+          const jointInvoice = await admit(
+            'Invoice ALDER-21: USD 24.00 is due on January 21, 2027.',
+          );
+          const invoiceKey = billDueMomentKey(jointInvoice.fact.identity);
+          const promiseTitle = 'Return the borrowed library kit';
+          const promiseId = randomUUID();
+          const conversation = {
+            id: randomUUID(),
+            agentId,
+            channel: 'chat' as const,
+            trust: 'owner' as const,
+          };
+          const source = {
+            id: randomUUID(),
+            conversationId: conversation.id,
+            role: 'user' as const,
+            origin: 'owner' as const,
+            text: 'I will return the borrowed library kit today.',
+            parts: [],
+          };
+          const firstDeadline = new Date('2027-01-21T20:00:00Z');
+          const promise = {
+            id: promiseId,
+            agentId,
+            conversationId: conversation.id,
+            title: promiseTitle,
+            kind: 'promise',
+            status: 'open',
+            nextAction: 'Bring the kit to the library.',
+            dueAt: firstDeadline,
+            sourceMessageId: source.id,
+            sourceOccurrenceKey: `v1:${agentId}:${conversation.id}:promise:${source.id}`,
+            contentHash: 'synthetic-joint-dream-promise',
+          };
+          if (store) {
+            await store.doc('conversations', conversation.id).set(
+              encodeRecord({
+                ...conversation,
+                metadata: {},
+                isPrimary: false,
+                createdAt: clock,
+                updatedAt: clock,
+              }),
+            );
+            await store
+              .doc('messages', source.id)
+              .set(encodeRecord({ ...source, hiddenAt: null, createdAt: clock }));
+            await store.doc('commitments', promiseId).set(
+              encodeRecord({
+                ...promise,
+                resolvedAt: null,
+                snoozedUntil: null,
+                createdAt: clock,
+                updatedAt: clock,
+              }),
+            );
+          } else {
+            await db.insert(conversations).values(conversation);
+            await db.insert(messages).values(source);
+            await db.insert(commitments).values(promise);
+          }
+          ordinaryNews = false;
+          readHandoff = undefined;
+          householdEvents = [];
+          promiseDraft = true;
+          setClock('2027-01-21T08:30:00Z');
+          nominations = [1, 2];
+          await dream(3);
+          setClock('2027-01-21T15:45:00Z');
+
+          const first = await briefing();
+          const firstKey = commitmentDueMomentKey(promiseId, firstDeadline);
+          async function reopenRanked(
+            receipt: NonNullable<Awaited<ReturnType<typeof briefing>>['receipt']>,
+          ) {
+            const view = await getChatConversationView(chat, receipt.conversationId, {
+              now: clock,
+            });
+            const saved = view?.messages.find(({ id }) => id === receipt.messageId);
+            if (!saved) throw new Error('Missing reopened morning briefing');
+            expect(JSON.stringify(saved)).not.toContain('Invented ferry');
+            return (saved.parts as Array<{ data?: { kind?: string; title?: string } }>).flatMap(
+              ({ data }) => (data?.kind === 'proactive-alert' ? [data.title] : []),
+            );
+          }
+          if (!first.receipt) throw new Error('Missing joint morning publication receipt');
+          expect(first.receipt.morningStackCount).toBe(2);
+          expect(await reopenRanked(first.receipt)).toEqual(['Invoice ALDER-21', promiseTitle]);
+          expect(
+            (
+              await runBriefing(executor, {
+                agentId,
+                now: clock,
+                taskId: first.task.id,
+                trigger: first.task.trigger,
+              })
+            ).outcome,
+          ).toEqual({ kind: 'delivered', messageId: first.receipt.messageId });
+          expect(await billLedger(invoiceKey)).toHaveLength(1);
+          expect(await billLedger(firstKey)).toHaveLength(1);
+
+          // The next daily occurrence may publish the revised promise. The old
+          // invoice, old nomination, and original due occurrence must stay quiet.
+          const nextDeadline = new Date('2027-01-22T20:00:00Z');
+          if (store)
+            await store.doc('commitments', promiseId).update(encodeRecord({ dueAt: nextDeadline }));
+          else
+            await db
+              .update(commitments)
+              .set({ dueAt: nextDeadline })
+              .where(eq(commitments.id, promiseId));
+          setClock('2027-01-22T08:30:00Z');
+          nominations = [1];
+          await dream(2);
+          setClock('2027-01-22T15:45:00Z');
+          const next = await briefing();
+          const nextKey = commitmentDueMomentKey(promiseId, nextDeadline);
+          if (!next.receipt) throw new Error('Missing next morning publication receipt');
+          expect(next.receipt.messageId).not.toBe(first.receipt.messageId);
+          expect(await reopenRanked(next.receipt)).toEqual([promiseTitle]);
+          expect(await billLedger(invoiceKey)).toHaveLength(1);
+          expect(await billLedger(firstKey)).toHaveLength(1);
+          expect(await billLedger(nextKey)).toHaveLength(1);
+          console.log(
+            'D14_SHARED_MORNING_READBACK',
+            JSON.stringify({
+              driver,
+              first: {
+                taskId: first.task.id,
+                ...first.receipt,
+                momentKeys: [invoiceKey, firstKey],
+              },
+              next: { taskId: next.task.id, ...next.receipt, momentKeys: [nextKey] },
+            }),
+          );
         } finally {
           vi.useRealTimers();
           if (store) await disposeStore(store);
