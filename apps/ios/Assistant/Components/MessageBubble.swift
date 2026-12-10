@@ -3026,8 +3026,8 @@ struct RichResponseCards: View {
                 weatherCard(location: location, temperature: temperature, condition: condition, details: details, symbol: symbol, forecast: forecast)
             case let .duration(title, duration, detail, confidence):
                 durationCard(title: title, duration: duration, detail: detail, confidence: confidence)
-            case let .reminder(_, title, schedule, nextFires, enabled):
-                reminderCard(title: title, schedule: schedule, nextFires: nextFires, enabled: enabled)
+            case let .reminder(id, title, schedule, nextFires, enabled):
+                reminderCard(id: id, title: title, schedule: schedule, nextFires: nextFires, enabled: enabled)
             case let .emails(_, title, query, mailbox, complete, estimate, messages):
                 emailResultsCard(title: title, query: query, mailbox: mailbox, complete: complete, estimate: estimate, messages: messages)
             case let .documents(_, title, query, passages):
@@ -3681,7 +3681,7 @@ struct RichResponseCards: View {
         }
     }
 
-    private func reminderCard(title: String, schedule: String, nextFires: String, enabled: Bool) -> some View {
+    private func reminderCard(id: String, title: String, schedule: String, nextFires: String, enabled: Bool) -> some View {
         HStack(alignment: .top, spacing: 13) {
             Image(systemName: enabled ? "bell.badge.fill" : "bell.slash.fill")
                 .font(.system(size: 18, weight: .semibold))
@@ -3696,10 +3696,13 @@ struct RichResponseCards: View {
                     .font(.headline)
                     .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
-                if !nextFires.isEmpty {
-                    Label(cardDate(nextFires), systemImage: "clock")
+                if let nextRun = CardText.reminderNextRunLabel(
+                    nextFires, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone
+                ) {
+                    Label(nextRun, systemImage: "clock")
                         .font(.caption)
                         .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                        .accessibilityIdentifier("assistant.reminder.\(id).next-run")
                 }
                 // Legacy one-time cards used the ISO next-run instant as their
                 // schedule line. Keep transport timestamps out of the UI;
@@ -3864,13 +3867,17 @@ struct RichResponseCards: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                             }
-                            let metadata = [file.mimeType, file.size, file.modifiedTime.isEmpty ? "" : cardDate(file.modifiedTime)]
+                            let modifiedAt = CardText.driveModifiedTimeLabel(
+                                file.modifiedTime, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone
+                            )
+                            let metadata = [file.mimeType, file.size, modifiedAt ?? ""]
                                 .filter { !$0.isEmpty }
                                 .joined(separator: " · ")
                             if !metadata.isEmpty {
                                 Text(metadata)
                                     .font(.caption)
                                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                                    .accessibilityIdentifier("assistant.drive.\(file.id).metadata")
                             }
                         }
                         Spacer(minLength: 0)
@@ -4943,11 +4950,6 @@ struct RichResponseCards: View {
         return "\(messages.count) \(messages.count == 1 ? "email" : "emails")"
     }
 
-    private func cardDate(_ value: String) -> String {
-        guard let date = cardTimestamp(value) else { return value }
-        return date.formatted(date: .abbreviated, time: .shortened)
-    }
-
     private func cardTime(_ value: String, timeZone: TimeZone = .current) -> String {
         guard let date = cardTimestamp(value) else { return value }
         return date.formatted(Date.FormatStyle(timeZone: timeZone).hour().minute())
@@ -5818,6 +5820,47 @@ enum CardText {
 
     // MARK: Timestamps
 
+    static func reminderNextRunLabel(
+        _ value: String, ownerTimeZoneID: String?, locale: Locale = .autoupdatingCurrent
+    ) -> String? {
+        guard !value.isEmpty else { return nil }
+        let day = String(value.prefix(10))
+        // The schedule's next run is an instant with a bounded source offset.
+        // Foundation alone can normalize an invalid offset or calendar day.
+        guard let ownerTimeZoneID, let timeZone = TimeZone(identifier: ownerTimeZoneID),
+              value.range(
+                of: #"^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)\z"#,
+                options: .regularExpression
+              ) != nil,
+              let calendarDay = isoCalendarDay.date(from: day),
+              isoCalendarDay.string(from: calendarDay) == day,
+              let instant = iso8601.date(from: value) ?? iso8601Fractional.date(from: value) else {
+            return "Next run time unavailable"
+        }
+        return instant.formatted(
+            Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, timeZone: timeZone)
+                .timeZone(.localizedGMT(.short))
+        )
+    }
+
+    static func driveModifiedTimeLabel(
+        _ value: String, ownerTimeZoneID: String?, locale: Locale = .autoupdatingCurrent
+    ) -> String? {
+        let day = String(value.prefix(10))
+        guard let ownerTimeZoneID, let timeZone = TimeZone(identifier: ownerTimeZoneID),
+              value.range(
+                of: #"^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)\z"#,
+                options: .regularExpression
+              ) != nil,
+              let calendarDay = isoCalendarDay.date(from: day),
+              isoCalendarDay.string(from: calendarDay) == day,
+              let instant = iso8601.date(from: value) ?? iso8601Fractional.date(from: value) else { return nil }
+        return instant.formatted(
+            Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, timeZone: timeZone)
+                .timeZone(.localizedGMT(.short))
+        )
+    }
+
     /// Cards carry timestamps in two shapes: ISO 8601 from the Google APIs, and
     /// a raw RFC 5322 `Date:` header straight off a Gmail message. Anything that
     /// parses as neither is not a date, and the caller decides what to do.
@@ -5925,8 +5968,8 @@ enum CardText {
         locale: Locale = .autoupdatingCurrent
     ) -> String? {
         let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.count == 10, let day = mailCalendarDay.date(from: text),
-           mailCalendarDay.string(from: day) == text {
+        if text.count == 10, let day = isoCalendarDay.date(from: text),
+           isoCalendarDay.string(from: day) == text {
             return day.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale,
                                                   calendar: Calendar(identifier: .gregorian), timeZone: .gmt))
         }
@@ -5938,7 +5981,7 @@ enum CardText {
         return compactDateLabel(for: date, now: now, calendar: calendar, locale: locale)
     }
 
-    private static let mailCalendarDay: ISO8601DateFormatter = {
+    private static let isoCalendarDay: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.timeZone = .gmt
         formatter.formatOptions = [.withFullDate]
