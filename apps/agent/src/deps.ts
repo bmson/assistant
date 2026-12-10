@@ -1035,6 +1035,7 @@ export function composeFirestoreAgent(config: Config): AgentDeps {
   registerContactAliasChatTools(
     registry,
     new FirestoreProfilePeopleCommandRepository(store, config.FIRESTORE_AGENT_ID),
+    (agentId) => compileOwnerCard(persistence.ownerCardCompilation, agentId),
   );
   registerPortableContactLookupTool(
     registry,
@@ -1241,7 +1242,9 @@ export function composePostgresAgent(config: Config): AgentDeps {
     createPostgresMemoryForgetChatRepository(db),
     (agentId, memoryId) => refreshOwnerMemoryRemoval(profileMemory, agentId, memoryId),
   );
-  registerContactAliasChatTools(registry, createPostgresContactAliasChatRepository(db));
+  registerContactAliasChatTools(registry, createPostgresContactAliasChatRepository(db), (agentId) =>
+    compileOwnerCard(persistence.ownerCardCompilation, agentId),
+  );
   registerPortableOccasionCorrectionTool(registry, createPostgresOccasionCorrectionRepository(db));
   registerConfiguredGitHubAppTools(registry, config, () => assertPostgresInstallationOwner(db));
   registerAuditTools(registry, createPostgresAuditInvestigationRepository(db));

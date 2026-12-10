@@ -339,12 +339,16 @@ export async function exportWorkspaceSnapshot(
         }
         if (table === 'maintenance_cursors') rows = filterPortableMaintenanceCursorRows(rows);
         for (const row of rows) {
+          const { phone_import_receipts: _phoneImportReceipts, ...contact } = row;
           const portableRow =
             table === 'household_calendar_consents'
               ? { ...row, state: portableHouseholdCalendarConsent(row.state) }
               : table === 'household_mail_consents'
                 ? { ...row, state: portableHouseholdMailConsent() }
-                : omitInstallationLocalMemoryWitnessColumns(table, row);
+                : omitInstallationLocalMemoryWitnessColumns(
+                    table,
+                    table === 'contacts' ? contact : row,
+                  );
           const rawId = portableRow[definition.id];
           if (rawId === undefined || rawId === null)
             throw new Error(`Missing ${table}.${definition.id}`);

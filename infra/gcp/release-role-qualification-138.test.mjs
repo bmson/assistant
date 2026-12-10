@@ -10,13 +10,36 @@ const title = 'qualifies the schema 161 migration image, runtime readiness, and 
 const selectedFile = 'packages/db/src/memory-witness-135-role-qualification.test.ts';
 const qualification = await readFile(new URL(`../../${selectedFile}`, import.meta.url), 'utf8');
 
-test('package qualification selects historical 161 or adjacent 162, 163, and 165 on the exact checkout', () => {
+test('package qualification accepts the current journal and runs the populated upgrade for adjacent packages', async () => {
+  const journal = JSON.parse(
+    await readFile(new URL('../../packages/db/drizzle/meta/_journal.json', import.meta.url)),
+  );
+  const buildSelector = workflow.match(/\.entries\[-1\]\.idx \| select\(([^)]+)\)/);
+  assert.ok(buildSelector);
+  const selected = Array.from(buildSelector[1].matchAll(/\. == (\d+)/g), (match) =>
+    Number(match[1]),
+  );
+  assert.equal(buildSelector[1], selected.map((schema) => `. == ${schema}`).join(' or '));
+  assert.deepEqual(
+    selected.filter((schema) => schema <= 170),
+    [161, 162, 163, 165, 166, 167, 168, 169, 170],
+  );
+  assert.equal(selected.at(-1), journal.entries.at(-1).idx);
   assert.ok(workflow.includes('name: Memory witness package qualification'));
-  assert.ok(workflow.includes('select(. == 161 or . == 162 or . == 163 or . == 165)'));
   assert.match(workflow, /id: schema161_populated_test\s+if: needs.build.outputs.schema == '161'/);
-  assert.match(
-    workflow,
-    /name: Qualify the populated upgrade[^\n]+\s+if: needs.build.outputs.schema == '162' \|\| needs.build.outputs.schema == '163' \|\| needs.build.outputs.schema == '165'/,
+  const adjacentGuard = workflow.match(/name: Qualify the populated upgrade[^\n]+\s+if: ([^\n]+)/);
+  assert.ok(adjacentGuard);
+  const qualified = Array.from(
+    adjacentGuard[1].matchAll(/needs\.build\.outputs\.schema == '(\d+)'/g),
+    (match) => Number(match[1]),
+  );
+  assert.equal(
+    adjacentGuard[1],
+    qualified.map((schema) => `needs.build.outputs.schema == '${schema}'`).join(' || '),
+  );
+  assert.deepEqual(
+    qualified,
+    selected.filter((schema) => schema !== 161),
   );
   assert.match(
     workflow,
@@ -25,6 +48,10 @@ test('package qualification selects historical 161 or adjacent 162, 163, and 165
   assert.match(
     workflow,
     /ref: 7d83a66a4d59f7cb66b8be48ecb301d7bd8f9ed6\s+path: \.qualification-0164/,
+  );
+  assert.match(
+    workflow,
+    /ref: 8993f59aa2149495ccf4d738c91a9fc3fa23f66e\s+path: \.qualification-0169/,
   );
   assert.ok(workflow.includes("assert component['schema']=={'min':schema,'max':schema}"));
   assert.ok(workflow.includes('for driver in postgres firestore'));

@@ -1,6 +1,9 @@
 import { z } from 'zod';
+import type { ContactFieldImportReceipt } from './contact-field-import.js';
 import { emailIngestReadable } from './email-ingest-readiness.js';
 import type { Records } from './records.js';
+import type { SavedEncounterView } from './relationship-encounter.js';
+import type { TextReceiptView } from './relationship-text-receipt.js';
 
 export const CLOSENESS_TIERS = ['close', 'familiar', 'acquaintance'] as const;
 export const CADENCE_PERSON_LIMIT = 500;
@@ -20,8 +23,18 @@ export type RelationshipCadencePreference = z.infer<typeof relationshipCadencePr
 
 export type CadenceContact = Pick<
   Records['contacts'],
-  'id' | 'name' | 'emails' | 'trust' | 'identityAuthority' | 'relationshipCadence'
->;
+  | 'id'
+  | 'name'
+  | 'emails'
+  | 'trust'
+  | 'identityAuthority'
+  | 'relationshipCadence'
+  | 'relationshipEncounter'
+  | 'relationshipTextReceipt'
+> & {
+  phones?: string[];
+  phoneImportReceipts?: ContactFieldImportReceipt[] | null;
+};
 
 export const cadenceMailFields = [
   'id',
@@ -48,8 +61,8 @@ export interface CadenceRead {
   timeZone: string;
   coverage: {
     email: 'outside_permission' | 'unavailable' | 'observed_only';
-    calendar: 'outside_permission';
-    message: 'outside_permission';
+    calendar: 'outside_permission' | 'unavailable' | 'observed_only';
+    message: 'outside_permission' | 'unavailable' | 'observed_only';
   };
   people: {
     personId: string;
@@ -57,7 +70,11 @@ export interface CadenceRead {
     closenessTier: RelationshipCadencePreference['closenessTier'];
     reconnectEveryDays: number;
     evidence: 'outside_permission' | 'unavailable' | 'unknown' | 'observed';
-    lastObservedContact: { sourceKind: 'email'; sourceRef: string; occurredAt: string } | null;
+    lastObservedContact: {
+      sourceKind: 'email' | 'calendar' | 'message';
+      sourceRef: string;
+      occurredAt: string;
+    } | null;
   }[];
 }
 
@@ -65,12 +82,14 @@ export interface PersonCadenceSettings {
   mailbox: string | null;
   emails: string[];
   saved: RelationshipCadencePreference | null;
+  encounter?: SavedEncounterView | null;
+  textReceipt?: TextReceiptView | null;
 }
 
 export interface RelationshipCadenceRepository {
   /** Owner-scoped. Reads canonical settings and currently admitted evidence without writing. */
   read(asOf: Date): Promise<CadenceRead>;
-  getPersonSettings(personId: string): Promise<PersonCadenceSettings | null>;
+  getPersonSettings(personId: string, now?: Date): Promise<PersonCadenceSettings | null>;
   /** Null opts out. Saving requires the mailbox the owner saw when confirming. */
   savePreference(
     personId: string,
@@ -120,7 +139,13 @@ export function personCadenceSettings(
   const person = contacts.find((row) => row.id === personId && row.trust !== 'owner');
   if (!person) return null;
   const saved = cadencePreference(person);
-  if (!saved && person.identityAuthority !== 'owner') return null;
+  if (
+    !saved &&
+    !person.relationshipEncounter &&
+    !person.relationshipTextReceipt &&
+    person.identityAuthority !== 'owner'
+  )
+    return null;
   const emails = [
     ...new Set(
       person.emails.flatMap((email) => {
@@ -159,6 +184,26 @@ export function readRelationshipCadence(input: {
   contacts: readonly CadenceContact[];
   /** Null indicates an unavailable/incomplete read. No rows means a successful empty read. */
   mail: readonly CadenceMail[] | null;
+  encounters?: {
+    coverage: CadenceRead['coverage']['calendar'];
+    unavailablePersonIds: ReadonlySet<string>;
+    observations: ReadonlyMap<
+      string,
+      NonNullable<CadenceRead['people'][number]['lastObservedContact']>
+    >;
+  };
+  texts?: {
+    coverage: CadenceRead['coverage']['message'];
+    unavailablePersonIds: ReadonlySet<string>;
+    observations: ReadonlyMap<
+      string,
+      {
+        sourceKind: 'message';
+        sourceRef: string;
+        occurredAt: string;
+      }
+    >;
+  };
 }): CadenceRead {
   const { contacts, mailbox, mail, agentId, asOf, timeZone } = input;
   const preferences = contacts.flatMap((person) => {
@@ -209,22 +254,41 @@ export function readRelationshipCadence(input: {
   return {
     asOf: asOf.toISOString(),
     timeZone,
-    coverage: { email, calendar: 'outside_permission', message: 'outside_permission' },
+    coverage: {
+      email,
+      calendar: input.encounters?.coverage ?? 'outside_permission',
+      message: input.texts?.coverage ?? 'outside_permission',
+    },
     people: preferences.map(({ person, preference }) => {
-      const lastObservedContact = latest.get(person.id) ?? null;
+      const emailObservation = latest.get(person.id);
+      const encounter = input.encounters?.observations.get(person.id);
+      const emailOrCalendar =
+        encounter && (!emailObservation || encounter.occurredAt > emailObservation.occurredAt)
+          ? encounter
+          : (emailObservation ?? null);
+      const text =
+        input.texts?.coverage === 'observed_only'
+          ? input.texts.observations.get(person.id)
+          : undefined;
+      // Existing mail/calendar precedence is preserved for equal timestamps.
+      const lastObservedContact =
+        text && (!emailOrCalendar || text.occurredAt > emailOrCalendar.occurredAt)
+          ? text
+          : emailOrCalendar;
       return {
         personId: person.id,
         name: person.name,
         closenessTier: preference.closenessTier,
         reconnectEveryDays: preference.reconnectEveryDays,
-        evidence:
-          enabled.get(preference.sender) !== person.id
-            ? 'outside_permission'
-            : lastObservedContact
-              ? 'observed'
-              : mail === null
-                ? 'unavailable'
-                : 'unknown',
+        evidence: lastObservedContact
+          ? 'observed'
+          : (enabled.get(preference.sender) === person.id && mail === null) ||
+              input.encounters?.unavailablePersonIds.has(person.id) ||
+              input.texts?.unavailablePersonIds.has(person.id)
+            ? 'unavailable'
+            : enabled.get(preference.sender) !== person.id
+              ? 'outside_permission'
+              : 'unknown',
         lastObservedContact,
       };
     }),

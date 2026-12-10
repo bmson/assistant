@@ -5,7 +5,14 @@ import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb } from '@/lib/server';
 import { proxy } from '@/proxy';
-import { cancelTask, raiseTaskBudgetAndRetry, retryTask, revokeAutonomyGrant } from './actions';
+import {
+  archiveTask,
+  cancelTask,
+  raiseTaskBudgetAndRetry,
+  restoreTask,
+  retryTask,
+  revokeAutonomyGrant,
+} from './actions';
 
 const auth = vi.hoisted(() => ({ owner: vi.fn() }));
 vi.mock('@/auth', () => ({ requireOwner: auth.owner }));
@@ -69,10 +76,21 @@ describe.skipIf(!localEmulator)('Firestore web task actions with PostgreSQL offl
     return (await store.doc('tasks', id).get()).data() ?? {};
   }
 
-  it('reaches the task Server Actions through the proxy while PostgreSQL stays fenced', () => {
+  it('admits signed-in Activity forms and persists archive and restore with PostgreSQL offline', async () => {
     expect(() => getDb()).toThrow('PostgreSQL-backed web surface is unavailable');
-    const path = `/tasks/${randomUUID()}`;
-    expect(proxy(new NextRequest(`http://localhost${path}`, { method: 'POST' })).status).toBe(410);
+    const id = await task({ status: 'done' });
+    for (const path of ['/tasks', `/tasks/${id}`]) {
+      const request = (method: string) => new NextRequest(`http://localhost${path}`, { method });
+      expect(proxy(request('POST')).headers.get('x-middleware-next')).toBe('1');
+      expect(proxy(request('PATCH')).status).toBe(410);
+    }
+    auth.owner.mockRejectedValueOnce(new Error('unauthorized'));
+    await expect(archiveTask(id)).rejects.toThrow('unauthorized');
+    expect((await read(id)).archivedAt).toBeNull();
+    await expect(archiveTask(id)).rejects.toThrow('NEXT_REDIRECT');
+    expect((await read(id)).archivedAt).toEqual(expect.anything());
+    await expect(restoreTask(id)).rejects.toThrow('NEXT_REDIRECT');
+    expect((await read(id)).archivedAt).toBeNull();
   });
 
   it('retries a stalled task by publishing the next queue generation', async () => {

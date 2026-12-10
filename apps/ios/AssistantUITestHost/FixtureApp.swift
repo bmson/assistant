@@ -1,6 +1,7 @@
 #if DEBUG && ASSISTANT_UI_TEST_FIXTURES
 import SwiftUI
 import Foundation
+import OSLog
 
 private struct FixtureArguments {
     let scene: String
@@ -19,7 +20,8 @@ private struct FixtureArguments {
         }
         let scenes = ["approvals", "email-review", "email-compose", "email-talk", "email-compose-rewrite", "email-talk-rewrite", "email-ambiguous", "email-ambiguous-rewrite", "email-recipient", "proactive", "pulse-mail", "household-calendar", "calendar-recovery", "calendar-race",
                       "noticing-healthy", "noticing-attention", "noticing-unavailable", "noticing-cap", "school-rhythm", "school-rhythm-screen",
-                      "commitments", "reschedule", "reschedule-reopen"]
+                      "phone-health", "phone-health-late", "phone-health-window-only", "phone-health-render-settings",
+                      "phone-health-render-early", "phone-health-render-late", "commitments", "reschedule", "reschedule-reopen"]
         guard let scene = values["--fixture-case"], scenes.contains(scene),
               let theme = values["--fixture-theme"], ["light", "dark"].contains(theme),
               let text = values["--fixture-text-size"], ["default", "AX1", "AX5"].contains(text),
@@ -48,6 +50,7 @@ private struct FixtureRoot: View {
     let arguments: FixtureArguments
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var model: AppModel?
+    @State private var phoneHealth: PhoneHealthSettings?
     @State private var failed = false
     @State private var ready = false
     @State private var registrations = 0
@@ -84,7 +87,33 @@ private struct FixtureRoot: View {
                 }
                 Text(String(registrations)).font(.caption2)
                     .accessibilityIdentifier("fixture.notifications.registrations")
-                if let model, emailIntake {
+                if let phoneHealth, let model {
+                    if case .summary(let observation) = phoneHealth.statuses[.sleepWake],
+                       let zone = model.bootstrap.flatMap({ TimeZone(identifier: $0.conversation.agentTimezone) }) {
+                        let day = PhoneHealthDay(at: observation.availableAt, timeZone: zone)
+                        Text(observation.wakeKnownByCutoff(on: day) ? "Known by 07:00" : "Missed 07:00")
+                            .font(.caption2)
+                            .accessibilityIdentifier("fixture.phone-health.cutoff")
+                    }
+                    NavigationStack {
+                        if rendersWake,
+                           let zone = model.bootstrap.flatMap({ TimeZone(identifier: $0.conversation.agentTimezone) }) {
+                            PhoneHealthView(timeZone: zone, settings: phoneHealth)
+                        } else if arguments.scene == "phone-health-render-settings" {
+                            ScrollViewReader { scroll in
+                                MoreView(fixturePhoneHealthSettings: phoneHealth)
+                                    .task {
+                                        try? await Task.sleep(for: .milliseconds(200))
+                                        guard !Task.isCancelled else { return }
+                                        scroll.scrollTo("phone-health.open", anchor: .center)
+                                    }
+                            }
+                        } else {
+                            MoreView(fixturePhoneHealthSettings: phoneHealth)
+                        }
+                    }
+                    .environment(model)
+                } else if let model, emailIntake {
                     @Bindable var bindable = model
                     NavigationStack(path: $bindable.navigationPath) {
                         Group {
@@ -227,6 +256,10 @@ private struct FixtureRoot: View {
         return ready()
     }
 
+    private var rendersWake: Bool {
+        arguments.scene == "phone-health-render-early" || arguments.scene == "phone-health-render-late"
+    }
+
     @MainActor private func prepare() async {
         guard !ready, !failed else { return }
         if arguments.scene == "proactive" { ready = true; return }
@@ -261,6 +294,7 @@ private struct FixtureRoot: View {
                 try await prepareCalendar(defaults: store)
                 return
             }
+            let isPhoneHealth = arguments.scene.hasPrefix("phone-health")
             let id = "approval"
             let emailReview = arguments.scene == "email-review"
             let body = "This is a test.\n\nKeep **these words**."
@@ -290,6 +324,7 @@ private struct FixtureRoot: View {
                     try JSONEncoder().encode(overview),
                     householdCalendar: showsCalendar,
                     schoolRhythm: showsSchool,
+                    phoneHealth: isPhoneHealth,
                     noticing: try noticingResponse(),
                     dailyCapScenario: arguments.scene == "noticing-cap"
                 )
@@ -344,12 +379,33 @@ private struct FixtureRoot: View {
                 guard model.composerDraftScope != nil, model.canAdmitOrdinarySend, registrations == 1 else {
                     throw APIError.invalidResponse
                 }
-            } else if showsCalendar || arguments.scene == "noticing-cap" {
+            } else if showsCalendar || isPhoneHealth || arguments.scene == "noticing-cap" {
                 await model.refreshAll(reportFailure: false)
                 guard model.bootstrap?.identity.id == "synthetic-owner" else { throw APIError.invalidResponse }
             } else {
                 guard await model.refreshOverview(reportFailure: false),
                       model.pendingApprovalCount == 1, registrations == 1 else { throw APIError.invalidResponse }
+            }
+            if isPhoneHealth {
+                guard await model.refreshWorkspace(reportFailure: false) else { throw APIError.invalidResponse }
+                let hasWakeEvidence = arguments.scene != "phone-health-window-only"
+                let arrival = switch arguments.scene {
+                case "phone-health-late", "phone-health-render-late": "15:01"
+                case "phone-health-window-only": "15:00"
+                default: "14:55"
+                }
+                let observedAt = ISO8601DateFormatter().date(from: "2026-11-19T\(arrival):00Z")!
+                let reader = FixturePhoneHealthReader(hasWakeEvidence: hasWakeEvidence)
+                let settings = PhoneHealthSettings(reader: reader, defaults: store) { observedAt }
+                if rendersWake,
+                   let zone = model.bootstrap.flatMap({ TimeZone(identifier: $0.conversation.agentTimezone) }) {
+                    await settings.enable(.sleepWake, timeZone: zone)
+                    guard case .summary(let observation) = settings.statuses[.sleepWake],
+                          case .sleep(let sleep) = observation.summary, sleep.estimatedWake != nil else {
+                        throw APIError.invalidResponse
+                    }
+                }
+                phoneHealth = settings
             }
             guard FixtureTransport.state.violations == 0 else { throw APIError.invalidResponse }
             self.model = model
@@ -403,6 +459,37 @@ private struct FixtureRoot: View {
         ready = true
     }
 
+}
+
+@MainActor private struct FixturePhoneHealthReader: PhoneHealthReading {
+    let isAvailable = true
+    let hasWakeEvidence: Bool
+    private let audit = Logger(subsystem: "assistant.synthetic", category: "phone-health")
+
+    func requestReadAccess(for kind: PhoneHealthKind) async throws {
+        audit.notice("requestReadAccess \(kind.rawValue, privacy: .public)")
+    }
+
+    func summary(for kind: PhoneHealthKind, day: PhoneHealthDay, asOf: Date) async throws -> PhoneHealthSummary? {
+        audit.notice("summary \(kind.rawValue, privacy: .public)")
+        switch kind {
+        case .sleepWake:
+            let formatter = ISO8601DateFormatter()
+            let start = formatter.date(from: "2026-11-19T07:00:00Z")!
+            let wake = formatter.date(from: "2026-11-19T14:42:00Z")!
+            let evidenceEnd = formatter.date(from: "2026-11-19T14:55:00Z")!
+            let sleepEnd = hasWakeEvidence ? wake : day.cutoff
+            var samples = [PhoneSleepSample(interval: DateInterval(start: start, end: sleepEnd),
+                                            source: "synthetic", state: .asleep)]
+            if hasWakeEvidence {
+                samples.append(.init(interval: DateInterval(start: wake, end: evidenceEnd),
+                                     source: "synthetic", state: .awake))
+            }
+            return PhoneSleepSummary.derive(from: samples, day: day, asOf: asOf).map(PhoneHealthSummary.sleep)
+        case .steps: return nil
+        case .workouts: return .workouts(count: 2, duration: 35 * 60)
+        }
+    }
 }
 #else
 #error("Fixture app must only compile in the isolated Debug fixture host")

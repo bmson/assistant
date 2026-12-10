@@ -4452,6 +4452,32 @@ final class AppModel {
         return cachedCommitments
     }
 
+    func loadPersonOpenItems(id: String) async throws -> PersonOpenItems {
+        guard let client else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        let resources: Set<MobileEditResource> = [.person(id), .personCaches, .commitments]
+        let editRevision = edits.revision(for: resources)
+        let result = try await client.personOpenItems(id: id)
+        guard connectionIsCurrent(client, version: version),
+              edits.revision(for: resources) == editRevision else { throw CancellationError() }
+        return result
+    }
+
+    func setCommitmentPerson(_ commitment: Commitment, personId: String?) async -> Bool {
+        let version = connectionVersion
+        let mutation = CommitmentMutation(
+            action: personId == nil ? "unlink-person" : "link-person",
+            id: commitment.id,
+            personId: personId,
+            expectedPersonId: commitment.personContactId
+        )
+        guard await updateCommitment(mutation) else { return false }
+        await edits.settle()
+        guard connectionVersion == version,
+              let row = cachedCommitments?.first(where: { $0.id == commitment.id }) else { return false }
+        return row.personContactId == personId
+    }
+
     func updateCommitment(_ mutation: CommitmentMutation) async -> Bool {
         return enqueueEdit("Loop changes", draft: [mutation.title, mutation.details, mutation.nextAction].compactMap { $0 }.joined(separator: "\n"), resources: [.commitments], patch: { state in
             guard let index = state.commitments?.firstIndex(where: { $0.id == mutation.id }) else { return }
@@ -4459,6 +4485,8 @@ final class AppModel {
                 if let title = mutation.title { state.commitments?[index].title = title }
                 if let details = mutation.details { state.commitments?[index].details = details }
                 if let next = mutation.nextAction { state.commitments?[index].nextAction = next }
+            } else if mutation.action == "link-person" || mutation.action == "unlink-person" {
+                state.commitments?[index].personContactId = mutation.personId
             } else {
                 state.commitments?.removeAll { $0.id == mutation.id }
             }
@@ -4808,6 +4836,21 @@ final class AppModel {
               edits.revision(for: [.person(id), .personCaches]) == editRevision else {
             throw CancellationError()
         }
+        return result
+    }
+
+    func importContactField(
+        connection: Int, submission: ContactFieldSubmission, checking: Bool
+    ) async throws -> ContactFieldImportResult {
+        guard let client, activityConnectionVersion == connection else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        var result = try await client.importContactField(submission: submission, checking: checking)
+        if !checking, result.verifies(submission), connectionIsCurrent(client, version: version) {
+            result = try await client.importContactField(submission: submission, checking: true)
+        }
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        if result.verifies(submission) { await loadPersonProfile(id: submission.destinationId) }
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
         return result
     }
 

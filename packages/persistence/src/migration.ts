@@ -29,6 +29,8 @@ import {
 import { parseContactIdentityAuthority } from './profile-contact-identity.js';
 import { isPulseCardVerdict, isPulseRatingCard } from './pulse-card-rating.js';
 import { relationshipCadencePreference } from './relationship-cadence.js';
+import { relationshipEncounter } from './relationship-encounter.js';
+import { relationshipTextReceipt } from './relationship-text-receipt.js';
 import { savedPlaceRecord } from './saved-places.js';
 import { isSchoolDeadlineReplacement } from './school-form-deadline.js';
 import { schoolRhythmKey, schoolRhythmRecord } from './school-rhythm.js';
@@ -1360,6 +1362,10 @@ export function validateMigrationReferences(
     if (record.table === 'contacts') {
       parseContactIdentityAuthority(record.data.identityAuthority);
       relationshipCadencePreference.nullish().parse(record.data.relationshipCadence);
+      relationshipEncounter.nullish().parse(record.data.relationshipEncounter);
+      relationshipTextReceipt.nullish().parse(record.data.relationshipTextReceipt);
+      if ('phoneImportReceipts' in record.data || 'phone_import_receipts' in record.data)
+        throw new Error('Installation-local Contacts receipts cannot be imported');
     }
     if (
       record.table !== 'agents' &&
