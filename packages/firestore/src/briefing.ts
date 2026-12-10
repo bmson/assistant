@@ -23,6 +23,7 @@ import { readFirestoreSchoolDeadlines } from './school-deadline-briefing.js';
 import { reconcileFirestoreSchoolDeadlines } from './school-deadline-reconciliation.js';
 import { readFirestoreSchoolDeadlinePreference } from './school-deadline-settings.js';
 import { createFirestoreSignalRepository, readFirestoreInvitationReminders } from './signals.js';
+import { FirestoreSettingsRepository } from './settings.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
 const PAGE = 200;
@@ -104,6 +105,13 @@ export class FirestoreBriefingRepository implements BriefingRepository {
     now: Date,
   ) {
     return readFirestoreInvitationReminders(this.store, owner, slot, now);
+  }
+
+  async shortNightEnabled(agentId: string): Promise<boolean> {
+    const prefs = await new FirestoreSettingsRepository(this.store, agentId).getNotificationPrefs(
+      agentId,
+    );
+    return prefs?.shortNightEnabled === true;
   }
 
   async deliveries(agentId: string, now: Date, timeZone: string) {

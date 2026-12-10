@@ -43,6 +43,10 @@ describe('PostgreSQL settings repository', () => {
           await expect(repository.getNotificationPrefs(owner.id)).resolves.toEqual({
             quietStartMin: 75,
             quietEndMin: 360,
+            sleepStartMin: null,
+            sleepEndMin: null,
+            windDownEnabled: false,
+            shortNightEnabled: false,
             ambientDailyCap: 4,
           });
           await tx.insert(proactivePings).values([

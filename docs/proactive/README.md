@@ -74,6 +74,7 @@ G4 mail has a local Settings preview for a separately approved unread count. [Ho
 The C2 renewal projection uses authenticated direct mail and retains the admitted owner-scoped source and sender-authored dates. A source that is no longer readable or trusted is ineligible for a renewal notice.
 
 E7’s Today view uses the owner's saved time zone and reads that civil day’s authorized calendars, confirmed occasions and due open commitments. Each source reports its own coverage.
+E7’s Open items view shows commitments explicitly linked by the owner from Open loops. Existing commitments start unlinked. The consolidated day view remains open.
 
 ## Status board
 

@@ -35,6 +35,7 @@ import {
   type ScheduleRunnerOptions,
 } from './schedule-runner.js';
 import { nextRun, startOfZonedDay, zonedParts } from './schedule-time.js';
+import { deviceWakeRevision, type WakeBriefAuthorization } from './wake-brief-authorization.js';
 
 export { runScheduleBatch, type ScheduleRunnerOptions } from './schedule-runner.js';
 export { nextRun } from './schedule-time.js';
@@ -644,6 +645,37 @@ export async function maybeFireWakeBrief(
   agent: { id: string; timezone: string },
   now: Date = new Date(),
 ): Promise<boolean> {
+  return claimEarlyBriefing(db, agent, now);
+}
+
+/** Trusted internal scheduling seam. Enrollment and device transport are separate. */
+export async function maybeFireDeviceWakeBrief(
+  store: Db | ScheduleRepository,
+  agent: { id: string; timezone: string },
+  observation: { estimatedWakeAt: Date; timezone: string; consentRevision: string } | null,
+  isWakeBriefAuthorized: WakeBriefAuthorization,
+  now: Date = new Date(),
+): Promise<boolean> {
+  if (!observation || observation.timezone !== agent.timezone) return false;
+  const { estimatedWakeAt, consentRevision } = observation;
+  if (
+    !deviceWakeRevision.safeParse(consentRevision).success ||
+    !Number.isFinite(estimatedWakeAt.getTime()) ||
+    estimatedWakeAt > now ||
+    zonedParts(agent.timezone, estimatedWakeAt).date !== zonedParts(agent.timezone, now).date ||
+    !(await isWakeBriefAuthorized(agent.id, consentRevision).catch(() => false))
+  )
+    return false;
+
+  return claimEarlyBriefing(store, agent, now, consentRevision);
+}
+
+async function claimEarlyBriefing(
+  db: Db | ScheduleRepository,
+  agent: { id: string; timezone: string },
+  now: Date,
+  deviceWakeConsentRevision?: string,
+): Promise<boolean> {
   const repository = scheduleRepository(db);
   const row = await repository.getByName(agent.id, WAKE_BRIEF_SCHEDULE);
   if (!row?.enabled) return false;
@@ -672,6 +704,7 @@ export async function maybeFireWakeBrief(
   };
   // Same gate as the sweep: a disabled code job never fires, early or not.
   if (template.job && !isCodeJobEnabled(template.job)) return false;
+  if (deviceWakeConsentRevision && template.job !== 'briefing.compose') return false;
   const event = InboundEventSchema.parse({
     source: 'schedule',
     externalEventId: `schedule:${row.id}:wake:${localNow.date}`,
@@ -683,6 +716,14 @@ export async function maybeFireWakeBrief(
       occurrenceId: `schedule:${row.id}:wake:${localNow.date}`,
       wakeDispatchedAt: now.toISOString(),
       instruction: template.instruction ?? row.name,
+      ...(deviceWakeConsentRevision
+        ? {
+            deviceWakeBrief: {
+              consentRevision: deviceWakeConsentRevision,
+              ordinaryDueAt: todaysRun.toISOString(),
+            },
+          }
+        : {}),
       // A code-job schedule (the briefing) runs its registered job, not a
       // model loop over the instruction; the cron path forwards it the same way.
       ...(template.job ? { job: template.job } : {}),
