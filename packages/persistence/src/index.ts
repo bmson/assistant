@@ -4,6 +4,7 @@ export * from './application-chat.js';
 export * from './application-confirmation-ambiguous.js';
 export * from './application-confirmation-notice.js';
 export * from './application-confirmations.js';
+export * from './appointment-commitment.js';
 export * from './approval-authority.js';
 export * from './approval-policies.js';
 export * from './approvals.js';
@@ -43,6 +44,7 @@ export * from './code-jobs.js';
 export * from './commitment-maintenance.js';
 export * from './consolidation-temporal.js';
 export * from './contact-alias-chat.js';
+export * from './contact-birthday-import.js';
 export * from './contact-names.js';
 export * from './contracts.js';
 export * from './conversation-memory-retention.js';
@@ -72,12 +74,14 @@ export {
 } from './document-types.js';
 export * from './dream.js';
 export * from './email-attachment-custody.js';
+export * from './email-body-review.js';
 export * from './email-booking.js';
 export * from './email-extraction.js';
 export * from './email-ingest-readiness.js';
 export * from './email-observer-identity.js';
 export * from './email-observer-validation.js';
 export * from './email-provenance-text.js';
+export * from './email-reply-commitment.js';
 export * from './email-sync.js';
 export * from './embedding.js';
 export * from './estimated-cost-approval.js';
@@ -93,6 +97,8 @@ export * from './external-effect.js';
 export * from './family-occasion-review.js';
 export * from './final-channel-delivery.js';
 export * from './generated-cards.js';
+export * from './gift-arrival-email.js';
+export * from './gift-thank-you.js';
 export * from './goals.js';
 export * from './google-calendar-connection.js';
 export * from './graph-curiosity.js';
@@ -101,6 +107,7 @@ export * from './graph-recall.js';
 export * from './grounded-bill.js';
 export * from './history-recall.js';
 export * from './home-weather.js';
+export * from './household-calendar-consent.js';
 export * from './household-handoff.js';
 export * from './import-jobs.js';
 export * from './import-overview.js';
@@ -111,6 +118,7 @@ export {
   invitationReplyStatus,
   singleInvitationAddress,
 } from './invitation-email.js';
+export * from './invitation-reminder.js';
 export {
   type InvitationResponseCheckpoint,
   type InvitationResponseReadback,
@@ -132,6 +140,7 @@ export * from './mcp-oauth.js';
 export * from './memory-consolidation.js';
 export * from './memory-embedding-refresh.js';
 export * from './memory-extraction.js';
+export * from './memory-forget-chat.js';
 export * from './memory-supersede.js';
 export * from './memory-tools.js';
 export * from './migration.js';
@@ -157,6 +166,7 @@ export * from './owner-knowledge-graph-fact.js';
 export * from './owner-memory-correction.js';
 export * from './owner-memory-provenance.js';
 export * from './owner-memory-write-witness.js';
+export * from './owner-occasion-signal.js';
 export * from './payroll-source.js';
 export * from './person-evidence.js';
 export * from './phone-calendar-compatibility.js';
@@ -181,6 +191,7 @@ export * from './profile-overview.js';
 export * from './profile-people-command.js';
 export * from './profile-people-read.js';
 export * from './pulse.js';
+export * from './pulse-deliveries.js';
 export * from './pulse-plan-review-dismissals.js';
 export * from './recall-feedback.js';
 export * from './recall-metrics.js';
@@ -196,12 +207,16 @@ export * from './research-assignment-repository.js';
 export * from './saved-places.js';
 export * from './schedule-retirement.js';
 export * from './schedules.js';
+export * from './school-deadline-reconciliation.js';
+export * from './school-deadline-reminder.js';
 export {
   admittedSchoolDeadlineDate,
   planSchoolDeadlineAdmission,
   prepareSchoolDeadline,
   type SchoolDeadlineSignal,
 } from './school-form-deadline.js';
+export { extractSchoolFormDeadline } from './school-form-extraction.js';
+export * from './school-rhythm.js';
 export * from './security-incidents.js';
 export * from './self-improvement.js';
 export * from './self-maintenance.js';
@@ -230,6 +245,8 @@ export * from './voice-context.js';
 export * from './voice-profile.js';
 export * from './voice-purge.js';
 export * from './watches.js';
+export * from './weekly-care-plan.js';
+export * from './weekly-review.js';
 export * from './workspace-anomalies.js';
 export * from './workspace-capabilities.js';
 export * from './workspace-files.js';

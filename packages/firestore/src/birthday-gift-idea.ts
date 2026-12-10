@@ -1,6 +1,8 @@
 import {
   type BirthdayGiftReference,
   type BirthdayGiftTarget,
+  birthdayGiftPlanOrigin,
+  birthdayGiftPlanSource,
   birthdayGiftPreferenceLimit,
   birthdayGiftReceipt,
   birthdayGiftTarget,
@@ -9,6 +11,7 @@ import {
   sameBirthdayGift,
   sameBirthdayGiftTarget,
   selectBirthdayGift,
+  storedBirthdayGiftReference,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
@@ -110,4 +113,56 @@ export function resolveFirestoreBirthdayGift(
     const idea = await readFirestoreBirthdayGift(store, tx, agentId, reference, now, messageId);
     return idea && sameBirthdayGift(idea.reference, reference) ? idea : null;
   });
+}
+
+/** Resolve the approved task's saved proposal and recheck D6 inside the pack write transaction. */
+export async function readFirestoreBirthdayGiftForPlan(
+  store: InstallationStore,
+  tx: Transaction,
+  agentId: string,
+  creationKey: string,
+  taskId: string,
+) {
+  const source = birthdayGiftPlanSource(agentId, creationKey);
+  if (!source) return null;
+  const [proposals, receipt] = await Promise.all([
+    tx.get(
+      store
+        .collection('suggestions')
+        .where('agentId', '==', agentId)
+        .where('sourceRef', '==', source)
+        .limit(2),
+    ),
+    tx.get(store.doc('maintenanceCursors', source)),
+  ]);
+  const proposal = proposals.docs[0];
+  const messageId = receipt.get('cursor');
+  if (
+    proposals.size !== 1 ||
+    !proposal ||
+    proposal.get('origin') !== birthdayGiftPlanOrigin ||
+    proposal.get('status') !== 'accepted' ||
+    proposal.get('acceptedTaskId') !== taskId ||
+    typeof messageId !== 'string'
+  )
+    return null;
+  const message = await tx.get(store.doc('messages', messageId));
+  if (
+    !message.exists ||
+    message.get('conversationId') !== proposal.get('conversationId') ||
+    message.get('role') !== 'assistant' ||
+    message.get('origin') !== 'assistant'
+  )
+    return null;
+  const reference = storedBirthdayGiftReference(decodeRecord(message.get('parts')));
+  if (!reference || birthdayGiftReceipt(agentId, reference) !== source) return null;
+  const gift = await readFirestoreBirthdayGift(
+    store,
+    tx,
+    agentId,
+    reference,
+    store.now(),
+    messageId,
+  );
+  return gift && sameBirthdayGift(gift.reference, reference) ? gift : null;
 }

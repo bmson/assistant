@@ -48,6 +48,7 @@ export { FirestoreExecutionContextRepository } from './execution-context.js';
 export { FirestoreExecutionEvidenceRepository } from './execution-evidence.js';
 export { FirestoreExecutionJobRepository } from './execution-jobs.js';
 export { FirestoreGeneratedCardRepository } from './generated-cards.js';
+export { readFirestoreGiftArrivalSource } from './gift-arrival-source.js';
 export { FirestoreGoalMutationRepository } from './goal-mutations.js';
 export { FirestoreGoalProgressRepository } from './goal-progress.js';
 export { FirestoreGoalRuntimeRepository } from './goal-runtime.js';
@@ -57,6 +58,10 @@ export { FirestoreGraphCuriosityRepository } from './graph-curiosity.js';
 export { FirestoreGraphDateBackfillRepository } from './graph-date-backfill.js';
 export { FirestoreGraphRecallRepository } from './graph-recall.js';
 export { FirestoreHistoryRecallRepository } from './history-recall.js';
+export {
+  createFirestoreHouseholdCalendarConsentRepository,
+  prepareRestoredHouseholdCalendarConsent,
+} from './household-calendar-consent.js';
 export { createFirestoreHouseholdHandoffRepository } from './household-handoffs.js';
 export { FirestoreImportOverviewRepository } from './import-overview.js';
 export { FirestoreImportCommandRepository, FirestoreImportJobRepository } from './imports.js';
@@ -164,6 +169,7 @@ export { FirestoreProfilePeopleCommandRepository } from './profile-people-comman
 export { FirestoreProfilePeopleReadRepository } from './profile-people-read.js';
 export { FirestoreProfilePeopleRemovalRepository } from './profile-people-removal.js';
 export { FirestorePulseRepository } from './pulse.js';
+export * from './pulse-deliveries.js';
 export * from './pulse-plan-review-dismissals.js';
 export { FirestoreRecallFeedbackRepository } from './recall-feedback.js';
 export { FirestoreRecallMetricsRepository } from './recall-metrics.js';
@@ -177,6 +183,9 @@ export {
 } from './runtime-data-preflight.js';
 export { createFirestoreSavedPlacesRepository } from './saved-places.js';
 export { FirestoreScheduleRepository } from './schedules.js';
+export * from './school-deadline-reconciliation.js';
+export * from './school-deadline-settings.js';
+export * from './school-rhythms.js';
 export { FirestoreSelfImprovementRepository } from './self-improvement.js';
 export { FirestoreSelfMaintenanceRepository } from './self-maintenance.js';
 export { FirestoreSelfRepairRepository } from './self-repair.js';
@@ -209,6 +218,7 @@ export { FirestoreVoiceContextRepository } from './voice-context.js';
 export { FirestoreVoiceProfileRepository } from './voice-profile.js';
 export { FirestoreVoiceSamplePurgeRepository } from './voice-purge.js';
 export { FirestoreWatchRepository } from './watches.js';
+export * from './weekly-care-plans.js';
 export { FirestoreWorkspaceAnomalyRepository } from './workspace-anomalies.js';
 export { FirestoreWorkspaceCapabilityRepository } from './workspace-capabilities.js';
 export { FirestoreWorkspaceFileLookup } from './workspace-files.js';

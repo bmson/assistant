@@ -1,9 +1,11 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { createHouseholdCalendarConsentService } from '@assistant/application/household-calendar-consent';
 import { updateSavedPlace } from '@assistant/application/saved-places';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import {
   createFirestoreExecutionPersistence,
   createFirestoreGoogleCalendarConnectionRepository,
+  createFirestoreHouseholdCalendarConsentRepository,
   createFirestoreHouseholdHandoffRepository,
   createFirestoreSavedPlacesRepository,
   FirestoreScheduleRepository,
@@ -799,6 +801,77 @@ describe.each(['postgres', 'firestore'] as const)('normal household handoff on %
           ({ origin }) => origin === 'household_handoff',
         ).length;
       }
+      const calendarGrantRepository = store
+        ? createFirestoreHouseholdCalendarConsentRepository(store)
+        : pg.createPostgresHouseholdCalendarConsentRepository(db);
+      const shareCalendar = {
+        id: 'g4-owned-calendar@example.test',
+        summary: 'Synthetic G4 calendar',
+        accessRole: 'owner',
+        dataOwner: adultEmail,
+      };
+      const g4Busy = [{ start: '2030-11-19T19:00:00Z', end: '2030-11-19T19:10:00Z' }];
+      let g4Nonce = '';
+      const g4 = createHouseholdCalendarConsentService({
+        ownerId: owner,
+        authority: 'synthetic-coexistence',
+        ownerEmail: 'owner@example.test',
+        assistantEmail: 'assistant@example.test',
+        repository: calendarGrantRepository,
+        oauth: {
+          clientId: 'fixture-g4-client',
+          clientSecret: 'fixture-g4-secret',
+          callbackUrl: callback,
+        },
+        sealKey: 'c'.repeat(64),
+        verifyIdentity: async () => ({
+          email: adultEmail,
+          email_verified: true,
+          sub: 'fixture-adult',
+          nonce: g4Nonce,
+        }),
+        fetcher: async (input) => {
+          const url = new URL(String(input));
+          if (url.hostname === 'oauth2.googleapis.com')
+            return Response.json({
+              access_token: 'fixture-g4-access',
+              token_type: 'Bearer',
+              refresh_token: 'fixture-g4-refresh',
+              id_token: 'fixture-g4-identity',
+              scope: `openid email ${GOOGLE_CALENDAR_READ_SCOPE}`,
+            });
+          if (url.pathname.endsWith('/users/me/calendarList'))
+            return Response.json({ items: [shareCalendar] });
+          if (url.pathname.includes('/users/me/calendarList/')) return Response.json(shareCalendar);
+          if (url.pathname.endsWith('/freeBusy'))
+            return Response.json({ calendars: { [shareCalendar.id]: { busy: g4Busy } } });
+          throw new Error('Unexpected G4 fixture request');
+        },
+      });
+      await g4.invite(adultEmail);
+      const g4Invite = (await g4.ownerSettings()).invitation;
+      if (!g4Invite) throw new Error('Missing G4 fixture invitation');
+      const g4Attempt = await g4.begin(new URL(g4Invite).searchParams.get('invite') ?? '');
+      const g4Query = new URL(g4Attempt.url).searchParams;
+      g4Nonce = g4Query.get('nonce') ?? '';
+      const g4Session = await g4.finish(
+        g4Attempt.attempt,
+        new URLSearchParams({ state: g4Query.get('state') ?? '', code: 'fixture-g4-code' }),
+      );
+      const g4Settings = await g4.participantSettings(g4Session);
+      await g4.save(g4Session, g4Settings.revision, 'busy', shareCalendar.id, 'briefing');
+      deps.householdCalendarLink = ({ use, timeMin, timeMax }) =>
+        g4.consumerLink(use, { timeMin, timeMax });
+      function g4Reference(parts: Record<string, unknown>[]) {
+        const card = parts.find(({ type }) => type === 'data-card')?.data as
+          | { householdCalendarLink?: string }
+          | undefined;
+        if (!card?.householdCalendarLink) throw new Error('No saved G4 briefing link');
+        const reference = new URL(card.householdCalendarLink).searchParams.get('ref');
+        if (!reference) throw new Error('No G4 consumer reference');
+        return reference;
+      }
+
       for (const permission of [
         'both',
         'withdraw-weather',
@@ -887,6 +960,8 @@ describe.each(['postgres', 'firestore'] as const)('normal household handoff on %
         if (permission === 'withdraw-driving' || permission === 'withdraw-at-commit') {
           expect(suggestion).toBeUndefined();
           expect(await pendingHandoffs()).toBe(beforePending);
+          const g4Readback = await g4.openConsumer('briefing', g4Reference(saved.parts));
+          expect(g4Readback).toEqual({ visibility: 'busy', rows: g4Busy });
           for (const detail of ['Sam’s calendar', '20 min drive', 'A driving split is ready'])
             expect(JSON.stringify(saved)).not.toContain(detail);
         } else {
@@ -935,12 +1010,21 @@ describe.each(['postgres', 'firestore'] as const)('normal household handoff on %
         'cancelled',
         'busy',
         'edited',
+        'owner-denied',
         'success',
       ] as const) {
         const invite = await configure();
         expect((await share(invite, 'share')).status).toBe(200);
         expect((await householdHandoffSettingsView())?.plan?.sharing).toBe(true);
-        const suggested = await morning(scenario === 'success');
+        const briefing = await readMorning(scenario === 'success');
+        const suggested = briefing.parts.find(({ type }) => type === 'suggestion');
+        const g4Ref = g4Reference(briefing.parts);
+        if (scenario === 'success') {
+          expect(await g4.openConsumer('briefing', g4Ref)).toEqual({
+            visibility: 'busy',
+            rows: g4Busy,
+          });
+        }
         expect(suggested).toMatchObject({
           actionLabel: 'Text Sam',
           summary: expect.stringMatching(/2:30.*4:00/),
@@ -966,7 +1050,12 @@ describe.each(['postgres', 'firestore'] as const)('normal household handoff on %
         if (!pending) throw new Error('No durable text approval');
         const approvals = await persistence.approvals.listInbox(owner, { now: realNow });
         const review = approvals.pending.find(({ approval }) => approval.id === pending.approvalId);
-        expect(review?.approval.summary).toBe(`Send SMS to ${phone}: "${expectedBody}"`);
+        const displayedSummary = `Send SMS to ${phone}: "${expectedBody}"`;
+        expect(review).toMatchObject({
+          toolName: 'sms.send',
+          approval: { taskId, status: 'pending', summary: displayedSummary },
+        });
+        expect(fakeSend).not.toHaveBeenCalled();
         const remember = await decideApproval(
           mobile(`${site}/api/mobile/v1/approvals/${pending.approvalId}`, { action: 'remember' }),
           { params: Promise.resolve({ id: pending.approvalId }) },
@@ -976,6 +1065,14 @@ describe.each(['postgres', 'firestore'] as const)('normal household handoff on %
         if (scenario === 'revoked') {
           expect((await share(invite, 'revoke')).status).toBe(200);
           expect((await householdHandoffSettingsView())?.plan?.sharing).toBe(false);
+          expect(await g4.consumerActive('briefing', g4Ref)).toBe(true);
+        }
+        if (scenario === 'success') {
+          const g4Before = await g4.participantSettings(g4Session);
+          await g4.save(g4Session, g4Before.revision, 'off', null, 'all');
+          const g4Readback = await g4.openConsumer('briefing', g4Ref);
+          expect(g4Readback).toEqual({ visibility: 'off', rows: [] });
+          expect((await householdHandoffSettingsView())?.plan?.sharing).toBe(true);
         }
         if (scenario === 'cancelled') cancelled = true;
         if (scenario === 'busy') busy = true;
@@ -985,12 +1082,29 @@ describe.each(['postgres', 'firestore'] as const)('normal household handoff on %
             `${site}/api/mobile/v1/approvals/${id}`,
             scenario === 'edited'
               ? { action: 'edit', payload: { to: '+12025550188', body: 'Different draft' } }
-              : { decision: 'approved' },
+              : { decision: scenario === 'owner-denied' ? 'denied' : 'approved' },
           ),
           { params: Promise.resolve({ id }) },
         );
         expect(response.status).toBe(200);
+        expect(fakeSend).not.toHaveBeenCalled();
+        const reopened = await persistence.approvals.listInbox(owner, { now: realNow });
+        expect(reopened.resolved.find(({ approval }) => approval.id === id)).toMatchObject({
+          toolName: 'sms.send',
+          approval: {
+            taskId,
+            summary: displayedSummary,
+            status: scenario === 'owner-denied' ? 'denied' : 'approved',
+            edited: scenario === 'edited',
+          },
+        });
         const execute = () => executeTask(deps, taskId);
+        if (scenario === 'owner-denied') {
+          await execute();
+          expect(fakeSend).not.toHaveBeenCalled();
+          expect(await executeTask(deps, taskId)).toMatchObject({ outcome: 'not_claimable' });
+          continue;
+        }
         const delivery =
           scenario === 'consent-updated'
             ? await invalidateDuring('maps-token', execute, () => updateConsent(invite))

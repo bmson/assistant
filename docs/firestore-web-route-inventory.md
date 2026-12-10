@@ -2,6 +2,10 @@
 
 > Historical source inventory, last updated 2026-09-26. Route totals and classifications below are retained as a dated snapshot, not a current route-drift check or production receipt. Reconcile against `apps/web/app` and the proxy before relying on an individual row. See the [runtime support matrix](runtime-support-matrix.md) and [cutover checklist](firestore-cutover-checklist.md).
 
+## G4 local Calendar consent
+
+`GET` and `POST /api/household-calendar-sharing` use the household consent repository in either local store. The Settings preview, agenda, and briefing links all require the owner session. An agenda or briefing link is scoped to the current grant and becomes inert on withdrawal. The independent adult uses an invitation, verified Google sign-in, and a separate browser session. The authenticated B2 mobile Settings response can include the sharing status. The existing Google Calendar callback handles the distinct `g4.` flow. This capability is off by default and unavailable in production.
+
 ## Household driving
 
 The authenticated Settings panel saves occurrence assignments and the owner's
@@ -18,14 +22,19 @@ mobile routes.
 
 | Route                                                                                                                                    | Firestore behavior                                                                                                                                                                  |
 | ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/mobile/v1/proactive-health`                                                                                                    | The authenticated owner sees source and producer health, mail processing, budget holds, quiet-hours holds and urgent text usage. An unavailable read returns 503.                   |
+| `GET /api/mobile/v1/proactive-health`                                                                                                    | Owner-scoped source, producer and mail health, budget and phone-alert holds by reason, and urgent text usage. An unavailable read returns 503.                                      |
 | `GET`, `PATCH /api/mobile/v1/settings/quiet-hours`                                                                                       | The authenticated owner reads or changes their quiet window, with the saved timezone and canonical saved times.                                                                     |
+| `GET`, `PATCH /api/mobile/v1/settings/daily-alert-limit`                                                                                 | Reads the saved owner-local limit or updates only its value, returning the stored value and timezone.                                                                               |
 | `GET`, `PATCH /api/mobile/v1/recall/sources/[sourceKey]`                                                                                 | Reads or updates a versioned recall preference through the existing repository. The mobile route validates the 64-character source key and checks the expected revision on updates. |
 | `GET /api/mobile/v1/memory/[id]/snapshot`                                                                                                | Reads one saved note through the owner-scoped snapshot handler.                                                                                                                     |
 | `POST /api/mobile/v1/memory/[id]/correction/authorize`, `POST …/correction/[operationId]/apply`, `GET …/correction/[operationId]/status` | Uses the existing mobile owner authorization, signed correction and operation status handlers.                                                                                      |
 | `GET /api/mobile/v1/workspace` and `GET /api/mobile/v1/workspace/sections/[section]`                                                     | The phone reads Costs in the workspace response and Memory through memory routes. Section pagination covers chats, skills, anomalies, improvements and import history.              |
 
 The [mobile route test](../apps/web/proxy.ios-routes.test.ts) resolves the URLs in the native client against the route handlers and exercises the Firestore proxy. Handler tests cover authentication, ownership and data access separately.
+
+iOS Today uses `GET /api/mobile/v1/today` for the signed-in owner's civil day.
+It reads selected Google Calendar coverage and explicitly shared iPhone snapshots,
+confirmed occasions, and dated open commitments. Each source reports its coverage.
 
 ## September 26 snapshot
 
@@ -59,7 +68,9 @@ Nothing is Degraded, Gated, or SQL. No web route reaches SQL in Firestore mode.
 
 ## Mobile API (`/api/mobile/v1`)
 
-Ready (82 handlers): `activity` GET/POST, `activity/[id]` POST, `activity/foreground` POST, `anomalies/[id]` POST, `approvals/[id]` POST, `bootstrap` GET, `cards` GET, `cards/[id]` POST, `chat` POST, `chat/status` GET, `chats` POST, `chats/[id]` GET/POST, `chats/[id]/messages/[messageId]` POST, `costs` PATCH, `devices` POST, `documents` GET/POST, `documents/[id]` GET/DELETE, `goals` GET/POST, `goals/[id]` GET/PATCH/POST, `imports` POST, `improvements/[id]` POST, `knowledge` GET/POST, `knowledge/[id]` GET/PATCH, `knowledge/cleanup` GET/POST, `knowledge/graph` GET, `knowledge/relations/[id]` GET/POST/DELETE, `knowledge/sources/[id]` GET/PATCH/DELETE, `knowledge/workspace` GET, `live/scoreboard` GET, `location` POST, `mcp` GET/POST, `mcp/[id]` POST/DELETE, `memory` POST, `memory/[id]` PATCH/POST, `memory/commitments` GET/POST, `memory/export` GET, `memory/library` GET, `memory/occasions/[id]` POST/PATCH/DELETE, `memory/people` POST, `memory/people/[id]` GET/PATCH/POST/DELETE, `memory/people/[id]/occasions` POST, `memory/profile` GET/POST, `overview` GET, `packs` GET/POST, `people` GET, `people/[id]` GET, `settings` PATCH, `settings/policies/[id]` POST/DELETE, `settings/reminders/[id]` DELETE, `settings/schedules/[id]` POST, `skills` POST, `skills/[id]` PATCH/POST/DELETE, `suggestions/[id]` POST, `workspace` GET.
+Calendar background refresh uses `calendars` GET with `verifySnapshot=1` to confirm snapshot availability from the same consent and cache read. The response contains sharing metadata and an availability flag. Event data stays on the server.
+
+Ready (84 handlers): `activity` GET/POST, `activity/[id]` POST, `activity/foreground` POST, `anomalies/[id]` POST, `approvals/[id]` POST, `bootstrap` GET, `cards` GET, `cards/[id]` POST, `chat` POST, `chat/status` GET, `chats` POST, `chats/[id]` GET/POST, `chats/[id]/messages/[messageId]` POST, `costs` PATCH, `devices` POST, `documents` GET/POST, `documents/[id]` GET/DELETE, `goals` GET/POST, `goals/[id]` GET/PATCH/POST, `imports` POST, `improvements/[id]` POST, `knowledge` GET/POST, `knowledge/[id]` GET/PATCH, `knowledge/cleanup` GET/POST, `knowledge/graph` GET, `knowledge/relations/[id]` GET/POST/DELETE, `knowledge/sources/[id]` GET/PATCH/DELETE, `knowledge/workspace` GET, `live/scoreboard` GET, `location` POST, `mcp` GET/POST, `mcp/[id]` POST/DELETE, `memory` POST, `memory/[id]` PATCH/POST, `memory/commitments` GET/POST, `memory/export` GET, `memory/library` GET, `memory/occasions/[id]` POST/PATCH/DELETE, `memory/people` POST, `memory/people/[id]` GET/PATCH/POST/DELETE, `memory/people/[id]/contact-birthday` GET/POST, `memory/people/[id]/occasions` POST, `memory/profile` GET/POST, `overview` GET, `packs` GET/POST, `people` GET, `people/[id]` GET, `settings` PATCH, `settings/policies/[id]` POST/DELETE, `settings/reminders/[id]` DELETE, `settings/schedules/[id]` POST, `skills` POST, `skills/[id]` PATCH/POST/DELETE, `suggestions/[id]` POST, `workspace` GET.
 
 Handlers that were SQL, Gated, or Degraded in the 2026-09-23 snapshot, and what serves them now:
 
@@ -74,6 +85,7 @@ Handlers that were SQL, Gated, or Degraded in the 2026-09-23 snapshot, and what 
 | `improvements/[id]` POST                  | `FirestoreWorkspaceImprovementRepository.applyAction`; applying a `model_role` proposal swaps the role to enabled models in the same transaction, as PostgreSQL does |
 | `documents` POST, `documents/[id]` DELETE | `FirestoreDocumentCatalogRepository` and `FirestoreDocumentDeletionRepository`                                                                                       |
 | `live/scoreboard` GET                     | Now admitted by the proxy; reads only the agent timezone                                                                                                             |
+| `memory/people/[id]` GET (occasions)      | `view=occasions` returns confirmed saved dates for the selected person to the signed-in owner.                                                                       |
 
 `activity` POST and `activity/[id]` POST return 503 in Firestore mode only for an action name outside the supported set; PostgreSQL rejects the same input with 400.
 

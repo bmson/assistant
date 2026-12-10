@@ -1,3 +1,4 @@
+import { householdCalendarProtectionEnabled } from '@assistant/config/google-calendar';
 import { appendSignature, loadVoiceContext, rewriteInVoice } from '@assistant/core';
 import type {
   ApplicationConfirmationRepository,
@@ -283,6 +284,7 @@ export const googleModule = defineModule<GoogleClient>({
           botEmail: config.ASSISTANT_EMAIL,
           ownerEmail: config.OWNER_EMAIL,
           googleAvailable: client.configured(),
+          verifiedOwnedOnly: householdCalendarProtectionEnabled(config),
           phoneCalendars: (agentId) => readPhoneCalendars(persistence.toolExecution, agentId),
           personalAccount,
           creationExecution: persistence.toolExecution,
@@ -298,10 +300,14 @@ export const googleModule = defineModule<GoogleClient>({
     const prepareOutbound = async (
       text: string,
       register: 'email_casual' | 'email_professional',
+      options?: { omitSignature: boolean },
     ) => {
       const voice = await loadVoiceContext(persistence.voiceContext ?? db, router, register, text);
       const result = await rewriteInVoice(router, { draft: text, register, context: voice });
-      return { text: appendSignature(result.text, voice.signature), flagged: result.flagged };
+      return {
+        text: options?.omitSignature ? result.text : appendSignature(result.text, voice.signature),
+        flagged: result.flagged,
+      };
     };
 
     registerGmailTools(registry, {
@@ -319,6 +325,7 @@ export const googleModule = defineModule<GoogleClient>({
         client,
         botEmail: config.ASSISTANT_EMAIL,
         ownerEmail: config.OWNER_EMAIL,
+        verifiedOwnedOnly: householdCalendarProtectionEnabled(config),
         phoneCalendars: (agentId) => readPhoneCalendars(persistence.toolExecution, agentId),
       });
     registerDocsTools(registry, {

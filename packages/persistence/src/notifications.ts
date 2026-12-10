@@ -1,7 +1,11 @@
 import type { BirthdayGiftReference, BirthdayGiftTarget } from './birthday-gift-idea.js';
+import type { BriefingSchoolPickupPublication, MorningCommitment } from './briefing.js';
 import type { BriefingDelivery } from './briefing-delivery.js';
+import type { GiftThankYouReference } from './gift-thank-you.js';
 import type { GroundedBill, GroundedBillWindow } from './grounded-bill.js';
 import type { HouseholdHandoffPublication } from './household-handoff.js';
+import type { InvitationReminder, InvitationReminderSlot } from './invitation-reminder.js';
+import type { SchoolDeadlinePublication } from './school-deadline-reminder.js';
 /**
  * The owner's Notifications chat: where background work without a chat of its
  * own reports. It is created on first use, and concurrent first uses converge
@@ -27,12 +31,13 @@ export interface OwnerNoticeRepository {
   readBriefingPublication?(
     agentId: string,
     taskId: string,
-  ): Promise<{ conversationId: string; messageId: string } | null>;
+  ): Promise<{ conversationId: string; messageId: string; morningStackCount?: number } | null>;
   readBirthdayGift?(
     agentId: string,
     target: BirthdayGiftTarget,
     now: Date,
   ): Promise<BirthdayGiftReference | null>;
+  readGiftThankYou?(agentId: string, now: Date): Promise<GiftThankYouReference | null>;
   post(input: {
     agentId: string;
     text: string;
@@ -56,15 +61,21 @@ export interface OwnerNoticeDecisionFenceInput {
   /** Bind one dashboard publication to this briefing task across retries. */
   deduplicateBriefing?: boolean;
   evening?: import('./evening-look-ahead.js').EveningPublicationFence;
+  eveningWeather?: import('./evening-look-ahead.js').EveningWeatherFence;
   extraParts?: readonly unknown[];
   now: Date;
   observationFence: string | null;
   suggestionSourceRefs: readonly string[];
   /** Missing rows are stale only for sources known to have an existing card. */
   requiredSuggestionSourceRefs: readonly string[];
+  schoolDeadlines?: SchoolDeadlinePublication;
   deliveries?: readonly BriefingDelivery[];
+  morningCommitments?: readonly MorningCommitment[];
   birthdayGift?: BirthdayGiftReference;
+  giftThankYou?: GiftThankYouReference;
   groundedBill?: { bill: GroundedBill; window: GroundedBillWindow };
+  invitationReminders?: { slot: InvitationReminderSlot; items: readonly InvitationReminder[] };
+  schoolPickups?: readonly BriefingSchoolPickupPublication[];
   securityIncidents: readonly { incidentId: string; revision: number }[];
   householdHandoff?: HouseholdHandoffPublication;
 }
@@ -75,13 +86,22 @@ export type OwnerNoticeDecisionFenceResult =
       conversationId: string;
       messageId?: string;
       replayed?: boolean;
+      morningStackCount?: number;
       householdHandoffPublished?: boolean;
     }
   | {
       status: 'stale';
       inactiveBirthdayGift?: true;
+      inactiveInvitationReminderKeys?: string[];
+      inactiveGiftThankYou?: true;
       inactiveSuggestionSourceRefs: string[];
+      inactiveSchoolDeadlineIds?: string[];
       inactiveDeliveryKeys?: string[];
+      inactiveMorningCommitmentIds?: string[];
+      inactiveEveningCommitment?: true;
+      inactiveEveningCalendar?: true;
+      inactiveWeatherOccurrences?: string[];
       inactiveGroundedBill?: true;
+      inactiveSchoolChildIds?: string[];
       inactiveSecurityIncidents: Array<{ incidentId: string; revision: number }>;
     };

@@ -16,7 +16,15 @@ import type {
   ChatTurnCancellationResult,
   GeneratedCardRepository,
 } from '@assistant/persistence';
-import { birthdayGiftPartType, parseBirthdayGiftReference } from '@assistant/persistence';
+import {
+  birthdayGiftPartType,
+  giftThankYouPartType,
+  hasEmailBodyBinding,
+  isEmailApprovalTool,
+  parseBirthdayGiftReference,
+  parseGiftThankYouReference,
+  projectEmailApproval,
+} from '@assistant/persistence';
 import type { UIMessage } from 'ai';
 import { listSavedCards } from './cards.js';
 import { taskActivityComposerChecklistCancellationPolicy } from './tasks/commands.js';
@@ -389,8 +397,8 @@ function toUiMessages(rows: PersistedMessage[]): UIMessage[] {
     });
 }
 
-/** Stored gift parts contain no preference or copy for a model or an archived transcript to replay. */
-async function projectBirthdayGifts(
+/** Keep gift-related copy conditional on its current owner-controlled source. */
+async function projectPrivateGiftCards(
   persistence: ApplicationChatPersistence,
   agentId: string,
   rows: PersistedMessage[],
@@ -402,38 +410,71 @@ async function projectBirthdayGifts(
       const existing = persistedParts(row) as Array<{
         type?: unknown;
         data?: Record<string, unknown>;
+        birthdayGiftPlan?: boolean;
       } | null>;
-      const stored = existing.filter((part) => part?.type === birthdayGiftPartType);
-      if (!stored.length) return row;
-      let parts = existing.filter((part) => part?.type !== birthdayGiftPartType);
-      const reference =
-        stored.length === 1 &&
-        row.role === 'assistant' &&
-        row.origin === 'assistant' &&
-        parseBirthdayGiftReference(stored[0]?.data);
-      const idea = reference
-        ? await persistence.resolveBirthdayGift?.(agentId, row.id, reference, now).catch(() => null)
-        : null;
-      if (idea) {
-        const name = truncateAtBoundary(idea.name.replace(/\s+/gu, ' '), 100);
-        const section = {
-          type: 'upcoming',
-          title: 'Birthday gift idea',
-          items: [
-            {
-              title: `${idea.idea} for ${name}`,
-              detail: 'Based on a preference you saved in People.',
-            },
-          ],
-        };
+      const ideas = existing.filter((part) => part?.type === birthdayGiftPartType);
+      const arrivals = existing.filter((part) => part?.type === giftThankYouPartType);
+      if (!ideas.length && !arrivals.length) return row;
+      let parts = existing.filter(
+        (part) => part?.type !== birthdayGiftPartType && part?.type !== giftThankYouPartType,
+      );
+      const trusted = row.role === 'assistant' && row.origin === 'assistant';
+      const ideaRef = trusted && ideas.length === 1 && parseBirthdayGiftReference(ideas[0]?.data);
+      const arrivalRef =
+        trusted && arrivals.length === 1 && parseGiftThankYouReference(arrivals[0]?.data);
+      const [idea, arrival] = await Promise.all([
+        ideaRef
+          ? persistence.resolveBirthdayGift?.(agentId, row.id, ideaRef, now).catch(() => null)
+          : null,
+        arrivalRef
+          ? persistence.resolveGiftThankYou?.(agentId, row.id, arrivalRef, now).catch(() => null)
+          : null,
+      ]);
+      const personName = (name: string) => truncateAtBoundary(name.replace(/\s+/gu, ' '), 100);
+      const sections = [
+        ...(idea
+          ? [
+              {
+                type: 'upcoming',
+                title: 'Birthday gift idea',
+                items: [
+                  {
+                    title: `${idea.idea} for ${personName(idea.name)}`,
+                    detail: 'Based on a preference you saved in People.',
+                  },
+                ],
+              },
+            ]
+          : []),
+        ...(arrival
+          ? [
+              {
+                type: 'upcoming',
+                title: 'Gift thank-you',
+                items: [
+                  {
+                    title: `Thank ${personName(arrival.name)} for the gift`,
+                    detail:
+                      arrivalRef && 'emailSignalId' in arrivalRef
+                        ? 'Based on the arrival you confirmed by email.'
+                        : 'Based on the arrival you saved in People.',
+                  },
+                ],
+              },
+            ]
+          : []),
+      ];
+      if (sections.length) {
         parts = parts.map((part) =>
           part?.type === 'data-card' &&
           part.data?.kind === 'briefing' &&
           Array.isArray(part.data.sections)
-            ? { ...part, data: { ...part.data, sections: [...part.data.sections, section] } }
+            ? { ...part, data: { ...part.data, sections: [...part.data.sections, ...sections] } }
             : part,
         );
-      } else if (!row.text.trim()) {
+      }
+      if (!idea) parts = parts.filter((part) => part?.birthdayGiftPlan !== true);
+      if (!idea && !row.text.trim()) {
         parts = parts.filter(
           (part) =>
             part?.type !== 'text' &&
@@ -655,6 +696,11 @@ export async function hydrateChatApprovals(
       }
       if (!isApprovalPart(part)) return part;
       const approval = approvalById.get(part.approvalId);
+      const emailReview =
+        approval &&
+        (isEmailApprovalTool(approval.toolName) || hasEmailBodyBinding(approval.payload))
+          ? projectEmailApproval(approval.id, approval.payload, approval.resolutionPayload)
+          : null;
       return approval
         ? {
             ...part,
@@ -663,13 +709,15 @@ export async function hydrateChatApprovals(
                 ? 'expired'
                 : approval.status,
             rememberLabel:
-              settled(approval) === 'pending'
+              !emailReview?.requiresChoice && settled(approval) === 'pending'
                 ? (approvalRule(approval.toolName ?? '', approval.payload)?.label ?? null)
                 : null,
-            details:
-              approval.payload &&
-              typeof approval.payload === 'object' &&
-              !Array.isArray(approval.payload)
+            ...(emailReview ? { emailReview: { ...emailReview, revision: null } } : {}),
+            details: emailReview
+              ? []
+              : approval.payload &&
+                  typeof approval.payload === 'object' &&
+                  !Array.isArray(approval.payload)
                 ? Object.entries(approval.payload).map(([key, value]) => ({
                     label: detailLabel(key),
                     value: detailValue(value),
@@ -946,7 +994,7 @@ export async function getChatConversationView(
   const messages = await hydrateChatApprovals(
     store,
     toUiMessages(
-      await projectBirthdayGifts(
+      await projectPrivateGiftCards(
         persistence,
         agent.id,
         collapseRuntimeMessageDuplicates(messageRows),
@@ -1048,7 +1096,7 @@ export async function getChatUpdates(
   const messages = await hydrateChatApprovals(
     store,
     toUiMessages(
-      await projectBirthdayGifts(persistence, agent.id, visible, input.now ?? new Date()),
+      await projectPrivateGiftCards(persistence, agent.id, visible, input.now ?? new Date()),
     ),
   );
   const refreshIds = (input.refreshIds ?? [])
@@ -1058,7 +1106,7 @@ export async function getChatUpdates(
     ? await hydrateChatApprovals(
         store,
         toUiMessages(
-          await projectBirthdayGifts(
+          await projectPrivateGiftCards(
             persistence,
             agent.id,
             (await persistence.listMessagesByIds(agent.id, input.conversationId, refreshIds)) ?? [],

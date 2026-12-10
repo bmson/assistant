@@ -1,3 +1,4 @@
+import type { EmailBodyChoice } from './email-body-review.js';
 import type {
   OwnerCallGrantOperationRepository,
   OwnerCallOperationBinding,
@@ -22,6 +23,7 @@ export interface ResolveApprovalInput {
   expectedAgentId?: string;
   /** Edit-then-approve: these args are used at execution instead of the original payload. */
   editedPayload?: Record<string, unknown>;
+  emailBodyChoice?: EmailBodyChoice;
   /**
    * Always/Never: create a policy from the tool's constrained template.
    * Built by the caller (which has the registry); web-only — never offered via SMS.
@@ -63,6 +65,7 @@ export interface ApprovalInboxQuery {
 
 export interface PendingApprovalItem {
   rememberLabel?: string | null;
+  emailReview?: import('./email-body-review.js').EmailApprovalReview;
   ownerNumberGrantAvailable?: boolean;
   ownerCallSourceFingerprint?: string | null;
   ownerCallAdmissionAvailable?: boolean;

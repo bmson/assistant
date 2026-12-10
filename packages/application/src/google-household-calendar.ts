@@ -101,6 +101,7 @@ interface HouseholdCalendarProvider {
     calendar: CalendarSource,
     window: PreviewWindow,
     includeAttendees?: boolean,
+    preserveCivilDates?: boolean,
   ): Promise<PreviewResult>;
   busy(calendars: CalendarSource[], window: PreviewWindow): Promise<PreviewResult>;
 }
@@ -242,6 +243,7 @@ export function createGoogleHouseholdCalendarService(
   ) => HouseholdCalendarProvider,
   extendedPurposesEnabled = false,
   listContacts: (ownerId: string) => Promise<CalendarRosterContact[]> = async () => [],
+  ownSourcesOnly = false,
 ) {
   const readState = (ownerId: string, attribution: boolean) =>
     attribution && repository.getHousehold
@@ -319,6 +321,17 @@ export function createGoogleHouseholdCalendarService(
   }
 
   return {
+    async schoolSources(ownerId: string) {
+      const { roster, accountEmail, household, assertCurrent } = await open(ownerId);
+      if (!roster.complete) return [];
+      const selected = new Set(
+        household?.choices.filter(({ purpose }) => purpose === 'school').map(({ id }) => id),
+      );
+      await assertCurrent();
+      return roster.calendars
+        .filter((calendar) => selected.has(calendar.id) && canShowDetails(calendar, accountEmail))
+        .map(({ id, name }) => ({ id, name }));
+    },
     roleSetup,
     async saveRole(ownerId: string, input: z.infer<typeof householdCalendarSaveRole>) {
       const setup = await roleSetup(ownerId, input);
@@ -624,6 +637,60 @@ export function createGoogleHouseholdCalendarService(
         events: [...events.values()].sort((a, b) => a.start.localeCompare(b.start)),
       } as const;
     },
+    /** Owner-selected Calendar coverage for a civil day, with no account fallback. */
+    async selectedDay(
+      ownerId: string,
+      window: PreviewWindow,
+      supportsExtended: boolean,
+      attribution: boolean,
+    ) {
+      const state = await readState(ownerId, attribution);
+      const connection = state?.connection;
+      if (!connection) return { state: 'not_configured', rows: [] } as const;
+      if (connection.status !== 'connected') return { state: 'unavailable', rows: [] } as const;
+      const selected = state.household?.choices.filter(({ purpose }) => purpose !== 'ignore') ?? [];
+      if (!selected.length) return { state: 'not_configured', rows: [] } as const;
+      const current = await open(
+        ownerId,
+        { connectionId: connection.id, revision: state.household?.revision ?? null },
+        false,
+        attribution,
+      );
+      if (!current.roster.complete) return { state: 'unavailable', rows: [] } as const;
+      const { details, busy } = selectHouseholdCalendarSources(
+        current.roster.calendars,
+        current.household,
+        current.accountEmail,
+        supportsExtended,
+      );
+      const reads = details.map(
+        (calendar) => () => current.provider.details(calendar, window, false, true),
+      );
+      if (busy.length) reads.push(() => current.provider.busy(busy, window));
+      const results: PromiseSettledResult<PreviewResult>[] = [];
+      // Keep sibling source reads independent while bounding provider fan-out.
+      for (let offset = 0; offset < reads.length; offset += 4) {
+        results.push(
+          ...(await Promise.allSettled(reads.slice(offset, offset + 4).map((read) => read()))),
+        );
+      }
+      await current.assertCurrent();
+      const successful = results.flatMap((result) =>
+        result.status === 'fulfilled' ? [result.value] : [],
+      );
+      if (!successful.some((result) => result.complete || result.rows.length))
+        return { state: 'unavailable', rows: [] } as const;
+      const complete =
+        details.length + busy.length === selected.length &&
+        successful.length === results.length &&
+        successful.every((result) => result.complete);
+      return {
+        state: complete ? ('complete' as const) : ('partial' as const),
+        rows: [
+          ...new Map(successful.flatMap(({ rows }) => rows).map((row) => [row.id, row])).values(),
+        ],
+      };
+    },
     async preview(
       ownerId: string,
       input: z.infer<typeof householdCalendarPreview>,
@@ -633,8 +700,15 @@ export function createGoogleHouseholdCalendarService(
     ) {
       const current = await open(ownerId, input, false, supportsBindings);
       if (!current.roster.complete) return { complete: false, rows: [] };
+      // The picker still manages readable work calendars for its existing
+      // scoped workflows. The preview reads only sources with proven ownership.
+      const previewSources = ownSourcesOnly
+        ? current.roster.calendars.filter((calendar) =>
+            canShowDetails(calendar, current.accountEmail),
+          )
+        : current.roster.calendars;
       const { details, busy } = selectHouseholdCalendarSources(
-        current.roster.calendars,
+        previewSources,
         current.household,
         current.accountEmail,
         supportsExtended,

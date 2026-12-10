@@ -1365,6 +1365,7 @@ struct PersonEditor: View {
     @State private var householdRoleDraft: GoogleHouseholdRole?
     @State private var householdRoleSaving = false
     @State private var householdRoleStatus: String?
+    @State private var hasSchoolRhythm = false
 
     init(person: WorkspacePerson?) {
         personId = person?.id
@@ -1442,6 +1443,13 @@ struct PersonEditor: View {
                     }
                 }
             }
+            if let personId, hasSchoolRhythm || householdSetup?.roles.contains(
+                where: { $0.contactId == personId && $0.role == .child }
+            ) == true {
+                Section {
+                    NavigationLink("School and care") { SchoolRhythmEditor(childId: personId) }
+                }
+            }
             if let householdRoleStatus {
                 Section { Text(householdRoleStatus).font(.subheadline) }
             }
@@ -1466,11 +1474,18 @@ struct PersonEditor: View {
 
     private func loadHouseholdRole() async {
         householdSetup = nil
-        guard let personId, let context = model.googleCalendarRequestContext(),
-              let setup = try? await context.client.googleHouseholdRoles(),
-              !Task.isCancelled, model.googleCalendarConnectionIsCurrent(context) else { return }
+        hasSchoolRhythm = false
+        guard let personId, let context = model.googleCalendarRequestContext() else { return }
+        let setup = try? await context.client.googleHouseholdRoles()
+        guard !Task.isCancelled, model.googleCalendarConnectionIsCurrent(context) else { return }
         householdSetup = setup
-        householdRoleDraft = setup.roles.first { $0.contactId == personId }?.role
+        householdRoleDraft = setup?.roles.first { $0.contactId == personId }?.role
+        if householdRoleDraft == .child {
+            hasSchoolRhythm = true
+        } else if let school = try? await context.client.schoolRhythm(childId: personId),
+                  !Task.isCancelled, model.googleCalendarConnectionIsCurrent(context) {
+            hasSchoolRhythm = school.settings != nil
+        }
     }
 
     private func saveHouseholdRole(_ personId: String, setup: GoogleHouseholdRolesSetup) async {
@@ -1486,6 +1501,7 @@ struct PersonEditor: View {
             guard !Task.isCancelled, model.googleCalendarConnectionIsCurrent(context) else { return }
             householdSetup = saved
             householdRoleDraft = saved.roles.first { $0.contactId == personId }?.role
+            if householdRoleDraft == .child { hasSchoolRhythm = true }
             householdRoleStatus = role == nil ? "Household role removed." : "Household role saved."
         } catch {
             guard !Task.isCancelled, model.googleCalendarConnectionIsCurrent(context) else { return }
@@ -1680,6 +1696,13 @@ struct PersonDatesScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var editing: PersonOccasion?
     @State private var adding = false
+    @State private var birthdayImport: BirthdayImportDestination?
+
+    private struct BirthdayImportDestination: Identifiable {
+        let contact: PersonProfileContact
+        let connection: Int
+        var id: String { contact.id }
+    }
 
     var body: some View {
         AssistantForm {
@@ -1698,6 +1721,11 @@ struct PersonDatesScreen: View {
                             }.frame(minHeight: 44)
                         }.buttonStyle(.plain)
                     }
+                    if UUID(uuidString: personId) != nil, profile.contact.id == personId {
+                        Button("Import birthday from iPhone Contacts", systemImage: "person.crop.circle.badge.plus") {
+                            birthdayImport = .init(contact: profile.contact, connection: model.activityConnectionVersion)
+                        }
+                    }
                     Button("Add birthday or occasion", systemImage: "calendar.badge.plus") { adding = true }
                 }
             } else {
@@ -1711,6 +1739,11 @@ struct PersonDatesScreen: View {
         .task { await model.loadPersonProfile(id: personId) }
         .sheet(item: $editing) { occasion in
             NavigationStack { OccasionEditor(personId: personId, occasion: occasion) }
+        }
+        .sheet(item: $birthdayImport) { destination in
+            NavigationStack {
+                ContactBirthdayImportView(destination: destination.contact, connection: destination.connection)
+            }
         }
         .sheet(isPresented: $adding) { NavigationStack { OccasionEditor(personId: personId) } }
     }

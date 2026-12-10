@@ -36,7 +36,10 @@ import type { StepCallOutcome } from '../../model-router/router.js';
 import { withSpan } from '../../otel.js';
 import { approvalHeadline, approvalPrompt } from '../../owner-text.js';
 import { isSituationRequest } from '../../situations-schema.js';
-import { acceptedKnownSenderReplyIntent } from '../accepted-suggestion-intent.js';
+import {
+  acceptedBirthdayGiftPlanKey,
+  acceptedKnownSenderReplyIntent,
+} from '../accepted-suggestion-intent.js';
 import { buildPublicActivityQuery } from '../active-read-intent.js';
 import { deliveredChannels, markApprovalsNotified } from '../approvals.js';
 import {
@@ -146,6 +149,7 @@ import {
   renewTaskLease,
   sleepTask,
 } from '../machine.js';
+import { isMemoryForgetRequest, memoryForgetReply, parseMemoryForget } from '../memory-forget.js';
 import {
   type MemoryReadSelection,
   memoryContextAnchorRefs,
@@ -680,6 +684,8 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
               .limit(1)
           )[0] ?? null);
       acceptedReplyIntent = acceptedKnownSenderReplyIntent({ task, proposal });
+      const giftPlan = acceptedBirthdayGiftPlanKey({ task, proposal });
+      if (giftPlan) ctx.acceptedBirthdayGiftPlan = giftPlan;
     } catch (error) {
       // A failed lookup fails closed: the dispatcher receives no acceptance
       // scope and keeps the tainted external action blocked.
@@ -718,7 +724,9 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     !restrictedChecklistResume &&
     ctx.directOwnerChatText &&
     (contactAliasChatTool(ctx.directOwnerChatText) ??
-      occasionMutationTool(ctx.directOwnerChatText));
+      (isMemoryForgetRequest(ctx.directOwnerChatText)
+        ? 'memory.forget'
+        : occasionMutationTool(ctx.directOwnerChatText)));
   const groundedOwnerChatTool =
     ownerChatTool === 'occasions.delete'
       ? parseOccasionDeletion(ctx.directOwnerChatText ?? '')
@@ -728,7 +736,9 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
           ? parseContactAliasEdit(ctx.directOwnerChatText ?? '')
           : ownerChatTool === 'contacts.aliases'
             ? parseContactAliasRead(ctx.directOwnerChatText ?? '')
-            : undefined;
+            : ownerChatTool === 'memory.forget'
+              ? parseMemoryForget(ctx.directOwnerChatText ?? '')
+              : undefined;
   const memoryWrite = directOwner && !restrictedChecklistResume && isMemoryWriteRequest(ownerText);
   const detectedLookups =
     directOwner && !restrictedChecklistResume
@@ -3228,7 +3238,9 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
           ? '\nUse contacts.update for the exact ordered replacement alias list. Submit an empty list only for an explicit clear. The owner must confirm before a change.'
           : ownerChatTool === 'contacts.aliases'
             ? '\nUse contacts.aliases with the exact full saved name and use only its current result.'
-            : `\nThe owner requested a saved-occasion change. Use ${ownerChatTool} with the stated full saved name, occasion kind or label, saved date and any supplied corrected date. Ask for missing details. Use the current tool result for the reply.`
+            : ownerChatTool === 'memory.forget'
+              ? '\nUse memory.forget with the exact quoted phrase. Wait for the owner’s confirmation before claiming removal.'
+              : `\nThe owner requested a saved-occasion change. Use ${ownerChatTool} with the stated full saved name, occasion kind or label, saved date and any supplied corrected date. Ask for missing details. Use the current tool result for the reply.`
         : memoryWrite
           ? '\nThe owner wants information saved. Use memory.save for supplied facts/preferences or occasions.save for supplied dates. Save only owner-provided or verified details, never an earlier assistant guess. If the actual order or fact is missing, ask for it instead of inventing it. Multiple independent saves may share a tool turn; preserve blank dates and deceased markers instead of guessing. Report confirmed saves and unfinished work separately.'
           : '',
@@ -4854,7 +4866,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
           })),
         );
         const externalApprovalNotices = approvalNotices.filter(
-          (notice) => notice.toolName !== 'contacts.update',
+          (notice) => notice.toolName !== 'contacts.update' && notice.toolName !== 'memory.forget',
         );
         let ownerNotified = false;
         if (deps.notifyApproval && externalApprovalNotices.length > 0) {
@@ -4973,7 +4985,10 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     if (ownerChatTool && !stepResult.text.trim()) {
       const rows = await evidence.taskEvidence({ agentId: task.agentId, taskId: task.id });
       const request = ctx.directOwnerChatText ?? '';
-      const reply = contactAliasReply(request, rows) ?? occasionCorrectionReply(request, rows);
+      const reply =
+        contactAliasReply(request, rows) ??
+        memoryForgetReply(request, rows) ??
+        occasionCorrectionReply(request, rows);
       if (reply) stepResult = { ...stepResult, text: reply.text };
     }
 

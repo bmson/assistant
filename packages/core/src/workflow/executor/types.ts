@@ -1,12 +1,14 @@
 import type { Db, TaskRow } from '@assistant/db';
 import type {
   ApplicationConfirmationNoticeFence,
+  BriefingSchoolPickupReader,
   BudgetRetry,
   DocumentExtractionRepository,
   EmailThreadHeadReader,
   ExecutionPersistence,
   FinalChannelDeliveryReport,
   FinalChannelDeliveryResult,
+  HouseholdCalendarConsumerLink,
   ImportJobRepository,
   NotificationDeliveryResult,
   OwnerNoticePurpose,
@@ -19,7 +21,11 @@ import type { DocumentProcessorConfig } from '../../memory/document-processor.js
 import type { WorkspaceReader } from '../../memory/import.js';
 import type { CodeJobOutcome, ReminderSportsScoreboardReader } from '../../memory/jobs.js';
 import type { ModelRouter } from '../../model-router/router.js';
-import type { EveningCalendarReader } from '../../proactive/evening-calendar.js';
+import type {
+  EveningCalendarReader,
+  EveningSchoolCalendarReader,
+} from '../../proactive/evening-calendar.js';
+import type { EveningDeliveryReader } from '../../proactive/evening-look-ahead.js';
 import type { ThanksgivingPackSources } from '../../proactive/thanksgiving-pack.js';
 import type {
   BriefingCalendarReader,
@@ -100,6 +106,8 @@ export interface ToolContextLike {
   };
   taskId: string;
   taskLeaseToken?: string | null;
+  /** Server-derived creation key for one accepted, saved birthday proposal. */
+  acceptedBirthdayGiftPlan?: string;
   agentId: string;
   conversationId?: string;
   /** Text from the persisted admission of a direct owner dashboard chat turn. */
@@ -177,15 +185,24 @@ export interface ExecutorDeps {
    */
   calendarReader?: BriefingCalendarReader;
   thanksgivingPackSources?: ThanksgivingPackSources;
+  schoolPickupReader?: BriefingSchoolPickupReader;
   outdoorCalendarReader?: OutdoorCalendarReader;
   outdoorVenue?: OutdoorVenueDependencies;
+  householdCalendarLink?: HouseholdCalendarConsumerLink;
+  weeklyCareReader?: import('./care-read.js').WeeklyCareReader;
   householdAgendaReader?: BriefingHouseholdAgendaReader;
   householdHandoffReader?: HouseholdHandoffReader;
   calendarEventReader?: CalendarEventReader;
   eveningCalendarReader?: EveningCalendarReader;
+  eveningSchoolCalendarReader?: EveningSchoolCalendarReader;
+  /** Replace the unedited built-in prompt through ordinary agent composition. */
+  builtInEveningLookAhead?: boolean;
+  /** Supplied when the deterministic evening delivery producer is composed. */
+  eveningDeliveryReader?: EveningDeliveryReader;
   emailThreadReader?: EmailThreadHeadReader;
   repairRepositoryReader?: RepairRepositoryReader;
   renewalDigestJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
+  weeklyReviewJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
   /** True only when the active dispatcher exposes the bound cancellation tool. */
   calendarCancellationEnabled?: boolean;
   /** Synthetic provider seam for event-completion reminder tests. */

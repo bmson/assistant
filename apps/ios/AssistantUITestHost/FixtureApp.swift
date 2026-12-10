@@ -7,6 +7,7 @@ private struct FixtureArguments {
     let nonce: String
     let theme: ColorScheme
     let textSize: DynamicTypeSize
+    var isCalendar: Bool { scene == "calendar-recovery" || scene == "calendar-race" }
     init?(_ args: [String]) {
         guard args.count == 8 else { return nil }
         var values: [String: String] = [:]
@@ -16,8 +17,9 @@ private struct FixtureArguments {
             guard allowed.contains(key), values[key] == nil else { return nil }
             values[key] = args[index + 1]
         }
-        let scenes = ["approvals", "proactive", "household-calendar",
-                      "noticing-healthy", "noticing-attention", "noticing-unavailable"]
+        let scenes = ["approvals", "email-review", "email-compose", "email-talk", "email-compose-rewrite", "email-talk-rewrite", "email-ambiguous", "email-ambiguous-rewrite", "email-recipient", "proactive", "household-calendar", "calendar-recovery", "calendar-race",
+                      "noticing-healthy", "noticing-attention", "noticing-unavailable", "noticing-cap", "school-rhythm", "school-rhythm-screen",
+                      "commitments", "reschedule", "reschedule-reopen"]
         guard let scene = values["--fixture-case"], scenes.contains(scene),
               let theme = values["--fixture-theme"], ["light", "dark"].contains(theme),
               let text = values["--fixture-text-size"], ["default", "AX1", "AX5"].contains(text),
@@ -51,6 +53,20 @@ private struct FixtureRoot: View {
     @State private var registrations = 0
     @State private var defaults: UserDefaults?
     @State private var session: URLSession?
+    @State private var showCommitments = false
+    @State private var commitmentsVisible = false
+
+    private var emailIntake: Bool { ["email-compose", "email-talk", "email-compose-rewrite", "email-talk-rewrite", "email-ambiguous", "email-ambiguous-rewrite", "email-recipient"].contains(arguments.scene) }
+    private var spokenEmail: Bool { arguments.scene.hasPrefix("email-talk") }
+    private var rewriteEmail: Bool { arguments.scene.hasSuffix("-rewrite") }
+    private var transcript: String {
+        if arguments.scene == "email-ambiguous" { return "Email Robin. This is a test." }
+        if arguments.scene == "email-ambiguous-rewrite" { return "Email Robin and Kai and rewrite this, This is a test." }
+        if rewriteEmail { return "Email Robin and rewrite this, This is a test." }
+        return "Email Robin and say, This is a test."
+    }
+    private var showsSchool: Bool { arguments.scene.hasPrefix("school-rhythm") }
+    private var showsCalendar: Bool { arguments.scene == "household-calendar" || showsSchool }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -61,17 +77,89 @@ private struct FixtureRoot: View {
                 TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                     Text(String(FixtureTransport.state.violations))
                         .font(.caption2).accessibilityIdentifier("fixture.transport.violations")
+                    if arguments.scene == "noticing-cap" {
+                        Text(String(FixtureTransport.state.dailyAlertCapReads))
+                            .font(.caption2).accessibilityIdentifier("fixture.daily-cap.reads")
+                    }
                 }
                 Text(String(registrations)).font(.caption2)
                     .accessibilityIdentifier("fixture.notifications.registrations")
-                if arguments.scene == "approvals", let model {
-                    NavigationStack { ApprovalsView().environment(model) }
-                        .accessibilityIdentifier("fixture.surface.approvals")
-                } else if arguments.scene == "household-calendar", let model {
+                if let model, emailIntake {
+                    @Bindable var bindable = model
+                    NavigationStack(path: $bindable.navigationPath) {
+                        Group {
+                            if spokenEmail {
+                                TalkView(fixtureTranscript: transcript)
+                            } else {
+                                VStack(spacing: 0) {
+                                    NavigationLink("Open approvals", value: AssistantDestination.route(.approvals))
+                                    composer
+                                }
+                            }
+                        }
+                        .navigationDestination(for: AssistantDestination.self) { route in
+                            if route == .route(.approvals) { ApprovalsView() }
+                        }
+                    }
+                    .environment(model)
+                    .task {
+                        // Publish the inert server's parked approval through
+                        // the real iPhone overview read even if the simulator
+                        // delays the chat stream and its follow-up poll.
+                        while !Task.isCancelled && !FixtureTransport.state.hasPendingEmail {
+                            try? await Task.sleep(for: .milliseconds(200))
+                        }
+                        if !Task.isCancelled { await model.refreshOverview(reportFailure: false) }
+                    }
+                    TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                        Text(FixtureTransport.state.emailReceipt)
+                            .font(.caption2).accessibilityIdentifier("fixture.email.receipt")
+                    }
+                } else if arguments.scene == "school-rhythm-screen", let model {
+                    NavigationStack { SchoolRhythmEditor(childId: "fixture-child") }
+                        .environment(model)
+                } else if showsCalendar, let model {
                     NavigationStack { GoogleCalendarConnectionView() }
                         .environment(model)
+                } else if arguments.scene == "noticing-cap", let model {
+                    NavigationStack {
+                        List {
+                            NavigationLink("Noticing") { NoticingHealthView() }
+                        }
+                        .navigationTitle("More")
+                    }
+                    .environment(model)
                 } else if arguments.scene.hasPrefix("noticing-"), let model {
                     NavigationStack { NoticingHealthView().environment(model) }
+                } else if arguments.isCalendar, let model, let defaults {
+                    NavigationStack {
+                        MoreView(phoneCalendarStore: PhoneCalendarStore(source: calendarSource, defaults: defaults))
+                    }
+                    .environment(model)
+                } else if ["commitments", "reschedule", "reschedule-reopen"].contains(arguments.scene), let model {
+                    NavigationStack {
+                        VStack {
+                            Button(arguments.scene == "commitments" ? "Admit cancellation" : "Apply reschedule") {
+                                FixtureTransport.state.applyAppointmentUpdate()
+                            }
+                            .frame(minHeight: 44)
+                            Button("Open loops") { showCommitments = true }
+                                .frame(minHeight: 44)
+                        }
+                        .navigationTitle("Fixture")
+                        .navigationDestination(isPresented: $showCommitments) {
+                            CommitmentsScreen()
+                                .environment(model)
+                                .onAppear { commitmentsVisible = true }
+                                .onDisappear { commitmentsVisible = false }
+                        }
+                    }
+                    .task {
+                        if arguments.scene == "reschedule-reopen" { await exerciseReschedule(model) }
+                    }
+                } else if let model {
+                    NavigationStack { ApprovalsView().environment(model) }
+                        .accessibilityIdentifier("fixture.surface.approvals")
                 } else {
                     ScrollView {
                         ProactiveAlertContent(category: "calendar", urgency: "for_your_attention",
@@ -93,6 +181,42 @@ private struct FixtureRoot: View {
         .task { await prepare() }
     }
 
+    private var composer: ChatView {
+        var view = ChatView(safeAreaTopInset: 0, safeAreaBottomInset: 0, safeAreaLeadingInset: 0, safeAreaTrailingInset: 0)
+        view.fixtureTranscript = transcript
+        return view
+    }
+
+    /// Runs the same navigation when the simulator can launch apps but XCTest cannot attach.
+    @MainActor private func exerciseReschedule(_ model: AppModel) async {
+        showCommitments = true
+        guard await awaitFixtureState({
+            commitmentsVisible && model.cachedCommitments?.map(\.id) == ["old", "camp"]
+        }) else { failed = true; return }
+        print("C3 opened original appointment and camp")
+        showCommitments = false
+        guard await awaitFixtureState({ !commitmentsVisible }) else { failed = true; return }
+        FixtureTransport.state.applyAppointmentUpdate()
+        showCommitments = true
+        guard await awaitFixtureState({
+            commitmentsVisible &&
+            model.cachedCommitments?.map(\.id) == ["new", "camp"] &&
+            model.cachedClosedCommitments.map(\.id) == ["old"] &&
+            model.cachedClosedCommitments.first?.rescheduled == true &&
+            model.cachedCommitments?.first?.dueAt?.assistantDate != nil &&
+            model.cachedClosedCommitments.first?.dueAt?.assistantDate != nil
+        }), FixtureTransport.state.violations == 0 else { failed = true; return }
+        print("C3 reopened with exactly one replacement, camp and rescheduled history")
+    }
+
+    @MainActor private func awaitFixtureState(_ ready: () -> Bool) async -> Bool {
+        for _ in 0..<100 {
+            if ready() { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return ready()
+    }
+
     @MainActor private func prepare() async {
         guard !ready, !failed else { return }
         if arguments.scene == "proactive" { ready = true; return }
@@ -101,22 +225,72 @@ private struct FixtureRoot: View {
             guard let store = UserDefaults(suiteName: suite) else { throw APIError.invalidResponse }
             store.removePersistentDomain(forName: suite)
             defaults = store
+            if arguments.isCalendar {
+                try await prepareCalendar(defaults: store)
+                return
+            }
             let id = "approval"
-            let pending = PendingApproval(approval: .init(id: id, taskId: "synthetic-task", shortCode: "A12",
-                summary: "Send the synthetic arrival update only to the named recipient. Keep the confirmed time and original scope; do not change the booking, add recipients or agree to a fee.",
-                payload: .object(["to": .string("recipient@example.test"), "body": .string("Synthetic arrival update")]),
+            let emailReview = arguments.scene == "email-review"
+            let body = "This is a test.\n\nKeep **these words**."
+            let rewrite = "This is a test.\n\nPlease keep these words."
+            var pending = PendingApproval(approval: .init(id: id, taskId: "synthetic-task", shortCode: "A12",
+                summary: emailReview ? "Send the test email" : "Send the synthetic arrival update only to the named recipient. Keep the confirmed time and original scope; do not change the booking, add recipients or agree to a fee.",
+                payload: emailReview ? .object([:]) : .object(["to": .string("recipient@example.test"), "body": .string("Synthetic arrival update")]),
                 resolutionPayload: nil, status: "pending", requestedAt: "2026-11-04T09:00:00Z",
                 resolvedAt: nil, resolvedVia: nil, expiresAt: "2099-11-04T09:00:00Z"),
                 taskType: "chat_turn", taskTrust: "owner", toolName: "gmail.send", decision: .object([:]))
+            if emailReview {
+                pending.emailReview = .init(to: ["recipient@example.test"], subject: "Synthetic F4",
+                    body: body, attachmentNames: [], revision: String(repeating: "a", count: 64),
+                    requiresChoice: true, diff: .init(before: body, after: rewrite,
+                        removed: "Keep **these words**", added: "Please keep these words"))
+            }
             let overview = OverviewResponse(generatedAt: "2026-11-04T09:00:00Z",
                 activity: .init(items: [], archivedCount: 0), goals: .init(items: [], archivedCount: 0),
                 approvals: .init(pending: [pending], resolved: []),
                 documents: .init(documents: [], stats: .init(total: 0, ready: 0, pending: 0, chunks: 0), primaryConversationId: "synthetic-main"))
-            FixtureTransport.state.install(
-                try JSONEncoder().encode(overview),
-                householdCalendar: arguments.scene == "household-calendar",
-                noticing: try noticingResponse()
-            )
+            if emailIntake {
+                FixtureTransport.state.installEmail(
+                    spoken: spokenEmail, ambiguousRecipient: arguments.scene == "email-recipient", rewrite: rewriteEmail
+                )
+            } else {
+                FixtureTransport.state.install(
+                    try JSONEncoder().encode(overview),
+                    householdCalendar: showsCalendar,
+                    schoolRhythm: showsSchool,
+                    noticing: try noticingResponse(),
+                    dailyCapScenario: arguments.scene == "noticing-cap"
+                )
+            }
+            if arguments.scene == "commitments" {
+                let target = Commitment(id: "RX-314", kind: "waiting_on", title: "Appointment RX-314",
+                    details: "", nextAction: "Attend the appointment.", dueAt: "2026-11-26T19:00:00Z", status: "open")
+                let control = Commitment(id: "RX-315", kind: "waiting_on", title: "Appointment RX-315",
+                    details: "", nextAction: "Attend the appointment.", dueAt: "2026-11-26T19:00:00Z", status: "open")
+                let encoder = JSONEncoder()
+                FixtureTransport.state.installCommitments(
+                    open: try encoder.encode(CommitmentsResponse(commitments: [target, control])),
+                    afterUpdate: try encoder.encode(CommitmentsResponse(commitments: [control])))
+            }
+            if ["reschedule", "reschedule-reopen"].contains(arguments.scene) {
+                var original = Commitment(id: "old", kind: "waiting_on", title: "Appointment RX-314",
+                    details: "", nextAction: "Attend the appointment.", dueAt: "2026-12-03T17:00:00.000Z",
+                    status: "open", appointment: true)
+                let camp = Commitment(id: "camp", kind: "promise", title: "Camp drop-off",
+                    details: "", nextAction: "", dueAt: "2026-12-03T16:45:00.000Z", status: "open")
+                let replacement = Commitment(id: "new", kind: "waiting_on", title: "Appointment RX-314",
+                    details: "", nextAction: "Attend the appointment.", dueAt: "2026-12-04T19:00:00.000Z",
+                    status: "open", appointment: true)
+                let encoder = JSONEncoder()
+                let before = try encoder.encode(CommitmentsResponse(commitments: [original, camp]))
+                original.status = "resolved"
+                original.rescheduled = true
+                FixtureTransport.state.installCommitments(
+                    open: before,
+                    afterUpdate: try encoder.encode(
+                        CommitmentsResponse(commitments: [replacement, camp], closedCommitments: [original])
+                    ))
+            }
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [FixtureTransport.self]
             configuration.urlCache = nil; configuration.httpCookieStorage = nil
@@ -133,7 +307,12 @@ private struct FixtureRoot: View {
                     recordStore: FixtureCalendarRecords(), installationID: "synthetic-installation"),
                 captureCurrentPlace: { nil },
                 cardFormMobileSessionFactory: { _, _ in throw APIError.invalidResponse })
-            if arguments.scene == "household-calendar" {
+            if emailIntake {
+                await model.refreshAll(reportFailure: false)
+                guard model.composerDraftScope != nil, model.canAdmitOrdinarySend, registrations == 1 else {
+                    throw APIError.invalidResponse
+                }
+            } else if showsCalendar || arguments.scene == "noticing-cap" {
                 await model.refreshAll(reportFailure: false)
                 guard model.bootstrap?.identity.id == "synthetic-owner" else { throw APIError.invalidResponse }
             } else {
@@ -158,6 +337,40 @@ private struct FixtureRoot: View {
         if arguments.scene != "noticing-unavailable" { fields["healthy"] = !needsAttention }
         return try JSONSerialization.data(withJSONObject: fields)
     }
+    private var calendarSource: FixtureCalendarSource {
+        FixtureCalendarSource(access: .fullAccess, roster: [
+            .init(id: "wanted", title: "Fixture appointments", account: "Synthetic", timeZoneIdentifier: "UTC"),
+            .init(id: "withheld", title: "Fixture withheld", account: "Synthetic", timeZoneIdentifier: "UTC")
+        ])
+    }
+
+    @MainActor private func prepareCalendar(defaults: UserDefaults) async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 5
+        configuration.timeoutIntervalForResource = 5
+        let session = URLSession(configuration: configuration, delegate: FixtureNoRedirects(), delegateQueue: nil)
+        self.session = session
+        let client = APIClient(
+            configuration: .init(baseURL: URL(string: "http://127.0.0.1:18994")!, token: "synthetic-\(arguments.scene)"),
+            session: session
+        )
+        let model = AppModel(
+            apiClient: client, defaults: defaults, storeConnectionToken: { _ in },
+            enqueueAutomaticSpeech: { _ in }, scheduleLocalNotification: { _, _, _, _, _, _ in false },
+            registerNotificationHandlers: { _ in registrations += 1 }, systemSurfaces: FixtureSystemSurfaces(),
+            phoneCalendarSharing: PhoneCalendarSharingCoordinator(
+                source: calendarSource, recordStore: FixtureCalendarRecords(), installationID: "synthetic-installation"
+            ),
+            captureCurrentPlace: { nil },
+            cardFormMobileSessionFactory: { _, _ in throw APIError.invalidResponse }
+        )
+        model.scenePhaseDidChange(.background)
+        await model.refreshAll(reportFailure: false)
+        guard model.bootstrap?.identity.name == "Synthetic Owner" else { throw APIError.invalidResponse }
+        self.model = model
+        ready = true
+    }
+
 }
 #else
 #error("Fixture app must only compile in the isolated Debug fixture host")

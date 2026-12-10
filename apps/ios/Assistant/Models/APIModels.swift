@@ -308,6 +308,7 @@ struct MessagePart: Codable, Hashable, Sendable {
     var notice: String?
     var rememberLabel: String? = nil
     var approvalId: String?
+    var emailReview: EmailApprovalReview? = nil
     var taskId: String?
     var suggestionId: String?
     var shortCode: String?
@@ -2145,6 +2146,50 @@ struct ApprovalRecord: Codable, Identifiable, Sendable {
     let expiresAt: String
 }
 
+struct ConfirmedEmailBody: Codable, Equatable {
+    enum Intent: String, Codable {
+        case rewrite
+        case draft
+    }
+
+    let recipient: String
+    let body: String
+    var intent: Intent? = nil
+
+    var instruction: String { "\(intent == .draft ? "Draft" : "Send") an email to \(recipient)." }
+
+    var composerText: String {
+        switch intent {
+        case .rewrite: "Email \(recipient) and rewrite this, \(body)"
+        case .draft: "Draft an email to \(recipient) and say, \(body)"
+        case nil: "Email \(recipient) and say, \(body)"
+        }
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.intent == rhs.intent &&
+            lhs.recipient.utf8.elementsEqual(rhs.recipient.utf8) &&
+            lhs.body.utf8.elementsEqual(rhs.body.utf8)
+    }
+}
+
+struct EmailApprovalReview: Codable, Hashable, Sendable {
+    struct Diff: Codable, Hashable, Sendable {
+        let before: String
+        let after: String
+        let removed: String
+        let added: String
+    }
+
+    let to: [String]
+    let subject: String
+    let body: String
+    let attachmentNames: [String]
+    let revision: String?
+    let requiresChoice: Bool
+    let diff: Diff?
+}
+
 struct PendingApproval: Codable, Identifiable, Sendable {
     var id: String { approval.id }
     let approval: ApprovalRecord
@@ -2155,6 +2200,7 @@ struct PendingApproval: Codable, Identifiable, Sendable {
     var rememberLabel: String? = nil
     var ownerNumberGrantAvailable: Bool? = nil
     var ownerCallSourceFingerprint: String? = nil
+    var emailReview: EmailApprovalReview? = nil
 }
 
 /// A settled approval as the history list reads it. The server deliberately
@@ -2217,6 +2263,50 @@ struct DocumentsOverview: Codable, Sendable {
     let primaryConversationId: String
     var hasMore: Bool? = nil
     var pagination: CursorPagination? = nil
+}
+
+struct TodayResponse: Decodable, Sendable {
+    let day: String
+    let timeZone: String
+    let nextRefreshAt: String
+    let generatedAt: String
+    let googleCalendar: Source<CalendarItem>
+    let phoneCalendar: Source<CalendarItem>
+    let occasions: Source<Occasion>
+    let commitments: Source<Commitment>
+
+    enum Coverage: String, Decodable, Sendable {
+        case complete, partial, unavailable
+        case notConfigured = "not_configured"
+    }
+
+    struct Source<Row: Decodable & Sendable>: Decodable, Sendable {
+        let state: Coverage
+        let rows: [Row]
+    }
+
+    struct CalendarItem: Decodable, Identifiable, Sendable {
+        let id: String
+        let title: String
+        let calendar: String
+        let start: String
+        let end: String
+        let allDay: Bool
+    }
+
+    struct Occasion: Decodable, Identifiable, Sendable {
+        let id: String
+        let contactName: String
+        let kind: String
+        let label: String
+    }
+
+    struct Commitment: Decodable, Identifiable, Sendable {
+        let id: String
+        let title: String
+        let nextAction: String
+        let dueAt: String
+    }
 }
 
 struct OverviewResponse: Codable, Sendable {
@@ -2468,6 +2558,22 @@ struct WorkspacePerson: Codable, Identifiable, Sendable {
     var relationship: String
     let trust: String
     let factCount: Int
+}
+
+struct ConfirmedPersonOccasions: Decodable, Sendable {
+    struct Occasion: Decodable, Identifiable, Sendable {
+        let id: String
+        let kind: String
+        let label: String
+        let month: Int
+        let day: Int
+        let year: Int?
+    }
+
+    let personId: String
+    let name: String
+    let relationship: String
+    let occasions: [Occasion]
 }
 
 struct PersonProfileResponse: Codable, Sendable {
@@ -2814,10 +2920,13 @@ struct Commitment: Codable, Sendable, Identifiable {
     /// ISO-8601, or nil when the loop has no deadline.
     let dueAt: String?
     var status: String
+    var appointment: Bool? = nil
+    var rescheduled: Bool? = nil
 }
 
 struct CommitmentsResponse: Codable, Sendable {
     let commitments: [Commitment]
+    var closedCommitments: [Commitment]? = nil
 }
 
 struct CommitmentMutation: Encodable, Sendable {
@@ -4245,6 +4354,29 @@ struct QuietHoursSettings: Decodable, Sendable {
     }
 }
 
+struct DailyAlertLimitSettings: Decodable, Sendable {
+    let timezone: TimeZone
+    let ambientDailyCap: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case timezone, ambientDailyCap
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let identifier = try values.decode(String.self, forKey: .timezone)
+        guard let zone = TimeZone(identifier: identifier) else {
+            throw DecodingError.dataCorruptedError(forKey: .timezone, in: values, debugDescription: "Unknown owner timezone")
+        }
+        let cap = try values.decode(Int?.self, forKey: .ambientDailyCap)
+        if let cap, cap < 0 {
+            throw DecodingError.dataCorruptedError(forKey: .ambientDailyCap, in: values, debugDescription: "Invalid saved daily alert limit")
+        }
+        timezone = zone
+        ambientDailyCap = cap
+    }
+}
+
 struct NoticingHealth: Decodable, Sendable {
     struct Briefing: Decodable, Sendable {
         let state: String
@@ -4316,6 +4448,7 @@ struct NoticingHealth: Decodable, Sendable {
     let momentsDelivered24h: Int
     let pingsHeld24h: Int
     let quietHoursHeld24h: Int?
+    let dailyCapHeld24h: Int?
     let pushDevices: Int
     let warnings: [String]
 
