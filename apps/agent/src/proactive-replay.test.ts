@@ -803,7 +803,8 @@ describe('frozen proactive replay', () => {
               join(evidenceDirectory, `${driver}-bill-review-parts.json`),
               JSON.stringify(savedBillParts, null, 2),
             );
-            if (store) {
+            const fixtureStore = store;
+            if (fixtureStore) {
               const records = await Promise.all(
                 (
                   [
@@ -814,7 +815,7 @@ describe('frozen proactive replay', () => {
                 ).map(async ([collection, key]) => ({
                   collection,
                   key,
-                  data: decodeRecord((await store.doc(collection, key).get()).data()),
+                  data: decodeRecord((await fixtureStore.doc(collection, key).get()).data()),
                 })),
               );
               writeFileSync(
