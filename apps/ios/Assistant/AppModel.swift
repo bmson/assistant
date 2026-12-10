@@ -3330,6 +3330,19 @@ final class AppModel {
         return state
     }
 
+    func savedSecurityCard(messageId: String, cardId: String, apply: Bool) async throws -> SavedSecurityCardState? {
+        guard let client, let conversationId, let owner = bootstrap?.identity.id,
+              messages.contains(where: { $0.id == messageId && $0.isDurableLogRow }) else {
+            throw CancellationError()
+        }
+        let version = connectionVersion
+        let state = try await client.savedSecurityCard(conversationId: conversationId,
+            messageId: messageId, cardId: cardId, apply: apply)
+        guard connectionIsCurrent(client, version: version), self.conversationId == conversationId,
+              bootstrap?.identity.id == owner else { throw CancellationError() }
+        return state
+    }
+
     func savedCommitmentCard(messageId: String, cardId: String,
                              action: CommitmentReminderDecision.Action?) async throws -> SavedCommitmentCardState? {
         guard let client, let conversationId, let owner = bootstrap?.identity.id,

@@ -3162,7 +3162,11 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
     });
   }
 
-  async securityIncidentForMessage(agentId: string, channelMessageId: string) {
+  async securityIncidentForMessage(
+    agentId: string,
+    channelMessageId: string,
+    requireAuthenticatedSource = false,
+  ) {
     if (agentId !== this.agentId) return null;
     const snapshot = await this.store
       .collection('securityIncidentSources')
@@ -3175,6 +3179,16 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
     if (!sourceDoc) return null;
     const source = decodeRecord<Records['securityIncidentSources']>(sourceDoc.data());
     if (documentKey(source.id) !== sourceDoc.id || source.agentId !== agentId) return null;
+    if (requireAuthenticatedSource) {
+      const emails = await this.ingestQuery(channelMessageId).limit(2).get();
+      const email = emails.docs[0];
+      if (
+        emails.size !== 1 ||
+        email?.get('category') !== 'security' ||
+        email.get('authenticated') !== true
+      )
+        return null;
+    }
     const incidentDoc = await this.store.doc('securityIncidents', source.incidentId).get();
     if (!incidentDoc.exists) return null;
     const incident = decodeRecord<Records['securityIncidents']>(incidentDoc.data());
@@ -3334,6 +3348,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
     expectedRevision: number;
     disposition: 'expected' | 'dismissed';
     reason: string;
+    sourceChannelMessageId?: string;
     now: Date;
   }): Promise<boolean> {
     if (input.agentId !== this.agentId || !input.reason.trim() || input.reason.length > 500)
@@ -3351,6 +3366,25 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
         incident.revision !== input.expectedRevision
       )
         return false;
+      if (input.sourceChannelMessageId) {
+        if (incident.decisionRevision === input.expectedRevision) return false;
+        const source = await tx.get(
+          this.store.doc(
+            'securityIncidentSources',
+            securityIncidentId(input.agentId, `source:${input.sourceChannelMessageId}`),
+          ),
+        );
+        const emails = await tx.get(this.ingestQuery(input.sourceChannelMessageId).limit(2));
+        if (
+          source.get('agentId') !== input.agentId ||
+          source.get('incidentId') !== input.incidentId ||
+          source.get('channelMessageId') !== input.sourceChannelMessageId ||
+          emails.size !== 1 ||
+          emails.docs[0]?.get('category') !== 'security' ||
+          emails.docs[0]?.get('authenticated') !== true
+        )
+          return false;
+      }
       tx.update(
         ref,
         encodeRecord({

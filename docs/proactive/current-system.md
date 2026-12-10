@@ -153,6 +153,7 @@ producer / executor
 - In November, SMS was the largest cost line in production, ahead of all model calls.
 - In Firestore mode a `destination: 'notifications'` post throws (`packages/core/src/chat.ts:612-628`), so everything lands in the primary chat.
 - The iPhone can open an exact saved briefing, shipment, commitment occurrence, Pulse card, scheduled reminder, or dashboard topic-watch message. An unavailable exact target stops navigation. Default Open and **Review card** on Pulse event leads, calendar changes, practice moves, invoices, and changed plans use the signed-in saved-message read. A bill's saved card can open its verified source email.
+- A bound Pulse security notice can be marked expected in its saved card. It reads the security review at the admitted incident revision. Repeats read the saved decision. A newer revision or removed message cannot be changed from the old card.
 - Shipment and commitment alerts expose their existing owner-authorized Snooze and completion actions when eligible. A current, confirmed mail obligation can be resolved from its alert. Other decisions, such as reviewing an invitation reply or a plan proposal, remain on the opened card and follow the normal in-app approval flow.
 
 ## 6. Costs and admission

@@ -206,3 +206,5 @@ Handlers that were SQL, Gated, or Degraded in the 2026-09-23 snapshot, and what 
 No route reaches SQL in Firestore mode. What is left on the web side is the structural gap above.
 
 The production cutover is an owner action, run from `docs/firestore-cutover-checklist.md`.
+
+`GET` and `POST /api/mobile/v1/chat/security-card` read or mark a saved Pulse security notice expected. Both stores verify the owner, saved message, incident revision and admitted source.

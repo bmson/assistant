@@ -729,6 +729,7 @@ export interface EmailSyncRepository {
   securityIncidentForMessage(
     agentId: string,
     channelMessageId: string,
+    requireAuthenticatedSource?: boolean,
   ): Promise<SecurityIncidentRecord | null>;
   /** Pending current-revision incidents for the briefing lane; never includes
    * a source body or an incident already claimed by any producer. */
@@ -758,6 +759,7 @@ export interface EmailSyncRepository {
     expectedRevision: number;
     disposition: 'expected' | 'dismissed';
     reason: string;
+    sourceChannelMessageId?: string;
     now: Date;
   }): Promise<boolean>;
   /** Current thread obligations only; legacy classifier-only rows stay unknown. */
