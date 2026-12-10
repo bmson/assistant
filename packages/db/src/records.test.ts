@@ -129,8 +129,24 @@ it('keeps portable record types compatible with all PostgreSQL tables', () => {
   expectTypeOf<Records['ownerCard']>().toEqualTypeOf<typeof schema.ownerCard.$inferSelect>();
   type PortableContact = Records['contacts'];
   type SqlContact = typeof schema.contacts.$inferSelect;
-  expectTypeOf<Omit<PortableContact, 'identityAuthority' | 'relationshipCadence'>>().toEqualTypeOf<
-    Omit<SqlContact, 'identityAuthority' | 'relationshipCadence'>
+  expectTypeOf<
+    Omit<
+      PortableContact,
+      | 'identityAuthority'
+      | 'relationshipCadence'
+      | 'relationshipEncounter'
+      | 'relationshipTextReceipt'
+      | 'phoneImportReceipts'
+    >
+  >().toEqualTypeOf<
+    Omit<
+      SqlContact,
+      | 'identityAuthority'
+      | 'relationshipCadence'
+      | 'relationshipEncounter'
+      | 'relationshipTextReceipt'
+      | 'phoneImportReceipts'
+    >
   >();
   // Legacy Firestore/import rows may omit protected unknown authority; SQL materializes null.
   expectTypeOf<PortableContact['identityAuthority']>().toEqualTypeOf<
@@ -144,6 +160,12 @@ it('keeps portable record types compatible with all PostgreSQL tables', () => {
   >();
   expectTypeOf<PortableContact['relationshipCadence']>().toEqualTypeOf<
     SqlContact['relationshipCadence'] | undefined
+  >();
+  expectTypeOf<PortableContact['relationshipEncounter']>().toEqualTypeOf<
+    SqlContact['relationshipEncounter'] | undefined
+  >();
+  expectTypeOf<PortableContact['relationshipTextReceipt']>().toEqualTypeOf<
+    SqlContact['relationshipTextReceipt'] | undefined
   >();
   expectTypeOf<SqlContact>().toExtend<PortableContact>();
   expectTypeOf<Records['knowledgeGraphEntities']>().toEqualTypeOf<

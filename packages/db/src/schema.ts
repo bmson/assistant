@@ -89,7 +89,7 @@ export const ownerEditorOperations = pgTable(
     ),
     check(
       'owner_editor_operation_command',
-      sql`${t.command} IN ('create_person','update_person_identity','add_family_relationship','correct_owner_family_relationship','correct_owner_memory','create_owner_memory')`,
+      sql`${t.command} IN ('create_person','update_person_identity','add_family_relationship','correct_owner_family_relationship','correct_owner_memory','create_owner_memory','remove_owner_memory')`,
     ),
     check(
       'owner_editor_operation_state',
@@ -473,6 +473,9 @@ export const commitments = pgTable(
     sourceTaskId: uuid('source_task_id').references((): AnyPgColumn => tasks.id, {
       onDelete: 'set null',
     }),
+    personContactId: uuid('person_contact_id').references((): AnyPgColumn => contacts.id, {
+      onDelete: 'set null',
+    }),
     /** Stable evidence identity; retained across status changes to fence replay. */
     sourceOccurrenceKey: text('source_occurrence_key'),
     /** Owner-authored reopen creates a new occurrence while preserving the closed source row. */
@@ -514,6 +517,9 @@ export const commitments = pgTable(
       .on(t.agentId, t.reopenedFromId)
       .where(sql`${t.reopenedFromId} IS NOT NULL`),
     index('commitments_agent_status_idx').on(t.agentId, t.status, t.updatedAt),
+    index('commitments_agent_person_idx')
+      .on(t.agentId, t.personContactId, t.updatedAt)
+      .where(sql`${t.personContactId} IS NOT NULL`),
     index('commitments_conversation_idx').on(t.conversationId, t.status, t.createdAt),
   ],
 );
@@ -1548,9 +1554,21 @@ export const contacts = pgTable(
     aliases: text('aliases').array().notNull().default([]),
     emails: text('emails').array().notNull().default([]),
     phones: text('phones').array().notNull().default([]),
+    /** Bounded recovery metadata, co-located with the private value it verifies. */
+    phoneImportReceipts:
+      jsonb('phone_import_receipts').$type<
+        import('@assistant/persistence').ContactPhoneImportReceipt[]
+      >(),
     relationship: text('relationship').notNull().default(''),
     trust: text('trust').notNull().default('unknown'),
     identityAuthority: text('identity_authority', { enum: ['owner', 'inferred'] }),
+    relationshipTextReceipt: jsonb('relationship_text_receipt').$type<
+      NonNullable<Records['contacts']['relationshipTextReceipt']>
+    >(),
+    relationshipEncounter:
+      jsonb('relationship_encounter').$type<
+        NonNullable<Records['contacts']['relationshipEncounter']>
+      >(),
     relationshipCadence:
       jsonb('relationship_cadence').$type<
         NonNullable<Records['contacts']['relationshipCadence']>
@@ -3129,6 +3147,10 @@ export const notificationPrefs = pgTable(
       .references(() => agents.id, { onDelete: 'cascade' }),
     quietStartMin: integer('quiet_start_min'),
     quietEndMin: integer('quiet_end_min'),
+    sleepStartMin: integer('sleep_start_min'),
+    sleepEndMin: integer('sleep_end_min'),
+    windDownEnabled: boolean('wind_down_enabled').notNull().default(false),
+    shortNightEnabled: boolean('short_night_enabled').notNull().default(false),
     /** Most ambient pings allowed out-of-band per owner-local day; null = no cap. */
     ambientDailyCap: integer('ambient_daily_cap'),
     /** Missing means all supported routine Pulse kinds are enabled. */
@@ -3138,6 +3160,13 @@ export const notificationPrefs = pgTable(
   (t) => [
     check('notification_prefs_quiet_start_range', sql`${t.quietStartMin} between 0 and 1439`),
     check('notification_prefs_quiet_end_range', sql`${t.quietEndMin} between 0 and 1439`),
+    check(
+      'notification_prefs_sleep_window',
+      sql`(sleep_start_min is null and sleep_end_min is null)
+          or (sleep_start_min is not null and sleep_end_min is not null
+            and sleep_start_min between 1 and 1439 and sleep_end_min between 0 and 1438
+            and sleep_start_min > sleep_end_min)`,
+    ),
     check('notification_prefs_cap_positive', sql`${t.ambientDailyCap} > 0`),
   ],
 );

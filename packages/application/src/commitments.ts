@@ -53,16 +53,21 @@ export function createPostgresCommitmentReminderService(db: Db, ownerId: string)
   });
 }
 
+export {
+  resolveCommitmentReminder,
+  snoozeCommitmentReminder,
+} from '@assistant/core/memory/commitments';
+
 export type CommitmentView = Pick<
   import('@assistant/db').CommitmentRow,
   'id' | 'kind' | 'title' | 'details' | 'nextAction' | 'dueAt' | 'status'
-> & { appointment?: true };
+> & { appointment?: true; personContactId?: string };
 
 export async function listCommitmentOverview(db: Db): Promise<CommitmentView[]> {
   const agent = await getAgent(db);
   const rows = await listOpenCommitments(db, { agentId: agent.id, limit: 30 });
   return rows.map(
-    ({ id, kind, title, details, nextAction, dueAt, status, sourceOccurrenceKey }) => ({
+    ({ id, kind, title, details, nextAction, dueAt, status, sourceOccurrenceKey, personContactId }) => ({
       id,
       kind,
       title,
@@ -70,6 +75,7 @@ export async function listCommitmentOverview(db: Db): Promise<CommitmentView[]> 
       nextAction,
       dueAt,
       status,
+      ...(typeof personContactId === "string" ? { personContactId } : {}),
       ...(commitmentIsLinkedAppointment(sourceOccurrenceKey) ? { appointment: true as const } : {}),
     }),
   );

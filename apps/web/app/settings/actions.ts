@@ -2,6 +2,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import type { SleepWindowInput } from '@assistant/application/settings';
 import {
   envFile,
   loadConfig,
@@ -23,6 +24,7 @@ import {
   getApplication,
   getFirestoreInstallationStore,
   schoolDeadlineSettingsPorts,
+  saveOwnerSleepWindow,
 } from '@/lib/server';
 
 function revalidateSettings(): void {
@@ -74,6 +76,13 @@ export async function updateNotificationSettings(input: {
   if (result.error) return result;
   revalidateSettings();
   return {};
+}
+
+export async function updateSleepWindow(input: SleepWindowInput): Promise<{ error?: string }> {
+  await requireOwner();
+  const result = await saveOwnerSleepWindow(input);
+  if (!result.error) revalidateSettings();
+  return result;
 }
 
 /** Enable/disable a standing approval rule. */

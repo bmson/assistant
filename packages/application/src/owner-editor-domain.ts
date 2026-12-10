@@ -83,6 +83,7 @@ export interface OwnerEditorDomainStorage {
     prepared: PreparedOwnerMemoryRemoval,
     now: Date,
   ): Promise<OwnerEditorReply>;
+  refreshMemoryRemoval?: (ownerId: string, memoryId: string) => Promise<void>;
   memoryFollowup?: {
     maintenance: import('@assistant/persistence').ProfileMemoryMaintenance;
     ownerCards: import('@assistant/persistence').OwnerCardCompilationRepository;
@@ -455,16 +456,16 @@ export function createOwnerEditorDomain(input: {
       if (prepared.kind === 'memory-remove') {
         if (!storage.commitMemoryRemoval) throw new Error('Memory removal writer unavailable');
         const reply = await storage.commitMemoryRemoval(claim, prepared.memory, now);
-        if (
-          reply.authority === 'operation_receipt' &&
-          reply.outcome === 'saved' &&
-          storage.memoryFollowup
-        )
-          await refreshOwnerMemoryRemoval(
-            storage.memoryFollowup,
-            claim.scope.ownerId,
-            prepared.memory.memoryId,
-          );
+        if (reply.authority === 'operation_receipt' && reply.outcome === 'saved') {
+          if (storage.refreshMemoryRemoval)
+            await storage.refreshMemoryRemoval(claim.scope.ownerId, prepared.memory.memoryId);
+          else if (storage.memoryFollowup)
+            await refreshOwnerMemoryRemoval(
+              storage.memoryFollowup,
+              claim.scope.ownerId,
+              prepared.memory.memoryId,
+            );
+        }
         return reply;
       }
       return prepared.kind === 'family-unchanged'

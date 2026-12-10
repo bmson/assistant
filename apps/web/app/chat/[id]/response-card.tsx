@@ -70,6 +70,7 @@ import {
 import Image from 'next/image';
 import type { ReactNode } from 'react';
 import { useEffect, useRef, useState } from 'react';
+import { ConfirmCalendarEncounter } from '@/app/people/reconnect-encounter';
 import { chip, focusRing, microLabelClass } from '@/lib/ui';
 import {
   CalendarHouseholdComparison,
@@ -1273,6 +1274,38 @@ function CalendarAgendaCard({ data, timeZone }: { data: Raw; timeZone: string })
   );
 }
 
+function CalendarEncounterAction({ event, timeZone }: { event: Raw; timeZone?: string }) {
+  const calendarId = str(event.calendarId);
+  const eventId = str(event.eventId);
+  const start = str(event.start);
+  const originalStartTime = str(event.originalStartTime) || undefined;
+  const hasOffset = (value: string) => /(?:Z|[+-]\d{2}:\d{2})$/u.test(value);
+  const end = str(event.end);
+  if (
+    !calendarId ||
+    !eventId ||
+    calendarId.startsWith('iphone:') ||
+    event.sourceIntegrity !== 'consistent' ||
+    event.probableMatch === true ||
+    event.status !== 'confirmed' ||
+    event.allDay === true ||
+    !hasOffset(end) ||
+    !hasOffset(start) ||
+    ((event.recurringEventId || originalStartTime) && !hasOffset(originalStartTime ?? '')) ||
+    !(Date.parse(end) <= Date.now())
+  )
+    return null;
+  return (
+    <ConfirmCalendarEncounter
+      calendarId={calendarId}
+      eventId={eventId}
+      start={start}
+      originalStartTime={originalStartTime}
+      timeZone={timeZone}
+    />
+  );
+}
+
 function CalendarEventCard({ data }: { data: Raw }) {
   const calendar = link(data.calendarLink);
   const meeting = link(data.meetingLink);
@@ -1309,6 +1342,7 @@ function CalendarEventCard({ data }: { data: Raw }) {
           ) : null}
         </div>
       ) : null}
+      <CalendarEncounterAction event={data} timeZone={str(data.timeZone) || undefined} />
     </CardShell>
   );
 }
@@ -1355,7 +1389,7 @@ function CalendarDayCard({ data, timeZone }: { data: Raw; timeZone: string }) {
               <span className="font-mono text-xs font-semibold text-accent">
                 {calendarEventTime(event, timeZone)}
               </span>
-              <span className="min-w-0">
+              <div className="min-w-0">
                 <span className="block text-sm font-semibold text-strong">{str(event.title)}</span>
                 {str(event.location) ? (
                   <span className="mt-1 flex items-start gap-1.5 text-xs leading-5 text-muted">
@@ -1372,7 +1406,8 @@ function CalendarDayCard({ data, timeZone }: { data: Raw; timeZone: string }) {
                     {meeting ? <CardLink href={meeting.url} label={meeting.label} /> : null}
                   </span>
                 ) : null}
-              </span>
+                <CalendarEncounterAction event={event} timeZone={timeZone} />
+              </div>
             </li>
           );
         })}

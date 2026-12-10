@@ -8,6 +8,11 @@ import {
   type ContactAliasChatRepository,
   type ContactAliasEditResult,
   contactAliasCollision,
+  CONTACT_PHONE_DIRECTORY_LIMIT,
+  type ContactPhoneImport,
+  type ContactPhoneImportReceipt,
+  type ContactPhoneImportResult,
+  contactPhoneOperationReadback,
   isContactIdentityRevision,
   normalizeContactAliases,
   normalizeContactName,
@@ -19,6 +24,7 @@ import {
   parseContactIdentityAuthority,
   runConfirmedOwnerChatWrite,
   sameContactAliasName,
+  planContactPhoneImport,
 } from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import { assertConfiguredOwner } from './knowledge-graph-read.js';
@@ -187,6 +193,39 @@ export class FirestoreProfilePeopleCommandRepository
         updatedAt: this.store.now(),
       });
       return { status: 'updated', name, aliases: [...normalizedAliases.values()] };
+    });
+  }
+
+  importContactPhone(input: ContactPhoneImport): Promise<ContactPhoneImportResult> {
+    const ref = this.store.doc('contacts', input.contactId);
+    const visible = (snapshot: DocumentSnapshot) =>
+      snapshot.get('agentId') === undefined || snapshot.get('agentId') === this.configuredAgentId;
+    const withReceipts = (snapshot: DocumentSnapshot) => ({
+      ...readContact(snapshot),
+      phoneImportReceipts: snapshot.get('phoneImportReceipts') as
+        | ContactPhoneImportReceipt[]
+        | undefined,
+    });
+    return this.store.db.runTransaction(async (tx) => {
+      await assertWritableOwner(tx, this.store, this.configuredAgentId);
+      const snapshot = await tx.get(ref);
+      if (!snapshot.exists || !visible(snapshot)) return { outcome: 'not_found' };
+      const contact = withReceipts(snapshot);
+      if (contact.trust === 'owner') return { outcome: 'not_found' };
+      const { selection } = input;
+      if (!selection) return contactPhoneOperationReadback(contact, input);
+      const rows = await tx.get(
+        this.store.collection('contacts').limit(CONTACT_PHONE_DIRECTORY_LIMIT + 1),
+      );
+      if (rows.size > CONTACT_PHONE_DIRECTORY_LIMIT) return { outcome: 'review_required' };
+      const plan = planContactPhoneImport(
+        contact,
+        this.editorContactRevision(snapshot),
+        rows.docs.filter(visible).map(withReceipts),
+        { ...input, selection },
+      );
+      if (plan.update) tx.update(ref, { ...plan.update, updatedAt: this.store.now() });
+      return plan.result;
     });
   }
 

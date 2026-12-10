@@ -1,6 +1,8 @@
 import {
   curiosityNudgePingId,
   insideQuietHours,
+  insideSleepWindow,
+  isPingSuppression,
   matchesPulsePingOrigin,
   type NudgePolicyRepository,
   ownerLocalMidnightUtc,
@@ -44,6 +46,20 @@ export function createPostgresNudgePolicyRepository(db: Db): NudgePolicyReposito
           if (recheck) {
             await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${id}))`);
           }
+          const [prefs] = await tx
+            .select()
+            .from(notificationPrefs)
+            .where(eq(notificationPrefs.agentId, agent.id))
+            .limit(1);
+          const minutes = ownerLocalMinutes(agent.timezone, now);
+          const sleepHeld = insideSleepWindow(prefs ?? null, minutes);
+          if (opts.sleepWindowOnly)
+            return sleepHeld ? { deliver: false, reason: 'sleep-window' } : { deliver: true };
+          if (sleepHeld) {
+            decision = { deliver: false, reason: 'sleep-window' };
+          } else if (prefs && insideQuietHours(prefs, minutes)) {
+            decision = { deliver: false, reason: 'quiet-hours' };
+          }
           let reserved = false;
           if (id) {
             const [prior] = await tx
@@ -55,23 +71,15 @@ export function createPostgresNudgePolicyRepository(db: Db): NudgePolicyReposito
               if (prior.agentId !== agent.id || prior.channel !== channel)
                 throw new Error('Nudge reservation ownership mismatch');
               if (recheck && prior.delivered) reserved = true;
+              else if (prior.delivered && sleepHeld) return decision;
               else
                 return {
                   deliver: prior.delivered,
-                  ...(!prior.delivered &&
-                  (prior.reason === 'quiet-hours' || prior.reason === 'daily-cap')
+                  ...(!prior.delivered && isPingSuppression(prior.reason)
                     ? { reason: prior.reason }
                     : {}),
                 };
             }
-          }
-          const [prefs] = await tx
-            .select()
-            .from(notificationPrefs)
-            .where(eq(notificationPrefs.agentId, agent.id))
-            .limit(1);
-          if (prefs && insideQuietHours(prefs, ownerLocalMinutes(agent.timezone, now))) {
-            decision = { deliver: false, reason: 'quiet-hours' };
           }
           if (reserved && answerReady) {
             return decision.deliver && prefs?.ambientDailyCap === 0

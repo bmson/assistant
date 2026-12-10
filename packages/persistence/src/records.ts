@@ -17,6 +17,8 @@ import type { OwnerMemoryWriteWitness } from './owner-memory-write-witness.js';
 import type { PayrollSourceState } from './payroll-source.js';
 import type { OwnerCallActionGrantUsage } from './phone-call-owner-action-grant.js';
 import type { RelationshipCadencePreference } from './relationship-cadence.js';
+import type { RelationshipEncounter } from './relationship-encounter.js';
+import type { RelationshipTextReceipt } from './relationship-text-receipt.js';
 import type { SavedPlaceRecord } from './saved-places.js';
 import type { SchoolRhythmRecord } from './school-rhythm.js';
 import type { Signal } from './signals.js';
@@ -265,6 +267,8 @@ export interface Records {
   };
   commitments: {
     id: string;
+    /** Owner-selected People link. Older Firestore rows have no association. */
+    personContactId?: string | null;
     createdAt: Date;
     updatedAt: Date;
     agentId: string;
@@ -577,6 +581,8 @@ export interface Records {
     /** Null/absent legacy metadata is unknown and cannot authorize inferred renames. */
     identityAuthority?: 'owner' | 'inferred' | null;
     relationshipCadence?: RelationshipCadencePreference | null;
+    relationshipEncounter?: RelationshipEncounter | null;
+    relationshipTextReceipt?: RelationshipTextReceipt | null;
     aliases: string[];
     emails: string[];
     phones: string[];
@@ -1207,6 +1213,10 @@ export interface Records {
     agentId: string;
     quietStartMin: number | null;
     quietEndMin: number | null;
+    sleepStartMin?: number | null;
+    sleepEndMin?: number | null;
+    windDownEnabled?: boolean;
+    shortNightEnabled?: boolean;
     ambientDailyCap: number | null;
     disabledPulseKinds?: string[] | null;
   };

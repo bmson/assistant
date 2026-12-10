@@ -54,6 +54,9 @@ The [mobile route test](../apps/web/proxy.ios-routes.test.ts) resolves the URLs 
 iOS Today uses `GET /api/mobile/v1/today` for the signed-in owner's civil day.
 It reads selected Google Calendar coverage and explicitly shared iPhone snapshots,
 confirmed occasions, and dated open commitments. Each source reports its coverage.
+On iOS, People → Open items uses `GET /api/mobile/v1/memory/commitments?personId=<UUID>`.
+The owner links or unlinks saved commitments through the existing POST handler.
+The read uses the selected People ID and the existing owner-visible commitment rules.
 
 ## September 26 snapshot
 
@@ -121,6 +124,8 @@ Handlers that were SQL, Gated, or Degraded in the 2026-09-23 snapshot, and what 
 | `files` GET                                                                                                                                                                                           | Ready | `downloadOwnerArtifact()` gates on `FirestoreWorkspaceFileLookup`.                                                        |
 | `people/family-occasions` POST                                                                                                                                                                        | Ready | Owner preview, date confirmation and optional birthday shipping lead through the portable occasion repositories.          |
 | `people/reconnect-cadence` POST                                                                                                                                                                       | Ready | Same-origin owner opt-in or removal of contact cadence preferences.                                                       |
+| `people/reconnect-encounter` POST | Ready | Same-origin owner review, confirmation and withdrawal of an exact past encounter. |
+| `people/reconnect-text-receipt` POST | Ready | Same-origin owner decisions for the opted-in loopback synthetic receipt fixture. |
 | `people/weekly-reconnect` POST                                                                                                                                                                        | Ready | Same-origin signed-in owner consent and reconnect decisions with persisted readback.                                      |
 | `profile-export` GET                                                                                                                                                                                  | Ready | `FirestorePrivacyExportRepository`                                                                                        |
 | `shell/status` GET                                                                                                                                                                                    | Ready |                                                                                                                           |

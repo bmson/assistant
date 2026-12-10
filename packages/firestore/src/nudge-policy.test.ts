@@ -27,6 +27,11 @@ nudgePolicyContract(
           agentId,
           quietStartMin: prefs.quietStartMin ?? null,
           quietEndMin: prefs.quietEndMin ?? null,
+          sleepStartMin: prefs.sleepStartMin ?? null,
+          sleepEndMin: prefs.sleepEndMin ?? null,
+          ...(prefs.windDownEnabled !== undefined
+            ? { windDownEnabled: prefs.windDownEnabled }
+            : {}),
           ambientDailyCap: prefs.ambientDailyCap ?? null,
           createdAt: now,
           updatedAt: now,
