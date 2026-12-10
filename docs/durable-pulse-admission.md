@@ -142,9 +142,19 @@ step. Card usefulness and phone delivery are separate signals.
 
 ## In-app delivery counts in Activity
 
-Ordinary Activity groups the owner's Pulse deliveries by kind over the last 24
-hours. A saved assistant message in an owned conversation must carry the exact
-Pulse occurrence ID and match the admission timestamp. Each occurrence counts
-once. A retained claim without that message is reported separately. A complete
-empty read and an unavailable read have distinct states. Phone policy outcomes
-and delivery costs are separate measures.
+Ordinary Activity groups recorded proactive occurrences by kind over a rolling
+24 hours. A saved Pulse card must have the exact occurrence ID and admission
+timestamp in an owned Chat. A shipment needs its saved card and an owned
+shipment claim. Recovery and watchdog need the exact notice ID and timestamp
+in the owned Chat. Each occurrence counts once. Older and unmatched claims
+appear separately. A complete empty read and an unavailable read have
+distinct states. A visible saved message verifies in-app delivery. Passive
+viewing has no receipt. Phone holds are grouped by policy reason and may
+coexist with in-app delivery.
+
+The publishing-cost section links the saved Morning Briefing message to its
+owned scheduled task and the task's model cost receipts. It counts the
+Briefing once. Embedded shipment and bill cards share that cost. Individual
+cost remains unknown for cards without attributable receipts. The known-cost
+average excludes unsettled attempts. New Briefings that skip the composition
+model can record a verified zero. Older empty ledgers stay unknown.
