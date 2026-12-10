@@ -34,6 +34,7 @@ import {
   invitationProviderSource,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
+  matchesReferencedReplyParent,
   notificationDashboardMessageId,
   openEmailReplyCommitment,
   parseSignal,
@@ -312,26 +313,42 @@ export function createPostgresEmailSyncRepository(
           )
           .for('update');
         if (!leaseRow) throw new Error('Gmail sync lease is no longer current');
-        const [source] = await tx
-          .select()
-          .from(emailIngest)
-          .where(
-            and(
-              eq(emailIngest.agentId, agentId),
-              eq(emailIngest.channelMessageId, `gmail:${originalProviderId}`),
-            ),
-          )
-          .for('update');
-        const [target] = await tx
-          .select({ row: commitments, message: replySourceMessage })
-          .from(commitments)
-          .innerJoin(messages, eq(messages.id, commitments.sourceMessageId))
-          .where(and(eq(commitments.agentId, agentId), eq(commitments.id, commitmentId)))
-          .for('update');
+        const read = async (providerId: string, targetId?: string) => {
+          const [item] = await tx
+            .select({ source: emailIngest, row: commitments, message: replySourceMessage })
+            .from(emailIngest)
+            .innerJoin(messages, eq(messages.channelMessageId, emailIngest.channelMessageId))
+            .innerJoin(
+              commitments,
+              and(
+                eq(commitments.sourceMessageId, messages.id),
+                eq(commitments.agentId, agentId),
+                eq(commitments.id, targetId ?? messages.id),
+              ),
+            )
+            .where(
+              and(
+                eq(emailIngest.agentId, agentId),
+                eq(emailIngest.channelMessageId, `gmail:${providerId}`),
+              ),
+            )
+            .for('update');
+          return item
+            ? readEmailReplyBinding(
+                item.source,
+                item.row,
+                item.message,
+                targetId ? undefined : input,
+              )
+            : null;
+        };
+        if (!isDeepStrictEqual(await read(originalProviderId, commitmentId), input.binding))
+          return false;
         if (
-          !isDeepStrictEqual(
-            readEmailReplyBinding(source ?? null, target?.row ?? null, target?.message ?? null),
-            input.binding,
+          input.referencedParent &&
+          !matchesReferencedReplyParent(
+            input,
+            await read(input.referencedParent.originalProviderId),
           )
         )
           return false;

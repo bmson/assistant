@@ -47,6 +47,7 @@ import {
   invitationProviderSource,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
+  matchesReferencedReplyParent,
   notificationDashboardMessageId,
   openEmailReplyCommitment,
   parseSignal,
@@ -260,33 +261,36 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
         input.expectedPrivacyGeneration,
       );
       await this.assertLeaseInTransaction(tx, input.lease);
-      const ref = this.store.doc('commitments', commitmentId);
-      const [owner, source, row] = await Promise.all([
-        tx.get(this.store.doc('agents', agentId)),
-        tx.get(
-          this.store.doc('emailIngest', uuidFrom(['email-ingest', `gmail:${originalProviderId}`])),
-        ),
-        tx.get(ref),
-      ]);
-      const sourceRecord = source.exists
-        ? decodeRecord<Records['emailIngest']>(source.data())
-        : null;
-      const commitment = row.exists ? decodeRecord<Records['commitments']>(row.data()) : null;
-      if (!commitment?.sourceMessageId) return false;
-      const message = await tx.get(this.store.doc('messages', commitment.sourceMessageId));
+      const owner = await tx.get(this.store.doc('agents', agentId));
+      if (String(owner.get('email')).toLowerCase() !== mailbox) return false;
+      const read = async (providerId: string, targetId?: string) => {
+        const ingest = await tx.get(
+          this.store.doc('emailIngest', uuidFrom(['email-ingest', `gmail:${providerId}`])),
+        );
+        const source = ingest.exists ? decodeRecord<Records['emailIngest']>(ingest.data()) : null;
+        if (!source?.admittedSourceId || source.admittedSourceKind !== 'message') return null;
+        const [message, record] = await Promise.all([
+          tx.get(this.store.doc('messages', source.admittedSourceId)),
+          tx.get(this.store.doc('commitments', targetId ?? source.admittedSourceId)),
+        ]);
+        return readEmailReplyBinding(
+          source,
+          record.exists ? decodeRecord<Records['commitments']>(record.data()) : null,
+          message.exists ? decodeRecord<Records['messages']>(message.data()) : null,
+          targetId ? undefined : input,
+        );
+      };
+      if (!isDeepStrictEqual(await read(originalProviderId, commitmentId), input.binding))
+        return false;
       if (
-        String(owner.get('email')).toLowerCase() !== mailbox ||
-        !isDeepStrictEqual(
-          readEmailReplyBinding(
-            sourceRecord,
-            commitment,
-            message.exists ? decodeRecord<Records['messages']>(message.data()) : null,
-          ),
-          input.binding,
-        )
+        input.referencedParent &&
+        !matchesReferencedReplyParent(input, await read(input.referencedParent.originalProviderId))
       )
         return false;
-      tx.update(ref, encodeRecord(sentReplyResolution(input, this.store.now())));
+      tx.update(
+        this.store.doc('commitments', commitmentId),
+        encodeRecord(sentReplyResolution(input, this.store.now())),
+      );
       return true;
     });
   }
