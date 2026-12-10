@@ -12,6 +12,7 @@ import { runBriefing } from '@assistant/core';
 import { getAgent } from '@assistant/core/chat';
 import {
   agents,
+  commitments,
   conversations,
   createDb,
   createPostgresEmailSyncRepository,
@@ -388,6 +389,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
     const sqlOwner = db ? await getAgent(db) : null;
     const owner = sqlOwner?.id ?? randomUUID();
     const foreign = randomUUID();
+    const commitmentId = randomUUID();
     const pulse = db
       ? createPostgresPulseAdmissionRepository(db)
       : new FirestorePulseRepository(required(store));
@@ -1054,16 +1056,23 @@ for (const driver of ['postgres', 'firestore'] as const) {
 
       trace('wrong-owner and missing attachments excluded');
       const secondAt = new Date(base - 30 * 60_000);
-      const commitment = commitmentMoment(
-        {
-          id: randomUUID(),
-          title: 'Synthetic due commitment',
-          nextAction: 'Review the invitation',
-          dueAt: new Date(base + hour),
-        },
-        'UTC',
-        secondAt,
-      );
+      const source = {
+        id: commitmentId,
+        agentId: owner,
+        conversationId: notice.conversationId,
+        title: 'Synthetic due commitment',
+        nextAction: 'Review the invitation',
+        kind: 'promise',
+        status: 'open',
+        dueAt: new Date(base + hour),
+        createdAt: secondAt,
+        updatedAt: secondAt,
+        contentHash: randomUUID(),
+      };
+      const commitment = commitmentMoment(source, 'UTC', secondAt);
+      expect((await publish(commitment, secondAt)).notice).toBeNull();
+      if (store) await store.doc('commitments', commitmentId).set(source);
+      else await required(db).insert(commitments).values(source);
       const published = required((await publish(commitment, secondAt)).notice);
       const replay = await publish(commitment, secondAt);
       expect(replay.notice).toBeNull();
@@ -1133,6 +1142,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         await store.db.terminate();
       }
       if (db) {
+        await db.delete(commitments).where(eq(commitments.id, commitmentId));
         for (const id of issued.suggestions)
           await db.delete(suggestions).where(eq(suggestions.id, id));
         for (const id of issued.messages) await db.delete(messages).where(eq(messages.id, id));

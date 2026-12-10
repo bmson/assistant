@@ -30,6 +30,7 @@ export async function POST(request: Request): Promise<Response> {
       audience: saved.audience,
       enabled: saved.enabled,
       enabledAt: saved.enabledAt,
+      ...(saved.chargeReview ? { chargeReview: saved.chargeReview } : {}),
     });
   }
   if (action === 'disable' && grant === undefined && transaction === undefined) {

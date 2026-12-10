@@ -8,6 +8,7 @@ import {
   canShowHouseholdCalendarDetails as canShowDetails,
   eligibleCalendarDriver,
   type GoogleCalendarConnectionRepository,
+  type GoogleCalendarConnectionState,
   type HouseholdCalendarSettings,
   householdAttendeeEmails,
   householdCalendarChoices,
@@ -15,6 +16,7 @@ import {
   householdCalendarPurpose,
   householdRole,
   isExtendedHouseholdCalendarPurpose as isExtendedPurpose,
+  isOnCallCalendarPurpose,
   resolveCalendarUsualDriver,
   selectHouseholdCalendarSources,
 } from '@assistant/persistence';
@@ -52,6 +54,24 @@ export const householdCalendarClearBindings = z
       .refine((ids) => ids.length === new Set(ids).size),
   })
   .strict();
+
+export const householdCalendarOnCallSave = z
+  .object({
+    onCallCalendarId: z.string().min(1).max(512).nullable(),
+    connectionId: z.string().uuid(),
+    revision: z.string().uuid().nullable(),
+  })
+  .strict();
+
+export const householdCalendarOnCallWindow = z
+  .object({
+    timeMin: z.iso.datetime({ offset: true }),
+    timeMax: z.iso.datetime({ offset: true }),
+  })
+  .refine(({ timeMin, timeMax }) => {
+    const duration = Date.parse(timeMax) - Date.parse(timeMin);
+    return duration > 0 && duration <= 170 * 3_600_000;
+  });
 
 export const householdCalendarPreview = z
   .object({
@@ -104,14 +124,43 @@ interface HouseholdCalendarProvider {
     preserveCivilDates?: boolean,
   ): Promise<PreviewResult>;
   busy(calendars: CalendarSource[], window: PreviewWindow): Promise<PreviewResult>;
+  readOnCall?(
+    calendarId: string,
+    email: string,
+    window: PreviewWindow,
+    now: Date,
+  ): Promise<
+    | { state: 'unknown' | 'unsupported' }
+    | {
+        state: 'ready';
+        timeZone: string;
+        publishedAt: string;
+        expiresAt: string;
+        shifts: {
+          occurrenceId: string;
+          duty: 'primary' | 'secondary';
+          start: string;
+          end: string;
+        }[];
+      }
+  >;
 }
 
 export class HouseholdCalendarConflict extends Error {}
 
-function supportedPurpose(purpose: string, supportsExtended: boolean) {
+function supportedPurpose(purpose: string, supportsExtended: boolean, supportsOnCall = false) {
+  if (isOnCallCalendarPurpose(purpose)) return supportsOnCall;
   return (
     householdCalendarPurpose.safeParse(purpose).success &&
     (supportsExtended || !isExtendedPurpose(purpose))
+  );
+}
+
+function canSelectOnCall(calendar: CalendarSource, email: string) {
+  return (
+    !calendar.primary &&
+    !['primary', '.', '..'].includes(calendar.id) &&
+    canShowDetails(calendar, email)
   );
 }
 
@@ -120,8 +169,10 @@ function eligible(
   calendar: CalendarSource,
   accountEmail: string,
   supportsExtended: boolean,
+  supportsOnCall = false,
 ) {
-  if (!supportedPurpose(purpose, supportsExtended)) return false;
+  if (!supportedPurpose(purpose, supportsExtended, supportsOnCall)) return false;
+  if (isOnCallCalendarPurpose(purpose)) return canSelectOnCall(calendar, accountEmail);
   if (purpose === 'ignore') return true;
   if (purpose === 'work_free_busy') return canShowBusy(calendar);
   return canShowDetails(calendar, accountEmail);
@@ -136,8 +187,11 @@ function setupView(
   extendedPurposesAvailable: boolean,
   contacts?: CalendarRosterContact[],
   supportsDriver = false,
+  supportsOnCall = false,
+  onCallEnabled = false,
 ) {
   const choices = new Map(household?.choices.map((choice) => [choice.id, choice]));
+  const onCall = household?.choices.find(({ purpose }) => isOnCallCalendarPurpose(purpose));
   const people =
     contacts &&
     householdCalendarContacts(contacts, household?.roles).map((contact) => ({
@@ -150,8 +204,9 @@ function setupView(
     const purpose = saved?.purpose;
     const canShowBindings =
       purpose &&
-      eligible(purpose, calendar, accountEmail, supportsExtended) &&
+      eligible(purpose, calendar, accountEmail, supportsExtended, supportsOnCall) &&
       purpose !== 'work_free_busy' &&
+      !isOnCallCalendarPurpose(purpose) &&
       purpose !== 'ignore';
     return {
       id: calendar.id,
@@ -159,7 +214,17 @@ function setupView(
       canShowDetails: canShowDetails(calendar, accountEmail),
       canShowBusy: canShowBusy(calendar),
       purpose:
-        purpose && eligible(purpose, calendar, accountEmail, supportsExtended) ? purpose : null,
+        purpose && eligible(purpose, calendar, accountEmail, supportsExtended, supportsOnCall)
+          ? isOnCallCalendarPurpose(purpose)
+            ? 'on_call'
+            : purpose
+          : null,
+      ...(supportsOnCall &&
+      onCallEnabled &&
+      canSelectOnCall(calendar, accountEmail) &&
+      (!purpose || purpose === 'ignore' || isOnCallCalendarPurpose(purpose))
+        ? { canSelectOnCall: true }
+        : {}),
       ...(people && saved && canShowBindings
         ? {
             subjectContactIds: saved.subjectContactIds ?? [],
@@ -190,7 +255,12 @@ function setupView(
   );
   const complete =
     roster.complete &&
-    (household?.choices.every(({ id, purpose }) => purpose === 'ignore' || available.has(id)) ??
+    (household?.choices.every(
+      ({ id, purpose }) =>
+        purpose === 'ignore' ||
+        (supportsOnCall && isOnCallCalendarPurpose(purpose)) ||
+        available.has(id),
+    ) ??
       true);
   const unavailableBindings =
     people &&
@@ -220,6 +290,19 @@ function setupView(
     revision: household?.revision ?? null,
     remaining: complete ? calendars.filter(({ purpose }) => purpose === null).length : null,
     calendars,
+    ...(supportsOnCall
+      ? {
+          onCallAvailable: onCallEnabled,
+          onCall: onCall
+            ? {
+                id: onCall.id,
+                name: roster.calendars.find(({ id }) => id === onCall.id)?.name ?? onCall.id,
+                needsConfirmation:
+                  onCall.purpose !== 'on_call' || household?.choicesConfigured !== true,
+              }
+            : null,
+        }
+      : {}),
     ...(people ? { accountEmail, people, unavailableBindings } : {}),
     ...(supportsDriver
       ? {
@@ -234,6 +317,113 @@ function setupView(
   };
 }
 
+export interface OnCallBinding {
+  ownerId: string;
+  connectionId: string;
+  accountSubject: string;
+  revision: string;
+  calendarId: string;
+}
+
+export function onCallBindingCurrent(
+  state: GoogleCalendarConnectionState | null,
+  binding: OnCallBinding,
+) {
+  const sources = state?.household?.choices.filter(({ purpose }) =>
+    isOnCallCalendarPurpose(purpose),
+  );
+  return (
+    state?.ownerId === binding.ownerId &&
+    state.connection?.id === binding.connectionId &&
+    state.connection.account.subject === binding.accountSubject &&
+    state.connection.status === 'connected' &&
+    state.household?.revision === binding.revision &&
+    state.household.choicesConfigured === true &&
+    sources?.length === 1 &&
+    sources[0]?.id === binding.calendarId &&
+    sources[0]?.purpose === 'on_call'
+  );
+}
+
+/** The private B2 receipt used by Settings and the scheduled owner review. */
+export function createGoogleOnCallReader(
+  repository: GoogleCalendarConnectionRepository,
+  makeProvider: (
+    ownerId: string,
+    connectionId: string,
+    assertCurrent: () => Promise<void>,
+  ) => Pick<HouseholdCalendarProvider, 'readOnCall'>,
+  onCallEnabled: boolean,
+) {
+  const readState = (ownerId: string) =>
+    repository.getHousehold ? repository.getHousehold(ownerId) : repository.get(ownerId);
+  return async function readOnCall(ownerId: string, window: PreviewWindow, now = new Date()) {
+    const initial = await readState(ownerId);
+    if (initial?.ownerId !== ownerId || !initial.connection || !initial.household)
+      return { state: 'off' as const };
+    const { connection, household } = initial;
+    const sources = household.choices.filter(({ purpose }) => isOnCallCalendarPurpose(purpose));
+    const selected = sources[0];
+    if (!selected) return { state: 'off' as const };
+    if (
+      !onCallEnabled ||
+      sources.length !== 1 ||
+      selected.purpose !== 'on_call' ||
+      household.choicesConfigured !== true ||
+      connection.status !== 'connected' ||
+      ['primary', '.', '..'].includes(selected.id) ||
+      !householdCalendarOnCallWindow.safeParse(window).success
+    )
+      return { state: 'unknown' as const };
+    const binding = {
+      ownerId,
+      connectionId: connection.id,
+      accountSubject: connection.account.subject,
+      revision: household.revision,
+      calendarId: selected.id,
+    };
+    const assertCurrent = async () => {
+      if (!onCallBindingCurrent(await readState(ownerId), binding))
+        throw new HouseholdCalendarConflict();
+    };
+    try {
+      const provider = makeProvider(ownerId, connection.id, assertCurrent);
+      const readCurrent = async (at: Date) => {
+        await assertCurrent();
+        const result = await provider.readOnCall?.(
+          selected.id,
+          connection.account.email,
+          window,
+          at,
+        );
+        await assertCurrent();
+        return result;
+      };
+      const result = await readCurrent(now);
+      if (result?.state !== 'ready') return { state: result?.state ?? 'unknown' };
+      return {
+        ...result,
+        window,
+        binding,
+        async stillCurrent(at: Date) {
+          if (!(+at >= +now && +at < Date.parse(result.expiresAt))) return false;
+          const latest = await readCurrent(at).catch(() => undefined);
+          return (
+            latest?.state === 'ready' &&
+            latest.timeZone === result.timeZone &&
+            latest.publishedAt === result.publishedAt &&
+            JSON.stringify(latest.shifts) === JSON.stringify(result.shifts)
+          );
+        },
+      };
+    } catch {
+      return { state: 'unknown' as const };
+    }
+  };
+}
+
+export type GoogleOnCallReader = ReturnType<typeof createGoogleOnCallReader>;
+
 export function createGoogleHouseholdCalendarService(
   repository: GoogleCalendarConnectionRepository,
   makeProvider: (
@@ -244,6 +434,7 @@ export function createGoogleHouseholdCalendarService(
   extendedPurposesEnabled = false,
   listContacts: (ownerId: string) => Promise<CalendarRosterContact[]> = async () => [],
   ownSourcesOnly = false,
+  onCallEnabled = false,
 ) {
   const readState = (ownerId: string, attribution: boolean) =>
     attribution && repository.getHousehold
@@ -258,7 +449,11 @@ export function createGoogleHouseholdCalendarService(
   ) {
     const state = await readState(ownerId, attribution);
     const connection = state?.connection;
-    if (!state || !connection || (!allowUnavailable && connection.status === 'reconnect_required'))
+    if (
+      state?.ownerId !== ownerId ||
+      !connection ||
+      (!allowUnavailable && connection.status === 'reconnect_required')
+    )
       throw new Error('Personal Calendar unavailable');
     const connectionId = connection.id;
     const revision = state.household?.revision ?? null;
@@ -268,6 +463,8 @@ export function createGoogleHouseholdCalendarService(
       const current = await readState(ownerId, attribution);
       if (
         current?.connection?.id !== connectionId ||
+        current.ownerId !== ownerId ||
+        current.connection.account.subject !== connection.account.subject ||
         current.connection.status !== 'connected' ||
         (current.household?.revision ?? null) !== revision
       )
@@ -361,6 +558,7 @@ export function createGoogleHouseholdCalendarService(
       supportsExtended = false,
       supportsBindings = false,
       supportsDriver = false,
+      supportsOnCall = false,
     ) {
       const current = await open(ownerId, undefined, supportsBindings, supportsBindings);
       const contacts = supportsBindings ? await listContacts(ownerId).catch(() => []) : undefined;
@@ -373,20 +571,76 @@ export function createGoogleHouseholdCalendarService(
         supportsExtended && extendedPurposesEnabled,
         contacts,
         supportsDriver,
+        supportsOnCall,
+        onCallEnabled,
       );
     },
+    async saveOnCall(ownerId: string, input: z.infer<typeof householdCalendarOnCallSave>) {
+      const id = input.onCallCalendarId;
+      const revision = randomUUID();
+      if (id === null) {
+        if (
+          !input.revision ||
+          !(await repository.clearOnCall?.(ownerId, input.connectionId, input.revision, revision))
+        )
+          throw new HouseholdCalendarConflict();
+      } else {
+        if (!onCallEnabled) throw new HouseholdCalendarConflict();
+        const current = await open(ownerId, input, false, true);
+        const source = current.roster.calendars.find((entry) => entry.id === id);
+        const choices = current.household?.choices ?? [];
+        const saved = choices.find((choice) => choice.id === id);
+        if (
+          !current.roster.complete ||
+          !source ||
+          !canSelectOnCall(source, current.accountEmail) ||
+          (saved && saved.purpose !== 'ignore' && !isOnCallCalendarPurpose(saved.purpose)) ||
+          choices.some((choice) => isOnCallCalendarPurpose(choice.purpose) && choice.id !== id)
+        )
+          throw new HouseholdCalendarConflict();
+        await current.assertCurrent();
+        if (
+          !(await repository.saveHousehold(
+            ownerId,
+            input.connectionId,
+            input.revision,
+            {
+              ...current.household,
+              choicesConfigured: true,
+              revision,
+              choices: [
+                ...choices.filter((choice) => choice.id !== id),
+                { id, purpose: 'on_call' },
+              ],
+            },
+            true,
+          ))
+        )
+          throw new HouseholdCalendarConflict();
+      }
+      const verified = await readState(ownerId, true);
+      if (
+        verified?.ownerId !== ownerId ||
+        verified.connection?.id !== input.connectionId ||
+        verified.household?.revision !== revision
+      )
+        throw new HouseholdCalendarConflict();
+      return { revision };
+    },
+    readOnCall: createGoogleOnCallReader(repository, makeProvider, onCallEnabled),
     async save(
       ownerId: string,
       input: z.infer<typeof householdCalendarSave>,
       supportsExtended = false,
       supportsBindings = false,
       supportsDriver = false,
+      supportsOnCall = false,
     ) {
       const current = await open(ownerId, input, false, supportsBindings);
       if (!current.roster.complete) throw new Error('Household calendar roster incomplete');
       if (
         current.household?.choices.some(
-          ({ purpose }) => !supportedPurpose(purpose, supportsExtended),
+          ({ purpose }) => !supportedPurpose(purpose, supportsExtended, supportsOnCall),
         )
       )
         throw new HouseholdCalendarConflict();
@@ -403,6 +657,17 @@ export function createGoogleHouseholdCalendarService(
       );
       for (const choice of input.choices) {
         const calendar = rosterById.get(choice.id);
+        const wasOnCall = isOnCallCalendarPurpose(prior.get(choice.id)?.purpose ?? '');
+        if (isOnCallCalendarPurpose(choice.purpose) || wasOnCall) {
+          if (
+            !supportsOnCall ||
+            !wasOnCall ||
+            choice.purpose !== 'on_call' ||
+            Object.keys(choice).length !== 2
+          )
+            throw new HouseholdCalendarConflict();
+          continue;
+        }
         if (
           choice.usualDriver !== undefined &&
           (!supportsDriver ||
@@ -469,10 +734,15 @@ export function createGoogleHouseholdCalendarService(
         current.household?.choices.filter(({ id, purpose }) => {
           if (submitted.has(id)) return false;
           const calendar = rosterById.get(id);
-          return !calendar || !eligible(purpose, calendar, current.accountEmail, supportsExtended);
+          return (
+            isOnCallCalendarPurpose(purpose) ||
+            !calendar ||
+            !eligible(purpose, calendar, current.accountEmail, supportsExtended)
+          );
         }) ?? [];
       const choices = input.choices.map((choice) => {
         const saved = prior.get(choice.id);
+        if (saved && isOnCallCalendarPurpose(saved.purpose)) return saved;
         if (saved?.purpose !== choice.purpose) return choice;
         const merged = { ...saved, ...choice };
         const changedAttribution = (
@@ -517,6 +787,8 @@ export function createGoogleHouseholdCalendarService(
         supportsExtended && extendedPurposesEnabled,
         contacts,
         supportsDriver,
+        supportsOnCall,
+        onCallEnabled,
       );
     },
     async clearBindings(
@@ -637,6 +909,37 @@ export function createGoogleHouseholdCalendarService(
         events: [...events.values()].sort((a, b) => a.start.localeCompare(b.start)),
       } as const;
     },
+    /** Current owner-approved Work windows. The provider only receives exact, verified-owned IDs. */
+    async workBusy(
+      ownerId: string,
+      expected: { connectionId: string; revision: string },
+      window: PreviewWindow,
+    ) {
+      const current = await open(ownerId, expected, false, true);
+      const ids = new Set(
+        current.household?.choices
+          .filter(({ purpose }) => purpose === 'work_free_busy')
+          .map(({ id }) => id),
+      );
+      const sources = current.roster.calendars.filter(
+        (source) =>
+          ids.has(source.id) &&
+          canShowDetails(source, current.accountEmail) &&
+          (!source.dataOwner ||
+            source.dataOwner.toLowerCase() === current.accountEmail.toLowerCase()),
+      );
+      if (
+        !current.roster.complete ||
+        !ids.size ||
+        sources.length !== ids.size ||
+        new Set(sources.map(({ id }) => id)).size !== ids.size
+      )
+        throw new HouseholdCalendarConflict();
+      const busy = await current.provider.busy(sources, window);
+      await current.assertCurrent();
+      if (!busy.complete) throw new HouseholdCalendarConflict();
+      return busy.rows.map(({ start, end }) => ({ start, end }));
+    },
     /** Owner-selected Calendar coverage for a civil day, with no account fallback. */
     async selectedDay(
       ownerId: string,
@@ -697,6 +1000,7 @@ export function createGoogleHouseholdCalendarService(
       supportsExtended = false,
       supportsBindings = false,
       supportsDriver = false,
+      supportsOnCall = false,
     ) {
       const current = await open(ownerId, input, false, supportsBindings);
       if (!current.roster.complete) return { complete: false, rows: [] };
@@ -770,7 +1074,10 @@ export function createGoogleHouseholdCalendarService(
       const complete =
         results.every((result) => result.complete) &&
         (current.household?.choices.every(
-          ({ id, purpose }) => purpose === 'ignore' || included.has(id),
+          ({ id, purpose }) =>
+            purpose === 'ignore' ||
+            (supportsOnCall && isOnCallCalendarPurpose(purpose)) ||
+            included.has(id),
         ) ??
           true);
       const ordered = results

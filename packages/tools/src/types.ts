@@ -25,6 +25,7 @@ export interface ToolContext {
     revision: string;
     current: () => Promise<{ to: string; body: string } | null>;
   };
+  invitationRsvp?: import('@assistant/persistence').InvitationRsvpSendBinding;
   taskId: string;
   /** Server-derived creation key for one accepted, saved birthday proposal. */
   acceptedBirthdayGiftPlan?: string;

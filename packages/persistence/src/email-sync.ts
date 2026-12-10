@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import type { C2MailAdmission } from './c2-mail-notice.js';
 import type { AppendMessageInput } from './contracts.js';
 import type {
   EmailReplyScanPage,
@@ -6,6 +7,8 @@ import type {
   SentReplySettlement,
 } from './email-reply-commitment.js';
 import type { InvitationAdmission } from './invitation-email.js';
+import type { InvitationEmailReplyAnchor } from './invitation-reminder.js';
+import type { InvitationRsvpScope } from './invitation-rsvp.js';
 import type { InvitationResponseCheckpoint, InvitationSignal } from './invitation-signal.js';
 import type {
   PulseMailResolutionReceipt,
@@ -461,8 +464,10 @@ export interface EmailAdmissionCommitInput {
   source: EmailAdmissionSource;
   finalizedIngest: NewEmailIngest;
   schoolDeadline?: SchoolDeadlineAdmission;
+  extendedMailSignals?: { notice?: C2MailAdmission };
   giftArrivalOwnerEmail?: string;
   invitation?: InvitationAdmission;
+  recordVehicleService?: boolean;
   trackReplyRequest?: true;
   observers: readonly EmailObserverIdentity[];
   expectedPrivacyGeneration: string | null;
@@ -524,6 +529,14 @@ export interface EmailSyncRepository {
 
   /** Privacy-erasure generation captured before provider-backed source reads. */
   privacyObservationFence?(agentId: string): Promise<string | null>;
+  /** Confirm the owner-scoped receipt for a reminder on the exact saved message. */
+  readInvitationRsvpDelivery?(
+    agentId: string,
+    scope: InvitationRsvpScope,
+  ): Promise<
+    | (InvitationEmailReplyAnchor & { channel: 'email' | 'provider'; providerRsvpURL?: string })
+    | null
+  >;
   /** Find a unique current admitted invitation for the exact owner thread. */
   currentInvitation?(
     agentId: string,
@@ -531,6 +544,8 @@ export interface EmailSyncRepository {
   ): Promise<{
     invitation: InvitationSignal;
     providerMessageId: string;
+    emailReplySubject?: string;
+    providerRsvpURL?: string;
     privacyGeneration: string | null;
   } | null>;
   /** Recheck owner, revision and consent under the same fence as ordinary admission. */

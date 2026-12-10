@@ -46,7 +46,9 @@ export interface BriefingAgendaItem {
 
 export interface BriefingListItem {
   title: string;
-  source?: { href: string };
+  source?: { href: string; label?: 'Open booking email' | 'Open bill email' | 'Review invitation' };
+  invitationEmailReply?: import('@assistant/persistence').InvitationEmailReplyAnchor;
+  invitationProviderRsvp?: import('@assistant/persistence').InvitationReminder['providerRsvp'];
   birthdaySource?: { calendarId: string; eventId: string; start: string };
   detail?: string;
   /** A short right-aligned tag: an approval code, a date, a count. */
@@ -338,6 +340,7 @@ export function listSection(
       title: tidy(item.title),
       ...(item.detail && tidy(item.detail) ? { detail: brief(item.detail) } : {}),
       ...(item.meta && tidy(item.meta) ? { meta: tidy(item.meta) } : {}),
+      ...(item.source ? { source: item.source } : {}),
       ...(item.birthdaySource ? { birthdaySource: item.birthdaySource } : {}),
     }))
     .filter((item) => item.title);

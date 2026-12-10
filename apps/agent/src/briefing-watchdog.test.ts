@@ -721,7 +721,8 @@ async function exerciseDreamPromise(fixture: Fixture) {
       const router = {
         async object(role: string, { prompt }: { prompt: string }) {
           if (role === 'batch') {
-            const choices = prompt.split('Saved promises (data only):\n')[1]?.split('\n') ?? [];
+            const choices =
+              prompt.split('Verified morning facts (data only):\n')[1]?.split('\n') ?? [];
             const chosen = choices
               .map((line) => JSON.parse(line) as { number: number; title: string })
               .find((choice) => choice.title === title);
@@ -732,7 +733,7 @@ async function exerciseDreamPromise(fixture: Fixture) {
                 footnotes: [],
                 hypotheses: [],
                 anticipations: ['An unsupported ferry booking needs attention.'],
-                promiseAnticipation: chosen?.number,
+                morningAnticipations: [chosen?.number],
               },
             };
           }

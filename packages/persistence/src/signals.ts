@@ -2,6 +2,13 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { admittedBillEmailEvidence } from './bill-email-evidence.js';
 import {
+  type C2MailNotice,
+  c2MailNoticeFields,
+  c2MailNoticeId,
+  isC2MailNoticeKind,
+  validC2MailNotice,
+} from './c2-mail-notice.js';
+import {
   type GiftArrivalSignal,
   giftArrivalFields,
   giftArrivalSignalId,
@@ -22,7 +29,7 @@ import {
 } from './owner-occasion-signal.js';
 import type { Records } from './records.js';
 import { extractRenewalEvidence, renewalEvidenceFields } from './renewal-email.js';
-import { extractDeliveryEmailEvidence } from './rescheduled-delivery.js';
+import { extractDeliveryEmailEvidence, validDeliveryWindow } from './rescheduled-delivery.js';
 import type { SchoolDeadlineCandidate } from './school-deadline-reminder.js';
 import {
   type SchoolDeadlineSignal,
@@ -30,6 +37,7 @@ import {
   schoolDeadlineId,
   validSchoolDeadline,
 } from './school-form-deadline.js';
+import { vehicleServiceFields, vehicleServiceSignalId } from './vehicle-service.js';
 
 export type SignalFields = {
   version: 1;
@@ -56,6 +64,7 @@ export type DeliverySignal = SignalFields & {
   deliveryDate: string;
   carrier: string | null;
   signatureRequired: boolean | null;
+  window?: { startsAt: string; endsAt: string; evidence: string };
   replaces: string | null;
 };
 
@@ -74,13 +83,16 @@ export type RenewalSignal = SignalFields & z.infer<z.ZodObject<typeof renewalSig
 
 export type Signal =
   | BillSignal
+  | C2MailNotice
   | DeliverySignal
   | GiftArrivalSignal
   | InvitationSignal
   | RenewalSignal
   | SchoolDeadlineSignal
   | LegacySchoolDeadlineSignal
-  | OwnerOccasionSignal;
+  | OwnerOccasionSignal
+  | VehicleServiceSignal;
+export type VehicleServiceSignal = SignalFields & z.infer<z.ZodObject<typeof vehicleServiceFields>>;
 
 const signalId = z.string().regex(/^[a-f0-9]{64}$/);
 const signalInstant = z.string().datetime({ precision: 3 });
@@ -112,8 +124,17 @@ const storedSignal = z.discriminatedUnion('kind', [
     deliveryDate: z.iso.date(),
     carrier: z.string().min(1).max(80).nullable(),
     signatureRequired: z.boolean().nullable(),
+    window: z
+      .object({
+        startsAt: z.iso.datetime({ offset: true }),
+        endsAt: z.iso.datetime({ offset: true }),
+        evidence: z.string().min(1).max(275),
+      })
+      .strict()
+      .optional(),
     replaces: signalId.nullable(),
   }),
+  signalFields.extend(c2MailNoticeFields),
   signalFields.extend(giftArrivalFields),
   signalFields.extend(invitationSignalFields),
   signalFields.extend(renewalSignalFields),
@@ -124,29 +145,35 @@ const storedSignal = z.discriminatedUnion('kind', [
     ingestId: z.string().min(1),
   }),
   ownerOccasionSignal,
+  signalFields.extend(vehicleServiceFields),
 ]);
 
 export function parseSignal(value: unknown): Signal {
   const signal = storedSignal.parse(value);
   const expectedId =
-    signal.kind === 'occasion'
-      ? signal.id
-      : signal.kind === 'gift-arrival'
-        ? giftArrivalSignalId(signal)
-        : signal.kind === 'invitation'
-          ? invitationSignalId(signal)
-          : signal.kind === 'school-form-deadline'
-            ? schoolDeadlineId(signal)
-            : signal.kind === 'legacy-school-form-deadline'
-              ? legacySchoolDeadlineId(signal)
-              : signal.kind === 'delivery'
-                ? deliverySignalId(signal)
-                : signal.kind === 'renewal'
-                  ? renewalSignalId(signal)
-                  : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
+    'noticeIdentity' in signal
+      ? c2MailNoticeId(signal)
+      : signal.kind === 'vehicle-service'
+        ? vehicleServiceSignalId(signal.agentId, signal.sourceRefs[0].id)
+        : signal.kind === 'occasion'
+          ? signal.id
+          : signal.kind === 'gift-arrival'
+            ? giftArrivalSignalId(signal)
+            : signal.kind === 'invitation'
+              ? invitationSignalId(signal)
+              : signal.kind === 'school-form-deadline'
+                ? schoolDeadlineId(signal)
+                : signal.kind === 'legacy-school-form-deadline'
+                  ? legacySchoolDeadlineId(signal)
+                  : signal.kind === 'delivery'
+                    ? deliverySignalId(signal)
+                    : signal.kind === 'renewal'
+                      ? renewalSignalId(signal)
+                      : signalHash([signal.agentId, signal.kind, signal.billIdentity]);
   if (
     signal.id !== expectedId ||
     (signal.kind === 'occasion' && !validOwnerOccasionSignal(signal)) ||
+    (isC2MailNoticeKind(signal.kind) && 'noticeIdentity' in signal && !validC2MailNotice(signal)) ||
     JSON.stringify(signal.subjectPersonIds) !==
       JSON.stringify([...new Set(signal.subjectPersonIds)].sort()) ||
     (signal.validTo === null) !== (signal.supersededBy === null) ||
@@ -161,8 +188,11 @@ export function parseSignal(value: unknown): Signal {
         signal.validTo !== null ||
         signal.subjectPersonIds.length !== 1 ||
         signal.subjectPersonIds[0] !== signal.agentId)) ||
+    (signal.kind === 'vehicle-service' &&
+      (signal.validTo !== null || signal.at !== signal.validFrom)) ||
     (signal.kind === 'delivery' &&
       (signal.at !== deliveryDayKey(signal.deliveryDate) ||
+        (signal.window !== undefined && !validDeliveryWindow(signal.deliveryDate, signal.window)) ||
         signal.previousDeliveryDate === signal.deliveryDate ||
         (signal.replaces !== null && signal.previousDeliveryDate === null)))
   )
@@ -404,6 +434,7 @@ export function prepareDeliverySignal(
     shipmentIdentity: deliveryShipmentIdentity(agentId, fromEmail, evidence.shipmentReference),
     carrier: evidence.carrier,
     signatureRequired: evidence.signatureRequired,
+    ...(evidence.window ? { window: evidence.window } : {}),
     previousDeliveryDate: evidence.previousDeliveryDate,
     deliveryDate: evidence.iso,
     at: deliveryDayKey(evidence.iso),

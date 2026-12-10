@@ -36,7 +36,7 @@ import {
   syncMailboxWithDistributedLock,
 } from './email-sync.js';
 import { googleMeta } from './meta.js';
-import { emailObserverWorkerEnabled, gmailSyncEnabled } from './runtime.js';
+import { emailIngestForwarded, emailObserverWorkerEnabled, gmailSyncEnabled } from './runtime.js';
 
 /** Mail state and the owner's voice, from the persistence bundle of either driver. */
 function emailPersistence(persistence: ExecutionPersistence) {
@@ -317,6 +317,7 @@ export const googleModule = defineModule<GoogleClient>({
       botName: config.ASSISTANT_NAME,
       workspace,
       prepareOutbound,
+      invitationRsvpEnabled: () => gmailSyncEnabled(config) && !emailIngestForwarded(config),
       invitationResponse: (input) =>
         checkCurrentInvitationResponse({ config, persistence, googleClient: client }, input),
     });

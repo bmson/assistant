@@ -85,8 +85,10 @@ import type { CardFormDraft, CardFormIdentity } from './card-form-operations';
 import { requestCardPolling } from './card-refresh-events';
 import { CardRefreshReceiptStorageError, submitCardRefresh } from './card-refresh-operations';
 import { CardSteps, cardStepsOf } from './card-steps';
+import { CommitmentCardAction } from './commitment-card-action';
 import { DeliveryNotice } from './delivery-notice';
 import { type CardRefreshAttempt, cardIsRefreshing } from './generated-card-state';
+import { InvitationRsvp } from './invitation-rsvp';
 import { NewsStoryFeedback } from './news-story-feedback';
 import { PulseCardRating } from './pulse-card-rating';
 import { PulseMailActions } from './pulse-mail-actions';
@@ -655,17 +657,33 @@ function BriefingWeather({ section }: { section: Raw }) {
   );
 }
 
-function sourceMessageLink(value: unknown) {
+function sourceMailLabel(value: unknown): string {
+  return value === 'Open bill email' ||
+    value === 'Open booking email' ||
+    value === 'Review invitation'
+    ? value
+    : 'Open source message';
+}
+
+function sourceMessageLink(value: unknown, label = 'Open source message') {
   const href = str(rec(value)?.href);
   if (!/^https:\/\/mail\.google\.com\/mail\/u\/0\/#all\/[\w%-]+$/.test(href)) return null;
   return (
     <a className="block text-xs text-muted underline" href={href} target="_blank" rel="noreferrer">
-      Open source message
+      {label}
     </a>
   );
 }
 
-function BriefingList({ section }: { section: Raw }) {
+function BriefingList({
+  section,
+  conversationId,
+  messageId,
+}: {
+  section: Raw;
+  conversationId?: string;
+  messageId?: string;
+}) {
   return (
     <div>
       <BriefingHeading>{str(section.title)}</BriefingHeading>
@@ -684,7 +702,20 @@ function BriefingList({ section }: { section: Raw }) {
                     {str(item.detail)}
                   </span>
                 ) : null}
-                {sourceMessageLink(item.source)}
+                {sourceMessageLink(item.source, sourceMailLabel(rec(item.source)?.label))}
+                {conversationId &&
+                messageId &&
+                /^[a-f0-9]{64}$/.test(
+                  str(rec(item.invitationEmailReply ?? item.invitationProviderRsvp)?.signalId),
+                ) ? (
+                  <InvitationRsvp
+                    conversationId={conversationId}
+                    messageId={messageId}
+                    signalId={str(
+                      rec(item.invitationEmailReply ?? item.invitationProviderRsvp)?.signalId,
+                    )}
+                  />
+                ) : null}
               </span>
               {str(item.meta) ? (
                 <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted">
@@ -886,9 +917,13 @@ function SharedCalendarDisclosure({ path, timeZone }: { path: string; timeZone: 
         message:
           visibility === 'off'
             ? 'Sharing is off.'
-            : rows.length
-              ? ''
-              : 'No shared times in this window.',
+            : payload?.comparison === 'work'
+              ? rows.length
+                ? 'Work and the shared calendar both show busy. Confirm whether you need coverage for these times.'
+                : 'No overlapping Work and shared busy times were found.'
+              : rows.length
+                ? ''
+                : 'No shared times in this window.',
         rows,
       });
     } catch {
@@ -987,7 +1022,14 @@ function BriefingCard({
             case 'weather':
               return <BriefingWeather key={key} section={section} />;
             default:
-              return <BriefingList key={key} section={section} />;
+              return (
+                <BriefingList
+                  key={key}
+                  section={section}
+                  conversationId={conversationId}
+                  messageId={messageId}
+                />
+              );
           }
         })}
       </div>
@@ -1481,6 +1523,9 @@ function ProactiveAlertCard({
           />
         </div>
       ) : null}
+      {messageId && str(data.id).startsWith('bill-due:')
+        ? sourceMessageLink({ href: data.billSourceURL }, 'Open bill email')
+        : null}
       {conversationId &&
       messageId &&
       data.pulseRatingAvailable === true &&
@@ -3249,6 +3294,20 @@ function ResponseCardView({
         />
       );
       const id = str(data.id);
+      if (conversationId && messageId && rec(data.commitmentAction)) {
+        return (
+          <>
+            {alert}
+            <CommitmentCardAction
+              key={JSON.stringify([conversationId, messageId, id])}
+              conversationId={conversationId}
+              messageId={messageId}
+              cardId={id}
+              timeZone={timeZone}
+            />
+          </>
+        );
+      }
       return conversationId && messageId && id.startsWith('delivery-today:gmail:') ? (
         <DeliveryNotice
           key={JSON.stringify([conversationId, messageId, id])}

@@ -79,7 +79,7 @@ export function normalizeWatchTopic(text: string): string {
 
 export function namedWatchCancellation(text: string): string | null {
   return (
-    /^\s*(?:(?:can|could|would) you\s+)?(?:please\s+)?cancel\s+(?:the\s+|my\s+)?(.+?)\s+(?:inbox\s+)?watch[.!?]?\s*$/i
+    /^\s*(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:cancel|delete)\s+(?:the\s+|my\s+)?(.+?)\s+(?:inbox\s+)?watch[.!?]?\s*$/i
       .exec(text)?.[1]
       ?.trim() ?? null
   );

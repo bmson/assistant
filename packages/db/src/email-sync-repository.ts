@@ -25,6 +25,7 @@ import {
   emailBookingKey,
   emailBookingObservationIsNewer,
   emailBookingOccurrenceId,
+  emailIngestReadable,
   emailObserverBudgetId,
   emailObserverDeliveryKey,
   emailObserverSourceId,
@@ -33,7 +34,10 @@ import {
   emailReplyScanAfter,
   emailReplyScanCheckpoint,
   encodeEmailReplyScanAfter,
+  invitationExplicitlyRequestsEmailReply,
+  invitationProviderRsvpURL,
   invitationProviderSource,
+  invitationReminderReceiptId,
   isConfirmedOpenEmailObligation,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
@@ -42,10 +46,12 @@ import {
   openEmailReplyCommitment,
   parseSignal,
   planAppointmentCommitment,
+  planC2MailNotice,
   planDeliveryAdmission,
   planInvitationAdmission,
   planInvitationResponse,
   planSchoolDeadlineAdmission,
+  prepareC2MailNotice,
   prepareDeliverySignal,
   prepareGiftArrivalEvidence,
   prepareInvitationObservation,
@@ -55,8 +61,10 @@ import {
   readEmailReplyBinding,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
+  savedInvitationRsvpAnchor,
   savedPulseMailResolution,
   sentReplyResolution,
+  vehicleServiceFromMail,
 } from '@assistant/persistence';
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, not, or, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
@@ -69,6 +77,7 @@ import {
 import {
   agents,
   channelBindings,
+  commitmentDigestMentions,
   commitments,
   contacts,
   conversations,
@@ -214,6 +223,38 @@ export function createPostgresEmailSyncRepository(
     ): Promise<EmailObligationRecord[]>;
   } = {
     kind: 'email-sync-repository',
+    async readInvitationRsvpDelivery(agentId, scope) {
+      if (scope.messageId.startsWith('briefing:') || (ownerAgentId && ownerAgentId !== agentId))
+        return null;
+      const [message] = await db
+        .select({ parts: messages.parts })
+        .from(messages)
+        .innerJoin(conversations, eq(messages.conversationId, conversations.id))
+        .where(
+          and(
+            eq(messages.id, scope.messageId),
+            eq(messages.conversationId, scope.conversationId),
+            eq(messages.role, 'assistant'),
+            eq(messages.origin, 'assistant'),
+            isNull(messages.hiddenAt),
+            eq(conversations.agentId, agentId),
+          ),
+        );
+      const anchor = savedInvitationRsvpAnchor(message?.parts, scope.signalId);
+      if (!anchor) return null;
+      const [receipt] = await db
+        .select({ id: commitmentDigestMentions.id })
+        .from(commitmentDigestMentions)
+        .where(
+          and(
+            eq(commitmentDigestMentions.id, invitationReminderReceiptId(agentId, anchor.momentKey)),
+            eq(commitmentDigestMentions.agentId, agentId),
+            eq(commitmentDigestMentions.messageId, scope.messageId),
+            eq(commitmentDigestMentions.momentKey, anchor.momentKey),
+          ),
+        );
+      return receipt ? anchor : null;
+    },
     async currentInvitation(agentId, threadId) {
       if (ownerAgentId && ownerAgentId !== agentId) return null;
       return db.transaction(async (tx) => {
@@ -230,11 +271,35 @@ export function createPostgresEmailSyncRepository(
             ),
           )
           .limit(2);
-        const providerMessageId = invitationProviderSource(
-          invitation,
-          rows.length === 1 ? rows[0] : undefined,
+        const source = rows.length === 1 ? rows[0] : undefined;
+        const providerMessageId = invitationProviderSource(invitation, source);
+        if (!source || !providerMessageId) return null;
+        const readback = { invitation, privacyGeneration, providerMessageId };
+        if (source.admittedSourceKind !== 'message' || !emailIngestReadable(source))
+          return readback;
+        const [message] = await tx
+          .select({ text: messages.text })
+          .from(messages)
+          .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+          .where(
+            and(
+              eq(conversations.agentId, agentId),
+              eq(messages.id, invitation.sourceRefs[0].id),
+              eq(messages.channelMessageId, source.channelMessageId),
+              isNull(messages.hiddenAt),
+            ),
+          );
+        if (!message) return readback;
+        if (
+          source.subject &&
+          invitationExplicitlyRequestsEmailReply(message.text, source.emailContentProvenance)
+        )
+          return { ...readback, emailReplySubject: source.subject };
+        const providerRsvpURL = invitationProviderRsvpURL(
+          message.text,
+          source.emailContentProvenance,
         );
-        return providerMessageId ? { invitation, privacyGeneration, providerMessageId } : null;
+        return providerRsvpURL ? { ...readback, providerRsvpURL } : readback;
       });
     },
     async checkpointInvitationResponse(input) {
@@ -2752,7 +2817,7 @@ export function createPostgresEmailSyncRepository(
           }
         }
         const delivery = prepareDeliverySignal(ingest, sourceText, sourceId);
-        if (delivery) {
+        if (delivery && (input.extendedMailSignals || !delivery.window)) {
           const history = await txDb
             .select({ record: signals.record })
             .from(signals)
@@ -2834,6 +2899,36 @@ export function createPostgresEmailSyncRepository(
           const gift = contact && bindGiftArrivalContact(giftEvidence, contact.id);
           if (gift) await txDb.insert(signals).values({ ...gift, record: gift });
         }
+        const c2Notice = prepareC2MailNotice(
+          signalSource,
+          sourceText,
+          sourceId,
+          input.extendedMailSignals?.notice,
+        );
+        if (c2Notice) {
+          const rows = await txDb
+            .select({ record: signals.record })
+            .from(signals)
+            .where(
+              and(
+                eq(signals.agentId, input.agentId),
+                eq(signals.kind, c2Notice.kind),
+                sql`${signals.record}->>'noticeIdentity' = ${c2Notice.noticeIdentity}`,
+              ),
+            );
+          const history = rows
+            .map(({ record }) => parseSignal(record))
+            .filter((signal) => 'noticeIdentity' in signal);
+          const change = planC2MailNotice(c2Notice, history);
+          if (change) {
+            await txDb.insert(signals).values({ ...change.next, record: change.next });
+            if (change.close)
+              await txDb
+                .update(signals)
+                .set({ record: change.close })
+                .where(and(eq(signals.agentId, input.agentId), eq(signals.id, change.close.id)));
+          }
+        }
         const renewal =
           sourceKind === 'message'
             ? prepareRenewalSignal(signalSource, sourceText, sourceId)
@@ -2841,6 +2936,11 @@ export function createPostgresEmailSyncRepository(
         if (renewal) {
           await txDb.insert(signals).values({ ...renewal, record: renewal });
         }
+        const service =
+          input.recordVehicleService && sourceKind === 'message'
+            ? vehicleServiceFromMail(ingest, sourceText, sourceId)
+            : null;
+        if (service) await txDb.insert(signals).values({ ...service, record: service });
         const appointment = appointmentCommitmentObservation(
           ingest,
           input,
@@ -2950,6 +3050,17 @@ export function createPostgresEmailSyncRepository(
           .set({
             conversationId: sourceKind === 'message' ? input.source.message.conversationId : null,
             messagePersisted: sourceKind === 'message',
+            ...(ingest.category === 'security'
+              ? {
+                  category: input.finalizedIngest.category,
+                  importance: input.finalizedIngest.importance,
+                  actionable: input.finalizedIngest.actionable,
+                  reason: input.finalizedIngest.reason,
+                  cardCandidate: input.finalizedIngest.cardCandidate,
+                  nextStep: input.finalizedIngest.nextStep,
+                  securityEvidence: input.finalizedIngest.securityEvidence,
+                }
+              : {}),
             dates: [
               ...(Array.isArray(ingest.dates) ? ingest.dates : []),
               ...admittedSchoolDeadlineDate(schoolChange?.next),

@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto';
 import type { Config } from '@assistant/config';
+import { householdCalendarProtectionEnabled } from '@assistant/config/google-calendar';
 import {
   getGoogleCalendarAccessToken,
   googleCalendarOAuthConfig,
@@ -168,7 +169,13 @@ export function selectedHouseholdAgendaReader(
     const agenda = await listEventsInWindow(
       personal.client,
       { timeMin, timeMax, maxResults: 50, ...(scope === 'school' ? { calendarIds } : {}) },
-      { ownerEmail: personal.email, agentId, household: personal.household, calendarIds },
+      {
+        ownerEmail: personal.email,
+        agentId,
+        household: personal.household,
+        calendarIds,
+        verifiedOwnedOnly: householdCalendarProtectionEnabled(config),
+      },
     );
     await personal.assertCalendarSettingsCurrent();
     return agenda;

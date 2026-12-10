@@ -11,7 +11,9 @@ import {
   findCardForm,
   googleCalendarConnectionAfterMigration,
   householdAttributionAfterRestore,
+  householdCalendarChoicesAfterRestore,
   householdHandoffAfterTransfer,
+  isC2MailNoticeKind,
   type MigrationBundle,
   type MigrationRecord,
   type MigrationTarget,
@@ -473,6 +475,9 @@ function materialize(
   if (record.table === 'mcp_connections') delete data.oauthState;
   if (record.table === 'google_household_attribution') {
     data.settings = householdAttributionAfterRestore(data.settings, String(data.agentId));
+  }
+  if (record.table === 'google_household_calendar_choices') {
+    data.settings = householdCalendarChoicesAfterRestore(data.settings) ?? data.settings;
   }
   if (record.table === 'google_calendar_connections') {
     data.state = googleCalendarConnectionAfterMigration(data.state, String(data.agentId));
@@ -990,6 +995,7 @@ export async function importWorkspaceBundle(
     failAfterBatches?: number;
     /** Set only for a destination with qualified v2 serving and rollback readers. */
     allowSignalV2Writes?: boolean;
+    allowExtendedMailSignals?: boolean;
   },
 ): Promise<WorkspaceImportResult> {
   bundle = captureBundleEmbeddingSpace(bundle);
@@ -1082,6 +1088,16 @@ export async function importWorkspaceBundle(
     records.some((record) => record.table === 'signals' && record.data.kind === 'occasion')
   )
     throw new Error('Signal v2 writes are disabled');
+  if (
+    mode === 'write' &&
+    options.allowExtendedMailSignals !== true &&
+    records.some((record) => {
+      if (record.table !== 'signals') return false;
+      const signal = portableSignal(record);
+      return isC2MailNoticeKind(signal.kind) || (signal.kind === 'delivery' && !!signal.window);
+    })
+  )
+    throw new Error('Extended mail signal writes require compatible readers');
   if (store.installationId !== options.target.installationId)
     throw new Error('Firestore installation identity does not match migration target');
   if (store.projectId && store.projectId !== options.target.projectId)
