@@ -72,7 +72,7 @@ const emulator = /^(127\.0\.0\.1|localhost):\d+$/.test(process.env.FIRESTORE_EMU
 for (const driver of ['postgres', 'firestore'] as const) {
   it.skipIf(driver === 'firestore' && !emulator)(
     `runs signed-in News Settings and scheduled briefing in ${driver}`,
-    async () => {
+    async ({ onTestFinished }) => {
       vi.resetModules();
       // Refresh both the declaration and its module identities for each driver.
       vi.doMock(import('../../../../assistant.config.js'), async (importOriginal) => {
@@ -120,6 +120,16 @@ for (const driver of ['postgres', 'firestore'] as const) {
         POSTGRES_SOURCE_WRITES_FENCED: 'false',
       }))
         vi.stubEnv(key, value);
+      if (driver === 'postgres') {
+        const { createIsolatedTestDatabase } = await import(
+          '../../../../scripts/isolated-test-database.fixture.js'
+        );
+        const isolated = await createIsolatedTestDatabase();
+        onTestFinished(() => isolated.close());
+        vi.stubEnv('DATABASE_URL', isolated.databaseUrl);
+        vi.stubEnv('TEST_DATABASE_URL', isolated.databaseUrl);
+        vi.stubEnv('ASSISTANT_TEST_TARGET_TOKEN', isolated.token);
+      }
       const { resetConfigForTest } = await import('@assistant/config');
       resetConfigForTest();
       const now = new Date();
