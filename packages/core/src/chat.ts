@@ -1495,6 +1495,7 @@ export async function postOwnerNoticeWithDecisionFence(
       });
     const message = await persistMessage(txDb, {
       conversationId,
+      ...(input.deduplicateBriefing ? { createdAt: writeAt } : {}),
       ...(input.taskId ? { taskId: input.taskId } : {}),
       ...(eveningKey
         ? { channelMessageId: eveningKey }

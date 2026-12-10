@@ -249,6 +249,7 @@ export interface BriefingCalendarWindow {
 export type BriefingCalendarReader = (window: {
   timeMin: Date;
   timeMax: Date;
+  calendarIds?: string[];
   /** The owning agent scopes any locally shared phone calendars. */
   agentId?: string;
 }) => Promise<BriefingCalendarWindow>;
@@ -1639,11 +1640,45 @@ async function composeBriefing(
       ...dueReminders.filter(({ stage }) => stage !== 'prepare'),
       ...dueReminders.filter(({ stage }) => stage === 'prepare'),
     ].slice(0, 6);
+    const calendarBirthdayItems = (window: BriefingCalendarWindow | null | undefined) =>
+      morningStack && window?.complete
+        ? window.events
+            .flatMap((event) => {
+              const title = collapseWhitespace(event.summary);
+              if (
+                !event.allDay ||
+                event.status !== 'confirmed' ||
+                !event.calendarId ||
+                !event.eventId ||
+                event.start !== intendedDate ||
+                !/^.{1,120}['’]s birthday$/iu.test(title) ||
+                dueReminders.some(
+                  ({ contactName }) =>
+                    title.replace(/’/gu, "'").toLowerCase() ===
+                    `${contactName}'s birthday`.toLowerCase(),
+                )
+              )
+                return [];
+              return [
+                {
+                  title,
+                  detail: 'Call them to wish them a happy birthday if you’d like.',
+                  birthdaySource: {
+                    calendarId: event.calendarId,
+                    eventId: event.eventId,
+                    start: event.start,
+                  },
+                },
+              ];
+            })
+            .slice(0, 1)
+        : [];
+    let calendarBirthdays = calendarBirthdayItems(calendar);
     const reminderOccasionIds = new Set(reminders.map((source) => source.occasionId));
-    const occasionItems = (includePreparation = true) =>
+    const occasionItems = (includeBirthdayReminders = true) =>
       [
         ...reminders
-          .filter(({ stage }) => includePreparation || stage !== 'prepare')
+          .filter(() => includeBirthdayReminders)
           .map((source) => {
             const name = truncateAtBoundary(collapseWhitespace(source.contactName), 120);
             if (source.stage === 'prepare')
@@ -1664,10 +1699,16 @@ async function composeBriefing(
                 }
               : { title: `${name}’s birthday`, detail: 'Wish them a happy birthday today.' };
           }),
+        ...(includeBirthdayReminders ? calendarBirthdays : []),
         ...life.occasions,
       ].slice(0, 6);
     let life = briefingLifeContext(
-      { ...inputs, occasions: inputs.occasions?.filter((row) => !reminderOccasionIds.has(row.id)) },
+      {
+        ...inputs,
+        occasions: inputs.occasions?.filter(
+          (row) => !reminderOccasionIds.has(row.id) && (!morningStack || row.kind !== 'birthday'),
+        ),
+      },
       now,
       agent.timezone,
     );
@@ -1826,10 +1867,16 @@ async function composeBriefing(
     const ownerEmail = loadConfig().OWNER_EMAIL;
     const salient: EventSalience[] = (
       calendar
-        ? salientEvents(calendar.events, {
-            timeZone: agent.timezone,
-            selfEmails: [ownerEmail, agent.email],
-          }).filter((scored) => {
+        ? salientEvents(
+            calendar.events.filter(
+              (event) =>
+                !(morningStack && event.allDay && /['’]s birthday$/iu.test(event.summary.trim())),
+            ),
+            {
+              timeZone: agent.timezone,
+              selfEmails: [ownerEmail, agent.email],
+            },
+          ).filter((scored) => {
             if (!isFlightLikeCalendarEvent(scored.event)) return true;
             // Flight times may lead the briefing only when a complete calendar
             // read and a current confirmed booking agree on exact start +
@@ -1867,7 +1914,10 @@ async function composeBriefing(
     let selected = selectStack();
     const briefingAgenda = calendar
       ? agendaSection({
-          events: calendar.events,
+          events: calendar.events.filter(
+            (event) =>
+              !(morningStack && event.allDay && /['’]s birthday$/iu.test(event.summary.trim())),
+          ),
           complete: calendar.complete,
           conflicts: overlaps,
           salient,
@@ -1991,13 +2041,13 @@ async function composeBriefing(
         ? { kind: 'unavailable', reason: 'calendar_unavailable' }
         : { kind: 'quiet' };
 
-    const hasOtherNews = (securityIncidents: number, includePreparation = true) =>
+    const hasOtherNews = (securityIncidents: number, includeBirthdayReminders = true) =>
       briefingHasNews({
         ...result,
         securityIncidents,
         outdoorEvents: outdoorEventCount,
         outdoorCoverageIncomplete,
-        personalOccasions: occasionItems(includePreparation).length,
+        personalOccasions: occasionItems(includeBirthdayReminders).length,
       });
     const readNews = intendedDate && opts.taskId ? opts.readNews : undefined;
     schoolPickups = await readSchoolPickups();
@@ -2307,9 +2357,14 @@ async function composeBriefing(
       const first = selected[0];
       if (first && !hasPrivateBooking) return first.data.title;
       if (
-        !hasOtherNews(claimedSecurity.length) &&
+        !hasOtherNews(claimedSecurity.length, false) &&
         !groundedBill &&
-        (giftIdea || giftThanks || schoolDeadlines.length > 0 || invitationReminders.length > 0)
+        (reminders.length > 0 ||
+          calendarBirthdays.length > 0 ||
+          giftIdea ||
+          giftThanks ||
+          schoolDeadlines.length > 0 ||
+          invitationReminders.length > 0)
       )
         return '';
       return briefingHeadline(result);
@@ -2605,6 +2660,30 @@ async function composeBriefing(
         result.outcome = { kind: 'aborted' };
         return result;
       }
+      const [calendarBirthday] = calendarBirthdays;
+      if (calendarBirthday && deps.calendarReader) {
+        const current = await deps
+          .calendarReader({
+            agentId: agent.id,
+            calendarIds: [calendarBirthday.birthdaySource.calendarId],
+            timeMin: now,
+            timeMax: agendaUntil,
+          })
+          .catch(() => null);
+        const stillCurrent = calendarBirthdayItems(current).some(
+          ({ birthdaySource, title }) =>
+            title === calendarBirthday.title &&
+            birthdaySource.calendarId === calendarBirthday.birthdaySource.calendarId &&
+            birthdaySource.eventId === calendarBirthday.birthdaySource.eventId &&
+            birthdaySource.start === calendarBirthday.birthdaySource.start,
+        );
+        if (!stillCurrent) {
+          calendarBirthdays = [];
+          result.personalOccasions = occasionItems().length;
+          result.composedFallback = true;
+          lead = fallbackLead();
+        }
+      }
       const refreshPickup = publishAttempt === 0 && schoolPickups.length > 0;
       if (refreshPickup) schoolPickups = await readSchoolPickups();
       if (handoff && !(await handoff.isPublicationCurrent().catch(() => false))) {
@@ -2771,7 +2850,10 @@ async function composeBriefing(
           {
             ...inputs,
             commitments: stackCommitments,
-            occasions: inputs.occasions?.filter((row) => !reminderOccasionIds.has(row.id)),
+            occasions: inputs.occasions?.filter(
+              (row) =>
+                !reminderOccasionIds.has(row.id) && (!morningStack || row.kind !== 'birthday'),
+            ),
           },
           now,
           agent.timezone,
