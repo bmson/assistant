@@ -4,6 +4,7 @@ import { extractOwnerIntent } from '@assistant/core/workflow/owner-intent';
 import {
   agents,
   commitmentDigestMentions,
+  commitments,
   createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
   createPostgresSignalRepository,
@@ -40,6 +41,7 @@ import { disposeStore, emulatorStore } from '../../../packages/firestore/src/tes
 import {
   type EmailSyncDeps,
   processMessage,
+  syncMailboxWithDistributedLock,
 } from '../../../packages/modules/src/google/email-sync.js';
 import { googleModule } from '../../../packages/modules/src/google/module.js';
 import type { ModulePlatformContext } from '../../../packages/modules/src/platform.js';
@@ -157,7 +159,8 @@ describe('C2 invitation mail admission', () => {
           let profileAddress = owner.email;
           let onProviderMessageRead: ((id: string) => Promise<void>) | undefined;
           const provider = vi.fn(async (path: string) => {
-            if (path.endsWith('/profile')) return { emailAddress: profileAddress };
+            if (path.endsWith('/profile')) return { emailAddress: profileAddress, historyId: '91' };
+            if (new URL(path).pathname.endsWith('/history')) return { history: [] };
             const threadId = /\/threads\/([^?]+)\?/.exec(path)?.[1];
             if (threadId)
               return {
@@ -943,6 +946,7 @@ describe('C2 invitation mail admission', () => {
               'Your subscription will renew on January 15, 2027.',
               'Effective date: 2027-01-01.',
               'Annual renewal price: USD 18.00.',
+              'Please reply with your preferred session.',
             ].join('\n'),
             atHour(10),
           );
@@ -953,9 +957,9 @@ describe('C2 invitation mail admission', () => {
             eventDate: '2026-12-12',
             sourceRefs: [{ kind: 'email', id: deliverySource }],
           });
-          expect(
-            await invitationReader().list({ agentId, kind: 'delivery', asOf: atHour(23) }),
-          ).toEqual([
+          const deliveryQuery = { agentId, kind: 'delivery' as const, asOf: atHour(23) };
+          const deliveries = await invitationReader().list(deliveryQuery);
+          expect(deliveries).toEqual([
             expect.objectContaining({
               kind: 'delivery',
               deliveryDate: '2026-12-10',
@@ -992,6 +996,40 @@ describe('C2 invitation mail admission', () => {
             'skipped',
           );
           expect(await invitationReader().list(renewalQuery)).toEqual(renewals);
+
+          const readReplyCommitment = async () =>
+            store
+              ? decodeRecord<Records['commitments']>(
+                  (await store.doc('commitments', deliverySource).get()).data(),
+                )
+              : (await db.select().from(commitments).where(eq(commitments.id, deliverySource)))[0];
+          const originalReply = await readReplyCommitment();
+          expect(originalReply).toMatchObject({
+            id: deliverySource,
+            agentId,
+            sourceMessageId: deliverySource,
+            status: 'open',
+          });
+          const mixedReply = inviteMail(
+            'invitation-delivery-and-renewal',
+            'The morning session works for me.',
+            atHour(12),
+            { from: owner.email, to: organizer, sent: true, replyTo: delivery.rfc },
+          );
+          await syncMailboxWithDistributedLock(deps);
+          const closedReply = await readReplyCommitment();
+          expect(closedReply).toMatchObject({
+            id: deliverySource,
+            agentId,
+            sourceMessageId: deliverySource,
+            status: 'resolved',
+            resolution: `Reply sent. Evidence: gmail:${mixedReply.id} ${mixedReply.rfc}`,
+          });
+          await syncMailboxWithDistributedLock(deps);
+          expect(await readReplyCommitment()).toEqual(closedReply);
+          expect(await readInvitation('member-81')).toEqual(mixedInvitation);
+          expect(await invitationReader().list(renewalQuery)).toEqual(renewals);
+          expect(await invitationReader().list(deliveryQuery)).toEqual(deliveries);
 
           if (databaseUrl && process.env.FIRESTORE_EMULATOR_HOST) {
             const destination = emulatorStore();

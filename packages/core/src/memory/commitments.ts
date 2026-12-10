@@ -12,6 +12,7 @@ import {
 import {
   type CommitmentMaintenanceRepository,
   type CommitmentMaintenanceResult,
+  commitmentWasRescheduled,
   isOwnerContextRepository,
   isOwnerTaskMemoryEphemeral,
   type OwnerCommitment,
@@ -524,7 +525,7 @@ export async function reopenCommitment(
         )
         .for('update')
         .limit(1);
-      if (!closed || !closed.resolvedAt) return null;
+      if (!closed || !closed.resolvedAt || commitmentWasRescheduled(closed.resolution)) return null;
 
       const [existingChild] = await tx
         .select({ id: commitments.id })
