@@ -15,8 +15,8 @@ import { formatUsd, relativeTime, stripMarkdown, truncate } from '@/lib/format';
 import { getEmailObligationRepository } from '@/lib/server';
 import {
   getActivityPlanReviewDismissals,
+  getActivityProactivePublications,
   getActivityPulseCardRatings,
-  getActivityPulseDeliveries,
   getActivityPulsePhoneHolds,
   listTaskActivity,
 } from '@/lib/task-activity';
@@ -35,6 +35,7 @@ import {
 import { SubmitButton } from '@/lib/ui-client';
 import { displayTaskStatus, StatusChip, taskTypeLabel, trustLabel } from '@/lib/views';
 import { archiveTask, restoreTask } from './actions';
+import { ProactivePublishingCosts } from './proactive-publications';
 import { SecurityNoticeReview } from './security-notice-review';
 import { SpendingActivityReview } from './spending-activity-review';
 
@@ -101,16 +102,17 @@ export default async function TasksPage({
   const [
     { items: rows, archivedCount },
     planReview,
-    pulseDeliveries,
+    proactivePublications,
     pulsePhoneHolds,
     pulseCardRatings,
   ] = await Promise.all([
     listTaskActivity({ archived, filter }),
     showPulseActivity ? getActivityPlanReviewDismissals(now) : null,
-    showPulseActivity ? getActivityPulseDeliveries(now) : null,
+    showPulseActivity ? getActivityProactivePublications(now) : null,
     showPulseActivity ? getActivityPulsePhoneHolds(now) : null,
     showPulseActivity ? getActivityPulseCardRatings(now) : null,
   ]);
+  const pulseDeliveries = proactivePublications?.deliveries ?? null;
   const reviewOwnerId =
     !archived && (filter === 'all' || filter === 'needs-you')
       ? (await getEmailObligationRepository().mailbox()).agentId
@@ -171,12 +173,16 @@ export default async function TasksPage({
       {showPulseActivity ? (
         <section aria-labelledby="pulse-deliveries" className={`${cardShellClass} mt-6 p-4`}>
           <h2 id="pulse-deliveries" className="text-base font-semibold text-strong">
-            Pulse in-app deliveries
+            Proactive in-app deliveries
           </h2>
           {pulseDeliveries === null ? (
             <p className="mt-1 text-sm text-muted">Pulse delivery counts are unavailable.</p>
           ) : (
             <>
+              <p className="mt-1 text-sm text-muted">
+                {pulseDeliveries.delivered + pulseDeliveries.recordOnly} recorded proactive
+                occurrences in the last 24 hours.
+              </p>
               <p className="mt-1 text-sm text-muted">
                 {pulseDeliveries.delivered} {pulseDeliveries.delivered === 1 ? 'card' : 'cards'}{' '}
                 with a saved Chat notice in the last 24 hours.
@@ -294,6 +300,10 @@ export default async function TasksPage({
                 : `${planReview.dismissed} of ${planReview.eligible} dismissed among linked suggestions on cards delivered in the last 24 hours.`}
           </p>
         </section>
+      ) : null}
+
+      {proactivePublications ? (
+        <ProactivePublishingCosts publishingCosts={proactivePublications.publishingCosts} />
       ) : null}
 
       {rows.length === 0 ? (

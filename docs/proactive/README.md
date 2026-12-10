@@ -141,7 +141,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8         | open                                                                         |
 | D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (birthday pack and trip reschedule)                                |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | Due invoices and source-backed owner promises in the morning stack           |
-| E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked morning stack on first open and scheduled fallback                    |
+| E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked stack retains confirmed items when sources change                     |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review               |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics and opt-in monthly renewal digest                           |
 | E4  | Card actions                                                           | 3     | M    | —          | in review (Pulse mail actions and private reason feedback)                   |
@@ -163,7 +163,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Per-person Calendar sharing](g4-household-consent.md) for briefings         |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | in progress (6 of 28 measured on both drivers)                               |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | local settings and weekly audit verified, actual week open                   |
-| H3  | Proactive telemetry                                                    | 5     | M    | —          | open · Pulse deliveries and Plan needs review dismissals                     |
+| H3  | Proactive telemetry                                                    | 5     | M    | —          | in review · Activity outcomes, usefulness and attributable model costs       |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
 
 ### F7 search scope
