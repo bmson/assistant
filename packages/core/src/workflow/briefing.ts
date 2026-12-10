@@ -52,6 +52,7 @@ import {
   deliveryMorning,
   EVENING_DELIVERY_SCAN_LIMIT,
   type ExecutionPersistence,
+  eligibleRankedPromise,
   groundedBillMorning,
   type HouseholdHandoffPublication,
   hasSchoolFormDeadline,
@@ -1652,6 +1653,14 @@ async function composeBriefing(
           })
         : null;
     let stackCommitments = inputs.commitments ?? [];
+    const dueAfterToday = (row: (typeof stackCommitments)[number]) =>
+      row.dueAt instanceof Date &&
+      Number.isFinite(row.dueAt.getTime()) &&
+      zonedParts(agent.timezone, row.dueAt).date > zonedParts(agent.timezone, now).date;
+    const legacyCommitments = (rows: typeof stackCommitments) =>
+      morningStack
+        ? rows.filter((row) => !(dueAfterToday(row) && eligibleRankedPromise(row, now)))
+        : rows;
     const birthdayRows = new Map<string, NonNullable<BriefingInputs['occasions']>>();
     if (opts.taskId && intendedDate) {
       for (const row of inputs.occasions ?? []) {
@@ -1696,7 +1705,11 @@ async function composeBriefing(
         ...life.occasions,
       ].slice(0, 6);
     let life = briefingLifeContext(
-      { ...inputs, occasions: inputs.occasions?.filter((row) => !reminderOccasionIds.has(row.id)) },
+      {
+        ...inputs,
+        commitments: legacyCommitments(stackCommitments),
+        occasions: inputs.occasions?.filter((row) => !reminderOccasionIds.has(row.id)),
+      },
       now,
       agent.timezone,
     );
@@ -1705,7 +1718,7 @@ async function composeBriefing(
       life = briefingLifeContext(
         {
           ...inputs,
-          commitments: rows,
+          commitments: legacyCommitments(rows),
           occasions: inputs.occasions?.filter((row) => !reminderOccasionIds.has(row.id)),
         },
         now,
@@ -2050,6 +2063,7 @@ async function composeBriefing(
     const readNews = intendedDate && opts.taskId ? opts.readNews : undefined;
     schoolPickups = await readSchoolPickups();
     const hasBriefingContent = (securityIncidents: number) =>
+      selected.some(({ data }) => data.urgencyLabel === 'Upcoming') ||
       schoolPickups.length > 0 ||
       deliveries.length > 0 ||
       schoolDeadlines.length > 0 ||
@@ -2255,7 +2269,9 @@ async function composeBriefing(
       );
     };
     const hasRankedLead = selected.some(
-      ({ data }) => data.category === 'calendar' || data.category === 'commitment',
+      ({ data }) =>
+        data.category === 'calendar' ||
+        (data.category === 'commitment' && data.urgencyLabel !== 'Upcoming'),
     );
     const leadOptions = hasRankedLead
       ? selected.map(({ data }) => truncateAtBoundary(`${data.title}. ${data.summary}`, 240))
@@ -2804,6 +2820,7 @@ async function composeBriefing(
             : {}),
           ...(morningStack
             ? {
+                commitmentDigestIds: stackCommitments.filter(dueAfterToday).map(({ id }) => id),
                 morningCommitments: stackCommitments.filter((row) =>
                   selected.some(
                     ({ data }) =>
@@ -2909,6 +2926,7 @@ async function composeBriefing(
       result.upcoming = upcoming.length;
       result.bookingCancellations = cancelledBookingProposals.length;
       result.securityIncidents = claimedSecurity.length;
+      selected = selectStack();
       if (!news && !hasBriefingContent(claimedSecurity.length)) {
         result.outcome = quietOutcome;
         await settleSecurity(
@@ -2921,7 +2939,6 @@ async function composeBriefing(
       // The old model lead may mention a now-dismissed source. Rebuild the
       // final card and plain-text fallback deterministically from what remains.
       result.composedFallback = true;
-      selected = selectStack();
       lead = fallbackLead();
       if (!outdoorCalendar) {
         sections = await buildSections();
