@@ -139,6 +139,8 @@ const files = [
   'apps/agent/src/school-form-admission.test.ts',
   'apps/agent/src/school-morning.test.ts',
   'apps/agent/src/gift-arrival-mail.test.ts',
+  'apps/agent/src/appointment-commitment.test.ts',
+  'apps/agent/src/c3-scheduled-intake.test.ts',
   'apps/agent/src/grounded-dream-briefing.test.ts',
   'apps/agent/src/trip-pack-replay.test.ts',
   'scripts/proactive-replay/s28-replay.test.ts',
