@@ -187,7 +187,11 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                 .where(and(eq(suggestions.agentId, agentId), eq(suggestions.sourceRef, key)));
         let readHandoff: HouseholdHandoffReader | undefined;
         let householdEvents: unknown[] = [];
-        const stageHandoff = async (day: number, revoke: 'before' | 'during' | null) => {
+        const stageHandoff = async (
+          day: number,
+          revoke: 'before' | 'during' | null,
+          confirmed: boolean,
+        ) => {
           const appointment = (index: number) => ({
             calendarId: 'approved-household',
             eventId: `appointment-${index}`,
@@ -202,6 +206,8 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             ...event,
             summary: `Fictional ${event.eventId}`,
             calendar: 'Confirmed household choice',
+            status: confirmed ? 'confirmed' : 'tentative',
+            blocksTime: true,
             allDay: false,
             subjectAttribution: {
               state: 'attributed',
@@ -487,6 +493,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             'mixed handoff withdrawn at commit',
             'mixed handoff withdrawn before publication',
             'mixed repeated Calendar changes',
+            'mixed unconfirmed handoff',
           ] as const;
           for (const [index, scenario] of cases.entries()) {
             const day = 10 + index;
@@ -580,9 +587,11 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                   : null;
             const handoffKey =
               mixed && scenario !== 'mixed invoice withdrawn' && !repeatedCalendarChanges
-                ? await stageHandoff(day, revokeHandoff)
+                ? await stageHandoff(day, revokeHandoff, scenario !== 'mixed unconfirmed handoff')
                 : null;
-            const publishesHandoff = Boolean(handoffKey && !revokeHandoff);
+            const publishesHandoff = Boolean(
+              handoffKey && !revokeHandoff && scenario !== 'mixed unconfirmed handoff',
+            );
             if (scenario === 'mixed gift withdrawn' && birthday) {
               dreamModel.mockImplementationOnce(async (role) => {
                 expect(role).toBe('draft');
