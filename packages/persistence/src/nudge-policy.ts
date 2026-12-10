@@ -135,19 +135,33 @@ export function watchdogOutageNudgeChannel(
   );
 }
 
-/** Attribute only the exact watchdog episode named by its policy channel. */
-export function watchdogHoldMomentKey(
+/** The push outbox retains only the opaque delivery key. */
+export function watchdogHoldOutboxKey(
   input: OutOfBandPingInput,
   timeZone: string,
   now: Date,
 ): string | null {
   const key = input.watchdogDeliveryKey;
   return key &&
-    isWatchdogOutageDeliveryKey(key) &&
+    /^outbox:[a-f0-9]{64}$/.test(key) &&
     input.channel === watchdogOutageNudgeChannel(key, timeZone, now)
     ? key
     : null;
 }
+
+export function matchesWatchdogHold(
+  moment: { kind: string; momentKey: string },
+  agentId: string,
+  outboxKey: string,
+): boolean {
+  return (
+    moment.kind === 'watchdog-outage' &&
+    isWatchdogOutageDeliveryKey(moment.momentKey) &&
+    notificationDeliveryKey('outbox', agentId, moment.momentKey) === outboxKey
+  );
+}
+
+export const watchdogHoldMomentReadLimit = 100;
 
 export function insideQuietHours(
   prefs: { quietStartMin: number | null; quietEndMin: number | null },

@@ -12,6 +12,7 @@ import { runBriefing } from '@assistant/core';
 import { getAgent, postOwnerNoticeWithDecisionFence } from '@assistant/core/chat';
 import {
   agents,
+  commitments,
   conversations,
   createDb,
   createPostgresEmailSyncRepository,
@@ -249,6 +250,14 @@ async function dismissInChat(input: {
           .allTextContents(),
       )
       .toEqual(activityOnly ? ['1', '1', '1', '100%'] : ['0', '0', '0', '—']);
+    await expect
+      .poll(() =>
+        usefulness
+          .getByRole('row', { name: /Commitments due/ })
+          .getByRole('cell')
+          .allTextContents(),
+      )
+      .toEqual(activityOnly ? ['1', '1', '1', '100%'] : ['1', '0', '0', '0%']);
     await deliveries.getByText('Scheduled checks resumed · 1 delivered · 1 record-only').waitFor();
     await deliveries.getByText('Watchdog outage · 1 delivered · 1 record-only').waitFor();
     const priorDeliveries = await deliveries.textContent();
@@ -434,6 +443,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
     const sqlOwner = db ? await getAgent(db) : null;
     const owner = sqlOwner?.id ?? randomUUID();
     const foreign = randomUUID();
+    const commitmentId = randomUUID();
     const pulse = db
       ? createPostgresPulseAdmissionRepository(db)
       : new FirestorePulseRepository(required(store));
@@ -1213,16 +1223,23 @@ for (const driver of ['postgres', 'firestore'] as const) {
 
       trace('wrong-owner and missing attachments excluded');
       const secondAt = new Date(base - 30 * 60_000);
-      const commitment = commitmentMoment(
-        {
-          id: randomUUID(),
-          title: 'Synthetic due commitment',
-          nextAction: 'Review the invitation',
-          dueAt: new Date(base + hour),
-        },
-        'UTC',
-        secondAt,
-      );
+      const source = {
+        id: commitmentId,
+        agentId: owner,
+        conversationId: notice.conversationId,
+        title: 'Synthetic due commitment',
+        nextAction: 'Review the invitation',
+        kind: 'promise',
+        status: 'open',
+        dueAt: new Date(base + hour),
+        createdAt: secondAt,
+        updatedAt: secondAt,
+        contentHash: randomUUID(),
+      };
+      const commitment = commitmentMoment(source, 'UTC', secondAt);
+      expect((await publish(commitment, secondAt)).notice).toBeNull();
+      if (store) await store.doc('commitments', commitmentId).set(encodeRecord(source));
+      else await required(db).insert(commitments).values(source);
       const published = required((await publish(commitment, secondAt)).notice);
       const replay = await publish(commitment, secondAt);
       expect(replay.notice).toBeNull();
@@ -1291,6 +1308,36 @@ for (const driver of ['postgres', 'firestore'] as const) {
           const ratings = store
             ? new FirestorePulseCardRatingRepository(store)
             : createPostgresPulseCardRatingRepository(required(db));
+          const target = {
+            agentId: owner,
+            conversationId: published.conversationId,
+            messageId: published.messageId,
+            cardId: commitment.key,
+          };
+          const first = {
+            verdict: 'not_useful' as const,
+            expectedRevision: 0,
+            operationId: randomUUID(),
+          };
+          const change = {
+            verdict: 'useful' as const,
+            expectedRevision: 1,
+            operationId: randomUUID(),
+          };
+          expect(await ratings.rating(target, first)).toEqual({
+            conflict: false,
+            receipt: { revision: 1, verdict: 'not_useful' },
+          });
+          expect(await ratings.rating(target, change)).toEqual({
+            conflict: false,
+            receipt: { revision: 2, verdict: 'useful' },
+          });
+          expect(await ratings.rating(target, first)).toEqual({
+            conflict: true,
+            receipt: { revision: 2, verdict: 'useful' },
+          });
+          expect(await ratings.rating({ ...target, agentId: foreign })).toBeNull();
+
           expect(
             await ratings.rating(
               {
@@ -1352,6 +1399,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         await store.db.terminate();
       }
       if (db) {
+        await db.delete(commitments).where(eq(commitments.id, commitmentId));
         for (const id of issued.suggestions)
           await db.delete(suggestions).where(eq(suggestions.id, id));
         for (const id of issued.messages) await db.delete(messages).where(eq(messages.id, id));

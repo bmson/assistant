@@ -64,7 +64,6 @@ export function firestoreBriefingCostPublications(
             if (
               chat?.get('agentId') !== agentId ||
               chat?.get('channel') !== 'chat' ||
-              chat?.get('trust') !== 'owner' ||
               chat?.get('id') !== message.conversationId ||
               !taskDoc?.exists
             )

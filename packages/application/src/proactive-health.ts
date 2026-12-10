@@ -111,7 +111,9 @@ const pulseDeliveryLabels = {
   'practice-change': 'Practice changes',
   'bill-due': 'Bills due',
   'commitment-due': 'Commitments due',
-  'situation-change': 'Situation changes',
+  'situation-change': 'Plan needs review',
+  'thanksgiving-pack': 'Thanksgiving plans',
+  'trip-pack': 'Trip plans',
   'calendar-unverified': 'Unverified calendar changes',
   'calendar-cancelled': 'Calendar cancellations',
   'calendar-moved': 'Calendar moves',
@@ -154,13 +156,8 @@ export async function pulseDeliveriesView(
       counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
     }
 
-    const unlinked = Object.entries(phoneHoldLabels).flatMap(([reason, label]) => {
-      const count = rows.filter((row) => row.moment === null && row.reason === reason).length;
-      return count ? [{ label, count }] : [];
-    });
     return {
       total: kindsByKey.size,
-      ...(unlinked.length ? { unlinked } : {}),
       byKind: Object.entries(pulseDeliveryLabels).flatMap(([kind, label]) => {
         const count = counts.get(kind);
         return count === undefined ? [] : [{ label, count }];
@@ -274,22 +271,26 @@ export async function pulseCardRatingsView(
       limit: PULSE_DELIVERY_READ_LIMIT + 1,
     });
     if (rows.length > PULSE_DELIVERY_READ_LIMIT) return null;
-    const counts = {
-      'event-lead': { eligible: 0, rated: 0, useful: 0 },
-      'bill-due': { eligible: 0, rated: 0, useful: 0 },
-    };
+    const counts = new Map(
+      pulseRatingKinds.map((kind) => [kind, { eligible: 0, rated: 0, useful: 0 }]),
+    );
     for (const row of rows) {
       if (
         !isPulseRatingKind(row.kind) ||
         (row.verdict !== null && !isPulseCardVerdict(row.verdict))
       )
         return null;
-      const bucket = counts[row.kind];
+      const bucket = counts.get(row.kind);
+      if (!bucket) return null;
       bucket.eligible++;
       if (row.verdict !== null) bucket.rated++;
       if (row.verdict === 'useful') bucket.useful++;
     }
-    return pulseRatingKinds.map((kind) => ({ label: pulseDeliveryLabels[kind], ...counts[kind] }));
+    return [...counts].flatMap(([kind, count]) =>
+      count.eligible > 0 || kind === 'event-lead' || kind === 'bill-due'
+        ? [{ label: pulseDeliveryLabels[kind], ...count }]
+        : [],
+    );
   } catch {
     return null;
   }

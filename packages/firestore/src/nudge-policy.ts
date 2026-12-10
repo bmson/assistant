@@ -5,14 +5,17 @@ import {
   insideSleepWindow,
   isPingSuppression,
   matchesPulsePingOrigin,
+  matchesWatchdogHold,
   type NudgePolicyRepository,
   type OutOfBandPingInput,
   ownerLocalMidnightUtc,
   ownerLocalMinutes,
   type PingDecision,
+  pulseDeliveryWindowStart,
   type Records,
   stableNudgePingId,
-  watchdogHoldMomentKey,
+  watchdogHoldMomentReadLimit,
+  watchdogHoldOutboxKey,
 } from '@assistant/persistence';
 import { isEmulatorClosedTransaction } from './emulator-transaction.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
@@ -152,24 +155,27 @@ export class FirestoreNudgePolicyRepository implements NudgePolicyRepository {
           }
 
           if (!decision.deliver && decision.reason && !pulseMomentId) {
-            const key = watchdogHoldMomentKey(opts, agent.timezone, now);
+            const key = watchdogHoldOutboxKey(opts, agent.timezone, now);
             if (key) {
-              const matches = await tx.get(
+              const candidates = await tx.get(
                 this.store
                   .collection('proactiveMoments')
                   .where('agentId', '==', agent.id)
-                  .where('momentKey', '==', key)
-                  .limit(2),
+                  .where('deliveredAt', '>=', pulseDeliveryWindowStart(now))
+                  .where('deliveredAt', '<=', now)
+                  .limit(watchdogHoldMomentReadLimit + 1),
               );
-              const [claim] = matches.docs;
-              const moment = claim?.data();
-              if (
-                matches.size === 1 &&
-                typeof moment?.id === 'string' &&
-                claim?.id === documentKey(moment.id) &&
-                moment.kind === 'watchdog-outage'
-              )
-                pulseMomentId = moment.id;
+              if (candidates.size <= watchdogHoldMomentReadLimit) {
+                const matches = candidates.docs.flatMap((claim) => {
+                  const moment = decodeRecord<Records['proactiveMoments']>(claim.data());
+                  return typeof moment.id === 'string' &&
+                    claim.id === documentKey(moment.id) &&
+                    matchesWatchdogHold(moment, agent.id, key)
+                    ? [moment.id]
+                    : [];
+                });
+                if (matches.length === 1) [pulseMomentId] = matches;
+              }
             }
           }
 

@@ -278,7 +278,8 @@ export default async function TasksPage({
             <>
               <p className="mt-1 text-sm text-muted">
                 Cards delivered in the last 24 hours. Unrated cards are included in eligible
-                deliveries. Only linked Upcoming events and Bills due cards have rating coverage.
+                deliveries. Older cards and publications without a rating control are outside this
+                cohort.
               </p>
               <div className="mt-3 overflow-x-auto">
                 <table className="w-full text-left text-sm tabular-nums">
@@ -325,6 +326,13 @@ export default async function TasksPage({
                 ? 'No linked suggestions in the last 24 hours.'
                 : `${planReview.dismissed} of ${planReview.eligible} dismissed among linked suggestions on cards delivered in the last 24 hours.`}
           </p>
+          {planReview?.otherKinds?.map(({ label, eligible, dismissed }) => (
+            <p key={label} className="mt-1 text-sm text-muted">
+              {eligible
+                ? `${label} · ${dismissed} of ${eligible} dismissed`
+                : `${label} · No linked suggestions in the last 24 hours.`}
+            </p>
+          ))}
         </section>
       ) : null}
 
