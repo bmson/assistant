@@ -1804,6 +1804,8 @@ async function composeBriefing(
             timeZone: agent.timezone,
             selfEmails: [ownerEmail, agent.email],
           }).filter((scored) => {
+            if (calendarPrivacy.isPrivate(scored.event) && !bookingCalendarEvents.has(scored.event))
+              return false;
             if (!isFlightLikeCalendarEvent(scored.event)) return true;
             // Flight times may lead the briefing only when a complete calendar
             // read and a current confirmed booking agree on exact start +

@@ -12,6 +12,7 @@ const SUBJECT_STOP_WORDS = new Set(
 const READ_REQUEST =
   /^(?:(?:please|can you|could you|would you)\s+)*(?:what|when|where|who|how|why|which|is|are|do|did|does|find|look up|check|show|tell|summari[sz]e|read|recall|remind me|list|explain|compare|review)\b/i;
 const TEXT_PARTS = /(?:[\r\n]+|(?<=[.!?;])\s+|,\s+(?:and|but|also)\s+)/i;
+const EXCLUDES = /\b(?:do not|don['’]t|exclude|omit|leave out|without|never)\b/i;
 
 export function hasSensitiveFact(text: string): boolean {
   return TOPICS.some((topic) => topic.test(text));
@@ -28,20 +29,27 @@ function subjectTerms(text: string): Set<string> {
 /** Current owner wording may authorize a related subject. History and source text do not grant scope. */
 export function sensitiveDisclosure(ownerText = '') {
   const request = ownerText.trim();
-  const topics = READ_REQUEST.test(request) ? TOPICS.filter((topic) => topic.test(request)) : [];
-  const terms = subjectTerms(request);
+  const clauses = request.split(TEXT_PARTS);
+  const requested = clauses
+    .filter((clause) => READ_REQUEST.test(clause) && !EXCLUDES.test(clause))
+    .join(' ');
+  const exclusions = clauses.filter((clause) => EXCLUDES.test(clause)).join(' ');
+  const topics = TOPICS.filter((topic) => topic.test(requested));
+  const terms = subjectTerms(requested);
   const explicitlySupplied = (fragment: string) =>
     fragment.length > 8 && request.toLowerCase().includes(fragment.trim().toLowerCase());
   const permits = (fragment: string) => {
     const matched = TOPICS.filter((topic) => topic.test(fragment));
-    if (!matched.length || explicitlySupplied(fragment)) return true;
+    if (!matched.length) return true;
+    if (matched.some((topic) => topic.test(exclusions))) return false;
+    if (explicitlySupplied(fragment)) return true;
     if (!matched.every((topic) => topics.includes(topic))) return false;
     const markers = matched.flatMap((topic) => [...subjectTerms(fragment.match(topic)?.[0] ?? '')]);
     const subjects = [...subjectTerms(fragment)].filter((term) => !markers.includes(term));
     // An exact named topic may authorize a generic question. When the owner
     // supplies identifying subject words, insist on the same subject in the source.
     const requestedMarkers = matched.flatMap((topic) => [
-      ...subjectTerms(request.match(topic)?.[0] ?? ''),
+      ...subjectTerms(requested.match(topic)?.[0] ?? ''),
     ]);
     const requestSubjects = [...terms].filter((term) => !requestedMarkers.includes(term));
     return requestSubjects.length

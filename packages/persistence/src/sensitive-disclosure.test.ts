@@ -18,6 +18,11 @@ describe('request-scoped private text', () => {
     );
     expect(scoped.text('Aster medication: saffron.')).toBe('');
     expect(scoped.text('Cedar couples counseling: amber.')).toBe('');
+    expect(
+      sensitiveDisclosure('What is the Cedar medication? Do not include my Cedar salary.').text(
+        'Cedar salary: 440.',
+      ),
+    ).toBe('');
   });
 
   it('retains receipt identity but withholds unlabeled text from a private mail subject', () => {
