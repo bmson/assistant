@@ -276,7 +276,7 @@ People is a person-centered view of contacts, remembered facts, relationships, r
 
 A person detail shows identity, relationship to the owner, saved facts, direct and related connections, events, and occasions. Applicable controls edit contact details or relationship, manage known status, merge duplicates, and add or review birthdays and anniversaries. The legacy `/profile/people/[id]` route redirects here.
 
-In owner chat, ask to replace saved aliases for the person's full saved name with a comma-separated list, or ask to clear their saved aliases. Review the proposed list before confirming. Ask for the saved aliases in a new chat to read the current list.
+In owner chat, ask to replace saved aliases for the person's full saved name with a comma-separated list, or ask to clear their saved aliases. Review the proposed list before confirming. Ask for the saved aliases in a new chat to read the current list. You can also ask to rename a saved contact, or set or clear their relationship label. After confirming, ask to show the saved details for the person’s full saved name. The contact’s relationship label is separate from the family claims shown in People. Equivalent claims can appear together with their own source notes. If you confirm forgetting one saved note, People retains claims supported by other saved notes.
 
 Being listed does not establish that every statement from that person is trusted or that the assistant may contact them without a decision. Known-contact status participates in trust and recipient checks; it is not unrestricted authority. Dates extracted from sources may require review before becoming dependable personal context.
 

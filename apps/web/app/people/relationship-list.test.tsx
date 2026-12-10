@@ -1,4 +1,8 @@
 import type { PersonConnection, PersonRelation } from '@assistant/application/people';
+import {
+  type PersonGraphEdgeInput,
+  projectPersonGraph,
+} from '@assistant/application/people-graph-projection';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { ConnectionList, RelationshipList } from '@/app/people/relationship-list';
@@ -23,6 +27,55 @@ function relation(overrides: Partial<PersonRelation> = {}): PersonRelation {
 }
 
 describe('RelationshipList', () => {
+  it('groups equivalent saved claims and keeps each source, role, and exact row address', () => {
+    const peer = (suffix: number) => ({
+      id: `person-${suffix}`,
+      label: 'Avery Vale',
+      kind: 'person',
+      canonicalKey: `contact:11111111-1111-4111-8111-11111111111${suffix}`,
+    });
+    const edge = (
+      suffix: number,
+      overrides: Partial<PersonGraphEdgeInput>,
+    ): PersonGraphEdgeInput => ({
+      id: `22222222-2222-4222-8222-22222222222${suffix}`,
+      sourceMemoryId: `33333333-3333-4333-8333-33333333333${suffix}`,
+      predicate: 'parent_of',
+      outbound: true,
+      assertionTiming: 'present',
+      validFrom: null,
+      validUntil: null,
+      reviewStatus: 'confirmed',
+      other: peer(1),
+      ...overrides,
+    });
+    const edges = [
+      edge(1, {}),
+      edge(2, { outbound: false, predicate: 'daughter_of' }),
+      edge(3, { outbound: false, predicate: 'niece_of', reviewStatus: 'unreviewed' }),
+      edge(4, { other: peer(2) }),
+      edge(5, { assertionTiming: 'past', validUntil: '2020' }),
+      edge(6, { other: peer(3), predicate: 'spouse_of' }),
+      edge(7, { other: peer(3), predicate: 'married_to', outbound: false }),
+    ];
+    const html = renderToStaticMarkup(
+      <RelationshipList
+        relations={projectPersonGraph('Jordan Reed', edges).relations}
+        now={NOW}
+        selectedRelationId={edges[1]?.id}
+      />,
+    );
+    expect(html.match(/Different saved family roles/g)).toHaveLength(1);
+    expect(html.match(/2 saved claims describe the same relationship/g)).toHaveLength(2);
+    for (const row of edges) expect(html).toContain(`person-connection-${row.id}`);
+    for (const row of edges.slice(0, 3)) expect(html).toContain(row.sourceMemoryId);
+    expect(html).toContain('daughter');
+    expect(html).toContain('niece');
+    expect(html).toContain('Confirmed');
+    expect(html).toContain('Unreviewed');
+    expect(html).toContain('aria-current="location"');
+  });
+
   it('preserves each parallel claim and safe map return when opening the other profile', () => {
     const ids = ['33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444'];
     const returnTo = '/profile/knowledge?view=map&entity=alex#knowledge-item';
