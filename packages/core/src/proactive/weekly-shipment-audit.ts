@@ -128,7 +128,7 @@ export async function shipmentAuditObserver(
 }
 
 export async function reduceShipmentWeek(
-  store: WeeklySignalAuditRepository,
+  store: Pick<WeeklySignalAuditRepository, 'shipmentReceipt'>,
   agentId: string,
   report: WeeklyAuditReport,
   window: WeeklyAuditWindow,

@@ -2,7 +2,6 @@ import {
   rankWeeklyAuditMisses,
   type WeeklyAuditReport,
   type WeeklyShipmentFact,
-  type WeeklySignalAuditRepository,
   type WeeklySignalEvidence,
 } from '@assistant/persistence';
 import { expect, it } from 'vitest';
@@ -58,7 +57,7 @@ it('uses prior exact-source evidence for a failure, and lets a durable retry win
         : id === conflicting.ingestId
           ? ('unknown' as const)
           : ('absent' as const),
-  } as WeeklySignalAuditRepository;
+  };
   const window = weeklyAuditWindow(new Date('2026-11-02T17:00:00Z'), zone);
   if (!window) throw new Error('Missing Monday window');
   const report: WeeklyAuditReport = {
@@ -101,7 +100,7 @@ it('uses prior exact-source evidence for a failure, and lets a durable retry win
         misses: 6,
         top: additional.slice(0, 4) as typeof report.top,
       },
-      { ...report, family: 'calendar', misses: 2, top: additional.slice(4) as typeof report.top },
+      { ...report, family: undefined, misses: 2, top: additional.slice(4) as typeof report.top },
     ]).map(({ key }) => key),
   ).toEqual(['a', 'b', 'c', 'd', 'rollback']);
 });
