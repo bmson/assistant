@@ -3023,6 +3023,12 @@ struct CommitmentReminderDecision: Equatable, Sendable {
     }
 }
 
+struct SavedCommitmentCardState: Decodable, Sendable {
+    enum Status: String, Decodable, Sendable { case active, done }
+    let status: Status
+    let receipt: CommitmentReminderReceipt?
+}
+
 struct CommitmentReminderReceipt: Decodable, Sendable {
     let id: String
     let dueAt: String
@@ -4642,4 +4648,24 @@ struct DeliveryNoticeState: Decodable {
     var deadline: Date? {
         snoozedUntil.flatMap { try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse($0) }
     }
+}
+
+struct InvitationRsvpReadback: Decodable, Sendable {
+    struct Approval: Decodable, Sendable {
+        let id: String
+        let shortCode: String
+        let status: String
+    }
+    struct Receipt: Decodable, Sendable {
+        let messageId: String
+        let threadId: String
+    }
+
+    let status: String
+    let mailbox: String
+    let organizer: String
+    let threadId: String
+    let choice: String?
+    let approval: Approval?
+    let receipt: Receipt?
 }

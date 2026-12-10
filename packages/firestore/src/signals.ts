@@ -20,6 +20,7 @@ import {
   type SignalQuery,
   signalQueryTimes,
   signalsValidAt,
+  withInvitationEmailReply,
 } from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import {
@@ -282,7 +283,10 @@ export async function readFirestoreInvitationReminder(
       invitationReminderReceiptId(owner.id, candidate.momentKey),
     ),
   );
-  return prior.exists ? null : candidate;
+  const text = canonical.get('text');
+  return prior.exists
+    ? null
+    : withInvitationEmailReply(candidate, signal, source, typeof text === 'string' ? text : '');
 }
 
 export async function readFirestoreInvitationReminders(

@@ -353,6 +353,11 @@ describe('Evening look-ahead through the ordinary scheduler', () => {
                   title: FORM_TITLE,
                   summary: NEXT_STEP,
                   dueAt: DEADLINE.toISOString(),
+                  commitmentAction: {
+                    id: commitmentId,
+                    dueAt: DEADLINE.toISOString(),
+                    expectedUpdatedAt: NIGHT.toISOString(),
+                  },
                   details: [{ label: 'Due', value: 'Tomorrow 6:00 PM' }],
                 }),
               }),

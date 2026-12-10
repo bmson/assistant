@@ -377,6 +377,22 @@ export async function persistNextPulseMoment(
             data: {
               ...moment.card,
               timeZone: input.timeZone,
+              ...(moment.commitmentOccurrence?.expectedUpdatedAt
+                ? {
+                    commitmentAction: {
+                      id: moment.commitmentOccurrence.commitmentId,
+                      dueAt: moment.commitmentOccurrence.dueAt,
+                      expectedUpdatedAt: moment.commitmentOccurrence.expectedUpdatedAt,
+                    },
+                  }
+                : {}),
+              ...(moment.kind === 'bill-due' &&
+              moment.emailSource?.billInvoice &&
+              /^[A-Za-z0-9_-]{1,180}$/.test(moment.emailSource.providerMessageId)
+                ? {
+                    billSourceURL: `https://mail.google.com/mail/u/0/#all/${moment.emailSource.providerMessageId}`,
+                  }
+                : {}),
               ...(isPulseRatingKind(moment.kind) ? { pulseRatingAvailable: true } : {}),
               ...(moment.kind === 'mail-action' &&
               moment.emailSource &&

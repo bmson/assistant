@@ -195,6 +195,10 @@ import {
 import { documentStats } from '@assistant/core/memory/document-catalog';
 import { createConnectedModelProviders, ModelRouter } from '@assistant/core/model-router';
 import {
+  readInvitationRsvp,
+  requestInvitationRsvp,
+} from '@assistant/core/workflow/invitation-rsvp';
+import {
   goalAutomationCadence,
   goalAutomationInstruction,
   nextRun,
@@ -215,6 +219,7 @@ import {
   createPostgresEstimatedCostApprovalRepository,
   createPostgresEstimatedCostQuotePreparer,
   createPostgresEstimatedCostTurnParking,
+  createPostgresExecutionPersistence,
   createPostgresGeneratedCardRepository,
   createPostgresGoogleCalendarConnectionRepository,
   createPostgresHomeWeatherRepository,
@@ -322,6 +327,7 @@ import {
   setFirestoreSchoolDeadlinePreference,
 } from '@assistant/firestore';
 import { FirestoreSkillLibraryRepository } from '@assistant/firestore/skill-library';
+import type { InvitationRsvpChoice, InvitationRsvpScope } from '@assistant/persistence';
 import {
   allowsManualMcpCredential,
   embeddingSpaceIdentityKey,
@@ -2499,14 +2505,23 @@ export async function hasCurrentCommitmentDueOccurrence(target: {
   agentId: string;
   id: string;
   dueAt: string;
+  expectedUpdatedAt?: string;
 }): Promise<boolean> {
+  const matches = (
+    row:
+      | Pick<
+          Records['commitments'],
+          'id' | 'agentId' | 'dueAt' | 'status' | 'resolvedAt' | 'updatedAt'
+        >
+      | undefined,
+  ) =>
+    matchesCommitmentDueOccurrence(row, target) &&
+    (target.expectedUpdatedAt === undefined ||
+      (row?.updatedAt instanceof Date && row.updatedAt.toISOString() === target.expectedUpdatedAt));
   if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
     const saved = await getFirestoreInstallationStore().doc('commitments', target.id).get();
     const row = saved.data();
-    return matchesCommitmentDueOccurrence(
-      row ? decodeRecord<Records['commitments']>(row) : undefined,
-      target,
-    );
+    return matches(row ? decodeRecord<Records['commitments']>(row) : undefined);
   }
   const [row] = await getDb()
     .select({
@@ -2515,11 +2530,30 @@ export async function hasCurrentCommitmentDueOccurrence(target: {
       dueAt: commitments.dueAt,
       resolvedAt: commitments.resolvedAt,
       status: commitments.status,
+      updatedAt: commitments.updatedAt,
     })
     .from(commitments)
     .where(and(eq(commitments.id, target.id), eq(commitments.agentId, target.agentId)))
     .limit(1);
-  return matchesCommitmentDueOccurrence(row, target);
+  return matches(row);
+}
+
+export async function savedCommitmentCardParts(
+  agentId: string,
+  conversationId: string,
+  messageId: string,
+) {
+  const chat =
+    loadConfig().PERSISTENCE_DRIVER === 'firestore'
+      ? new FirestoreApplicationChatPersistence(getFirestoreInstallationStore(), agentId)
+      : createPostgresApplicationChatPersistence(getDb());
+  const [row] = (await chat.listMessagesByIds(agentId, conversationId, [messageId])) ?? [];
+  return row?.role === 'assistant' &&
+    row.origin === 'assistant' &&
+    row.hiddenAt == null &&
+    Array.isArray(row.parts)
+    ? row.parts
+    : [];
 }
 
 export function readOrDecideDeliveryNotice(
@@ -2528,6 +2562,34 @@ export function readOrDecideDeliveryNotice(
   return loadConfig().PERSISTENCE_DRIVER === 'firestore'
     ? firestoreDeliveryNotice(getFirestoreInstallationStore(), target)
     : postgresDeliveryNotice(getDb(), target);
+}
+
+export async function savedInvitationRsvp(
+  scope: InvitationRsvpScope,
+  choice?: InvitationRsvpChoice,
+) {
+  const config = loadConfig();
+  const firestore = config.PERSISTENCE_DRIVER === 'firestore';
+  if (
+    choice &&
+    (config.RESTORE_REHEARSAL ||
+      config.ASSISTANT_RELEASE_WRITES_PAUSED ||
+      (!firestore && config.POSTGRES_SOURCE_WRITES_FENCED))
+  )
+    return null;
+  const ports = firestore
+    ? createFirestoreExecutionPersistence(
+        getFirestoreInstallationStore(),
+        config.FIRESTORE_AGENT_ID,
+        parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
+      )
+    : createPostgresExecutionPersistence(getDb());
+  const owner = firestore
+    ? config.FIRESTORE_AGENT_ID
+    : await assertPostgresInstallationOwner(getDb());
+  return choice
+    ? requestInvitationRsvp(ports, owner, { scope, choice }, new Date())
+    : readInvitationRsvp(ports, owner, scope);
 }
 
 export function getChatApplication() {

@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { writeFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 import type { ClientHttp2Session } from 'node:http2';
 import { join } from 'node:path';
 import { getChatConversationView } from '@assistant/application/chat';
@@ -453,16 +453,42 @@ describe('frozen proactive replay', () => {
             const callCount = notifyOwner.mock.calls.length;
             const noticeCount = await countOwnerNotices();
             const result = await producer();
-            const parts = (
+            const savedGroups =
               result.mailScanned === undefined
-                ? (await readParts()).flat()
+                ? await readParts()
                 : result.outcome?.kind === 'delivered'
-                  ? await readMessageParts(result.outcome.messageId)
-                  : []
-            ) as Array<{
+                  ? [await readMessageParts(result.outcome.messageId)]
+                  : [];
+            const parts = savedGroups.flat() as Array<{
               type?: string;
               data?: Parameters<typeof replayCardGrounded>[1];
             }>;
+            const savedMoments = (await readLedger()).filter(
+              (moment) => !before.has(moment.momentKey),
+            );
+            const evidenceDirectory = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+            if (evidenceDirectory) {
+              for (const moment of savedMoments) {
+                const saved = savedGroups.find(
+                  (group) =>
+                    Array.isArray(group) &&
+                    group.some(
+                      (part) => part?.type === 'data-card' && part.data?.id === moment.momentKey,
+                    ),
+                );
+                if (saved)
+                  appendFileSync(
+                    join(evidenceDirectory, `${driver}-saved-card-inventory.jsonl`),
+                    JSON.stringify({
+                      caseId,
+                      tick: name,
+                      kind: moment.kind,
+                      cardId: moment.momentKey,
+                      parts: saved,
+                    }) + '\n',
+                  );
+              }
+            }
             const elapsed = (at: Date) => (at.getTime() - sourceAt.getTime()) / 60_000;
             const observations = ticks.get(caseId) ?? [];
             observations.push({
@@ -490,8 +516,7 @@ describe('frozen proactive replay', () => {
                   : result.delivered === false
                     ? 'quiet-briefing'
                     : null,
-              moments: (await readLedger())
-                .filter((moment) => !before.has(moment.momentKey))
+              moments: savedMoments
                 .map((moment) => {
                   const card = parts.find(
                     (part) =>

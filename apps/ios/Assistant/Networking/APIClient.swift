@@ -982,6 +982,27 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         }
     }
 
+    func savedCommitmentCard(conversationId: String, messageId: String, cardId: String,
+                             apply: Bool) async throws -> SavedCommitmentCardState? {
+        let endpoint = configuration.baseURL.appending(path: "api/mobile/v1/chat/commitment-card")
+            .appending(queryItems: [
+                URLQueryItem(name: "conversationId", value: conversationId),
+                URLQueryItem(name: "messageId", value: messageId),
+                URLQueryItem(name: "cardId", value: cardId)
+            ])
+        var request = makeRequest(url: endpoint)
+        if apply {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            request.httpBody = Data("{}".utf8)
+        }
+        do {
+            return try await perform(request, as: SavedCommitmentCardState.self)
+        } catch APIError.server(status: 404, message: _) {
+            return nil
+        }
+    }
+
     func deliveryNotice(conversationId: String, messageId: String, cardId: String,
                         choice: DeliveryNoticeChoice?) async throws -> DeliveryNoticeState? {
         let endpoint = configuration.baseURL.appending(path: "api/mobile/v1/chat/delivery-notice")
@@ -2482,6 +2503,19 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
             }
         }
         return receipt
+    }
+
+    func invitationRsvp(conversationId: String, messageId: String, signalId: String, choice: String?) async throws -> InvitationRsvpReadback {
+        let url = configuration.baseURL
+            .appending(path: "api/mobile/v1/chats/\(conversationId)/messages/\(messageId)/invitation-rsvp")
+            .appending(queryItems: [URLQueryItem(name: "signalId", value: signalId)])
+        var request = makeRequest(url: url)
+        if let choice {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            request.httpBody = try JSONEncoder().encode(["choice": choice])
+        }
+        return try await perform(request, as: InvitationRsvpReadback.self)
     }
 
     func acknowledgeMessageDelivery(conversationId: String, messageId: String) async throws {

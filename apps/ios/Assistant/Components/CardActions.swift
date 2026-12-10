@@ -444,3 +444,44 @@ struct DeliveryNoticeCard<Content: View>: View {
         }
     }
 }
+
+struct SavedCommitmentCardAction: View {
+    let load: (Bool) async throws -> SavedCommitmentCardState?
+    @State private var status: SavedCommitmentCardState.Status?
+    @State private var pending = false
+    @State private var failed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if status == .done {
+                Label("Done", systemImage: "checkmark").font(.caption)
+            } else if status == .active {
+                Button(pending ? "Saving…" : "Mark done") {
+                    pending = true
+                    failed = false
+                    Task {
+                        defer { pending = false }
+                        do {
+                            let saved: SavedCommitmentCardState?
+                            do { saved = try await load(true) }
+                            catch is CancellationError { return }
+                            catch { saved = try await load(false) }
+                            status = saved?.status
+                            failed = status != .done
+                        } catch is CancellationError {
+                            return
+                        } catch {
+                            failed = true
+                        }
+                    }
+                }
+                .buttonStyle(AssistantActionButtonStyle(kind: .neutral, compact: true))
+                .disabled(pending)
+            }
+            if failed {
+                Text("Couldn’t confirm the change. Reopen the saved card to check.").font(.caption)
+            }
+        }
+        .task { status = (try? await load(false))?.status }
+    }
+}

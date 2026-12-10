@@ -25,6 +25,7 @@ import {
   emailBookingKey,
   emailBookingObservationIsNewer,
   emailBookingOccurrenceId,
+  emailIngestReadable,
   emailObserverBudgetId,
   emailObserverDeliveryKey,
   emailObserverSourceId,
@@ -33,7 +34,9 @@ import {
   emailReplyScanAfter,
   emailReplyScanCheckpoint,
   encodeEmailReplyScanAfter,
+  invitationExplicitlyRequestsEmailReply,
   invitationProviderSource,
+  invitationReminderReceiptId,
   isConfirmedOpenEmailObligation,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
@@ -54,6 +57,7 @@ import {
   readEmailReplyBinding,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
+  savedInvitationRsvpAnchor,
   savedPulseMailResolution,
   sentReplyResolution,
 } from '@assistant/persistence';
@@ -68,6 +72,7 @@ import {
 import {
   agents,
   channelBindings,
+  commitmentDigestMentions,
   commitments,
   contacts,
   conversations,
@@ -206,6 +211,38 @@ export function createPostgresEmailSyncRepository(
     ): Promise<EmailObligationRecord[]>;
   } = {
     kind: 'email-sync-repository',
+    async readInvitationRsvpDelivery(agentId, scope) {
+      if (scope.messageId.startsWith('briefing:') || (ownerAgentId && ownerAgentId !== agentId))
+        return null;
+      const [message] = await db
+        .select({ parts: messages.parts })
+        .from(messages)
+        .innerJoin(conversations, eq(messages.conversationId, conversations.id))
+        .where(
+          and(
+            eq(messages.id, scope.messageId),
+            eq(messages.conversationId, scope.conversationId),
+            eq(messages.role, 'assistant'),
+            eq(messages.origin, 'assistant'),
+            isNull(messages.hiddenAt),
+            eq(conversations.agentId, agentId),
+          ),
+        );
+      const anchor = savedInvitationRsvpAnchor(message?.parts, scope.signalId);
+      if (!anchor) return null;
+      const [receipt] = await db
+        .select({ id: commitmentDigestMentions.id })
+        .from(commitmentDigestMentions)
+        .where(
+          and(
+            eq(commitmentDigestMentions.id, invitationReminderReceiptId(agentId, anchor.momentKey)),
+            eq(commitmentDigestMentions.agentId, agentId),
+            eq(commitmentDigestMentions.messageId, scope.messageId),
+            eq(commitmentDigestMentions.momentKey, anchor.momentKey),
+          ),
+        );
+      return receipt ? anchor : null;
+    },
     async currentInvitation(agentId, threadId) {
       if (ownerAgentId && ownerAgentId !== agentId) return null;
       return db.transaction(async (tx) => {
@@ -222,11 +259,29 @@ export function createPostgresEmailSyncRepository(
             ),
           )
           .limit(2);
-        const providerMessageId = invitationProviderSource(
-          invitation,
-          rows.length === 1 ? rows[0] : undefined,
-        );
-        return providerMessageId ? { invitation, privacyGeneration, providerMessageId } : null;
+        const source = rows.length === 1 ? rows[0] : undefined;
+        const providerMessageId = invitationProviderSource(invitation, source);
+        if (!source || !providerMessageId) return null;
+        const readback = { invitation, privacyGeneration, providerMessageId };
+        if (source.admittedSourceKind !== 'message' || !emailIngestReadable(source))
+          return readback;
+        const [message] = await tx
+          .select({ text: messages.text })
+          .from(messages)
+          .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+          .where(
+            and(
+              eq(conversations.agentId, agentId),
+              eq(messages.id, invitation.sourceRefs[0].id),
+              eq(messages.channelMessageId, source.channelMessageId),
+              isNull(messages.hiddenAt),
+            ),
+          );
+        return message &&
+          source.subject &&
+          invitationExplicitlyRequestsEmailReply(message.text, source.emailContentProvenance)
+          ? { ...readback, emailReplySubject: source.subject }
+          : readback;
       });
     },
     async checkpointInvitationResponse(input) {

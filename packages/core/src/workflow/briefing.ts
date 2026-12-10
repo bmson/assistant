@@ -287,6 +287,7 @@ interface UpcomingDate {
   category: string;
   dateRole: string;
   sourceRef: string;
+  source?: { href: string; label: 'Open booking email' | 'Open bill email' };
   bookingKey?: string;
   bookingVersion?: number;
   bookingIdentity?: string;
@@ -421,6 +422,16 @@ function calendarHasExactBooking(
       return false;
     return matchesBookingOccurrence(entry, event);
   });
+}
+
+function upcomingMailSource(
+  channelMessageId: string,
+  label: 'Open booking email' | 'Open bill email',
+) {
+  const messageId = /^gmail:([A-Za-z0-9_-]{1,180})$/.exec(channelMessageId)?.[1];
+  return messageId
+    ? { href: `https://mail.google.com/mail/u/0/#all/${messageId}`, label }
+    : undefined;
 }
 
 function matchesBookingOccurrence(entry: UpcomingDate, event: BriefingCalendarEvent): boolean {
@@ -870,6 +881,7 @@ function upcomingFrom(
         dateRole: 'event_start',
         bookingKey: booking.bookingKey,
         bookingVersion: booking.version,
+        source: upcomingMailSource(booking.sourceChannelMessageId, 'Open booking email'),
         ...(typeof date.bookingIdentity === 'string'
           ? { bookingIdentity: date.bookingIdentity }
           : {}),
@@ -914,6 +926,10 @@ function upcomingFrom(
         from: bookingMail ? 'your booking' : readableSender(row.fromName, row.fromEmail),
         category: row.category,
         dateRole: 'payment_due',
+        source: upcomingMailSource(
+          row.channelMessageId,
+          bookingMail ? 'Open booking email' : 'Open bill email',
+        ),
         sourceRef: `${row.channelMessageId}:payment_due:${civilDate ?? iso}:${collapseWhitespace(what).toLowerCase()}`,
       });
     }
@@ -2416,14 +2432,17 @@ async function composeBriefing(
           ? {
               type: 'attention' as const,
               title: 'RSVP reminders',
-              items: invitationReminders.map(({ title, deadline, providerMessageId }) => ({
-                title,
-                detail: 'RSVP requested · no confirmed response on record',
-                ...(deadline ? { meta: `Reply by ${deadline}` } : {}),
-                source: {
-                  href: `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(providerMessageId)}`,
-                },
-              })),
+              items: invitationReminders.map(
+                ({ title, deadline, providerMessageId, emailReply }) => ({
+                  title,
+                  detail: 'RSVP requested · no confirmed response on record',
+                  ...(emailReply ? { invitationEmailReply: emailReply } : {}),
+                  ...(deadline ? { meta: `Reply by ${deadline}` } : {}),
+                  source: {
+                    href: `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(providerMessageId)}`,
+                  },
+                }),
+              ),
             }
           : undefined,
         listSection('attention', 'Commitments to follow through', life.commitments),
@@ -2452,6 +2471,7 @@ async function composeBriefing(
             title: entry.what,
             detail: `from ${entry.from}`,
             meta: ownerDate(entry.iso, agent.timezone, now),
+            ...(entry.source ? { source: entry.source } : {}),
           })),
         ),
         listSection(

@@ -45,7 +45,9 @@ import {
   emailReplyScanAfter,
   emailReplyScanCheckpoint,
   encodeEmailReplyScanAfter,
+  invitationExplicitlyRequestsEmailReply,
   invitationProviderSource,
+  invitationReminderReceiptId,
   isConfirmedOpenEmailObligation,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
@@ -66,6 +68,7 @@ import {
   readEmailReplyBinding,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
+  savedInvitationRsvpAnchor,
   savedPulseMailResolution,
   securityIncidentId,
   securityIncidentIdentity,
@@ -298,6 +301,35 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
     return item.kind === 'invitation' ? item : null;
   }
 
+  async readInvitationRsvpDelivery(
+    agentId: string,
+    scope: import('@assistant/persistence').InvitationRsvpScope,
+  ) {
+    if (agentId !== this.agentId) return null;
+    const [message, chat] = await Promise.all([
+      this.store.doc('messages', scope.messageId).get(),
+      this.store.doc('conversations', scope.conversationId).get(),
+    ]);
+    if (
+      chat.get('agentId') !== agentId ||
+      message.get('conversationId') !== scope.conversationId ||
+      message.get('hiddenAt') != null ||
+      message.get('role') !== 'assistant' ||
+      message.get('origin') !== 'assistant'
+    )
+      return null;
+    const anchor = savedInvitationRsvpAnchor(message.get('parts'), scope.signalId);
+    if (!anchor) return null;
+    const receipt = await this.store
+      .doc('commitmentDigestMentions', invitationReminderReceiptId(agentId, anchor.momentKey))
+      .get();
+    return receipt.get('agentId') === agentId &&
+      receipt.get('messageId') === scope.messageId &&
+      receipt.get('momentKey') === anchor.momentKey
+      ? anchor
+      : null;
+  }
+
   async currentInvitation(agentId: string, threadId: string) {
     if (agentId !== this.agentId) return null;
     return this.store.db.runTransaction(async (tx) => {
@@ -316,11 +348,27 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
           .limit(2),
       );
       const row = rows.size === 1 ? rows.docs[0] : null;
-      const providerMessageId = invitationProviderSource(
-        invitation,
-        row ? decodeRecord<Records['emailIngest']>(row.data()) : undefined,
-      );
-      return providerMessageId ? { invitation, privacyGeneration, providerMessageId } : null;
+      const source = row ? decodeRecord<Records['emailIngest']>(row.data()) : undefined;
+      const providerMessageId = invitationProviderSource(invitation, source);
+      if (!source || !providerMessageId) return null;
+      const readback = { invitation, privacyGeneration, providerMessageId };
+      if (source.admittedSourceKind !== 'message' || !emailIngestReadable(source)) return readback;
+      const message = await tx.get(this.store.doc('messages', invitation.sourceRefs[0].id));
+      const conversationId = message.get('conversationId');
+      const text = message.get('text');
+      if (
+        typeof conversationId !== 'string' ||
+        typeof text !== 'string' ||
+        message.get('hiddenAt') != null ||
+        message.get('channelMessageId') !== source.channelMessageId
+      )
+        return readback;
+      const chat = await tx.get(this.store.doc('conversations', conversationId));
+      return chat.get('agentId') === agentId &&
+        source.subject &&
+        invitationExplicitlyRequestsEmailReply(text, source.emailContentProvenance)
+        ? { ...readback, emailReplySubject: source.subject }
+        : readback;
     });
   }
 
