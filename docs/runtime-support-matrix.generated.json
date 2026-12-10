@@ -2,7 +2,7 @@
   "format": 1,
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
-    "packages/config/src/index.ts": "6366c5857ed72528ccbbb648e13c3a56bc77c97f153538f941dcd6d8fd702f0f",
+    "packages/config/src/index.ts": "7e2c36c1fa68e7e60b04e780795e351a6dfb7bb5a103c9b022bf0d2ea55fa8cc",
     "apps/agent/src/deps.ts": "ee340612a0cb71085ada4ece49ab88b4b1f4e06613662b6e22db1bc7276117e4",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
     "apps/web/lib/server.ts": "909ec0461716c09d44e893c8912d4977e23bcd04c9e083d0f2e0b24675c4efc5",
@@ -443,7 +443,7 @@
     },
     "apps/web/app/api/mobile/v1/payroll/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "c89d5e37c2a25e12074736a04474ade1a6cce5a94e6a65d8d6d2553fe8a5a8c8"
+      "sha256": "9ebe6a1f788786d2016c5fc9707394893524d4b917931cf9b2e00afeb907a3f9"
     },
     "apps/web/app/api/mobile/v1/people/[id]/route.ts": {
       "methods": ["GET"],
