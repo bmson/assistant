@@ -16,6 +16,8 @@ import { RENEWAL_DIGEST_MESSAGE_PART } from './renewal-schedule.js';
 import type { SituationPackView } from './situations-schema.js';
 
 /** A rescheduled deadline is a new observation, unlike a retry of the same deadline. */
+export const PULSE_COMMITMENT_HORIZON_HOURS = 36;
+
 export function commitmentDueMomentKey(id: string, dueAt: Date): string {
   if (!Number.isFinite(dueAt.getTime())) throw new Error('Invalid commitment due occurrence');
   return `commitment-due:${id}:${dueAt.toISOString()}`;
@@ -513,6 +515,7 @@ export interface PulseRepository {
   ambientDailyCap(agentId: string): Promise<number | null>;
   /** Current Upcoming events choice, read only for an active weekly audit. */
   eventLeadDisabled?(agentId: string): Promise<boolean>;
+  commitmentDueDisabled?(agentId: string): Promise<boolean>;
   /** Keys of every moment of this kind already delivered. */
   momentKeys(agentId: string, kind: string): Promise<string[]>;
   recordCalendarRecovery?(

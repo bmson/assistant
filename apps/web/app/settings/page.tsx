@@ -20,6 +20,8 @@ import {
   savedNewsSearchSettings,
   savedPlacesSettingsPorts,
   weeklyAuditSettings,
+  weeklyCommitmentAuditSettings,
+  weeklyShipmentAuditSettings,
 } from '@/lib/server';
 import { projectStandingApprovalPolicy } from '@/lib/standing-approval-view';
 import { btn, Card, PageHeader, PageShell, SectionHeading } from '@/lib/ui';
@@ -35,7 +37,11 @@ import { NewsPanel } from './news-panel';
 import { SavedPlacesPanel } from './saved-places-panel';
 import { SleepWindowForm } from './sleep-window-form';
 import { StandingApprovals } from './standing-approvals';
-import { WeeklyAuditControls } from './weekly-audit-controls';
+import {
+  WeeklyAuditControls,
+  WeeklyCommitmentAuditControls,
+  WeeklyShipmentAuditControls,
+} from './weekly-audit-controls';
 
 export const metadata = { title: 'Settings' };
 export const dynamic = 'force-dynamic';
@@ -57,6 +63,8 @@ export default async function SettingsPage() {
     householdMailSharing,
     news,
     audit,
+    commitmentAudit,
+    shipmentAudit,
     schoolDeadlines,
     newsSearch,
   ] = await Promise.all([
@@ -77,6 +85,8 @@ export default async function SettingsPage() {
       .then((service) => service.view())
       .catch(() => undefined),
     weeklyAuditSettings().catch(() => null),
+    weeklyCommitmentAuditSettings().catch(() => null),
+    weeklyShipmentAuditSettings().catch(() => null),
     getSchoolDeadlineSetting().catch(() => undefined),
     savedNewsSearchSettings()
       .then((service) => service.view())
@@ -134,7 +144,7 @@ export default async function SettingsPage() {
         <div className="grid gap-2">
           <SectionHeading title="Improvements" />
           <p className="text-sm text-muted">
-            Review weekly missed-signal reports for your authorized calendar.
+            Review weekly missed-signal reports for sources you authorize.
           </p>
         </div>
         <div>
@@ -143,6 +153,8 @@ export default async function SettingsPage() {
           </Link>
         </div>
         {audit && <WeeklyAuditControls {...audit} />}
+        {commitmentAudit && <WeeklyCommitmentAuditControls {...commitmentAudit} />}
+        {shipmentAudit && <WeeklyShipmentAuditControls {...shipmentAudit} />}
       </section>
       <section id="connected-tools" className="grid gap-4">
         <SectionHeading title="Connected tools" />
