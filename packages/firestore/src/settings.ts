@@ -141,9 +141,17 @@ export class FirestoreSettingsRepository implements SettingsRepository {
     });
   }
 
-  async updateQuietHours(
+  updateQuietHours(agentId: string, window: QuietHoursWindow): Promise<boolean> {
+    return this.patchNotificationPrefs(agentId, window);
+  }
+
+  updateDailyAlertCap(agentId: string, ambientDailyCap: number | null): Promise<boolean> {
+    return this.patchNotificationPrefs(agentId, { ambientDailyCap });
+  }
+
+  private async patchNotificationPrefs(
     agentId: string,
-    { quietStartMin, quietEndMin }: QuietHoursWindow,
+    input: Partial<NotificationPreferenceSettings>,
   ): Promise<boolean> {
     if (this.configuredAgentId && agentId !== this.configuredAgentId) return false;
     const prefsRef = this.store.doc('notificationPrefs', agentId);
@@ -163,9 +171,10 @@ export class FirestoreSettingsRepository implements SettingsRepository {
         prefsRef,
         encodeRecord({
           agentId,
-          quietStartMin,
-          quietEndMin,
-          ...(!existing.exists ? { createdAt: now, ambientDailyCap: null } : {}),
+          ...(!existing.exists
+            ? { createdAt: now, quietStartMin: null, quietEndMin: null, ambientDailyCap: null }
+            : {}),
+          ...input,
           updatedAt: now,
         }),
         { merge: true },

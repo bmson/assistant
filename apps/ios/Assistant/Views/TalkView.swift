@@ -65,6 +65,10 @@ struct TalkView: View {
     @State private var pendingAttemptInProgress = false
     @State private var pendingAttemptFailed = false
     @State private var choosingCostRequest = false
+    @State private var emailConfirmation: EmailConfirmationRequest?
+#if DEBUG && ASSISTANT_UI_TEST_FIXTURES
+    var fixtureTranscript: String? = nil
+#endif
 
     /// How long a pause means "your turn". Long enough to think mid-sentence,
     /// short enough that the assistant does not feel deaf.
@@ -170,6 +174,22 @@ struct TalkView: View {
             }
         }
         .task { await enter() }
+        .onChange(of: model.emailRecipientReview?.id) { _, _ in
+            presentEmailRecipientReview()
+        }
+        .sheet(item: $emailConfirmation, onDismiss: {
+            guard phase == .waitingToSend, pendingUtterance == nil else { return }
+            phase = .listening
+#if DEBUG && ASSISTANT_UI_TEST_FIXTURES
+            if fixtureTranscript != nil { return }
+#endif
+            Task { await listen() }
+        }) { request in
+            EmailBodyConfirmationSheet(request: request) { confirmed in
+                guard model.composerDraftScope == request.scope else { return }
+                queueUtterance(confirmed.instruction, in: request.scope, confirmedEmail: confirmed)
+            }
+        }
         .confirmationDialog("Review spending request", isPresented: $choosingCostRequest, titleVisibility: .visible) {
             ForEach(costReviews) { choice in
                 Button("\(choice.request) · \(choice.id.suffix(8))") {
@@ -251,8 +271,10 @@ struct TalkView: View {
             await waitForDecision()
             return
         }
-        if let scope = model.composerDraftScope, let text = model.heldTalkUtterance(in: scope) {
-            pendingUtterance = .init(scope: scope, text: text)
+        presentEmailRecipientReview()
+        guard emailConfirmation == nil else { return }
+        if let scope = model.composerDraftScope, let held = model.heldTalkSubmission(in: scope) {
+            pendingUtterance = held
             phase = .waitingToSend
             pendingAttemptInProgress = model.isPreparingCalendarContext
             if !pendingAttemptInProgress { attemptPendingUtterance() }
@@ -260,13 +282,27 @@ struct TalkView: View {
         }
         // Talk mode speaks every reply whether or not the setting is on: it is
         // the only thing here that can answer.
-        model.speechAlwaysOn = true
         phase = .listening
+#if DEBUG && ASSISTANT_UI_TEST_FIXTURES
+        if let fixtureTranscript {
+            await submit(fixtureTranscript)
+            return
+        }
+#endif
+        model.speechAlwaysOn = true
         // The microphone stays open for as long as this screen is up, rather
         // than opening and closing around each turn. A conversation is not a
         // sequence of recordings, the audio session stops being handed back and
         // forth mid-sentence, and the ring says plainly that it is listening.
         await listener.start(cancellingEcho: true)
+    }
+
+    private func presentEmailRecipientReview() {
+        guard let review = model.takeEmailRecipientReview(spoken: true) else { return }
+        phase = .waitingToSend
+        settleTask?.cancel()
+        emailConfirmation = review
+        Task { await listener.stop() }
     }
 
     @MainActor
@@ -328,21 +364,33 @@ struct TalkView: View {
         settleTask = Task {
             try? await Task.sleep(for: .seconds(TalkView.settleSeconds))
             guard !Task.isCancelled else { return }
-            await submit()
+            await submit(listener.transcript)
         }
     }
 
     @MainActor
-    private func submit() async {
-        let text = listener.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func submit(_ transcript: String) async {
+        let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, phase == .listening, !requiresManualDecision,
-              let scope = model.composerDraftScope, model.holdTalkUtterance(text, in: scope) else { return }
-        pendingUtterance = .init(scope: scope, text: text)
+              let scope = model.composerDraftScope else { return }
+        phase = .waitingToSend
+        await listener.stop()
+        guard phase == .waitingToSend, scope == model.composerDraftScope, !requiresManualDecision else { return }
+        switch DictatedEmailIntake.read(transcript, dictated: true) {
+        case .ordinary:
+            queueUtterance(text, in: scope)
+        case .confirmed(let confirmed):
+            queueUtterance(confirmed.instruction, in: scope, confirmedEmail: confirmed)
+        case .clarify(let recipient, let body, let intent):
+            emailConfirmation = .init(scope: scope, spoken: true, transcript: transcript, recipient: recipient, body: body, intent: intent)
+        }
+    }
+
+    private func queueUtterance(_ text: String, in scope: ComposerDraftScope, confirmedEmail: ConfirmedEmailBody? = nil) {
+        guard model.holdTalkUtterance(text, in: scope, confirmedEmail: confirmedEmail) else { return }
+        pendingUtterance = .init(scope: scope, text: text, confirmedEmail: confirmedEmail)
         phase = .waitingToSend
         pendingAttemptFailed = false
-        // Stop collecting a second utterance while this one is held; its text
-        // remains visible until the matching send has actually started.
-        await listener.stop()
         attemptPendingUtterance()
     }
 
@@ -358,7 +406,7 @@ struct TalkView: View {
         }
         pendingAttemptInProgress = true
         pendingAttemptFailed = false
-        model.send(held.text, spoken: true,
+        model.send(held.text, spoken: true, confirmedEmail: held.confirmedEmail,
                    composerDraftContext: .init(origin: origin, localDraft: origin.text))
         if acknowledgePendingUtterance() { return }
         if !model.isPreparingCalendarContext {
@@ -504,3 +552,144 @@ extension TalkView {
     }
 }
 #endif
+
+struct EmailConfirmationRequest: Identifiable {
+    let id = UUID()
+    let scope: ComposerDraftScope
+    let spoken: Bool
+    let transcript: String
+    let recipient: String
+    let body: String
+    var needsAddress = false
+    var intent: ConfirmedEmailBody.Intent? = nil
+}
+
+enum DictatedEmailIntake {
+    case ordinary
+    case confirmed(ConfirmedEmailBody)
+    case clarify(recipient: String, body: String, intent: ConfirmedEmailBody.Intent?)
+
+    static func read(_ transcript: String, dictated: Bool) -> Self {
+        guard let command = transcript.range(
+            of: #"(?i)^\s*(?:please\s+)?(?:(?:send|draft)\s+(?:an?\s+)?email\s+to\s+|email\s+)"#,
+            options: .regularExpression
+        ) else { return .ordinary }
+        let isDraft = transcript[command].range(of: #"(?i)\bdraft\b"#, options: .regularExpression) != nil
+        let remainder = String(transcript[command.upperBound...])
+        if remainder.range(of: #"(?im)^Email body \((?:verbatim|rewrite requested)\):"#, options: .regularExpression) != nil {
+            return .ordinary
+        }
+        if let cue = remainder.range(of: #"(?i)\s+and\s+(?:say|rewrite\s+this)(?:[:,])?(?:[ \t]|\r?\n|$)"#, options: .regularExpression) {
+            let recipient = String(remainder[..<cue.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let body = String(remainder[cue.upperBound...])
+            let rewrite = remainder[cue].range(of: #"(?i)\brewrite\b"#, options: .regularExpression) != nil
+            if isDraft && rewrite { return .ordinary }
+            let intent: ConfirmedEmailBody.Intent? = rewrite ? .rewrite : isDraft ? .draft : nil
+            if !rewrite, body.range(of: #"(?i)^that\s+"#, options: .regularExpression) != nil,
+               !remainder[cue].contains(",") && !remainder[cue].contains(":") { return .ordinary }
+            if isSingleRecipient(recipient), !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return .confirmed(.init(recipient: recipient, body: body, intent: intent))
+            }
+            return .clarify(recipient: isSingleRecipient(recipient) ? recipient : "", body: body, intent: intent)
+        }
+        guard !isDraft, dictated, remainder.range(
+            of: #"(?i)(?:^(?:is|was|has|settings|notifications)\b|\s(?:about|asking|regarding|summarizing|explaining)\s)"#,
+            options: .regularExpression
+        ) == nil else { return .ordinary }
+        if let pause = remainder.range(of: #"[.!?](?:[ \t]|\r?\n)"#, options: .regularExpression) {
+            let recipient = String(remainder[..<pause.lowerBound])
+            if isSingleRecipient(recipient) {
+                return .clarify(recipient: recipient, body: String(remainder[pause.upperBound...]), intent: nil)
+            }
+        }
+        let recipient = remainder.trimmingCharacters(in: .whitespacesAndNewlines)
+        return .clarify(recipient: isSingleRecipient(recipient) ? recipient : "", body: "", intent: nil)
+    }
+
+    static func isEmailAddress(_ value: String) -> Bool {
+        value.range(of: #"^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[^\s@<>(),;:"]+$"#, options: .regularExpression) != nil
+    }
+
+    private static func isSingleRecipient(_ value: String) -> Bool {
+        if isEmailAddress(value) { return true }
+        let words = value.split(separator: " ")
+        guard !words.isEmpty, words.count <= 3,
+              words.allSatisfy({ $0.range(of: #"^\p{L}[\p{L}\p{M}'’-]*$"#, options: .regularExpression) != nil }) else { return false }
+        // Leave open-ended requests with the ordinary composer.
+        let compositionWords: Set = ["about", "asking", "regarding", "with", "to", "and", "is", "me", "the"]
+        return words.allSatisfy { !compositionWords.contains($0.lowercased()) }
+    }
+}
+
+struct EmailBodyConfirmationSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let request: EmailConfirmationRequest
+    let onReview: (ConfirmedEmailBody) -> Void
+    @State private var recipient: String
+    @State private var message: String
+
+    init(request: EmailConfirmationRequest, onReview: @escaping (ConfirmedEmailBody) -> Void) {
+        self.request = request
+        self.onReview = onReview
+        _recipient = State(initialValue: request.recipient)
+        _message = State(initialValue: request.body)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Recipient") {
+                    TextField(request.needsAddress ? "Email address" : "Name or email address", text: $recipient)
+                        .textContentType(.emailAddress)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityLabel(request.needsAddress ? "Email address" : "Recipient")
+                }
+                Section("Email message") {
+                    TextEditor(text: $message)
+                        .frame(minHeight: 120)
+                        .accessibilityLabel("Email message")
+                }
+                if !request.transcript.isEmpty {
+                    Section("Transcript") { Text(verbatim: request.transcript) }
+                }
+            }
+            .navigationTitle("Confirm email body")
+            .navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                let layout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(spacing: 8))
+                    : AnyLayout(HStackLayout(spacing: 8))
+                layout {
+                    Button("Cancel") { dismiss() }
+                        .buttonStyle(AssistantActionButtonStyle(kind: .secondary, fillsWidth: true))
+                    Button(reviewTitle) {
+                        onReview(.init(recipient: recipient.trimmingCharacters(in: .whitespacesAndNewlines), body: message, intent: request.intent))
+                        dismiss()
+                    }
+                    .buttonStyle(AssistantActionButtonStyle(kind: .primary, fillsWidth: true))
+                    .disabled(!canReview)
+                }
+                .padding(16)
+                .background(.regularMaterial)
+            }
+        }
+    }
+
+    private var reviewTitle: String {
+        switch request.intent {
+        case .rewrite: "Review rewrite"
+        case .draft: "Save draft"
+        case nil: "Review email"
+        }
+    }
+
+    private var canReview: Bool {
+        let address = recipient.trimmingCharacters(in: .whitespacesAndNewlines)
+        return model.canAdmitOrdinarySend && model.composerDraftScope == request.scope &&
+            !address.isEmpty && !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            (!request.needsAddress || DictatedEmailIntake.isEmailAddress(address))
+    }
+}
