@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { planContactFieldImport } from './contact-field-import.js';
 import {
   applyTextReceiptDecision,
   type InboundTextReceipt,
@@ -7,6 +8,7 @@ import {
   readTextReceiptState,
   reviewTextReceipt,
   type TextReceiptPerson,
+  textReceiptView,
 } from './relationship-text-receipt.js';
 
 const ownerId = 'fictional-owner';
@@ -79,6 +81,29 @@ describe('owner-selected synthetic text receipt', () => {
     const unknown = { ...first, sender: '+12025550103' };
     expect(review(empty, unknown, directory, [unknown])).toBeNull();
     expect(review(empty, first, [{ ...avery, phones: ['2025550101'] }, other])).toBeNull();
+  });
+
+  it('requires a selected phone receipt even when a saved email and phone belong to the same person', () => {
+    const contact = { ...avery, phones: [...avery.phones], emails: [] as string[] };
+    const source = { receipts: [first], secret };
+    const email = planContactFieldImport(contact, 'revision', [contact], {
+      kind: 'email',
+      contactId: contact.id,
+      operationId: 'email-selection',
+      selection: { value: 'avery@example.test', expectedContactRevision: 'revision' },
+    });
+    expect(email.result.outcome).toBe('saved');
+    const withEmail = { ...contact, ...email.update };
+    expect(textReceiptView(withEmail, [withEmail], ownerId, source, now)?.choices).toEqual([]);
+    const phone = planContactFieldImport(withEmail, 'revision', [withEmail], {
+      kind: 'phone',
+      contactId: contact.id,
+      operationId: 'phone-selection',
+      selection: { value: first.sender, expectedContactRevision: 'revision' },
+    });
+    expect(phone.result.outcome).toBe('already_saved');
+    const withPhone = { ...withEmail, ...phone.update };
+    expect(textReceiptView(withPhone, [withPhone], ownerId, source, now)?.choices).toHaveLength(1);
   });
 
   it('admits one exact receipt and fences duplicates and competing selections', () => {
