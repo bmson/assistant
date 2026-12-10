@@ -692,7 +692,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           timing: 'present' as const,
         };
         const graphRouter = { embed, embeddingSpace: async () => SPACE };
-        const saveRelationship = (input: typeof graphInput) =>
+        const saveRelationship = (input: Parameters<typeof createOwnerKnowledgeGraphFact>[1]) =>
           store
             ? createOwnerKnowledgeGraphFactWithRepository(
                 {
