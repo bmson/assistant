@@ -28,6 +28,7 @@ import {
   type ExecutionPersistence,
   isCalendarObservationDate,
   isPulseRatingKind,
+  isPulseReviewNotificationCard,
   notificationDeliveryKey,
   ownerLocalDay,
   PULSE_BILL_DISCOVERY_LIMIT,
@@ -1782,6 +1783,18 @@ export async function runPulse(
               agentId: agent.id,
               messageId: notice.messageId,
               ...moment.commitmentOccurrence,
+            },
+          }
+        : {}),
+      ...(!moment.commitmentOccurrence &&
+      moment.kind !== 'mail-action' &&
+      isPulseReviewNotificationCard(moment.card)
+        ? {
+            savedMessageTarget: {
+              kind: 'pulse-review' as const,
+              agentId: agent.id,
+              conversationId,
+              messageId: notice.messageId,
             },
           }
         : {}),

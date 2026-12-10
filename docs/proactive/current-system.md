@@ -147,7 +147,8 @@ producer / executor
 - Nudge policy (`packages/core/src/proactive/nudge-policy.ts:9-28`): quiet hours and the ambient daily cap are "both off until opted in (an absent prefs row allows everything)". The owner can edit both under More → Services → Noticing on iPhone. The health card counts recorded phone holds by reason. Kind preferences apply earlier, at Pulse admission.
 - In November, SMS was the largest cost line in production, ahead of all model calls.
 - In Firestore mode a `destination: 'notifications'` post throws (`packages/core/src/chat.ts:612-628`), so everything lands in the primary chat.
-- iOS renders proactive alerts as a card with no actions (`apps/ios/Assistant/Components/MessageBubble.swift:2098`, `proactive-alert`) (E4).
+- The iPhone can open an exact saved briefing, shipment, commitment occurrence, Pulse card, scheduled reminder, or dashboard topic-watch message. An unavailable exact target stops navigation. Default Open and **Review card** on Pulse event leads, calendar changes, practice moves, invoices, and changed plans use the signed-in saved-message read. A bill's saved card can open its verified source email.
+- Shipment and commitment alerts expose their existing owner-authorized Snooze and completion actions when eligible. A current, confirmed mail obligation can be resolved from its alert. Other decisions, such as reviewing an invitation reply or a plan proposal, remain on the opened card and follow the normal in-app approval flow.
 
 ## 6. Costs and admission
 
