@@ -4,9 +4,6 @@ import {
   type ReadSavedPulseDeliveryClaims,
 } from '@assistant/persistence';
 
-// These producers share proactiveMoments for pacing and deduplication.
-const nonPulseKinds = new Set(['delivery-today', 'sweep-recovery', 'watchdog-outage']);
-
 const labels = {
   'event-lead': 'Upcoming events',
   'mail-action': 'Mail actions',
@@ -20,15 +17,18 @@ const labels = {
   'calendar-cancelled': 'Calendar cancellations',
   'calendar-moved': 'Calendar moves',
   'calendar-declined': 'Declined calendar events',
-  other: 'Other Pulse kinds',
+  'delivery-today': 'Delivery expected today',
+  'sweep-recovery': 'Scheduled checks resumed',
+  'watchdog-outage': 'Watchdog outage',
+  renewal: 'Monthly renewals',
+  other: 'Other proactive kinds',
 } as const;
 
-export async function savedPulseDeliveriesView(
-  read: ReadSavedPulseDeliveryClaims,
-  agentId: string,
-  asOf: Date,
-) {
-  const rows = await read(agentId, asOf);
+export function proactiveKindLabel(kind: string): string {
+  return Object.hasOwn(labels, kind) ? labels[kind as keyof typeof labels] : labels.other;
+}
+
+export function verifiedProactiveCohort(rows: readonly PulseDeliveryClaim[]) {
   if (rows.length > pulseDeliveryReadLimit)
     throw new Error('Pulse delivery read exceeded its bound');
 
@@ -43,13 +43,21 @@ export async function savedPulseDeliveriesView(
     ) {
       throw new Error('Invalid Pulse delivery record');
     }
-    if (nonPulseKinds.has(row.kind)) continue;
     const previous = occurrences.get(row.momentKey);
     if (previous && previous.kind !== row.kind)
       throw new Error('Conflicting Pulse kinds for one occurrence');
     if (!previous || row.hasSavedNotice) occurrences.set(row.momentKey, row);
   }
 
+  return occurrences;
+}
+
+export async function savedPulseDeliveriesView(
+  read: ReadSavedPulseDeliveryClaims,
+  agentId: string,
+  asOf: Date,
+) {
+  const occurrences = verifiedProactiveCohort(await read(agentId, asOf));
   const counts = new Map<string, { delivered: number; recordOnly: number }>();
   let delivered = 0;
   for (const row of occurrences.values()) {

@@ -133,7 +133,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | in review (ordinary briefing and approved handoff)                           |
 | D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | [local preview](d4-leave-times.md)                                           |
 | D5  | Weather impact on outdoor events                                       | 3     | M    | B6, D1     | Forecasts for outdoor events in morning and evening briefs                   |
-| D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | in review (private thank-you; T−21 gift card merged)                         |
+| D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | in review (birthday logistics, gift idea and thank-you merged)               |
 | D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | in progress (bill timing, paid bills, payroll contract)                      |
 | D8  | School: early dismissal, closures, breaks, forms                       | 3     | M    | C2, C6, C7 | Explicit Sunday and daily pickup, school forms and care gaps                 |
 | D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | in progress (rescheduled store deliveries verified)                          |
@@ -164,7 +164,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Per-person Calendar sharing](g4-household-consent.md) for briefings         |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | in progress (6 of 28 measured on both drivers)                               |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | local settings and weekly audit verified, actual week open                   |
-| H3  | Proactive telemetry                                                    | 5     | M    | —          | open · Pulse deliveries and Plan needs review dismissals                     |
+| H3  | Proactive telemetry                                                    | 5     | M    | —          | in review · Activity outcomes, usefulness and attributable model costs       |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
 
 ### F7 search scope

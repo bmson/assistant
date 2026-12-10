@@ -13,6 +13,7 @@ export type BirthdayReminderSource = Pick<
   | 'ownerConfirmed'
   | 'deceased'
   | 'shippingLeadDays'
+  | 'shipReminderOccurrence'
 >;
 
 export interface BirthdayReminder {
@@ -48,6 +49,35 @@ export function expiredBirthdayPreparations(
   return preparations.filter(({ due }) => due !== today).map(({ key }) => key);
 }
 
+function annualBirthdayDates(row: BirthdayReminderSource, today: string): Date[] {
+  const year = Number(today.slice(0, 4));
+  return [year, year + 1]
+    .map((occurrenceYear) => new Date(Date.UTC(occurrenceYear, row.month - 1, row.day)))
+    .filter((date) => date.getUTCMonth() === row.month - 1 && date.getUTCDate() === row.day);
+}
+
+function birthdayShippingDeadline(row: BirthdayReminderSource, occurrence: Date): string | null {
+  const lead = row.shippingLeadDays;
+  return typeof lead === 'number' && Number.isInteger(lead) && lead >= 1 && lead <= 60
+    ? isoDate(new Date(+occurrence - lead * dayMs))
+    : null;
+}
+
+export function upcomingBirthdayShipping(
+  rows: readonly BirthdayReminderSource[],
+  from: string,
+  through: string,
+): { occasionId: string; occurrence: string; due: string }[] {
+  const row = confirmedBirthday(rows);
+  if (!row) return [];
+  return annualBirthdayDates(row, from).flatMap((date) => {
+    const due = birthdayShippingDeadline(row, date);
+    return due && row.shipReminderOccurrence !== isoDate(date) && from <= due && due <= through
+      ? [{ occasionId: row.id, occurrence: isoDate(date), due }]
+      : [];
+  });
+}
+
 export function birthdayReminders(
   rows: readonly BirthdayReminderSource[],
   contactName: string,
@@ -57,18 +87,10 @@ export function birthdayReminders(
   const row = confirmedBirthday(rows);
   if (!row || !contactName.trim()) return [];
   const today = birthdayLocalDay(now, timeZone);
-  const year = Number(today.slice(0, 4));
   const result: BirthdayReminder[] = [];
-  for (const occurrenceYear of [year, year + 1]) {
-    const date = new Date(Date.UTC(occurrenceYear, row.month - 1, row.day));
-    if (date.getUTCMonth() !== row.month - 1 || date.getUTCDate() !== row.day) continue;
+  for (const date of annualBirthdayDates(row, today)) {
     const occurrence = isoDate(date);
-    const lead = row.shippingLeadDays ?? 0;
-    const ship =
-      Number.isInteger(lead) &&
-      lead >= 1 &&
-      lead <= 60 &&
-      isoDate(new Date(+date - lead * dayMs)) === today;
+    const ship = birthdayShippingDeadline(row, date) === today;
     const add = (stage: BirthdayReminder['stage']) => {
       result.push({
         key: `${row.id}:${occurrence}:${stage}`,
