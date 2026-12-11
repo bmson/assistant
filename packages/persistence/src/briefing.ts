@@ -141,6 +141,31 @@ export function briefingSchoolPickupIsCurrent(
   );
 }
 
+export interface BriefingSchoolCarePublication {
+  plan: import('./weekly-care-plan.js').WeeklyCarePlanFence;
+  caregiver?: import('./household-calendar-consent.js').ConfirmedCareFence;
+  ownerDay: string;
+  ownerTimeZone: string;
+  schoolDay: string;
+  schoolTimeZone: string;
+  expiresAt: Date;
+  endsAt: string;
+}
+
+export function briefingSchoolCareIsCurrent(
+  source: BriefingSchoolCarePublication,
+  currentOwnerZone: unknown,
+  at: Date,
+) {
+  return (
+    source.ownerTimeZone === currentOwnerZone &&
+    source.expiresAt > at &&
+    Date.parse(source.endsAt) > +at &&
+    ownerLocalDay(source.ownerTimeZone, at) === source.ownerDay &&
+    ownerLocalDay(source.schoolTimeZone, at) === source.schoolDay
+  );
+}
+
 export type MorningCommitment = Pick<
   Records['commitments'],
   | 'id'

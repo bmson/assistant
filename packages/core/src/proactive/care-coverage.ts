@@ -1,4 +1,5 @@
 import type {
+  ConfirmedCareFence,
   SchoolCareAuthority,
   WeeklyCarePlanFence,
   WeeklyCarePlanRecord,
@@ -36,6 +37,8 @@ export interface CareWeekRequest {
   weekStart: string;
   timeZone: string;
   now: Date;
+  /** Restrict morning observations to a single school-local day. */
+  schoolDayAt?: Date;
 }
 
 /** C6 supplies owner-confirmed mappings, including an exhaustive eligible caregiver roster. */
@@ -72,6 +75,7 @@ export interface CareCoverageGrants {
   /** Changes whenever any grant for this consumer or owner is replaced or withdrawn. */
   revision: string;
   sources: Readonly<Record<string, CareSourceKind>>;
+  caregiver?: ConfirmedCareFence;
 }
 
 interface CalendarEvidence {
@@ -105,6 +109,11 @@ export interface CareCoverageReaders {
     kind: AvailabilityKind,
     window: CareInterval,
   ): Promise<CareAvailabilityEvidence | null>;
+  readPlannedCaregiver?(
+    request: CareWeekRequest,
+    authority: ConfirmedCareFence,
+    window: CareInterval,
+  ): Promise<CareAvailabilityEvidence | null>;
   readCalendar(
     request: CareWeekRequest,
     sources: ReadonlyMap<string, CalendarKind>,
@@ -127,12 +136,62 @@ export interface CareCoverageDay {
   camp: 'scheduled' | 'none' | 'unverified';
   coverage: 'covered' | 'uncovered' | 'exempt' | 'not-needed' | 'unverified';
   gaps: CareInterval[];
+  /** Owner-confirmed unavailability or separately authorized participant care. */
+  extendedCare?: {
+    ownerOutOfOffice?: CareInterval;
+    caregiver?: readonly CareInterval[];
+    caregiverUnverified?: true;
+  };
   /** Positive owner evidence for the scheduled review. Other care never inherits this policy. */
   confirmedOwnerCare?: {
     interval: CareInterval;
     camp?: CareInterval;
     primaryDutyBlocksCare: boolean;
   };
+}
+
+/** The saved plan supplies the scope. Render only the coverage result, not a source identity. */
+export function extendedCareFinding(day: CareCoverageDay, at: Date) {
+  if (
+    !day.extendedCare ||
+    (!day.extendedCare.ownerOutOfOffice && !day.extendedCare.caregiver) ||
+    !day.requiredCare ||
+    Date.parse(day.requiredCare.end) <= +at
+  )
+    return null;
+  const label = day.childLabel?.replace(/\s+/g, ' ').trim().slice(0, 80);
+  const title = (text: string) => (label ? `${label} · ${text}` : text);
+  const format = new Intl.DateTimeFormat('en-US', {
+    timeZone: day.timeZone,
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  });
+  const ranges = (values: readonly CareInterval[]) =>
+    values
+      .map(
+        ({ start, end }) => `${format.format(new Date(start))} – ${format.format(new Date(end))}`,
+      )
+      .join('; ');
+  if (day.coverage === 'covered')
+    return {
+      title: title('Care coverage confirmed'),
+      detail: ranges([day.requiredCare]),
+      endsAt: day.requiredCare.end,
+    };
+  const gaps =
+    day.coverage === 'uncovered' ? day.gaps.filter(({ end }) => Date.parse(end) > +at) : [];
+  const lastGap = gaps.at(-1);
+  return lastGap
+    ? {
+        title: title('Care coverage needed'),
+        detail: ranges(gaps),
+        endsAt: lastGap.end,
+      }
+    : null;
 }
 
 const serialize = ({ start, end }: Interval): CareInterval => ({
@@ -174,8 +233,15 @@ export function primaryDutyCareImpact(day: CareCoverageDay, shift: CareInterval)
     end: Math.min(required.end, care.end, duty.end),
   };
   if (window.start >= window.end) return [];
-  const camp = owner.camp && exactInterval(owner.camp);
-  return subtract(window, camp ? [camp] : []).map(serialize);
+  const independentCover = [owner.camp, ...(day.extendedCare?.caregiver ?? [])];
+  // Outside the owner’s confirmed care, loss of coverage is already accounted for.
+  return subtract(
+    window,
+    [...independentCover, day.extendedCare?.ownerOutOfOffice].flatMap((source) => {
+      const interval = source && exactInterval(source);
+      return interval ? [interval] : [];
+    }),
+  ).map(serialize);
 }
 
 function calendarIntervals(
@@ -217,7 +283,7 @@ function availabilityIntervals(
       if (!('duty' in row)) return null;
       if (row.duty !== 'primary' && row.duty !== 'secondary') return null;
       if (typeof row.blocksCare !== 'boolean') return null;
-      if (!row.blocksCare) continue;
+      if (row.duty !== 'primary' || !row.blocksCare) continue;
     }
     intervals.push(interval);
   }
@@ -248,6 +314,7 @@ export interface CareCoverageWitness {
   isCurrent(now: Date): Promise<boolean>;
   carePlanFences?: WeeklyCarePlanFence[];
   schoolAuthorities?: SchoolCareAuthority[];
+  caregiverFences?: Array<{ childId: string; source: ConfirmedCareFence }>;
 }
 
 export async function readWeeklyCareCoverage(
@@ -342,6 +409,60 @@ export async function readWeeklyCareCoverage(
       return cover.every((person) => person !== null) ? cover.flat() : null;
     }),
   );
+  const plannedCare = new Map<string, Interval[] | null>();
+  const caregiverChildren = new Set<string>();
+  const caregiverAuthority = grants.caregiver;
+  if (caregiverAuthority && readers.readPlannedCaregiver) {
+    const readConfirmedCare = readers.readPlannedCaregiver;
+    await Promise.all(
+      plan.children.flatMap((child) => {
+        const zone = child.timeZone ?? request.timeZone;
+        return (ownerPlans.get(child.id)?.days ?? []).map(async (day) => {
+          if (
+            day.kind !== 'confirmed' ||
+            !day.caregiver ||
+            caregiverAuthority.revision !== day.caregiver.consentRevision ||
+            caregiverAuthority.sourceId !== day.caregiver.sourceId
+          )
+            return;
+          const planWindow = child.days[day.date];
+          const school = child.schoolOverrides?.[day.date];
+          const start = careLocalInstant(day.date, day.caregiver.hours.start, zone);
+          const end = careLocalInstant(day.date, day.caregiver.hours.end, zone);
+          const slot = start && end ? exactInterval({ start, end }) : undefined;
+          if (!slot || !planWindow || planWindow === 'exempt' || !school) return;
+          const required = exactInterval(planWindow);
+          if (!required) return;
+          const pickup =
+            school.kind === 'early-dismissal'
+              ? calendarSourceInstant(school.pickupAt)
+              : required.start;
+          if (pickup === undefined) return;
+          const window = {
+            start: Math.max(slot.start, required.start, pickup),
+            end: Math.min(slot.end, required.end),
+          };
+          if (window.start >= window.end || window.end <= +request.now) return;
+          const evidence = await readConfirmedCare(
+            request,
+            caregiverAuthority,
+            serialize(window),
+          ).catch(() => null);
+          const confirmed = availabilityIntervals(
+            evidence ?? null,
+            'caregiver',
+            request.now,
+            window,
+          );
+          if (confirmed && evidence) {
+            expiry = Math.min(expiry, +evidence.expiresAt);
+            caregiverChildren.add(child.id);
+          }
+          plannedCare.set(JSON.stringify([child.id, day.date]), confirmed);
+        });
+      }),
+    );
+  }
   const calendar = await readers.readCalendar(request, calendars).catch(() => null);
   // Changes to the mapping, permissions or snapshot invalidate the assessment.
   const isCurrent = async (now: Date) => {
@@ -353,15 +474,27 @@ export async function readWeeklyCareCoverage(
     return (
       latestPlan?.revision === plan.revision &&
       latestGrants?.revision === grants.revision &&
+      (!caregiverChildren.size ||
+        latestGrants?.caregiver?.revision === caregiverAuthority?.revision) &&
       (!calendar || (await calendar.stillCurrent().catch(() => false)))
     );
   };
   if (!(await isCurrent(request.now))) return unverified;
   onAssessment?.({
-    revision: JSON.stringify([plan.revision, grants.revision]),
+    revision: JSON.stringify([
+      plan.revision,
+      grants.revision,
+      ...(caregiverChildren.size ? [caregiverAuthority?.revision] : []),
+    ]),
     expiresAt: new Date(expiry),
     isCurrent,
     carePlanFences: Array.from(ownerPlans.values(), ({ days: _days, ...fence }) => fence),
+    ...(caregiverAuthority && {
+      caregiverFences: Array.from(caregiverChildren, (childId) => ({
+        childId,
+        source: caregiverAuthority,
+      })),
+    }),
     schoolAuthorities: plan.children.flatMap((child) =>
       child.schoolRevision && child.school && allowed(child.school, 'school')
         ? [{ ownerId: request.ownerId, childId: child.id, schoolRevision: child.schoolRevision }]
@@ -449,14 +582,32 @@ export async function readWeeklyCareCoverage(
           };
           const camp = confirmed.camp && convert(confirmed.camp);
           const ownerCare = confirmed.ownerCare && convert(confirmed.ownerCare);
-          if ((confirmed.camp && !camp) || (confirmed.ownerCare && !ownerCare)) return result;
-          const gaps = subtract(
-            required,
-            [camp, ownerCare].filter((value): value is Interval => Boolean(value)),
-          );
+          const ownerOutOfOffice =
+            confirmed.ownerOutOfOffice && convert(confirmed.ownerOutOfOffice);
+          if (
+            (confirmed.camp && !camp) ||
+            (confirmed.ownerCare && !ownerCare) ||
+            (confirmed.ownerOutOfOffice && !ownerOutOfOffice)
+          )
+            return result;
+          const ownerAvailable = ownerCare
+            ? subtract(ownerCare, ownerOutOfOffice ? [ownerOutOfOffice] : [])
+            : [];
+          const caregiver = plannedCare.get(JSON.stringify([child.id, date])) ?? null;
+          const caregiverUnverified = Boolean(confirmed.caregiver && !caregiver);
+          const independentCoverage = [...ownerAvailable, ...(camp ? [camp] : [])];
+          const gaps = subtract(required, [...independentCoverage, ...(caregiver ?? [])]);
+          const unknown = gaps.length > 0 && caregiverUnverified;
           return {
             ...result,
             camp: camp && overlaps(camp, required) ? 'scheduled' : 'none',
+            ...((ownerOutOfOffice || confirmed.caregiver) && {
+              extendedCare: {
+                ...(ownerOutOfOffice && { ownerOutOfOffice: serialize(ownerOutOfOffice) }),
+                ...(caregiver && { caregiver: caregiver.map(serialize) }),
+                ...(caregiverUnverified && { caregiverUnverified: true as const }),
+              },
+            }),
             ...(ownerCare && {
               confirmedOwnerCare: {
                 interval: serialize(ownerCare),
@@ -464,8 +615,8 @@ export async function readWeeklyCareCoverage(
                 primaryDutyBlocksCare: confirmed.primaryDutyBlocksCare === true,
               },
             }),
-            coverage: gaps.length ? 'uncovered' : 'covered',
-            gaps: gaps.map(serialize),
+            coverage: unknown ? 'unverified' : gaps.length ? 'uncovered' : 'covered',
+            gaps: unknown ? [] : gaps.map(serialize),
           };
         }
         const confirmedCaregivers = caregiverCover[index];

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { householdCalendarConsent } from './household-calendar-consent.js';
 import { schoolCalendarDate, schoolChildId, schoolRhythmRecord } from './school-rhythm.js';
 
 const uuid = z.string().uuid();
@@ -19,6 +20,11 @@ const day = z.discriminatedUnion('kind', [
       kind: z.literal('confirmed'),
       camp: localInterval.nullable(),
       ownerCare: localInterval.nullable(),
+      ownerOutOfOffice: localInterval.optional(),
+      caregiver: z
+        .object({ consentRevision: uuid, sourceId: uuid, hours: localInterval })
+        .strict()
+        .optional(),
       primaryDutyBlocksCare: z.literal(true).optional(),
     })
     .strict()
@@ -27,7 +33,17 @@ const day = z.discriminatedUnion('kind', [
 export const weeklyCarePlanInput = z
   .array(day)
   .max(7)
-  .refine((rows) => new Set(rows.map(({ date }) => date)).size === rows.length);
+  .refine((rows) => new Set(rows.map(({ date }) => date)).size === rows.length)
+  .refine(
+    (rows) =>
+      new Set(
+        rows.flatMap((row) =>
+          row.kind === 'confirmed' && row.caregiver
+            ? [JSON.stringify([row.caregiver.consentRevision, row.caregiver.sourceId])]
+            : [],
+        ),
+      ).size <= 1,
+  );
 export const weeklyCarePlanFence = z
   .object({
     ownerId: uuid,
@@ -59,6 +75,28 @@ export type SchoolCareAuthority = Pick<
 >;
 export type WeeklyCarePlanRecord = z.infer<typeof weeklyCarePlanRecord>;
 export type WeeklyCarePlanInput = z.infer<typeof weeklyCarePlanInput>;
+export function plannedCaregiverSelection(days: WeeklyCarePlanInput | null) {
+  const selected = days?.find((entry) => entry.kind === 'confirmed' && entry.caregiver);
+  return selected?.kind === 'confirmed' ? selected.caregiver : undefined;
+}
+export function selectedCaregiverSourceCurrent(
+  raw: unknown,
+  selected: NonNullable<ReturnType<typeof plannedCaregiverSelection>>,
+  now: Date,
+) {
+  const parsed = householdCalendarConsent.safeParse(raw);
+  if (!parsed.success) return false;
+  const { revision, recoveryEpoch, participant } = parsed.data;
+  const source = participant?.confirmedCare;
+  return Boolean(
+    recoveryEpoch &&
+      revision === selected.consentRevision &&
+      source &&
+      source.sourceId === selected.sourceId &&
+      source.audienceEmail !== participant?.email &&
+      Date.parse(source.selection.window.timeMax) > +now,
+  );
+}
 export interface WeeklyCarePlanRepository {
   read(ownerId: string, childId: string, weekStart: string): Promise<WeeklyCarePlanRecord | null>;
   change(expected: string | null, record: WeeklyCarePlanRecord): Promise<boolean>;
