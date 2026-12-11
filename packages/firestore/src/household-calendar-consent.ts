@@ -1,10 +1,27 @@
 import {
+  type ConfirmedCareFence,
+  confirmedCareIsCurrent,
   erasedHouseholdCalendarConsent,
   type HouseholdCalendarConsentRepository,
   householdCalendarConsent,
 } from '@assistant/persistence';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
+
+export async function firestoreConfirmedCareCurrent(
+  tx: FirebaseFirestore.Transaction,
+  store: InstallationStore,
+  ownerId: string,
+  fence: ConfirmedCareFence,
+  now = () => new Date(),
+): Promise<boolean> {
+  await assertPrivacyErasureInactiveInTransaction(tx, store, ownerId);
+  const record = (await tx.get(store.doc('householdCalendarConsentRecords', ownerId))).data();
+  return (
+    record?.agentId === ownerId &&
+    confirmedCareIsCurrent(decodeRecord(record.state), ownerId, fence, now())
+  );
+}
 
 export function createFirestoreHouseholdCalendarConsentRepository(
   store: InstallationStore,
