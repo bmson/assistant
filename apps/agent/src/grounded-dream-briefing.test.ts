@@ -834,10 +834,10 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           }
 
           // Both kinds enter through one Dream output and one ordinary scheduled publication.
-          // Keep the saved evidence scoped to this synthetic installation for audit replay.
-          setClock('2027-01-19T19:00:00Z');
+          // Start after the mixed scenarios so neither the daily occurrence nor the invoice is reused.
+          setClock('2027-01-20T19:00:00Z');
           const jointInvoice = await admit(
-            'Invoice ALDER-21: USD 24.00 is due on January 21, 2027.',
+            'Invoice ALDER-22: USD 24.00 is due on January 22, 2027.',
           );
           const invoiceKey = billDueMomentKey(jointInvoice.fact.identity);
           const promiseTitle = 'Return the borrowed library kit';
@@ -856,7 +856,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             text: 'I will return the borrowed library kit today.',
             parts: [],
           };
-          const firstDeadline = new Date('2027-01-21T20:00:00Z');
+          const firstDeadline = new Date('2027-01-22T20:00:00Z');
           const promise = {
             id: promiseId,
             agentId,
@@ -901,10 +901,10 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           readHandoff = undefined;
           householdEvents = [];
           promiseDraft = true;
-          setClock('2027-01-21T08:30:00Z');
+          setClock('2027-01-22T08:30:00Z');
           nominations = [1, 2];
           await dream(3);
-          setClock('2027-01-21T15:45:00Z');
+          setClock('2027-01-22T15:45:00Z');
 
           const first = await briefing();
           const firstKey = commitmentDueMomentKey(promiseId, firstDeadline);
@@ -923,7 +923,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           }
           if (!first.receipt) throw new Error('Missing joint morning publication receipt');
           expect(first.receipt.morningStackCount).toBe(2);
-          expect(await reopenRanked(first.receipt)).toEqual(['Invoice ALDER-21', promiseTitle]);
+          expect(await reopenRanked(first.receipt)).toEqual(['Invoice ALDER-22', promiseTitle]);
           expect(
             (
               await runBriefing(executor, {
@@ -939,7 +939,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
 
           // The next daily occurrence may publish the revised promise. The old
           // invoice, old nomination, and original due occurrence must stay quiet.
-          const nextDeadline = new Date('2027-01-22T20:00:00Z');
+          const nextDeadline = new Date('2027-01-23T20:00:00Z');
           if (store)
             await store.doc('commitments', promiseId).update(encodeRecord({ dueAt: nextDeadline }));
           else
@@ -947,10 +947,10 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               .update(commitments)
               .set({ dueAt: nextDeadline })
               .where(eq(commitments.id, promiseId));
-          setClock('2027-01-22T08:30:00Z');
+          setClock('2027-01-23T08:30:00Z');
           nominations = [1];
           await dream(2);
-          setClock('2027-01-22T15:45:00Z');
+          setClock('2027-01-23T15:45:00Z');
           const next = await briefing();
           const nextKey = commitmentDueMomentKey(promiseId, nextDeadline);
           if (!next.receipt) throw new Error('Missing next morning publication receipt');
