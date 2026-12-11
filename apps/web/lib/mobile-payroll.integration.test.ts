@@ -14,6 +14,13 @@ import {
 } from '@assistant/persistence';
 import { describe, expect, it, vi } from 'vitest';
 import { GET, POST } from '@/app/api/mobile/v1/payroll/route';
+import { ofxGrant, ofxImportRequests } from '../../../packages/application/src/ofx-receipts.js';
+import {
+  fictionalOfxPending,
+  fictionalOfxRow as ofxRow,
+  fictionalOfxSelection as ofxSelection,
+  fictionalOfxStatement as ofxStatement,
+} from '../../../packages/application/src/ofx-receipts.test-fixture.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { createIsolatedTestDatabase } from '../../../scripts/isolated-test-database.fixture.js';
 
@@ -487,6 +494,132 @@ for (const driver of ['postgres', 'firestore'] as const) {
           expect(
             (await chat.listMessages(agentId, firstRead.receipt.conversationId))?.messages,
           ).toHaveLength((page?.messages.length ?? 0) + 1);
+          const ofxKey = generateKeyPairSync('ed25519').privateKey;
+          const selectedGrant = ofxGrant(ofxSelection, ofxKey);
+          const { audience: bankAudience } = await (await configure(selectedGrant)).json();
+          const bankRequests = (files: string[], scope = bankAudience) =>
+            ofxImportRequests(files, ofxSelection, ofxKey, scope, new Date());
+          const bankImport = async (files: string[], scope = bankAudience) => {
+            const results = [];
+            for (const request of bankRequests(files, scope)) {
+              const response = await post(request);
+              expect([200, 201]).toContain(response.status);
+              results.push(await response.json());
+            }
+            return results;
+          };
+          vi.setSystemTime(new Date('2026-12-03T05:45:00.000Z'));
+          expect(await bankImport([ofxStatement([], fictionalOfxPending)])).toEqual([]);
+
+          const incoming = ofxStatement([
+            ofxRow('bank-pay'),
+            ofxRow('bank-correction'),
+            ofxRow('bank-return'),
+            ofxRow('bank-pos', { type: 'POS', amount: '-710.20' }),
+            ofxRow('bank-internal-transfer', { type: 'XFER' }),
+            ofxRow('bank-unrelated-direct-deposit', { payeeId: 'OTHER' }),
+          ]);
+          const corrections = ofxStatement([
+            ofxRow('bank-correction-replace', {
+              amount: '1300.00',
+              date: '20261203063500[0:GMT]',
+              extra:
+                '<CORRECTFITID>bank-correction</CORRECTFITID><CORRECTACTION>REPLACE</CORRECTACTION>',
+            }),
+            ofxRow('bank-return-delete', {
+              amount: '0',
+              extra:
+                '<CORRECTFITID>bank-return</CORRECTFITID><CORRECTACTION>DELETE</CORRECTACTION>',
+            }),
+          ]);
+          vi.setSystemTime(new Date('2026-12-03T07:45:00.000Z'));
+          const [
+            { record: bankPay },
+            { record: bankCorrection },
+            { record: bankReturn },
+            { record: bankPos },
+          ] = await bankImport([incoming]);
+          const revisedBank = await bankImport([corrections, incoming, incoming]);
+          expect(revisedBank.map(({ status }) => status)).toEqual([
+            'replay',
+            'saved',
+            'saved',
+            'replay',
+          ]);
+          expect(await read(bankCorrection.id)).toMatchObject({
+            revision: 2,
+            postedAt: '2026-12-03T06:35:00.000Z',
+            receipt: null,
+          });
+          expect(await read(bankReturn.id)).toMatchObject({
+            revision: 2,
+            status: 'reversed',
+            receipt: null,
+          });
+          const bankTask = await due();
+          expect(await execute(bankTask.id)).toMatchObject({ outcome: 'done' });
+          const bankSaved = await read(bankPay.id);
+          const bankCorrectedSaved = await read(bankCorrection.id);
+          const bankChargeSaved = await read(bankPos.id);
+          expect(bankSaved.receipt).toMatchObject({ taskId: bankTask.id, revision: 1 });
+          expect(bankCorrectedSaved.receipt).toMatchObject({
+            messageId: bankSaved.receipt.messageId,
+            revision: 2,
+            postedAt: '2026-12-03T06:35:00.000Z',
+          });
+          expect(bankChargeSaved.receipt).toMatchObject({
+            messageId: bankSaved.receipt.messageId,
+            purchase: { currency: 'USD', amountMinor: 71020 },
+          });
+          expect((await read(bankReturn.id)).receipt).toBeNull();
+          const bankMessage = (
+            await chat.listMessages(agentId, bankSaved.receipt.conversationId)
+          )?.messages.find(({ id }) => id === bankSaved.receipt.messageId);
+          expect(bankMessage?.text).toBe('');
+          expect(matchesPayrollMessage(bankMessage?.parts, bankPay.id, 1)).toBe(true);
+          expect(matchesPayrollMessage(bankMessage?.parts, bankCorrection.id, 2)).toBe(true);
+          expect(matchesPayrollMessage(bankMessage?.parts, bankPos.id, 1, true)).toBe(true);
+
+          const lateReturn = ofxStatement([
+            ofxRow('bank-pay-delete', {
+              amount: '0',
+              extra: '<CORRECTFITID>bank-pay</CORRECTFITID><CORRECTACTION>DELETE</CORRECTACTION>',
+            }),
+          ]);
+          await bankImport([incoming, lateReturn, corrections]);
+          expect(await read(bankPay.id)).toMatchObject({
+            revision: 2,
+            status: 'reversed',
+            receipt: bankSaved.receipt,
+          });
+          const [formerGrantRequest] = bankRequests([incoming]);
+          expect((await post({ action: 'disable' })).status).toBe(200);
+          expect((await post(formerGrantRequest)).status).toBe(400);
+          const { audience: reconnect } = await (await configure(selectedGrant)).json();
+          expect(reconnect).not.toBe(bankAudience);
+          expect((await post(formerGrantRequest)).status).toBe(400);
+          vi.setSystemTime(new Date('2026-12-04T07:45:00.000Z'));
+          const subsequent = ofxStatement([
+            ofxRow('bank-pay-new', { date: '20261204063000[0:GMT]' }),
+          ]);
+          const reconnected = await bankImport(
+            [incoming, corrections, lateReturn, subsequent],
+            reconnect,
+          );
+          const newPay = reconnected.at(-1)?.record;
+          expect(newPay.id).not.toBe(bankPay.id);
+          const reconnectedTask = await due();
+          expect(await execute(reconnectedTask.id)).toMatchObject({ outcome: 'done' });
+          const newSaved = await read(newPay.id);
+          expect(newSaved.receipt).toMatchObject({ taskId: reconnectedTask.id, revision: 1 });
+          expect((await read(bankPay.id)).receipt).toEqual(bankSaved.receipt);
+          expect((await read(bankReturn.id)).receipt).toBeNull();
+          const afterReconnect = await chat.listMessages(agentId, newSaved.receipt.conversationId);
+          const newMessage = afterReconnect?.messages.find(
+            ({ id }) => id === newSaved.receipt.messageId,
+          );
+          expect(matchesPayrollMessage(newMessage?.parts, newPay.id, 1)).toBe(true);
+          expect(matchesPayrollMessage(newMessage?.parts, bankPay.id, 2)).toBe(false);
           expect(notifyOwner).not.toHaveBeenCalled();
         } finally {
           vi.useRealTimers();
