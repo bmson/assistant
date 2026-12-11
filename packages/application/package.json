@@ -74,7 +74,7 @@
     "@assistant/core": "workspace:*",
     "@assistant/db": "workspace:*",
     "@assistant/persistence": "workspace:*",
-    "ai": "^7.0.173",
+    "ai": "^7.1.1",
     "drizzle-orm": "^0.45.4",
     "google-auth-library": "^10.9.1",
     "saxes": "6.0.0",
