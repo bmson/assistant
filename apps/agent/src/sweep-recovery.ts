@@ -240,7 +240,24 @@ async function publishRecovery(
     observationFence,
     pacing: { gapSince: now, windowSince: now, dailyCap: 0 },
     moment: { kind: 'sweep-recovery', key, summary: 'Scheduled checks resumed' },
-    notice: { text: composeSweepRecovery(recovery, mail, bookings, calendar), extraParts: [] },
+    notice: {
+      text: composeSweepRecovery(recovery, mail, bookings, calendar),
+      extraParts: [
+        {
+          type: 'data-card',
+          data: {
+            kind: 'proactive-alert',
+            id: key,
+            category: 'activity',
+            urgencyLabel: 'Catch-up',
+            title: 'Scheduled checks resumed',
+            summary: calendar.covered
+              ? 'See the saved changes and important mail from the gap.'
+              : 'Calendar coverage was incomplete during the gap.',
+          },
+        },
+      ],
+    },
   });
   if (result.status !== 'persisted' && result.status !== 'already-said')
     throw new Error('Unexpected recovery notice admission result');

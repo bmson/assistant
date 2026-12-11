@@ -1,3 +1,5 @@
+import type { Records } from './records.js';
+
 /** One shared schedule definition for PostgreSQL seeding and Firestore maintenance. */
 export const PROACTIVE_AWARENESS_SCHEDULE = {
   name: 'life-awareness',
@@ -18,3 +20,22 @@ export const PROACTIVE_AWARENESS_SCHEDULE = {
     ].join('\n\n'),
   },
 } as const;
+
+/** Keep custom instructions on their configured route. A queued built-in review must
+ * still belong to the currently enabled schedule before reading and again at admission.
+ */
+export function awarenessTaskSchedule(task: Pick<Records['tasks'], 'type'|'trust'|'trigger'>): string | null {
+  const trigger = task.trigger as {source?:unknown;payload?:{job?:unknown;schedule?:unknown;scheduleId?:unknown;instruction?:unknown;taintedOrigin?:unknown}} | null;
+  const payload = trigger?.payload;
+  return task.type === 'scheduled' && task.trust === 'assistant' && trigger?.source === 'schedule' &&
+    payload?.schedule === PROACTIVE_AWARENESS_SCHEDULE.name && !payload.taintedOrigin && !payload.job &&
+    payload.instruction === PROACTIVE_AWARENESS_SCHEDULE.taskTemplate.instruction &&
+    typeof payload.scheduleId === 'string' && payload.scheduleId.length > 0 && payload.scheduleId.length <= 256 ? payload.scheduleId : null;
+}
+
+export function currentAwarenessSchedule(row: Pick<Records['schedules'],'id'|'agentId'|'name'|'enabled'|'taskTemplate'|'seedReviewRequired'> | null | undefined, agentId: string, id: string) {
+  const template = row?.taskTemplate as {instruction?:unknown;job?:unknown;taintedOrigin?:unknown}|null;
+  return row?.id === id && row.agentId === agentId && row.enabled && !row.seedReviewRequired &&
+      row.name === PROACTIVE_AWARENESS_SCHEDULE.name && !template?.job && !template?.taintedOrigin &&
+      template?.instruction === PROACTIVE_AWARENESS_SCHEDULE.taskTemplate.instruction;
+}
