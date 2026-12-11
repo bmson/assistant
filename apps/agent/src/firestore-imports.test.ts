@@ -218,7 +218,11 @@ describe.skipIf(!emulator)('Firestore import jobs with PostgreSQL offline', () =
     embed: vi.fn(async (texts: string[]) => texts.map(vectorFor)),
   } as unknown as ExecutorDeps['router'];
   const deps = {
-    config: { PERSISTENCE_DRIVER: 'firestore', FIRESTORE_AGENT_ID: agentId },
+    config: {
+      PERSISTENCE_DRIVER: 'firestore',
+      FIRESTORE_AGENT_ID: agentId,
+      NEWS_BRIEFING_SERVICE_SECRET: '',
+    },
     db: unavailable as Db,
     router,
     dispatcher: unavailable as ExecutorDeps['dispatcher'],

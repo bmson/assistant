@@ -66,7 +66,16 @@ vi.mock('@/lib/server', () => ({
   },
   listOwnerMcpConnections: async () => [],
   isMcpOAuthConfigured: () => false,
-  getWorkspaceSettings: async () => ({ policies: [] }),
+  getWorkspaceSettings: async () => ({
+    policies: [],
+    agent: { timezone: 'UTC' },
+    notificationPrefs: {
+      sleepStart: '',
+      sleepEnd: '',
+      windDownEnabled: false,
+      shortNightEnabled: false,
+    },
+  }),
   householdHandoffSettingsView: async () => null,
   leaveTripSettingsPorts: async () => {
     throw new Error('No leave trip fixture');
