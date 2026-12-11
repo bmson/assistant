@@ -9180,17 +9180,24 @@ extension APIClientRetryTests {
             callID: notificationPrimaryID, checkinID: "synthetic-checkin", revision: 3
         ))
         XCTAssertTrue(StubURLProtocol.attempts.isEmpty)
+        // NavigationStack echoes its unchanged path back through the binding as it settles.
+        model.syncNavigationPath(model.navigationPath)
+        XCTAssertEqual(model.notificationCall?.callID, notificationPrimaryID)
 
         await model.openNotificationDestination(task)
         XCTAssertEqual(model.presentedRoute, .activity)
         XCTAssertEqual(model.notificationActivity?.id, notificationSideID)
         XCTAssertNil(model.notificationCall)
+        model.syncNavigationPath(model.navigationPath)
+        XCTAssertEqual(model.notificationActivity?.id, notificationSideID)
 
         await model.openNotificationDestination(card)
         XCTAssertEqual(model.presentedRoute, .cards)
         XCTAssertEqual(model.notificationSavedCard?.id, notificationOtherID)
         XCTAssertEqual(model.notificationSavedCard?.revisionId, savedCard.revisionId)
         XCTAssertNil(model.notificationActivity)
+        model.syncNavigationPath(model.navigationPath)
+        XCTAssertEqual(model.notificationSavedCard?.id, notificationOtherID)
         XCTAssertEqual(StubURLProtocol.urls.map(\.path), [
             "/api/mobile/v1/activity/\(notificationSideID)", "/api/mobile/v1/cards",
         ])

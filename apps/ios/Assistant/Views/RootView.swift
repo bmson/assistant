@@ -88,7 +88,7 @@ struct RootView: View {
                         .transition(.opacity)
                         .onAppear { hasPresentedConnection = true }
                 } else {
-                    NavigationStack(path: Binding(get: { model.navigationPath }, set: { model.navigationPath = $0 })) {
+                    NavigationStack(path: Binding(get: { model.navigationPath }, set: { model.syncNavigationPath($0) })) {
                         ChatView(
                             safeAreaTopInset: safeAreaTopInset,
                             safeAreaBottomInset: safeAreaBottomInset,
