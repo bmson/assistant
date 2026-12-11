@@ -5,13 +5,17 @@ import {
   insideSleepWindow,
   isPingSuppression,
   matchesPulsePingOrigin,
+  matchesWatchdogHold,
   type NudgePolicyRepository,
   type OutOfBandPingInput,
   ownerLocalMidnightUtc,
   ownerLocalMinutes,
   type PingDecision,
+  pulseDeliveryWindowStart,
   type Records,
   stableNudgePingId,
+  watchdogHoldMomentReadLimit,
+  watchdogHoldOutboxKey,
 } from '@assistant/persistence';
 import { isEmulatorClosedTransaction } from './emulator-transaction.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
@@ -151,6 +155,31 @@ export class FirestoreNudgePolicyRepository implements NudgePolicyRepository {
             if (claim.exists && claim.id === documentKey(origin.momentId)) {
               const moment = decodeRecord<Records['proactiveMoments']>(claim.data());
               if (matchesPulsePingOrigin(origin, moment, agent.id)) pulseMomentId = moment.id;
+            }
+          }
+
+          if (!decision.deliver && decision.reason && !pulseMomentId) {
+            const key = watchdogHoldOutboxKey(opts, agent.timezone, now);
+            if (key) {
+              const candidates = await tx.get(
+                this.store
+                  .collection('proactiveMoments')
+                  .where('agentId', '==', agent.id)
+                  .where('deliveredAt', '>=', pulseDeliveryWindowStart(now))
+                  .where('deliveredAt', '<=', now)
+                  .limit(watchdogHoldMomentReadLimit + 1),
+              );
+              if (candidates.size <= watchdogHoldMomentReadLimit) {
+                const matches = candidates.docs.flatMap((claim) => {
+                  const moment = decodeRecord<Records['proactiveMoments']>(claim.data());
+                  return typeof moment.id === 'string' &&
+                    claim.id === documentKey(moment.id) &&
+                    matchesWatchdogHold(moment, agent.id, key)
+                    ? [moment.id]
+                    : [];
+                });
+                if (matches.length === 1) [pulseMomentId] = matches;
+              }
             }
           }
 

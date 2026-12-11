@@ -2834,6 +2834,7 @@ enum CardFreshnessPresentation {
 struct GeneratedCardFreshness: View {
     let card: MessageResponseCard.GeneratedCard
     let refresh: ((String, String?) async -> String?)?
+    let ownerTimeZoneID: String?
     @State private var requesting = false
     @State private var failure: String?
     @Environment(\.colorScheme) private var colorScheme
@@ -2854,8 +2855,9 @@ struct GeneratedCardFreshness: View {
                             stale: card.stale, state: card.refreshState,
                             hasTimestamp: card.updatedAt.flatMap(CalendarEventPresentation.timestamp) != nil))
                             .font(.caption.weight(.semibold))
-                        if let stamp = card.updatedAt, let date = CalendarEventPresentation.timestamp(stamp) {
-                            Text("Checked \(date.formatted(.dateTime.month(.abbreviated).day().hour().minute()))")
+                        if let stamp = card.updatedAt,
+                           let label = GeneratedCardValue.displayInstant(stamp, ownerTimeZoneID: ownerTimeZoneID) {
+                            Text("Checked \(label)")
                                 .font(.caption2)
                         }
                     }
@@ -4584,7 +4586,8 @@ struct RichResponseCards: View {
                 .padding(.top, 4)
             }
 
-            GeneratedCardFreshness(card: card, refresh: onRefresh)
+            GeneratedCardFreshness(card: card, refresh: onRefresh,
+                                   ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone)
 
             // A revealed secret is a value, not a button, so it sits above
             // the row. Everything else shares one row of equal tiles.
@@ -4719,7 +4722,7 @@ struct RichResponseCards: View {
                             .padding(.top, 5)
                             VStack(alignment: .leading, spacing: CardStyle.labelSpacing) {
                                 CardEyebrow(fact.label)
-                                generatedFactValue(fact, prominent: false)
+                                generatedFactValue(fact, prominent: false, showOwnerTime: true)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.bottom, index < ids.count - 1 ? 16 : 0)
@@ -4766,18 +4769,24 @@ struct RichResponseCards: View {
         default:
             // The layout blocks added since (GeneratedCardBlocks.swift); a
             // type neither knows draws nothing and leaves the card intact.
-            GeneratedCardBlockView(block: block, facts: facts, cardId: cardId, shownElsewhere: shownElsewhere)
+            GeneratedCardBlockView(block: block, facts: facts, cardId: cardId, shownElsewhere: shownElsewhere,
+                                   ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone)
         }
     }
 
     @ViewBuilder
-    private func generatedFactValue(_ fact: MessageResponseCard.GeneratedFact, prominent: Bool) -> some View {
+    private func generatedFactValue(
+        _ fact: MessageResponseCard.GeneratedFact, prominent: Bool, showOwnerTime: Bool = false
+    ) -> some View {
         if fact.sensitive {
             // It used to be a disclosure labeled "Reveal" — no idea what it was
             // about to reveal, and no way to put the number away again.
             SensitiveCardValue(fact: fact, prominent: prominent)
         } else {
-            Text(fact.value)
+            let ownerTime = showOwnerTime ? GeneratedCardValue.displayInstant(
+                fact.value, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone
+            ) : nil
+            Text(ownerTime ?? fact.value)
                 .font(prominent ? .title3.weight(.semibold) : CardStyle.value)
                 .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)

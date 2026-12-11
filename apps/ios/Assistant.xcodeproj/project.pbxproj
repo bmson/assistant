@@ -8,8 +8,10 @@
 
 /* Begin PBXBuildFile section */
 		B10000000000000000000B42 /* Views/ContactFieldImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000B42 /* Views/ContactFieldImportView.swift */; };
+		B10000000000000000000B44 /* Views/ContactPeopleImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000B44 /* Views/ContactPeopleImportView.swift */; };
 		B00000000000000000000B43 /* ContactFieldImportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000B43 /* ContactFieldImportTests.swift */; };
 		B00000000000000000000B42 /* Views/ContactFieldImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000B42 /* Views/ContactFieldImportView.swift */; };
+		B00000000000000000000B44 /* Views/ContactPeopleImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000B44 /* Views/ContactPeopleImportView.swift */; };
 		E61C0000000000000000000B /* GoogleCalendarConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E61C0000000000000000000C /* GoogleCalendarConnectionTests.swift */; };
 		E63C00000000000000000001 /* McpSignInOptionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E63C00000000000000000002 /* McpSignInOptionsTests.swift */; };
 		E61C00000000000000000009 /* Views/GoogleCalendarConnectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E61C0000000000000000000A /* Views/GoogleCalendarConnectionView.swift */; };
@@ -249,6 +251,7 @@
 /* Begin PBXFileReference section */
 		C00000000000000000000B43 /* ContactFieldImportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactFieldImportTests.swift; sourceTree = "<group>"; };
 		C00000000000000000000B42 /* Views/ContactFieldImportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/ContactFieldImportView.swift; sourceTree = "<group>"; };
+		C00000000000000000000B44 /* Views/ContactPeopleImportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/ContactPeopleImportView.swift; sourceTree = "<group>"; };
 		E61C0000000000000000000C /* GoogleCalendarConnectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoogleCalendarConnectionTests.swift; sourceTree = "<group>"; };
 		E63C00000000000000000002 /* McpSignInOptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = McpSignInOptionsTests.swift; sourceTree = "<group>"; };
 		E61C0000000000000000000A /* Views/GoogleCalendarConnectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/GoogleCalendarConnectionView.swift; sourceTree = "<group>"; };
@@ -490,6 +493,7 @@
 				C00000000000000000000010 /* Views/ConnectionView.swift */,
 				C00000000000000000000023 /* Views/WorkspaceView.swift */,
 				C00000000000000000000B42 /* Views/ContactFieldImportView.swift */,
+				C00000000000000000000B44 /* Views/ContactPeopleImportView.swift */,
 				C00000000000000000000025 /* Views/MemoryView.swift */,
 				C00000000000000000000B40 /* Views/ContactBirthdayImportView.swift */,
 				C13A99000000000000000002 /* Views/MemoryCorrectionReview.swift */,
@@ -826,6 +830,7 @@
 				B00000000000000000000010 /* Views/ConnectionView.swift in Sources */,
 				B0000000000000000000001A /* Views/WorkspaceView.swift in Sources */,
 				B00000000000000000000B42 /* Views/ContactFieldImportView.swift in Sources */,
+				B00000000000000000000B44 /* Views/ContactPeopleImportView.swift in Sources */,
 				B0000000000000000000001C /* Views/MemoryView.swift in Sources */,
 				B00000000000000000000B40 /* Views/ContactBirthdayImportView.swift in Sources */,
 				B13A99000000000000000002 /* Views/MemoryCorrectionReview.swift in Sources */,
@@ -953,6 +958,7 @@
 				B10000000000000000000025 /* Views/ConnectionView.swift in Sources */,
 				B10000000000000000000026 /* Views/WorkspaceView.swift in Sources */,
 				B10000000000000000000B42 /* Views/ContactFieldImportView.swift in Sources */,
+				B10000000000000000000B44 /* Views/ContactPeopleImportView.swift in Sources */,
 				B10000000000000000000027 /* Views/MemoryView.swift in Sources */,
 				B10000000000000000000B40 /* Views/ContactBirthdayImportView.swift in Sources */,
 				B10000000000000000000028 /* Views/MemoryCorrectionReview.swift in Sources */,

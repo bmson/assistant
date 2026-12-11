@@ -5,7 +5,6 @@ import {
 } from '@assistant/application/people';
 import {
   birthdayLabel,
-  lastContactLabel,
   PERSON_GROUP_LABELS,
   PERSON_GROUPS,
   type PersonGroup,
@@ -31,6 +30,7 @@ import { listFirestorePeopleDirectory } from '@/lib/firestore-people';
 import { memoryNoteReturnTo } from '@/lib/memory-note-context';
 import { ownerEditorAvailability } from '@/lib/owner-editor-availability';
 import { buildOwnerEditorView } from '@/lib/owner-editor-view';
+import { readPeopleLastContactLabels } from '@/lib/people-last-contact';
 import {
   getFirestoreInstallationStore,
   getRelationshipCadence,
@@ -167,6 +167,7 @@ export default async function PeoplePage({
           .then(() => getRelationshipCadence())
           .then((repo) => repo.readWeekly(now))
           .catch(() => null);
+  const contactLabels = addingPersonNote ? null : await readPeopleLastContactLabels(now);
   const people = everyone.filter((person) => matchesPersonSearch(person, query));
 
   const byGroup = PERSON_GROUPS.map((group) => ({
@@ -316,7 +317,7 @@ export default async function PeoplePage({
                                   {person.location}
                                 </>
                               ) : null,
-                              lastContactLabel(person.lastContactAt, now),
+                              contactLabels?.get(person.id) ?? null,
                               person.birthday ? birthdayLabel(person.birthday, now) : null,
                             ]}
                           />

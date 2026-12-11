@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { notificationDeliveryKey } from './notification-delivery.js';
+import { isWatchdogOutageDeliveryKey, notificationDeliveryKey } from './notification-delivery.js';
 import type { SleepDeliveryOptions, SleepWindow } from './settings.js';
 
 /**
@@ -47,6 +47,7 @@ export interface OutOfBandPingInput {
   urgency: PingUrgency;
   channel?: string;
   pulseOrigin?: PulsePingOrigin;
+  watchdogDeliveryKey?: string;
   now?: Date;
   /** A send-time recheck on an already-admitted ambient outbox entry. */
   sleepWindowOnly?: boolean;
@@ -133,6 +134,34 @@ export function watchdogOutageNudgeChannel(
     ownerLocalMidnightUtc(timeZone, now).toISOString(),
   );
 }
+
+/** The push outbox retains only the opaque delivery key. */
+export function watchdogHoldOutboxKey(
+  input: OutOfBandPingInput,
+  timeZone: string,
+  now: Date,
+): string | null {
+  const key = input.watchdogDeliveryKey;
+  return key &&
+    /^outbox:[a-f0-9]{64}$/.test(key) &&
+    input.channel === watchdogOutageNudgeChannel(key, timeZone, now)
+    ? key
+    : null;
+}
+
+export function matchesWatchdogHold(
+  moment: { kind: string; momentKey: string },
+  agentId: string,
+  outboxKey: string,
+): boolean {
+  return (
+    moment.kind === 'watchdog-outage' &&
+    isWatchdogOutageDeliveryKey(moment.momentKey) &&
+    notificationDeliveryKey('outbox', agentId, moment.momentKey) === outboxKey
+  );
+}
+
+export const watchdogHoldMomentReadLimit = 100;
 
 export function insideQuietHours(
   prefs: { quietStartMin: number | null; quietEndMin: number | null },

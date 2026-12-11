@@ -28,7 +28,7 @@ export function postgresSavedPulseDeliveryClaims(db: Db): ReadSavedPulseDelivery
                 join ${messages} as notice on notice.conversation_id = owner_chat.id
                   and notice.created_at = proactive_moments.delivered_at
                 where owner_chat.agent_id = proactive_moments.agent_id
-                  and notice.role = 'assistant' and notice.origin = 'assistant'
+                  and notice.role = 'assistant' and notice.origin = 'assistant' and notice.hidden_at is null
                   and notice.parts @> jsonb_build_array(jsonb_build_object(
                     'type', 'data-card', 'data', jsonb_build_object(
                       'kind', 'proactive-alert', 'id', proactive_moments.moment_key

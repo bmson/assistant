@@ -2108,6 +2108,34 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         return try await perform(request, as: ContactFieldImportResult.self)
     }
 
+
+    func importContactAnniversary(
+        _ submission: ContactAnniversarySubmission, checking: Bool
+    ) async throws -> ContactPeopleImportResult {
+        if checking {
+            let url = configuration.baseURL
+                .appending(path: "api/mobile/v1/memory/people/\(submission.destinationId)/contact-anniversary")
+                .appending(queryItems: [URLQueryItem(name: "operationId", value: submission.operationId)])
+            return try await perform(makeRequest(url: url), as: ContactPeopleImportResult.self)
+        }
+        return try await submitContactPeopleImport(submission, personId: submission.destinationId, kind: .anniversary)
+    }
+
+    func importContactRelationship(_ submission: ContactRelationshipSubmission) async throws -> ContactPeopleImportResult {
+        try await submitContactPeopleImport(submission, personId: submission.destinationId, kind: .relationship)
+    }
+
+    private func submitContactPeopleImport(
+        _ submission: some Encodable, personId: String, kind: ContactPeopleImportKind
+    ) async throws -> ContactPeopleImportResult {
+        let url = configuration.baseURL.appending(path: "api/mobile/v1/memory/people/\(personId)/contact-\(kind.rawValue)")
+        var request = makeRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = try JSONEncoder().encode(submission)
+        return try await perform(request, as: ContactPeopleImportResult.self)
+    }
+
     func importContactBirthday(
         personId: String, submission: ContactBirthdaySubmission, checking: Bool
     ) async throws -> ContactBirthdayImportResult {
