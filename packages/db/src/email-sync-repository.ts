@@ -822,6 +822,7 @@ export function createPostgresEmailSyncRepository(
         .select({
           id: emailIngest.id,
           agentId: emailIngest.agentId,
+          mailbox: emailIngest.mailbox,
           providerMessageId: emailIngest.providerMessageId,
           conversationId: emailIngest.conversationId,
           importance: emailIngest.importance,

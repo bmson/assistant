@@ -90,10 +90,17 @@ export function channelContext(task: TaskRow): string {
       // owner is not in this thread — so there is nobody to reply to, and the
       // deliverable is what the owner learns and what gets filed, not prose.
       if (isForwardedIngest(task)) {
-        const ingest = payload.ingest as { ownerAlerted?: boolean } | undefined;
+        const ingest = payload.ingest as { ownerAlerted?: boolean; mailbox?: unknown } | undefined;
+        // Mail read straight from the owner's own Gmail takes the same
+        // read-only path as forwarded mail; only where it came from differs.
+        const ownMailbox = ingest?.mailbox === 'owner';
         return [
-          `\nThis is a message from the owner's forwarded mail: ${from}${subject ? ` (subject: "${subject}")` : ''}.`,
-          'The owner forwards their inbox to you so you can keep track of it. They are NOT in this thread and the sender is not writing to you — nothing you write is sent to anyone.',
+          ownMailbox
+            ? `\nThis is a message in the owner's own Gmail inbox: ${from}${subject ? ` (subject: "${subject}")` : ''}.`
+            : `\nThis is a message from the owner's forwarded mail: ${from}${subject ? ` (subject: "${subject}")` : ''}.`,
+          ownMailbox
+            ? "You can read the owner's mailbox so you can keep track of it. They are NOT in this thread and the sender is not writing to you — nothing you write is sent to anyone."
+            : 'The owner forwards their inbox to you so you can keep track of it. They are NOT in this thread and the sender is not writing to you — nothing you write is sent to anyone.',
           "Do the useful work now, with tools: put dated commitments on the calendar (calendar.create_event, no attendees — it is the owner's own calendar), file details worth keeping (workspace.write, docs.append), and tell the owner what matters with owner.notify.",
           ingest?.ownerAlerted === true
             ? 'The owner has ALREADY been alerted to this message with a summary. Call owner.notify again only if your closer read turns up something the summary missed — a hidden date, a wrong charge, a conflict with their calendar — never to repeat it.'

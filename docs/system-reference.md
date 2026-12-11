@@ -47,22 +47,22 @@ The current browser proxy exposes only owner administration and read-only audit 
 
 ## Package responsibilities and dependency direction
 
-| Package or directory   | Owns                                                                                      | Boundary                                                                                      |
-| ---------------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `packages/config`      | Typed environment schema, defaults, module names, readiness validation                    | No workspace dependencies                                                                     |
-| `packages/persistence` | SDK-independent record shapes and repository/command contracts                            | No database SDK; contracts and shared validation/helpers                                      |
-| `packages/db`          | PostgreSQL schema, Drizzle migrations, seed, repositories                                 | Storage adapter; does not depend on core/tools/apps                                           |
-| `packages/firestore`   | Firestore repositories, index contract, encoding, migration/import and validation helpers | Storage adapter using persistence contracts                                                   |
-| `packages/core`        | Task lifecycle, workflow policy, approvals, memory, routing, schedules, costs, situations | Does not import provider tool or presentation packages; concrete SQL compatibility remains    |
-| `packages/application` | UI-facing commands/queries and serializable views                                         | Clients request use cases rather than assemble business rules; some SQL compatibility remains |
-| `packages/tools`       | Tool declarations, registry, risk dispatch, provider and workspace adapters               | Depends on core contracts and persistence; does not own deployment composition                |
-| `packages/modules`     | Optional capability metadata, installation, route/hook/channel declarations               | Sibling modules communicate through platform ports                                            |
-| `packages/setup`       | Installation planning and resumable setup state                                           | Uses shared configuration/module metadata                                                     |
-| `apps/agent`           | Runtime composition, HTTP ingress, poller/sweep, integration callback mounting            | Creates adapters and installs selected modules                                                |
-| `apps/web`             | Next.js pages, UI, routes/actions, web composition                                        | UI consumes application views; server composition owns infrastructure                         |
-| `apps/ios`             | SwiftUI client and Apple system integration                                               | Consumes authenticated `/api/mobile/v1`; no direct database access                            |
-| `workers/*`            | Credential-minimized isolated jobs                                                        | No main app, database, or model-provider credential dependency                                |
-| `infra/*`, `scripts/*` | Provisioning, release, tests, migration, diagnostic operations                            | Explicit operational entry points                                                             |
+| Package or directory   | Owns                                                                                                      | Boundary                                                                                      |
+| ---------------------- | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `packages/config`      | Typed environment schema, defaults, module names, readiness validation                                    | No workspace dependencies                                                                     |
+| `packages/persistence` | SDK-independent record shapes and repository/command contracts                                            | No database SDK; contracts and shared validation/helpers                                      |
+| `packages/db`          | PostgreSQL schema, Drizzle migrations, seed, repositories; being retired ([plan](postgres-retirement.md)) | Storage adapter; does not depend on core/tools/apps                                           |
+| `packages/firestore`   | Firestore repositories, index contract, encoding, migration/import and validation helpers                 | Storage adapter using persistence contracts                                                   |
+| `packages/core`        | Task lifecycle, workflow policy, approvals, memory, routing, schedules, costs, situations                 | Does not import provider tool or presentation packages; concrete SQL compatibility remains    |
+| `packages/application` | UI-facing commands/queries and serializable views                                                         | Clients request use cases rather than assemble business rules; some SQL compatibility remains |
+| `packages/tools`       | Tool declarations, registry, risk dispatch, provider and workspace adapters                               | Depends on core contracts and persistence; does not own deployment composition                |
+| `packages/modules`     | Optional capability metadata, installation, route/hook/channel declarations                               | Sibling modules communicate through platform ports                                            |
+| `packages/setup`       | Installation planning and resumable setup state                                                           | Uses shared configuration/module metadata                                                     |
+| `apps/agent`           | Runtime composition, HTTP ingress, poller/sweep, integration callback mounting                            | Creates adapters and installs selected modules                                                |
+| `apps/web`             | Next.js pages, UI, routes/actions, web composition                                                        | UI consumes application views; server composition owns infrastructure                         |
+| `apps/ios`             | SwiftUI client and Apple system integration                                                               | Consumes authenticated `/api/mobile/v1`; no direct database access                            |
+| `workers/*`            | Credential-minimized isolated jobs                                                                        | No main app, database, or model-provider credential dependency                                |
+| `infra/*`, `scripts/*` | Provisioning, release, tests, migration, diagnostic operations                                            | Explicit operational entry points                                                             |
 
 `pnpm check:boundaries` enforces dependency and presentation rules and is included in lint/CI. The existing [architecture document](architecture.md) describes these rules and module extension steps. Treat the checker and current migration baseline as the concrete enforcement contract; do not infer that the whole codebase is already a purely database-independent domain model.
 
@@ -391,7 +391,7 @@ Releases reconcile schema/seed/configuration and build verified images. Backup, 
 
 ### Firestore direction and current limits
 
-PostgreSQL is the default persistence driver. Firestore has substantial transactional/read/recall/application adapters, migration tools, an index manifest, deny-all client rules, emulator contracts, and real-cloud rehearsal evidence. This is an in-progress migration, not a new default declared by this guide.
+Production runs on Firestore, and PostgreSQL is being retired: its schema is frozen and its code is removed in the stages of the [retirement plan](postgres-retirement.md). Until that plan completes, the PostgreSQL adapter still backs much of the test suite.
 
 Earlier status documentation reports production remaining on PostgreSQL at its dated checkpoint. The 3 October release preparation verified that the hosted workflow now expects `PERSISTENCE_DRIVER=firestore`; its release script checks both live service templates before rollout. The architecture audit did not query live production, and a workflow expectation alone is not a cutover receipt. See the [release verification record](audits/release-2026-10-03.md) for the evidence and delivery boundary. Complete activation requires current coverage of startup, enabled modules, management and context writers, asset parity, backup/restore, an offline-PostgreSQL rehearsal, fencing, and customer onboarding. A successful health endpoint or a portable reminder implementation does not satisfy those gates.
 

@@ -420,7 +420,9 @@ describe('protected read-only release inventory', () => {
     ).toBeLessThan(workflow.indexOf(' --release-preflight'));
   });
   it.each([
-    { runtime: false, driver: 'postgres', components: 'agent,web', succeeds: true },
+    // PostgreSQL is retired: the live driver check refuses it with or without the editor runtime.
+    { runtime: false, driver: 'postgres', components: 'agent,web', succeeds: false },
+    { runtime: false, driver: 'firestore', components: 'agent,web', succeeds: true },
     { runtime: true, driver: 'firestore', components: 'agent,web', succeeds: true },
     { runtime: true, driver: 'postgres', components: 'agent,web', succeeds: false },
     { runtime: true, driver: 'firestore', components: 'web', succeeds: false },

@@ -92,6 +92,19 @@ export interface EmailSyncDeps {
   durableEmailObservers?: readonly { identity: EmailObserverIdentity }[];
   /** Rechecks the installation activation fence before provider work or writes. */
   operationalReady?: () => Promise<boolean>;
+  /**
+   * Set when this run reads the owner's own Gmail (lowercase address) through
+   * `googleClient`. The owner's mail keeps forwarded-ingest trust: owner-
+   * directed, sender-authored and tainted. Only Inbox arrivals are observed,
+   * every ingest records this mailbox, and triage tasks are marked
+   * `ingest.mailbox: 'owner'`; the mail read tools reach this mailbox.
+   */
+  ownerMailbox?: string;
+}
+
+/** Inbox-only observation: the assistant's direct inbox, or the owner's own mailbox. */
+function observesInboxOnly(deps: Pick<EmailSyncDeps, 'config' | 'ownerMailbox'>): boolean {
+  return deps.ownerMailbox !== undefined || !emailIngestForwarded(deps.config);
 }
 
 const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me';
@@ -171,6 +184,8 @@ export interface MailboxSyncResult {
   processed: number;
   /** A durable cursor remains; the scheduler or next push should continue it. */
   morePending?: boolean;
+  /** The owner's mailbox could not be read this run; the assistant's mailbox was. */
+  ownerFailed?: boolean;
 }
 
 const GmailPendingPageSchema = z.object({
@@ -1274,6 +1289,7 @@ export async function processForwardedIngest(
     : ((await sync.privacyObservationFence?.(agentId)) ?? null);
   const mailbox = await sync.mailbox();
   if (mailbox.agentId !== agentId) throw new Error('Email ingest is outside the configured owner');
+  const mailboxAddress = (deps.ownerMailbox ?? mailbox.email).toLowerCase();
   let record = await sync.ingestRecord(channelMessageId);
   let conversationId = record?.conversationId ?? null;
   if (!conversationId) {
@@ -1292,7 +1308,7 @@ export async function processForwardedIngest(
     record = await sync.beginForwardedIngest(
       {
         agentId,
-        mailbox: mailbox.email.toLowerCase(),
+        mailbox: mailboxAddress,
         providerMessageId: msg.id,
         sourceMessageId: input.rfcMessageId || null,
         providerThreadId: msg.threadId,
@@ -1468,7 +1484,7 @@ export async function processForwardedIngest(
       },
       finalizedIngest: {
         agentId,
-        mailbox: mailbox.email.toLowerCase(),
+        mailbox: mailboxAddress,
         providerMessageId: msg.id,
         sourceMessageId: input.rfcMessageId || null,
         providerThreadId: msg.threadId,
@@ -1516,7 +1532,7 @@ export async function processForwardedIngest(
       agentId: input.agentId,
       channelMessageId: input.channelMessageId,
       sourceMessageId: input.rfcMessageId || null,
-      mailbox: mailbox.email,
+      mailbox: mailboxAddress,
       authenticated: input.authenticated,
       evidence: record.securityEvidence ?? null,
       sourceText: input.text.slice(0, 20_000),
@@ -1693,6 +1709,9 @@ async function enqueueIngestTriage(
           importance: input.importance,
           category: input.category,
           ownerAlerted: input.ownerAlerted === true,
+          // Read from the owner's own Gmail rather than forwarded: the thread
+          // lives in the owner's mailbox, which the mail read tools default to.
+          ...(deps.ownerMailbox !== undefined ? { mailbox: 'owner' } : {}),
         },
       },
     },
@@ -2597,7 +2616,7 @@ export async function processMessage(
 
   // Never triage the bot's own outbound mail.
   if (from === botEmail.toLowerCase()) return 'skipped';
-  if (!observableMailLabels(msg.labelIds, emailIngestForwarded(deps.config))) return 'skipped';
+  if (!observableMailLabels(msg.labelIds, !observesInboxOnly(deps))) return 'skipped';
 
   const fullText = extractGmailText(msg.payload);
   const text = fullText.slice(0, 20000);
@@ -3166,14 +3185,24 @@ async function syncMailboxOnce(
   const observationFence = (await sync.privacyObservationFence?.(agent.agentId)) ?? null;
   await lease.renew();
   const botEmail = agent.email;
+  // Cursor, baseline and drain state belong to the mailbox this run reads.
+  const mailboxKey = deps.ownerMailbox ?? botEmail;
 
   const [state, profile, contactRows] = await Promise.all([
-    sync.syncState(botEmail),
+    sync.syncState(mailboxKey),
     gmailSyncApi<{ historyId: string; emailAddress?: string }>(deps, `${GMAIL}/profile`),
     sync.contactTrust(),
   ]);
   await assertOperationalReady(deps);
   await lease.assertCurrent();
+  if (
+    deps.ownerMailbox !== undefined &&
+    profile.emailAddress?.trim().toLowerCase() !== deps.ownerMailbox
+  ) {
+    // A grant for another account must never feed that account's mail in as
+    // the owner's. Leave every cursor untouched until the grant is replaced.
+    throw new OwnerMailboxMismatchError();
+  }
   const contactTrustByEmail = new Map<string, 'owner' | 'known'>();
   for (const contact of contactRows) contactTrustByEmail.set(contact.email, contact.trust);
 
@@ -3191,15 +3220,19 @@ async function syncMailboxOnce(
         lease,
       });
 
-  try {
-    await settleObservedSentReplies(deps, agent, profile.emailAddress, observationFence, lease);
-  } catch {
-    // This read-only reconciliation retries on the next sync. Leave the inbox cursor intact.
-    console.warn('email-sync: linked reply reconciliation did not complete');
+  // Linked replies are the assistant's own sent mail; the owner's Sent folder
+  // is not reconciled here.
+  if (deps.ownerMailbox === undefined) {
+    try {
+      await settleObservedSentReplies(deps, agent, profile.emailAddress, observationFence, lease);
+    } catch {
+      // This read-only reconciliation retries on the next sync. Leave the inbox cursor intact.
+      console.warn('email-sync: linked reply reconciliation did not complete');
+    }
   }
 
   if (!state?.lastHistoryId) {
-    await sync.raiseBaseline(botEmail, BigInt(profile.historyId), lease);
+    await sync.raiseBaseline(mailboxKey, BigInt(profile.historyId), lease);
     console.log(`email-sync: baseline set at historyId ${profile.historyId}`);
     return { processed: directRecovery.processed, morePending: directRecovery.morePending };
   }
@@ -3216,7 +3249,7 @@ async function syncMailboxOnce(
     };
   }
 
-  const saveCursor = () => sync.saveCursor(botEmail, cursor, lease);
+  const saveCursor = () => sync.saveCursor(mailboxKey, cursor, lease);
   // Publish the fixed target before any page work. A crash therefore resumes
   // the same drain instead of moving the baseline to a newer mailbox state.
   if (!rawCursor || Object.keys(rawCursor).length === 0) await saveCursor();
@@ -3236,7 +3269,7 @@ async function syncMailboxOnce(
         url.searchParams.set('startHistoryId', cursor.startHistoryId as string);
         url.searchParams.append('historyTypes', 'messageAdded');
         url.searchParams.append('historyTypes', 'labelAdded');
-        if (!emailIngestForwarded(deps.config)) url.searchParams.set('labelId', 'INBOX');
+        if (observesInboxOnly(deps)) url.searchParams.set('labelId', 'INBOX');
         url.searchParams.set('maxResults', String(HISTORY_PAGE_SIZE));
         if (cursor.pageToken) url.searchParams.set('pageToken', cursor.pageToken);
         try {
@@ -3251,7 +3284,7 @@ async function syncMailboxOnce(
           for (const history of page.history ?? []) {
             for (const added of history.messagesAdded ?? []) ids.add(added.message.id);
             for (const labeled of history.labelsAdded ?? []) {
-              if (emailIngestForwarded(deps.config) || labeled.labelIds?.includes('INBOX'))
+              if (!observesInboxOnly(deps) || labeled.labelIds?.includes('INBOX'))
                 ids.add(labeled.message.id);
             }
           }
@@ -3272,7 +3305,7 @@ async function syncMailboxOnce(
         const url = new URL(`${GMAIL}/messages`);
         // The legacy cursor mode name remains "inbox" for resumability. In
         // forwarded mode this recovery now covers received archived mail too.
-        if (emailIngestForwarded(deps.config))
+        if (!observesInboxOnly(deps))
           url.searchParams.set('q', '-in:sent -in:drafts -in:spam -in:trash');
         else url.searchParams.append('labelIds', 'INBOX');
         url.searchParams.set('maxResults', String(HISTORY_PAGE_SIZE));
@@ -3334,7 +3367,7 @@ async function syncMailboxOnce(
       continue;
     }
 
-    await sync.completeDrain(botEmail, BigInt(cursor.targetHistoryId), lease);
+    await sync.completeDrain(mailboxKey, BigInt(cursor.targetHistoryId), lease);
     return { processed, morePending: directRecovery.morePending };
   }
 }
@@ -3346,13 +3379,45 @@ async function syncMailboxOnce(
  */
 export async function syncMailboxWithDistributedLock(
   deps: EmailSyncDeps,
+  ownerDeps?: EmailSyncDeps,
 ): Promise<MailboxSyncResult> {
   if (!gmailSyncEnabled(deps.config)) return { processed: 0 };
-  const held = await syncStore(deps).withLock((lease) => syncMailboxOnce(deps, lease));
+  const held = await syncStore(deps).withLock(async (lease) => {
+    const assistant = await syncMailboxOnce(deps, lease);
+    if (!ownerDeps) return assistant;
+    // Both mailboxes drain under one lease, so a Pub/Sub poke from either
+    // covers both. The owner's mailbox fails on its own: a revoked grant must
+    // not hold back the assistant's mail or turn every push into a retry. Its
+    // durable cursor brings it current on the next successful run.
+    let owner: MailboxSyncResult;
+    try {
+      owner = await syncMailboxOnce(ownerDeps, lease);
+    } catch (error) {
+      await lease.assertCurrent();
+      if (error instanceof OwnerMailboxMismatchError)
+        console.error(
+          'email-sync: owner Gmail grant belongs to another account; owner mail not synced',
+        );
+      else console.error('email-sync: owner mailbox sync failed', error);
+      owner = { processed: 0, ownerFailed: true };
+    }
+    return {
+      processed: assistant.processed + owner.processed,
+      ...(assistant.morePending || owner.morePending ? { morePending: true } : {}),
+      ...(owner.ownerFailed ? { ownerFailed: true } : {}),
+    };
+  });
   // Another instance is already draining the same durable cursor. That is
   // expected single-flight behavior, not a failed Scheduler execution; the
   // next push or minute tick will pick up anything still pending.
   return held ? held.value : { processed: 0, morePending: true };
+}
+
+/** The owner's Gmail grant reads a different account than OWNER_EMAIL. */
+export class OwnerMailboxMismatchError extends Error {
+  constructor() {
+    super('Owner Gmail grant does not belong to the configured owner');
+  }
 }
 
 /** Renew users.watch (Gmail push). Requires GMAIL_PUBSUB_TOPIC; expires in 7 days. */
@@ -3365,14 +3430,12 @@ export async function renewWatch(deps: EmailSyncDeps, topicName: string): Promis
       method: 'POST',
       body: JSON.stringify({
         topicName,
-        ...(emailIngestForwarded(deps.config)
-          ? {}
-          : { labelIds: ['INBOX'], labelFilterBehavior: 'INCLUDE' }),
+        ...(observesInboxOnly(deps) ? { labelIds: ['INBOX'], labelFilterBehavior: 'INCLUDE' } : {}),
       }),
     },
   );
   const expiration = new Date(Number(res.expiration));
   const sync = syncStore(deps);
-  await sync.setWatchExpiration((await sync.mailbox()).email, expiration);
+  await sync.setWatchExpiration(deps.ownerMailbox ?? (await sync.mailbox()).email, expiration);
   return expiration;
 }

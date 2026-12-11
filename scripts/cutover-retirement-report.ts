@@ -114,22 +114,14 @@ const CLASS_NOTES: Record<DependencyClass, string> = {
 export const POSTGRES_ONLY_FILES: ReadonlyArray<{ path: string; reason: string; guard?: string }> =
   [
     {
-      path: 'infra/gcp/release-postgres.sh',
-      reason:
-        'PostgreSQL release; infra/gcp/release.sh runs it only for PERSISTENCE_DRIVER=postgres.',
-    },
-    {
-      path: 'infra/gcp/release-diagnostics.sh',
-      reason: 'Migration-job diagnostics sourced only by release-postgres.sh.',
-    },
-    {
       path: 'infra/gcp/deploy.sh',
       reason: 'PostgreSQL provisioner; refuses to run once assistant-agent uses Firestore.',
       guard: 'refuse_firestore_installation || exit 1',
     },
     {
       path: 'infra/docker/backup.sh',
-      reason: 'pg_dump entrypoint of the backup image, which only release-postgres.sh runs.',
+      reason:
+        'pg_dump entrypoint of the backup image, which only deploy.sh builds (cloudbuild.yaml).',
     },
     {
       path: 'infra/docker/database-admin.sh',
