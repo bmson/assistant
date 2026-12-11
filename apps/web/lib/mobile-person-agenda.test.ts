@@ -90,6 +90,7 @@ function event(id: string, title: string) {
 function serviceFixture() {
   const accountEmail = 'owner@example.test';
   const state = {
+    ownerId: ownerId,
     connection: {
       id: 'synthetic-connection',
       status: 'connected',

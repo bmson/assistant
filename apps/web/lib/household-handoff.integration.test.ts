@@ -71,7 +71,7 @@ const work = 'work@example.test';
 const ownerEmail = 'owner@example.test';
 const adultEmail = 'sam@example.test';
 const phone = '+12025550101';
-const clinic = '100 Fixture Clinic Way';
+const clinic = '100 Fixture Studio Way';
 const school = '200 Fixture School Way';
 const ownerOrigin = '300 Fixture Road';
 const adultOrigin = '400 Fixture Road';
@@ -507,6 +507,10 @@ describe.each(['postgres', 'firestore'] as const)('normal household handoff on %
                 taskTemplate: { type: 'scheduled', job: 'briefing.compose' },
                 enabled: true,
               });
+              // The PostgreSQL installation owner is shared with earlier files, and
+              // `ensure` keeps an existing seeded row as it is. Cleanup restores it.
+              if (!schedule.enabled)
+                expect(await schedules.setOwnerEnabled(owner, schedule.id, true)).toBe(true);
               expect(await maybeFireWakeBrief(schedules, agent, NOW)).toBe(true);
               expect(await maybeFireWakeBrief(schedules, agent, NOW)).toBe(false);
               const event = `schedule:${schedule.id}:wake:2030-11-19`;

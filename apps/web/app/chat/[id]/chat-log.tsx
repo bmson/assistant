@@ -372,6 +372,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
         <InlineEstimatedCostRequest
           key={part.operationId}
           part={part}
+          timeZone={agentTimezone}
           formSessionScope={formSessionScope}
           trackingRefreshKey={costTrackingRefreshKey}
         />

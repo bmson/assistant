@@ -44,6 +44,7 @@ import {
   firestoreMaintenanceReady,
   pinnedMemoryEmbed,
 } from './deps.js';
+import { advanceDeviceWakeBrief } from './device-sleep-briefing.js';
 import { executorDeps } from './executor-deps.js';
 import { configuredLeaveTripWake } from './leave-trip-wake.js';
 import { ensureRepairSchedule } from './repair-schedule.js';
@@ -210,6 +211,18 @@ export async function runFirestoreSweep(
       }
       if (isCodeJobEnabled('briefing.compose') && !firestoreCodeJobUnavailable('briefing.compose'))
         await scheduleRepository.retireDefaultMorningBrief(deps.config.FIRESTORE_AGENT_ID);
+      if (!firestoreCodeJobUnavailable('briefing.compose'))
+        await attempt(
+          'advanceDeviceWakeBrief',
+          () =>
+            advanceDeviceWakeBrief(
+              deps,
+              scheduleRepository,
+              { id: deps.config.FIRESTORE_AGENT_ID, timezone },
+              startedAt,
+            ),
+          false,
+        );
       const fired = await runDueSchedules(scheduleRepository, timezone, {
         now: startedAt,
         // SQL-only jobs advance their schedule without creating a task.

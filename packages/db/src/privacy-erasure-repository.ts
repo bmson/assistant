@@ -26,6 +26,7 @@ import {
   commitments,
   contacts,
   conversations,
+  derivedHealth,
   documentChunks,
   documents,
   emailAttachmentCustodies,
@@ -990,6 +991,7 @@ export function createPostgresPrivacyErasureRepository(db: Db): PrivacyErasureRe
         await erasePostgresPhoneCalendarSharing(tx, agentId, new Date());
         await tx.delete(newsProfiles).where(eq(newsProfiles.agentId, agentId));
         await tx.delete(payrollSources).where(eq(payrollSources.agentId, agentId));
+        await tx.delete(derivedHealth).where(eq(derivedHealth.agentId, agentId));
         const samples = await tx.delete(writingSamples).returning({ id: writingSamples.id });
         const now = new Date();
         await tx

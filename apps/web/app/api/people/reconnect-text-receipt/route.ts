@@ -12,6 +12,14 @@ const input = z.discriminatedUnion('action', [
     token: z.string().regex(/^[a-f0-9]{64}$/u),
   }),
   z.strictObject({
+    action: z.literal('report'),
+    personId: z.uuid(),
+    revision: z.number().int().nonnegative(),
+    binding: z.string().regex(/^[a-f0-9]{64}$/u),
+    localTime: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/u),
+    timeZone: z.string().min(1).max(100),
+  }),
+  z.strictObject({
     action: z.literal('withdraw'),
     personId: z.uuid(),
     revision: z.number().int().nonnegative(),

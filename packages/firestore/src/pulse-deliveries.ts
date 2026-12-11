@@ -157,6 +157,7 @@ export function firestoreSavedPulseDeliveryClaims(
                   const row = decodeRecord<Records['messages']>(notice.data());
                   return row.role === 'assistant' &&
                     row.origin === 'assistant' &&
+                    !row.hiddenAt &&
                     typeof row.id === 'string' &&
                     notice.id === documentKey(row.id) &&
                     typeof row.conversationId === 'string' &&

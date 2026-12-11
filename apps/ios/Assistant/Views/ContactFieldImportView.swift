@@ -63,7 +63,7 @@ extension ContactsImportSource {
     }
 }
 
-private struct DeviceContactsImportSource: ContactsImportSource {
+struct DeviceContactsImportSource: ContactsImportSource {
     var access: CNAuthorizationStatus { CNContactStore.authorizationStatus(for: .contacts) }
 
     func requestAccess() async throws {
