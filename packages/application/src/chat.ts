@@ -30,6 +30,7 @@ import {
   hasEmailBodyBinding,
   isEmailApprovalTool,
   isPulseCardVerdict,
+  isPulseReviewNotificationCard,
   isSavedNotificationMessageId,
   isSavedNotificationMessageKind,
   PULSE_MAIL_RESOLUTION_PART,
@@ -1140,6 +1141,7 @@ function hasSavedNotificationCard(
     };
     if (type !== 'data-card' || typeof data?.id !== 'string') return false;
     if (kind === 'briefing') return data.kind === 'briefing';
+    if (kind === 'pulse-review') return isPulseReviewNotificationCard(data);
     return (
       data.kind === 'proactive-alert' &&
       data.category === 'commitment' &&

@@ -13,6 +13,7 @@ import {
 import { CALENDAR_DIGEST_PULSE_SCHEDULE } from '@assistant/persistence';
 import { type AgentDeps, agentServices } from './deps.js';
 import { executorDeps } from './executor-deps.js';
+import { configuredLeaveTripWake } from './leave-trip-wake.js';
 import {
   acknowledgePostgresSweepRecovery,
   recordPostgresSweepHeartbeat,
@@ -53,6 +54,10 @@ export async function runPostgresSweep(
       return fallback;
     }
   };
+
+  if (deps.config.QUEUE_DRIVER === 'cloudtasks') {
+    await step('dispatchLeaveTripWake', async () => configuredLeaveTripWake(deps, clock)?.(), null);
+  }
 
   await step(
     'expireWeeklySignalEvidence',
