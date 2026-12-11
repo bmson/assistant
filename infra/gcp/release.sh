@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Normal production release entry point. It selects the release path that
-# matches the installation's persistence driver, then hands over to it:
+# Normal production release entry point. It confirms that the installation
+# runs Firestore, then hands over to release-firestore.sh: no database URL, no
+# database secret, no PostgreSQL migration or backup; a managed Firestore
+# recovery point and index readiness gate the rollout instead.
 #
-#   postgres  → release-postgres.sh: the original release, unchanged. It backs
-#               up PostgreSQL, runs the migration job, and rolls out images.
-#   firestore → release-firestore.sh: no database URL, no database secret, no
-#               PostgreSQL migration or backup; a managed Firestore recovery
-#               point and index readiness gate the rollout instead.
+# PostgreSQL is retired (docs/postgres-retirement.md). An installation whose
+# live services still run it is refused before anything changes; the
+# PostgreSQL release script was deleted with the retirement.
 #
 # The driver comes from the live assistant-agent and assistant-web templates.
-# RELEASE_PERSISTENCE_DRIVER=postgres|firestore makes the expectation explicit;
-# a release whose flag contradicts the live services, or whose services
-# disagree with each other, stops before anything changes.
+# RELEASE_PERSISTENCE_DRIVER=firestore makes the expectation explicit; a
+# release whose flag contradicts the live services, or whose services disagree
+# with each other, stops before anything changes.
 set -euo pipefail
 
 RELEASE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -34,7 +34,11 @@ export RELEASE_PERSISTENCE_DRIVER="$DRIVER"
 echo "Release path: ${DRIVER} (live services, RELEASE_PERSISTENCE_DRIVER=${RELEASE_PERSISTENCE_DRIVER:-auto})"
 case "$DRIVER" in
   firestore) exec bash "${RELEASE_ROOT}/release-firestore.sh" ;;
-  postgres) exec bash "${RELEASE_ROOT}/release-postgres.sh" ;;
+  postgres)
+    echo "The live services still run PostgreSQL, which is retired (docs/postgres-retirement.md)." >&2
+    echo "Move this installation to Firestore before releasing; nothing was changed." >&2
+    exit 1
+    ;;
 esac
 echo "Unexpected persistence driver '${DRIVER}'." >&2
 exit 1
