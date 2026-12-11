@@ -479,6 +479,141 @@ describe('gmail.search', () => {
   });
 });
 
+describe("owner's own Gmail", () => {
+  const thread = {
+    messages: [
+      {
+        id: 'message-1',
+        threadId: 'thread-1',
+        payload: {
+          mimeType: 'text/plain',
+          headers: [{ name: 'From', value: 'school@example.com' }],
+          body: { data: Buffer.from('Pickup moved').toString('base64url') },
+        },
+      },
+    ],
+  };
+  const missing = () => Object.assign(new Error('Google API 404'), { status: 404 });
+
+  function tools(options: { owner?: ReturnType<typeof vi.fn>; connected?: boolean } = {}) {
+    const assistant = vi.fn();
+    const owner = options.owner ?? vi.fn();
+    const invitationResponse = vi.fn(async () => null);
+    const registry = registerGmailTools(new ToolRegistry(), {
+      client: { api: assistant, configured: () => true } as never,
+      ownerClient: { api: owner, configured: () => options.connected !== false } as never,
+      botEmail: 'bot@example.com',
+      ownerEmail: 'Owner@Example.com',
+      invitationResponse,
+    });
+    return {
+      assistant,
+      owner,
+      invitationResponse,
+      search: registry.get('gmail.search')?.tool,
+      read: registry.get('gmail.read_thread')?.tool,
+    };
+  }
+
+  it('searches the owner mailbox by default and the assistant mailbox when asked', async () => {
+    const { assistant, owner, search } = tools();
+    owner.mockResolvedValue({ messages: [], resultSizeEstimate: 0 });
+    assistant.mockResolvedValue({ messages: [], resultSizeEstimate: 0 });
+
+    const mine = (await search?.execute({ query: 'pickup', maxResults: 5 }, {} as never)) as {
+      mailboxSearched: string;
+    };
+    expect(mine.mailboxSearched).toBe('owner@example.com');
+    expect(owner).toHaveBeenCalledTimes(1);
+    expect(assistant).not.toHaveBeenCalled();
+
+    const its = (await search?.execute(
+      { query: 'pickup', maxResults: 5, mailbox: 'assistant' },
+      {} as never,
+    )) as { mailboxSearched: string };
+    expect(its.mailboxSearched).toBe('bot@example.com');
+    expect(assistant).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an explicit mailbox on the next search page', async () => {
+    const { owner, search } = tools();
+    owner.mockResolvedValue({ messages: [], nextPageToken: 'page-2', resultSizeEstimate: 30 });
+
+    const result = (await search?.execute(
+      { query: 'pickup', maxResults: 5, mailbox: 'owner' },
+      {} as never,
+    )) as { receipt: { continuation: { input: Record<string, unknown> } } };
+    expect(result.receipt.continuation.input).toMatchObject({
+      pageToken: 'page-2',
+      mailbox: 'owner',
+    });
+  });
+
+  it("reads an owner thread there and falls back to the assistant's own threads", async () => {
+    const { assistant, owner, read } = tools();
+    owner.mockResolvedValueOnce(thread).mockRejectedValueOnce(missing());
+    assistant.mockResolvedValue(thread);
+
+    const mine = (await read?.execute({ threadId: 'thread-1' }, {} as never)) as {
+      mailbox: string;
+    };
+    expect(mine.mailbox).toBe('owner@example.com');
+    expect(assistant).not.toHaveBeenCalled();
+
+    const its = (await read?.execute({ threadId: 'thread-2' }, {} as never)) as {
+      mailbox: string;
+    };
+    expect(its.mailbox).toBe('bot@example.com');
+    expect(assistant).toHaveBeenCalledWith(
+      'https://gmail.googleapis.com/gmail/v1/users/me/threads/thread-2?format=full',
+    );
+  });
+
+  it('never falls back for an explicit mailbox or an error other than not found', async () => {
+    const { assistant, owner, read } = tools();
+    owner.mockRejectedValueOnce(missing());
+    await expect(
+      read?.execute({ threadId: 'thread-1', mailbox: 'owner' }, {} as never),
+    ).rejects.toThrow('404');
+    owner.mockRejectedValueOnce(Object.assign(new Error('Google API 403'), { status: 403 }));
+    await expect(read?.execute({ threadId: 'thread-1' }, {} as never)).rejects.toThrow('403');
+    expect(assistant).not.toHaveBeenCalled();
+  });
+
+  it('reads the assistant mailbox and refuses the owner mailbox when the grant is missing', async () => {
+    const { assistant, owner, search, read } = tools({ connected: false });
+    assistant.mockResolvedValue({ messages: [], resultSizeEstimate: 0 });
+
+    const result = (await search?.execute({ query: 'pickup', maxResults: 5 }, {} as never)) as {
+      mailboxSearched: string;
+    };
+    expect(result.mailboxSearched).toBe('bot@example.com');
+    await expect(
+      read?.execute({ threadId: 'thread-1', mailbox: 'owner' }, {} as never),
+    ).rejects.toThrow('pnpm auth:owner-gmail');
+    expect(owner).not.toHaveBeenCalled();
+  });
+
+  it("runs the invitation check only on the assistant's own threads", async () => {
+    const { assistant, owner, read, invitationResponse } = tools();
+    owner.mockResolvedValueOnce(thread).mockRejectedValueOnce(missing());
+    assistant.mockResolvedValue(thread);
+    const owned = {
+      ...context(false),
+      ownerIntent: {
+        sourceActor: 'owner',
+        requestKind: 'new_request',
+        authorizedScopes: ['private_read'],
+      },
+    } as unknown as ToolContext;
+
+    await read?.execute({ threadId: 'thread-1' }, owned);
+    expect(invitationResponse).not.toHaveBeenCalled();
+    await read?.execute({ threadId: 'thread-2' }, owned);
+    expect(invitationResponse).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('Gmail outbound security', () => {
   it('allows owner-led external-content email only through an outward approval boundary', () => {
     const registry = registerGmailTools(new ToolRegistry(), {
