@@ -29,17 +29,30 @@ function time(value: unknown) {
   return instant === undefined ? value : new Date(instant).toISOString();
 }
 
-function occurrence(source: { calendarId?: unknown; eventId?: unknown; start?: unknown; end?: unknown }) {
+function occurrence(source: {
+  calendarId?: unknown;
+  eventId?: unknown;
+  start?: unknown;
+  end?: unknown;
+}) {
   const { calendarId, eventId } = source;
   const start = time(source.start);
   const end = time(source.end);
-  if (typeof calendarId !== 'string' || !calendarId || typeof eventId !== 'string' || !eventId || !start || !end) return;
+  if (
+    typeof calendarId !== 'string' ||
+    !calendarId ||
+    typeof eventId !== 'string' ||
+    !eventId ||
+    !start ||
+    !end
+  )
+    return;
   return JSON.stringify([calendarId, eventId, start, end]);
 }
 
 /** The read scope belongs to the delivery checkpoint only. */
 export function publishedAgendaCards(cards?: Row[]) {
-  return cards?.map(card => {
+  return cards?.map((card) => {
     if (card.presentation !== 'calendar-agenda' || !card.outdoorForecastRead) return card;
     const { outdoorForecastRead: _scope, ...visible } = card;
     return visible;
@@ -70,9 +83,13 @@ export async function withOutdoorAgendaWeather(
       ),
   );
   const sources = items.flatMap(({ sources }) => sources);
-  const scope = agendas[0]?.outdoorForecastRead as { timeMin?: string; timeMax?: string; remainingCalendarIds?: unknown } | undefined;
+  const scope = agendas[0]?.outdoorForecastRead as
+    | { timeMin?: string; timeMax?: string; remainingCalendarIds?: unknown }
+    | undefined;
   const outstanding = scope?.remainingCalendarIds;
-  const remaining = new Set<string>(Array.isArray(outstanding) ? outstanding.filter(id => typeof id === 'string') : []);
+  const remaining = new Set<string>(
+    Array.isArray(outstanding) ? outstanding.filter((id) => typeof id === 'string') : [],
+  );
   const calendarIds = new Set(remaining);
   const checked = new Map<string, Row>();
   for (const source of sources) {
@@ -108,7 +125,9 @@ export async function withOutdoorAgendaWeather(
     const read = await deps.read({ agentId: deps.agentId, timeMin, timeMax, calendarIds });
     if (!read) return cards;
     const privacy = calendarDisplayProjection<object>([
-      ...sources.map(source => source.summary === 'Busy' ? { ...source, visibility: 'private' } : source),
+      ...sources.map((source) =>
+        source.summary === 'Busy' ? { ...source, visibility: 'private' } : source,
+      ),
       ...read.events,
     ]);
     const matched = read.events.filter((event) => {
@@ -121,7 +140,8 @@ export async function withOutdoorAgendaWeather(
         return interval && interval.start < +timeMax && interval.end > +timeMin;
       }
       return (
-        source.summary !== 'Busy' && !privacy.isPrivate(source) &&
+        source.summary !== 'Busy' &&
+        !privacy.isPrivate(source) &&
         source.status !== 'cancelled' &&
         (!source.location || place(source.location) === place(event.location))
       );
@@ -151,8 +171,14 @@ export async function withOutdoorAgendaWeather(
       if (extra.length && Array.isArray(sections)) {
         const forecasts = new Map(extra.map(({ event, note }) => [event, note]));
         sections.push({
-          type: 'upcoming', title: 'Outdoor events from remaining calendar pages',
-          items: outdoorForecastRows([...forecasts.keys()], forecasts, deps.now, typeof zone === 'string' ? zone : 'UTC'),
+          type: 'upcoming',
+          title: 'Outdoor events from remaining calendar pages',
+          items: outdoorForecastRows(
+            [...forecasts.keys()],
+            forecasts,
+            deps.now,
+            typeof zone === 'string' ? zone : 'UTC',
+          ),
         });
       }
       for (const { item, sources } of items) {

@@ -699,7 +699,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
                 ...(scenario === 'deep-pages' ? [atStart] : []),
                 early,
                 ...Array.from({ length: scenario === 'deep-pages' ? 48 : 49 }, (_, index) =>
-                  timed(`routine-${index}`, `Late routine ${index}`, scenario === 'deep-pages' ? 5 + index / 4 : 37 + index / 4),
+                  timed(
+                    `routine-${index}`,
+                    `Late routine ${index}`,
+                    scenario === 'deep-pages' ? 5 + index / 4 : 37 + index / 4,
+                  ),
                 ),
               ],
               nextPageToken: 'second',
@@ -717,7 +721,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
           if (scenario === 'deep-pages' && extraPages.includes(page)) {
             return Response.json({
               items: Array.from({ length: 50 }, (_, index) =>
-                timed(`${page}-${index}`, 'Routine appointment', 52.3 + extraPages.indexOf(page) / 40 + index / 4000)),
+                timed(
+                  `${page}-${index}`,
+                  'Routine appointment',
+                  52.3 + extraPages.indexOf(page) / 40 + index / 4000,
+                ),
+              ),
               nextPageToken: extraPages[extraPages.indexOf(page) + 1] ?? 'third',
             });
           }
@@ -725,11 +734,25 @@ for (const driver of ['postgres', 'firestore'] as const) {
           if (scenario === 'partial') throw new Error('Synthetic late provider page unavailable');
           return Response.json({
             items: [
-              { ...timed('private', DENIED, 53), location: RAW_ADDRESS, visibility: 'private', iCalUID: 'private-copy' },
-              ...(scenario === 'deep-pages' ? [
-                { ...timed('private-copy', 'Outdoor class masked copy', 53), location: HARBOR, iCalUID: 'private-copy' },
-                { ...timed('before-start', 'Outdoor walk already started', -0.1), location: HARBOR },
-              ] : []),
+              {
+                ...timed('private', DENIED, 53),
+                location: RAW_ADDRESS,
+                visibility: 'private',
+                iCalUID: 'private-copy',
+              },
+              ...(scenario === 'deep-pages'
+                ? [
+                    {
+                      ...timed('private-copy', 'Outdoor class masked copy', 53),
+                      location: HARBOR,
+                      iCalUID: 'private-copy',
+                    },
+                    {
+                      ...timed('before-start', 'Outdoor walk already started', -0.1),
+                      location: HARBOR,
+                    },
+                  ]
+                : []),
               timed('missing-place', '[outdoor] Sketching meetup', 53),
               {
                 ...timed('unnamed-address', 'Outdoor practice', 54),
@@ -815,8 +838,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
         if (scenario === 'deep-pages' && (point === '21.3,-157.8' || point === '52.5,13.4')) {
           const start = point === '21.3,-157.8';
           return Response.json({
-            timezone, hourly_units: { temperature_2m: '°C' },
-            hourly: { time: [(+NOW + (start ? 0 : 36) * HOUR) / 1000, Date.parse(String(instant)) / 1000], temperature_2m: [start ? 10 : 7, temperature], weather_code: [0, weatherCode] },
+            timezone,
+            hourly_units: { temperature_2m: '°C' },
+            hourly: {
+              time: [(+NOW + (start ? 0 : 36) * HOUR) / 1000, Date.parse(String(instant)) / 1000],
+              temperature_2m: [start ? 10 : 7, temperature],
+              weather_code: [0, weatherCode],
+            },
           });
         }
         return Response.json({
@@ -1199,7 +1227,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
           expect(saved?.text).not.toContain('School arts newsletter');
         }
         if (
-          ['complete', 'deep-pages', 'partial', 'protected-booking', 'default-off', 'removed'].includes(scenario)
+          [
+            'complete',
+            'deep-pages',
+            'partial',
+            'protected-booking',
+            'default-off',
+            'removed',
+          ].includes(scenario)
         ) {
           vi.useFakeTimers({ toFake: ['Date'] });
           vi.setSystemTime(NOW);
@@ -1233,7 +1268,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
               const timeMax = url.searchParams.get('timeMax') ?? '';
               agendaInput = { timeMin, timeMax };
               if (scenario === 'deep-pages') {
-                return { items: [early, ...Array.from({ length: 49 }, (_, i) => timed(`routine-${i}`, `Late routine ${i}`, 5 + i / 4))], nextPageToken: 'second' };
+                return {
+                  items: [
+                    early,
+                    ...Array.from({ length: 49 }, (_, i) =>
+                      timed(`routine-${i}`, `Late routine ${i}`, 5 + i / 4),
+                    ),
+                  ],
+                  nextPageToken: 'second',
+                };
               }
               return {
                 items: agendaRows.filter(
@@ -1243,7 +1286,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
             },
           } as unknown as GoogleClient;
           const before = counts();
-          const prompt = scenario === 'deep-pages' ? 'Show my calendar for the next 72 hours.' : 'Show my calendar this week.';
+          const prompt =
+            scenario === 'deep-pages'
+              ? 'Show my calendar for the next 72 hours.'
+              : 'Show my calendar this week.';
           const answer = await saveRequestedAgenda(state, syntheticDeps, prompt, agendaClient);
           const note = (id: string) =>
             answer.items.find((item) =>
@@ -1262,19 +1308,36 @@ for (const driver of ['postgres', 'firestore'] as const) {
           if (scenario === 'deep-pages') {
             expect(note('early')).toContain(EARLY_FORECAST);
             expect(note('last-inside')).toBeUndefined();
-            const supplement = answer.savedParts.flatMap(part => part.data?.sections ?? [])
-              .find(section => section.title === 'Outdoor events from remaining calendar pages');
+            const supplement = answer.savedParts
+              .flatMap((part) => part.data?.sections ?? [])
+              .find((section) => section.title === 'Outdoor events from remaining calendar pages');
             const text = JSON.stringify(supplement);
-            for (const marker of [LATE_FORECAST, SECOND_LATE_FORECAST, 'mostly clear · 19 °C', '5:00 AM HST · clear · 10 °C', '4:00 AM GMT+1 · clear · 7 °C']) {
+            for (const marker of [
+              LATE_FORECAST,
+              SECOND_LATE_FORECAST,
+              'mostly clear · 19 °C',
+              '5:00 AM HST · clear · 10 °C',
+              '4:00 AM GMT+1 · clear · 7 °C',
+            ]) {
               expect(text).toContain(marker);
               expect(saved?.text).toContain(marker);
             }
-            for (const marker of ['Outdoor walk at cutoff', 'Outdoor walk already started', 'Outdoor class masked copy', DENIED, RAW_ADDRESS]) {
+            for (const marker of [
+              'Outdoor walk at cutoff',
+              'Outdoor walk already started',
+              'Outdoor class masked copy',
+              DENIED,
+              RAW_ADDRESS,
+            ]) {
               expect(text).not.toContain(marker);
               expect(saved?.text).not.toContain(marker);
             }
             expect(text).not.toContain(EARLY);
-            expect(answer.savedParts.some(part => (part.data as { complete?: boolean } | undefined)?.complete === false)).toBe(true);
+            expect(
+              answer.savedParts.some(
+                (part) => (part.data as { complete?: boolean } | undefined)?.complete === false,
+              ),
+            ).toBe(true);
           } else if (scenario === 'complete' || scenario === 'partial') {
             expect(note('early')).toContain(EARLY_FORECAST);
             expect(note('late')).toContain(LATE_FORECAST);

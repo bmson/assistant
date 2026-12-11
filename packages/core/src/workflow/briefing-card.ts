@@ -161,11 +161,17 @@ export function outdoorForecastRows(
   timeZone: string,
 ) {
   const section = agendaSection({
-    events, complete: true, conflicts: [], salient: [], outdoorForecasts: forecasts,
-    forecastFirst: true, timeZone, now,
+    events,
+    complete: true,
+    conflicts: [],
+    salient: [],
+    outdoorForecasts: forecasts,
+    forecastFirst: true,
+    timeZone,
+    now,
   });
   return section?.type === 'agenda'
-    ? section.items.map(item => ({
+    ? section.items.map((item) => ({
         title: item.title,
         detail: [item.day, item.time, item.note, item.location].filter(Boolean).join(' · '),
       }))
