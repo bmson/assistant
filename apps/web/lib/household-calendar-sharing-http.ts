@@ -38,7 +38,7 @@ const hidden = (name: string, value: string) =>
   `<input type="hidden" name="${name}" value="${escapeHtml(value)}">`;
 
 export const sharingUsage =
-  'Choose what the household owner can see separately in Settings, the agenda, and the scheduled briefing. Agenda and briefing links check your current permission whenever they are opened.';
+  'Choose what the household owner can see separately in Settings, the agenda, and the scheduled briefing. Caregiver coverage shares busy times for a private comparison with the owner’s Work calendar. Links check your current permission whenever they are opened.';
 function page(body: string, status = 200, responseHeaders?: Headers) {
   const resultHeaders = new Headers(responseHeaders ?? headers);
   resultHeaders.set('Content-Type', 'text/html; charset=utf-8');
@@ -59,11 +59,19 @@ export function createHouseholdCalendarSharingHandlers(
       { use: 'settings', label: 'Settings preview', grant },
       { use: 'agenda', label: 'Agenda', grant: view.agenda },
       { use: 'briefing', label: 'Scheduled briefing', grant: view.briefing },
+      { use: 'coverage', label: 'Caregiver coverage', grant: view.coverage },
     ];
     const active = uses.some(({ grant }) => grant !== null);
     const status = grant
       ? `${escapeHtml(grant.label)} · ${grant.visibility === 'busy' ? 'Busy times only' : 'Titles and times'}`
       : 'Off';
+    const calendarSelect = (label: string, selected?: string | null) =>
+      `<label>${label} <select name="calendar" required><option value="">Choose your calendar</option>${view.calendars
+        .map(
+          ({ id, label }) =>
+            `<option value="${escapeHtml(id)}"${id === selected ? ' selected' : ''}>${escapeHtml(label)}</option>`,
+        )
+        .join('')}</select></label>`;
     return page(`<p>Signed in as ${escapeHtml(view.account)}</p>
       <p>Sharing: ${status}</p>
       <ul>${uses
@@ -94,12 +102,7 @@ export function createHouseholdCalendarSharingHandlers(
         view.calendars.length
           ? `<form method="post" action="${path}">
         ${hidden('revision', view.revision)}
-        <label>Calendar <select name="calendar" required><option value="">Choose your calendar</option>${view.calendars
-          .map(
-            ({ id, label }) =>
-              `<option value="${escapeHtml(id)}"${id === view.selectedCalendar ? ' selected' : ''}>${escapeHtml(label)}</option>`,
-          )
-          .join('')}</select></label>
+        ${calendarSelect('Calendar', view.selectedCalendar)}
         <label>Where to share <select name="use">
           <option value="settings">Settings preview</option>
           <option value="agenda">Agenda</option>
@@ -112,6 +115,11 @@ export function createHouseholdCalendarSharingHandlers(
         </fieldset>
         <p>Private events appear as Busy. Locations, descriptions and attendees stay private.</p>
         ${decision('save', 'Save sharing')}
+      </form>
+      <form method="post" action="${path}">
+        ${hidden('revision', view.revision)}${hidden('use', 'coverage')}${hidden('visibility', 'busy')}
+        ${calendarSelect('Caregiver coverage calendar')}
+        ${decision('save', 'Share busy times for caregiver coverage')}
       </form>`
           : loadCalendars
             ? '<p>No calendars owned by this account were found.</p>'
