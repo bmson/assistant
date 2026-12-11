@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { BriefingWatchdogRecord } from '@assistant/persistence';
 import { expect, it, vi } from 'vitest';
 import { type ReplayTick, scoreReplayCase } from '../../apps/agent/src/proactive-replay-score.js';
+import { createIsolatedTestDatabase } from '../isolated-test-database.fixture.js';
 import {
   feedUrl,
   morning,
@@ -106,7 +107,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
 
       const { resetConfigForTest } = await import('@assistant/config');
       resetConfigForTest();
+      let isolated: Awaited<ReturnType<typeof createIsolatedTestDatabase>> | undefined;
       try {
+        if (driver === 'postgres') {
+          isolated = await createIsolatedTestDatabase();
+          vi.stubEnv('DATABASE_URL', isolated.databaseUrl);
+          vi.stubEnv('TEST_DATABASE_URL', isolated.databaseUrl);
+          vi.stubEnv('ASSISTANT_TEST_TARGET_TOKEN', isolated.token);
+          resetConfigForTest();
+        }
         const [postgres, firestore, persistence, { eq }, { runScheduleBatch }] = await Promise.all([
           import('@assistant/db'),
           import('@assistant/firestore'),
@@ -495,6 +504,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         vi.useRealTimers();
         vi.unstubAllEnvs();
         resetConfigForTest();
+        await isolated?.close();
       }
     },
     120_000,

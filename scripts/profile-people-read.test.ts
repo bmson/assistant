@@ -29,6 +29,9 @@ function portableContact(snapshot: ProfileContactSnapshot) {
   return {
     ...contact,
     identityAuthority: parseContactIdentityAuthority(contact.identityAuthority),
+    relationshipCadence: contact.relationshipCadence ?? null,
+    relationshipEncounter: contact.relationshipEncounter ?? null,
+    relationshipTextReceipt: contact.relationshipTextReceipt ?? null,
   };
 }
 
