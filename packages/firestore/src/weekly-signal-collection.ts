@@ -40,7 +40,8 @@ export function createFirestoreWeeklySignalCollection(
     const row = decodeRecord<Records['schedules']>(docs[0].data());
     return row.id && documentKey(row.id) === docs[0].id ? weeklyAuditAuthority(row, agentId) : null;
   };
-  const ledger = store.collection('weeklySignalEvidence');
+  // Resolved on use, so composing the runtime touches no collection.
+  const ledger = () => store.collection('weeklySignalEvidence');
   return {
     readCommitments(lease, authority, from, until) {
       const { agentId } = lease;
@@ -195,7 +196,7 @@ export function createFirestoreWeeklySignalCollection(
         )
           return [];
         const snapshot = await tx.get(
-          ledger
+          ledger()
             .where('agentId', '==', agentId)
             .where('grantRevision', '==', authority.grant.revision)
             .where('observedAt', '>=', from)
@@ -210,7 +211,7 @@ export function createFirestoreWeeklySignalCollection(
       });
     },
     async prune(now) {
-      const expired = await ledger.where('expiresAt', '<=', now).limit(250).get();
+      const expired = await ledger().where('expiresAt', '<=', now).limit(250).get();
       if (!expired.size) return 0;
       const batch = store.db.batch();
       for (const doc of expired.docs) batch.delete(doc.ref);
