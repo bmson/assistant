@@ -323,6 +323,7 @@ export async function persistNextPulseMoment(
     rankingDedupeV2?: boolean;
     eventLeadPreference?: 'on' | 'off' | 'unknown';
     fenceFixedLeaveLead?: boolean;
+    unverifiedAuditKeys?: Set<string>;
   },
 ): Promise<{
   moment: PulseMoment | null;
@@ -422,6 +423,21 @@ export async function persistNextPulseMoment(
                     billSourceURL: `https://mail.google.com/mail/u/0/#all/${moment.emailSource.providerMessageId}`,
                   }
                 : {}),
+              ...(moment.kind === 'practice-change' &&
+              moment.emailSource?.practiceChange &&
+              /^[A-Za-z0-9_-]{1,180}$/.test(moment.emailSource.providerMessageId)
+                ? {
+                    practiceSourceURL: `https://mail.google.com/mail/u/0/#all/${moment.emailSource.providerMessageId}`,
+                  }
+                : {}),
+              ...(moment.securityIncident && moment.emailSource
+                ? {
+                    securityReview: {
+                      ...moment.securityIncident,
+                      channelMessageId: moment.emailSource.channelMessageId,
+                    },
+                  }
+                : {}),
               ...(isPulseRatingKind(moment.kind) ? { pulseRatingAvailable: true } : {}),
               ...(moment.kind === 'mail-action' &&
               moment.emailSource &&
@@ -449,6 +465,7 @@ export async function persistNextPulseMoment(
     if (notice.status === 'persisted')
       return { moment, notice, alreadySaidKeys, disabledKeys, heldBy: null };
     if (notice.status === 'stale-source' || notice.status === 'permission-revoked') {
+      input.unverifiedAuditKeys?.add(moment.key);
       staleSource = true;
       continue;
     }
@@ -1144,6 +1161,11 @@ export function postgresPulseRepository(db: Db): PulseRepository {
         'event-lead',
       );
     },
+    async commitmentDueDisabled(agentId) {
+      return (await createPostgresSettingsRepository(db).getDisabledPulseKinds(agentId)).includes(
+        'commitment-due',
+      );
+    },
     async ambientDailyCap(agentId) {
       const [prefs] = await db
         .select({ cap: notificationPrefs.ambientDailyCap })
@@ -1399,11 +1421,16 @@ export interface PulseAuditReadback {
   selected: readonly string[];
   eventLeadPreference: 'on' | 'off' | 'unknown';
   disabledKeys: readonly string[];
+  commitments?: ReadonlyArray<{ key: string; dueAt: number }>;
+  commitmentCoverage?: 'complete' | 'failed' | 'unknown';
+  commitmentSelected?: readonly string[];
+  commitmentPreference?: 'on' | 'off' | 'unknown';
   delivery?: { momentKey: string; momentId: string; messageId: string };
 }
 
 export interface PulseDeps {
   weeklyAuditObserver?: (attempt: PulseAuditReadback) => Promise<void>;
+  weeklyCommitmentObserver?: (attempt: PulseAuditReadback) => Promise<void>;
   db: Db;
   calendarReader?: BriefingCalendarReader;
   thanksgivingPackSources?: ThanksgivingPackSources;
@@ -1511,31 +1538,53 @@ export async function runPulse(
       }
     }
 
-    const readEventLeadPreference = async () => {
-      if ((!rankingDedupeV2 && !deps.weeklyAuditObserver) || !store.eventLeadDisabled)
-        return 'unknown';
+    const readAuditPreference = async (read: (() => Promise<boolean> | undefined) | undefined) => {
       try {
-        return (await store.eventLeadDisabled(agent.id)) ? 'off' : 'on';
+        const disabled = await read?.();
+        return disabled === undefined ? 'unknown' : disabled ? 'off' : 'on';
       } catch {
         return 'unknown';
       }
     };
-    const preferenceBeforeDecision = await readEventLeadPreference();
+    const readEventLeadPreference = () =>
+      readAuditPreference(
+        rankingDedupeV2 || deps.weeklyAuditObserver
+          ? () => store.eventLeadDisabled?.(agent.id)
+          : undefined,
+      );
+    const readCommitmentPreference = () =>
+      readAuditPreference(
+        deps.weeklyCommitmentObserver ? () => store.commitmentDueDisabled?.(agent.id) : undefined,
+      );
+    const [preferenceBeforeDecision, commitmentBeforeDecision] = await Promise.all([
+      readEventLeadPreference(),
+      readCommitmentPreference(),
+    ]);
     const observe = async (attempt: Omit<PulseAuditReadback, 'at' | 'eventLeadPreference'>) => {
-      if (!deps.weeklyAuditObserver) return;
-      const preferenceAfterDecision = await readEventLeadPreference();
-      await deps
-        .weeklyAuditObserver({
-          ...attempt,
-          at: now,
-          eventLeadPreference:
-            preferenceBeforeDecision === preferenceAfterDecision
-              ? preferenceAfterDecision
-              : 'unknown',
-        })
-        .catch(() => {
+      if (!deps.weeklyAuditObserver && !deps.weeklyCommitmentObserver) return;
+      const [preferenceAfterDecision, commitmentAfterDecision] = await Promise.all([
+        readEventLeadPreference(),
+        readCommitmentPreference(),
+      ]);
+      const readback: PulseAuditReadback = {
+        ...attempt,
+        at: now,
+        eventLeadPreference:
+          preferenceBeforeDecision === preferenceAfterDecision
+            ? preferenceAfterDecision
+            : 'unknown',
+        commitmentPreference:
+          commitmentBeforeDecision === commitmentAfterDecision
+            ? commitmentAfterDecision
+            : 'unknown',
+      };
+      await Promise.allSettled([
+        deps.weeklyAuditObserver?.(readback),
+        deps.weeklyCommitmentObserver?.(readback),
+      ]).then((results) => {
+        if (results.some((item) => item.status === 'rejected'))
           console.error('Pulse weekly audit evidence could not be recorded');
-        });
+      });
     };
     const observePacingHold = () =>
       observe({ held: true, coverage: 'unknown', events: [], selected: [], disabledKeys: [] });
@@ -1686,11 +1735,23 @@ export async function runPulse(
       now,
     );
 
-    const dueCommitments = await store.dueCommitments(agent.id, {
-      now,
-      until: momentHorizonEnd(now, 'interrupt'),
-      limit: 5,
-    });
+    const dueCommitments = await store
+      .dueCommitments(agent.id, {
+        now,
+        until: momentHorizonEnd(now, 'interrupt'),
+        limit: 5,
+      })
+      .catch(async (error: unknown) => {
+        await observe({
+          held: false,
+          coverage: 'unknown',
+          events: [],
+          selected: [],
+          disabledKeys: [],
+          commitmentCoverage: 'failed',
+        });
+        throw error;
+      });
 
     // Reuse the atomic pacing/message/proposal boundary. A source change
     // can ask for review, never silently execute the dependent plan.
@@ -1740,6 +1801,7 @@ export async function runPulse(
 
     // The ledger, message and inert proposal are one atomic admission. A
     // rejected write leaves the candidate eligible for retry.
+    const unverifiedAuditKeys = deps.weeklyCommitmentObserver ? new Set<string>() : undefined;
     const { moment, notice, alreadySaidKeys, disabledKeys, heldBy } = await persistNextPulseMoment(
       store,
       {
@@ -1750,6 +1812,7 @@ export async function runPulse(
           ? candidates
           : candidates.map(({ urgency: _urgency, relevance: _relevance, ...moment }) => moment),
         rankingDedupeV2,
+        unverifiedAuditKeys,
         eventLeadPreference: preferenceBeforeDecision,
         ...(fenceFixedLeaveLead ? { fenceFixedLeaveLead } : {}),
         observationFence,
@@ -1771,6 +1834,18 @@ export async function runPulse(
       events: calendar?.events ?? [],
       selected: selectedLeads.map((candidate) => candidate.key),
       disabledKeys,
+      ...(deps.weeklyCommitmentObserver
+        ? {
+            commitmentCoverage: moment || heldBy === 'kind-disabled' ? 'complete' : 'unknown',
+            commitments: dueCommitments.flatMap((row) => {
+              const key = commitmentDueMomentKey(row.id, row.dueAt);
+              return alreadySaidKeys.includes(key) || unverifiedAuditKeys?.has(key)
+                ? []
+                : [{ key, dueAt: row.dueAt.getTime() }];
+            }),
+            commitmentSelected: moment?.kind === 'commitment-due' ? [moment.key] : [],
+          }
+        : {}),
     };
     if (!moment || !notice) {
       await observe(auditAttempt);
@@ -1781,7 +1856,7 @@ export async function runPulse(
 
     await observe({
       ...auditAttempt,
-      ...(moment.kind === 'event-lead'
+      ...(moment.kind === 'event-lead' || moment.kind === 'commitment-due'
         ? {
             delivery: {
               momentKey: moment.key,

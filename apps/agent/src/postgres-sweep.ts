@@ -12,6 +12,7 @@ import {
 } from '@assistant/db';
 import { CALENDAR_DIGEST_PULSE_SCHEDULE } from '@assistant/persistence';
 import { type AgentDeps, agentServices } from './deps.js';
+import { advanceDeviceWakeBrief } from './device-sleep-briefing.js';
 import { executorDeps } from './executor-deps.js';
 import { configuredLeaveTripWake } from './leave-trip-wake.js';
 import {
@@ -117,6 +118,12 @@ export async function runPostgresSweep(
       undefined,
     );
   }
+  if (agent)
+    await step(
+      'advanceDeviceWakeBrief',
+      () => advanceDeviceWakeBrief(deps, deps.db, agent, startedAt),
+      false,
+    );
   const fired = agent
     ? await step(
         'runDueSchedules',

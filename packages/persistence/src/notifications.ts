@@ -62,6 +62,12 @@ export interface OwnerNoticeDecisionFenceInput {
   taskId?: string;
   /** Bind one dashboard publication to this briefing task across retries. */
   deduplicateBriefing?: boolean;
+  privateEarlyBriefing?: {
+    timeZone: string;
+    occurrenceId: string;
+    revision: string;
+    scope: string;
+  };
   evening?: import('./evening-look-ahead.js').EveningPublicationFence;
   eveningWeather?: import('./evening-look-ahead.js').EveningWeatherFence;
   extraParts?: readonly unknown[];
@@ -98,6 +104,7 @@ export type OwnerNoticeDecisionFenceResult =
     }
   | {
       status: 'stale';
+      inactiveEarlyBriefing?: true;
       inactiveBirthdayGift?: true;
       inactiveInvitationReminderKeys?: string[];
       inactiveNewsBriefing?: boolean;

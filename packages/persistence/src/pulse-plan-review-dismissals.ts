@@ -1,6 +1,15 @@
 import type { Records } from './records.js';
 
 export const planReviewMomentKind = 'situation-change';
+export const planningSuggestions = {
+  'trip-pack': 'Trip plans',
+  'thanksgiving-pack': 'Thanksgiving plans',
+} as const;
+export type DismissiblePulseKind = typeof planReviewMomentKind | keyof typeof planningSuggestions;
+
+export function planningSuggestionOrigin(kind: string) {
+  return kind === 'trip-pack' ? 'trip-pack' : 'pulse';
+}
 export const planReviewReadLimit = 500;
 
 export function planReviewDeliveryStart(asOf: Date): Date {
@@ -15,6 +24,7 @@ export interface PlanReviewDismissals {
 export type ReadPlanReviewDismissals = (
   agentId: string,
   asOf: Date,
+  kind?: DismissiblePulseKind,
 ) => Promise<PlanReviewDismissals>;
 
 export function attachedPlanReviewSuggestion(parts: unknown, cardId: string): string | null {
@@ -38,8 +48,11 @@ export function attachedPlanReviewSuggestion(parts: unknown, cardId: string): st
 }
 
 export function matchesPlanReviewSuggestion(
-  moment: Pick<Records['proactiveMoments'], 'agentId' | 'momentKey' | 'deliveredAt'>,
-  message: Pick<Records['messages'], 'conversationId' | 'role' | 'origin' | 'createdAt' | 'parts'>,
+  moment: Pick<Records['proactiveMoments'], 'agentId' | 'momentKey' | 'deliveredAt' | 'kind'>,
+  message: Pick<
+    Records['messages'],
+    'conversationId' | 'role' | 'origin' | 'createdAt' | 'parts' | 'hiddenAt'
+  >,
   suggestion: Pick<
     Records['suggestions'],
     'id' | 'agentId' | 'conversationId' | 'origin' | 'sourceRef' | 'createdAt'
@@ -48,8 +61,9 @@ export function matchesPlanReviewSuggestion(
   return (
     suggestion.agentId === moment.agentId &&
     suggestion.sourceRef === moment.momentKey &&
-    suggestion.origin === 'pulse' &&
+    suggestion.origin === planningSuggestionOrigin(moment.kind) &&
     suggestion.conversationId === message.conversationId &&
+    message.hiddenAt == null &&
     message.role === 'assistant' &&
     message.origin === 'assistant' &&
     message.createdAt.getTime() === moment.deliveredAt.getTime() &&

@@ -90,11 +90,12 @@ extension PhoneCall {
     }
 }
 
-private struct CallDetailView: View {
+struct CallDetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     let callID: String
+    var notificationCheckin: CallCheckinNotificationTarget? = nil
     @State private var call: PhoneCall?
     @State private var answer = ""
     @State private var sending = false
@@ -116,8 +117,13 @@ private struct CallDetailView: View {
                         Text(call.brief.goal)
                         if let summary = call.summary { Text(summary).foregroundStyle(.secondary) }
                     }
+                    if let target = notificationCheckin,
+                       call.openCheckin?.id != target.checkinID || call.openCheckin?.revision != target.revision {
+                        Section { Text("This question is no longer available.") }
+                    }
                     if call.active {
-                        if let checkin = call.openCheckin {
+                        if let checkin = call.openCheckin,
+                           notificationCheckin.map({ $0.checkinID == checkin.id && $0.revision == checkin.revision }) ?? true {
                             Section("The assistant is asking you") {
                                 Text("“\(checkin.question)”")
                                 TextField("Your answer", text: $answer, axis: .vertical)
@@ -203,8 +209,8 @@ private struct CallDetailView: View {
     private func reload() async {
         let fresh = await model.loadPhoneCall(id: callID)
         guard !Task.isCancelled else { return }
-        if let fresh { call = fresh }
-        loadFailed = fresh == nil
+        if let fresh, fresh.id.lowercased() == callID.lowercased() { call = fresh }
+        loadFailed = fresh?.id.lowercased() != callID.lowercased()
     }
 }
 

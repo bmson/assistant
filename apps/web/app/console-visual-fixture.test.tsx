@@ -61,6 +61,8 @@ vi.mock('@/lib/server', () => ({
   },
   newsSettingsWritesAllowed: () => false,
   weeklyAuditSettings: async () => null,
+  weeklyCommitmentAuditSettings: async () => null,
+  weeklyShipmentAuditSettings: async () => null,
   savedNewsSearchSettings: async () => {
     throw new Error('No saved news search fixture');
   },

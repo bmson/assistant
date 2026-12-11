@@ -15,6 +15,7 @@ import {
   createPostgresMessageRepository,
   createPostgresNotificationsConversationRepository,
   type Db,
+  derivedHealth,
   emailIngest,
   emailObserverSources,
   householdHandoffs,
@@ -65,6 +66,7 @@ import {
   commitmentDigestMomentKey,
   commitmentDueMomentKey,
   EVENING_WEATHER_RECEIPT_TASK_LIMIT,
+  earlyBriefingGrant,
   eveningDelivery,
   eveningPublicationIsCurrent,
   eveningPublicationKey,
@@ -94,6 +96,7 @@ import {
   parseSignal,
   priorEveningPublicationKeys,
   publishedShipmentCardId,
+  ShipmentPublicationRolledBack,
   sameBirthdayGift,
   sameBriefingDelivery,
   sameEveningWeatherTask,
@@ -808,6 +811,7 @@ export async function postOwnerNoticeWithDecisionFence(
     inactiveSuggestionSourceRefs: [],
     inactiveSecurityIncidents: [],
   };
+  let checkedShipment = false;
   const publication = db.transaction(async (tx): Promise<OwnerNoticeDecisionFenceResult> => {
     const gift = input.birthdayGift;
     const thanks = input.giftThankYou;
@@ -827,6 +831,28 @@ export async function postOwnerNoticeWithDecisionFence(
     if (input.deduplicateBriefing && input.taskId) {
       const saved = await readPostgresSavedBriefing(tx, input.agentId, input.taskId);
       if (saved) return { status: 'posted', ...saved, replayed: true };
+    }
+    const early = input.privateEarlyBriefing;
+    if (early) {
+      // Health consent changes share the privacy owner lock acquired above.
+      const [row] = await tx
+        .select({ state: derivedHealth.state, timeZone: agents.timezone })
+        .from(derivedHealth)
+        .innerJoin(agents, eq(derivedHealth.agentId, agents.id))
+        .where(eq(derivedHealth.agentId, input.agentId));
+      const grant = earlyBriefingGrant(row?.state, early.occurrenceId, new Date());
+      if (
+        row?.timeZone !== early.timeZone ||
+        grant?.publisher !== 'signed-in-owner' ||
+        grant.revision !== early.revision ||
+        grant.scope !== early.scope
+      )
+        return {
+          status: 'stale',
+          inactiveEarlyBriefing: true,
+          inactiveSuggestionSourceRefs: [],
+          inactiveSecurityIncidents: [],
+        };
     }
     const reminders = input.birthdayReminders ?? [];
     const inactiveBirthdayReminderKeys: string[] = [];
@@ -1561,7 +1587,12 @@ export async function postOwnerNoticeWithDecisionFence(
           ? { inactiveInvitationReminderKeys: expiredInvitationKeys }
           : {}),
       });
-    const message = await persistMessage(txDb, {
+    checkedShipment = Boolean(input.deliveries?.length);
+    const messageRepository = createPostgresMessageRepository(
+      txDb,
+      input.deduplicateBriefing && input.taskId ? publicationNow : undefined,
+    );
+    const message = await messageRepository.append({
       conversationId,
       ...(input.deduplicateBriefing ? { createdAt: writeAt } : {}),
       ...(input.taskId ? { taskId: input.taskId } : {}),
@@ -1708,6 +1739,12 @@ export async function postOwnerNoticeWithDecisionFence(
   return publication.catch((error: unknown) => {
     if (error instanceof BriefingPublicationExpired) return error.result;
     if (error === expiredNews) return staleNews;
+    const failure = error as { code?: unknown; cause?: { code?: unknown } } | null;
+    const code = failure?.cause?.code ?? failure?.code;
+    if (checkedShipment && (code === '23514' || code === '23502'))
+      throw new ShipmentPublicationRolledBack('Atomic shipment publication was rejected', {
+        cause: error,
+      });
     throw error;
   });
 }

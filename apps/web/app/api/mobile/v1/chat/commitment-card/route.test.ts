@@ -16,7 +16,7 @@ vi.mock('@/mobile-auth', () => ({
   mobileUnauthorized: () => new Response(null, { status: 401 }),
 }));
 vi.mock('@/lib/server', () => ({
-  savedCommitmentCardParts: saved,
+  savedOwnerAssistantMessageParts: saved,
   hasCurrentCommitmentDueOccurrence: current,
   getCommitmentReminderService: () => ({ decide }),
 }));

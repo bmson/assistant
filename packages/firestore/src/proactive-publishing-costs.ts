@@ -44,7 +44,11 @@ export function firestoreBriefingCostPublications(
             row.taskId &&
             row.conversationId &&
             Array.isArray(row.parts) &&
-            row.parts.some((part) => part?.type === 'data-card' && part.data?.kind === 'briefing')
+            (row.id.startsWith('evening-look-ahead:combined:') ||
+              row.channelMessageId?.startsWith('evening-look-ahead:combined:') ||
+              row.parts.some(
+                (part) => part?.type === 'data-card' && part.data?.kind === 'briefing',
+              ))
             ? [{ ...row, taskId: row.taskId }]
             : [];
         });
@@ -59,6 +63,7 @@ export function firestoreBriefingCostPublications(
             );
             if (
               chat?.get('agentId') !== agentId ||
+              chat?.get('channel') !== 'chat' ||
               chat?.get('id') !== message.conversationId ||
               !taskDoc?.exists
             )

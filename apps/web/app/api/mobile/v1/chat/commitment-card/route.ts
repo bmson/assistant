@@ -10,7 +10,7 @@ import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
 import {
   getCommitmentReminderService,
   hasCurrentCommitmentDueOccurrence,
-  savedCommitmentCardParts,
+  savedOwnerAssistantMessageParts,
 } from '@/lib/server';
 import {
   isMobileAuthed,
@@ -54,7 +54,7 @@ async function handle(request: Request) {
   const owner = await resolveAuthenticatedInstallationOwner();
   if (!owner.ok) return mobileJson({ error: 'Commitment unavailable' }, { status: 503 });
   const agentId = owner.ownerId;
-  const parts = await savedCommitmentCardParts(agentId, conversationId, messageId);
+  const parts = await savedOwnerAssistantMessageParts(agentId, conversationId, messageId);
   const cards = parts.filter(
     (part) =>
       part?.type === 'data-card' &&

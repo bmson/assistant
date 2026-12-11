@@ -31,6 +31,8 @@ vi.mock('@/lib/server', () => ({
   newsSettingsService: async () => ({ view: async () => undefined }),
   newsSettingsWritesAllowed: () => true,
   weeklyAuditSettings: async () => null,
+  weeklyCommitmentAuditSettings: async () => null,
+  weeklyShipmentAuditSettings: async () => null,
   getWorkspaceSettings: async () => ({
     policies: [],
     agent: { timezone: 'UTC' },

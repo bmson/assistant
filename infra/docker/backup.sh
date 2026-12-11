@@ -19,7 +19,7 @@ encoded_object="${object_name//\//%2F}"
 echo "Creating a consistent pre-migration PostgreSQL backup"
 direct_database_url="$(database_admin_direct_url "$DATABASE_URL")"
 database_admin_run_url "$direct_database_url" pg_dump --dbname="$direct_database_url" \
-  --format=custom --no-owner --no-acl --file="$backup_file"
+  --format=custom --no-owner --no-acl --exclude-table-data=public.derived_health --file="$backup_file"
 
 token="$(
   curl --fail --silent --show-error \
