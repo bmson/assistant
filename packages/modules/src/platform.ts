@@ -82,6 +82,8 @@ export interface OwnerNotifier {
     pulseMailTarget?: PulseMailNotificationTarget;
     pulseCommitmentTarget?: PulseCommitmentNotificationTarget;
     savedMessageTarget?: SavedMessageNotificationTarget;
+    savedCardTarget?: { agentId: string; cardId: string };
+    callCheckinTarget?: { agentId: string; callId: string; checkinId: string; revision: number };
     shipmentTarget?: ShipmentNotificationTarget;
     urgency?: OwnerNoticeUrgency;
     /** Optional source fence propagated only by durable email-observer notices. */

@@ -1,6 +1,11 @@
 import type { AgentRow, Db, TaskRow } from '@assistant/db';
 import { tasks } from '@assistant/db';
-import type { TaskLease, TaskRepository } from '@assistant/persistence';
+import {
+  ownerWorkTool,
+  parseOwnerWorkRequest,
+  type TaskLease,
+  type TaskRepository,
+} from '@assistant/persistence';
 import type { ModelMessage } from 'ai';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -408,6 +413,16 @@ export async function planTask(
         reasoning: 'The watch needs a source.',
         steps: [],
         missingInfo: ['Where should I watch for this, such as your inbox or a specific web page?'],
+      };
+      return (await persistPlan(deps, task, plan, opts)) ? plan : null;
+    }
+    const ownerWork = parseOwnerWorkRequest(latestOwnerRequest);
+    if (ownerWork) {
+      const plan: Plan = {
+        action: 'workflow',
+        reasoning: 'Resolve the explicitly named owner work from saved records.',
+        steps: [`Call ${ownerWorkTool(ownerWork)} for the current owner request.`],
+        missingInfo: [],
       };
       return (await persistPlan(deps, task, plan, opts)) ? plan : null;
     }

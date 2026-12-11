@@ -205,7 +205,7 @@ export class FirestoreBriefingRepository implements BriefingRepository {
     return { mail, bookings, attention, pending, goalDeltas, watchHits, occasions, commitments };
   }
 
-  private async bookings(agentId: string) {
+  async bookings(agentId: string) {
     const snapshot = await this.store
       .collection('emailBookingOccurrences')
       .where('agentId', '==', agentId)

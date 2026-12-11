@@ -63,7 +63,7 @@ interface Fixture {
   acknowledge(recovery: SweepRecovery): Promise<void>;
   seed(): Promise<void>;
   seedCalendar(complete: boolean): Promise<void>;
-  saved(): Promise<{ messages: Array<string | null>; keys: string[] }>;
+  saved(): Promise<{ messages: Array<string | null>; parts: unknown[]; keys: string[] }>;
   close(): Promise<void>;
 }
 
@@ -258,6 +258,9 @@ async function postgres(): Promise<Fixture> {
     },
     async saved() {
       return {
+        parts: (await db.select({ parts: messages.parts }).from(messages)).flatMap(
+          (row) => row.parts as unknown[],
+        ),
         messages: (await db.select({ text: messages.text }).from(messages)).map((row) => row.text),
         keys: (await db.select({ key: proactiveMoments.momentKey }).from(proactiveMoments)).map(
           (row) => row.key,
@@ -307,6 +310,9 @@ async function firestore(): Promise<Fixture> {
     },
     async saved() {
       return {
+        parts: (await store.collection('messages').get()).docs.flatMap(
+          (row) => row.get('parts') ?? [],
+        ),
         messages: (await store.collection('messages').get()).docs.map((d) => d.get('text')),
         keys: (await store.collection('proactiveMoments').get()).docs.map((d) =>
           d.get('momentKey'),
@@ -459,6 +465,13 @@ for (const [driver, fixture] of [
             `watchdog-outage:${elapsed.fromMs}`,
           ]);
           expect(saved.messages).toHaveLength(2);
+          expect(saved.parts).toContainEqual({
+            type: 'data-card',
+            data: expect.objectContaining({
+              id: `sweep-recovery:${elapsed.fromMs}`,
+              urgencyLabel: 'Catch-up',
+            }),
+          });
           const digest = saved.messages.find((text) => text?.startsWith('While I was away'));
           expect(digest).toBe(
             [

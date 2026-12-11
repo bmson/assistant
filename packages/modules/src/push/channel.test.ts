@@ -358,7 +358,7 @@ describe('push navigation identity', () => {
     expect(delivery.legs).toEqual([{ channel: 'push', status: 'delivered' }]);
     expect(send).toHaveBeenCalledWith(
       expect.objectContaining({
-        category: 'ASSISTANT_ATTENTION',
+        category: 'ASSISTANT_APPROVAL_REVIEW',
         data: { route: 'approvals', agentId: 'owner' },
       }),
     );

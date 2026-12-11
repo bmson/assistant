@@ -13,6 +13,7 @@ import type {
   EmailSyncLease,
   EmailSyncRepository,
   PreparedEmailScore,
+  PulseMailNotificationDecision,
   PulseMailResolutionTarget,
   RecoverableDirectIngest,
 } from '@assistant/persistence';
@@ -39,9 +40,11 @@ import {
   invitationProviderSource,
   invitationReminderReceiptId,
   isConfirmedOpenEmailObligation,
+  isPulseKindDisabled,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
   matchesReferencedReplyParent,
+  momentReceiptId,
   notificationDashboardMessageId,
   openEmailReplyCommitment,
   parseSignal,
@@ -57,6 +60,7 @@ import {
   prepareInvitationObservation,
   prepareRenewalSignal,
   prepareSchoolDeadline,
+  pulseMailNotificationWakeAt,
   pulseMailResolutionSource,
   readEmailReplyBinding,
   safeEmailObserverErrorCode,
@@ -64,12 +68,14 @@ import {
   savedInvitationRsvpAnchor,
   savedPulseMailResolution,
   sentReplyResolution,
+  settledReplyNotice,
   vehicleServiceFromMail,
 } from '@assistant/persistence';
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, not, or, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { emailIngestReadableSql } from './email-ingest-readiness.js';
 import { findPostgresGiftContact } from './gift-arrival-source.js';
+import { createPostgresNotificationsConversationRepository } from './notifications-conversation-repository.js';
 import {
   lockPostgresPrivacyObservationFence,
   postgresPrivacyObservationFence,
@@ -90,6 +96,7 @@ import {
   maintenanceCursors,
   messages,
   notificationOutbox,
+  notificationPrefs,
   signals,
   suggestions,
   tasks,
@@ -477,9 +484,62 @@ export function createPostgresEmailSyncRepository(
           )
         )
           return false;
+        const now = new Date();
+        if (input.closureNoticeSentAt) {
+          const [prefs] = await tx
+            .select({ disabled: notificationPrefs.disabledPulseKinds })
+            .from(notificationPrefs)
+            .where(eq(notificationPrefs.agentId, agentId))
+            .for('share');
+          const notice = settledReplyNotice(
+            input,
+            now,
+            !isPulseKindDisabled('commitment-closed', false, prefs?.disabled),
+          );
+          if (notice) {
+            const groupReceiptId = momentReceiptId(agentId, notice.key);
+            const [existing] = await tx
+              .select({ id: commitmentDigestMentions.id })
+              .from(commitmentDigestMentions)
+              .where(eq(commitmentDigestMentions.id, groupReceiptId));
+            if (!existing) {
+              const conversationId = await createPostgresNotificationsConversationRepository(
+                tx as unknown as Db,
+              ).getOrCreate(agentId);
+              await tx.insert(messages).values({
+                id: notice.messageId,
+                conversationId,
+                role: 'assistant',
+                origin: 'assistant',
+                text: notice.text,
+                parts: [{ type: 'text', text: notice.text }, notice.card],
+                createdAt: now,
+              });
+              await tx
+                .update(conversations)
+                .set({ updatedAt: now, archivedAt: null })
+                .where(
+                  and(eq(conversations.id, conversationId), eq(conversations.agentId, agentId)),
+                );
+            }
+            const keys = existing ? [notice.receiptKey] : [notice.key, notice.receiptKey];
+            await tx
+              .insert(commitmentDigestMentions)
+              .values(
+                keys.map((momentKey) => ({
+                  id: momentReceiptId(agentId, momentKey),
+                  agentId,
+                  momentKey,
+                  messageId: notice.messageId,
+                  deliveredAt: now,
+                })),
+              )
+              .onConflictDoNothing();
+          }
+        }
         await tx
           .update(commitments)
-          .set(sentReplyResolution(input, new Date()))
+          .set(sentReplyResolution(input, now))
           .where(eq(commitments.id, commitmentId));
         return true;
       });
@@ -1049,7 +1109,11 @@ export function createPostgresEmailSyncRepository(
       if (input.agentId && input.agentId !== owner.agentId) return false;
       return updateEmailObligation(db, owner.agentId, input);
     },
-    async resolvePulseMailObligation(target: PulseMailResolutionTarget, now: Date) {
+    async resolvePulseMailObligation(
+      target: PulseMailResolutionTarget,
+      now: Date,
+      decision: PulseMailNotificationDecision = 'resolve',
+    ) {
       const owner = await this.mailbox();
       if (owner.agentId !== target.agentId) return null;
       return db.transaction(async (tx) => {
@@ -1068,7 +1132,7 @@ export function createPostgresEmailSyncRepository(
           )
           .for('update', { of: messages });
         if (!message) return null;
-        const card = savedPulseMailResolution(message.row, target);
+        const card = savedPulseMailResolution(message.row, target, decision);
         if (!card) return null;
         if (card.receipt) return card.receipt;
         const [source] = await tx
@@ -1096,12 +1160,13 @@ export function createPostgresEmailSyncRepository(
           !(await updateEmailObligation(tx, owner.agentId, {
             channelMessageId: card.channelMessageId,
             expectedVersion: target.expectedVersion,
-            decision: 'resolve',
+            decision,
+            ...(decision === 'snooze' ? { snoozedUntil: pulseMailNotificationWakeAt(now) } : {}),
             now,
           }))
         )
           return null;
-        const result = card.resolve(now);
+        const result = card.decide(now);
         await tx
           .update(messages)
           .set({ parts: result.parts })

@@ -119,7 +119,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | B3  | Reliable iPhone calendar snapshots                                     | 1     | M    | —          | Publisher recovery and controlled background refresh                         |
 | B4  | iPhone Contacts import (opt-in)                                        | 4     | M    | C4         | Anniversary and normalized family links in review                            |
 | B5  | Places and home-place weather fallback                                 | 1     | M    | —          | in progress (Home and Saved places local)                                    |
-| B6  | Weather at each outdoor event's place and time                         | 1     | S    | B5         | in review (owner-selected calendars and saved venues)                        |
+| B6  | Weather at each outdoor event's place and time                         | 1     | S    | B5         | Per-event hourly weather on agendas and briefings, in review                 |
 | B7  | News profile and feeds; public reads without approval                  | 4     | M    | —          | open                                                                         |
 | B8  | HealthKit sleep and activity (opt-in)                                  | 4     | L    | G2         | open · [phone-only slice](b8-phone-health.md)                                |
 | B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | open                                                                         |
@@ -131,7 +131,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | Selected household school sources and attribution in Settings                |
 | C7  | Time-off and coverage model                                            | 2     | M    | C6         | Saved school care plans and Sunday coverage gaps                             |
 | C8  | Relationship cadence                                                   | 4     | M    | C4         | in review (mail, confirmed meetings, owner-reported texts)                   |
-| D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1, C2     | Ordinary morning brief carries eligible 48-hour RSVP reminders               |
+| D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1, C2     | 48-hour RSVP reminders; flagged awareness review in review                   |
 | D2  | 14-day change detection and change digest                              | 3     | M    | D1         | [operator opt-in](d2-calendar-change-digest.md)                              |
 | D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | Household conflict review, timed trip estimates and approved handoffs        |
 | D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | [installed worker, synthetic qualification](d4-leave-times.md)               |
@@ -148,14 +148,14 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked stack retains confirmed items. [Private wake](g2-derived-health.md)   |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review               |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics and opt-in monthly renewal digest                           |
-| E4  | Card actions                                                           | 3     | M    | —          | in review (saved mail, shipment, commitment and invitation actions)          |
+| E4  | Card actions                                                           | 3     | M    | —          | in review (saved mail, shipment, commitment, RSVP and Pulse security)        |
 | E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | iPhone quiet hours and daily alert limit, with routine Pulse kinds in review |
 | E6  | Internal notices out of the owner's chats                              | 3     | S    | A4         | in progress (Activity diagnostics and Calendar owner notices)                |
 | E7  | Per-person and per-day views                                           | 4     | M    | C6         | Person agenda, confirmed occasions and iPhone Today view                     |
-| E8  | Actionable push notifications                                          | 4     | M    | E4         | in review (exact Open, Pulse review and owner-scoped actions)                |
+| E8  | Actionable push notifications                                          | 4     | M    | E4         | in review (exact saved targets, review routes and owner-scoped actions)      |
 | E9  | More shows only meaningful automations                                 | 3     | S    | A10        | in review (native Automations list)                                          |
 | F1  | Tools: `memory.forget`, `contacts.update`, `occasions.update`/`delete` | 2     | M    | —          | in review (owner-confirmed People and saved-note corrections)                |
-| F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in review (owner-chat watch, digest and reminder routing)                    |
+| F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in review (watch, digest, reminder and named goal/mission routing)           |
 | F3  | Reply integrity                                                        | 2     | M    | A4         | open                                                                         |
 | F4  | Dictated email bodies stay verbatim                                    | 2     | S    | —          | Dictated text and approval of wording changes                                |
 | F5  | Follow-up context and spoken register                                  | 5     | M    | A15        | Follow-up context and spoken source availability                             |

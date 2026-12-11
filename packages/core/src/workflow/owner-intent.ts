@@ -2,6 +2,7 @@ import {
   ownerPhoneRecipientRequest,
   ownerRequestedPhoneCall,
   parseEmailBodyRequest,
+  parseOwnerWorkRequest,
 } from '@assistant/persistence';
 import { emailProvenanceText, isForwardedIngest } from '../email-provenance.js';
 import type { ClarificationContinuation, Trust } from '../events.js';
@@ -954,6 +955,10 @@ export function extractOwnerIntent(input: {
   }
   const authored = split.authored;
   const scopes = scopesFor(authored);
+  const work = parseOwnerWorkRequest(authored);
+  const workScope = work?.action === 'cancel' ? 'personal_write' : 'private_read';
+  if (work && !explicitlyDisallowsTools(authored) && !scopes.includes(workScope))
+    scopes.push(workScope);
   const aliases = contactAliasChatTool(authored);
   if (
     (aliases === 'contacts.aliases' || aliases === 'contacts.details') &&

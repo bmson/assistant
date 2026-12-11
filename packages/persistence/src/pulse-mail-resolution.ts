@@ -20,6 +20,18 @@ const resolutionReceipt = z.object({
   resolvedAt: z.iso.datetime(),
 });
 export type PulseMailResolutionReceipt = z.infer<typeof resolutionReceipt>;
+const snoozeReceipt = resolutionReceipt.omit({ status: true, resolvedAt: true }).extend({
+  status: z.literal('snoozed'),
+  snoozedUntil: z.iso.datetime(),
+});
+export type PulseMailNotificationDecision = 'resolve' | 'snooze';
+export type PulseMailNotificationReceipt =
+  | PulseMailResolutionReceipt
+  | z.infer<typeof snoozeReceipt>;
+
+export function pulseMailNotificationWakeAt(now: Date): Date {
+  return new Date(now.getTime() + 24 * 3600_000);
+}
 
 const resolutionPart = z.object({
   type: z.literal(PULSE_MAIL_RESOLUTION_PART),
@@ -27,6 +39,7 @@ const resolutionPart = z.object({
     expectedVersion: pulseMailResolutionTarget.shape.expectedVersion,
     source: z.string().regex(/^[a-f0-9]{64}$/),
     receipt: resolutionReceipt.optional(),
+    snoozeReceipt: snoozeReceipt.optional(),
   }),
 });
 const mailCard = z.object({
@@ -54,6 +67,7 @@ export function savedPulseMailResolution(
     'id' | 'conversationId' | 'role' | 'origin' | 'hiddenAt' | 'parts'
   >,
   target: PulseMailResolutionTarget,
+  decision: PulseMailNotificationDecision = 'resolve',
 ) {
   if (
     message.id !== target.messageId ||
@@ -86,7 +100,7 @@ export function savedPulseMailResolution(
   const operationId = createHash('sha256')
     .update(
       JSON.stringify([
-        'pulse-mail-resolve',
+        decision === 'resolve' ? 'pulse-mail-resolve' : 'pulse-mail-snooze',
         target.agentId,
         target.conversationId,
         target.messageId,
@@ -94,24 +108,29 @@ export function savedPulseMailResolution(
     )
     .digest('hex');
   const version = target.expectedVersion + 1;
-  const { receipt, source } = marker.part.data;
+  const { source } = marker.part.data;
+  const receiptField = decision === 'resolve' ? 'receipt' : 'snoozeReceipt';
+  const receipt = marker.part.data[receiptField];
   if (receipt && (receipt.operationId !== operationId || receipt.version !== version)) return null;
   return {
     channelMessageId,
     source,
     receipt,
-    resolve(now: Date) {
-      const result: PulseMailResolutionReceipt = {
-        operationId,
-        status: 'resolved',
-        version,
-        resolvedAt: now.toISOString(),
-      };
+    decide(now: Date) {
+      const result: PulseMailNotificationReceipt =
+        decision === 'resolve'
+          ? { operationId, status: 'resolved', version, resolvedAt: now.toISOString() }
+          : {
+              operationId,
+              status: 'snoozed',
+              version,
+              snoozedUntil: pulseMailNotificationWakeAt(now).toISOString(),
+            };
       return {
         receipt: result,
         parts: parts.map((part, index) =>
           index === marker.index
-            ? { ...marker.part, data: { ...marker.part.data, receipt: result } }
+            ? { ...marker.part, data: { ...marker.part.data, [receiptField]: result } }
             : part,
         ),
       };

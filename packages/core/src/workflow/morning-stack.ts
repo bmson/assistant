@@ -3,15 +3,21 @@ import {
   type BriefingDelivery,
   eligibleRankedPromise,
   type GroundedBill,
+  horizonUrgency,
   inMomentHorizon,
   morningPromiseRevision,
   ownerLocalDay,
   type Records,
+  scoreEligibleMoment,
 } from '@assistant/persistence';
 import { collapseWhitespace, ownerDateTime, truncateAtBoundary } from '../owner-text.js';
 import type { EventSalience } from '../proactive/calendar-salience.js';
 import type { BriefingCalendarEvent } from './briefing.js';
-import { canonicalOccurrenceGroups, verifiedPersonalCommitment } from './calendar-relationship.js';
+import {
+  canonicalOccurrenceGroups,
+  corroboratedSubjectOverlaps,
+  verifiedPersonalCommitment,
+} from './calendar-relationship.js';
 import { hasVerifiedEventStart } from './outdoor-event-weather.js';
 
 export const MORNING_STACK_TARGET = 3;
@@ -26,9 +32,11 @@ function moment(
   why: string,
   nextStep: string,
   timeZone: string,
+  score: number,
 ) {
   return {
     due,
+    score,
     part: {
       type: 'data-card' as const,
       data: {
@@ -58,6 +66,7 @@ export function selectMorningStack(input: {
   now: Date;
   timeZone: string;
   deliveries: readonly BriefingDelivery[];
+  rankingV2?: boolean;
   groundedBill: GroundedBill | null;
   promiseNomination?: string | null;
   commitments: readonly Records['commitments'][];
@@ -81,6 +90,7 @@ export function selectMorningStack(input: {
           }).format(bill.invoice.amountMinor / 100)} due today · ${bill.invoice.issuer}`,
           'Review the invoice.',
           timeZone,
+          scoreEligibleMoment('bill-due', { urgency: 1, confidence: 1, novelty: 1, preference: 1 }),
         ),
       ]
     : [];
@@ -94,6 +104,12 @@ export function selectMorningStack(input: {
         `The carrier moved the delivery to ${deliveryDate}.`,
         'Is someone home?',
         timeZone,
+        scoreEligibleMoment('delivery-today', {
+          urgency: 0.5,
+          confidence: 1,
+          novelty: 1,
+          preference: 1,
+        }),
       ),
       deliveryDate,
     ),
@@ -112,6 +128,12 @@ export function selectMorningStack(input: {
         `An open commitment due ${ownerDateTime(due, timeZone, now)}.`,
         text(row.nextAction),
         timeZone,
+        scoreEligibleMoment('commitment-due', {
+          urgency: row.dueAt <= now ? 1 : horizonUrgency(row.dueAt, now, 'digest'),
+          confidence: Number(row.confidence),
+          novelty: 1,
+          preference: 1,
+        }),
       ),
     ].map((candidate) => {
       if (!dueToday) candidate.part.data.urgencyLabel = 'Upcoming';
@@ -128,6 +150,9 @@ export function selectMorningStack(input: {
       Date.parse(event.start) >= now.getTime() &&
       ownerLocalDay(timeZone, new Date(event.start)) === today,
   );
+  const sharedSubject = input.rankingV2
+    ? corroboratedSubjectOverlaps(calendar.map(({ event }) => event))
+    : new Set();
   const calendarMoments = canonicalOccurrenceGroups(calendar.map(({ event }) => event)).flatMap(
     (group) => {
       const event = group.sort((a, b) =>
@@ -149,13 +174,34 @@ export function selectMorningStack(input: {
           `${ownerDateTime(event.start, timeZone, now)} · ${text(score.reasons.join(', '))}`,
           'Review the event in Calendar.',
           timeZone,
+          scoreEligibleMoment('event-lead', {
+            consequence: sharedSubject.has(event) ? 3 : 2,
+            urgency: horizonUrgency(new Date(event.start), now, 'digest'),
+            confidence: 1,
+            novelty: 1,
+            preference: 1,
+          }),
         ),
       ];
     },
   );
 
-  const ranked = [...invoice, ...shipments, ...commitments, ...calendarMoments].sort(
-    (a, b) => a.due - b.due || a.part.data.id.localeCompare(b.part.data.id),
-  );
-  return [...new Map(ranked.map(({ part }) => [part.data.id, part])).values()].slice(0, MAX_CARDS);
+  const ranked = [...invoice, ...shipments, ...commitments, ...calendarMoments].sort((a, b) => {
+    // A verified invoice due this morning and an explicit current Dream nomination
+    // retain their reserved places. The remaining seven-card capacity uses common scoring.
+    if (a.due < 0 || b.due < 0)
+      return a.due - b.due || a.part.data.id.localeCompare(b.part.data.id);
+    return (
+      (input.rankingV2 ? b.score - a.score : 0) ||
+      a.due - b.due ||
+      a.part.data.id.localeCompare(b.part.data.id)
+    );
+  });
+  return [
+    ...new Map(
+      ranked
+        .filter((candidate) => !input.rankingV2 || candidate.score > 0)
+        .map(({ part }) => [part.data.id, part]),
+    ).values(),
+  ].slice(0, MAX_CARDS);
 }

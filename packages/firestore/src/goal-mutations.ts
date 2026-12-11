@@ -450,8 +450,17 @@ export class FirestoreGoalMutationRepository {
     });
   }
 
-  async setStatus(id: string, status: 'active' | 'paused' | 'done' | 'abandoned'): Promise<void> {
-    await this.mutate(id, async ({ tx, goalDoc, goal, schedule, now }) => {
+  async setStatus(
+    id: string,
+    status: 'active' | 'paused' | 'done' | 'abandoned',
+    expected?: Pick<Records['goals'], 'title' | 'status'>,
+  ): Promise<boolean> {
+    return this.mutate(id, async ({ tx, goalDoc, goal, schedule, now }) => {
+      if (
+        expected &&
+        (goal.archivedAt || goal.title !== expected.title || goal.status !== expected.status)
+      )
+        return false;
       assertOrdinaryGoal(goal);
       if (!['active', 'paused', 'done', 'abandoned'].includes(status))
         throw new Error('invalid goal status');
@@ -500,6 +509,7 @@ export class FirestoreGoalMutationRepository {
           leaseToken: null,
           updatedAt: now,
         });
+      return true;
     });
   }
 
