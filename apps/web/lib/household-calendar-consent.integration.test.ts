@@ -9,8 +9,10 @@ import {
   createFirestoreHouseholdCalendarConsentRepository,
   createInstallationStore,
   FirestorePrivacyErasureRepository,
+  firestoreConfirmedCareCurrent,
 } from '@assistant/firestore';
 import {
+  type ConfirmedCareFence,
   GOOGLE_CALENDAR_READ_SCOPE,
   type GoogleCalendarConnectionRepository,
   type HouseholdCalendarConsentRepository,
@@ -220,6 +222,9 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
       const pauseEvent = Promise.withResolvers<void>();
       const eventStarted = Promise.withResolvers<void>();
       let blockEvent = false;
+      const pauseBusy = Promise.withResolvers<void>();
+      const busyStarted = Promise.withResolvers<void>();
+      let blockBusy = false;
       const pauseRefresh = Promise.withResolvers<void>();
       const refreshStarted = Promise.withResolvers<void>();
       let blockRefresh = false;
@@ -304,10 +309,17 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
         }
         if (url.pathname.endsWith('/freeBusy')) {
           calls.push('busy');
-          expect(JSON.parse(String(init?.body)).items).toEqual([{ id: ownId }]);
-          sourceReads.push(`busy:${ownId}`);
+          const items = JSON.parse(String(init?.body)).items;
+          const [{ id }] = items;
+          expect(items).toEqual([{ id }]);
+          expect([ownId, agendaId]).toContain(id);
+          sourceReads.push(`busy:${id}`);
+          if (blockBusy) {
+            busyStarted.resolve();
+            await pauseBusy.promise;
+          }
           return Response.json({
-            calendars: { [ownId]: { busy: [{ ...sharedBusy, summary: marker }] } },
+            calendars: { [id]: { busy: [{ ...sharedBusy, summary: marker }] } },
           });
         }
         const id = decodeURIComponent(url.pathname.split('/').at(-2) ?? '');
@@ -346,17 +358,18 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
         ownerEmail = 'adult-a@example.test',
         authority: string = epoch,
         clock = () => new Date('2026-11-26T17:00:00Z'),
+        boundOwner = ownerId,
       ) =>
         createHouseholdCalendarConsentService({
-          ownerId,
+          ownerId: boundOwner,
           authority,
           repository,
           ownerEmail,
           assistantEmail: 'assistant@example.test',
           ownerCalendarIdentity: async () => anotherConnection ?? pickerIdentity,
           ownerCalendar: pickerRepository,
-          readOwnerWorkBusy: (expected, window) =>
-            fixture.picker().workBusy(ownerId, expected, window),
+          readOwnerWorkBusy: (expected, window, assertSharing) =>
+            fixture.picker().workBusy(ownerId, expected, window, assertSharing),
           oauth: { clientId: 'synthetic-client', clientSecret: 'synthetic-secret', callbackUrl },
           sealKey: 'a'.repeat(64),
           fetcher,
@@ -444,6 +457,8 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
       expect(options).not.toContain('Copied calendar');
       expect(options).toContain('Busy times only');
       expect(options).toContain('Titles and times');
+      expect(options).toContain('Caregiver coverage calendar');
+      expect(options).toContain('Share busy times for caregiver coverage');
       expect((await save(session, 'titles', copiedId)).status).toBe(409);
       expect((await service().ownerSettings()).grant).toBeNull();
 
@@ -559,12 +574,14 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
       const ownerReads: string[] = [];
       let workSlots = [interval];
       let ownsWork = true;
+      let onOwnerRoster: (() => Promise<void>) | undefined;
       fixture.picker.mockReturnValue(
         createGoogleHouseholdCalendarService(
           pickerRepository,
           () => ({
             roster: async () => {
               ownerReads.push('roster');
+              await onOwnerRoster?.();
               return {
                 complete: true,
                 calendars: [
@@ -738,6 +755,121 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
         }),
       );
 
+      const confirmedWindow = {
+        timeMin: '2026-11-26T08:00:00.000Z',
+        timeMax: '2026-11-29T08:00:00.000Z',
+      };
+      const confirmedDay = {
+        timeMin: '2026-11-26T18:30:00.000Z',
+        timeMax: '2026-11-26T19:30:00.000Z',
+      };
+      const careForm = async (fields: Record<string, string>, cookie = session) =>
+        POST(postRequest({ revision: revisionOf(await settings(session)), ...fields }, cookie));
+      const chosenWindow = {
+        action: 'save-confirmed-care',
+        zone: 'America/Los_Angeles',
+        from: '2026-11-26T00:00',
+        until: '2026-11-29T00:00',
+        'confirm-care': 'yes',
+      };
+      const chosenCare = {
+        ...chosenWindow,
+        'start-0': '2026-11-26T10:00',
+        'end-0': '2026-11-26T11:00',
+      };
+      const transactionCurrent = async (
+        fence: ConfirmedCareFence,
+        clock = () => new Date('2026-11-26T17:00:00Z'),
+      ) => {
+        if ('db' in eveningBackend) {
+          const { postgresConfirmedCareCurrent } = await import('@assistant/db');
+          return eveningBackend.db.transaction((tx) =>
+            postgresConfirmedCareCurrent(tx, ownerId, fence, clock),
+          );
+        }
+        const { store } = eveningBackend;
+        return store.db.runTransaction((tx) =>
+          firestoreConfirmedCareCurrent(tx, store, ownerId, fence, clock),
+        );
+      };
+      calls.length = 0;
+      expect(await settings(session)).toContain('Confirmed care times · Off');
+      expect(await service().confirmedCareSource()).toBeNull();
+      expect((await careForm({ ...chosenCare, 'confirm-care': '' })).status).toBe(409);
+      expect((await careForm(chosenCare, '')).status).toBe(409);
+      expect((await careForm({ ...chosenCare, 'end-0': '2026-11-30T11:00' })).status).toBe(409);
+      expect((await careForm(chosenCare)).status).toBe(303);
+      expect(await settings(session)).toContain('Confirmed care times · Shared');
+      expect(await settings(session)).toContain('2026-11-26T18:00:00.000Z');
+      const ownerCareSettings = await ownerPanel();
+      expect(ownerCareSettings).toContain('Shared for school and care planning');
+      expect(ownerCareSettings).toContain(confirmedWindow.timeMax);
+      expect(ownerCareSettings).not.toContain('2026-11-26T18:00:00.000Z');
+      const affirmative = await service().confirmedCareSource();
+      if (!affirmative) throw new Error('Missing participant-confirmed care');
+      expect(affirmative.reference).not.toContain(confirmedWindow.timeMax);
+      expect(affirmative.reference).not.toContain(adult);
+      expect(await service().readConfirmedCare(affirmative.reference, confirmedDay)).toEqual({
+        fence: affirmative.fence,
+        intervals: [{ start: confirmedDay.timeMin, end: '2026-11-26T19:00:00.000Z' }],
+      });
+      expect(
+        await service('former-owner@example.test').readConfirmedCare(
+          affirmative.reference,
+          confirmedDay,
+        ),
+      ).toBeNull();
+      await expect(
+        service(undefined, undefined, undefined, randomUUID()).readConfirmedCare(
+          affirmative.reference,
+          confirmedDay,
+        ),
+      ).rejects.toThrow();
+      anotherConnection = { subject: identity.sub, email: 'different-alias@example.test' };
+      await expect(
+        service().readConfirmedCare(affirmative.reference, confirmedDay),
+      ).rejects.toThrow();
+      anotherConnection = null;
+      expect(
+        await service().readConfirmedCare(affirmative.reference, {
+          ...confirmedWindow,
+          timeMin: '2026-11-25T08:00:00.000Z',
+        }),
+      ).toBeNull();
+      expect(await transactionCurrent(affirmative.fence)).toBe(true);
+      expect(await transactionCurrent({ ...affirmative.fence, ownerId: randomUUID() })).toBe(false);
+      expect(
+        await transactionCurrent(affirmative.fence, () => new Date(confirmedWindow.timeMax)),
+      ).toBe(false);
+      expect(
+        await service(
+          undefined,
+          undefined,
+          () => new Date(confirmedWindow.timeMax),
+        ).readConfirmedCare(affirmative.reference, confirmedDay),
+      ).toBeNull();
+      expect(await service().consumerLink('briefing', upcoming, true)).toBeNull();
+
+      expect((await careForm(chosenWindow)).status).toBe(303);
+      expect(await settings(session)).toContain('No confirmed care in this window.');
+      expect(await ownerPanel()).toContain('No confirmed care in the shared window');
+      const emptyCare = await service().confirmedCareSource();
+      if (!emptyCare) throw new Error('Missing complete empty care window');
+      expect(await service().readConfirmedCare(emptyCare.reference, confirmedDay)).toEqual({
+        fence: emptyCare.fence,
+        intervals: [],
+      });
+      expect(await service().readConfirmedCare(affirmative.reference, confirmedDay)).toBeNull();
+      expect(await transactionCurrent(affirmative.fence)).toBe(false);
+      expect(await transactionCurrent(emptyCare.fence)).toBe(true);
+      expect((await careForm({ action: 'revoke-confirmed-care' })).status).toBe(303);
+      expect(await settings(session)).toContain('Confirmed care times · Off');
+      expect(await service().confirmedCareSource()).toBeNull();
+      expect(await service().readConfirmedCare(emptyCare.reference, confirmedDay)).toBeNull();
+      expect(await transactionCurrent(emptyCare.fence)).toBe(false);
+      expect(await (await repository.read(ownerId))?.participant?.confirmedCare).toBeUndefined();
+      expect(calls).toEqual([]);
+
       calls.length = 0;
       expect(await service().consumerLink('agenda', upcoming)).toBeNull();
       expect(await service().consumerLink('briefing', upcoming)).toBeNull();
@@ -754,24 +886,78 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
       expect(await agendaCard.json()).toEqual({ visibility: 'busy', rows: [interval] });
       expect(calls).toEqual(['refresh', 'ownership', 'busy']);
       expect((await save(session, 'titles', ownId, 'briefing')).status).toBe(303);
+      expect(await settings(session)).toContain('Caregiver coverage · Off');
+      const revokeCoverage = async () =>
+        POST(
+          postRequest(
+            {
+              action: 'revoke-use',
+              use: 'coverage',
+              revision: revisionOf(await settings(session)),
+            },
+            session,
+          ),
+        );
+      const legacy = `${path}?view=briefing&ref=work.earlier-comparison`;
+      calls.length = 0;
+      ownerReads.length = 0;
+      expect(await service().consumerLink('briefing', upcoming, true)).toBeNull();
+      expect(await (await permission(legacy)).json()).toEqual({ active: false });
+      expect((await save(session, 'titles', agendaId, 'coverage')).status).toBe(409);
+      expect(calls).toEqual([]);
+      expect(ownerReads).toEqual([]);
+      expect((await save(session, 'busy', copiedId, 'coverage')).status).toBe(409);
+      expect((await save(session, 'busy', agendaId, 'coverage')).status).toBe(303);
+      expect(await settings(session)).toContain(
+        'Caregiver coverage · Weekend plans · Busy times only',
+      );
+      expect(await ownerPanel()).toContain('Weekend plans · Busy times only');
+
       const agenda = await service().consumerLink('agenda', upcoming);
       const briefing = await service().consumerLink('briefing', upcoming);
       calls.length = 0;
       ownerReads.length = 0;
-      const review = await savedEveningCoverageReview(ownerId, eveningBackend, (input) =>
-        service(undefined, undefined, () => new Date()).consumerLink(
-          input.use,
-          input,
-          input.compareWork,
-        ),
+      sharedBusy = { start: '2026-11-26T17:45:00-08:00', end: '2026-11-26T21:15:00-08:00' };
+      const workEvening = { start: '2026-11-26T20:05:00-08:00', end: '2026-11-26T20:45:00-08:00' };
+      const review = await savedEveningCoverageReview(
+        ownerId,
+        eveningBackend,
+        (input) =>
+          service(undefined, undefined, () => new Date()).consumerLink(
+            input.use,
+            input,
+            input.compareWork,
+          ),
+        [
+          adult,
+          agendaId,
+          'Weekend plans',
+          marker,
+          sharedBusy.start,
+          sharedBusy.end,
+          workEvening.start,
+          workEvening.end,
+        ],
       );
-      expect(review).toBeTruthy();
       expect(calls).toEqual([]);
       expect(ownerReads).toEqual([]);
       expect(await service().consumerLink('agenda', upcoming, true)).toBeNull();
-      sharedBusy = { start: '2026-11-26T17:45:00-08:00', end: '2026-11-26T21:15:00-08:00' };
-      const workEvening = { start: '2026-11-26T20:05:00-08:00', end: '2026-11-26T20:45:00-08:00' };
       workSlots = [workEvening];
+      expect((await GET(getRequest(review))).status).toBe(401);
+      const reference = new URL(review).searchParams.get('ref') ?? '';
+      expect(reference).toMatch(/^coverage\./);
+      await expect(
+        service('former-owner@example.test', undefined, () => new Date()).openConsumer(
+          'briefing',
+          reference,
+        ),
+      ).resolves.toEqual({ visibility: 'off', rows: [] });
+      anotherConnection = { subject: identity.sub, email: 'alias@example.test' };
+      expect((await readLink(review, 'briefing', true)).status).toBe(409);
+      anotherConnection = null;
+      expect(calls).toEqual([]);
+      expect(ownerReads).toEqual([]);
+      sourceReads.length = 0;
       const opened = await readLink(review, 'briefing', true);
       expect(opened.status).toBe(200);
       const readback = await opened.json();
@@ -804,7 +990,17 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
           { flag: 'wx' },
         );
       expect(ownerReads).toEqual(['roster', `busy:${work.id}`]);
-      expect(calls).toEqual(['refresh', 'ownership', 'busy']);
+      expect(calls).toEqual(['refresh', 'ownership', 'busy', 'ownership']);
+      expect(sourceReads).toEqual([
+        `ownership:${agendaId}`,
+        `busy:${agendaId}`,
+        `ownership:${agendaId}`,
+      ]);
+      ownsCalendar = false;
+      calls.length = 0;
+      expect((await readLink(review, 'briefing', true)).status).toBe(409);
+      expect(calls).toEqual(['refresh', 'ownership']);
+      ownsCalendar = true;
       expect(await (await readLink(review)).text()).toContain('Confirm whether you need coverage');
       workSlots = [{ start: sharedBusy.end, end: '2026-11-26T22:00:00-08:00' }];
       expect(await (await readLink(review, 'briefing', true)).json()).toMatchObject({ rows: [] });
@@ -876,6 +1072,52 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
       expect(calls).toEqual([]);
       const changedWork = await service().consumerLink('briefing', upcoming, true);
       expect(changedWork).toBeTruthy();
+      blockBusy = true;
+      const liveCoverage = readLink(changedWork, 'briefing', true);
+      expect(
+        await Promise.race([
+          busyStarted.promise.then(() => 'started'),
+          liveCoverage.then(({ status }) => status),
+        ]),
+      ).toBe('started');
+      try {
+        expect((await revokeCoverage()).status).toBe(303);
+      } finally {
+        blockBusy = false;
+        pauseBusy.resolve();
+      }
+      expect((await liveCoverage).status).toBe(409);
+      expect(calls).toEqual(['refresh', 'ownership', 'busy']);
+      calls.length = 0;
+      ownerReads.length = 0;
+      expect(await (await permission(changedWork)).json()).toEqual({ active: false });
+      expect(await (await readLink(changedWork, 'briefing', true)).json()).toEqual({
+        visibility: 'off',
+        rows: [],
+      });
+      expect(await service().consumerLink('briefing', upcoming, true)).toBeNull();
+      expect(await service().consumerLink('briefing', upcoming)).toBeTruthy();
+      expect(await settings(session)).toContain('Caregiver coverage · Off');
+      expect(await service().ownerSettings()).toMatchObject({ coverage: null });
+      expect(await ownerPanel()).toMatch(/Caregiver coverage ·\s*(?:<!-- -->)?Off/);
+      expect(ownerReads).toEqual([]);
+      expect(calls).toEqual([]);
+
+      expect((await save(session, 'busy', agendaId, 'coverage')).status).toBe(303);
+      const beforeOwnerRead = await service().consumerLink('briefing', upcoming, true);
+      calls.length = 0;
+      onOwnerRoster = async () => {
+        expect((await revokeCoverage()).status).toBe(303);
+      };
+      expect((await readLink(beforeOwnerRead, 'briefing', true)).status).toBe(409);
+      onOwnerRoster = undefined;
+      expect(ownerReads).toEqual(['roster']);
+      expect(calls).toEqual([]);
+
+      expect((await save(session, 'busy', agendaId, 'coverage')).status).toBe(303);
+      const beforeWorkDeselect = await service().consumerLink('briefing', upcoming, true);
+      expect(beforeWorkDeselect).toBeTruthy();
+      calls.length = 0;
       const deselect = await pickerPUT(
         pickerRequest('', {
           connectionId,
@@ -885,8 +1127,8 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
       );
       expect(deselect.status).toBe(200);
       ownerReads.length = 0;
-      expect(await (await permission(changedWork)).json()).toEqual({ active: false });
-      expect(await (await readLink(changedWork, 'briefing', true)).json()).toEqual({
+      expect(await (await permission(beforeWorkDeselect)).json()).toEqual({ active: false });
+      expect(await (await readLink(beforeWorkDeselect, 'briefing', true)).json()).toEqual({
         visibility: 'off',
         rows: [],
       });

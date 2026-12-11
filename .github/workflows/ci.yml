@@ -109,10 +109,26 @@ jobs:
           docker run --rm "$image" sh -ec 'npm install --global corepack@0.36.0 && corepack enable && corepack prepare pnpm@10.34.5 --activate && pnpm --version'
 
   verify:
+    name: verify (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    # The expanded PostgreSQL suite was making progress when the 45-minute limit canceled it.
-    # By December 2026 passing runs took up to 53 minutes, too close to a 60-minute limit.
-    timeout-minutes: 75
+    # The PostgreSQL suite took 48 minutes in one job by December 2026. Each shard runs whole
+    # Vitest projects on its own runner and PostgreSQL. Serial projects depend on their file
+    # order, so splitting files across shards broke order-dependent tests; whole projects keep
+    # each project's order. In December 2026 agent took about 14 minutes, application, core
+    # and db about 14 together, and the rest about 10.
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: agent
+            projects: --project @assistant/agent
+          - shard: core
+            projects: --project @assistant/application --project @assistant/core --project @assistant/db
+          - shard: rest
+            projects: >-
+              --project '!@assistant/agent' --project '!@assistant/application'
+              --project '!@assistant/core' --project '!@assistant/db'
     env:
       DATABASE_URL: postgres://assistant:assistant@localhost:5432/assistant
       TEST_DATABASE_URL: postgres://assistant:assistant@localhost:5432/assistant_test
@@ -133,18 +149,24 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Typecheck workspace packages
+        if: matrix.shard == 'rest'
         run: pnpm exec turbo typecheck --concurrency=1 --log-order=stream
       - name: Typecheck repository scripts
+        if: matrix.shard == 'rest'
         run: pnpm exec tsc --noEmit -p scripts/tsconfig.json --extendedDiagnostics
       - name: Typecheck cross-app proactive replay
+        if: matrix.shard == 'rest'
         run: pnpm exec tsc --noEmit -p scripts/proactive-replay/tsconfig.json
-      - run: pnpm test
+      - name: Run the ${{ matrix.shard }} test projects
+        run: pnpm test -- ${{ matrix.projects }}
       - name: Qualify PostgreSQL native owner-editor recovery adapter
+        if: matrix.shard == 'rest'
         timeout-minutes: 8
         env:
           OWNER_EDITOR_RECOVERY_PG_QUALIFICATION: "1"
         run: pnpm test packages/db/src/owner-editor-recovery.native.test.ts
       - name: Verify isolated snapshot restore stays read-only and inert
+        if: matrix.shard == 'rest'
         timeout-minutes: 8
         run: |
           export PATH="/usr/lib/postgresql/17/bin:$PATH"
