@@ -792,9 +792,12 @@ export async function runCodeJob(
     }
     case 'life-awareness.review': {
       const scheduleId = awarenessTaskSchedule(task);
+      // Firestore persistence carries its schedules; PostgreSQL reads them from the database.
       const scheduling =
         deps.persistence?.schedules ??
-        (!deps.persistence ? createPostgresScheduleRepository(deps.db) : null);
+        (deps.persistence?.driver === 'firestore'
+          ? null
+          : createPostgresScheduleRepository(deps.db));
       if (
         !scheduleId ||
         !isCodeJobEnabled(job) ||
