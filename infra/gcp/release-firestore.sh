@@ -11,8 +11,8 @@
 #   2. a managed Firestore recovery point exists for the pre-release state
 #      (point-in-time recovery, or a recent READY scheduled backup);
 #   3. the Firestore indexes exactly match this release's index manifest.
-# The rollout helpers mirror release-postgres.sh so both paths report drift
-# the same way; release-postgres.sh is deleted when PostgreSQL is retired.
+# The rollout helpers began as a copy of the retired PostgreSQL release, so
+# drift is reported the way operators already knew.
 set -euo pipefail
 
 if [[ "$#" != 0 && ( "$#" != 1 || "$1" != --compatibility-check-only ) ]]; then
@@ -95,8 +95,8 @@ IMAGE_ROOT="${REGION}-docker.pkg.dev/${PROJECT}/${REPO}"
 INTERNAL_INVOKER_SERVICE_ACCOUNT="assistant-internal-invoker@${PROJECT}.iam.gserviceaccount.com"
 
 # ── release bookkeeping ──────────────────────────────────────────────────────
-# Rollout steps are attempted independently and reported together, exactly as
-# in release-postgres.sh. The pre-rollout gates above them stay fail-fast.
+# Rollout steps are attempted independently and reported together, as the
+# PostgreSQL release did. The pre-rollout gates above them stay fail-fast.
 FAILURE_COUNT=0
 FAILURE_LIST=""
 
