@@ -110,12 +110,12 @@ import {
 } from './booking-disclosure.js';
 import {
   agendaSection,
-  outdoorForecastRows,
   type BriefingCard,
   type BriefingListItem,
   type BriefingSection,
   briefingMarkdown,
   listSection,
+  outdoorForecastRows,
   weatherSection,
 } from './briefing-card.js';
 import { calendarDisplayProjection } from './calendar-disclosure.js';

@@ -1165,9 +1165,12 @@ export function calendarAgendaCards(input: {
   const lastResult = record(last?.result);
   const lastArgs = record(last?.args);
   const remainingCalendarIds =
-    !complete && input.request?.firstToolName === 'calendar.list_events' &&
-    !input.request.queryTerms.length && rows.every(row => row.toolName === 'calendar.list_events') &&
-    input.request.timeWindow && lastArgs.timeMin === input.request.timeWindow.timeMin &&
+    !complete &&
+    input.request?.firstToolName === 'calendar.list_events' &&
+    !input.request.queryTerms.length &&
+    rows.every((row) => row.toolName === 'calendar.list_events') &&
+    input.request.timeWindow &&
+    lastArgs.timeMin === input.request.timeWindow.timeMin &&
     lastArgs.timeMax === input.request.timeWindow.timeMax &&
     (text(lastResult.nextPageToken) || lastResult.paginationUnavailable === true)
       ? list(lastResult.calendarsSearchedIds).map(text).filter(Boolean)
@@ -1558,11 +1561,15 @@ export function calendarAgendaCards(input: {
           .digest('hex')
           .slice(0, 24)}`,
         presentation: 'calendar-agenda',
-        ...(index === 0 && window ? {
-          outdoorForecastRead: {
-            timeMin: window.timeMin, timeMax: window.timeMax, remainingCalendarIds,
-          },
-        } : {}),
+        ...(index === 0 && window
+          ? {
+              outdoorForecastRead: {
+                timeMin: window.timeMin,
+                timeMax: window.timeMax,
+                remainingCalendarIds,
+              },
+            }
+          : {}),
         title: 'Agenda',
         date: dateLabel(day, zone),
         ...(zone ? { timeZone: zone } : {}),
