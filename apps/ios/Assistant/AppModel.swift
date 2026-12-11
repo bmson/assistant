@@ -128,6 +128,7 @@ struct ComposerDraftSaveObservation {
 enum AssistantRoute: String, Hashable, Identifiable, CaseIterable, Sendable {
     case chat
     case chats
+    case today
     case activity
     case goals
     case approvals
@@ -150,8 +151,15 @@ enum AssistantRoute: String, Hashable, Identifiable, CaseIterable, Sendable {
 enum AssistantDestination: Hashable {
     case route(AssistantRoute)
     case peopleConnections
+    case phoneCalendars
     case person(id: String)
     case estimatedCostApproval(operationID: String)
+}
+
+enum PhoneCalendarManualSyncResult {
+    case complete
+    case incomplete
+    case unconfirmed
 }
 
 /// An action the error banner can offer when a failure is worth another go.
@@ -183,7 +191,7 @@ func isRequestCancellation(_ error: Error) -> Bool {
 }
 
 enum AssistantErrorSource {
-    case bootstrap, overview, workspace
+    case bootstrap, overview, workspace, notification
 }
 
 struct AssistantErrorNotice: Equatable {
@@ -253,13 +261,22 @@ struct NotificationTurnSettlements {
     }
 }
 
-/// One model observed per property; unrelated projection refreshes do not
-/// invalidate a screen that only reads its conversation or draft state.
 struct HeldTalkUtterance: Equatable {
     let scope: ComposerDraftScope
     let text: String
+    var confirmedEmail: ConfirmedEmailBody? = nil
 }
 
+struct NotificationMessageFocus: Equatable {
+    let messageID: String
+    let startsAtTop: Bool
+    var shipmentCardID: String? = nil
+    // A second tap on the same saved card still requests a new scroll.
+    private let requestID = UUID()
+}
+
+/// One model observed per property; unrelated projection refreshes do not
+/// invalidate a screen that only reads its conversation or draft state.
 @MainActor
 @Observable
 final class AppModel {
@@ -273,6 +290,8 @@ final class AppModel {
             // A slow notice must not replace the owner's newer navigation.
             notificationNavigationVersion += 1
             pendingNotificationDestination = nil
+            notificationMessageFocus = nil
+            showMailResolutionReceipt = false
         }
     }
     var presentedRoute: AssistantRoute? {
@@ -422,6 +441,7 @@ final class AppModel {
     private(set) var calendarDraftRestoreRevision = 0
     private(set) var isPreparingCalendarContext = false
     private(set) var heldTalkUtterances: [HeldTalkUtterance] = []
+    var emailRecipientReview: EmailConfirmationRequest?
     // Its session and recovery are read through composerDraftScope/helpers.
     // Keep this tracked even though the storage itself is private.
     private var conversationDrafts = ConversationDrafts()
@@ -478,6 +498,11 @@ final class AppModel {
     @ObservationIgnored private var suggestionAnswers: [String: SuggestionAnswer] = [:]
     @ObservationIgnored private var suggestionsBeingAnswered: Set<String> = []
     @ObservationIgnored private var pendingNotificationDestination: AssistantNotificationDestination?
+    var showMailResolutionReceipt = false
+    private(set) var notificationMessageFocus: NotificationMessageFocus?
+    var commitmentNotificationFeedback: String?
+    private(set) var notificationMessageOutsideWindowID: String?
+    var notificationDeliveryFeedback: String?
     @ObservationIgnored private var notificationNavigationVersion = 0
     @ObservationIgnored private var conversationIntentGeneration = 0
     @ObservationIgnored private var isResolvingNotification = false
@@ -540,6 +565,10 @@ final class AppModel {
     private let systemSurfaces: any AppSystemSurfaces
     private let serverKey = "assistant.server-url"
     private let configuredKey = "assistant.connection-configured"
+    private static let calendarBackgroundBindingKey = "assistant.phoneCalendarSharing.backgroundBinding"
+    private let calendarBackgroundRefresh: PhoneCalendarBackgroundRefresh?
+    private let readCalendarBackgroundToken: () -> String
+    private var calendarBackgroundBinding: PhoneCalendarBackgroundBinding?
     /// More → Assistant context owns this toggle; the model only reads it.
     static let shareLocationKey = "assistant.share-location"
     static let arrivalNudgesKey = "assistant.arrival-nudges"
@@ -569,6 +598,8 @@ final class AppModel {
         },
         systemSurfaces: (any AppSystemSurfaces)? = nil,
         phoneCalendarSharing: PhoneCalendarSharingCoordinator? = nil,
+        calendarBackgroundRefresh: PhoneCalendarBackgroundRefresh? = nil,
+        readCalendarBackgroundToken: @escaping () -> String = { KeychainStore.readToken() },
         memoryCorrections: NativeMemoryCorrectionConsumer? = nil,
         captureCurrentPlace: @escaping @MainActor () async -> (location: CLLocation, label: String)? = {
             await LocationManager.shared.captureCurrentPlace()
@@ -584,6 +615,11 @@ final class AppModel {
         self.memoryCorrections = memoryCorrections ?? NativeMemoryCorrectionConsumer(storage: nil)
         self.systemSurfaces = systemSurfaces ?? ProductionAppSystemSurfaces()
         self.phoneCalendarSharing = phoneCalendarSharing ?? PhoneCalendarSharingCoordinator()
+        self.calendarBackgroundRefresh = calendarBackgroundRefresh
+        self.readCalendarBackgroundToken = readCalendarBackgroundToken
+        if let data = defaults.data(forKey: Self.calendarBackgroundBindingKey) {
+            self.calendarBackgroundBinding = try? JSONDecoder().decode(PhoneCalendarBackgroundBinding.self, from: data)
+        }
         self.cardFormMobileSessionFactory = cardFormMobileSessionFactory
         self.storeConnectionToken = storeConnectionToken
         self.enqueueAutomaticSpeech = enqueueAutomaticSpeech
@@ -669,15 +705,28 @@ final class AppModel {
         return conversationDrafts.scope(conversationID: conversationId)
     }
 
+    func takeEmailRecipientReview(spoken: Bool) -> EmailConfirmationRequest? {
+        guard let review = emailRecipientReview, review.spoken == spoken,
+              review.scope == composerDraftScope else { return nil }
+        emailRecipientReview = nil
+        return review
+    }
+
     func heldTalkUtterance(in scope: ComposerDraftScope) -> String? {
-        heldTalkUtterances.first { $0.scope == scope }?.text
+        heldTalkSubmission(in: scope)?.text
+    }
+
+    func heldTalkSubmission(in scope: ComposerDraftScope) -> HeldTalkUtterance? {
+        heldTalkUtterances.first { $0.scope == scope }
     }
 
     @discardableResult
-    func holdTalkUtterance(_ text: String, in scope: ComposerDraftScope) -> Bool {
+    func holdTalkUtterance(_ text: String, in scope: ComposerDraftScope, confirmedEmail: ConfirmedEmailBody? = nil) -> Bool {
         guard composerDraftScope == scope, !text.isEmpty else { return false }
-        if let held = heldTalkUtterances.first(where: { $0.scope == scope }) { return held.text == text }
-        heldTalkUtterances.append(.init(scope: scope, text: text))
+        if let held = heldTalkSubmission(in: scope) {
+            return held.text == text && held.confirmedEmail == confirmedEmail
+        }
+        heldTalkUtterances.append(.init(scope: scope, text: text, confirmedEmail: confirmedEmail))
         return true
     }
 
@@ -839,6 +888,45 @@ final class AppModel {
     }
 #endif
 
+#if DEBUG
+    var canPreviewDerivedHealth: Bool {
+        client?.configuration.token.hasPrefix("asd1_") == true && bootstrap?.identity.id != nil
+    }
+
+    func readDerivedHealth() async throws -> DerivedHealthRead {
+        guard let client, let owner = bootstrap?.identity.id, canPreviewDerivedHealth else { throw APIError.unauthorized }
+        let version = connectionVersion
+        let result = try await client.readDerivedHealth()
+        guard connectionIsCurrent(client, version: version), bootstrap?.identity.id == owner, result.ownerId == owner else {
+            throw APIError.invalidResponse
+        }
+        return result
+    }
+
+    func changeDerivedHealth(_ command: DerivedHealthConsent) async throws -> (
+        receipt: DerivedHealthConsentReceipt?, readback: DerivedHealthRead
+    ) {
+        guard let client, bootstrap?.identity.id == command.ownerId, canPreviewDerivedHealth else { throw APIError.unauthorized }
+        let version = connectionVersion
+        // The response can be lost after commit. Verify with a fresh read and
+        // let the screen correlate the exact operation rather than retrying.
+        let receipt = try? await client.changeDerivedHealth(command)
+        guard connectionIsCurrent(client, version: version), bootstrap?.identity.id == command.ownerId else {
+            throw APIError.invalidResponse
+        }
+        return (receipt, try await readDerivedHealth())
+    }
+
+    func uploadDerivedHealth(_ command: DerivedHealthUpload) async throws {
+        guard let client, bootstrap?.identity.id == command.ownerId, canPreviewDerivedHealth else { throw APIError.unauthorized }
+        let version = connectionVersion
+        try await client.uploadDerivedHealth(command)
+        guard connectionIsCurrent(client, version: version), bootstrap?.identity.id == command.ownerId else {
+            throw APIError.invalidResponse
+        }
+    }
+#endif
+
     private func connectionIsCurrent(_ client: APIClient, version: Int) -> Bool {
         !Task.isCancelled && connectionIdentityIsCurrent(client, version: version)
     }
@@ -935,6 +1023,10 @@ final class AppModel {
         await resolvePendingNotificationDestination()
     }
 
+    func consumeNotificationMessageFocus(_ focus: NotificationMessageFocus) {
+        if notificationMessageFocus == focus { notificationMessageFocus = nil }
+    }
+
     private func resolvePendingNotificationDestination() async {
         guard !isResolvingNotification else { return }
         isResolvingNotification = true
@@ -944,6 +1036,19 @@ final class AppModel {
             let version = notificationNavigationVersion
             pendingNotificationDestination = nil
             guard destination.belongsTo(ownerID: bootstrap.identity.id) else { continue }
+            if let decision = destination.commitmentDecision {
+                await applyCommitmentNotification(decision, client: client, ownerID: bootstrap.identity.id,
+                                                    navigationVersion: version)
+                return
+            }
+            if let choice = destination.shipmentChoice, let conversationID = destination.conversationID {
+                await applyShipmentNotification(
+                    choice, conversationID: conversationID, ownerID: bootstrap.identity.id, client: client,
+                    navigationVersion: version
+                )
+                continue
+            }
+            if destination.messageID != nil { notificationMessageFocus = nil }
             guard destination.route == .chat else {
                 present(destination.route)
                 continue
@@ -951,8 +1056,29 @@ final class AppModel {
             // Route-only notifications from older servers belong to the main
             // conversation, not whichever side chat happened to be selected.
             let target = destination.conversationID ?? bootstrap.conversation.conversation.id
+            var recordedMailResolution = false
             do {
-                let conversation = try await client.conversation(id: target)
+                if let expectedVersion = destination.mailResolutionVersion,
+                   let agentID = destination.agentID, let messageID = destination.messageID {
+                    try await client.resolvePulseMailObligation(
+                        agentID: agentID,
+                        conversationID: target,
+                        messageID: messageID,
+                        expectedVersion: expectedVersion
+                    )
+                    guard version == notificationNavigationVersion,
+                          self.client?.configuration == client.configuration,
+                          self.bootstrap?.identity.id == bootstrap.identity.id else { continue }
+                    recordedMailResolution = true
+                }
+                let conversation = try await client.conversation(
+                    id: target,
+                    notificationMessageID: destination.messageID,
+                    notificationMessageKind: destination.messageKind,
+                    notificationOwnerID: destination.agentID,
+                    commitmentOccurrence: destination.commitmentOccurrence,
+                    shipmentCardID: destination.shipmentCardID
+                )
                 guard version == notificationNavigationVersion,
                       self.client?.configuration == client.configuration,
                       self.bootstrap?.identity.id == bootstrap.identity.id else { continue }
@@ -963,9 +1089,33 @@ final class AppModel {
                     pendingNotificationDestination = destination
                     continue
                 }
+                let notificationMessage: ChatMessage?
+                if let messageID = destination.messageID {
+                    guard let message = conversation.messages.first(where: { $0.id.lowercased() == messageID }),
+                          matchesNotificationMessage(message, destination: destination, view: conversation) else {
+                        errorMessage = "This notification’s card is no longer available."
+                        errorSource = .notification
+                        continue
+                    }
+                    notificationMessage = message
+                } else {
+                    notificationMessage = nil
+                }
                 dismissHiddenMessageUndo()
                 setActiveConversation(conversation)
                 returnToChat()
+                if recordedMailResolution { showMailResolutionReceipt = true }
+                if let notificationMessage {
+                    clearRecoveredError(from: .notification)
+                    if conversation.notificationMessageOutsideWindow == true {
+                        notificationMessageOutsideWindowID = notificationMessage.id
+                    }
+                    notificationMessageFocus = NotificationMessageFocus(
+                        messageID: notificationMessage.id,
+                        startsAtTop: destination.messageKind == .briefing,
+                        shipmentCardID: destination.shipmentCardID
+                    )
+                }
             } catch {
                 guard version == notificationNavigationVersion,
                       self.client?.configuration == client.configuration,
@@ -974,13 +1124,191 @@ final class AppModel {
                     pendingNotificationDestination = destination
                     continue
                 }
+                // A failed card-targeted read keeps the current view. It must
+                // not present an unrelated card as the result of the tap.
+                if destination.messageID != nil {
+                    if destination.mailResolutionVersion != nil && !recordedMailResolution {
+                        errorMessage = "Couldn’t confirm that the mail obligation was resolved."
+                    } else if case APIError.server(status: 404, message: _) = error, destination.commitmentOccurrence != nil {
+                        errorMessage = "This commitment reminder is no longer available."
+                    } else if case APIError.server(status: 404, message: _) = error, destination.shipmentCardID != nil {
+                        errorMessage = "This notification’s card is no longer available."
+                    } else {
+                        if recordedMailResolution { showMailResolutionReceipt = true }
+                        errorMessage = "Couldn’t open that notification’s card."
+                    }
+                    errorSource = .notification
+                    continue
+                }
                 // Missing or foreign IDs fail at the owner-scoped endpoint.
-                // Retain an authenticated escape rather than a dead-end tap.
+                // Retain an authenticated escape for legacy conversation taps.
                 dismissHiddenMessageUndo()
                 setActiveConversation(bootstrap.conversation)
                 returnToChat()
                 errorMessage = "Couldn’t open that conversation. Showing your main conversation."
             }
+        }
+    }
+
+    private func applyCommitmentNotification(
+        _ decision: CommitmentReminderDecision, client: APIClient, ownerID: String, navigationVersion: Int
+    ) async {
+        let connection = connectionVersion
+        func isCurrent() -> Bool {
+            connectionIsCurrent(client, version: connection)
+                && bootstrap?.identity.id == ownerID
+                && notificationNavigationVersion == navigationVersion
+        }
+        func show(_ receipt: CommitmentReminderReceipt) {
+            let parser = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+            if decision.action == .snooze {
+                guard let until = receipt.snoozedUntil, let wake = try? parser.parse(until) else {
+                    commitmentNotificationFeedback = "The commitment change couldn’t be confirmed."
+                    return
+                }
+                let time = wake.formatted(date: .abbreviated, time: .shortened)
+                commitmentNotificationFeedback = wake > Date()
+                    ? "Snoozed until \(time). It returns to your active commitments then. The original due time stays the same."
+                    : "This snooze ended on \(time). The original due time stayed the same."
+                return
+            }
+            let time = receipt.resolvedAt.flatMap { try? parser.parse($0) }?
+                .formatted(date: .abbreviated, time: .shortened)
+            commitmentNotificationFeedback = time.map { "Commitment resolved on \($0)." } ?? "Commitment resolved."
+        }
+        do {
+            let saved = try await client.commitmentReminderDecision(decision, apply: false)
+            guard isCurrent() else { return }
+            if let saved {
+                show(saved)
+                return
+            }
+            let rejected: Bool
+            do {
+                rejected = try await client.commitmentReminderDecision(decision, apply: true) == nil
+            } catch {
+                guard !isRequestCancellation(error) else { return }
+                // The write may have committed before its response was lost.
+                rejected = false
+            }
+            guard isCurrent() else { return }
+            if let saved = try await client.commitmentReminderDecision(decision, apply: false) {
+                guard isCurrent() else { return }
+                show(saved)
+            } else if isCurrent() {
+                if rejected && decision.action == .snooze {
+                    commitmentNotificationFeedback =
+                        "This commitment changed or no longer has an hour before it’s due. Open it to review."
+                } else {
+                    commitmentNotificationFeedback = rejected
+                        ? "This commitment reminder is no longer available."
+                        : "The commitment change couldn’t be confirmed."
+                }
+            }
+        } catch {
+            guard isCurrent(), !isRequestCancellation(error) else { return }
+            commitmentNotificationFeedback = "The commitment change couldn’t be confirmed."
+        }
+    }
+
+    private func matchesNotificationMessage(
+        _ message: ChatMessage,
+        destination: AssistantNotificationDestination,
+        view: ConversationView
+    ) -> Bool {
+        switch destination.messageKind {
+        case .briefing:
+            return view.notificationMessageId == message.id && message.role == .assistant &&
+                message.parts.contains { part in
+                    if case .briefing? = MessageResponseCard(part: part) { return true }
+                    return false
+                }
+        case .reminder:
+            return view.notificationMessageId == message.id && message.role == .assistant &&
+                message.parts.contains { part in
+                    guard part.type == "data-card", case let .object(data) = part.data,
+                          data["kind"]?.string == "proactive-alert",
+                          data["category"]?.string == "commitment",
+                          let id = data["id"]?.string else { return false }
+                    return id.hasPrefix("reminder-fired:") && data["title"]?.string?.isEmpty == false
+                }
+        case .topicWatch:
+            return view.notificationMessageId == message.id && message.role == .assistant &&
+                !message.textBubbles.isEmpty
+        case .pulseReview:
+            return view.notificationMessageId == message.id && message.role == .assistant &&
+                message.parts.contains { part in
+                    if case .proactiveAlert? = MessageResponseCard(part: part) { return true }
+                    return false
+                }
+        case nil:
+            if let cardID = destination.shipmentCardID {
+                return view.notificationShipmentCardId == cardID && message.matchesNotificationCard(shipmentCardID: cardID)
+            }
+            let key = destination.commitmentOccurrence?.cardKey
+            return (key == nil || view.notificationCommitmentKey == key) &&
+                message.matchesNotificationCard(commitmentKey: key)
+        }
+    }
+
+    private func applyShipmentNotification(
+        _ selection: ShipmentNotificationChoice, conversationID: String, ownerID: String,
+        client: APIClient, navigationVersion: Int
+    ) async {
+        let target = selection.target
+        let connection = connectionVersion
+        func isCurrent() -> Bool {
+            connectionIsCurrent(client, version: connection)
+                && bootstrap?.identity.id == ownerID
+                && notificationNavigationVersion == navigationVersion
+        }
+        func read() async throws -> DeliveryNoticeState? {
+            try await client.deliveryNotice(conversationId: conversationID, messageId: target.messageID,
+                                            cardId: target.cardID, choice: nil)
+        }
+        func report(_ state: DeliveryNoticeState) {
+            switch (selection.action, state.status) {
+            case (.snooze, .snoozed): notificationDeliveryFeedback = "Delivery snoozed for 30 minutes."
+            case (.snooze, _): notificationDeliveryFeedback = "This delivery’s snooze has ended."
+            case (.done, .done): notificationDeliveryFeedback = "Delivery marked Done."
+            case (.done, _): notificationDeliveryFeedback = "The delivery change couldn’t be confirmed."
+            }
+        }
+
+        do {
+            let current = try await read()
+            guard isCurrent() else { return }
+            guard let current else {
+                notificationDeliveryFeedback = "This delivery notice is no longer available."
+                return
+            }
+            if current.operationId == selection.operationID, current.version == 1 {
+                report(current)
+                return
+            }
+            // This category is emitted only for a newly published card. An old
+            // notification must never adopt a later version read from the card.
+            guard current.version == 0, current.status == .active,
+                  selection.action != .snooze || current.canSnooze else {
+                notificationDeliveryFeedback = "This delivery notice has changed. Open the saved card to see its state."
+                return
+            }
+            let choice = DeliveryNoticeChoice(decision: selection.action, expectedVersion: 0, operationId: selection.operationID)
+            // A lost mutation response may still mean the server saved it.
+            // Reconcile once through the authenticated read for this target.
+            _ = try? await client.deliveryNotice(conversationId: conversationID, messageId: target.messageID,
+                                                cardId: target.cardID, choice: choice)
+            guard isCurrent() else { return }
+            let saved = try await read()
+            guard isCurrent() else { return }
+            if let saved, saved.operationId == selection.operationID, saved.version == 1 {
+                report(saved)
+            } else {
+                notificationDeliveryFeedback = "The delivery change couldn’t be confirmed."
+            }
+        } catch {
+            guard isCurrent(), !isRequestCancellation(error) else { return }
+            notificationDeliveryFeedback = "The delivery change couldn’t be confirmed."
         }
     }
 
@@ -1410,12 +1738,17 @@ final class AppModel {
     private func refreshConversationForNewlyEnabledForms(
         using client: APIClient, wasEnabled: Bool, version: Int
     ) async {
+        // The targeted read already used the enabled capability and may
+        // contain an older card outside the ordinary conversation window.
         guard !wasEnabled, client.nativeCardFormsEnabled,
+              notificationMessageFocus == nil, notificationMessageOutsideWindowID == nil,
               connectionIsCurrent(client, version: version),
               let conversationId else { return }
+        let navigationVersion = notificationNavigationVersion
         do {
             let latest = try await client.conversation(id: conversationId)
             guard connectionIsCurrent(client, version: version),
+                  navigationVersion == notificationNavigationVersion,
                   self.conversationId == conversationId,
                   latest.conversation.id == conversationId else { return }
             setActiveConversation(latest)
@@ -1912,6 +2245,7 @@ final class AppModel {
     }
 
     private func resetConnectedState(preserveCardFormRecoveryFence: Bool = false) {
+        setPhoneCalendarBackgroundRefresh(false)
         memoryCorrections.retire()
         activityAttentionCount = nil
         phoneCalendarSyncRevision += 1
@@ -1936,6 +2270,10 @@ final class AppModel {
         sendDisplayState = nil
         cancelRequestedWithoutTaskID = false
         pendingNotificationDestination = nil
+        notificationMessageFocus = nil
+        commitmentNotificationFeedback = nil
+        notificationMessageOutsideWindowID = nil
+        notificationDeliveryFeedback = nil
         notificationNavigationVersion += 1
         notificationTurnSettlements = NotificationTurnSettlements()
         approvalReconciliation?.cancel()
@@ -2013,6 +2351,7 @@ final class AppModel {
         cardFormStateRevision += 1
         conversationDrafts.reset()
         heldTalkUtterances = []
+        emailRecipientReview = nil
         composerRecoveryRevision += 1
         navigationPath = []
         dismissError()
@@ -2062,6 +2401,16 @@ final class AppModel {
             guard connectionIsCurrent(client, version: version), pairingAttempt == pairingAttemptVersion else { return }
             apply(response, preservingLocalMessages: isSending)
             version = connectionVersion
+            // A revalidating shell can still return its previous count. Keep the list count
+            // visible while checking for a newer one if the two reads disagree.
+            if let count = activityAttentionCount,
+               count.value != response.shell.dashboard.needsAttention,
+               Date().timeIntervalSince(count.readAt) >= 30 {
+                _ = await activityDiscoveryPage(
+                    archived: false, query: "", filter: "needs-you", cursor: nil, reportFailure: false
+                )
+                guard connectionIsCurrent(client, version: version), pairingAttempt == pairingAttemptVersion else { return }
+            }
             clearRecoveredError(from: .bootstrap)
             await resolvePendingNotificationDestination()
             guard connectionIsCurrent(client, version: version) else { return }
@@ -2116,7 +2465,9 @@ final class AppModel {
             overview = withLocalApprovalDecisions(try read.result.get())
             clearRecoveredError(from: .overview)
         } catch {
-            if reportFailure {
+            // Startup may already have reported the result of an explicit
+            // notification tap. A supplementary read must not replace it.
+            if reportFailure, errorSource != .notification {
                 reportError(error, source: .overview, retry: { [weak self] in
                     guard let self else { return }
                     await self.refreshOverview()
@@ -2129,7 +2480,10 @@ final class AppModel {
         // Only a real backgrounding tears down work. `.inactive` is also the
         // app switcher and a pulled-down Control Center, and cancelling a live
         // turn for those would be worse than the problem being solved.
-        if phase == .background { didEnterBackground() }
+        if phase == .background {
+            didEnterBackground()
+            schedulePhoneCalendarBackgroundRefresh()
+        }
 
         let isNowActive = phase == .active
         guard isSceneActive != isNowActive else { return }
@@ -2156,12 +2510,33 @@ final class AppModel {
         await phoneCalendarSharing.refresh(client: client, expectedOwnerID: ownerID, publishIfEnabled: false)
     }
 
-    func refreshPhoneCalendarSharingSnapshot() async {
+    var canSyncPhoneCalendarsFromAgenda: Bool {
+        guard let client, let ownerID = bootstrap?.identity.id else { return false }
+        return phoneCalendarSharing.matchesBinding(client: client, expectedOwnerID: ownerID)
+            && phoneCalendarSharing.isOwnerVerified
+            && phoneCalendarSharing.isSharingEnabled
+            && phoneCalendarSharing.canStopSharing
+            && phoneCalendarSharing.access == .fullAccess
+            && !phoneCalendarSharing.hasPendingMutation
+    }
+
+    @discardableResult
+    func refreshPhoneCalendarSharingSnapshot() async -> PhoneCalendarManualSyncResult {
         guard let client, let ownerID = bootstrap?.identity.id else {
             phoneCalendarSharing.cancelInFlightBinding()
-            return
+            return .unconfirmed
         }
+        guard !phoneCalendarSharing.isWorking else { return .unconfirmed }
+        let version = connectionVersion
+        let publication = phoneCalendarSharing.completedSnapshotPublicationRevision
         await phoneCalendarSharing.refresh(client: client, expectedOwnerID: ownerID, publishIfEnabled: true)
+        guard connectionIdentityIsCurrent(client, version: version),
+              bootstrap?.identity.id == ownerID,
+              phoneCalendarSharing.matchesBinding(client: client, expectedOwnerID: ownerID),
+              phoneCalendarSharing.completedSnapshotPublicationRevision != publication,
+              phoneCalendarSharing.errorMessage == nil,
+              let state = phoneCalendarSharing.serverState, state.receivedAt != nil else { return .unconfirmed }
+        return state.complete == true && state.truncated != true ? .complete : .incomplete
     }
 
     func phoneCalendarEventsChanged() {
@@ -2203,21 +2578,26 @@ final class AppModel {
         Task.isCancelled || !phoneCalendarEventDebounceRevision.owns(eventRevision)
     }
 
-    func startPhoneCalendarSharing(with calendars: [SharedPhoneCalendar], replace: Bool = false) async {
+    func startPhoneCalendarSharing(
+        with calendars: [SharedPhoneCalendar], replacement: PhoneCalendarReplacementBaseline? = nil
+    ) async {
         guard let client, let ownerID = bootstrap?.identity.id else {
             phoneCalendarSharing.cancelInFlightBinding()
             return
         }
+        setPhoneCalendarBackgroundRefresh(false)
         if !phoneCalendarSharing.isOwnerVerified {
             await phoneCalendarSharing.refresh(client: client, expectedOwnerID: ownerID, publishIfEnabled: false)
         }
         await phoneCalendarSharing.enable(
             client: client, expectedOwnerID: ownerID,
-            command: replace ? "replace" : "enable", selectedCalendars: calendars
+            command: replacement == nil ? "enable" : "replace", selectedCalendars: calendars,
+            replacementBaseline: replacement
         )
     }
 
     func stopPhoneCalendarSharing() async {
+        setPhoneCalendarBackgroundRefresh(false)
         guard let client, let ownerID = bootstrap?.identity.id else {
             phoneCalendarSharing.cancelInFlightBinding()
             return
@@ -2226,6 +2606,57 @@ final class AppModel {
             await phoneCalendarSharing.refresh(client: client, expectedOwnerID: ownerID, publishIfEnabled: false)
         }
         await phoneCalendarSharing.disable(client: client, expectedOwnerID: ownerID)
+    }
+
+    var phoneCalendarBackgroundRefreshEnabled: Bool { calendarBackgroundBinding != nil }
+
+    var canEnablePhoneCalendarBackgroundRefresh: Bool {
+        guard calendarBackgroundRefresh != nil, let client, let ownerID = bootstrap?.identity.id,
+              let binding = phoneCalendarSharing.backgroundBinding(client: client, ownerID: ownerID) else { return false }
+        return backgroundCalendarClient(for: binding) != nil
+    }
+
+    func setPhoneCalendarBackgroundRefresh(_ enabled: Bool) {
+        guard enabled else {
+            calendarBackgroundBinding = nil
+            defaults.removeObject(forKey: Self.calendarBackgroundBindingKey)
+            calendarBackgroundRefresh?.cancel()
+            return
+        }
+        guard calendarBackgroundRefresh != nil, let client, let ownerID = bootstrap?.identity.id,
+              let binding = phoneCalendarSharing.backgroundBinding(client: client, ownerID: ownerID),
+              backgroundCalendarClient(for: binding) != nil,
+              let data = try? JSONEncoder().encode(binding) else { return }
+        defaults.set(data, forKey: Self.calendarBackgroundBindingKey)
+        calendarBackgroundBinding = binding
+        schedulePhoneCalendarBackgroundRefresh()
+    }
+
+    private func backgroundCalendarClient(for binding: PhoneCalendarBackgroundBinding) -> APIClient? {
+        guard defaults.bool(forKey: configuredKey), let client,
+              let savedURL = defaults.string(forKey: serverKey),
+              let saved = try? Self.configuration(urlString: savedURL, token: readCalendarBackgroundToken()),
+              !saved.token.isEmpty, saved == client.configuration,
+              bootstrap == nil || bootstrap?.identity.id == binding.ownerID else { return nil }
+        return client
+    }
+
+    private func schedulePhoneCalendarBackgroundRefresh() {
+        calendarBackgroundRefresh?.scheduleIfNeeded { [weak self] in
+            guard let self, let binding = self.calendarBackgroundBinding,
+                  let client = self.backgroundCalendarClient(for: binding) else { return false }
+            return self.phoneCalendarSharing.backgroundRecordIsEligible(binding, client: client)
+        }
+    }
+
+    func runPhoneCalendarBackgroundRefresh() async -> Bool {
+        guard let binding = calendarBackgroundBinding, let client = backgroundCalendarClient(for: binding),
+              phoneCalendarSharing.backgroundRecordIsEligible(binding, client: client) else { return false }
+        calendarBackgroundRefresh?.scheduleSuccessor()
+        guard phoneCalendarSyncTask == nil else { return false }
+        return await phoneCalendarSharing.refreshInBackground(client: client, binding: binding) {
+            self.calendarBackgroundBinding == binding && self.backgroundCalendarClient(for: binding) != nil
+        }
     }
 
     private func schedulePhoneCalendarSync(using client: APIClient?, ownerID: String) {
@@ -2274,6 +2705,14 @@ final class AppModel {
     }
 
     @discardableResult
+    func loadToday() async throws -> TodayResponse {
+        guard let client else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        let day = try await client.today()
+        guard connectionIsCurrent(client, version: version) else { throw CancellationError() }
+        return day
+    }
+
     func refreshOverview(reportFailure: Bool = true) async -> Bool {
         guard let client else { return false }
         let version = connectionVersion
@@ -2555,7 +2994,10 @@ final class AppModel {
         do {
             let response = try await client.commitments()
             guard connectionIsCurrent(client, version: version), edits.revision(for: [.commitments]) == revision else { return false }
-            edits.updateRemote(resources: [.commitments]) { $0.commitments = response.commitments }
+            edits.updateRemote(resources: [.commitments]) {
+                $0.commitments = response.commitments
+                $0.closedCommitments = response.closedCommitments ?? []
+            }
             return true
         } catch { return false }
     }
@@ -2590,6 +3032,7 @@ final class AppModel {
     }
 
     var cachedCommitments: [Commitment]? { edits.visible.commitments }
+    var cachedClosedCommitments: [Commitment] { edits.visible.closedCommitments }
 
     private func goalDraft(_ goal: GoalMutation) -> String {
         [goal.title, goal.description, "Priority: \(goal.priority)",
@@ -2891,6 +3334,76 @@ final class AppModel {
         } catch {
             return nil
         }
+    }
+
+    func pulseMailCard(conversationId: String, messageId: String, choice: PulseMailCardChoice? = nil, feedback: PulseMailFeedbackChoice? = nil) async -> PulseMailCardReadback? {
+        guard let client, let ownerID = bootstrap?.identity.id,
+              self.conversationId == conversationId,
+              messages.contains(where: { $0.id == messageId && $0.isDurableLogRow }) else { return nil }
+        let version = connectionVersion
+        let result: PulseMailCardReadback?
+        do {
+            result = try await client.pulseMailCard(conversationId: conversationId, messageId: messageId, choice: choice, feedback: feedback)
+        } catch {
+            guard choice != nil || feedback != nil, connectionIsCurrent(client, version: version) else { return nil }
+            // A failed write response may have lost only the reply. Read the
+            // exact card through the captured connection before allowing another choice.
+            result = try? await client.pulseMailCard(conversationId: conversationId, messageId: messageId, choice: nil)
+        }
+        guard connectionIsCurrent(client, version: version),
+              bootstrap?.identity.id == ownerID, self.conversationId == conversationId else { return nil }
+        return result
+    }
+
+    func deliveryNotice(conversationId: String, messageId: String, cardId: String,
+                        choice: DeliveryNoticeChoice?) async throws -> DeliveryNoticeState? {
+        guard let client, let owner = bootstrap?.identity.id, self.conversationId == conversationId,
+              messages.contains(where: { $0.id == messageId && $0.isDurableLogRow }) else {
+            throw CancellationError()
+        }
+        let version = connectionVersion
+        let state = try await client.deliveryNotice(conversationId: conversationId, messageId: messageId,
+                                                    cardId: cardId, choice: choice)
+        guard connectionIsCurrent(client, version: version), self.conversationId == conversationId,
+              bootstrap?.identity.id == owner else { throw CancellationError() }
+        return state
+    }
+
+    func savedCommitmentCard(messageId: String, cardId: String,
+                             action: CommitmentReminderDecision.Action?) async throws -> SavedCommitmentCardState? {
+        guard let client, let conversationId, let owner = bootstrap?.identity.id,
+              messages.contains(where: { $0.id == messageId && $0.isDurableLogRow }) else {
+            throw CancellationError()
+        }
+        let version = connectionVersion
+        let state = try await client.savedCommitmentCard(conversationId: conversationId,
+            messageId: messageId, cardId: cardId, action: action)
+        guard connectionIsCurrent(client, version: version), self.conversationId == conversationId,
+              bootstrap?.identity.id == owner else { throw CancellationError() }
+        return state
+    }
+
+    func invitationRsvp(messageId: String, signalId: String, choice: String? = nil) async -> InvitationRsvpReadback? {
+        guard let client, let conversationId,
+              messages.contains(where: { $0.id == messageId && $0.isDurableLogRow }) else { return nil }
+        let version = connectionVersion
+        let ownerId = bootstrap?.identity.id
+        let result: InvitationRsvpReadback?
+        do {
+            result = try await client.invitationRsvp(
+                conversationId: conversationId, messageId: messageId, signalId: signalId, choice: choice
+            )
+        } catch {
+            guard choice != nil, !Task.isCancelled,
+                  connectionIsCurrent(client, version: version),
+                  self.conversationId == conversationId, bootstrap?.identity.id == ownerId else { return nil }
+            result = try? await client.invitationRsvp(
+                conversationId: conversationId, messageId: messageId, signalId: signalId, choice: nil
+            )
+        }
+        guard connectionIsCurrent(client, version: version),
+              self.conversationId == conversationId, bootstrap?.identity.id == ownerId else { return nil }
+        return result
     }
 
     func hideMessage(_ message: ChatMessage) async {
@@ -3334,6 +3847,54 @@ final class AppModel {
             }
             return Task.isCancelled || isRequestCancellation(error) ? "The refresh could not be confirmed. Try again." : error.localizedDescription
         }
+    }
+
+    func loadQuietHours() async throws -> QuietHoursSettings {
+        guard let client else { throw APIError.invalidServerURL }
+        let version = connectionVersion
+        let result = try await client.quietHoursSettings()
+        guard connectionIsCurrent(client, version: version) else { throw CancellationError() }
+        return result
+    }
+
+    func saveQuietHours(_ window: QuietHoursWindow) async throws -> QuietHoursSettings {
+        guard let client else { throw APIError.invalidServerURL }
+        let version = connectionVersion
+        let result = try await client.updateQuietHours(window)
+        guard connectionIsCurrent(client, version: version) else { throw CancellationError() }
+        return result
+    }
+
+    func loadDailyAlertLimit() async throws -> DailyAlertLimitSettings {
+        guard let client else { throw APIError.invalidServerURL }
+        let version = connectionVersion
+        let result = try await client.dailyAlertLimit()
+        guard connectionIsCurrent(client, version: version) else { throw CancellationError() }
+        return result
+    }
+
+    func saveDailyAlertLimit(_ cap: Int?) async throws -> DailyAlertLimitSettings {
+        guard let client else { throw APIError.invalidServerURL }
+        let version = connectionVersion
+        let result = try await client.updateDailyAlertLimit(cap)
+        guard connectionIsCurrent(client, version: version) else { throw CancellationError() }
+        return result
+    }
+
+    func loadPulseKinds() async throws -> PulseKindSettings {
+        guard let client else { throw APIError.invalidServerURL }
+        let version = connectionVersion
+        let result = try await client.pulseKindSettings()
+        guard connectionIsCurrent(client, version: version) else { throw CancellationError() }
+        return result
+    }
+
+    func savePulseKinds(_ changes: [String: Bool]) async throws -> PulseKindSettings {
+        guard let client else { throw APIError.invalidServerURL }
+        let version = connectionVersion
+        let result = try await client.updatePulseKindSettings(changes)
+        guard connectionIsCurrent(client, version: version) else { throw CancellationError() }
+        return result
     }
 
     func loadNoticingHealth() async throws -> NoticingHealth {
@@ -3973,6 +4534,32 @@ final class AppModel {
         return cachedCommitments
     }
 
+    func loadPersonOpenItems(id: String) async throws -> PersonOpenItems {
+        guard let client else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        let resources: Set<MobileEditResource> = [.person(id), .personCaches, .commitments]
+        let editRevision = edits.revision(for: resources)
+        let result = try await client.personOpenItems(id: id)
+        guard connectionIsCurrent(client, version: version),
+              edits.revision(for: resources) == editRevision else { throw CancellationError() }
+        return result
+    }
+
+    func setCommitmentPerson(_ commitment: Commitment, personId: String?) async -> Bool {
+        let version = connectionVersion
+        let mutation = CommitmentMutation(
+            action: personId == nil ? "unlink-person" : "link-person",
+            id: commitment.id,
+            personId: personId,
+            expectedPersonId: commitment.personContactId
+        )
+        guard await updateCommitment(mutation) else { return false }
+        await edits.settle()
+        guard connectionVersion == version,
+              let row = cachedCommitments?.first(where: { $0.id == commitment.id }) else { return false }
+        return row.personContactId == personId
+    }
+
     func updateCommitment(_ mutation: CommitmentMutation) async -> Bool {
         return enqueueEdit("Loop changes", draft: [mutation.title, mutation.details, mutation.nextAction].compactMap { $0 }.joined(separator: "\n"), resources: [.commitments], patch: { state in
             guard let index = state.commitments?.firstIndex(where: { $0.id == mutation.id }) else { return }
@@ -3980,6 +4567,8 @@ final class AppModel {
                 if let title = mutation.title { state.commitments?[index].title = title }
                 if let details = mutation.details { state.commitments?[index].details = details }
                 if let next = mutation.nextAction { state.commitments?[index].nextAction = next }
+            } else if mutation.action == "link-person" || mutation.action == "unlink-person" {
+                state.commitments?[index].personContactId = mutation.personId
             } else {
                 state.commitments?.removeAll { $0.id == mutation.id }
             }
@@ -4024,6 +4613,7 @@ final class AppModel {
                 state.memoryLibraries = [:]
                 state.voiceProfile = nil
                 state.commitments = nil
+                state.closedCommitments = []
             }
             graphCache = [:]
             Task { [weak self] in await self?.refreshWorkspace(reportFailure: false) }
@@ -4278,6 +4868,18 @@ final class AppModel {
         catch { if connectionIsCurrent(client, version: version) { reportError(error) } }
     }
 
+    func loadPersonAgenda(id: String, anchor: Date, timeZone: String?) async throws -> PersonAgenda {
+        guard let client else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        let editRevision = edits.revision(for: [.person(id), .personCaches])
+        let response = try await client.personAgenda(id: id, anchor: anchor, timeZone: timeZone)
+        guard connectionIsCurrent(client, version: version),
+              edits.revision(for: [.person(id), .personCaches]) == editRevision else {
+            throw CancellationError()
+        }
+        return response
+    }
+
     func loadPersonProfile(id: String) async {
         guard let client else { return }
         let version = connectionVersion
@@ -4289,6 +4891,91 @@ final class AppModel {
         }
         catch where isRequestCancellation(error) { return }
         catch { if connectionIsCurrent(client, version: version) { reportError(error) } }
+    }
+
+
+    func contactImportPerson(id: String, connection: Int) async throws -> PersonProfileContact {
+        guard let client, activityConnectionVersion == connection else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        let response = try await client.personProfile(id: id)
+        guard connectionIsCurrent(client, version: version), response.contact.id == id,
+              response.contact.identityRevision != nil else { throw APIError.invalidResponse }
+        return response.contact
+    }
+
+    func importContactAnniversary(
+        _ submission: ContactAnniversarySubmission, connection: Int, checking: Bool
+    ) async throws -> ContactPeopleImportResult {
+        guard let client, activityConnectionVersion == connection else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        var result = try await client.importContactAnniversary(submission, checking: checking)
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        if !checking, result.outcome == "saved", result.verifies(submission) {
+            result = try await client.importContactAnniversary(submission, checking: true)
+        }
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        if result.verifies(submission) { await loadPersonProfile(id: submission.destinationId) }
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        return result
+    }
+
+    func importContactRelationship(
+        _ submission: ContactRelationshipSubmission, connection: Int
+    ) async throws -> ContactPeopleImportResult {
+        guard let client, activityConnectionVersion == connection else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        let result = try await client.importContactRelationship(submission)
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        if result.verifies(submission) {
+            await loadPersonCard(id: submission.destinationId)
+            guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+            await loadPersonCard(id: submission.peerId)
+        }
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        return result
+    }
+
+    func importContactBirthday(
+        personId: String, connection: Int, submission: ContactBirthdaySubmission, checking: Bool
+    ) async throws -> ContactBirthdayImportResult {
+        guard let client, activityConnectionVersion == connection else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        let response = try await client.importContactBirthday(personId: personId, submission: submission, checking: checking)
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        if response.verifies(submission, personId: personId) {
+            await loadPersonProfile(id: personId)
+            await loadPersonCard(id: personId)
+            await loadPeople()
+        }
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        return response
+    }
+
+    func loadConfirmedPersonOccasions(id: String) async throws -> ConfirmedPersonOccasions {
+        guard let client else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        let editRevision = edits.revision(for: [.person(id), .personCaches])
+        let result = try await client.confirmedPersonOccasions(id: id)
+        guard connectionIsCurrent(client, version: version),
+              edits.revision(for: [.person(id), .personCaches]) == editRevision else {
+            throw CancellationError()
+        }
+        return result
+    }
+
+    func importContactField(
+        connection: Int, submission: ContactFieldSubmission, checking: Bool
+    ) async throws -> ContactFieldImportResult {
+        guard let client, activityConnectionVersion == connection else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        var result = try await client.importContactField(submission: submission, checking: checking)
+        if !checking, result.verifies(submission), connectionIsCurrent(client, version: version) {
+            result = try await client.importContactField(submission: submission, checking: true)
+        }
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        if result.verifies(submission) { await loadPersonProfile(id: submission.destinationId) }
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        return result
     }
 
     func addOccasion(personId: String, mutation: OccasionMutation, occasionId: String? = nil) async -> Bool {
@@ -4363,10 +5050,12 @@ final class AppModel {
     /// pronounce.
     func send(_ rawText: String, autonomous override: Bool? = nil, force: Bool = false,
               spoken: Bool = false, calendarContextReady: Bool = false,
+              confirmedEmail: ConfirmedEmailBody? = nil,
               composerDraftContext: ComposerDraftSubmissionContext? = nil,
               onComposerDraftStage: (@MainActor (ComposerDraftSubmissionProvenance) -> Void)? = nil,
               onComposerDraftClear: (@MainActor (ComposerDraftSnapshot, ComposerDraftSnapshot) -> Void)? = nil) {
-        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = confirmedEmail?.instruction ?? rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let recoverableText = confirmedEmail?.composerText ?? text
         guard !text.isEmpty, canAdmitOrdinarySend,
               let client,
               let conversationId, let draftScope = composerDraftScope else { return }
@@ -4399,10 +5088,10 @@ final class AppModel {
             let submissionSnapshot: ComposerDraftSnapshot?
             if let context = composerDraftContext {
                 submissionSnapshot = context.mayStageSubmittedText && context.origin.scope == draftScope
-                    ? saveComposerDraft(text, in: draftScope, ifUnchangedFrom: context.origin)
+                    ? saveComposerDraft(recoverableText, in: draftScope, ifUnchangedFrom: context.origin)
                     : nil
             } else {
-                submissionSnapshot = saveComposerDraft(text, in: draftScope)
+                submissionSnapshot = saveComposerDraft(recoverableText, in: draftScope)
             }
             if let context = composerDraftContext, let submissionSnapshot {
                 onComposerDraftStage?(.init(origin: context.origin, staged: submissionSnapshot))
@@ -4435,9 +5124,9 @@ final class AppModel {
                 }
                 if ready {
                     self.errorMessage = nil
-                    self.send(text, autonomous: override, force: force, spoken: spoken, calendarContextReady: true)
+                    self.send(text, autonomous: override, force: force, spoken: spoken, calendarContextReady: true, confirmedEmail: confirmedEmail)
                 } else {
-                    self.send(text, autonomous: override, force: force, spoken: spoken, calendarContextReady: true)
+                    self.send(text, autonomous: override, force: force, spoken: spoken, calendarContextReady: true, confirmedEmail: confirmedEmail)
                     self.errorMessage = self.phoneCalendarSharing.hasPendingRemoval
                         ? "Calendar removal is still pending; the server may still have the last uploaded snapshot."
                         : self.phoneCalendarSharing.requiresPermissionReview
@@ -4458,7 +5147,8 @@ final class AppModel {
         do {
             requestBody = try client.encodeChatRequest(
                 conversationId: conversationId, text: text, clientOperationId: clientOperationId,
-                autonomous: autonomous, force: force, spoken: spoken, clientMessageId: UUID().uuidString
+                autonomous: autonomous, force: force, spoken: spoken, clientMessageId: UUID().uuidString,
+                confirmedEmail: confirmedEmail
             )
         } catch {
             reportError(error)
@@ -4584,10 +5274,18 @@ final class AppModel {
                 self.clearSendDisplayState(turnToken: turnToken)
                 // The composer cleared the draft when it sent; a failed turn
                 // gives the words back rather than losing them to the failure.
-                self.restorableDraft = text
-                self.conversationDrafts.preserveUnsent(text, in: draftScope)
-                self.composerRecoveryRevision += 1
-                self.reportError(error)
+                if case APIError.emailRecipientNeedsConfirmation = error, let confirmedEmail {
+                    self.messages.removeAll { $0.id == localUser.id }
+                    self.emailRecipientReview = .init(
+                        scope: draftScope, spoken: spoken, transcript: rawText,
+                        recipient: "", body: confirmedEmail.body, needsAddress: true, intent: confirmedEmail.intent
+                    )
+                } else {
+                    self.restorableDraft = recoverableText
+                    self.conversationDrafts.preserveUnsent(recoverableText, in: draftScope)
+                    self.composerRecoveryRevision += 1
+                    self.reportError(error)
+                }
                 let settlement = self.notificationTurnSettlements.begin()
                 let sendSettlementID = UUID()
                 self.activeSendSettlementID = sendSettlementID
@@ -4874,6 +5572,13 @@ final class AppModel {
         }
     }
 
+    func approveReviewedEmail(_ item: PendingApproval, revision: String, choice: String) async -> Bool {
+        guard let client else { return false }
+        return await performApprovalMutation(id: item.id, status: "approved") {
+            try await client.approveReviewedEmail(id: item.id, revision: revision, choice: choice)
+        }
+    }
+
     func editAndApprove(_ item: PendingApproval, payload: JSONValue) async -> Bool {
         guard let client else { return false }
         return await performApprovalMutation(id: item.id, status: "approved") {
@@ -4968,7 +5673,7 @@ final class AppModel {
             return true
         case let .server(status, _):
             return status == 409 || status >= 500
-        case .invalidServerURL, .chatTurnCancelledBeforeAdmission, .unauthorized:
+        case .invalidServerURL, .chatTurnCancelledBeforeAdmission, .emailRecipientNeedsConfirmation, .unauthorized:
             return false
         }
     }
@@ -5220,6 +5925,9 @@ final class AppModel {
 #endif
 
     private func apply(_ response: BootstrapResponse, preservingLocalMessages: Bool = false) {
+        if let binding = calendarBackgroundBinding, binding.ownerID != response.identity.id {
+            setPhoneCalendarBackgroundRefresh(false)
+        }
         let changedOwner = bootstrap.map { $0.identity.id != response.identity.id } ?? false
         if changedOwner {
             // An installation can be replaced behind the same URL and key.
@@ -5232,11 +5940,6 @@ final class AppModel {
         if let client {
             edits.configureRecovery(scope: client.configuration.baseURL.absoluteString + "|" + response.identity.id)
         }
-        // The shell is briefly cached. Let a recently read Activity count lead
-        // until a later bootstrap can carry a newer shell projection.
-        if let count = activityAttentionCount, Date().timeIntervalSince(count.readAt) >= 30 {
-            activityAttentionCount = nil
-        }
         bootstrap = response
         applyMemoryHealth(response.shell.memoryHealth)
         if activeConversation == nil
@@ -5246,6 +5949,7 @@ final class AppModel {
             if preservingLocalMessages {
                 merge(response.conversation.messages)
             } else {
+                notificationMessageOutsideWindowID = nil
                 messages = logOrder.ordered(response.conversation.messages.map { withLocalDecisions($0) })
             }
         }
@@ -5264,6 +5968,8 @@ final class AppModel {
     }
 
     private func setActiveConversation(_ conversation: ConversationView) {
+        notificationMessageFocus = nil
+        notificationMessageOutsideWindowID = nil
         if conversation.conversation.id != self.conversationId,
            ordinaryTurn == nil, resumableTurn == nil {
             // A pending form admission belongs to the conversation being left.

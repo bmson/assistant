@@ -19,6 +19,7 @@ import {
   getFirestorePersonTemporalDetails,
   readPrivacyErasureFence,
 } from '@assistant/firestore';
+import { readPeopleLastContactLabels } from '@/lib/people-last-contact';
 import { getDb, getFirestoreInstallationStore } from '@/lib/server';
 import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
 
@@ -40,6 +41,11 @@ export async function GET(
   if (!(await isMobileAuthed(request))) return mobileUnauthorized();
   const { id } = await params;
   if (!UUID_RE.test(id)) return mobileJson({ error: 'invalid person id' }, { status: 400 });
+  const query = new URL(request.url).searchParams;
+  if (query.get('view') === 'agenda') {
+    const { readMobilePersonAgenda } = await import('@/lib/mobile-person-agenda');
+    return readMobilePersonAgenda(request, id, query);
+  }
   const now = new Date();
   const config = loadConfig();
   if (config.PERSISTENCE_DRIVER === 'firestore') {
@@ -77,13 +83,13 @@ export async function GET(
       current.trust !== row.contact.trust
     )
       throw new Error('Person detail contact changed during read');
+    const labels = await readPeopleLastContactLabels(now);
     await assertPrivacyErasureFenceUnchanged(store, config.FIRESTORE_AGENT_ID, fence);
     const projected = projectPersonGraph(contact.name, graph.edges);
     const summary = personSummaryFromStoredRow(row, now);
     summary.location = projected.location;
-    summary.lastContactAt = temporal.lastContactAt;
-    return mobileJson(
-      toPersonCardViewFromParts(
+    return mobileJson({
+      ...toPersonCardViewFromParts(
         {
           summary,
           origins: projected.origins,
@@ -94,9 +100,11 @@ export async function GET(
         },
         now,
       ),
-    );
+      lastContact: labels.get(id) ?? null,
+    });
   }
   const dossier = await getPersonDossier(getDb(), id, { now });
   if (!dossier) return mobileJson({ error: 'person not found' }, { status: 404 });
-  return mobileJson(toPersonCardView(dossier, now));
+  const labels = await readPeopleLastContactLabels(now);
+  return mobileJson({ ...toPersonCardView(dossier, now), lastContact: labels.get(id) ?? null });
 }

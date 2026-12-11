@@ -1,4 +1,5 @@
 import type {
+  PulseBookingSourceFence,
   SituationDecisionContextRepository,
   SituationToolRepository,
 } from '@assistant/persistence';
@@ -52,9 +53,14 @@ export class FirestoreSituationToolRepository
     );
   }
 
-  command(agentId: string, input: unknown) {
+  commandBirthdayGiftPlan(agentId: string, input: unknown, taskId: string) {
+    this.owner(agentId);
+    return this.mutations.command(input, { birthdayGiftTaskId: taskId });
+  }
+
+  command(agentId: string, input: unknown, bookingSource?: PulseBookingSourceFence) {
     this.owner(agentId);
     // The model can never confirm a lasting preference; only the owner UI can.
-    return this.mutations.command(input);
+    return this.mutations.command(input, { bookingSource });
   }
 }

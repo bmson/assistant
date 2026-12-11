@@ -3,8 +3,9 @@ import { requireOwner } from '@/auth';
 import { relativeTime } from '@/lib/format';
 import { getSelfRepairOverview } from '@/lib/self-repair-server';
 import { cardGridClass, EmptyState, PageHeader, PageShell } from '@/lib/ui';
-import { listOpenImprovements } from '@/lib/workspace-reviews';
+import { listOpenImprovements, listWeeklyMissedSignalReports } from '@/lib/workspace-reviews';
 import { RepairPanel } from './repair-panel';
+import { WeeklyMissedSignalReports } from './weekly-missed-signal-reports';
 
 export const metadata = { title: 'Improvements' };
 
@@ -13,7 +14,11 @@ export const dynamic = 'force-dynamic';
 export default async function ImprovementsPage() {
   await requireOwner();
   const now = new Date();
-  const [rows, repairs] = await Promise.all([listOpenImprovements(), getSelfRepairOverview()]);
+  const [rows, repairs, audits] = await Promise.all([
+    listOpenImprovements(),
+    getSelfRepairOverview(),
+    listWeeklyMissedSignalReports(),
+  ]);
 
   const proposals: ProposalView[] = rows.map((p) => {
     const change = (p.change ?? {}) as { suggestion?: unknown };
@@ -37,6 +42,7 @@ export default async function ImprovementsPage() {
         intro="Track fixes from reported failures to tested pull requests, alongside model and behavior suggestions. Review and merge code changes yourself."
       />
       <RepairPanel overview={repairs} />
+      <WeeklyMissedSignalReports reports={audits} />
       <section className="mt-8">
         {proposals.length === 0 ? (
           <EmptyState>

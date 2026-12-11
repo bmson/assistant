@@ -5,6 +5,7 @@ const state = vi.hoisted(() => ({
   owner: vi.fn(),
   token: vi.fn(),
   connections: vi.fn(),
+  schoolDeadlineSetting: vi.fn(),
   mode: 'google',
 }));
 vi.mock('@/auth', () => ({
@@ -19,17 +20,50 @@ vi.mock('next/headers', () => ({
 vi.mock('@assistant/config', () => ({
   loadConfig: () => ({ GCP_PROJECT: 'fixture' }),
   envFile: '/tmp/nonexistent-admin-fixture',
+  leaveTripsEnabled: () => false,
 }));
 vi.mock('@/lib/mobile-access-token', () => ({
   getMobileAccessToken: state.token,
   hasMobileTokenRotationCapability: () => true,
 }));
 vi.mock('@/lib/server', () => ({
-  getWorkspaceSettings: async () => ({ policies: [] }),
+  savedNewsSearchSettings: async () => ({ view: async () => undefined }),
+  newsSettingsService: async () => ({ view: async () => undefined }),
+  newsSettingsWritesAllowed: () => true,
+  weeklyAuditSettings: async () => null,
+  weeklyCommitmentAuditSettings: async () => null,
+  weeklyShipmentAuditSettings: async () => null,
+  getWorkspaceSettings: async () => ({
+    policies: [],
+    agent: { timezone: 'UTC' },
+    notificationPrefs: {
+      sleepStart: '',
+      sleepEnd: '',
+      windDownEnabled: false,
+      shortNightEnabled: false,
+    },
+  }),
+  householdHandoffSettingsView: async () => null,
+  leaveTripSettingsPorts: async () => {
+    throw new Error('No leave trip fixture');
+  },
+  savedPlacesSettingsPorts: async () => ({
+    agentId: 'fixture',
+    repository: { list: async () => ({ generation: null, places: [] }) },
+  }),
+  homeWeatherSettingsPorts: async () => ({
+    agentId: 'fixture',
+    repository: { getHomeWeather: async () => null },
+  }),
   listOwnerMcpConnections: state.connections,
   isMcpOAuthConfigured: () => false,
 }));
-vi.mock('./actions', () => ({}));
+vi.mock('./actions', () => ({
+  getSchoolDeadlineSetting: state.schoolDeadlineSetting,
+  setSchoolDeadlineSetting: async () => {},
+}));
+vi.mock('./household-calendar-sharing', () => ({ HouseholdCalendarSharing: () => null }));
+vi.mock('./household-mail-sharing', () => ({ HouseholdMailSharing: () => null }));
 vi.mock('./mobile-token', () => ({
   MobileTokenPanel: ({ maskedToken, serverUrl }: { maskedToken: string; serverUrl: string }) => (
     <p>
@@ -48,6 +82,7 @@ beforeEach(() => {
   state.mode = 'google';
   state.owner.mockResolvedValue({ user: { email: 'owner@example.test' } });
   state.connections.mockResolvedValue([]);
+  state.schoolDeadlineSetting.mockResolvedValue(false);
   state.token.mockResolvedValue('abcdef-secret-token-1234');
 });
 it('shows mobile access immediately and sends only a masked credential', async () => {
@@ -91,4 +126,15 @@ it('shows a load error when the connection inventory is unavailable', async () =
   const html = renderToStaticMarkup(await SettingsPage());
   expect(html).toContain('Couldn’t load connected tools');
   expect(html).not.toContain('No MCP connections yet');
+});
+
+it('renders the independent school reminder control for each saved preference', async () => {
+  const disabled = renderToStaticMarkup(await SettingsPage());
+  expect(disabled).toContain('Turn on school form reminders');
+  expect(disabled).not.toContain('Turn off school form reminders');
+
+  state.schoolDeadlineSetting.mockResolvedValue(true);
+  const enabled = renderToStaticMarkup(await SettingsPage());
+  expect(enabled).toContain('Turn off school form reminders');
+  expect(enabled).not.toContain('Turn on school form reminders');
 });

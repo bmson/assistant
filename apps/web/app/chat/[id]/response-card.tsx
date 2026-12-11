@@ -70,6 +70,8 @@ import {
 import Image from 'next/image';
 import type { ReactNode } from 'react';
 import { useEffect, useRef, useState } from 'react';
+import { z } from 'zod';
+import { ConfirmCalendarEncounter } from '@/app/people/reconnect-encounter';
 import { chip, focusRing, microLabelClass } from '@/lib/ui';
 import {
   CalendarHouseholdComparison,
@@ -83,8 +85,16 @@ import type { CardFormDraft, CardFormIdentity } from './card-form-operations';
 import { requestCardPolling } from './card-refresh-events';
 import { CardRefreshReceiptStorageError, submitCardRefresh } from './card-refresh-operations';
 import { CardSteps, cardStepsOf } from './card-steps';
+import { CommitmentCardAction } from './commitment-card-action';
+import { DeliveryNotice } from './delivery-notice';
 import { type CardRefreshAttempt, cardIsRefreshing } from './generated-card-state';
+import { InvitationRsvp } from './invitation-rsvp';
+import { NewsStoryFeedback } from './news-story-feedback';
+import { PulseCardRating } from './pulse-card-rating';
+import { PulseMailActions } from './pulse-mail-actions';
 import { RouteCard } from './route-card';
+import { ownerCardTimeLabel, savedCardInstant } from './saved-card-time';
+import { savedMailDateLabel } from './saved-mail-date';
 import { ScoreboardCard } from './scoreboard-card';
 import { SensitiveValue } from './sensitive-value';
 
@@ -218,7 +228,7 @@ function availabilityInterval(start: string, end: string, timeZone: string): str
   return startDate === endDate ? `${startDate} · ${times}` : `${startDate} ${times} → ${endDate}`;
 }
 
-function shortDate(value: string, timeZone: string): string {
+function shortDate(value: string, timeZone: string, showOffset = false): string {
   const date = new Date(value);
   if (Number.isNaN(date.valueOf())) return value;
   return new Intl.DateTimeFormat('en-US', {
@@ -227,6 +237,7 @@ function shortDate(value: string, timeZone: string): string {
     hour: 'numeric',
     minute: '2-digit',
     timeZone,
+    ...(showOffset ? { timeZoneName: 'shortOffset' } : {}),
   }).format(date);
 }
 
@@ -646,7 +657,33 @@ function BriefingWeather({ section }: { section: Raw }) {
   );
 }
 
-function BriefingList({ section }: { section: Raw }) {
+function sourceMailLabel(value: unknown): string {
+  return value === 'Open bill email' ||
+    value === 'Open booking email' ||
+    value === 'Review invitation'
+    ? value
+    : 'Open source message';
+}
+
+function sourceMessageLink(value: unknown, label = 'Open source message') {
+  const href = str(rec(value)?.href);
+  if (!/^https:\/\/mail\.google\.com\/mail\/u\/0\/#all\/[\w%-]+$/.test(href)) return null;
+  return (
+    <a className="block text-xs text-muted underline" href={href} target="_blank" rel="noreferrer">
+      {label}
+    </a>
+  );
+}
+
+function BriefingList({
+  section,
+  conversationId,
+  messageId,
+}: {
+  section: Raw;
+  conversationId?: string;
+  messageId?: string;
+}) {
   return (
     <div>
       <BriefingHeading>{str(section.title)}</BriefingHeading>
@@ -665,6 +702,20 @@ function BriefingList({ section }: { section: Raw }) {
                     {str(item.detail)}
                   </span>
                 ) : null}
+                {sourceMessageLink(item.source, sourceMailLabel(rec(item.source)?.label))}
+                {conversationId &&
+                messageId &&
+                /^[a-f0-9]{64}$/.test(
+                  str(rec(item.invitationEmailReply ?? item.invitationProviderRsvp)?.signalId),
+                ) ? (
+                  <InvitationRsvp
+                    conversationId={conversationId}
+                    messageId={messageId}
+                    signalId={str(
+                      rec(item.invitationEmailReply ?? item.invitationProviderRsvp)?.signalId,
+                    )}
+                  />
+                ) : null}
               </span>
               {str(item.meta) ? (
                 <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted">
@@ -678,27 +729,307 @@ function BriefingList({ section }: { section: Raw }) {
   );
 }
 
+function newsArticleHref(value: unknown): string | undefined {
+  if (typeof value !== 'string') return;
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:' && !url.username && !url.password) return url.href;
+  } catch {
+    // The card can show the headline without an article link.
+  }
+}
+
+function BriefingNews({
+  section,
+  conversationId,
+  messageId,
+}: {
+  section: Raw;
+  conversationId?: string;
+  messageId?: string;
+}) {
+  return (
+    <div>
+      <BriefingHeading>{str(section.title)}</BriefingHeading>
+      <ul className="flex flex-col gap-2 text-sm">
+        {recs(section.items)
+          .slice(0, 5)
+          .map((item, index) => {
+            const href = newsArticleHref(item.url);
+            return (
+              <li key={str(item.title)}>
+                {href ? (
+                  <a href={href} rel="noreferrer" className="font-medium text-strong underline">
+                    {str(item.title)}
+                  </a>
+                ) : (
+                  <span className="text-strong">{str(item.title)}</span>
+                )}
+                <p className="text-xs text-muted">{str(item.detail)}</p>
+                {conversationId && messageId && (
+                  <NewsStoryFeedback
+                    conversationId={conversationId}
+                    messageId={messageId}
+                    index={index}
+                  />
+                )}
+              </li>
+            );
+          })}
+      </ul>
+      <a href="/settings#news" className="mt-2 inline-block text-xs text-accent underline">
+        News settings
+      </a>
+    </div>
+  );
+}
+
 /**
  * The daily briefing: its one-line lead, then short labelled sections built
  * from the same rows the text fallback lists. Mirrors BriefingCardView on iOS.
  */
-function BriefingCard({ data }: { data: Raw }) {
+function HouseholdCalendarLink({
+  value,
+  use,
+  timeZone,
+}: {
+  value: unknown;
+  use: 'agenda' | 'briefing';
+  timeZone: string;
+}) {
+  if (typeof value !== 'string') return null;
+  try {
+    const url = new URL(value);
+    const reference = url.searchParams.get('ref');
+    if (
+      url.protocol !== 'https:' ||
+      url.pathname !== '/api/household-calendar-sharing' ||
+      url.searchParams.get('view') !== use ||
+      !reference
+    )
+      return null;
+    const query = new URLSearchParams({ view: use, ref: reference, format: 'card' });
+    const path = `${url.pathname}?${query}`;
+    return <SharedCalendarDisclosure key={path} path={path} timeZone={timeZone} />;
+  } catch {
+    return null;
+  }
+}
+
+function SharedCalendarDisclosure({ path, timeZone }: { path: string; timeZone: string }) {
+  const [view, setView] = useState<{ message: string; rows: Raw[] } | null>(null);
+  const activeRequest = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const clear = () => {
+      activeRequest.current?.abort();
+      setView(null);
+    };
+    const hide = () => {
+      if (document.hidden) clear();
+    };
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted) clear();
+    };
+    document.addEventListener('visibilitychange', hide);
+    window.addEventListener('pagehide', clear);
+    window.addEventListener('pageshow', restore);
+    return () => {
+      document.removeEventListener('visibilitychange', hide);
+      window.removeEventListener('pagehide', clear);
+      window.removeEventListener('pageshow', restore);
+      activeRequest.current?.abort();
+    };
+  }, []);
+
+  const displayingRows = !!view?.rows.length;
+  useEffect(() => {
+    if (!displayingRows) return;
+    const permissionPath = path.replace(/format=card$/, 'format=permission');
+    const controller = new AbortController();
+    let nextCheck: ReturnType<typeof setTimeout>;
+    let deadline: ReturnType<typeof setTimeout>;
+    const clearRows = (message: string) => {
+      if (controller.signal.aborted) return;
+      controller.abort();
+      activeRequest.current?.abort();
+      setView({ message, rows: [] });
+    };
+    const check = async () => {
+      deadline = setTimeout(() => clearRows('Could not verify calendar sharing.'), 5_000);
+      try {
+        const response = await fetch(permissionPath, {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error('Shared calendar permission unavailable');
+        const permission = rec(await response.json());
+        if (controller.signal.aborted) return;
+        if (permission?.active === true) {
+          nextCheck = setTimeout(() => void check(), 10_000);
+        } else if (permission?.active === false) {
+          clearRows('Sharing is off.');
+        } else {
+          clearRows('Could not verify calendar sharing.');
+        }
+      } catch {
+        clearRows('Could not verify calendar sharing.');
+      } finally {
+        clearTimeout(deadline);
+      }
+    };
+    nextCheck = setTimeout(() => void check(), 10_000);
+    return () => {
+      controller.abort();
+      clearTimeout(nextCheck);
+      clearTimeout(deadline);
+    };
+  }, [displayingRows, path]);
+
+  const toggle = async () => {
+    activeRequest.current?.abort();
+    if (view) {
+      setView(null);
+      return;
+    }
+    const request = new AbortController();
+    activeRequest.current = request;
+    setView({ message: 'Checking sharing…', rows: [] });
+    try {
+      const response = await fetch(path, { cache: 'no-store', signal: request.signal });
+      if (!response.ok) throw new Error('Shared calendar unavailable');
+      const payload = rec(await response.json());
+      if (request.signal.aborted) return;
+      const visibility = payload?.visibility;
+      if (visibility !== 'off' && visibility !== 'busy' && visibility !== 'titles')
+        throw new Error('Unrecognized Calendar visibility');
+      const rows =
+        visibility === 'off'
+          ? []
+          : recs(payload?.rows)
+              .filter((row) => str(row.start) && str(row.end))
+              .map(({ start, end, title }) => ({
+                start,
+                end,
+                ...(visibility === 'titles' ? { title } : {}),
+              }));
+      setView({
+        message:
+          visibility === 'off'
+            ? 'Sharing is off.'
+            : payload?.comparison === 'work'
+              ? rows.length
+                ? 'Work and the shared calendar both show busy. Confirm whether you need coverage for these times.'
+                : 'No overlapping Work and shared busy times were found.'
+              : rows.length
+                ? ''
+                : 'No shared times in this window.',
+        rows,
+      });
+    } catch {
+      if (!request.signal.aborted)
+        setView({ message: 'Could not check sharing. Close and reopen to try again.', rows: [] });
+    }
+  };
+
+  return (
+    <div className="mt-2">
+      <button
+        type="button"
+        aria-expanded={view !== null}
+        onClick={() => void toggle()}
+        className="text-sm font-semibold text-accent hover:underline"
+      >
+        {view ? 'Hide shared calendar' : 'View shared calendar'}
+      </button>
+      <div aria-live="polite">
+        {view?.message && <p className="mt-1 text-sm text-muted">{view.message}</p>}
+        {view?.rows.length ? (
+          <ul aria-label="Shared calendar" className="mt-2 space-y-2">
+            {view.rows.map((row, index) => {
+              const start = str(row.start);
+              const end = str(row.end);
+              const lastDay = Date.parse(end) - 1;
+              const startLabel = calendarDayLabel(start, timeZone);
+              const endLabel = Number.isFinite(lastDay)
+                ? calendarDayLabel(new Date(lastDay).toISOString().slice(0, 10), timeZone)
+                : startLabel;
+              return (
+                // biome-ignore lint/suspicious/noArrayIndexKey: Snapshot rows are immutable and IDs are private.
+                <li key={`${start}-${end}-${index}`} className="text-sm text-strong">
+                  <span className="block font-medium">{str(row.title) || 'Busy'}</span>
+                  <span className="text-muted">
+                    {/^\d{4}-\d{2}-\d{2}$/.test(start)
+                      ? [
+                          startLabel,
+                          ...(endLabel === startLabel ? [] : [endLabel]),
+                          'All day',
+                        ].join(' · ')
+                      : availabilityInterval(start, end, timeZone)}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function BriefingCard({
+  data,
+  timeZone,
+  conversationId,
+  messageId,
+}: {
+  data: Raw;
+  timeZone: string;
+  conversationId?: string;
+  messageId?: string;
+}) {
   const sections = recs(data.sections).filter(validBriefingSection);
   return (
-    <CardShell icon={Sun} label={['Briefing', str(data.date)].filter(Boolean).join(' · ')}>
+    <CardShell
+      icon={Sun}
+      label={[data.review === 'weekly' ? 'Weekly review' : 'Briefing', str(data.date)]
+        .filter(Boolean)
+        .join(' · ')}
+    >
       {str(data.lead) ? (
         <p className="text-sm font-medium text-strong text-pretty">{str(data.lead)}</p>
       ) : null}
+      <HouseholdCalendarLink
+        value={data.householdCalendarLink}
+        use="briefing"
+        timeZone={timeZone}
+      />
       <div className="mt-3 flex flex-col gap-3.5 border-t border-edge/60 pt-3">
         {sections.map((section, index) => {
           const key = `${str(section.type)}-${index}`;
           switch (str(section.type)) {
             case 'agenda':
               return <BriefingAgenda key={key} section={section} />;
+            case 'news':
+              return (
+                <BriefingNews
+                  key={key}
+                  section={section}
+                  conversationId={conversationId}
+                  messageId={messageId}
+                />
+              );
             case 'weather':
               return <BriefingWeather key={key} section={section} />;
             default:
-              return <BriefingList key={key} section={section} />;
+              return (
+                <BriefingList
+                  key={key}
+                  section={section}
+                  conversationId={conversationId}
+                  messageId={messageId}
+                />
+              );
           }
         })}
       </div>
@@ -910,7 +1241,7 @@ export function visibleCalendarAgendaItems(items: Raw[], showAll: boolean): Raw[
   return showAll ? items : items.slice(0, CALENDAR_AGENDA_PREVIEW_LIMIT);
 }
 
-function CalendarAgendaCard({ data }: { data: Raw }) {
+function CalendarAgendaCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   const compact = typeof data.compactCoverage === 'string';
   const coverageSections: Raw[] = [];
   const sections = recs(data.sections).filter((section) => {
@@ -943,6 +1274,7 @@ function CalendarAgendaCard({ data }: { data: Raw }) {
           {str(data.compactCoverage)}
         </p>
       ) : null}
+      <HouseholdCalendarLink value={data.householdCalendarLink} use="agenda" timeZone={timeZone} />
       {sections.length ? (
         <div className="mt-3 flex min-w-0 flex-col gap-3.5 border-t border-edge/60 pt-3">
           {sections.map((section) => {
@@ -987,6 +1319,38 @@ function CalendarAgendaCard({ data }: { data: Raw }) {
   );
 }
 
+function CalendarEncounterAction({ event, timeZone }: { event: Raw; timeZone?: string }) {
+  const calendarId = str(event.calendarId);
+  const eventId = str(event.eventId);
+  const start = str(event.start);
+  const originalStartTime = str(event.originalStartTime) || undefined;
+  const hasOffset = (value: string) => /(?:Z|[+-]\d{2}:\d{2})$/u.test(value);
+  const end = str(event.end);
+  if (
+    !calendarId ||
+    !eventId ||
+    calendarId.startsWith('iphone:') ||
+    event.sourceIntegrity !== 'consistent' ||
+    event.probableMatch === true ||
+    event.status !== 'confirmed' ||
+    event.allDay === true ||
+    !hasOffset(end) ||
+    !hasOffset(start) ||
+    ((event.recurringEventId || originalStartTime) && !hasOffset(originalStartTime ?? '')) ||
+    !(Date.parse(end) <= Date.now())
+  )
+    return null;
+  return (
+    <ConfirmCalendarEncounter
+      calendarId={calendarId}
+      eventId={eventId}
+      start={start}
+      originalStartTime={originalStartTime}
+      timeZone={timeZone}
+    />
+  );
+}
+
 function CalendarEventCard({ data }: { data: Raw }) {
   const calendar = link(data.calendarLink);
   const meeting = link(data.meetingLink);
@@ -1023,6 +1387,7 @@ function CalendarEventCard({ data }: { data: Raw }) {
           ) : null}
         </div>
       ) : null}
+      <CalendarEncounterAction event={data} timeZone={str(data.timeZone) || undefined} />
     </CardShell>
   );
 }
@@ -1069,7 +1434,7 @@ function CalendarDayCard({ data, timeZone }: { data: Raw; timeZone: string }) {
               <span className="font-mono text-xs font-semibold text-accent">
                 {calendarEventTime(event, timeZone)}
               </span>
-              <span className="min-w-0">
+              <div className="min-w-0">
                 <span className="block text-sm font-semibold text-strong">{str(event.title)}</span>
                 {str(event.location) ? (
                   <span className="mt-1 flex items-start gap-1.5 text-xs leading-5 text-muted">
@@ -1086,7 +1451,8 @@ function CalendarDayCard({ data, timeZone }: { data: Raw; timeZone: string }) {
                     {meeting ? <CardLink href={meeting.url} label={meeting.label} /> : null}
                   </span>
                 ) : null}
-              </span>
+                <CalendarEncounterAction event={event} timeZone={timeZone} />
+              </div>
             </li>
           );
         })}
@@ -1122,7 +1488,17 @@ function AgendaCard({ data }: { data: Raw }) {
   );
 }
 
-function ProactiveAlertCard({ data, timeZone }: { data: Raw; timeZone: string }) {
+function ProactiveAlertCard({
+  data,
+  timeZone,
+  conversationId,
+  messageId,
+}: {
+  data: Raw;
+  timeZone: string;
+  conversationId?: string;
+  messageId?: string;
+}) {
   const category = str(data.category);
   const Icon = category === 'email' ? Mail : category === 'commitment' ? Bell : Clock;
   const details = pairs(data.details);
@@ -1147,32 +1523,52 @@ function ProactiveAlertCard({ data, timeZone }: { data: Raw; timeZone: string })
           />
         </div>
       ) : null}
+      {messageId && str(data.id).startsWith('bill-due:')
+        ? sourceMessageLink({ href: data.billSourceURL }, 'Open bill email')
+        : null}
+      {conversationId &&
+      messageId &&
+      data.pulseRatingAvailable === true &&
+      typeof data.id === 'string' ? (
+        <PulseCardRating
+          key={JSON.stringify([conversationId, messageId, data.id])}
+          conversationId={conversationId}
+          messageId={messageId}
+          cardId={data.id}
+        />
+      ) : null}
+      {conversationId && messageId && typeof data.pulseMailSource === 'string' ? (
+        <PulseMailActions
+          conversationId={conversationId}
+          messageId={messageId}
+          timeZone={timeZone}
+        />
+      ) : null}
     </CardShell>
   );
 }
 
 function EmailResultsCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   const messages = recs(data.messages).filter(validEmailResult);
-  const renderMessage = (message: Raw, index: number) => (
-    <li key={str(message.id) || index} className="min-w-0 text-sm">
-      <p className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-        <span className="min-w-0 truncate font-medium text-strong">
-          {str(message.sender) || 'Unknown sender'}
-        </span>
-        {str(message.date) ? (
-          <span className="shrink-0 text-xs text-muted">
-            {shortDate(str(message.date), timeZone)}
+  const renderMessage = (message: Raw, index: number) => {
+    const dateLabel = savedMailDateLabel(str(message.date), timeZone);
+    return (
+      <li key={str(message.id) || index} className="min-w-0 text-sm">
+        <p className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+          <span className="min-w-0 truncate font-medium text-strong">
+            {str(message.sender) || 'Unknown sender'}
           </span>
-        ) : null}
-      </p>
-      <p className="min-w-0 truncate text-sm text-strong">{str(message.subject)}</p>
-      {str(message.snippet) ? (
-        <p className="mt-0.5 line-clamp-2 break-words text-xs leading-5 text-muted">
-          {str(message.snippet)}
+          {dateLabel ? <span className="shrink-0 text-xs text-muted">{dateLabel}</span> : null}
         </p>
-      ) : null}
-    </li>
-  );
+        <p className="min-w-0 truncate text-sm text-strong">{str(message.subject)}</p>
+        {str(message.snippet) ? (
+          <p className="mt-0.5 line-clamp-2 break-words text-xs leading-5 text-muted">
+            {str(message.snippet)}
+          </p>
+        ) : null}
+      </li>
+    );
+  };
   return (
     <CardShell
       icon={Mail}
@@ -1227,23 +1623,27 @@ function TextPreview({ text, limit = 180 }: { text: string; limit?: number }) {
 function EmailThreadCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   const messages = recs(data.messages).filter(validEmailThreadMessage);
   const count = Math.max(messages.length, num(data.messageCount) ?? messages.length);
-  const renderMessage = (message: Raw, index: number) => (
-    <li key={str(message.id) || index} className="relative min-w-0 border-l border-accent/25 pl-4">
-      <span
-        aria-hidden="true"
-        className="absolute top-1.5 -left-1 size-2 rounded-full bg-accent/60"
-      />
-      <div className="mb-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-        <p className="min-w-0 break-words text-xs font-semibold text-strong [overflow-wrap:anywhere]">
-          {str(message.sender) || 'Unknown sender'}
-        </p>
-        {str(message.date) ? (
-          <span className="text-[11px] text-muted">{shortDate(str(message.date), timeZone)}</span>
-        ) : null}
-      </div>
-      <TextPreview text={str(message.excerpt)} />
-    </li>
-  );
+  const renderMessage = (message: Raw, index: number) => {
+    const dateLabel = savedMailDateLabel(str(message.date), timeZone);
+    return (
+      <li
+        key={str(message.id) || index}
+        className="relative min-w-0 border-l border-accent/25 pl-4"
+      >
+        <span
+          aria-hidden="true"
+          className="absolute top-1.5 -left-1 size-2 rounded-full bg-accent/60"
+        />
+        <div className="mb-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+          <p className="min-w-0 break-words text-xs font-semibold text-strong [overflow-wrap:anywhere]">
+            {str(message.sender) || 'Unknown sender'}
+          </p>
+          {dateLabel ? <span className="text-[11px] text-muted">{dateLabel}</span> : null}
+        </div>
+        <TextPreview text={str(message.excerpt)} />
+      </li>
+    );
+  };
   return (
     <CardShell
       icon={Mail}
@@ -1495,14 +1895,30 @@ function StatusCard({ data }: { data: Raw }) {
   );
 }
 
-function ReminderCard({ data }: { data: Raw }) {
+const reminderInstant = z.iso.datetime({ offset: true }).regex(/T\d{2}:\d{2}:\d{2}/);
+
+function reminderNextRunLabel(value: string, timeZone: string): string {
+  if (!timeZone || !reminderInstant.safeParse(value).success || !Number.isFinite(Date.parse(value)))
+    return 'Time unavailable';
+  try {
+    return shortDate(value, timeZone, true);
+  } catch (error) {
+    if (error instanceof RangeError) return 'Time unavailable';
+    throw error;
+  }
+}
+
+function ReminderCard({ data, timeZone }: { data: Raw; timeZone: string }) {
+  const nextFires = str(data.nextFires);
   return (
     <CardShell icon={Bell} label="Reminder">
       <p className="text-sm font-medium text-strong">{str(data.title)}</p>
       <div className="mt-1.5">
         <DetailRows
           items={[
-            ...(str(data.nextFires) ? [{ label: 'Next', value: str(data.nextFires) }] : []),
+            ...(nextFires
+              ? [{ label: 'Next', value: reminderNextRunLabel(nextFires, timeZone) }]
+              : []),
             ...(str(data.schedule) ? [{ label: 'Schedule', value: str(data.schedule) }] : []),
           ]}
         />
@@ -1516,6 +1932,7 @@ function DriveResultsCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   const renderFile = (file: Raw, index: number) => {
     const url = cardHref(file.url);
     const name = str(file.name) || 'Untitled file';
+    const modifiedAt = driveModifiedTimeLabel(str(file.modifiedTime), timeZone);
     return (
       <li key={str(file.id) || index} className="flex min-w-0 items-baseline gap-2 text-sm">
         {url ? (
@@ -1530,11 +1947,7 @@ function DriveResultsCard({ data, timeZone }: { data: Raw; timeZone: string }) {
         ) : (
           <span className="min-w-0 truncate font-medium text-strong">{name}</span>
         )}
-        {str(file.modifiedTime) ? (
-          <span className="shrink-0 text-xs text-muted">
-            {shortDate(str(file.modifiedTime), timeZone)}
-          </span>
-        ) : null}
+        {modifiedAt ? <span className="shrink-0 text-xs text-muted">{modifiedAt}</span> : null}
       </li>
     );
   };
@@ -1549,6 +1962,18 @@ function DriveResultsCard({ data, timeZone }: { data: Raw; timeZone: string }) {
       </CardOverflow>
     </CardShell>
   );
+}
+
+function driveModifiedTimeLabel(value: string, timeZone: string): string | undefined {
+  // Drive and Reminder wire timestamps both describe offset-bearing instants.
+  if (!timeZone || !reminderInstant.safeParse(value).success || !Number.isFinite(Date.parse(value)))
+    return undefined;
+  try {
+    return shortDate(value, timeZone, true);
+  } catch (error) {
+    if (error instanceof RangeError) return undefined;
+    throw error;
+  }
 }
 
 function DocumentResultsCard({ data }: { data: Raw }) {
@@ -1842,6 +2267,7 @@ function GeneratedCard({
   const version = num(spec?.version);
   const facts = new Map(recs(spec?.facts).map((item) => [str(item.id), item]));
   const revision = str(data.revisionId) || str(data.updatedAt);
+  const updatedAtLabel = ownerCardTimeLabel(str(data.updatedAt), timeZone);
   const sensitiveFact = (item: Raw | undefined) =>
     !!item &&
     isSensitiveCardFact({
@@ -1980,29 +2406,11 @@ function GeneratedCard({
     );
   };
 
-  const shownDateValue = (id: unknown): ReactNode => {
+  const shownDateValue = (id: unknown, className?: string): ReactNode => {
     const item = fact(id);
     const raw = value(id);
-    if (
-      sensitiveFact(item) ||
-      !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(raw) ||
-      !Number.isFinite(Date.parse(raw))
-    )
-      return shownValue(id);
-    let display: string;
-    try {
-      display = new Intl.DateTimeFormat('en-US', {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-        timeZoneName: 'short',
-        timeZone,
-      }).format(new Date(raw));
-    } catch {
-      return shownValue(id);
-    }
+    const display = !sensitiveFact(item) && ownerCardTimeLabel(raw, timeZone);
+    if (!display) return shownValue(id, className);
     return (
       <time dateTime={raw} title={raw}>
         {publicText(display)}
@@ -2162,7 +2570,7 @@ function GeneratedCard({
                 </span>
                 <p className="text-xs font-medium text-muted">{publicText(item.label) || 'Step'}</p>
                 <p className="mt-0.5 break-words text-sm font-medium text-strong [overflow-wrap:anywhere]">
-                  {shownValue(item.id, 'text-sm font-medium')}
+                  {shownDateValue(item.id, 'text-sm font-medium')}
                 </p>
               </li>
             );
@@ -2379,13 +2787,7 @@ function GeneratedCard({
     if (type === 'countdown') {
       const privateDate =
         sensitiveFact(fact(block.dateFact)) && !revealed.has(revealKey(block.dateFact));
-      const dateText = value(block.dateFact);
-      // Keep the actual date visible; avoid hydration drift from Date.now() or
-      // inventing a timezone for a date-only/ambiguous source value.
-      const known =
-        !privateDate &&
-        /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(dateText) &&
-        Number.isFinite(Date.parse(dateText));
+      const instant = privateDate ? undefined : savedCardInstant(value(block.dateFact));
       return (
         <div key={blockKey} className="grid gap-1 border-l-2 border-accent/50 pl-3">
           {block.labelFact ? (
@@ -2393,11 +2795,11 @@ function GeneratedCard({
           ) : null}
           <p className="text-sm font-semibold text-strong">{shownDateValue(block.dateFact)}</p>
           <p className="text-xs text-muted">
-            {known && now !== null
-              ? `${Date.parse(dateText) >= now ? 'In ' : ''}${Math.ceil(Math.abs(Date.parse(dateText) - now) / 60_000).toLocaleString()} minutes${Date.parse(dateText) < now ? ' ago' : ''}`
-              : known
-                ? `Scheduled ${shortDate(dateText, timeZone)}`
-                : 'Countdown unknown'}
+            {instant === undefined
+              ? 'Countdown unknown'
+              : now === null
+                ? 'Scheduled'
+                : `${instant >= now ? 'In ' : ''}${Math.ceil(Math.abs(instant - now) / 60_000).toLocaleString()} minutes${instant < now ? ' ago' : ''}`}
           </p>
         </div>
       );
@@ -2632,7 +3034,7 @@ function GeneratedCard({
           </div>
         </header>
 
-        {str(data.updatedAt) ||
+        {updatedAtLabel ||
         data.stale === true ||
         (!onRefresh && refreshing) ||
         (!refreshing && data.refreshState === 'failed') ? (
@@ -2641,9 +3043,7 @@ function GeneratedCard({
             role="status"
             aria-live="polite"
           >
-            {str(data.updatedAt) ? (
-              <span>Updated {shortDate(str(data.updatedAt), timeZone)}</span>
-            ) : null}
+            {updatedAtLabel ? <span>Updated {updatedAtLabel}</span> : null}
             {refreshing && !onRefresh ? (
               <span className="inline-flex items-center gap-1 text-accent">
                 <RotateCw className="size-3 motion-safe:animate-spin" aria-hidden="true" />
@@ -2798,6 +3198,7 @@ function ResponseCardView({
   data,
   timeZone,
   conversationId,
+  messageId,
   formSessionScope,
   formDraft,
   formError,
@@ -2811,6 +3212,7 @@ function ResponseCardView({
   data: Raw;
   timeZone: string;
   conversationId?: string;
+  messageId?: string;
   formSessionScope?: string;
   formDraft?: CardFormDraft | null;
   formError?: string | null;
@@ -2832,11 +3234,17 @@ function ResponseCardView({
     case 'briefing':
       return data.presentation === 'calendar-agenda' ? (
         <CalendarAgendaCard
+          timeZone={timeZone}
           key={JSON.stringify([formSessionScope, conversationId, data])}
           data={data}
         />
       ) : (
-        <BriefingCard data={data} />
+        <BriefingCard
+          data={data}
+          timeZone={timeZone}
+          conversationId={conversationId}
+          messageId={messageId}
+        />
       );
     case 'route':
       return (
@@ -2847,7 +3255,7 @@ function ResponseCardView({
     case 'scoreboard':
       return (
         <CardShell icon={Trophy} label={str(data.title) || 'Scores'}>
-          <ScoreboardCard data={data} />
+          <ScoreboardCard data={data} timeZone={timeZone} />
         </CardShell>
       );
     case 'calendar-event':
@@ -2867,7 +3275,7 @@ function ResponseCardView({
     case 'status':
       return <StatusCard data={data} />;
     case 'reminder':
-      return <ReminderCard data={data} />;
+      return <ReminderCard data={data} timeZone={timeZone} />;
     case 'drive-results':
       return <DriveResultsCard data={data} timeZone={timeZone} />;
     case 'document-results':
@@ -2876,8 +3284,44 @@ function ResponseCardView({
       return <KnowledgeGraphCard data={data} />;
     case 'calendar-conflicts':
       return <CalendarConflictsCard data={data} timeZone={timeZone} />;
-    case 'proactive-alert':
-      return <ProactiveAlertCard data={data} timeZone={timeZone} />;
+    case 'proactive-alert': {
+      const alert = (
+        <ProactiveAlertCard
+          data={data}
+          timeZone={timeZone}
+          conversationId={conversationId}
+          messageId={messageId}
+        />
+      );
+      const id = str(data.id);
+      if (conversationId && messageId && rec(data.commitmentAction)) {
+        return (
+          <>
+            {alert}
+            <CommitmentCardAction
+              key={JSON.stringify([conversationId, messageId, id])}
+              conversationId={conversationId}
+              messageId={messageId}
+              cardId={id}
+              timeZone={timeZone}
+            />
+          </>
+        );
+      }
+      return conversationId && messageId && id.startsWith('delivery-today:gmail:') ? (
+        <DeliveryNotice
+          key={JSON.stringify([conversationId, messageId, id])}
+          conversationId={conversationId}
+          messageId={messageId}
+          cardId={id}
+          title={str(data.title)}
+        >
+          {alert}
+        </DeliveryNotice>
+      ) : (
+        alert
+      );
+    }
     case 'generated-card':
       return (
         <GeneratedCard
@@ -3106,6 +3550,16 @@ function validBriefingSection(value: unknown): boolean {
   if (section.type === 'agenda') return rows(section.items, (item) => validAgendaItem(item, true));
   if (section.type === 'weather')
     return hasText(section.temperature) || hasText(section.condition) || hasText(section.range);
+  if (section.type === 'news')
+    return (
+      Array.isArray(section.items) &&
+      section.items.length > 0 &&
+      section.items.length <= 5 &&
+      section.items.every((value) => {
+        const item = rec(value);
+        return !!item && hasText(item.title) && hasText(item.detail);
+      })
+    );
   if (['attention', 'mail', 'upcoming', 'goals', 'watches'].includes(str(section.type)))
     return rows(section.items, validBriefingItem);
   // Unknown section variants use the text-list fallback today, but cannot be
@@ -3143,19 +3597,13 @@ function validEvent(value: unknown): boolean {
 function validEmailResult(value: unknown): boolean {
   const message = rec(value);
   return (
-    !!message &&
-    (hasText(message.sender) || hasText(message.subject) || hasText(message.snippet)) &&
-    (!hasText(message.date) || validDateText(message.date))
+    !!message && (hasText(message.sender) || hasText(message.subject) || hasText(message.snippet))
   );
 }
 
 function validEmailThreadMessage(value: unknown): boolean {
   const message = rec(value);
-  return (
-    !!message &&
-    (hasText(message.sender) || hasText(message.excerpt)) &&
-    (!hasText(message.date) || validDateText(message.date))
-  );
+  return !!message && (hasText(message.sender) || hasText(message.excerpt));
 }
 
 function validSheetRow(value: unknown): boolean {
@@ -3175,11 +3623,7 @@ function validSearchResult(value: unknown): boolean {
 
 function validDriveFile(value: unknown): boolean {
   const file = rec(value);
-  return (
-    !!file &&
-    (hasText(file.name) || hasText(file.url)) &&
-    (!hasText(file.modifiedTime) || validDateText(file.modifiedTime))
-  );
+  return !!file && (hasText(file.name) || hasText(file.url));
 }
 
 function validDocumentPassage(value: unknown): boolean {
@@ -3489,6 +3933,7 @@ export function ResponseCards({
   cards,
   timeZone,
   conversationId,
+  messageId,
   formSessionScope,
   formDraft,
   formError,
@@ -3502,6 +3947,7 @@ export function ResponseCards({
   cards: Raw[];
   timeZone: string;
   conversationId?: string;
+  messageId?: string;
   formSessionScope?: string;
   formDraft?: CardFormDraft | null;
   formError?: string | null;
@@ -3546,6 +3992,7 @@ export function ResponseCards({
           data={card}
           timeZone={timeZone}
           conversationId={conversationId}
+          messageId={messageId}
           formSessionScope={formSessionScope}
           formDraft={formDraft}
           formError={formError}
@@ -3569,6 +4016,7 @@ export function ResponseCards({
                 data={card}
                 timeZone={timeZone}
                 conversationId={conversationId}
+                messageId={messageId}
                 formSessionScope={formSessionScope}
                 formDraft={formDraft}
                 formError={formError}

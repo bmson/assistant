@@ -1,3 +1,4 @@
+import { householdCalendarProtectionEnabled } from '@assistant/config/google-calendar';
 import { appendSignature, loadVoiceContext, rewriteInVoice } from '@assistant/core';
 import type {
   ApplicationConfirmationRepository,
@@ -28,13 +29,14 @@ import { sweepEmailAttachmentCustodyCleanup } from './email-attachment-cleanup.j
 import { cardFromEmail } from './email-cards.js';
 import { deliverEmailFinal } from './email-channel.js';
 import {
+  checkCurrentInvitationResponse,
   type EmailSyncDeps,
   MailboxSyncCoordinator,
   renewWatch,
   syncMailboxWithDistributedLock,
 } from './email-sync.js';
 import { googleMeta } from './meta.js';
-import { emailObserverWorkerEnabled, gmailSyncEnabled } from './runtime.js';
+import { emailIngestForwarded, emailObserverWorkerEnabled, gmailSyncEnabled } from './runtime.js';
 
 /** Mail state and the owner's voice, from the persistence bundle of either driver. */
 function emailPersistence(persistence: ExecutionPersistence) {
@@ -282,6 +284,7 @@ export const googleModule = defineModule<GoogleClient>({
           botEmail: config.ASSISTANT_EMAIL,
           ownerEmail: config.OWNER_EMAIL,
           googleAvailable: client.configured(),
+          verifiedOwnedOnly: householdCalendarProtectionEnabled(config),
           phoneCalendars: (agentId) => readPhoneCalendars(persistence.toolExecution, agentId),
           personalAccount,
           creationExecution: persistence.toolExecution,
@@ -297,10 +300,14 @@ export const googleModule = defineModule<GoogleClient>({
     const prepareOutbound = async (
       text: string,
       register: 'email_casual' | 'email_professional',
+      options?: { omitSignature: boolean },
     ) => {
       const voice = await loadVoiceContext(persistence.voiceContext ?? db, router, register, text);
       const result = await rewriteInVoice(router, { draft: text, register, context: voice });
-      return { text: appendSignature(result.text, voice.signature), flagged: result.flagged };
+      return {
+        text: options?.omitSignature ? result.text : appendSignature(result.text, voice.signature),
+        flagged: result.flagged,
+      };
     };
 
     registerGmailTools(registry, {
@@ -310,12 +317,16 @@ export const googleModule = defineModule<GoogleClient>({
       botName: config.ASSISTANT_NAME,
       workspace,
       prepareOutbound,
+      invitationRsvpEnabled: () => gmailSyncEnabled(config) && !emailIngestForwarded(config),
+      invitationResponse: (input) =>
+        checkCurrentInvitationResponse({ config, persistence, googleClient: client }, input),
     });
     if (!personalAccount)
       registerCalendarTools(registry, {
         client,
         botEmail: config.ASSISTANT_EMAIL,
         ownerEmail: config.OWNER_EMAIL,
+        verifiedOwnedOnly: householdCalendarProtectionEnabled(config),
         phoneCalendars: (agentId) => readPhoneCalendars(persistence.toolExecution, agentId),
       });
     registerDocsTools(registry, {

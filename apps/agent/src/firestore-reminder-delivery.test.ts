@@ -1,9 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { getChatConversationView } from '@assistant/application/chat';
 import { loadConfig } from '@assistant/config';
 import { type ExecutorDeps, executeTask, runDueSchedules } from '@assistant/core';
 import type { Db } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
+  FirestoreApplicationChatPersistence,
   FirestoreReminderRepository,
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
@@ -12,7 +16,10 @@ import { notificationLeg } from '@assistant/persistence';
 import { ToolRegistry } from '@assistant/tools/registry';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InstallationStore } from '../../../packages/firestore/src/store.js';
+import { decodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import { notifyOwnerByPush } from '../../../packages/modules/src/push/channel.js';
+import { capturePush, replayAmbientSleepAdmission } from './capture-push.fixture.js';
 
 const TIMEZONE = 'America/Los_Angeles';
 const CHAT_ID = randomUUID();
@@ -147,9 +154,41 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         created,
         CHAT_ID,
       );
-      const [taskId] = await fire(new Date('2026-09-23T16:16:00.000Z'));
+      const firedAt = new Date('2026-09-23T16:16:00.000Z');
+      const [taskId] = await fire(firedAt);
       if (!taskId) throw new Error('reminder did not fire');
 
+      const pushes: string[] = [];
+      notifyOwner.mockImplementationOnce(async (input) => {
+        const target = input.savedMessageTarget;
+        if (!target) throw new Error('Missing exact reminder target');
+        const [row, schedule, receipts] = await Promise.all([
+          store.doc('messages', target.messageId).get(),
+          store.doc('schedules', reminderId).get(),
+          store.collection('reminderDeliveries').where('taskId', '==', taskId).get(),
+        ]);
+        expect(row.data()).toMatchObject({ conversationId: CHAT_ID, taskId });
+        expect(schedule.get('taskTemplate.reminderDeliveredAt')).toEqual(expect.any(String));
+        expect(receipts.docs.map((doc) => doc.get('messageId'))).toEqual([target.messageId]);
+        if (!deps.persistence) throw new Error('Missing reminder persistence');
+        return notifyOwnerByPush(
+          {
+            apns: capturePush(pushes),
+            owner: async () => ({ id: agentId, name: 'Synthetic owner' }),
+            devices: {
+              listActive: async () => [{ token: 'synthetic-device', environment: 'sandbox' }],
+              invalidate: async () => {},
+            },
+            notificationOutbox: deps.persistence.notificationOutbox,
+            admitAmbientSleepWindow: replayAmbientSleepAdmission(
+              deps.persistence.nudgePolicy,
+              { id: agentId, timezone: TIMEZONE },
+              () => firedAt,
+            ),
+          },
+          input,
+        );
+      });
       expect(await executeTask(deps, taskId)).toEqual({
         outcome: 'done',
         detail: 'reminder: delivered and pinged',
@@ -163,6 +202,35 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         text: 'Pick up the package',
       });
       expect(JSON.stringify(delivered[0]?.parts)).toContain(`reminder-fired:${taskId}`);
+      const [payload] = pushes;
+      if (!payload || pushes.length !== 1) throw new Error('Expected one reminder push');
+      const { savedMessageTarget: target } = notifyOwner.mock.calls[0]?.[0] ?? {};
+      if (!target) throw new Error('Missing exact reminder target');
+      expect(JSON.parse(payload)).toMatchObject({
+        aps: { category: 'ASSISTANT_UPDATE' },
+        route: 'chat',
+        agentId: target.agentId,
+        conversationId: target.conversationId,
+        messageId: target.messageId,
+        messageKind: 'reminder',
+      });
+      const chat = new FirestoreApplicationChatPersistence(store, agentId);
+      const opened = await getChatConversationView(chat, CHAT_ID, { savedMessageTarget: target });
+      expect(opened?.notificationMessageId).toBe(target.messageId);
+      expect(opened?.messages[0]?.id).toBe(target.messageId);
+      const evidenceDirectory = process.env.ASSISTANT_REMINDER_OPEN_EVIDENCE;
+      if (evidenceDirectory) {
+        writeFileSync(join(evidenceDirectory, 'reminder.apns'), payload);
+        writeFileSync(
+          join(evidenceDirectory, 'reminder-saved.json'),
+          JSON.stringify({
+            target,
+            owner: decodeRecord((await store.doc('agents', agentId).get()).data()),
+            conversation: opened?.conversation,
+            message: decodeRecord(delivered[0]),
+          }),
+        );
+      }
       const schedule = (await store.doc('schedules', reminderId).get()).data();
       expect(schedule?.taskTemplate?.reminderDeliveredAt).toEqual(expect.any(String));
       expect(schedule?.enabled).toBe(false);
@@ -171,6 +239,12 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         conversationId: CHAT_ID,
         text: 'Pick up the package',
         urgency: 'ambient',
+        savedMessageTarget: {
+          kind: 'reminder',
+          agentId,
+          conversationId: CHAT_ID,
+          messageId: delivered[0]?.id,
+        },
       });
       expect((await store.doc('tasks', taskId).get()).get('status')).toBe('done');
       expect(await executeTask(deps, taskId)).toEqual({ outcome: 'not_claimable' });

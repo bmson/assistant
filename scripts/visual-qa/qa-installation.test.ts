@@ -158,29 +158,40 @@ it.each(['host=localhost', 'port=5432', 'options=fixture'])(
   },
 );
 
-it('blocks even a same-origin redirect before a browser can follow the chain', async () => {
-  const base = 'http://127.0.0.1:3107';
-  const registerRoute =
-    vi.fn<(pattern: string, handler: (route: Route) => Promise<void>) => void>();
-  await restrictQaBrowserContext(
-    { route: registerRoute, routeWebSocket: vi.fn() } as unknown as BrowserContext,
-    base,
-  );
-  const handler = registerRoute.mock.calls[0][1];
-  const response = {
-    status: () => 302,
-    headers: () => ({ location: '/second-hop' }),
-    dispose: vi.fn(),
-  };
-  const route = {
-    request: () => ({ url: () => `${base}/first-hop`, method: () => 'GET' }),
-    fetch: vi.fn(async () => response),
-    abort: vi.fn(),
-    fulfill: vi.fn(),
-  };
-  await handler(route as unknown as Route);
-  expect(route.fetch).toHaveBeenCalledWith({ maxRedirects: 0 });
-  expect(route.abort).toHaveBeenCalledOnce();
-  expect(route.fulfill).not.toHaveBeenCalled();
-  expect(response.dispose).toHaveBeenCalledOnce();
-});
+it.each([
+  ['GET', false, true],
+  ['POST', false, false],
+  ['POST', true, true],
+  ['PATCH', true, false],
+] as const)(
+  'contains %s on a form page with form submission enabled=%s',
+  async (method, enabled, shouldFetch) => {
+    const base = 'http://127.0.0.1:3107';
+    const registerRoute =
+      vi.fn<(pattern: string, handler: (route: Route) => Promise<void>) => void>();
+    await restrictQaBrowserContext(
+      { route: registerRoute, routeWebSocket: vi.fn() } as unknown as BrowserContext,
+      base,
+      () => true,
+      enabled ? new Set([`${base}/first-hop`]) : undefined,
+    );
+    const handler = registerRoute.mock.calls[0][1];
+    const response = {
+      status: () => 302,
+      headers: () => ({ location: '/second-hop' }),
+      dispose: vi.fn(),
+    };
+    const route = {
+      request: () => ({ url: () => `${base}/first-hop`, method: () => method }),
+      fetch: vi.fn(async () => response),
+      abort: vi.fn(),
+      fulfill: vi.fn(),
+    };
+    await handler(route as unknown as Route);
+    if (shouldFetch) expect(route.fetch).toHaveBeenCalledWith({ maxRedirects: 0 });
+    else expect(route.fetch).not.toHaveBeenCalled();
+    expect(route.abort).toHaveBeenCalledOnce();
+    expect(route.fulfill).not.toHaveBeenCalled();
+    expect(response.dispose).toHaveBeenCalledTimes(shouldFetch ? 1 : 0);
+  },
+);

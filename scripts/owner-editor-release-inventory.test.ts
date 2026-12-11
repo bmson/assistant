@@ -32,6 +32,9 @@ import { registerImageResolution } from './owner-release-image-resolution.js';
 const manifest = readFileSync(
   new URL('./fixtures/owner-editor-release-indexes.json', import.meta.url),
 );
+const releaseManifest = readFileSync(
+  new URL('../infra/gcp/firestore/firestore.indexes.json', import.meta.url),
+);
 const now = Date.parse('2026-10-26T17:00:00Z');
 const db = {
   name: DATABASE,
@@ -233,6 +236,32 @@ describe('prerequisites pre-auth source and configuration binding', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  it('routes archived observation only through the bound read-only job', () => {
+    const workflow = readFileSync(
+      new URL('../.github/workflows/owner-editor-release-inventory.yml', import.meta.url),
+      'utf8',
+    );
+    const archive = workflow.split('  archived-runtime:\n')[1]?.split('  recovery-pair:\n')[0];
+    if (!archive) throw new Error('archived-runtime job missing');
+    expect(archive).toContain("inputs.observation_mode == 'archived-runtime'");
+    expect(archive).toContain("github.ref == 'refs/heads/main' && github.run_attempt == 1");
+    expect(archive).toContain('OWNER_ARCHIVED_RUNTIME_INTAKE: hosted');
+    expect(archive).toContain('vars.OWNER_ARCHIVED_RUNTIME_GENERATION');
+    expect(archive).toContain('vars.OWNER_ARCHIVED_RUNTIME_OBJECT_SHA256');
+    expect(archive.indexOf('--verify-archived-source')).toBeLessThan(
+      archive.indexOf('google-github-actions/auth@'),
+    );
+    expect(archive.indexOf('sha256sum --check --status')).toBeLessThan(
+      archive.indexOf('google-github-actions/auth@'),
+    );
+    expect(archive.indexOf('--observe-archived-runtime')).toBeGreaterThan(
+      archive.indexOf('google-github-actions/auth@'),
+    );
+    expect(archive.match(/^\s+path: .+$/gm)?.map((line) => line.trim())).toEqual([
+      'path: owner-archived-runtime-observation.json',
+    ]);
+  });
+
   it('binds only the prerequisites job before normal-success auth and preserves recovery', () => {
     const workflow = readFileSync(
       new URL('../.github/workflows/owner-editor-release-inventory.yml', import.meta.url),
@@ -242,7 +271,7 @@ describe('prerequisites pre-auth source and configuration binding', () => {
     expect(fingerprint(recovery)).toBe(
       '3777df478f8a3c56fbf4bde98aace57a44d1406a3d678c19a7714ca9080e9dea',
     );
-    const observe = workflow.split('  observe:\n')[1]?.split('  recovery-pair:\n')[0];
+    const observe = workflow.split('  observe:\n')[1]?.split('  archived-runtime:\n')[0];
     if (!observe) throw new Error('observe job missing');
     for (const input of [
       'source_sha',
@@ -460,6 +489,51 @@ describe('protected read-only release inventory', () => {
   it('pins manifest bytes and rejects pre-auth source drift', () => {
     expect(verifyManifest(manifest).groups).toContain('ownerEditorOperations');
     expect(() => verifyManifest(Buffer.concat([manifest, Buffer.from(' ')]))).toThrow();
+    expect(verifyManifest(releaseManifest, 'release-candidate').groups).toContain(
+      'ownerEditorOperations',
+    );
+    expect(() => verifyManifest(releaseManifest)).toThrow('manifest mismatch');
+    expect(() => verifyManifest(manifest, 'release-candidate')).toThrow('manifest mismatch');
+  });
+  it.each([
+    ['current source manifest', releaseManifest, 'credential_file'],
+    [
+      'mutated candidate manifest',
+      Buffer.concat([releaseManifest, Buffer.from(' ')]),
+      'source_manifest',
+    ],
+    ['historical observer manifest', manifest, 'source_manifest'],
+  ] as const)('runs the protected release preflight CLI against %s', (_name, bytes, stage) => {
+    const dir = mkdtempSync(join(tmpdir(), 'release-index-preflight-'));
+    try {
+      mkdirSync(join(dir, 'infra/gcp/firestore'), { recursive: true });
+      mkdirSync(join(dir, 'apps/web/lib'), { recursive: true });
+      writeFileSync(join(dir, 'infra/gcp/firestore/firestore.indexes.json'), bytes);
+      writeFileSync(join(dir, 'apps/web/lib/owner-editor-runtime.ts'), '');
+      writeFileSync(
+        join(dir, 'infra/gcp/release-contracts.json'),
+        readFileSync(new URL('../infra/gcp/release-contracts.json', import.meta.url)),
+      );
+      const result = spawnSync(
+        process.execPath,
+        [
+          fileURLToPath(new URL('../node_modules/tsx/dist/cli.mjs', import.meta.url)),
+          fileURLToPath(new URL('./owner-editor-release-inventory.ts', import.meta.url)),
+          '--release-preflight',
+        ],
+        {
+          cwd: dir,
+          env: { ...env, RELEASE_SHA: 'b'.repeat(40), GITHUB_WORKSPACE: dir },
+          encoding: 'utf8',
+          timeout: 5_000,
+        },
+      );
+      expect(result.status).toBe(1);
+      expect(JSON.parse(result.stderr)).toMatchObject({ stage, mutationAuthorized: false });
+      expect(existsSync(join(dir, 'owner-editor-release-inventory.json'))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
   it.each([
     `http://firestore.googleapis.com/v1/${DATABASE}`,

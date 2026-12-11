@@ -128,15 +128,70 @@ async function clickRefreshEstimate(whileDigestPending?: () => void) {
     digest.mockRestore();
   }
 }
-async function mount(api: EstimatedCostTransport) {
+async function mount(api: EstimatedCostTransport, timeZone = 'America/Los_Angeles') {
   await act(async () =>
     root.render(
-      <InlineEstimatedCostRequest part={quote()} formSessionScope={session} transport={api} />,
+      <InlineEstimatedCostRequest
+        part={quote()}
+        formSessionScope={session}
+        transport={api}
+        timeZone={timeZone}
+      />,
     ),
   );
 }
 
 describe('mounted request-scoped estimated spending approval', () => {
+  it('shows the owner midnight and both offsets of the repeated hour', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-01T08:00:00Z'));
+    const api = transport();
+    const saved = { ...quote(), expiresAt: '2026-11-26T08:15:00Z' };
+    vi.mocked(api.read).mockResolvedValue({
+      ok: true,
+      request: { status: 'pending', operationId: saved.operationId, quote: saved },
+      tracking: tracking({ observedAt: '2026-11-26T07:45:00Z' }),
+    });
+    await mount(api);
+    expect(container.textContent).toContain('Nov 26, 2026, 12:15 AM GMT-8');
+    expect(container.textContent).toContain('Budget last checked Nov 25, 2026, 11:45 PM GMT-8');
+    vi.mocked(api.read).mockResolvedValue({
+      ok: true,
+      request: {
+        status: 'approved',
+        operationId: saved.operationId,
+        quote: saved,
+        grantExpiresAt: '2026-11-01T01:30:00-08:00',
+      },
+      tracking: tracking({ observedAt: '2026-11-01T08:30:00Z' }),
+    });
+    await click('Check request');
+    expect(container.textContent).toContain('Available until Nov 1, 2026, 1:30 AM GMT-8');
+    expect(container.textContent).toContain('Budget last checked Nov 1, 2026, 1:30 AM GMT-7');
+    expect(container.textContent).toContain('UTC periods');
+    expect(api.decide).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Not/A_TimeZone', '2026-11-26T07:45:00Z'],
+    ['', '2026-11-26T07:45:00Z'],
+    ['America/Los_Angeles', '2026-11-26T07:45:00'],
+  ])(
+    'leaves the budget clock unavailable with zone %s and timestamp %s',
+    async (zone, observedAt) => {
+      const api = transport();
+      vi.mocked(api.read).mockResolvedValue({
+        ok: true,
+        request: { status: 'pending', operationId: 'request-a', quote: quote() },
+        tracking: tracking({ observedAt }),
+      });
+      await mount(api, zone);
+      expect(container.textContent).toContain('Budget check time unavailable');
+      expect(container.textContent).toContain('UTC periods');
+      expect(container.textContent).not.toContain('Budget last checked');
+    },
+  );
+
   it('reads current totals when another turn settles without refreshing or deciding the quote', async () => {
     const api = transport();
     const original = quote();

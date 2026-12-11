@@ -6,6 +6,11 @@ import {
   createPostgresSkillLibraryRepository,
   suggestions,
 } from '@assistant/db';
+import {
+  hasEveningCommitmentCheck,
+  sensitiveDisclosure,
+  sensitiveReadResult,
+} from '@assistant/persistence';
 import type { ModelMessage } from 'ai';
 import { and, eq } from 'drizzle-orm';
 import { hashCallbackToken } from '../../browse.js';
@@ -35,7 +40,10 @@ import type { StepCallOutcome } from '../../model-router/router.js';
 import { withSpan } from '../../otel.js';
 import { approvalHeadline, approvalPrompt } from '../../owner-text.js';
 import { isSituationRequest } from '../../situations-schema.js';
-import { acceptedKnownSenderReplyIntent } from '../accepted-suggestion-intent.js';
+import {
+  acceptedBirthdayGiftPlanKey,
+  acceptedKnownSenderReplyIntent,
+} from '../accepted-suggestion-intent.js';
 import { buildPublicActivityQuery } from '../active-read-intent.js';
 import { deliveredChannels, markApprovalsNotified } from '../approvals.js';
 import {
@@ -47,7 +55,19 @@ import {
   requestedConditionalArtifactIntent,
 } from '../artifact-intent.js';
 import { remainingBirthdaySaves, requestedBirthdaySaves } from '../birthday-import.js';
+import {
+  bookingDisclosureForRead,
+  bookingEvidence,
+  bookingModelWindow,
+  requiresBookingProjection,
+} from '../booking-disclosure.js';
 import { calendarAgendaSummary } from '../calendar-agenda.js';
+import {
+  calendarDisclosureEvidence,
+  calendarDisclosureForRead,
+  calendarDisclosureWindow,
+  isCalendarDisclosureTool,
+} from '../calendar-disclosure.js';
 import { requestedCardIntent } from '../card-intent.js';
 import { taskBoundCorrectionReadRequest } from '../checklist-correction-resume.js';
 import {
@@ -64,6 +84,13 @@ import {
   compoundTripThreadReadInputs,
   MAX_COMPOUND_TRIP_TOOL_CALLS,
 } from '../compound-trip-read.js';
+import {
+  contactAliasChatTool,
+  contactAliasReply,
+  parseContactAliasRead,
+  parseContactDetailsRead,
+  parseContactEdit,
+} from '../contact-alias-chat.js';
 import {
   CONVERSATION_REASONING_DIRECTIVE,
   explicitlyDisallowsTools,
@@ -127,11 +154,18 @@ import {
   renewTaskLease,
   sleepTask,
 } from '../machine.js';
+import { isMemoryForgetRequest, memoryForgetReply, parseMemoryForget } from '../memory-forget.js';
 import {
   type MemoryReadSelection,
   memoryContextAnchorRefs,
   selectMemoryReadAnswer,
 } from '../memory-read-answer.js';
+import {
+  occasionCorrectionReply,
+  occasionMutationTool,
+  parseOccasionCorrection,
+  parseOccasionDeletion,
+} from '../occasion-correction.js';
 import {
   explicitlyOptsOutOfRecall,
   isConversationLocalContext,
@@ -153,6 +187,7 @@ import {
   type PersonalReadRequest,
   type ReadToolEvidence,
   readIntentText,
+  resolveSelectedHoliday,
 } from '../read-intent.js';
 import {
   bindReminderEventDependency,
@@ -177,6 +212,7 @@ import {
   withMissingFutureWatchNotice,
 } from '../response-contract.js';
 import { isMemoryWriteRequest, stepLimitResponse } from '../saved-work.js';
+import { sensitiveAnswerWindow } from '../sensitive-answer.js';
 import { groundWorkspaceWrite, writeGroundingCorpus } from '../write-grounding.js';
 import { refreshRequestChecklist } from './checklist.js';
 import {
@@ -193,9 +229,9 @@ import {
   stopForUnsavedGoalProgress,
 } from './finalize.js';
 import {
-  noticeParts,
   notifyAttention,
   notifyOwnerAndConversation,
+  postBudgetPauseNotice,
   postConversationNotice,
   recordGoalBlocked,
   taskBudgetPermissionRequest,
@@ -654,6 +690,8 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
               .limit(1)
           )[0] ?? null);
       acceptedReplyIntent = acceptedKnownSenderReplyIntent({ task, proposal });
+      const giftPlan = acceptedBirthdayGiftPlanKey({ task, proposal });
+      if (giftPlan) ctx.acceptedBirthdayGiftPlan = giftPlan;
     } catch (error) {
       // A failed lookup fails closed: the dispatcher receives no acceptance
       // scope and keeps the tainted external action blocked.
@@ -687,6 +725,28 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     isSelfContainedTextTransformation(ownerText, ownerIntent.externalText);
   const futureWatchIntent =
     directOwner && !restrictedChecklistResume ? detectFutureWatchIntent(ownerText) : null;
+  const ownerChatTool =
+    directOwner &&
+    !restrictedChecklistResume &&
+    ctx.directOwnerChatText &&
+    (contactAliasChatTool(ctx.directOwnerChatText) ??
+      (isMemoryForgetRequest(ctx.directOwnerChatText)
+        ? 'memory.forget'
+        : occasionMutationTool(ctx.directOwnerChatText)));
+  const groundedOwnerChatTool =
+    ownerChatTool === 'occasions.delete'
+      ? parseOccasionDeletion(ctx.directOwnerChatText ?? '')
+      : ownerChatTool === 'occasions.update'
+        ? parseOccasionCorrection(ctx.directOwnerChatText ?? '')
+        : ownerChatTool === 'contacts.update'
+          ? parseContactEdit(ctx.directOwnerChatText ?? '')
+          : ownerChatTool === 'contacts.aliases'
+            ? parseContactAliasRead(ctx.directOwnerChatText ?? '')
+            : ownerChatTool === 'contacts.details'
+              ? parseContactDetailsRead(ctx.directOwnerChatText ?? '')
+              : ownerChatTool === 'memory.forget'
+                ? parseMemoryForget(ctx.directOwnerChatText ?? '')
+                : undefined;
   const memoryWrite = directOwner && !restrictedChecklistResume && isMemoryWriteRequest(ownerText);
   const detectedLookups =
     directOwner && !restrictedChecklistResume
@@ -714,7 +774,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
           : [lookup],
   );
   const liveLookup = liveLookups.length > 0;
-  const lookupContext = { now: readReferenceAt, timeZone: requestTimeZone };
+  const lookupContext = { now: readReferenceAt, timeZone: requestTimeZone, locale: agent.locale };
   // "How long to get to my 3pm" reads the calendar as the first step of the
   // trip. The private-read router must not also claim it: its answer contract
   // checks every stated time against the calendar alone, and "leave by 2:40"
@@ -723,7 +783,9 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     (lookup) => lookup.destination === 'calendar' || lookup.airportIntent,
   );
   const birthdaySaves =
-    directOwner && !restrictedChecklistResume ? requestedBirthdaySaves(ownerWindow) : [];
+    directOwner && !restrictedChecklistResume && !ownerChatTool
+      ? requestedBirthdaySaves(ownerWindow)
+      : [];
   const situationRequest =
     !publicScope && directOwner && !restrictedChecklistResume && isSituationRequest(ownerText);
   const skillInventoryRequest =
@@ -772,6 +834,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     !isForwardedIngest(task) &&
     ownerIntent.authorizedScopes.includes('private_read') &&
     !situationRequest &&
+    !ownerChatTool &&
     !tripOwnsCalendar;
   let readRequest: PersonalReadRequest | null =
     !eligiblePrivateRead || publicOnly
@@ -781,7 +844,55 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
         : detectPersonalReadRequest(ownerWindow, {
             now: readReferenceAt,
             timeZone: requestTimeZone,
+            locale: agent.locale,
+            ...deps.personalReadSources,
           });
+  if (readRequest?.schoolRead && readRequest.sourceReads) {
+    const available = new Set(dispatcher.toolDefs(task.trust as Trust).map((tool) => tool.name));
+    readRequest = {
+      ...readRequest,
+      sourceReads: readRequest.sourceReads.map((child) =>
+        child.scopeIssue ||
+        (available.has(child.firstToolName) &&
+          (!child.requiresThreadRead || available.has('gmail.read_thread')))
+          ? child
+          : {
+              ...child,
+              scopeIssue:
+                child.explicitSource === 'calendar'
+                  ? 'The school calendar source is unavailable.'
+                  : 'The school mailbox is unavailable.',
+            },
+      ),
+    };
+  }
+  const disclosure =
+    directOwner && task.type === 'chat_turn'
+      ? bookingDisclosureForRead(ownerText, rc.resolvedReadIntent, readRequest)
+      : undefined;
+  const calendarDisclosure =
+    directOwner &&
+    task.type === 'chat_turn' &&
+    !disclosure &&
+    rc.resolvedReadIntent?.kind !== 'combined'
+      ? calendarDisclosureForRead(readRequest, ownerText)
+      : undefined;
+  const privacy =
+    directOwner && task.type === 'chat_turn' ? sensitiveDisclosure(ownerText) : undefined;
+  const lookupEvidence = <T extends ReadToolEvidence>(row: T): T =>
+    disclosure
+      ? bookingEvidence(row)
+      : calendarDisclosure && /^calendar\.|^tools\.read_result$/.test(row.toolName)
+        ? calendarDisclosureEvidence(row, calendarDisclosure)
+        : privacy
+          ? { ...row, result: sensitiveReadResult(row.toolName, row.result, privacy) }
+          : row;
+  const modelWindow = () => {
+    const window = publicModelWindow();
+    if (disclosure) return bookingModelWindow(window, ownerText);
+    const projected = privacy ? sensitiveAnswerWindow(window, privacy) : window;
+    return calendarDisclosure ? calendarDisclosureWindow(projected, calendarDisclosure) : projected;
+  };
   let assessmentStepReserve: 1 | 2 = EMAIL_REVIEW_DEFAULT_ASSESSMENT_RESERVE;
   if (readRequest?.emailReview) {
     const originalMaxSteps = task.maxSteps;
@@ -983,7 +1094,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
           readRows.push(compoundTripExtractionEvidence(compoundTripExtraction));
         const independentlyChecked = enforcePersonalReadResponse(
           readRequest,
-          readRows.map((row) => ({ ...row, result: row.result })),
+          readRows.map((row) => lookupEvidence({ ...row, result: row.result })),
         );
         const receipts = proofRows
           .filter(
@@ -1016,13 +1127,15 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       verifiedCompoundTripChecklist,
       ...(compoundTripExtraction ? { compoundTripExtraction } : {}),
     };
+    if (readRequest?.schoolRead || readRequest?.datedSourceRead)
+      return stageFinalResponse(deps, lease, state, rc.window, pending);
     // Empty model output and exhausted read budgets still use the same
     // deterministic primary agenda as the normal final-response path.
     if (!publicOnly && !restrictedChecklistResume && !requestedCardIntent(ownerText)) {
       const current = await evidence.taskEvidence({ agentId: task.agentId, taskId: task.id });
       const cards = responseCardsForFinal({
         ownerTimeZone: requestTimeZone,
-        evidence: current.map((row) => ({ ...row, fromCurrentTask: true })),
+        evidence: current.map((row) => lookupEvidence({ ...row, fromCurrentTask: true })),
         readRequest,
         requestText: ownerText,
       });
@@ -1042,6 +1155,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       ? stageModelFinalResponse(deps, lease, state, rc.window, pending, artifactIntent, readContext)
       : stageFinalResponse(deps, lease, state, rc.window, pending, {
           verifiedCompoundTripChecklist,
+          bookingReadContext: readContext,
         });
   };
   // A conceptual question was explicitly classified before the planner ran.
@@ -1051,6 +1165,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     !restrictedChecklistResume &&
     task.trust === 'owner' &&
     !situationRequest &&
+    !ownerChatTool &&
     isConceptualNoToolRequest(ownerText);
   // Route action requests to the reasoning model (see roleForTask): a goal
   // session, a mission, an email to triage, or a chat/SMS turn the planner
@@ -1062,6 +1177,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     restrictedChecklistResume ||
     readRequest ||
     memoryWrite ||
+    ownerChatTool ||
     liveLookup
       ? 'reason'
       : roleForTask(task, plan);
@@ -1131,6 +1247,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
   const fallbackRecallMode =
     recallMode === 'automatic' || recallMode === 'continuation' ? recallMode : undefined;
   if (
+    !disclosure &&
     fallbackRecallMode &&
     shouldRunFallbackRecall({
       mode: fallbackRecallMode,
@@ -1180,10 +1297,13 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
             ),
           graphEnabled: loadConfig().GRAPH_RAG_ENABLED,
         });
-        recallBlock = layered.block || undefined;
+        recallBlock = (privacy ? privacy.text(layered.block) : layered.block) || undefined;
         // Provenance for the chat UI affordance; checkpointed so it survives to
         // the (possibly resumed) final-response persist.
-        state.recall = layered.sources.length > 0 ? layered.sources : undefined;
+        const sources = layered.sources.filter(
+          (source) => !privacy || privacy.text(source.label) === source.label,
+        );
+        state.recall = sources.length > 0 ? sources : undefined;
         await recordRecallMetric(deps.persistence?.recallMetrics ?? db, {
           agentId: agent.id,
           taskId: task.id,
@@ -1721,10 +1841,12 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       liveLookup ||
       futureWatchIntent !== null ||
       birthdaySaves.length > 0
-        ? (await evidence.taskEvidence({ agentId: task.agentId, taskId: task.id })).map((row) => ({
-            ...row,
-            fromCurrentTask: true,
-          }))
+        ? (await evidence.taskEvidence({ agentId: task.agentId, taskId: task.id }))
+            .map((row) => ({
+              ...row,
+              fromCurrentTask: true,
+            }))
+            .map(lookupEvidence)
         : [];
     const correctionProjection = rc.checklistCorrection;
     const cancellationProjection = rc.checklistCancellation;
@@ -1760,6 +1882,8 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
             );
           })
         : allReadToolEvidence;
+    if (readRequest?.holidayLookup)
+      readRequest = resolveSelectedHoliday(readRequest, readToolEvidence);
     if (readRequest?.compoundTripDiscovery || readRequest?.upcomingFlightDiscovery) {
       if (
         !compoundTripExtractionAttempted &&
@@ -3104,12 +3228,23 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       buildSystemPrompt(
         { ...agent, timezone: requestTimeZone },
         {
-          ownerCard: !state.untrustedContext ? ownerCard : undefined,
-          recall: !state.untrustedContext ? recallBlock : undefined,
-          openLoops: !state.untrustedContext ? openLoops : undefined,
+          ownerCard:
+            !state.untrustedContext && !disclosure && ownerCard
+              ? (privacy?.text(ownerCard) ?? ownerCard)
+              : undefined,
+          recall: !state.untrustedContext && !disclosure ? recallBlock : undefined,
+          openLoops:
+            !state.untrustedContext && !disclosure && openLoops
+              ? (privacy?.text(openLoops) ?? openLoops)
+              : undefined,
           skills:
-            !state.untrustedContext || explicitlyRequestedSkillRetrieved ? skillsBlock : undefined,
-          ambient: !state.untrustedContext ? ambientBlock : undefined,
+            !disclosure && (!state.untrustedContext || explicitlyRequestedSkillRetrieved)
+              ? skillsBlock
+              : undefined,
+          ambient:
+            !state.untrustedContext && !disclosure && ambientBlock
+              ? (privacy?.text(ambientBlock) ?? ambientBlock)
+              : undefined,
           tainted: state.untrustedContext,
           // Only the dashboard gets the companion persona and cue vocabulary;
           // email/SMS/goal sessions must never learn the tags exist.
@@ -3122,9 +3257,17 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
         ? `\nThis automatic session is bound to Goal ID ${task.goalId}. Work only on this goal; the runtime owns progress persistence.`
         : '',
       plan ? `\n${renderPlan(plan)}` : '',
-      memoryWrite
-        ? '\nThe owner wants information saved. Use memory.save for supplied facts/preferences or occasions.save for supplied dates. Save only owner-provided or verified details, never an earlier assistant guess. If the actual order or fact is missing, ask for it instead of inventing it. Multiple independent saves may share a tool turn; preserve blank dates and deceased markers instead of guessing. Report confirmed saves and unfinished work separately.'
-        : '',
+      ownerChatTool
+        ? ownerChatTool === 'contacts.update'
+          ? '\nUse contacts.update with the exact requested name, alias list or relationship label. Submit an empty array or label only for an explicit clear. The owner must confirm before a change.'
+          : ownerChatTool === 'contacts.aliases' || ownerChatTool === 'contacts.details'
+            ? `\nUse ${ownerChatTool} with the exact full saved name and use only its current result.`
+            : ownerChatTool === 'memory.forget'
+              ? '\nUse memory.forget with the exact quoted phrase. Wait for the owner’s confirmation before claiming removal.'
+              : `\nThe owner requested a saved-occasion change. Use ${ownerChatTool} with the stated full saved name, occasion kind or label, saved date and any supplied corrected date. Ask for missing details. Use the current tool result for the reply.`
+        : memoryWrite
+          ? '\nThe owner wants information saved. Use memory.save for supplied facts/preferences or occasions.save for supplied dates. Save only owner-provided or verified details, never an earlier assistant guess. If the actual order or fact is missing, ask for it instead of inventing it. Multiple independent saves may share a tool turn; preserve blank dates and deceased markers instead of guessing. Report confirmed saves and unfinished work separately.'
+          : '',
       readRequest ? readLookupDirective(readRequest) : '',
       conceptualNoTool && needsConversationReasoning(ownerText)
         ? CONVERSATION_REASONING_DIRECTIVE
@@ -3173,7 +3316,9 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     // unverified prose before the ledger-backed checkpoint runs.
     const sourceFilteredTools = publicOnly
       ? availableToolDefs.filter((tool) => /^web\.(?:search|fetch)$/.test(tool.name))
-      : availableToolDefs;
+      : disclosure || calendarDisclosure
+        ? availableToolDefs.filter((tool) => tool.name !== 'tools.read_result')
+        : availableToolDefs;
     const goalFilteredTools = isUnattendedGoalSession(task)
       ? sourceFilteredTools.filter((tool) => tool.name !== 'goals.update_progress')
       : sourceFilteredTools;
@@ -3182,19 +3327,23 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       readToolEvidence.some(
         (row) => row.toolName === 'watch.create' || row.toolName === 'watch.web',
       );
-    const toolDefs = restrictedChecklistResume
-      ? boundedForcedReadTool
-        ? goalFilteredTools.filter((tool) => tool.name === boundedForcedReadTool)
+    const toolDefs = ownerChatTool
+      ? groundedOwnerChatTool && state.step === 0
+        ? goalFilteredTools.filter((tool) => tool.name === ownerChatTool)
         : []
-      : state.futureWatchRecoveryAttempts === 0 || !futureWatchIntent
-        ? goalFilteredTools
-        : watchRecoveryHasPriorAttempt
-          ? []
-          : goalFilteredTools.filter((tool) =>
-              futureWatchIntent.channel === 'email'
-                ? tool.name === 'watch.create'
-                : tool.name === 'watch.web',
-            );
+      : restrictedChecklistResume
+        ? boundedForcedReadTool
+          ? goalFilteredTools.filter((tool) => tool.name === boundedForcedReadTool)
+          : []
+        : state.futureWatchRecoveryAttempts === 0 || !futureWatchIntent
+          ? goalFilteredTools
+          : watchRecoveryHasPriorAttempt
+            ? []
+            : goalFilteredTools.filter((tool) =>
+                futureWatchIntent.channel === 'email'
+                  ? tool.name === 'watch.create'
+                  : tool.name === 'watch.web',
+              );
     const toolSet = Object.fromEntries(
       toolDefs.map((def) => [
         def.name,
@@ -3387,6 +3536,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       !mustRecordGoalProgress &&
       !readAnswerTurn &&
       !conceptualNoTool &&
+      !ownerChatTool &&
       state.step === 0 &&
       (isUnattendedGoalSession(task) || plan?.action === 'workflow');
 
@@ -3573,10 +3723,13 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       stepResult = await router.step(role, {
         taskId: task.id,
         system,
-        messages: publicModelWindow(),
+        messages: modelWindow(),
         tools: toolSet as never,
-        toolChoice:
-          readAnswerTurn || airportClarificationTurn
+        toolChoice: ownerChatTool
+          ? toolDefs.length
+            ? { type: 'tool', toolName: ownerChatTool }
+            : 'none'
+          : readAnswerTurn || airportClarificationTurn
             ? 'none'
             : conceptualNoTool || watchRecoveryHasPriorAttempt
               ? 'none'
@@ -3667,7 +3820,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
         stepResult = await router.step(role, {
           taskId: task.id,
           system: `${system}\n\nAnswer this conceptual question directly. The previous tool call was not executed. Return only the answer; no tools or action promises.`,
-          messages: publicModelWindow(),
+          messages: modelWindow(),
           tools: {},
           toolChoice: 'none',
           critical,
@@ -3707,7 +3860,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       stepResult = await router.step(role, {
         taskId: task.id,
         system: `${system}\n\nThis is an explicit artifact request. Call ${forcedArtifact.toolName} now. Do not answer with prose until that tool call has been emitted.`,
-        messages: publicModelWindow(),
+        messages: modelWindow(),
         tools: toolSet as never,
         toolChoice: { type: 'tool', toolName: forcedArtifact.toolName },
         forceFallback: useForcedToolFallback,
@@ -3750,7 +3903,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       stepResult = await router.step(role, {
         taskId: task.id,
         system: `${system}\n\nYou claimed an approval exists, but no tool call created it. Emit the actual gated tool call now. Never write an approval code or approval-page notice yourself; the runtime creates those after the tool call.`,
-        messages: publicModelWindow(),
+        messages: modelWindow(),
         tools: toolSet as never,
         toolChoice: 'required',
         forceFallback: useForcedToolFallback,
@@ -3782,7 +3935,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       stepResult = await router.step(role, {
         taskId: task.id,
         system: `${system}\n\nThis request needs an action, not a summary. Emit the appropriate tool call now; do not answer in prose until you have.`,
-        messages: publicModelWindow(),
+        messages: modelWindow(),
         tools: toolSet as never,
         toolChoice: 'required',
         forceFallback: useForcedToolFallback,
@@ -3830,12 +3983,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
           stepResult.decision.budgetRetry,
         );
         if (!parked) return LOST_LEASE;
-        await postConversationNotice(
-          deps.persistence?.messages ?? db,
-          task,
-          `I'm pausing here — ${stepResult.decision.reason}. This resumes automatically when the budget resets; you can also raise the caps on the Costs page.`,
-          noticeParts('parked'),
-        );
+        await postBudgetPauseNotice(deps, task, stepResult.decision);
         return { outcome: 'parked', detail: stepResult.decision.reason };
       }
       // task budget exhausted — surface to the owner on the dashboard
@@ -3852,6 +4000,20 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
 
     // Recovery turns are model boundaries too. Keep the no-tool guarantee
     // immediately before dispatch so any later retry cannot reopen it.
+    if (!resumingBatch && ownerChatTool) {
+      stepResult = {
+        ...stepResult,
+        toolCalls: toolDefs.length
+          ? stepResult.toolCalls
+              .filter((call) => call.toolName === ownerChatTool)
+              .slice(0, 1)
+              .map((call) => ({
+                ...call,
+                toolCallId: `${task.id}-${ownerChatTool.replace('.', '-')}`,
+              }))
+          : [],
+      };
+    }
     if (!resumingBatch && (readAnswerTurn || conceptualNoTool)) {
       stepResult = { ...stepResult, toolCalls: [] };
     }
@@ -4030,7 +4192,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
     // evidence and can leave an otherwise completed lookup sleeping forever.
     const noToolBoundaryFinal =
       !resumingBatch &&
-      (readAnswerTurn || conceptualNoTool) &&
+      (readAnswerTurn || conceptualNoTool || ownerChatTool) &&
       stepResult.toolCalls.length === 0 &&
       stepResult.finishReason === 'tool-calls';
     const successfulFinish =
@@ -4490,8 +4652,19 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
               requiredGoalProgressFailure = 'the progress write returned an unfinished job';
             }
           } else {
-            replaceToolResultMessage(rc.window, tc.toolCallId, tc.toolName, outcome.result, {
-              dbToolCallId: outcome.toolCallId,
+            const projectResult =
+              (disclosure && requiresBookingProjection(tc.toolName)) ||
+              (calendarDisclosure &&
+                (isCalendarDisclosureTool(tc.toolName) || tc.toolName === 'tools.read_result'));
+            const modelResult = projectResult
+              ? lookupEvidence({
+                  toolName: tc.toolName,
+                  result: outcome.result,
+                  status: 'succeeded',
+                }).result
+              : outcome.result;
+            replaceToolResultMessage(rc.window, tc.toolCallId, tc.toolName, modelResult, {
+              dbToolCallId: projectResult ? undefined : outcome.toolCallId,
             });
             state.completedToolCallIds.push(outcome.toolCallId);
             journalCall.status = 'settled';
@@ -4582,12 +4755,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
               deliveredChannels({ ownerNotified, conversationNotified }),
             );
           }
-          await postConversationNotice(
-            deps.persistence?.messages ?? db,
-            task,
-            `I'm pausing here — this action doesn't fit the remaining budget (${outcome.reason}). The task resumes automatically when the budget resets; you can also raise the caps on the Costs page.`,
-            noticeParts('parked'),
-          );
+          await postBudgetPauseNotice(deps, task, outcome);
           return { outcome: 'parked', detail: outcome.reason };
         } else if (outcome.kind === 'awaiting_approval') {
           // Approval is runtime state, not a tool result. The approved,
@@ -4721,10 +4889,13 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
             summary: approvalHeadline(notice.summary),
           })),
         );
+        const externalApprovalNotices = approvalNotices.filter(
+          (notice) => notice.toolName !== 'contacts.update' && notice.toolName !== 'memory.forget',
+        );
         let ownerNotified = false;
-        if (deps.notifyApproval && approvalNotices.length > 0) {
+        if (deps.notifyApproval && externalApprovalNotices.length > 0) {
           ownerNotified = await deps
-            .notifyApproval(task, approvalNotices)
+            .notifyApproval(task, externalApprovalNotices)
             .then(() => true)
             .catch((err) => {
               console.error('approval notification failed', err);
@@ -4835,6 +5006,16 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       continue;
     }
 
+    if (ownerChatTool && !stepResult.text.trim()) {
+      const rows = await evidence.taskEvidence({ agentId: task.agentId, taskId: task.id });
+      const request = ctx.directOwnerChatText ?? '';
+      const reply =
+        contactAliasReply(request, rows) ??
+        memoryForgetReply(request, rows) ??
+        occasionCorrectionReply(request, rows);
+      if (reply) stepResult = { ...stepResult, text: reply.text };
+    }
+
     // no tool calls → final answer
     if (readAnswerTurn && readRequest && stepResult.text.trim().length === 0) {
       const checked = enforcePersonalReadResponse(
@@ -4883,7 +5064,9 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
           text: '',
           progress: isScheduledGoalCheck(task)
             ? 'Goal check completed; no material update to report.'
-            : 'Arrival observation completed; no useful notice to send.',
+            : hasEveningCommitmentCheck(task)
+              ? 'Evening check completed.'
+              : 'Arrival observation completed; no useful notice to send.',
           terminalStatus: 'done',
           outcome: 'done',
           contractBlocked: false,
@@ -4893,7 +5076,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       const notice = `${receipt ? `${receipt}\n\n` : ''}I couldn't finish the reply. Check Activity for anything that already ran before trying again.`;
       const cards = responseCardsForFinal({
         ownerTimeZone: requestTimeZone,
-        evidence: completed,
+        evidence: completed.map(lookupEvidence),
         readRequest,
         requestText: latestUserText(rc.window),
       });
@@ -4942,6 +5125,10 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
         readRequest,
         groundingCorpus: state.untrustedContext ? undefined : ambientBlock,
         lookupContext,
+        reminderToolAvailable:
+          !readAnswerTurn &&
+          !airportClarificationTurn &&
+          toolDefs.some(({ name }) => name === 'reminder.create'),
       },
     );
   }
@@ -4951,10 +5138,9 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
   // never replace it with generic progress prose or ask the owner to choose a
   // provider. Goal sessions retain their stricter progress-persistence path.
   if (readRequest && !isUnattendedGoalSession(task)) {
-    let readToolEvidence = await evidence.taskEvidence({
-      agentId: task.agentId,
-      taskId: task.id,
-    });
+    let readToolEvidence = (
+      await evidence.taskEvidence({ agentId: task.agentId, taskId: task.id })
+    ).map(lookupEvidence);
     if (compoundTripExtraction)
       readToolEvidence = [
         ...readToolEvidence,

@@ -1,4 +1,8 @@
-import type { OwnerCommitment } from '@assistant/persistence';
+import {
+  commitmentIsLinkedAppointment,
+  commitmentWasRescheduled,
+  type OwnerCommitment,
+} from '@assistant/persistence';
 import { FieldPath, type Query, type QueryDocumentSnapshot } from '@google-cloud/firestore';
 import { assertPrivacyErasureFenceUnchanged, readPrivacyErasureFence } from './privacy-erasure.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
@@ -10,7 +14,7 @@ const OVERVIEW_LIMIT = 30;
 export type FirestoreCommitmentOverviewRow = Pick<
   OwnerCommitment,
   'id' | 'kind' | 'title' | 'details' | 'nextAction' | 'dueAt' | 'status'
->;
+> & { appointment?: true; personContactId?: string };
 
 async function assertConfiguredOwner(store: InstallationStore, agentId: string): Promise<void> {
   const agents = await store.collection('agents').limit(2).get();
@@ -79,15 +83,31 @@ export async function getFirestoreCommitmentOverview(
   await assertPrivacyErasureFenceUnchanged(store, configuredAgentId, fence);
   return active
     .slice(0, OVERVIEW_LIMIT)
-    .map(({ id, kind, title, details, nextAction, dueAt, status }) => ({
-      id,
-      kind,
-      title,
-      details,
-      nextAction,
-      dueAt,
-      status,
-    }));
+    .map(
+      ({
+        id,
+        kind,
+        title,
+        details,
+        nextAction,
+        dueAt,
+        status,
+        personContactId,
+        sourceOccurrenceKey,
+      }) => ({
+        id,
+        kind,
+        title,
+        details,
+        nextAction,
+        dueAt,
+        status,
+        ...(commitmentIsLinkedAppointment(sourceOccurrenceKey)
+          ? { appointment: true as const }
+          : {}),
+        ...(typeof personContactId === 'string' ? { personContactId } : {}),
+      }),
+    );
 }
 
 export async function getFirestoreClosedCommitmentOverview(
@@ -99,7 +119,7 @@ export async function getFirestoreClosedCommitmentOverview(
     Pick<
       OwnerCommitment,
       'id' | 'kind' | 'title' | 'details' | 'nextAction' | 'dueAt' | 'status' | 'updatedAt'
-    >
+    > & { rescheduled?: true }
   >
 > {
   const boundedLimit = Math.min(Math.max(limit, 1), 30);
@@ -153,7 +173,7 @@ export async function getFirestoreClosedCommitmentOverview(
     .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
     .filter((row) => !alreadyReopened.has(row.id))
     .slice(0, boundedLimit)
-    .map(({ id, kind, title, details, nextAction, dueAt, status, updatedAt }) => ({
+    .map(({ id, kind, title, details, nextAction, dueAt, status, updatedAt, resolution }) => ({
       id,
       kind,
       title,
@@ -162,5 +182,6 @@ export async function getFirestoreClosedCommitmentOverview(
       dueAt,
       status,
       updatedAt,
+      ...(commitmentWasRescheduled(resolution) ? { rescheduled: true as const } : {}),
     }));
 }

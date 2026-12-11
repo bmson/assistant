@@ -125,10 +125,12 @@ export class FirestoreOccasionToolRepository
               year: row.year,
               recurrence: row.recurrence,
               leadDays: row.leadDays,
+              ...(row.shippingLeadDays == null ? {} : { shippingLeadDays: row.shippingLeadDays }),
               notes: row.notes,
               originTrust: row.originTrust,
               quarantined: row.quarantined,
               ownerConfirmed: row.ownerConfirmed,
+              ...(row.deceased ? { deceased: true } : {}),
             },
           ];
     });
@@ -244,6 +246,7 @@ export class FirestoreOccasionToolRepository
                 originTrust: row.originTrust,
                 quarantined: row.quarantined,
                 ownerConfirmed: row.ownerConfirmed,
+                ...(row.deceased ? { deceased: true } : {}),
               },
             ];
       }),

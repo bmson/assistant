@@ -17,6 +17,7 @@ import {
   type GoalRuntimeRepository,
   type GoalSessionState,
   goalAutomationEligible,
+  type PrivateEarlyBriefing,
   type ScheduleRepository,
   type TaskRepository,
 } from '@assistant/persistence';
@@ -34,7 +35,7 @@ import {
   type SchedulePreparation,
   type ScheduleRunnerOptions,
 } from './schedule-runner.js';
-import { nextRun } from './schedule-time.js';
+import { nextRun, startOfZonedDay, zonedParts } from './schedule-time.js';
 
 export { runScheduleBatch, type ScheduleRunnerOptions } from './schedule-runner.js';
 export { nextRun } from './schedule-time.js';
@@ -622,53 +623,6 @@ export async function prepareGoalSession(
   };
 }
 
-/** The agent-local calendar date and hour of a moment — dedupe granularity. */
-function zonedParts(timeZone: string, at: Date): { date: string; hour: number } {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(at);
-  const get = (type: string) => parts.find((part) => part.type === type)?.value ?? '';
-  return { date: `${get('year')}-${get('month')}-${get('day')}`, hour: Number(get('hour')) };
-}
-
-/** The tz's offset-from-UTC at a moment, measured through Intl. */
-function zonedOffsetMs(timeZone: string, at: Date): number {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(at);
-  const get = (type: string) => Number(parts.find((part) => part.type === type)?.value ?? 0);
-  const asUtc = Date.UTC(
-    get('year'),
-    get('month') - 1,
-    get('day'),
-    get('hour'),
-    get('minute'),
-    get('second'),
-  );
-  return asUtc - Math.floor(at.getTime() / 1000) * 1000;
-}
-
-/** Agent-local midnight of `at`'s calendar day, as a Date (DST-edge tolerant). */
-function startOfZonedDay(timeZone: string, at: Date): Date {
-  const { date } = zonedParts(timeZone, at);
-  const guess = Date.parse(`${date}T00:00:00Z`);
-  let start = guess - zonedOffsetMs(timeZone, new Date(guess));
-  start = guess - zonedOffsetMs(timeZone, new Date(start));
-  return new Date(start);
-}
-
 /**
  * The schedule a wake-up app-open fires early. 'morning-brief' was retired
  * (migration 0076) in favour of the deterministic briefing job; pointing the
@@ -690,6 +644,45 @@ export async function maybeFireWakeBrief(
   db: Db | ScheduleRepository,
   agent: { id: string; timezone: string },
   now: Date = new Date(),
+): Promise<boolean> {
+  return claimEarlyBriefing(db, agent, now);
+}
+
+/** Trusted internal scheduling seam. Enrollment and device transport are separate. */
+export async function maybeFireDeviceWakeBrief(
+  store: Db | ScheduleRepository,
+  agent: { id: string; timezone: string },
+  observation:
+    | (Omit<PrivateEarlyBriefing, 'expiresAt' | 'timeZone'> & {
+        estimatedWakeAt: Date;
+        timezone: string;
+      })
+    | null,
+  now: Date = new Date(),
+): Promise<boolean> {
+  if (!observation || observation.timezone !== agent.timezone) return false;
+  const { estimatedWakeAt, consentRevision, scope, publisher, observationKey } = observation;
+  if (
+    !Number.isFinite(estimatedWakeAt.getTime()) ||
+    estimatedWakeAt > now ||
+    zonedParts(agent.timezone, estimatedWakeAt).date !== zonedParts(agent.timezone, now).date
+  )
+    return false;
+
+  return claimEarlyBriefing(store, agent, now, {
+    consentRevision,
+    scope,
+    publisher,
+    observationKey,
+    timeZone: agent.timezone,
+  });
+}
+
+async function claimEarlyBriefing(
+  db: Db | ScheduleRepository,
+  agent: { id: string; timezone: string },
+  now: Date,
+  privateClaim?: Omit<PrivateEarlyBriefing, 'expiresAt'>,
 ): Promise<boolean> {
   const repository = scheduleRepository(db);
   const row = await repository.getByName(agent.id, WAKE_BRIEF_SCHEDULE);
@@ -719,6 +712,7 @@ export async function maybeFireWakeBrief(
   };
   // Same gate as the sweep: a disabled code job never fires, early or not.
   if (template.job && !isCodeJobEnabled(template.job)) return false;
+  if (privateClaim && template.job !== 'briefing.compose') return false;
   const event = InboundEventSchema.parse({
     source: 'schedule',
     externalEventId: `schedule:${row.id}:wake:${localNow.date}`,
@@ -728,6 +722,8 @@ export async function maybeFireWakeBrief(
       schedule: row.name,
       scheduleId: row.id,
       occurrenceId: `schedule:${row.id}:wake:${localNow.date}`,
+      ordinaryDueAt: todaysRun.toISOString(),
+      ...(!privateClaim ? { foregroundRequested: true, wakeDispatchedAt: now.toISOString() } : {}),
       instruction: template.instruction ?? row.name,
       // A code-job schedule (the briefing) runs its registered job, not a
       // model loop over the instruction; the cron path forwards it the same way.
@@ -738,6 +734,7 @@ export async function maybeFireWakeBrief(
     expected: row,
     now,
     mode: 'early',
+    ...(privateClaim ? { privateEarlyBriefing: { ...privateClaim, expiresAt: todaysRun } } : {}),
     enabled: true,
     nextRunAt: nextRun(row.cron, agent.timezone, todaysRun),
     task: {

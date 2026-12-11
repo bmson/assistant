@@ -32,6 +32,21 @@ describe.each(['firestore', 'postgres'])('mobile administration in %s mode', (dr
       }
     }
   });
+  it('admits only the weekly Improvements read with preview off', () => {
+    config.PERSISTENCE_DRIVER = driver;
+    const base = 'https://assistant.test';
+    expect(
+      proxy(new NextRequest(`${base}/improvements/weekly`)).headers.get('x-middleware-next'),
+    ).toBe('1');
+    for (const method of ['POST', 'PATCH', 'DELETE']) {
+      expect(proxy(new NextRequest(`${base}/improvements/weekly`, { method })).status).toBe(405);
+    }
+    for (const path of ['/improvements', '/improvements/weekly/extra']) {
+      expect(proxy(new NextRequest(base + path)).headers.get('location')).toBe(`${base}/settings`);
+      expect(proxy(new NextRequest(base + path, { method: 'POST' })).status).toBe(410);
+    }
+  });
+
   it('admits the exact Costs page GET and cap-action POST to existing owner checks', () => {
     config.PERSISTENCE_DRIVER = driver;
     for (const path of ['/costs', '/costs?period=2026-10']) {
@@ -137,9 +152,15 @@ describe.each(['firestore', 'postgres'])('mobile administration in %s mode', (dr
       }
     }
   });
-  it('admits only owner chat routes and preserves other retired-page boundaries', () => {
+  it('admits owner chat and Activity routes and preserves other retired-page boundaries', () => {
     config.PERSISTENCE_DRIVER = driver;
-    for (const path of ['/chat', '/chat/all', `/chat/${randomUUID()}`]) {
+    for (const path of [
+      '/chat',
+      '/chat/all',
+      `/chat/${randomUUID()}`,
+      '/tasks',
+      `/tasks/${randomUUID()}`,
+    ]) {
       for (const method of ['GET', 'HEAD', 'POST']) {
         const response = proxy(new NextRequest(`https://assistant.test${path}`, { method }));
         expect(response.status).toBe(200);
@@ -153,7 +174,7 @@ describe.each(['firestore', 'postgres'])('mobile administration in %s mode', (dr
       '/',
       '/chat/not-a-conversation-id',
       '/chat/123e4567-e89b-12d3-a456-426614174000/extra',
-      '/tasks',
+      '/tasks/not-a-task-id',
       '/documents',
     ]) {
       const result = proxy(new NextRequest(`https://assistant.test${path}`));
@@ -191,6 +212,19 @@ describe.each(['firestore', 'postgres'])('mobile administration in %s mode', (dr
     expect(proxy(new NextRequest('https://assistant.test/api/auth/session')).status).toBe(200);
   });
 
+  it('allows exact Activity reads and actions while rejecting unsupported methods', () => {
+    config.PERSISTENCE_DRIVER = driver;
+    for (const path of ['/tasks', `/tasks/${randomUUID()}`]) {
+      for (const method of ['GET', 'HEAD', 'POST']) {
+        const response = proxy(new NextRequest(`https://assistant.test${path}`, { method }));
+        expect(response.headers.get('x-middleware-next')).toBe('1');
+      }
+      expect(
+        proxy(new NextRequest(`https://assistant.test${path}`, { method: 'PATCH' })).status,
+      ).toBe(410);
+    }
+  });
+
   it('does not let local preview settings open other retired product routes', () => {
     const request = (path: string, method = 'GET', host = 'localhost') =>
       new NextRequest(`http://${host}${path}`, { method });
@@ -209,7 +243,11 @@ describe.each(['firestore', 'postgres'])('mobile administration in %s mode', (dr
       vi.stubEnv('NODE_ENV', options.nodeEnv ?? 'development');
       try {
         return proxy(
-          request(options.path ?? '/tasks', options.method ?? 'GET', options.host ?? 'localhost'),
+          request(
+            options.path ?? '/documents',
+            options.method ?? 'GET',
+            options.host ?? 'localhost',
+          ),
         );
       } finally {
         vi.unstubAllEnvs();
@@ -230,6 +268,18 @@ describe.each(['firestore', 'postgres'])('mobile administration in %s mode', (dr
       307,
     );
     expect(configure({ enabled: true, path: '/chat/not-a-conversation-id' }).status).toBe(307);
+
+    expect(
+      configure({ enabled: true, path: '/improvements' }).headers.get('x-middleware-next'),
+    ).toBe('1');
+    expect(configure({ enabled: false, path: '/improvements' }).status).toBe(307);
+    expect(configure({ enabled: true, path: '/improvements', method: 'POST' }).status).toBe(410);
+    expect(configure({ enabled: true, path: '/improvements', nodeEnv: 'production' }).status).toBe(
+      307,
+    );
+    expect(
+      configure({ enabled: true, path: '/improvements', host: 'preview.example.test' }).status,
+    ).toBe(307);
 
     // The preview setting does not broaden unrelated product routes or API gates.
     config.PERSISTENCE_DRIVER = 'firestore';

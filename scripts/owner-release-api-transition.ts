@@ -1,17 +1,30 @@
 /** The only API 1-to-3 exception is a reviewed, disabled Firestore pair. */
 import { readFileSync } from 'node:fs';
+import { protectedRecoveryReview } from '../infra/gcp/api3-recovery-proof.mjs';
 import { estimatedCostMetadataRead } from './estimated-cost-release-native-read.js';
 import { reviewedEstimatedCostReleaseProfile } from './estimated-cost-release-profile.js';
+import { loadReviewedArchivedRuntimePack } from './owner-archived-runtime-input.js';
 import { verifyPreAuthEnvironment } from './owner-editor-release-inventory.js';
 import { verifyBootstrapRevisionTemplate } from './owner-release-bootstrap.js';
 import {
   type BootstrapReceipt,
+  bootstrapDigest,
   object,
+  type ReclosedPair,
   RUN_ROOT,
   reviewedCurrentEnvironment,
   verifyCurrentSnapshot,
 } from './owner-release-current-snapshot.js';
 import { createImageResolutionReader } from './owner-release-image-resolution.js';
+import {
+  assertRestoreTargetReviewFresh,
+  protectedRestoreTargetReview,
+} from './owner-restore-target-review.js';
+import {
+  recheckArchivedRestoreTargets,
+  registerReviewedArchivedOriginal,
+  verifyArchivedOriginalNativePair,
+} from './owner-restore-target-verify.js';
 import { verifyOperatorOwnedHold } from './owner-web-release-operator-hold.js';
 import { protectedWebTagCredential } from './owner-web-tag-cloud.js';
 import { tagHash } from './owner-web-tag-retirement.js';
@@ -56,6 +69,7 @@ export function verifyDrainedApiTransition(
   current: BootstrapReceipt,
   native: NativePair,
   scope: { ownerId: string; installationId: string },
+  reclosed?: ReclosedPair,
 ): void {
   check(current.kind === 'disabled-bootstrap');
   const oldAgent = current.services.agent.proof;
@@ -68,8 +82,9 @@ export function verifyDrainedApiTransition(
     const revision = object(native[role].revision);
     check(binding.proof.source !== current.source);
     check(typeof revision.uid === 'string' && tagHash(revision.uid) === binding.proof.uid);
-    verifyCurrentSnapshot(binding, service, revision, true);
-    verifyBootstrapRevisionTemplate(binding.service, service.template, revision, binding.revision);
+    verifyCurrentSnapshot(binding, service, revision, true, reclosed?.[role]);
+    const originalTemplate = reclosed?.[role].originalTemplate ?? service.template;
+    verifyBootstrapRevisionTemplate(binding.service, originalTemplate, revision, binding.revision);
     for (const resource of [service, revision]) {
       check(
         typeof resource.generation === 'string' && /^[1-9][0-9]{0,18}$/.test(resource.generation),
@@ -78,7 +93,7 @@ export function verifyDrainedApiTransition(
       check(resource.deleteTime === undefined && resource.expireTime === undefined);
     }
     const peer = role === 'agent' ? 'WEB' : 'AGENT';
-    for (const template of [object(service.template), revision]) {
+    for (const template of [object(originalTemplate), revision]) {
       check(
         template.serviceAccount === `assistant-${role}@bmson-assistant.iam.gserviceaccount.com`,
       );
@@ -117,7 +132,7 @@ export function verifyDrainedApiTransition(
   }
 }
 
-async function main() {
+export async function verifyProductionApiTransition(confirmPreAdmission = false) {
   const env = process.env;
   verifyPreAuthEnvironment(env);
   check(env.GITHUB_EVENT_NAME === 'workflow_dispatch');
@@ -126,11 +141,18 @@ async function main() {
   check(env.RELEASE_COMPONENTS === 'agent,web');
   const current = reviewedCurrentEnvironment(env, env.IMAGE_TAG as string);
   check(current?.kind === 'disabled-bootstrap');
+  const recoveryReview = bootstrapDigest(protectedRecoveryReview(env, current.source));
   const profile = reviewedEstimatedCostReleaseProfile();
   check(profile?.mode === 'compatible-off' && !env.ESTIMATED_COST_DRAIN_PACKET_JSON);
   verifyTransitionCandidateContract(
     JSON.parse(readFileSync('infra/gcp/release-contracts.json', 'utf8')),
   );
+  // An explicitly empty or malformed restore request must never use the ordinary path.
+  const archived = env.OWNER_RELEASE_RESTORE_TARGET_PROOF !== undefined;
+  if (archived || confirmPreAdmission) check(env.OWNER_RELEASE_RESTORE_TARGET_PROOF);
+  const pack = archived ? await loadReviewedArchivedRuntimePack() : undefined;
+  const restore = pack ? protectedRestoreTargetReview(env, current, pack.sha256) : undefined;
+  if (pack) registerReviewedArchivedOriginal(current, pack);
   await verifyOperatorOwnedHold({
     source: current.source,
     runId: env.GITHUB_RUN_ID as string,
@@ -139,29 +161,47 @@ async function main() {
   const token = await protectedWebTagCredential();
   const deadline = Date.now() + 60_000;
   const read = estimatedCostMetadataRead(token, deadline);
-  const resolveImage = createImageResolutionReader(token, fetch, deadline);
+  const resolveImage = pack ? undefined : createImageResolutionReader(token, fetch, deadline);
   const bindings = current.services;
   async function observe(role: Role) {
     const { image, service, revision } = bindings[role];
-    await resolveImage(image);
+    await resolveImage?.(image);
     return {
       service: await read(RUN_ROOT + service),
       revision: await read(`${RUN_ROOT}${service}/revisions/${revision}`),
     };
   }
-  const [agent, web] = await Promise.all([observe('agent'), observe('web')]);
-  verifyDrainedApiTransition(current, { agent, web }, profile);
-  // Current-state qualification cannot authorize a cutover while a mixed
-  // parked pair still lacks a verified forward recovery.
-  process.stderr.write(
-    'Firestore API 1 to 3 production release is held pending mixed-state forward recovery qualification.\n',
-  );
-  process.exitCode = 1;
+  const observePair = async () => {
+    const { verifyHostedReclosedBaseline } = await import('./owner-release-reclosed-hosted.js');
+    const reclosed = await verifyHostedReclosedBaseline(current);
+    if (reclosed) check(pack && restore);
+    const [agent, web] = await Promise.all([observe('agent'), observe('web')]);
+    const pair = { agent, web };
+    verifyDrainedApiTransition(current, pair, profile, reclosed);
+    if (pack) verifyArchivedOriginalNativePair(current, pack, pair, reclosed);
+    return pair;
+  };
+  const pair = await observePair();
+  if (pack && restore) {
+    assertRestoreTargetReviewFresh(restore);
+    await recheckArchivedRestoreTargets(token, restore.targets, pack.roles, fetch, deadline);
+    const reobserved = await observePair();
+    check(bootstrapDigest(pair) === bootstrapDigest(reobserved));
+    if (confirmPreAdmission) {
+      const { assertResumeRevisionsAbsent } = await import('./owner-release-resume-absence.js');
+      await assertResumeRevisionsAbsent(current, restore.runId, token, deadline);
+    }
+    const confirmed = protectedRestoreTargetReview(env, current, pack.sha256);
+    check(bootstrapDigest(confirmed) === bootstrapDigest(restore));
+    assertRestoreTargetReviewFresh(confirmed);
+  }
+  // The review must still be current and cover the same images after the provider reads.
+  check(bootstrapDigest(protectedRecoveryReview(env, current.source)) === recoveryReview);
 }
 
 if (process.argv[1]?.endsWith('/owner-release-api-transition.ts'))
   (process.argv.length === 2
-    ? main()
+    ? verifyProductionApiTransition()
     : Promise.reject(new Error('Unexpected transition arguments'))
   ).catch(() => {
     process.stderr.write('The reviewed drained Firestore API transition could not be verified.\n');

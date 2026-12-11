@@ -1,41 +1,97 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { appendFileSync, writeFileSync } from 'node:fs';
+import type { ClientHttp2Session } from 'node:http2';
+import { join } from 'node:path';
+import { getChatConversationView } from '@assistant/application/chat';
 import { loadConfig } from '@assistant/config';
-import { runBriefing } from '@assistant/core';
+import { runBriefing, runDueSchedules } from '@assistant/core';
+import { runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
   agents,
+  commitments,
   conversations,
+  createPostgresApplicationChatPersistence,
   createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
+  createPostgresScheduleRepository,
+  createPostgresSignalRepository,
   type Db,
   emailIngest,
+  maintenanceCursors,
   messages,
+  postgresDeliveryNotice,
   proactiveMoments,
+  readPostgresRenewalSource,
+  schedules,
 } from '@assistant/db';
-import { createFirestoreExecutionPersistence } from '@assistant/firestore';
+import {
+  createFirestoreExecutionPersistence,
+  createFirestoreSignalRepository,
+  FirestoreApplicationChatPersistence,
+  FirestoreScheduleRepository,
+  firestoreDeliveryNotice,
+  readFirestoreRenewalSource,
+} from '@assistant/firestore';
 import {
   admittedBillEmailEvidence,
+  type BriefingRunOutcome,
+  commitmentDueMomentKey,
+  commitmentReminderOperationId,
+  commitmentSnoozeOperationId,
+  DAILY_BRIEFING,
+  DEFAULT_CHAT_MESSAGE_LIMIT,
+  type DeliveryNoticeTarget,
+  deliveryNoticeSignalIds,
   type ExecutionPersistence,
   emailIngestReadable,
+  matchesCommitmentDueOccurrence,
   notificationLeg,
   practiceChangeFromMail,
+  prepareRenewalSignal,
   type Records,
+  type SavedMessageNotificationTarget,
+  WEEKLY_REVIEW_SCHEDULE,
+  WEEKLY_REVIEW_TEMPLATE_KEY,
 } from '@assistant/persistence';
+import { ApnsClient } from '@assistant/tools/modules/push';
 import { and, eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
+import type { ProactiveNotifier } from '../../../packages/core/src/proactive/notify.js';
 import { postgresPulseRepository, runPulse } from '../../../packages/core/src/proactive/pulse.js';
 import {
   decodeRecord,
   encodeRecord,
   type InstallationStore,
+  proactiveMomentDocumentId,
 } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import {
   type EmailSyncDeps,
   processMessage,
 } from '../../../packages/modules/src/google/email-sync.js';
+import { notifyOwnerByPush } from '../../../packages/modules/src/push/channel.js';
+import { ensureWeeklyReviewSchedule } from './awareness-schedule.js';
+import { replayAmbientSleepAdmission } from './capture-push.fixture.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
-import { replayCardGrounded, replayCases, teacherMessages } from './proactive-replay-cases.js';
-import { type ReplayTick, scoreReplayCase, writeReplayEvidence } from './proactive-replay-score.js';
+import { replayAnniversary } from './proactive-replay-anniversary.fixture.js';
+import {
+  anniversaryCalendar,
+  anniversaryCheck,
+  deliveryMail,
+  replayCardGrounded,
+  replayCases,
+  teacherMessages,
+  vehicleReplay,
+} from './proactive-replay-cases.js';
+import {
+  type ReplayTick,
+  scoreReplayCase,
+  scoreReplayKinds,
+  writeReplayEvidence,
+} from './proactive-replay-score.js';
+
+import { weeklyReviewJob } from './weekly-review-job.js';
 
 const RECEIVED = new Date('2026-11-18T23:01:00Z');
 const at = (minutes: number) => new Date(RECEIVED.getTime() + minutes * 60_000);
@@ -54,6 +110,80 @@ function forbidden<T>(name: string): T {
       },
     },
   ) as T;
+}
+
+function capturePush(payloads: string[]): ApnsClient {
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const key = Buffer.from(privateKey.export({ type: 'pkcs8', format: 'pem' })).toString('base64');
+  const session = Object.assign(new EventEmitter(), {
+    closed: false,
+    destroyed: false,
+    unref() {},
+    request() {
+      const stream = new EventEmitter();
+      return Object.assign(stream, {
+        end(payload: string) {
+          payloads.push(payload);
+          queueMicrotask(() => {
+            stream.emit('response', { ':status': 200, 'apns-id': 'fictional-briefing' });
+            stream.emit('end');
+          });
+        },
+      });
+    },
+  }) as unknown as ClientHttp2Session;
+  return new ApnsClient('fixture', 'fixture', key, 'com.baldvinsmarason.assistant', {
+    connect: () => session,
+  });
+}
+
+function serializeFirestoreFixture(data: unknown) {
+  return JSON.stringify(data, function (key, value) {
+    const original: unknown = this[key];
+    return original instanceof Date ? { fixtureDate: original.toISOString() } : value;
+  });
+}
+
+async function writeRankedShipmentFixture(
+  directory: string,
+  store: InstallationStore,
+  target: DeliveryNoticeTarget,
+  taskId: string,
+  source: Records['emailIngest'] & { sourceText?: string },
+  now: Date,
+) {
+  if (!source.admittedSourceId || !source.conversationId || !source.sourceText)
+    throw new Error('Missing shipment source fixture');
+  const refs = [
+    store.doc('agents', target.agentId),
+    store.doc('conversations', target.conversationId),
+    store.doc('messages', target.messageId),
+    store.doc('tasks', taskId),
+    store.doc('emailIngest', source.id),
+    store.doc('messages', source.admittedSourceId),
+    store.doc('conversations', source.conversationId),
+    store.doc('proactiveMoments', proactiveMomentDocumentId(target.agentId, target.cardId)),
+    ...deliveryNoticeSignalIds(source, source.sourceText).map((id) => store.doc('signals', id)),
+  ];
+  const snapshots = await store.db.getAll(...refs);
+  writeFileSync(
+    join(directory, 'firestore-ranked-shipment-fixture.json'),
+    serializeFirestoreFixture({
+      now,
+      target,
+      records: snapshots.flatMap((snapshot) =>
+        snapshot.exists
+          ? [
+              {
+                collection: snapshot.ref.parent.id,
+                key: snapshot.id,
+                data: decodeRecord(snapshot.data()),
+              },
+            ]
+          : [],
+      ),
+    }),
+  );
 }
 
 describe('frozen proactive replay', () => {
@@ -80,13 +210,21 @@ describe('frozen proactive replay', () => {
         const evidence: Record<string, Record<string, string | number | boolean | null>> = {};
         const ticks = new Map<string, ReplayTick[]>();
         const scores = () =>
-          Object.values(replayCases).map((definition) =>
-            scoreReplayCase(
-              definition,
-              ticks.get(definition.id) ?? [],
-              evidence[definition.id] ?? {},
-            ),
-          );
+          Object.values(replayCases)
+            .filter(
+              ({ id }) =>
+                (id !== replayCases.delivery.id &&
+                  id !== replayCases.anniversary.id &&
+                  id !== replayCases.vehicleService.id) ||
+                evidence[id],
+            )
+            .map((definition) =>
+              scoreReplayCase(
+                definition,
+                ticks.get(definition.id) ?? [],
+                evidence[definition.id] ?? {},
+              ),
+            );
         try {
           if (driver === 'postgres') {
             const isolated = await createIsolatedTestDatabase();
@@ -102,6 +240,22 @@ describe('frozen proactive replay', () => {
             await store.doc('agents', agentId).set(encodeRecord(owner));
             persistence = createFirestoreExecutionPersistence(store, agentId, SPACE);
           }
+          const pushChannel = (apns: ApnsClient) => ({
+            apns,
+            owner: async () => owner,
+            devices: {
+              listActive: async () => [
+                { token: 'fictional-device', environment: 'sandbox' as const },
+              ],
+              invalidate: async () => {},
+            },
+            notificationOutbox: persistence.notificationOutbox,
+            admitAmbientSleepWindow: replayAmbientSleepAdmission(
+              persistence.nudgePolicy,
+              owner,
+              () => clock,
+            ),
+          });
           const route = {
             key: 'google.direct-email-routing',
             version: 1,
@@ -146,7 +300,7 @@ describe('frozen proactive replay', () => {
                   { name: 'Subject', value: subject },
                   {
                     name: 'Authentication-Results',
-                    value: 'mx.google.com; dmarc=pass header.from=example.test',
+                    value: `mx.google.com; dmarc=pass header.from=${from.split('@')[1]}`,
                   },
                 ],
                 mimeType: 'text/plain',
@@ -231,7 +385,7 @@ describe('frozen proactive replay', () => {
           // provider receipt and every subsequent tick are frozen independently.
           await setIngestClock(ingest.id, RECEIVED);
 
-          const notifyOwner = vi.fn(async (_input: { conversationId: string | null }) =>
+          const notifyOwner = vi.fn<ProactiveNotifier>(async () =>
             notificationLeg('push', 'delivered'),
           );
           const pulseDeps = {
@@ -262,6 +416,14 @@ describe('frozen proactive replay', () => {
                     .from(messages)
                     .where(eq(messages.conversationId, conversationId))
                 ).map((row) => row.parts);
+          };
+          const readMessageParts = async (id: string): Promise<unknown[]> => {
+            if (store) return (await store.doc('messages', id).get()).get('parts') ?? [];
+            const [row] = await db
+              .select({ parts: messages.parts })
+              .from(messages)
+              .where(eq(messages.id, id));
+            return Array.isArray(row?.parts) ? row.parts : [];
           };
           const readLedger = async () =>
             store
@@ -299,7 +461,14 @@ describe('frozen proactive replay', () => {
                 .where(and(eq(conversations.agentId, agentId), eq(messages.role, 'assistant')))
             ).length;
           };
-          const observe = async <T extends { delivered: string | null | boolean; pinged: boolean }>(
+          const observe = async <
+            T extends {
+              delivered: string | null | boolean;
+              pinged: boolean;
+              outcome?: BriefingRunOutcome;
+              mailScanned?: number;
+            },
+          >(
             caseId: string,
             name: string,
             sourceAt: Date,
@@ -310,15 +479,53 @@ describe('frozen proactive replay', () => {
             const callCount = notifyOwner.mock.calls.length;
             const noticeCount = await countOwnerNotices();
             const result = await producer();
-            const parts = (await readParts()).flat() as Array<{
+            const savedGroups =
+              result.mailScanned === undefined
+                ? await readParts()
+                : result.outcome?.kind === 'delivered'
+                  ? [await readMessageParts(result.outcome.messageId)]
+                  : [];
+            const parts = savedGroups.flat() as Array<{
               type?: string;
               data?: Parameters<typeof replayCardGrounded>[1];
             }>;
+            const savedMoments = (await readLedger()).filter(
+              (moment) => !before.has(moment.momentKey),
+            );
+            const evidenceDirectory = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+            if (evidenceDirectory) {
+              for (const moment of savedMoments) {
+                const saved = savedGroups.find(
+                  (group) =>
+                    Array.isArray(group) &&
+                    group.some(
+                      (part) => part?.type === 'data-card' && part.data?.id === moment.momentKey,
+                    ),
+                );
+                if (saved)
+                  appendFileSync(
+                    join(evidenceDirectory, `${driver}-saved-card-inventory.jsonl`),
+                    JSON.stringify({
+                      caseId,
+                      tick: name,
+                      kind: moment.kind,
+                      cardId: moment.momentKey,
+                      parts: saved,
+                    }) + '\n',
+                  );
+              }
+            }
             const elapsed = (at: Date) => (at.getTime() - sourceAt.getTime()) / 60_000;
             const observations = ticks.get(caseId) ?? [];
             observations.push({
               name,
               elapsedMinutes: elapsed(clock),
+              ...(result.mailScanned !== undefined && {
+                briefing: {
+                  outcome: result.outcome?.kind ?? null,
+                  mailScanned: result.mailScanned,
+                },
+              }),
               candidates:
                 'candidates' in result && typeof result.candidates === 'number'
                   ? result.candidates
@@ -335,8 +542,7 @@ describe('frozen proactive replay', () => {
                   : result.delivered === false
                     ? 'quiet-briefing'
                     : null,
-              moments: (await readLedger())
-                .filter((moment) => !before.has(moment.momentKey))
+              moments: savedMoments
                 .map((moment) => {
                   const card = parts.find(
                     (part) =>
@@ -521,6 +727,19 @@ describe('frozen proactive replay', () => {
             dueDate: '2026-11-20',
           });
           clock = at(22 * 60);
+          const billPushes: string[] = [];
+          const billPush = capturePush(billPushes);
+          notifyOwner.mockImplementationOnce(async (input) => {
+            // Keep the outbox enqueue clock aligned with the replay store's lease clock.
+            vi.setSystemTime(clock);
+            try {
+              const receipt = await notifyOwnerByPush(pushChannel(billPush), input);
+              expect(receipt.legs).toMatchObject([notificationLeg('push', 'delivered').legs[0]]);
+              return receipt;
+            } finally {
+              vi.useRealTimers();
+            }
+          });
           const due = await billStatus(agentId, invoice.fact, clock);
           evidence[billId] = {
             beforePayment: due.kind,
@@ -540,6 +759,87 @@ describe('frozen proactive replay', () => {
             candidates: 1,
             delivered: 'bill-due',
           });
+          expect(billPushes).toHaveLength(1);
+          const [billPayload] = billPushes;
+          const billTarget = notifyOwner.mock.calls.at(-1)?.[0].savedMessageTarget;
+          if (!billTarget || !billPayload) throw new Error('Missing committed bill review target');
+          const billChat = store
+            ? new FirestoreApplicationChatPersistence(store, agentId)
+            : createPostgresApplicationChatPersistence(db);
+          if (!store) {
+            const [savedOwner] = await db.select().from(agents).where(eq(agents.id, agentId));
+            if (!savedOwner) throw new Error('Missing replay owner');
+            vi.spyOn(billChat, 'resolveAgent').mockResolvedValue(savedOwner);
+          }
+          const billConversation = billTarget.conversationId;
+          const openBill = (savedMessageTarget = billTarget, conversationId = billConversation) =>
+            getChatConversationView(billChat, conversationId, { now: clock, savedMessageTarget });
+          expect(JSON.parse(billPayload)).toMatchObject({
+            aps: { category: 'ASSISTANT_PULSE_REVIEW' },
+            route: 'chat',
+            agentId,
+            conversationId: billConversation,
+            messageId: billTarget.messageId,
+            messageKind: 'pulse-review',
+          });
+          const openedBill = await openBill();
+          expect(openedBill?.notificationMessageId).toBe(billTarget.messageId);
+          const reopenedBill = await openBill();
+          expect(reopenedBill?.notificationMessageId).toBe(billTarget.messageId);
+          expect(reopenedBill?.messages).toEqual(openedBill?.messages);
+          const savedBillParts = await readMessageParts(billTarget.messageId);
+          expect(savedBillParts).toContainEqual(
+            expect.objectContaining({
+              type: 'data-card',
+              data: expect.objectContaining({
+                title: 'Invoice SYN-104',
+                billSourceURL: `https://mail.google.com/mail/u/0/#all/${invoice.id}`,
+              }),
+            }),
+          );
+          expect(await openBill({ ...billTarget, agentId: randomUUID() })).toBeNull();
+          expect(await openBill({ ...billTarget, messageId: randomUUID() })).toBeNull();
+          expect(await openBill({ ...billTarget, kind: 'reminder' })).toBeNull();
+          const otherChat = {
+            id: randomUUID(),
+            agentId,
+            channel: 'chat' as const,
+            trust: 'owner' as const,
+            isPrimary: false,
+          };
+          if (store) await store.doc('conversations', otherChat.id).set(encodeRecord(otherChat));
+          else await db.insert(conversations).values(otherChat);
+          expect(
+            await openBill({ ...billTarget, conversationId: otherChat.id }, otherChat.id),
+          ).toBeNull();
+          const evidenceDirectory = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+          if (evidenceDirectory) {
+            writeFileSync(join(evidenceDirectory, `${driver}-bill-review.apns`), billPayload);
+            writeFileSync(
+              join(evidenceDirectory, `${driver}-bill-review-parts.json`),
+              JSON.stringify(savedBillParts, null, 2),
+            );
+            const fixtureStore = store;
+            if (fixtureStore) {
+              const records = await Promise.all(
+                (
+                  [
+                    ['agents', agentId],
+                    ['conversations', billConversation],
+                    ['messages', billTarget.messageId],
+                  ] as const
+                ).map(async ([collection, key]) => ({
+                  collection,
+                  key,
+                  data: decodeRecord((await fixtureStore.doc(collection, key).get()).data()),
+                })),
+              );
+              writeFileSync(
+                join(evidenceDirectory, 'firestore-bill-review-fixture.json'),
+                serializeFirestoreFixture({ now: clock, target: billTarget, records }),
+              );
+            }
+          }
           expect(await readParts()).toEqual(
             expect.arrayContaining([
               expect.arrayContaining([
@@ -940,7 +1240,1442 @@ describe('frozen proactive replay', () => {
               ]),
             );
           }
-          expect(scores().filter((item) => !item.passed && item.id !== billLeadCase)).toEqual([]);
+          const deliveryId = replayCases.delivery.id;
+          const deliveryScore = vi.fn(async () => ({
+            ok: true,
+            object: {
+              category: 'transactional',
+              actionable: false,
+              importance: 3,
+              dates: [],
+              reason: 'Synthetic store delivery status',
+            },
+          }));
+          const deliveryDeps = {
+            ...deps,
+            router: { object: deliveryScore } as unknown as EmailSyncDeps['router'],
+          };
+          known.set(deliveryMail.from, 'known');
+          const admitDeliveryMail = async (
+            mail: typeof deliveryMail.original,
+            threadId = deliveryMail.threadId,
+          ) => {
+            const id = randomUUID();
+            const receivedAt = new Date(mail.receivedAt);
+            clock = receivedAt;
+            fixtureMail.set(id, {
+              threadId,
+              from: deliveryMail.from,
+              subject: mail.subject,
+              body: mail.body,
+              at: receivedAt,
+            });
+            threadHeads.set(threadId, id);
+            expect(await processMessage(deliveryDeps, agentId, owner.email, known, id)).toBe(
+              'triaged',
+            );
+            const key = `gmail:${id}`;
+            const row = await readIngest(key);
+            expect(row).toMatchObject({
+              agentId,
+              channelMessageId: key,
+              providerMessageId: id,
+              providerThreadId: threadId,
+              providerReceivedAt: receivedAt,
+              fromEmail: deliveryMail.from,
+              subject: mail.subject,
+              authenticated: true,
+              ingestMode: 'direct',
+              pipelineStage: 'message_persisted',
+              scoreOutcome: 'model_prepared',
+              messagePersisted: true,
+              admittedSourceKind: 'message',
+            });
+            expect(emailIngestReadable(row)).toBe(true);
+            if (!row.admittedSourceId) throw new Error('Missing canonical delivery mail message');
+            const [part] = await readMessageParts(row.admittedSourceId);
+            const sourceText = (part as { type?: string; text?: string } | undefined)?.text;
+            expect(part).toEqual({ type: 'text', text: mail.body });
+            await setIngestClock(row.id, receivedAt);
+            return { ...row, sourceText };
+          };
+          const originalMail = await admitDeliveryMail(deliveryMail.original);
+          const updatedMail = await admitDeliveryMail(deliveryMail.replacement);
+          expect(originalMail.conversationId).toBeTruthy();
+          expect(updatedMail.conversationId).toBe(originalMail.conversationId);
+          expect(updatedMail.admittedSourceId).not.toBe(originalMail.admittedSourceId);
+          expect(deliveryScore).toHaveBeenCalledTimes(2);
+          const replacementReceivedAt = updatedMail.providerReceivedAt;
+          if (!replacementReceivedAt || !originalMail.providerReceivedAt)
+            throw new Error('Missing delivery mail receipt timestamp');
+          expect(replacementReceivedAt.getTime()).toBeGreaterThan(
+            originalMail.providerReceivedAt.getTime(),
+          );
+          expect(
+            await pulseDeps.emailThreadReader({ threadId: deliveryMail.threadId }),
+          ).toMatchObject({
+            latestMessageId: updatedMail.providerMessageId,
+            latestReceivedAt: replacementReceivedAt,
+          });
+          const deliverySignals = store
+            ? createFirestoreSignalRepository(store)
+            : createPostgresSignalRepository(db);
+          const readActiveDelivery = async (asOf: Date) => {
+            const rows = await deliverySignals.list({ agentId, kind: 'delivery', asOf });
+            expect(rows).toHaveLength(1);
+            const signal = rows[0];
+            if (signal?.kind !== 'delivery') throw new Error('Expected one active delivery');
+            return signal;
+          };
+          const initialSignal = await readActiveDelivery(originalMail.providerReceivedAt);
+          const revisedSignal = await readActiveDelivery(replacementReceivedAt);
+          expect(initialSignal).toMatchObject({
+            deliveryDate: deliveryMail.original.date,
+            carrier: null,
+            sourceRefs: [{ kind: 'email', id: originalMail.admittedSourceId }],
+          });
+          expect(revisedSignal).toMatchObject({
+            deliveryDate: deliveryMail.replacement.date,
+            carrier: null,
+            replaces: initialSignal.id,
+            sourceRefs: [{ kind: 'email', id: updatedMail.admittedSourceId }],
+          });
+          expect(await deliverySignals.get(agentId, initialSignal.id)).toMatchObject({
+            supersededBy: revisedSignal.id,
+            validTo: replacementReceivedAt.toISOString(),
+          });
+
+          const shipmentPushes: string[] = [];
+          const apns = capturePush(shipmentPushes);
+          const notifyBriefing: NonNullable<
+            Parameters<typeof runBriefing>[0]['notifyOwner']
+          > = async (input) => {
+            await notifyOwner(input);
+            return notifyOwnerByPush(pushChannel(apns), input);
+          };
+          const deliveryBriefing = (
+            options: { taskId?: string; trigger?: unknown } = {},
+            withPhoneNews = false,
+            rankedCalendar = false,
+          ) =>
+            runBriefing(
+              {
+                db,
+                persistence,
+                ...(withPhoneNews
+                  ? {
+                      calendarReader: async () => ({
+                        complete: true,
+                        events: (rankedCalendar
+                          ? Array.from({ length: 7 }, (_, index) => ({
+                              eventId: 'occupied-' + index,
+                              summary: 'Fictional on-site appointment ' + index,
+                              offset: 90 + index * 20,
+                              calendarId: 'fictional-calendar',
+                              status: 'confirmed' as const,
+                              location: 'Fictional civic center',
+                              organizer: 'appointments@fictional-venue.example',
+                            }))
+                          : [
+                              {
+                                eventId: 'class',
+                                summary: 'Fictional ceramics class',
+                                offset: 120,
+                              },
+                              { eventId: 'visit', summary: 'Fictional library visit', offset: 150 },
+                            ]
+                        ).map(({ offset, ...event }) => ({
+                          ...event,
+                          start: new Date(clock.getTime() + offset * 60_000).toISOString(),
+                          end: new Date(clock.getTime() + (offset + 60) * 60_000).toISOString(),
+                          calendar: 'Fictional calendar',
+                          allDay: false,
+                          blocksTime: true,
+                          calendarPurpose: 'commitments' as const,
+                        })),
+                      }),
+                    }
+                  : {}),
+                router: withPhoneNews
+                  ? ({
+                      object: async () => ({
+                        ok: true,
+                        object: { lead: 'There is a conflict on your calendar.' },
+                      }),
+                    } as unknown as Parameters<typeof runBriefing>[0]['router'])
+                  : forbidden('delivery-only briefing model calls'),
+                notifyOwner: notifyBriefing,
+              },
+              { agentId, now: clock, ...options },
+            );
+          const sweepDeliveryMorning = (tick: string, sourceMomentKey: string | null) =>
+            observe(deliveryId, tick, replacementReceivedAt, sourceMomentKey, async () => {
+              if (!sourceMomentKey) return deliveryBriefing();
+              const reports = await Promise.all([deliveryBriefing(), deliveryBriefing()]);
+              const winner = reports.find(({ outcome }) => outcome?.kind === 'delivered');
+              expect(reports.map(({ outcome }) => outcome?.kind).sort()).toEqual([
+                'delivered',
+                'quiet',
+              ]);
+              if (!winner) throw new Error('No briefing published the delivery');
+              return winner;
+            });
+          clock = new Date(deliveryMail.original.sweepAt);
+          const originalSweepAt = clock.toISOString();
+          const originalSweep = await sweepDeliveryMorning('original delivery date morning', null);
+          clock = new Date(deliveryMail.replacement.sweepAt);
+          const revisedSweepAt = clock.toISOString();
+          const revisedSweep = await sweepDeliveryMorning(
+            'revised delivery date morning',
+            `delivery-today:${updatedMail.channelMessageId}`,
+          );
+          const ownerLocalTime = new Intl.DateTimeFormat('sv-SE', {
+            timeZone: owner.timezone,
+            dateStyle: 'short',
+            timeStyle: 'short',
+          });
+          expect(ownerLocalTime.format(new Date(originalSweepAt))).toBe(
+            `${deliveryMail.original.date} 08:05`,
+          );
+          expect(ownerLocalTime.format(new Date(revisedSweepAt))).toBe(
+            `${deliveryMail.replacement.date} 08:05`,
+          );
+          expect(originalSweep.outcome).toEqual({ kind: 'quiet' });
+          expect(revisedSweep.outcome).toMatchObject({ kind: 'delivered' });
+          const deliveryFacts = {
+            originalReceivedAt: originalMail.providerReceivedAt.toISOString(),
+            replacementReceivedAt: replacementReceivedAt.toISOString(),
+            originalSweepAt,
+            revisedSweepAt,
+            originalMailScanned: originalSweep.mailScanned,
+            revisedMailScanned: revisedSweep.mailScanned,
+            authenticatedReplacement: updatedMail.authenticated,
+            shipmentThread: updatedMail.providerThreadId,
+            originalSourceText: originalMail.sourceText ?? null,
+            replacementSourceText: updatedMail.sourceText ?? null,
+          };
+          expect(deliveryFacts).toEqual(replayCases.delivery.facts);
+          evidence[deliveryId] = deliveryFacts;
+          const deliveryMoments = async () =>
+            (await readLedger()).filter(({ kind }) => kind === 'delivery-today');
+          const [revisedMoment] = await deliveryMoments();
+          expect(revisedMoment).toMatchObject({
+            momentKey: `delivery-today:${updatedMail.channelMessageId}`,
+            deliveredAt: new Date(revisedSweepAt),
+            pinged: false,
+          });
+          const noticesAfterRevisedDate = await countOwnerNotices();
+          const pushesAfterRevisedDate = notifyOwner.mock.calls.length;
+          expect((await deliveryBriefing()).outcome).toEqual({ kind: 'quiet' });
+          expect(await deliveryMoments()).toEqual([revisedMoment]);
+
+          // Keep these additional product controls outside the frozen S08 score.
+          const reschedule = (from: string, to: string, receivedAt: string) =>
+            admitDeliveryMail({
+              ...deliveryMail.replacement,
+              date: to,
+              receivedAt,
+              body: deliveryMail.replacement.body
+                .replace(`moved from ${deliveryMail.original.date}`, `moved from ${from}`)
+                .replace(`date is ${deliveryMail.replacement.date}`, `date is ${to}`),
+            });
+          await reschedule(deliveryMail.replacement.date, '2026-12-11', '2026-12-10T16:06:00.000Z');
+          const currentMail = await reschedule(
+            '2026-12-11',
+            '2026-12-12',
+            '2026-12-10T16:07:00.000Z',
+          );
+          clock = new Date('2026-12-11T16:05:00.000Z');
+          expect((await deliveryBriefing()).outcome).toEqual({ kind: 'quiet' });
+          expect(await countOwnerNotices()).toBe(noticesAfterRevisedDate);
+
+          clock = new Date('2026-12-12T15:45:00.000Z');
+          expect(ownerLocalTime.format(clock)).toBe('2026-12-12 07:45');
+          const scheduler = store
+            ? new FirestoreScheduleRepository(store)
+            : createPostgresScheduleRepository(db);
+          await scheduler.ensure({
+            agentId,
+            name: DAILY_BRIEFING,
+            enabled: true,
+            cron: '45 7 * * *',
+            nextRunAt: clock,
+            taskTemplate: { type: 'scheduled', job: 'briefing.compose' },
+          });
+          const [occurrence] = await runScheduleBatch(scheduler, owner.timezone, { now: clock });
+          if (!occurrence) throw new Error('The default 07:45 briefing was not scheduled');
+          const scheduledTask = await persistence.tasks.getTask(occurrence.taskId);
+          if (!scheduledTask) throw new Error('Missing scheduled briefing task');
+          const invocation = { taskId: scheduledTask.id, trigger: scheduledTask.trigger };
+          const scheduledBriefing = await deliveryBriefing(invocation, true);
+          expect(scheduledBriefing).toMatchObject({
+            outcome: { kind: 'delivered' },
+            pinged: true,
+            calendarConflicts: 1,
+            morningStackCount: 1,
+          });
+          expect((await deliveryBriefing(invocation, true)).outcome).toEqual(
+            scheduledBriefing.outcome,
+          );
+          expect(await countOwnerNotices()).toBe(noticesAfterRevisedDate + 1);
+          expect(await deliveryMoments()).toHaveLength(2);
+
+          {
+            // Actions use the ordinary scheduled publication above. They stay outside
+            // the frozen S08 score and use the same saved read on either client.
+            if (scheduledBriefing.outcome?.kind !== 'delivered')
+              throw new Error('Expected a saved scheduled briefing');
+            const messageId = scheduledBriefing.outcome.messageId;
+            const conversationId = store
+              ? (await store.doc('messages', messageId).get()).get('conversationId')
+              : (await db.select().from(messages).where(eq(messages.id, messageId)))[0]
+                  ?.conversationId;
+            if (typeof conversationId !== 'string') throw new Error('Saved briefing lost its chat');
+            const cardId = `delivery-today:${currentMail.channelMessageId}`;
+            const target = { agentId, conversationId, messageId, cardId };
+            expect(notifyOwner).toHaveBeenLastCalledWith(
+              expect.objectContaining({
+                conversationId,
+                shipmentTarget: { agentId, messageId, cardId },
+              }),
+            );
+            const readOrDecide = (input: DeliveryNoticeTarget) =>
+              store
+                ? firestoreDeliveryNotice(store, input)
+                : postgresDeliveryNotice(db, input, () => clock);
+            // Exercise the same owner-scoped saved-row adapter on both stores,
+            // with the briefing deliberately outside the returned latest page.
+            const chat = store
+              ? new FirestoreApplicationChatPersistence(store, agentId)
+              : createPostgresApplicationChatPersistence(db);
+            if (!store) {
+              const [savedOwner] = await db.select().from(agents).where(eq(agents.id, agentId));
+              if (!savedOwner) throw new Error('Expected a saved replay owner');
+              // The isolated SQL harness contains its seed owner too.
+              vi.spyOn(chat, 'resolveAgent').mockResolvedValue(savedOwner);
+            }
+            const latestPage = chat.listMessages.bind(chat);
+            vi.spyOn(chat, 'listMessages').mockImplementation(async (...args) => {
+              const page = await latestPage(...args);
+              return (
+                page && { ...page, messages: page.messages.filter((row) => row.id !== messageId) }
+              );
+            });
+            const ordinaryOpen = await getChatConversationView(chat, conversationId, {
+              now: clock,
+            });
+            expect(ordinaryOpen?.messages.some(({ id }) => id === messageId)).toBe(false);
+            const anchoredOpen = await getChatConversationView(chat, conversationId, {
+              messageId,
+              shipmentCardId: cardId,
+              now: clock,
+            });
+            expect(anchoredOpen?.messages[0]?.id).toBe(messageId);
+            expect(anchoredOpen?.notificationMessageOutsideWindow).toBe(true);
+            expect(anchoredOpen?.cursor).toBe(ordinaryOpen?.cursor);
+            expect(JSON.stringify(anchoredOpen?.messages[0]?.parts)).toContain(
+              'Fictional ceramics class',
+            );
+            const messageBefore = await readMessageParts(messageId);
+            expect(shipmentPushes).toHaveLength(1);
+            const [mixedPayload] = shipmentPushes;
+            if (!mixedPayload) throw new Error('Expected one mixed briefing push');
+            const mixedPush = JSON.parse(mixedPayload);
+            expect(mixedPush).toMatchObject({
+              aps: {
+                alert: {
+                  title: owner.name,
+                  body: 'Delivery today. Briefing: 1 calendar conflict.',
+                },
+                category: 'ASSISTANT_SHIPMENT',
+              },
+              route: 'chat',
+              agentId,
+              conversationId,
+              shipmentMessageId: messageId,
+              shipmentCardId: cardId,
+              snoozeOperationId: expect.any(String),
+              doneOperationId: expect.any(String),
+            });
+            expect(JSON.stringify(messageBefore)).toContain('Fictional ceramics class');
+            expect(JSON.stringify(messageBefore)).toContain('Fictional library visit');
+            const evidenceDirectory = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+            if (evidenceDirectory) {
+              writeFileSync(join(evidenceDirectory, `${driver}-mixed-shipment.apns`), mixedPayload);
+              writeFileSync(
+                join(evidenceDirectory, `${driver}-mixed-shipment-parts.json`),
+                JSON.stringify(messageBefore),
+              );
+              if (store)
+                await writeRankedShipmentFixture(
+                  evidenceDirectory,
+                  store,
+                  target,
+                  scheduledTask.id,
+                  currentMail,
+                  clock,
+                );
+            }
+            const currentSourceId = currentMail.admittedSourceId;
+            if (!currentSourceId) throw new Error('Expected an admitted shipment source');
+            const mailBefore = await readMessageParts(currentSourceId);
+            const ledgerBefore = await deliveryMoments();
+            expect(await readOrDecide(target)).toMatchObject({ status: 'active', version: 0 });
+            const snooze = {
+              operationId: mixedPush.snoozeOperationId,
+              decision: 'snooze',
+              expectedVersion: 0,
+            } as const;
+            const doneFromOldView = {
+              operationId: mixedPush.doneOperationId,
+              decision: 'done',
+              expectedVersion: 0,
+            } as const;
+            const [sleeping, repeated] = await Promise.all([
+              readOrDecide({ ...target, choice: snooze }),
+              readOrDecide({ ...target, choice: snooze }),
+            ]);
+            expect(sleeping).toMatchObject({
+              status: 'snoozed',
+              version: 1,
+              operationId: snooze.operationId,
+              snoozedUntil: '2026-12-12T16:15:00.000Z',
+              timeZone: owner.timezone,
+            });
+            expect(repeated).toEqual(sleeping);
+            expect(await readOrDecide(target)).toEqual(sleeping);
+            expect(await readOrDecide({ ...target, choice: doneFromOldView })).toEqual(sleeping);
+            expect(
+              await readOrDecide({
+                ...target,
+                cardId: `delivery-today:${updatedMail.channelMessageId}`,
+              }),
+            ).toBeNull();
+            expect(await readOrDecide({ ...target, conversationId: randomUUID() })).toBeNull();
+            clock = new Date('2026-12-12T16:15:00.000Z');
+            const expired = await readOrDecide(target);
+            expect(expired).toMatchObject({
+              status: 'active',
+              version: 1,
+              operationId: snooze.operationId,
+              snoozedUntil: '2026-12-12T16:15:00.000Z',
+            });
+            expect(await readOrDecide({ ...target, choice: snooze })).toEqual(expired);
+            const done = {
+              operationId: randomUUID(),
+              decision: 'done',
+              expectedVersion: 1,
+            } as const;
+            const doneReceipt = await readOrDecide({ ...target, choice: done });
+            expect(doneReceipt).toMatchObject({
+              status: 'done',
+              version: 2,
+              operationId: done.operationId,
+            });
+            expect(await readOrDecide(target)).toEqual(doneReceipt);
+            expect(await readOrDecide({ ...target, choice: done })).toEqual(doneReceipt);
+            const persisted = await readMessageParts(messageId);
+            expect(persisted).toContainEqual(
+              expect.objectContaining({
+                type: 'data-card',
+                data: expect.objectContaining({
+                  id: cardId,
+                  deliveryDecision: { ...done, snoozedUntil: null },
+                }),
+              }),
+            );
+            expect(persisted).toEqual(
+              messageBefore.map((part) => {
+                const stored = part as { data?: { id?: string } };
+                return stored.data?.id === cardId
+                  ? {
+                      ...stored,
+                      data: { ...stored.data, deliveryDecision: { ...done, snoozedUntil: null } },
+                    }
+                  : part;
+              }),
+            );
+            expect(await readMessageParts(currentSourceId)).toEqual(mailBefore);
+            expect(await deliveryMoments()).toEqual(ledgerBefore);
+
+            const withdrawn = await reschedule(
+              '2026-12-12',
+              '2026-12-13',
+              '2026-12-12T15:46:00.000Z',
+            );
+            expect(
+              await readOrDecide({
+                ...target,
+                choice: { ...done, operationId: randomUUID(), expectedVersion: 2 },
+              }),
+            ).toBeNull();
+            expect(await readOrDecide(target)).toBeNull();
+            expect(await readMessageParts(messageId)).toEqual(persisted);
+            const sourceId = withdrawn.admittedSourceId;
+            if (!sourceId) throw new Error('Missing withdrawal source');
+            clock = new Date('2026-12-13T16:05:00.000Z');
+            expect((await readActiveDelivery(clock)).sourceRefs[0].id).toBe(sourceId);
+            // The source disappears after discovery but before the publication transaction.
+            let withdrawal: { mockRestore(): void };
+            if (store) {
+              const firestore = store;
+              const notices = persistence.ownerNotices;
+              if (!notices?.postWithDecisionFence) throw new Error('Missing notice fence');
+              const post = notices.postWithDecisionFence.bind(notices);
+              withdrawal = vi
+                .spyOn(notices, 'postWithDecisionFence')
+                .mockImplementationOnce(async (input) => {
+                  expect(input.deliveries).toHaveLength(1);
+                  await firestore.doc('messages', sourceId).delete();
+                  return post(input);
+                });
+            } else {
+              // The SQL job reads security candidates after delivery discovery.
+              const emailSync = persistence.emailSync;
+              if (!emailSync) throw new Error('Missing email source repository');
+              const readSecurity = emailSync.listSecurityAttentionCandidates.bind(emailSync);
+              withdrawal = vi
+                .spyOn(emailSync, 'listSecurityAttentionCandidates')
+                .mockImplementationOnce(async (...args) => {
+                  await db.delete(messages).where(eq(messages.id, sourceId));
+                  return readSecurity(...args);
+                });
+            }
+            try {
+              expect((await deliveryBriefing()).outcome).toEqual({ kind: 'quiet' });
+              expect(withdrawal).toHaveBeenCalledTimes(1);
+            } finally {
+              withdrawal.mockRestore();
+            }
+            expect(await countOwnerNotices()).toBe(noticesAfterRevisedDate + 1);
+            expect(await deliveryMoments()).toHaveLength(2);
+            expect(notifyOwner).toHaveBeenCalledTimes(pushesAfterRevisedDate + 1);
+
+            // Done on a different fresh delivered card also uses the initial version
+            // carried by a notification, with independent receipt recovery.
+            const laterMail = await reschedule(
+              '2026-12-13',
+              '2026-12-14',
+              '2026-12-13T16:06:00.000Z',
+            );
+            clock = new Date('2026-12-14T15:45:00.000Z');
+            const laterOccurrences = await runScheduleBatch(scheduler, owner.timezone, {
+              now: clock,
+            });
+            const laterTasks = await Promise.all(
+              laterOccurrences
+                .filter(({ schedule }) => schedule === DAILY_BRIEFING)
+                .map(({ taskId }) => persistence.tasks.getTask(taskId)),
+            );
+            const laterTask = laterTasks.find((task) => task?.agentId === agentId);
+            if (!laterTask) throw new Error('Expected another saved briefing task');
+            const laterBriefing = await deliveryBriefing(
+              { taskId: laterTask.id, trigger: laterTask.trigger },
+              true,
+            );
+            if (laterBriefing.outcome?.kind !== 'delivered')
+              throw new Error('Expected another saved shipment');
+            const laterPush = notifyOwner.mock.lastCall?.[0];
+            const laterCardId = `delivery-today:${laterMail.channelMessageId}`;
+            expect(laterPush?.shipmentTarget).toEqual({
+              agentId,
+              messageId: laterBriefing.outcome.messageId,
+              cardId: laterCardId,
+            });
+            if (!laterPush?.conversationId)
+              throw new Error('Expected the new saved shipment conversation');
+            const laterTarget = {
+              agentId,
+              conversationId: laterPush.conversationId,
+              messageId: laterBriefing.outcome.messageId,
+              cardId: laterCardId,
+            };
+            expect(shipmentPushes).toHaveLength(2);
+            const laterPayload = shipmentPushes[1];
+            if (!laterPayload) throw new Error('Expected the later shipment push');
+            const doneFromPush = {
+              operationId: JSON.parse(laterPayload).doneOperationId,
+              decision: 'done',
+              expectedVersion: 0,
+            } as const;
+            expect(await readOrDecide(laterTarget)).toMatchObject({ status: 'active', version: 0 });
+            const freshDone = await readOrDecide({ ...laterTarget, choice: doneFromPush });
+            expect(freshDone).toMatchObject({
+              status: 'done',
+              version: 1,
+              operationId: doneFromPush.operationId,
+            });
+            expect(await readOrDecide(laterTarget)).toEqual(freshDone);
+            expect(await readOrDecide({ ...laterTarget, choice: doneFromPush })).toEqual(freshDone);
+            expect(await readMessageParts(laterTarget.messageId)).toContainEqual(
+              expect.objectContaining({
+                type: 'data-card',
+                data: expect.objectContaining({
+                  id: laterCardId,
+                  deliveryDecision: { ...doneFromPush, snoozedUntil: null },
+                }),
+              }),
+            );
+          }
+
+          {
+            // Replay a normal Pulse publication into the real push channel.
+            clock = new Date('2026-12-20T16:00:00.000Z');
+            const dueAt = new Date('2026-12-20T19:30:00.000Z');
+            const commitmentConversation = {
+              id: randomUUID(),
+              agentId,
+              channel: 'chat' as const,
+              trust: 'owner' as const,
+            };
+            if (store)
+              await store
+                .doc('conversations', commitmentConversation.id)
+                .set(encodeRecord(commitmentConversation));
+            else await db.insert(conversations).values(commitmentConversation);
+            const commitment = {
+              id: randomUUID(),
+              agentId,
+              conversationId: commitmentConversation.id,
+              title: 'Return the fictional library books',
+              kind: 'promise' as const,
+              nextAction: 'Walk to the library',
+              contentHash: randomUUID(),
+              status: 'open' as const,
+              dueAt,
+              updatedAt: clock,
+              resolvedAt: null,
+            };
+            if (store) await store.doc('commitments', commitment.id).set(encodeRecord(commitment));
+            else await db.insert(commitments).values(commitment);
+            const payloads: string[] = [];
+            const apns = capturePush(payloads);
+            const deliveredCommitment = await runPulse(
+              {
+                ...pulseDeps,
+                notifyOwner: (input) => notifyOwnerByPush(pushChannel(apns), input),
+              },
+              { agentId, now: clock },
+            );
+            expect(deliveredCommitment).toMatchObject({
+              delivered: 'commitment-due',
+              pinged: true,
+            });
+            expect(payloads).toHaveLength(1);
+            const [serialized] = payloads;
+            if (!serialized) throw new Error('Missing commitment push');
+            const push = JSON.parse(serialized);
+            expect(push).toMatchObject({
+              aps: { category: 'ASSISTANT_COMMITMENT_SNOOZABLE' },
+              route: 'chat',
+              agentId,
+              conversationId: expect.any(String),
+              commitmentMessageId: expect.any(String),
+              commitmentId: commitment.id,
+              commitmentDueAt: dueAt.toISOString(),
+              commitmentExpectedUpdatedAt: clock.toISOString(),
+              commitmentOperationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+              commitmentSnoozeOperationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+            });
+            expect(push.messageId).toBeUndefined();
+            const binding = {
+              id: commitment.id,
+              dueAt: dueAt.toISOString(),
+              expectedUpdatedAt: clock.toISOString(),
+            };
+            expect(push.commitmentOperationId).toBe(
+              commitmentReminderOperationId(agentId, binding),
+            );
+            expect(push.commitmentSnoozeOperationId).toBe(
+              commitmentSnoozeOperationId(agentId, binding),
+            );
+            const commitmentParts = await readMessageParts(push.commitmentMessageId);
+            expect(commitmentParts).toContainEqual(
+              expect.objectContaining({
+                type: 'data-card',
+                data: expect.objectContaining({
+                  id: commitmentDueMomentKey(commitment.id, dueAt),
+                  title: commitment.title,
+                  commitmentAction: binding,
+                }),
+              }),
+            );
+
+            const target = { agentId, id: commitment.id, dueAt: dueAt.toISOString() };
+            const readCommitment = async () => {
+              if (store) {
+                const saved = (await store.doc('commitments', commitment.id).get()).data();
+                return saved ? decodeRecord<Records['commitments']>(saved) : undefined;
+              }
+              return (
+                await db.select().from(commitments).where(eq(commitments.id, commitment.id))
+              )[0];
+            };
+            expect(matchesCommitmentDueOccurrence(await readCommitment(), target)).toBe(true);
+            expect(
+              matchesCommitmentDueOccurrence(await readCommitment(), {
+                ...target,
+                agentId: randomUUID(),
+              }),
+            ).toBe(false);
+            const changedDueAt = new Date('2026-12-20T20:30:00.000Z');
+            if (store)
+              await store.doc('commitments', commitment.id).update({ dueAt: changedDueAt });
+            else
+              await db
+                .update(commitments)
+                .set({ dueAt: changedDueAt })
+                .where(eq(commitments.id, commitment.id));
+            expect(matchesCommitmentDueOccurrence(await readCommitment(), target)).toBe(false);
+            const closed = { dueAt, status: 'resolved' as const, resolvedAt: clock };
+            if (store) await store.doc('commitments', commitment.id).update(closed);
+            else await db.update(commitments).set(closed).where(eq(commitments.id, commitment.id));
+            expect(matchesCommitmentDueOccurrence(await readCommitment(), target)).toBe(false);
+            expect(await readMessageParts(push.commitmentMessageId)).toEqual(commitmentParts);
+
+            const evidenceDirectory = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+            if (evidenceDirectory) {
+              writeFileSync(join(evidenceDirectory, `${driver}-commitment.apns`), serialized);
+              writeFileSync(
+                join(evidenceDirectory, `${driver}-commitment-parts.json`),
+                JSON.stringify(commitmentParts),
+              );
+            }
+          }
+
+          // Exercise a normal scheduled briefing with multiple delivery cards and an
+          // independent conflict. The existing shipment-only cases above keep their no-ping path.
+          for (const tag of ['21', '22']) {
+            await admitDeliveryMail(
+              {
+                ...deliveryMail.original,
+                date: '2026-12-15',
+                receivedAt: '2026-12-15T15:00:00.000Z',
+                body: `Store delivery SYN-DELIVERY-${tag} is scheduled for 2026-12-15.`,
+              },
+              `ordinary-briefing-delivery-${tag}`,
+            );
+          }
+          clock = new Date('2026-12-15T15:45:00.000Z');
+          const mixedOccurrences = await runScheduleBatch(scheduler, owner.timezone, {
+            now: clock,
+          });
+          const mixedTasks = await Promise.all(
+            mixedOccurrences
+              .filter(({ schedule }) => schedule === DAILY_BRIEFING)
+              .map(({ taskId }) => persistence.tasks.getTask(taskId)),
+          );
+          const mixedTask = mixedTasks.find((task) => task?.agentId === agentId);
+          if (!mixedTask) throw new Error('Missing scheduled mixed briefing task');
+          const pushes: string[] = [];
+          const briefingApns = capturePush(pushes);
+          const chat = store
+            ? new FirestoreApplicationChatPersistence(store, agentId)
+            : createPostgresApplicationChatPersistence(db);
+          if (!store) {
+            const [savedOwner] = await db.select().from(agents).where(eq(agents.id, agentId));
+            if (!savedOwner) throw new Error('Expected a saved replay owner');
+            vi.spyOn(chat, 'resolveAgent').mockResolvedValue(savedOwner);
+          }
+          const mixedOptions = {
+            agentId,
+            now: clock,
+            taskId: mixedTask.id,
+            trigger: mixedTask.trigger,
+          };
+          const runMixed = () =>
+            runBriefing(
+              {
+                db,
+                persistence,
+                router: {
+                  object: async () => ({
+                    ok: true,
+                    object: { lead: 'Fictional calendar conflict and two deliveries.' },
+                  }),
+                } as unknown as Parameters<typeof runBriefing>[0]['router'],
+                calendarReader: async () => ({
+                  complete: true,
+                  events: [
+                    { eventId: 'class', summary: 'Fictional ceramics class', offset: 120 },
+                    { eventId: 'visit', summary: 'Fictional library visit', offset: 150 },
+                  ].map(({ offset, ...event }) => ({
+                    ...event,
+                    start: new Date(clock.getTime() + offset * 60_000).toISOString(),
+                    end: new Date(clock.getTime() + (offset + 60) * 60_000).toISOString(),
+                    calendar: 'Fictional calendar',
+                    allDay: false,
+                    blocksTime: true,
+                    calendarPurpose: 'commitments' as const,
+                  })),
+                }),
+                notifyOwner: (input) => notifyOwnerByPush(pushChannel(briefingApns), input),
+              },
+              mixedOptions,
+            );
+          const mixed = await runMixed();
+          expect(mixed).toMatchObject({ delivered: true, pinged: true, calendarConflicts: 1 });
+          if (mixed.outcome?.kind !== 'delivered') throw new Error('Missing briefing receipt');
+          const messageId = mixed.outcome.messageId;
+          if (store) expect(messageId).toBe(`briefing:${mixedTask.id}`);
+          expect((await runMixed()).outcome).toEqual(mixed.outcome);
+          expect(pushes).toHaveLength(1);
+          const [payload] = pushes;
+          if (!payload) throw new Error('Missing generated briefing system payload');
+          const briefingPush = JSON.parse(payload);
+          expect(briefingPush).toMatchObject({
+            aps: { category: 'ASSISTANT_UPDATE', alert: { title: owner.name } },
+            route: 'chat',
+            agentId,
+            conversationId: expect.any(String),
+            messageId,
+            messageKind: 'briefing',
+          });
+          const conversationId = briefingPush.conversationId as string;
+          const briefingTarget: SavedMessageNotificationTarget = {
+            kind: 'briefing',
+            agentId,
+            conversationId,
+            messageId,
+          };
+          const [saved] =
+            (await chat.listMessagesByIds(agentId, conversationId, [messageId])) ?? [];
+          if (!saved) throw new Error('Missing committed briefing message');
+          expect(saved).toMatchObject({ id: messageId, conversationId, taskId: mixedTask.id });
+          expect(saved.parts).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ data: expect.objectContaining({ kind: 'briefing' }) }),
+              ...['21', '22'].map((tag) =>
+                expect.objectContaining({
+                  data: expect.objectContaining({
+                    title: expect.stringContaining(`SYN-DELIVERY-${tag}`),
+                  }),
+                }),
+              ),
+            ]),
+          );
+
+          clock = new Date(clock.getTime() + 60_000);
+          for (let index = 0; index <= DEFAULT_CHAT_MESSAGE_LIMIT; index++) {
+            await persistence.messages.append({
+              conversationId,
+              role: 'assistant',
+              origin: 'assistant',
+              text: `Newer fictional update ${index}`,
+              parts: [{ type: 'text', text: `Newer fictional update ${index}` }],
+            });
+          }
+          const lookup = (
+            savedMessageTarget: SavedMessageNotificationTarget = briefingTarget,
+            id = conversationId,
+          ) => getChatConversationView(chat, id, { now: clock, savedMessageTarget });
+          const latest = await getChatConversationView(chat, conversationId, { now: clock });
+          const anchored = await lookup();
+          expect(latest?.messages.some((message) => message.id === messageId)).toBe(false);
+          expect(anchored?.messages[0]?.id).toBe(messageId);
+          expect(anchored?.notificationMessageId).toBe(messageId);
+          expect(anchored?.notificationMessageOutsideWindow).toBe(true);
+          expect(anchored?.cursor).toBe(latest?.cursor);
+          expect(await lookup()).toEqual(anchored);
+          const foreignId = randomUUID();
+          expect(await lookup({ ...briefingTarget, agentId: foreignId })).toBeNull();
+          expect(await lookup({ ...briefingTarget, messageId: foreignId })).toBeNull();
+          if (!store)
+            expect(
+              await lookup({ ...briefingTarget, messageId: `briefing:${foreignId}` }),
+            ).toBeNull();
+          const wrongChat = await chat.createConversation(agentId);
+          if (wrongChat.id === conversationId)
+            throw new Error('Expected an independent owner chat');
+          expect(
+            await lookup({ ...briefingTarget, conversationId: wrongChat.id }, wrongChat.id),
+          ).toBeNull();
+          expect(await chat.setMessageHidden(agentId, conversationId, messageId, true)).toBe(true);
+          expect(await lookup()).toBeNull();
+          const briefingEvidence = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+          if (briefingEvidence) {
+            writeFileSync(join(briefingEvidence, `${driver}-ordinary-briefing.apns`), payload);
+            writeFileSync(
+              join(briefingEvidence, `${driver}-ordinary-briefing.json`),
+              JSON.stringify({ target: briefingTarget, owner, saved, latest, anchored, wrongChat }),
+            );
+          }
+
+          // A single source can survive in the briefing summary while its
+          // action card falls below the morning stack's seven visible slots.
+          const overflowMail = await admitDeliveryMail(
+            {
+              ...deliveryMail.original,
+              date: '2026-12-16',
+              receivedAt: '2026-12-16T15:00:00.000Z',
+              body: 'Store delivery SYN-DELIVERY-OVERFLOW is scheduled for 2026-12-16.',
+            },
+            'briefing-delivery-overflow',
+          );
+          clock = new Date('2026-12-16T15:45:00.000Z');
+          const overflowOccurrences = await runScheduleBatch(scheduler, owner.timezone, {
+            now: clock,
+          });
+          const overflowTasks = await Promise.all(
+            overflowOccurrences
+              .filter(({ schedule }) => schedule === DAILY_BRIEFING)
+              .map(({ taskId }) => persistence.tasks.getTask(taskId)),
+          );
+          const overflowTask = overflowTasks.find((task) => task?.agentId === agentId);
+          if (!overflowTask) throw new Error('Missing overflow briefing occurrence');
+          const overflowOptions = { taskId: overflowTask.id, trigger: overflowTask.trigger };
+          const beforeOverflow = shipmentPushes.length;
+          const overflow = await deliveryBriefing(overflowOptions, true, true);
+          expect(overflow).toMatchObject({ delivered: true, pinged: true, morningStackCount: 7 });
+          expect(overflow.calendarConflicts).toBeGreaterThan(0);
+          if (overflow.outcome?.kind !== 'delivered')
+            throw new Error('Missing overflow briefing receipt');
+          const overflowParts = await readMessageParts(overflow.outcome.messageId);
+          expect(JSON.stringify(overflowParts)).toContain('Other deliveries today');
+          expect(JSON.stringify(overflowParts)).toContain('SYN-DELIVERY-OVERFLOW');
+          expect(JSON.stringify(overflowParts)).not.toContain(
+            'delivery-today:' + overflowMail.channelMessageId,
+          );
+          expect(shipmentPushes).toHaveLength(beforeOverflow + 1);
+          const overflowBytes = shipmentPushes[beforeOverflow];
+          if (!overflowBytes) throw new Error('Missing generated overflow push');
+          const overflowPush = JSON.parse(overflowBytes);
+          expect(overflowPush).toMatchObject({
+            aps: {
+              category: 'ASSISTANT_UPDATE',
+              alert: { body: expect.stringContaining('calendar conflict') },
+            },
+            route: 'chat',
+            agentId,
+            messageId: overflow.outcome.messageId,
+            messageKind: 'briefing',
+          });
+          expect(overflowPush.shipmentCardId).toBeUndefined();
+          expect(overflowPush.snoozeOperationId).toBeUndefined();
+          const overflowOpen = await getChatConversationView(chat, overflowPush.conversationId, {
+            now: clock,
+            savedMessageTarget: {
+              kind: 'briefing',
+              agentId,
+              conversationId: overflowPush.conversationId,
+              messageId: overflow.outcome.messageId,
+            },
+          });
+          expect(overflowOpen).toMatchObject({ notificationMessageId: overflow.outcome.messageId });
+          if (briefingEvidence) {
+            writeFileSync(
+              join(briefingEvidence, `${driver}-overflow-briefing.apns`),
+              overflowBytes,
+            );
+            writeFileSync(
+              join(briefingEvidence, `${driver}-overflow-briefing.json`),
+              JSON.stringify({ owner, saved: overflow.outcome, open: overflowOpen }),
+            );
+            if (store) {
+              const saved = await store.doc('messages', overflow.outcome.messageId).get();
+              writeFileSync(
+                join(briefingEvidence, 'firestore-overflow-row.json'),
+                serializeFirestoreFixture(decodeRecord(saved.data())),
+              );
+            }
+          }
+          expect((await deliveryBriefing(overflowOptions, true, true)).outcome).toEqual(
+            overflow.outcome,
+          );
+          expect(shipmentPushes).toHaveLength(beforeOverflow + 1);
+
+          const scored = scores();
+          expect(scored.filter(({ passed, id }) => !passed && id !== billLeadCase)).toEqual([]);
+          expect(scoreReplayKinds(scored.filter(({ id }) => id === cancellationId))).toMatchObject([
+            {
+              kind: 'calendar-cancelled',
+              expected: 1,
+              delivered: 1,
+              matched: 1,
+              recall: 1,
+              precision: 1,
+              expectations: [{ earliestMinutes: 0, latestMinutes: 20, credit: 1 }],
+              observedTiming: [{ elapsedMinutes: 19 }],
+            },
+          ]);
+          const paid = scored.filter(({ id }) => id === billId);
+          expect(scoreReplayKinds(paid)).toEqual([]);
+          expect(paid).toMatchObject([
+            {
+              sourceEvidence: {
+                beforePayment: 'due',
+                afterWrongReceipt: 'due',
+                afterPayment: 'paid',
+                exactReceipt: true,
+              },
+              quietViolations: 0,
+              quietChecks: [
+                'paid pulse',
+                'out-of-order paid pulse',
+                'paid morning briefing',
+                'payment wins admission race',
+              ].map((tick) => ({ tick, observations: 1, violations: 0 })),
+            },
+          ]);
+          // Confirm the anniversary before the renewal control adds a second synthetic owner.
+          clock = new Date(anniversaryCalendar.now);
+          const noticesBeforeAnniversary = await countOwnerNotices();
+          const pushesBeforeAnniversary = notifyOwner.mock.calls.length;
+          const momentsBeforeAnniversary = (await readLedger()).length;
+          evidence[replayCases.anniversary.id] = {
+            ...(await replayAnniversary(db, store, agentId, clock)),
+            newMomentCount: (await readLedger()).length - momentsBeforeAnniversary,
+          };
+          ticks.set(replayCases.anniversary.id, [
+            {
+              name: anniversaryCheck,
+              elapsedMinutes: 0,
+              candidates: null,
+              selected: null,
+              reason: 'data check only',
+              moments: [],
+              ownerNotices: (await countOwnerNotices()) - noticesBeforeAnniversary,
+              pushSinkCalls: notifyOwner.mock.calls.length - pushesBeforeAnniversary,
+              pushAcknowledged: false,
+            },
+          ]);
+
+          clock = new Date('2026-12-02T13:00:00Z');
+          const renewalIssuer = 'subscriptions@example.test';
+          known.set(renewalIssuer, 'known');
+          const admitRenewal = async (body: string) => {
+            const id = randomUUID();
+            fixtureMail.set(id, {
+              threadId: `renewal-${id}`,
+              from: renewalIssuer,
+              subject: 'Subscription update',
+              body,
+              at: clock,
+            });
+            expect(await acceptMail(id)).toBe('triaged');
+            const row = await readIngest(`gmail:${id}`);
+            expect(emailIngestReadable(row)).toBe(true);
+            expect(row).toMatchObject({
+              authenticated: true,
+              ingestMode: 'direct',
+              fromEmail: renewalIssuer,
+              admittedSourceKind: 'message',
+              billEvidence: null,
+            });
+            if (!row.admittedSourceId) throw new Error('Missing renewal source');
+            return { id, sourceId: row.admittedSourceId };
+          };
+
+          const subscriptionLine = 'Subscription ID: SYN-DOMAIN-01.';
+          const statementLine = 'Statement dated Dec 1, 2026.';
+          const effectiveLine = 'The new price takes effect on\n1 January 2027.';
+          const renewalLine = 'Your subscription will renew on January 15, 2027.';
+          const changeLine =
+            'Your annual renewal price will increase\nfrom USD 12.00 to USD 15.00.';
+          const changeBody = [
+            `${subscriptionLine} ${statementLine}`,
+            effectiveLine,
+            renewalLine,
+            changeLine,
+          ].join('\n');
+          const changedPrice = await admitRenewal(changeBody);
+          expect(await acceptMail(changedPrice.id)).toBe('skipped');
+          const currentFixture = fixtureMail.get(changedPrice.id);
+          if (!currentFixture) throw new Error('Missing renewal mail fixture');
+          const changedBody = changeBody.replace('15.00', '95.00');
+          fixtureMail.set(changedPrice.id, { ...currentFixture, body: changedBody });
+          expect(await acceptMail(changedPrice.id)).toBe('skipped');
+          const renewalIngest = await readIngest(`gmail:${changedPrice.id}`);
+          expect(renewalIngest.admittedSourceId).toBe(changedPrice.sourceId);
+          expect(
+            prepareRenewalSignal(renewalIngest, changedBody, changedPrice.sourceId),
+          ).toBeNull();
+
+          const plainReference = 'Subscription reference: SYN-STORAGE-02';
+          const plainDate = 'Next renewal: 2027-01-16';
+          const plainRenewal = await admitRenewal(`${plainReference}\n${plainDate}`);
+          await admitRenewal(
+            'Subscription ID: SYN-STATEMENT-03.\nStatement date: 2026-12-01.\nBalance: USD 38.00.',
+          );
+          await admitRenewal(`Subscription ID: SYN-QUOTED-04.\n> ${renewalLine}`);
+          await admitRenewal(
+            'Subscription ID: SYN-CONFLICT-05.\nRenewal date: 2027-01-15.\nYour subscription renews on 2027-01-16.',
+          );
+          const incomparable = await admitRenewal(
+            'Subscription ID: SYN-PRICE-06.\nRenewal date: 2027-01-17.\nPrice changes from USD 9.00 to USD 10.50.',
+          );
+
+          const onlyPrice = await admitRenewal(
+            'Subscription ID: SYN-RATE-07.\nYour subscription renews on 18 Jan 2027.\nAnnual renewal price: US$18.00.',
+          );
+
+          // A fresh producer only knows the owner and the requested renewal window.
+          const renewalReader = store
+            ? createFirestoreSignalRepository(store)
+            : createPostgresSignalRepository(db);
+          const renewalScope = { agentId, kind: 'renewal' as const, asOf: clock };
+          const renewalWindow = {
+            from: new Date('2027-01-15T00:00:00Z'),
+            to: new Date('2027-01-16T00:00:00Z'),
+          };
+          const changed = await renewalReader.list({ ...renewalScope, ...renewalWindow });
+          expect(changed).toHaveLength(1);
+          const [firstRenewal] = changed;
+          if (firstRenewal?.kind !== 'renewal') throw new Error('Missing typed renewal');
+          expect(firstRenewal).toMatchObject({
+            agentId,
+            subjectPersonIds: [agentId],
+            kind: 'renewal',
+            issuer: renewalIssuer,
+            subscriptionReference: 'SYN-DOMAIN-01',
+            statementDate: '2026-12-01',
+            effectiveDate: '2027-01-01',
+            renewalDate: '2027-01-15',
+            at: renewalWindow.from.toISOString(),
+            previousAmountMinor: 1200,
+            newAmountMinor: 1500,
+            amountChangeMinor: 300,
+            currency: 'USD',
+            cadence: 'year',
+            sourceRefs: [{ kind: 'email', id: changedPrice.sourceId }],
+            evidence: {
+              subscriptionReference: subscriptionLine,
+              statementDate: statementLine,
+              effectiveDate: effectiveLine,
+              renewalDate: renewalLine,
+              priceChange: changeLine,
+              renewalPrice: null,
+              cadence: changeLine,
+            },
+          });
+          const savedRenewalSource = store
+            ? (await store.doc('messages', firstRenewal.sourceRefs[0].id).get()).data()
+            : (
+                await db
+                  .select()
+                  .from(messages)
+                  .where(eq(messages.id, firstRenewal.sourceRefs[0].id))
+              )[0];
+          expect(savedRenewalSource).toMatchObject({
+            channelMessageId: `gmail:${changedPrice.id}`,
+            parts: [{ type: 'text', text: changeBody }],
+          });
+          expect(
+            await renewalReader.list({
+              ...renewalScope,
+              from: new Date('2026-12-01T00:00:00Z'),
+              to: new Date('2026-12-02T00:00:00Z'),
+            }),
+          ).toEqual([]);
+          expect(await renewalReader.list(renewalScope)).toMatchObject([
+            { id: firstRenewal.id },
+            {
+              subscriptionReference: 'SYN-STORAGE-02',
+              sourceRefs: [{ kind: 'email', id: plainRenewal.sourceId }],
+              renewalDate: '2027-01-16',
+              statementDate: null,
+              effectiveDate: null,
+              previousAmountMinor: null,
+              newAmountMinor: null,
+              amountChangeMinor: null,
+              currency: null,
+              cadence: null,
+              evidence: {
+                subscriptionReference: plainReference,
+                renewalDate: plainDate,
+                statementDate: null,
+                effectiveDate: null,
+                priceChange: null,
+                renewalPrice: null,
+                cadence: null,
+              },
+            },
+            {
+              subscriptionReference: 'SYN-PRICE-06',
+              sourceRefs: [{ kind: 'email', id: incomparable.sourceId }],
+              renewalDate: '2027-01-17',
+              previousAmountMinor: 900,
+              newAmountMinor: 1050,
+              amountChangeMinor: null,
+              currency: 'USD',
+              cadence: null,
+            },
+            {
+              subscriptionReference: 'SYN-RATE-07',
+              sourceRefs: [{ kind: 'email', id: onlyPrice.sourceId }],
+              renewalDate: '2027-01-18',
+              previousAmountMinor: null,
+              newAmountMinor: 1800,
+              amountChangeMinor: null,
+              currency: 'USD',
+              cadence: 'year',
+              evidence: { renewalPrice: 'Annual renewal price: US$18.00.' },
+            },
+          ]);
+          const otherOwnerId = randomUUID();
+          const otherOwner = {
+            ...owner,
+            id: otherOwnerId,
+            email: `other-renewal-owner-${otherOwnerId}@example.test`,
+            workspacePrefix: `replay/${otherOwnerId}`,
+          };
+          if (store) await store.doc('agents', otherOwner.id).set(encodeRecord(otherOwner));
+          else await db.insert(agents).values(otherOwner);
+          expect(await renewalReader.list({ ...renewalScope, agentId: otherOwner.id })).toEqual([]);
+          expect(await renewalReader.get(otherOwner.id, firstRenewal.id)).toBeNull();
+          const sourceConversation = savedRenewalSource?.conversationId;
+          if (typeof sourceConversation !== 'string')
+            throw new Error('Missing source conversation');
+          const sourceRead = (id: string) =>
+            store
+              ? readFirestoreRenewalSource(store, id, changedPrice.sourceId)
+              : readPostgresRenewalSource(db, id, changedPrice.sourceId);
+          expect(await sourceRead(agentId)).toEqual({
+            agentId,
+            id: changedPrice.sourceId,
+            issuer: renewalIssuer,
+            providerMessageId: changedPrice.id,
+          });
+          expect(await sourceRead(otherOwner.id)).toBeNull();
+          // Simulate a trust correction on the canonical ingest, retaining the historical fact.
+          if (store) {
+            await store.doc('emailIngest', renewalIngest.id).update({ authenticated: false });
+          } else {
+            await db
+              .update(emailIngest)
+              .set({ authenticated: false })
+              .where(eq(emailIngest.id, renewalIngest.id));
+          }
+          expect(await sourceRead(agentId)).toBeNull();
+          expect(await renewalReader.get(agentId, firstRenewal.id)).toEqual(firstRenewal);
+          {
+            const spec = vehicleReplay;
+            const caseId = replayCases.vehicleService.id;
+            known.set(spec.from, 'known');
+            const readServiceScore = async () => ({
+              ok: true,
+              object: {
+                category: 'transactional',
+                actionable: false,
+                importance: 3,
+                dates: [],
+                reason: 'Synthetic dealer notice',
+              },
+            });
+            const serviceDeps = {
+              ...deps,
+              router: { object: readServiceScore } as unknown as EmailSyncDeps['router'],
+            };
+            const ingestService = async (
+              cycle: string,
+              status: 'due' | 'booked' | 'missed' | 'rebooked',
+              revision: number,
+              at: string,
+              options: { link?: string; booking?: string; appointment?: string } = {},
+            ) => {
+              const id = randomUUID();
+              const threadId = `synthetic-vehicle-${cycle}`;
+              const body = [
+                `Vehicle service: ${spec.vehicle}; Vehicle: ${spec.vehicleRef}; Cycle: ${cycle}; Revision: ${revision}; Status: ${status}.`,
+                status === 'due'
+                  ? ''
+                  : `Service appointment: ${options.booking ?? spec.booking} at ${options.appointment ?? spec.appointmentAt}.`,
+                ...(options.link ? [`Dealer booking link: ${options.link}`] : []),
+              ]
+                .filter(Boolean)
+                .join('\n');
+              clock = new Date(at);
+              fixtureMail.set(id, {
+                threadId,
+                from: spec.from,
+                subject: 'Synthetic dealer service update',
+                body,
+                at: clock,
+              });
+              threadHeads.set(threadId, id);
+              expect(await processMessage(serviceDeps, agentId, owner.email, known, id)).toBe(
+                'triaged',
+              );
+              const admitted = await readIngest(`gmail:${id}`);
+              if (!admitted.admittedSourceId) throw new Error('Missing admitted dealer mail');
+              expect(admitted.authenticated).toBe(true);
+              expect(emailIngestReadable(admitted)).toBe(true);
+              const [part] = await readMessageParts(admitted.admittedSourceId);
+              expect(part).toEqual({ type: 'text', text: body });
+              return admitted;
+            };
+            for (let day = 11; day <= 16; day++) {
+              await ingestService(spec.cycle, 'due', 1, `2026-12-${day}T17:00:00Z`, {
+                link: spec.link,
+              });
+            }
+            const confirmed = await ingestService(spec.cycle, 'booked', 2, '2026-12-17T17:00:00Z');
+            const missed = await ingestService(spec.cycle, 'missed', 3, '2026-12-18T20:00:00Z');
+            await ingestService(spec.cycle, 'rebooked', 2, '2026-12-19T10:00:00Z');
+
+            // Each quiet cycle would compete for the same saved review if its guard failed.
+            await ingestService('AMBIGUOUS', 'due', 1, '2026-12-18T16:00:00Z', {
+              link: `${spec.link}
+Dealer booking link: https://dealer.example.test/other/book`,
+            });
+            await ingestService('UNRELATED-LINK', 'due', 1, '2026-12-18T16:01:00Z', {
+              link: 'https://unrelated.example.test/book',
+            });
+            const withdrawn = await ingestService('WITHDRAWN', 'due', 1, '2026-12-18T16:02:00Z', {
+              link: spec.link,
+            });
+            const withdrawalId = withdrawn.admittedSourceId;
+            if (!withdrawalId) throw new Error('Missing withdrawn fixture source');
+            if (store) await store.doc('messages', withdrawalId).delete();
+            else await db.delete(messages).where(eq(messages.id, withdrawalId));
+            await ingestService('PAST-ONLY', 'booked', 1, '2026-12-17T16:03:00Z', {
+              link: spec.link,
+            });
+            await ingestService('WRONG-APPOINTMENT', 'booked', 1, '2026-12-17T16:05:00Z', {
+              link: spec.link,
+            });
+            await ingestService('WRONG-APPOINTMENT', 'missed', 2, '2026-12-18T20:03:00Z', {
+              booking: 'WRONG-REF',
+            });
+            await ingestService('REBOOKED', 'booked', 1, '2026-12-17T16:06:00Z', {
+              link: spec.link,
+            });
+            await ingestService('REBOOKED', 'missed', 2, '2026-12-18T21:00:00Z');
+            await ingestService('REBOOKED', 'rebooked', 3, '2026-12-19T16:09:00Z', {
+              booking: 'REBOOKED-REF',
+              appointment: '2026-12-30T18:00:00Z',
+            });
+
+            const weeklyAt = new Date(spec.weeklyAt);
+            if (store)
+              await ensureWeeklyReviewSchedule(store, agentId, new Date(+weeklyAt - 60_000));
+            else
+              await db.insert(schedules).values({
+                ...WEEKLY_REVIEW_SCHEDULE,
+                agentId,
+                seedTemplateKey: WEEKLY_REVIEW_TEMPLATE_KEY,
+                nextRunAt: weeklyAt,
+              });
+            const scheduleRepository = store
+              ? new FirestoreScheduleRepository(store)
+              : createPostgresScheduleRepository(db);
+            const weeklyDeps = {
+              config: { ...loadConfig(), PERSISTENCE_DRIVER: driver, FIRESTORE_AGENT_ID: agentId },
+              db,
+              firestoreStore: store,
+            };
+            const weeklyTask = async (at: Date) => {
+              clock = at;
+              const fired = await runDueSchedules(scheduleRepository, owner.timezone, {
+                now: clock,
+                isJobEnabled: (job) => job === 'weekly-review.compose',
+              });
+              for (const event of fired) {
+                if (event.schedule !== 'weekly-review') continue;
+                const task = await persistence.executionContext.getTask(agentId, event.taskId);
+                if (task) return task;
+              }
+              throw new Error('Weekly scheduler did not create the owner task');
+            };
+            const readWeekly = async () => {
+              const key = `weekly-review-v1:${agentId}`;
+              const cursor = store
+                ? (await store.doc('maintenanceCursors', key).get()).get('cursor')
+                : (
+                    await db
+                      .select()
+                      .from(maintenanceCursors)
+                      .where(eq(maintenanceCursors.name, key))
+                  )[0]?.cursor;
+              return typeof cursor === 'string'
+                ? (JSON.parse(cursor) as { messageId: string | null })
+                : null;
+            };
+            const task = await weeklyTask(weeklyAt);
+            const expectedKey = `vehicle-service:${createHash('sha256')
+              .update(JSON.stringify([agentId, spec.from, spec.vehicleRef, spec.cycle]))
+              .digest('hex')}`;
+            const runWeekly = (input: typeof task) =>
+              weeklyReviewJob(
+                weeklyDeps,
+                input,
+                () => clock,
+                async () => ({ complete: true, events: [] }),
+              );
+            const before = await countOwnerNotices();
+            const pushes = notifyOwner.mock.calls.length;
+            const result = await runWeekly(task);
+            const decision = await readWeekly();
+            const cards = decision?.messageId ? await readMessageParts(decision.messageId) : [];
+            const status = cards.flatMap((part) => {
+              const data = (part as { data?: Parameters<typeof replayCardGrounded>[1] }).data;
+              return data?.kind === 'status' ? [data] : [];
+            });
+            const recorded = (await readLedger()).filter(({ kind }) => kind === 'vehicle-service');
+            const items = status.map((card) => {
+              const receipt = recorded.find(({ momentKey }) => momentKey === card.id);
+              return {
+                kind: 'vehicle-service',
+                exactSource: card.id === expectedKey && !!missed.admittedSourceId,
+                elapsedMinutes: (+new Date(receipt?.deliveredAt ?? weeklyAt) - +weeklyAt) / 60_000,
+                durableCard: !!decision?.messageId,
+                groundedCard: replayCardGrounded(caseId, card, 'Sunday service review'),
+              };
+            });
+            const initial = await countOwnerNotices();
+            const repeated = await runWeekly(task);
+            const afterRepeat = await countOwnerNotices();
+            const nextTask = await weeklyTask(new Date('2026-12-28T02:00:00.000Z'));
+            const next = await runWeekly(nextTask);
+            const followup = await readWeekly();
+            const quiet = (name: string, count: number): ReplayTick => ({
+              name,
+              elapsedMinutes: 0,
+              candidates: null,
+              selected: null,
+              reason: 'already recorded',
+              moments: [],
+              ownerNotices: count,
+              pushSinkCalls: 0,
+              pushAcknowledged: false,
+            });
+            ticks.set(caseId, [
+              {
+                name: 'Sunday service review',
+                elapsedMinutes: 0,
+                candidates: null,
+                selected: items.length ? 'vehicle-service' : null,
+                reason: null,
+                moments: [],
+                briefing: {
+                  outcome: decision?.messageId ? 'delivered' : 'quiet',
+                  mailScanned: 0,
+                  cards: items,
+                },
+                ownerNotices: initial - before,
+                pushSinkCalls: notifyOwner.mock.calls.length - pushes,
+                pushAcknowledged: false,
+              },
+              quiet('same Sunday occurrence', afterRepeat - initial),
+              quiet('following Sunday', (await countOwnerNotices()) - afterRepeat),
+            ]);
+            evidence[caseId] = {
+              reminders: 6,
+              confirmedBooking: Boolean(confirmed.admittedSourceId),
+              explicitMissedStatus: Boolean(missed.admittedSourceId),
+              linkReadBack: items.some(({ groundedCard }) => groundedCard),
+              bookingSource: confirmed.admittedSourceId,
+              missedSource: missed.admittedSourceId,
+              weekly: JSON.stringify({
+                task: task.externalEventId,
+                result,
+                decision,
+                cards,
+                recorded,
+              }),
+              repeat: JSON.stringify({ repeated, next, followup }),
+            };
+          }
         } finally {
           try {
             writeReplayEvidence(driver, scores());

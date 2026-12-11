@@ -2,16 +2,24 @@ import { createHash } from 'node:crypto';
 import {
   commitments,
   type Db,
+  emailBookingOccurrences,
   generatedCardRevisions,
   generatedCards,
+  readPostgresBirthdayGiftForPlan,
   situationPacks,
   situationPreviews,
 } from '@assistant/db';
+import {
+  birthdayGiftPlanContents,
+  birthdayGiftPlanTitle,
+  type PulseBookingSourceFence,
+} from '@assistant/persistence';
 import { and, desc, eq, gt, isNull, or } from 'drizzle-orm';
 import { isSensitiveCardFact, publicCardText } from './card-privacy.js';
 import { GenerativeCardSpecV1Schema } from './generative-card.js';
 import {
   affectedItems,
+  initialSituationPackData,
   PackCommandSchema,
   type PackData,
   PackDataSchema,
@@ -177,7 +185,11 @@ export async function commandSituationPack(
   db: Db,
   agentId: string,
   input: unknown,
-  options: { ownerConfirmed?: boolean } = {},
+  options: {
+    ownerConfirmed?: boolean;
+    bookingSource?: PulseBookingSourceFence;
+    birthdayGiftTaskId?: string;
+  } = {},
 ): Promise<SituationResult> {
   const parsed = PackCommandSchema.safeParse(input);
   if (!parsed.success)
@@ -186,13 +198,58 @@ export async function commandSituationPack(
   try {
     return await db.transaction(async (tx): Promise<SituationResult> => {
       if (command.action === 'create') {
+        if (command.creationKey.startsWith('trip-pack:') || options.bookingSource) {
+          const source = options.bookingSource;
+          if (!source || command.creationKey !== `trip-pack:${source.bookingKey}`)
+            return { ok: false, error: 'The approved trip booking is required.' };
+          const [booking] = await tx
+            .select()
+            .from(emailBookingOccurrences)
+            .where(
+              and(
+                eq(emailBookingOccurrences.agentId, agentId),
+                eq(emailBookingOccurrences.bookingKey, source.bookingKey),
+              ),
+            )
+            .for('update');
+          if (
+            !booking ||
+            booking.version !== source.version ||
+            !booking.sourceAuthenticated ||
+            !['confirmed', 'rescheduled'].includes(booking.lifecycle)
+          )
+            return {
+              ok: false,
+              error: 'This trip changed. Review the current booking before making a plan.',
+            };
+        }
+        let title = command.title;
+        let notes = command.initialNotes;
+        if (command.creationKey.startsWith('birthday-gift-plan:')) {
+          const gift =
+            options.birthdayGiftTaskId && title === birthdayGiftPlanTitle && !notes?.length
+              ? await readPostgresBirthdayGiftForPlan(
+                  tx,
+                  agentId,
+                  command.creationKey,
+                  options.birthdayGiftTaskId,
+                )
+              : null;
+          if (!gift)
+            return {
+              ok: false,
+              error:
+                'The confirmed birthday or gift preference is no longer available for this proposal.',
+            };
+          ({ title, notes } = birthdayGiftPlanContents(gift));
+        }
         const [row] = await tx
           .insert(situationPacks)
           .values({
             agentId,
-            title: command.title,
+            title,
             creationKey: command.creationKey,
-            data: { items: [], decisions: [] },
+            data: initialSituationPackData(notes),
           })
           .onConflictDoNothing()
           .returning();

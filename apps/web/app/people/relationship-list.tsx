@@ -1,5 +1,6 @@
 import type { PersonConnection, PersonRelation } from '@assistant/application/people';
 import { relationSpanLabel } from '@assistant/application/people-presentation';
+import { groupPersonRelationships } from '@assistant/application/people-relationship-review';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { PersonAvatar } from '@/app/people/person-avatar';
@@ -35,80 +36,115 @@ export function RelationshipList({
   editControls?: Record<string, ReactNode>;
   readOnlyReasons?: Record<string, { reason: string; sourceMemoryId?: string }>;
 }) {
+  function renderRow(relation: PersonRelation, showEvidence: boolean) {
+    const peerHref = memoryPersonConnectionHref(
+      relation.otherContactId,
+      relation.id,
+      returnTo,
+      peopleQuery,
+    );
+    const normalizedId = relation.id.toLowerCase();
+    const selected = normalizedId === selectedRelationId;
+    // Recorded owner meaning is already present in the authoritative
+    // sentence. A clock-derived duration can contradict its stated tense.
+    const span = relation.assertionTiming
+      ? ''
+      : relationSpanLabel(relation.validFrom, relation.validUntil, now);
+    const unavailable = readOnlyReasons?.[relation.id];
+    const sourceHref = memoryNoteHref(
+      unavailable?.sourceMemoryId ?? relation.sourceMemoryId ?? '',
+      '/profile/knowledge?view=library',
+    );
+    const body = (
+      <>
+        <PersonAvatar name={relation.otherLabel} size="sm" />
+        <span className="min-w-0 flex-1 text-sm leading-6 text-pretty break-words text-strong">
+          {relation.sentence}
+        </span>
+        {span ? <span className="text-xs text-muted">{span}</span> : null}
+        {relation.reviewStatus === 'unreviewed' ? (
+          <Badge tone="muted" size="xs" title="Extracted from a fact and not yet confirmed by you.">
+            Unreviewed
+          </Badge>
+        ) : showEvidence && relation.reviewStatus === 'confirmed' ? (
+          <Badge tone="muted" size="xs">
+            Confirmed
+          </Badge>
+        ) : null}
+      </>
+    );
+    return (
+      <li
+        key={relation.id}
+        id={`person-connection-${normalizedId}`}
+        aria-current={selected ? 'location' : undefined}
+        className={
+          selected
+            ? 'scroll-mt-24 rounded-xl border border-accent/25 bg-accent/[0.06] p-2'
+            : undefined
+        }
+      >
+        {peerHref ? (
+          <Link
+            href={peerHref}
+            className={`mobile-touch-target ${rowClass} motion-safe:transition-colors hover:bg-sunken/50`}
+          >
+            {body}
+          </Link>
+        ) : (
+          // A person named only inside a fact has no page to open.
+          <div className={rowClass}>{body}</div>
+        )}
+        {editControls?.[relation.id] ? (
+          <div className="mt-2">{editControls[relation.id]}</div>
+        ) : null}
+        {!editControls?.[relation.id] && unavailable ? (
+          <div className="mt-2 text-sm text-muted">
+            <p>{relationshipReadOnlyMessage(unavailable.reason)}</p>
+            {sourceHref ? (
+              <Link className="inline-block min-h-11 text-accent underline" href={sourceHref}>
+                Open saved source note
+              </Link>
+            ) : null}
+          </div>
+        ) : showEvidence && sourceHref ? (
+          <Link
+            className="mt-2 inline-block min-h-11 text-sm text-accent underline"
+            href={sourceHref}
+          >
+            Open saved source note
+          </Link>
+        ) : null}
+      </li>
+    );
+  }
+
   return (
     <ul className="mt-3 flex flex-col gap-2">
-      {relations.map((relation) => {
-        const peerHref = memoryPersonConnectionHref(
-          relation.otherContactId,
-          relation.id,
-          returnTo,
-          peopleQuery,
-        );
-        const normalizedId = relation.id.toLowerCase();
-        const selected = normalizedId === selectedRelationId;
-        // Recorded owner meaning is already present in the authoritative
-        // sentence. A clock-derived duration can contradict its stated tense.
-        const span = relation.assertionTiming
-          ? ''
-          : relationSpanLabel(relation.validFrom, relation.validUntil, now);
-        const unavailable = readOnlyReasons?.[relation.id];
-        const sourceHref = memoryNoteHref(
-          unavailable?.sourceMemoryId ?? relation.sourceMemoryId ?? '',
-          '/profile/knowledge?view=library',
-        );
-        const body = (
-          <>
-            <PersonAvatar name={relation.otherLabel} size="sm" />
-            <span className="min-w-0 flex-1 text-sm leading-6 text-pretty break-words text-strong">
-              {relation.sentence}
-            </span>
-            {span ? <span className="text-xs text-muted">{span}</span> : null}
-            {relation.reviewStatus === 'unreviewed' ? (
-              <Badge
-                tone="muted"
-                size="xs"
-                title="Extracted from a fact and not yet confirmed by you."
-              >
-                Unreviewed
-              </Badge>
-            ) : null}
-          </>
-        );
+      {groupPersonRelationships(relations).map(({ groups, differentRoles }) => {
+        const first = groups[0]?.[0];
+        if (!first) return null;
+        if (groups.length === 1 && groups[0]?.length === 1) return renderRow(first, false);
+
         return (
-          <li
-            key={relation.id}
-            id={`person-connection-${normalizedId}`}
-            aria-current={selected ? 'location' : undefined}
-            className={
-              selected
-                ? 'scroll-mt-24 rounded-xl border border-accent/25 bg-accent/[0.06] p-2'
-                : undefined
-            }
-          >
-            {peerHref ? (
-              <Link
-                href={peerHref}
-                className={`mobile-touch-target ${rowClass} motion-safe:transition-colors hover:bg-sunken/50`}
-              >
-                {body}
-              </Link>
-            ) : (
-              // A person named only inside a fact has no page to open.
-              <div className={rowClass}>{body}</div>
-            )}
-            {editControls?.[relation.id] ? (
-              <div className="mt-2">{editControls[relation.id]}</div>
+          <li key={first.id} className="space-y-3 rounded-xl border border-edge p-3">
+            {differentRoles ? (
+              <p className="text-sm text-muted">
+                Different saved family roles for {first.otherLabel}
+              </p>
             ) : null}
-            {!editControls?.[relation.id] && unavailable ? (
-              <div className="mt-2 text-sm text-muted">
-                <p>{relationshipReadOnlyMessage(unavailable.reason)}</p>
-                {sourceHref ? (
-                  <Link className="inline-block min-h-11 text-accent underline" href={sourceHref}>
-                    Open saved source note
-                  </Link>
+            {groups.map((claims) => (
+              <div key={claims[0]?.id} className="space-y-2">
+                {claims.length > 1 ? (
+                  <p className="text-sm text-muted">
+                    {claims.length} saved claims describe the same relationship
+                  </p>
                 ) : null}
+                <ul className="flex flex-col gap-2">
+                  {claims.map((claim) => renderRow(claim, true))}
+                </ul>
               </div>
-            ) : null}
+            ))}
           </li>
         );
       })}
