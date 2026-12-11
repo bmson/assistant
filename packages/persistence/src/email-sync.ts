@@ -11,7 +11,8 @@ import type { InvitationEmailReplyAnchor } from './invitation-reminder.js';
 import type { InvitationRsvpScope } from './invitation-rsvp.js';
 import type { InvitationResponseCheckpoint, InvitationSignal } from './invitation-signal.js';
 import type {
-  PulseMailResolutionReceipt,
+  PulseMailNotificationDecision,
+  PulseMailNotificationReceipt,
   PulseMailResolutionTarget,
 } from './pulse-mail-resolution.js';
 import type { Records } from './records.js';
@@ -729,6 +730,7 @@ export interface EmailSyncRepository {
   securityIncidentForMessage(
     agentId: string,
     channelMessageId: string,
+    requireAuthenticatedSource?: boolean,
   ): Promise<SecurityIncidentRecord | null>;
   /** Pending current-revision incidents for the briefing lane; never includes
    * a source body or an incident already claimed by any producer. */
@@ -758,6 +760,7 @@ export interface EmailSyncRepository {
     expectedRevision: number;
     disposition: 'expected' | 'dismissed';
     reason: string;
+    sourceChannelMessageId?: string;
     now: Date;
   }): Promise<boolean>;
   /** Current thread obligations only; legacy classifier-only rows stay unknown. */
@@ -778,7 +781,8 @@ export interface EmailSyncRepository {
   resolvePulseMailObligation(
     input: PulseMailResolutionTarget,
     now: Date,
-  ): Promise<PulseMailResolutionReceipt | null>;
+    decision?: PulseMailNotificationDecision,
+  ): Promise<PulseMailNotificationReceipt | null>;
   /** Current occurrence token used to fence accepted mail-derived calendar tasks. */
   isBookingOccurrenceCurrent(input: {
     agentId: string;

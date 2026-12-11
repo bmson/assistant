@@ -2602,7 +2602,7 @@ export async function hasCurrentCommitmentDueOccurrence(target: {
   return matches(row);
 }
 
-export async function savedCommitmentCardParts(
+export async function savedOwnerAssistantMessageParts(
   agentId: string,
   conversationId: string,
   messageId: string,

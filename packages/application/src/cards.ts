@@ -37,18 +37,21 @@ export async function listSavedCards(
   repository: GeneratedCardRepository,
   agentId: string,
   ids?: string[],
+  includeExpiredSelected = true,
 ): Promise<SavedCardView[]> {
   if (ids && !ids.length) return [];
   const now = new Date();
-  const rows = (await repository.list(agentId, now, ids)).map(({ card, revision }) => ({
-    id: card.id,
-    revisionId: revision.id,
-    status: card.status,
-    conversationId: card.conversationId,
-    expiresAt: card.expiresAt,
-    updatedAt: card.updatedAt,
-    spec: revision.spec,
-  }));
+  const rows = (await repository.list(agentId, now, ids))
+    .filter(({ card }) => includeExpiredSelected || !card.expiresAt || card.expiresAt > now)
+    .map(({ card, revision }) => ({
+      id: card.id,
+      revisionId: revision.id,
+      status: card.status,
+      conversationId: card.conversationId,
+      expiresAt: card.expiresAt,
+      updatedAt: card.updatedAt,
+      spec: revision.spec,
+    }));
   const refreshes = rows.length
     ? await repository.listRefreshes(
         agentId,

@@ -1,5 +1,6 @@
 import { isWeeklyCareRequest } from '@assistant/core/proactive/care-coverage';
 import { isRepairFeedback } from '@assistant/core/workflow/self-repair';
+import { parseOwnerWorkRequest } from '@assistant/persistence';
 /**
  * Deterministic pre-gate for the chat action/conversation triage.
  *
@@ -169,7 +170,8 @@ export function looksLikeActionRequest(
   // a standalone status check. Recaps and quoted text must not become actions.
   const statusAction = TASK_PROGRESS_ACTION_CONTINUATION.exec(text);
   if (statusAction?.[1] && isTaskProgressQuestion(statusAction[1])) return true;
-  if (isTaskProgressQuestion(text) || isWeeklyCareRequest(text)) return true;
+  if (isTaskProgressQuestion(text) || isWeeklyCareRequest(text) || parseOwnerWorkRequest(text))
+    return true;
   if (isRepairFeedback(text)) return true;
   if (
     detectLiveLookups([

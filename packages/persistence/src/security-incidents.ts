@@ -209,7 +209,11 @@ export interface SecurityIncidentRepository {
     duplicateEvidence: boolean;
     reassessmentReason: string | null;
   }>;
-  getForMessage(agentId: string, channelMessageId: string): Promise<SecurityIncidentRecord | null>;
+  getForMessage(
+    agentId: string,
+    channelMessageId: string,
+    requireAuthenticatedSource?: boolean,
+  ): Promise<SecurityIncidentRecord | null>;
   listAttentionCandidates(
     agentId: string,
     limit: number,
@@ -227,6 +231,8 @@ export interface SecurityIncidentRepository {
     expectedRevision: number;
     disposition: Exclude<SecurityIncidentDisposition, 'unreviewed'>;
     reason: string;
+    /** Exact source for a saved-card decision. Only its first review may win. */
+    sourceChannelMessageId?: string;
     now: Date;
   }): Promise<boolean>;
   claimAttention(input: {

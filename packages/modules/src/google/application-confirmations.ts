@@ -141,18 +141,41 @@ async function postNotice(
   text: string,
   suffix: string,
   applicationConfirmationNoticeFence?: ApplicationConfirmationNoticeFence,
-): Promise<void> {
-  if (!record.conversationId) return;
+) {
+  const { conversationId, agentId } = record;
+  if (!conversationId) return;
+  const channelMessageId = `application-confirmation-notice:${taskId}:${suffix}`;
   await persistMessage(deps.persistence.messages, {
-    conversationId: record.conversationId,
+    conversationId,
     taskId,
     role: 'assistant',
     origin: 'assistant',
     parts: [{ type: 'text', text }],
     text,
-    channelMessageId: `application-confirmation-notice:${taskId}:${suffix}`,
+    channelMessageId,
     ...(applicationConfirmationNoticeFence ? { applicationConfirmationNoticeFence } : {}),
   });
+  return recoverApplicationNotice(deps, agentId, conversationId, channelMessageId, text).catch(
+    (err) => {
+      console.error('application confirmation notice readback failed', err);
+    },
+  );
+}
+
+async function recoverApplicationNotice(
+  deps: ApplicationConfirmationDeps,
+  agentId: string,
+  conversationId: string,
+  channelMessageId: string,
+  text: string,
+) {
+  const messageId = await deps.persistence.messages.readVisibleNoticeId?.({
+    agentId,
+    conversationId,
+    channelMessageId,
+    text,
+  });
+  if (messageId) return { kind: 'application-notice' as const, agentId, conversationId, messageId };
 }
 
 async function reportAmbiguous(
@@ -674,7 +697,14 @@ export async function executeApplicationConfirmationTask(
         producerPrivacyGeneration: producerGeneration as string | null,
       }
     : undefined;
-  await postNotice(deps, record, claimed.id, copy.notice, status, noticeFence);
+  const savedMessageTarget = await postNotice(
+    deps,
+    record,
+    claimed.id,
+    copy.notice,
+    status,
+    noticeFence,
+  );
   // The confirmation-email -> Sheet/Doc update is the flagship "send me
   // updates" milestone and it completes long after the owner's original
   // message, on an internal task that never routes through the channel
@@ -684,6 +714,9 @@ export async function executeApplicationConfirmationTask(
     .notifyOwner({
       taskId: claimed.id,
       text: copy.notice,
+      ...(savedMessageTarget
+        ? { conversationId: savedMessageTarget.conversationId, savedMessageTarget }
+        : {}),
       deliveryKey: notificationDeliveryKey('application-confirmation-result', claimed.id, status),
       ...(noticeFence ? { applicationConfirmationNoticeFence: noticeFence } : {}),
     })
@@ -712,18 +745,32 @@ export async function reapExpiredApplicationWatches(
 
   for (const record of expired) {
     const text = `I watched ${record.expectedSenderEmails.join(', ')} for the ${record.company} — ${record.role} confirmation until ${record.expiresAt.toISOString().slice(0, 10)} and it never arrived. I made no Sheet or Doc update.`;
-    if (record.conversationId) {
-      await persistMessage(deps.persistence.messages, {
-        conversationId: record.conversationId,
-        role: 'assistant',
-        origin: 'assistant',
-        parts: [{ type: 'text', text }],
-        text,
-        channelMessageId: `application-watch-expired:${record.id}`,
-      }).catch((err) => console.error('watch expiry notice failed', err));
-    }
+    const channelMessageId = `application-watch-expired:${record.id}`;
+    const { conversationId } = record;
+    const savedMessageTarget = conversationId
+      ? await persistMessage(deps.persistence.messages, {
+          conversationId,
+          role: 'assistant',
+          origin: 'assistant',
+          parts: [{ type: 'text', text }],
+          text,
+          channelMessageId,
+        })
+          .then(() =>
+            recoverApplicationNotice(deps, record.agentId, conversationId, channelMessageId, text),
+          )
+          .catch((err) => {
+            console.error('watch expiry notice failed', err);
+            return undefined;
+          })
+      : undefined;
     await deps
-      .notifyOwner({ text })
+      .notifyOwner({
+        text,
+        ...(savedMessageTarget
+          ? { conversationId: savedMessageTarget.conversationId, savedMessageTarget }
+          : {}),
+      })
       .catch((err) => console.error('watch expiry owner notification failed', err));
   }
   return expired.length;
