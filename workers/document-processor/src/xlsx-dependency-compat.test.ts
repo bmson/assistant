@@ -23,8 +23,8 @@ describe('ExcelJS archive dependency compatibility', () => {
     };
     const minimatch = minimatchModule.minimatch;
 
-    expect(globPackage.version).toBe('14.0.2');
-    expect(minimatchPackage.version).toBe('11.0.1');
+    expect(globPackage.version).toBe('14.0.6');
+    expect(minimatchPackage.version).toBe('11.0.8');
     expect(minimatch?.('report-2.xlsx', 'report-{1,2}.xlsx')).toBe(true);
 
     const workbook = new ExcelJS.Workbook();
@@ -73,8 +73,8 @@ describe('ExcelJS archive dependency compatibility', () => {
       await writeFile(join(root, 'nested', '.hidden.txt'), 'hidden');
       await writeFile(join(root, 'nested', 'excluded', 'skip.txt'), 'skip');
 
-      expect(globPackage.version).toBe('14.0.2');
-      expect(minimatchPackage.version).toBe('11.0.1');
+      expect(globPackage.version).toBe('14.0.6');
+      expect(minimatchPackage.version).toBe('11.0.8');
       expect(
         archiverUtils.file
           .expand({ cwd: root, dot: true, ignore: ['**/excluded/**'] }, '**/*.txt')

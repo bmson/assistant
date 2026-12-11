@@ -2,9 +2,9 @@ import type { MailHealthCounts, MailHealthWindow } from './proactive-health.js';
 
 export const ASSISTANT_HEALTH_MONITOR_SCHEDULE = {
   name: 'assistant-health-monitor',
-  cron: '15 * * * *',
-  previousCron: '15 1 * * *',
-  revision: 2,
+  cron: '15,45 * * * *',
+  priorCrons: { 1: '15 1 * * *', 2: '15 * * * *' } as Readonly<Record<number, string>>,
+  revision: 3,
   taskTemplate: { type: 'scheduled', budgetUsdLimit: '0.02', job: 'health.monitor' },
 } as const;
 
@@ -52,6 +52,4 @@ export interface AssistantHealthRepository {
     renotifyBefore: Date;
   }): Promise<AssistantHealthSignal[]>;
   release(input: { agentId: string; kinds: readonly string[]; claimedAt: Date }): Promise<void>;
-  /** Durable owner message in the Notifications conversation. */
-  notify(input: { agentId: string; text: string; taskId?: string }): Promise<void>;
 }

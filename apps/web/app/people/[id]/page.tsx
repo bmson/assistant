@@ -1,9 +1,5 @@
 import { getPersonDossier, type PersonDossier } from '@assistant/application/people';
-import {
-  eventDateLabel,
-  lastContactLabel,
-  PERSON_GROUP_LABELS,
-} from '@assistant/application/people-presentation';
+import { eventDateLabel, PERSON_GROUP_LABELS } from '@assistant/application/people-presentation';
 import type { MemorySnapshot } from '@assistant/application/profile';
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
 import {
@@ -25,6 +21,7 @@ import {
 import { PersonAvatar } from '@/app/people/person-avatar';
 import { PersonNoteCreator } from '@/app/people/person-note-creator';
 import { personNoteRecoveryPartition } from '@/app/people/person-note-recovery-scope';
+import { ReconnectCadenceForm } from '@/app/people/reconnect-cadence-form';
 import { ConnectionList, RelationshipList } from '@/app/people/relationship-list';
 import { BrowseFact } from '@/app/profile/browse-fact';
 import type { FactView } from '@/app/profile/fact-row';
@@ -36,10 +33,13 @@ import { memoryNoteHref, memoryNoteReturnTo } from '@/lib/memory-note-context';
 import { ownerEditorAvailability } from '@/lib/owner-editor-availability';
 import { bindSelectedFamilyRemoval } from '@/lib/owner-editor-removal-view';
 import { buildOwnerEditorView } from '@/lib/owner-editor-view';
+import { readPeopleLastContactLabels } from '@/lib/people-last-contact';
 import { savedNoteCreatedLabel, savedNoteValidityLabel } from '@/lib/saved-note-date-display';
 import {
   assertPostgresInstallationOwner,
+  getAgentTimezone,
   getFirestoreInstallationStore,
+  getRelationshipCadence,
   readPostgresOwnerEditorViewInputs,
   withPostgresMemoryBrowseRead,
 } from '@/lib/server';
@@ -313,6 +313,17 @@ export default async function PersonPage({
 
   const { profile, location, origins, relations, connections, events } = dossier;
   const { contact, facts, totalFacts, occasions } = profile;
+  const cadence =
+    contact.trust !== 'owner' && search?.addNote !== '1'
+      ? await Promise.resolve()
+          .then(() => getRelationshipCadence())
+          .then((repo) => repo.getPersonSettings(contact.id, now))
+          .catch(() => null)
+      : null;
+  const encounterTimeZone =
+    cadence?.encounter || cadence?.textReceipt
+      ? await getAgentTimezone().catch(() => undefined)
+      : undefined;
   const selectedRelation = requestedConnectionId
     ? relations.find((relation) => relation.id.toLowerCase() === requestedConnectionId)
     : undefined;
@@ -331,7 +342,10 @@ export default async function PersonPage({
     editorAvailable: detailEditingAvailable,
     currentPath: `/people/${id}`,
   });
-  const lastContact = lastContactLabel(dossier.lastContactAt, now);
+  const lastContact =
+    cadence?.saved || cadence?.encounter || cadence?.textReceipt?.confirmed
+      ? (await readPeopleLastContactLabels(now)).get(contact.id)
+      : null;
   const groupLabel = dossier.group === 'other' ? null : PERSON_GROUP_LABELS[dossier.group];
 
   const currentPersonNoteSnapshot = {
@@ -388,7 +402,7 @@ export default async function PersonPage({
                   {location}
                 </>
               ) : null,
-              lastContact,
+              lastContact ?? null,
             ]}
             className="text-sm"
           />
@@ -416,6 +430,14 @@ export default async function PersonPage({
           unavailableHref={peopleBack}
           returnTo={noteReturnTo}
           recoveryPartition={recoveryPartition}
+        />
+      ) : null}
+      {cadence ? (
+        <ReconnectCadenceForm
+          key={contact.id}
+          personId={contact.id}
+          {...cadence}
+          timeZone={encounterTimeZone}
         />
       ) : null}
       <OwnerEditorContextualHost editor={editor ? { ...editor, personReturnTo: backHref } : null}>

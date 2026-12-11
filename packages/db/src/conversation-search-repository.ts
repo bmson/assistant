@@ -4,6 +4,7 @@ import {
   conversationMessageSpeakerRevision,
   conversationSearchCandidateLimit,
   historyLimit,
+  PAYROLL_NOTICE_PART,
   selectConversationSearchMatches,
   validateSkillEmbedding,
 } from '@assistant/persistence';
@@ -15,7 +16,7 @@ import {
 } from './privacy-erasure-repository.js';
 import { conversations, maintenanceCursors, messages } from './schema.js';
 
-const ordinaryMessage = sql`(${messages.channelMessageId} is null or (${messages.channelMessageId} not like 'visual-qa:%' and ${messages.channelMessageId} not like 'readability-%'))`;
+const ordinaryMessage = sql`(${messages.channelMessageId} is null or (${messages.channelMessageId} not like 'visual-qa:%' and ${messages.channelMessageId} not like 'readability-%')) AND NOT (${messages.parts} @> ${JSON.stringify([{ type: PAYROLL_NOTICE_PART }])}::jsonb)`;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REVISION = /^[a-f0-9]{64}$/;
 type ConversationContext = NonNullable<ConversationSearchRepository['context']>;

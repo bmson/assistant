@@ -129,3 +129,57 @@ Sources: [shared contract](../packages/persistence/src/pulse.ts),
 [Firestore notice seam](../packages/firestore/src/owner-notices.ts),
 [PostgreSQL cases](../packages/db/src/pulse-admission-repository.test.ts),
 [Firestore cases](../packages/firestore/src/pulse.test.ts).
+
+## Plan needs review dismissals in Activity
+
+Unfiltered Activity counts dismissed suggestions among Plan needs review notices
+delivered in the last 24 hours. A verified link requires the same owner,
+occurrence key, conversation, card and attached suggestion. A repeated
+delivery or decision contributes at most once. Older moments without a
+verifiable Chat attachment are outside the denominator. Activity distinguishes
+an empty cohort from a read that failed. Dismissal closes the suggested next
+step. Card usefulness and phone delivery are separate signals.
+
+## In-app delivery counts in Activity
+
+Ordinary Activity groups recorded proactive occurrences by kind over a rolling
+24 hours. A saved Pulse card must have the exact occurrence ID and admission
+timestamp in an owned Chat. A shipment needs its saved card and an owned
+shipment claim. Recovery and watchdog need the exact notice ID and timestamp
+in the owned Chat. Older and unmatched claims appear separately. A complete
+empty read and an unavailable read have distinct states.
+
+Whole Morning Briefings and combined Evening look-aheads have their own
+publication keys. Activity checks the owned scheduled task, the canonical
+message identity and the attached cards. A combined evening is one publication
+even when its findings span multiple source kinds or its task is retried.
+Verified standalone ranked calendar and evening finding cards have separate
+kind counts. A save verifies both production and in-app delivery for this
+cohort. Passive views and candidates suppressed before a durable record have
+no count here. Older standalone evening lanes are outside the combined cohort.
+
+A phone policy receipt can coexist with in-app delivery. Linked occurrences
+are deduplicated and grouped by quiet hours, sleep window and daily cap.
+Watchdog records link through the opaque outbox key and owner-local policy
+channel matched to an owned episode delivered in the previous 24 hours. Unlinked policy receipts show reason counts with no moment
+denominator. Transport failures and the absence of a receipt have no hold
+reason. The owner-granted weekly audit retains its own opportunity, source
+revision and missed-stage evidence.
+
+Publishing model cost is attributed once to the owned scheduled task that
+produced the exact canonical Morning Briefing or combined Evening look-ahead.
+Provider-reported amounts and token-rate estimates retain separate subtotals.
+The average covers publications with settled attributable evidence. The cost of
+a shared operation stays on the whole publication, including when individual
+cards can be tied to it. Cards with multiple possible parents or no proven link
+have unknown individual cost. Historical empty ledgers, unresolved attempts
+and older publications without an exact link stay unknown. A Briefing with
+durable no-dispatch evidence can record zero model cost. The amounts exclude
+intake, phone transport and infrastructure charges.
+
+Explicit dismissals cover linked Plan needs review, trip and Thanksgiving
+suggestions. Chat supports revisioned ratings on atomically linked Pulse
+alert cards, including calendar changes, mail, bills, commitments and planning
+cards. Earlier cards without a rating receipt and multi-card scheduled
+publications are outside this cohort. Archived tasks, protocol acknowledgements
+and unmarked cards add no positive feedback.

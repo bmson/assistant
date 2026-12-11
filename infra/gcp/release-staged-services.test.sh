@@ -76,9 +76,12 @@ if a[:3]==['run','revisions','describe']:
    svc['revisions'][svc['revision']]={'env':dict(svc.get('env',{}))}; save()
   if revision in svc['revisions']:
    env=svc['revisions'][revision].get('env',{})
-   spec={'containers':[{'image':svc['revisions'][revision].get('image','legacy-image'),'env':[{'name':k,'value':v} for k,v in env.items()]}]}
+   image=svc['revisions'][revision].get('image','legacy-image')
+   if revision=='assistant-web-new2' and os.getenv('STUB_RESUME_REVISION_CHILD')=='1':
+    image=image.split('@')[0]+'@sha256:'+'c'*64
+   spec={'containers':[{'image':image,'env':[{'name':k,'value':v} for k,v in env.items()]}]}
    if os.getenv('STUB_WEB_TIMEOUT_MISSING')!='1': spec['timeoutSeconds']=int(os.getenv('STUB_WEB_TIMEOUT_SECONDS','300'))
-   print(json.dumps({'metadata':{'name':revision},'spec':spec})); sys.exit(0)
+   print(json.dumps({'metadata':{'name':revision},'spec':spec,'status':{'imageDigest':image}})); sys.exit(0)
   for stage in svc.get('staged',[]):
    if revision==stage['revision']:
     env=stage.get('env',{})
@@ -182,6 +185,15 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 cat >"$TEST_ROOT/bin/pnpm" <<'PY'
 #!/usr/bin/env python3
 import json,os,sys
+if sys.argv[1:5]==['exec','tsx','scripts/owner-release-restore-target.ts','--verify']:
+ stage=sys.argv[5]
+ with open(os.environ['STUB_ADMISSION_CALLS'],'a') as f: f.write('restore-review:'+stage+'\n')
+ if os.getenv('FAIL_RESTORE_REVIEW')==stage: sys.exit(1)
+ decision={'before_mutation':'verified','before_admission':'verified','before_web_resume':'verified',
+  'pre_admission_restore':'rehydrate_original_children','post_admission_forward':'api3_forward_only'}[stage]
+ print(json.dumps({'format':1,'source':os.environ['IMAGE_TAG'],'runId':os.environ['GITHUB_RUN_ID'],
+  'attempt':os.environ['GITHUB_RUN_ATTEMPT'],'decision':decision}))
+ sys.exit(0)
 with open(os.environ['STUB_ADMISSION_COMMANDS'],'a') as f:
  f.write(json.dumps({'source':os.getenv('OWNER_TAG_RELEASE_SOURCE'),
   'manifestPath':os.getenv('OWNER_TAG_MANIFEST_PATH'),
@@ -271,7 +283,10 @@ release_verify_owned_web_tag_admission() {
 release_record_owned_web_tag() {
   printf 'record:%s:%s:%s:%s:%s:%s\n' "$1" "$2" "$3" "$4" "$5" "${FAIL_CANDIDATE_RECEIPT:-0}:${FAIL_RESUME_RECEIPT:-0}" >>"$STUB_ADMISSION_CALLS"
   if [[ "$1" == candidate && "${FAIL_CANDIDATE_RECEIPT:-0}" == 1 ]]; then return 1; fi
-  if [[ "$1" == resume && "${FAIL_RESUME_RECEIPT:-0}" == 1 ]]; then return 1; fi
+  if [[ "$1" == resume ]]; then
+    [[ "${OWNER_TAG_EXPECTED_RESUME_REVISION:-}" == assistant-web-new2 ]] || return 1
+    [[ "${FAIL_RESUME_RECEIPT:-0}" != 1 ]] || return 1
+  fi
   return 0
 }
 v1_job='{"spec":{"template":{"spec":{"template":{"spec":{"containers":[{"image":"registry/v1-image"}]}}}}}}'
@@ -284,7 +299,7 @@ reset_case() {
 JSON
  unset FAIL_AGENT_BUILD FAIL_AGENT_STAGE UNHEALTHY_AGENT UNHEALTHY_WEB UNHEALTHY_LIVE_WEB \
     CANDIDATE_WEB_PROBE_FAIL FINAL_NEW_PAIR_PROBE_FAIL RESUME_WEB_PROBE_FAIL RESUME_LIVE_PROBE_FAIL \
-    FAIL_AGENT_PROMOTE FAIL_WEB_PROMOTE FAIL_REPAUSE FAIL_RESUME_DRAIN STUB_WEB_TIMEOUT_SECONDS STUB_WEB_TIMEOUT_MISSING \
+    FAIL_AGENT_PROMOTE FAIL_WEB_PROMOTE FAIL_REPAUSE FAIL_RESUME_DRAIN STUB_WEB_TIMEOUT_SECONDS STUB_WEB_TIMEOUT_MISSING STUB_RESUME_REVISION_CHILD \
     FAIL_WORKER_UPDATE STALE_WORKER_IMAGE FAIL_TAG_REMOVAL MUTATE_TRAFFIC_AFTER_TAG_REMOVAL \
     ADD_FOREIGN_TAG_TO_PROMOTED_REVISION FAIL_RESUME_STAGE_UNCERTAIN REASSIGN_RESUME_TAG_ON_REPAUSE AGENT_IMAGE_PUSH_DIGEST \
     FAIL_ADMISSION_CAPTURE FAIL_ADMISSION_RETIRE FAIL_ADMISSION_VERIFY FAIL_CANDIDATE_RECEIPT FAIL_RESUME_RECEIPT FAIL_AGENT_READY_RECEIPT OWNED_TAGS_ALREADY_ABSENT \
@@ -588,8 +603,13 @@ import json,sys
 p=sys.argv[1]; s=json.load(open(p))
 open(p,'w').write(json.dumps(s))
 PY
-export OWNED_TAGS_ALREADY_ABSENT=1
-release_staged_services || fail 'Firestore compatible pair should promote'
+export OWNED_TAGS_ALREADY_ABSENT=1 STUB_RESUME_REVISION_CHILD=1
+release_staged_services || fail 'Firestore compatible pair should promote with a native-verified resolved child'
+gcloud run revisions describe assistant-web-new2 --format=json | node -e '
+  const r=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+  if(!r.spec.containers[0].image.endsWith("@sha256:"+"c".repeat(64))||
+     r.status.imageDigest!==r.spec.containers[0].image) process.exit(2);
+' || fail 'resumed immutable revision fixture must report the child for both image fields'
 python3 - "$TEST_ROOT/manifest.json" <<'PY'
 import json,sys
 m=json.load(open(sys.argv[1])); assert m['storageDriver']=='firestore'; assert m['schemaVersion']==1
@@ -662,6 +682,66 @@ state=json.load(open(sys.argv[1])); updates=[json.loads(x) for x in open(sys.arg
 assert state['assistant-browser']['image']=='registry/old-browser', state
 assert not any(x[3]=='assistant-web' and 'ASSISTANT_RELEASE_WRITES_PAUSED=false' in x[x.index('--update-env-vars')+1] for x in updates), updates
 PYCASE
+
+# Ordinary API 3 worker fallback is isolated from the default and archive paths.
+(
+  export OWNER_API3_RECOVERY_GENERATION=1 OWNER_API3_RECOVERY_SHA256=synthetic OWNER_WORKER_BASELINE='{}'
+  worker_calls="$TEST_ROOT/reviewed-worker-calls"
+  release_reviewed_worker_transition() {
+    printf '%s %s %s\n' "$1" "$2" "$3" >> "$worker_calls"
+    if [[ "$1" == --forward && "$2" == code ]]; then return "${TEST_CODE_STATUS:-0}"; fi
+    if [[ "$1" == --restore && "$2" == processor ]]; then return "${TEST_RESTORE_STATUS:-0}"; fi
+    return 0
+  }
+  prepare_ordinary_workers() {
+    reset_case
+    prepare_firestore_state
+    export RELEASE_MODULES=browser,code,processor
+    : > "$worker_calls"
+  }
+  expect_worker_steps() {
+    local steps
+    steps="$(cut -d' ' -f1,2 "$worker_calls")"
+    [[ "$steps" == "$1" ]] || fail "unexpected reviewed worker steps: $steps"
+  }
+  prepare_ordinary_workers
+  export FINAL_NEW_PAIR_PROBE_FAIL=1
+  if release_staged_services; then fail 'reviewed preadmission failure must roll back'; fi
+  expect_worker_steps $'--forward browser\n--forward code\n--forward processor\n--restore processor\n--restore code\n--restore browser'
+  assert_old_traffic
+
+  prepare_ordinary_workers
+  if TEST_CODE_STATUS=3 release_staged_services; then fail 'confirmed worker denial must fail the release'; fi
+  expect_worker_steps $'--forward browser\n--forward code\n--restore browser'
+  assert_old_traffic
+
+  prepare_ordinary_workers
+  status=0
+  TEST_CODE_STATUS=75 release_staged_services || status=$?
+  [[ "$status" == 75 ]] || fail 'unknown worker advance must hold delivery'
+  expect_worker_steps $'--forward browser\n--forward code'
+  assert_old_traffic
+
+  prepare_ordinary_workers
+  export FINAL_NEW_PAIR_PROBE_FAIL=1
+  status=0
+  TEST_RESTORE_STATUS=75 release_staged_services || status=$?
+  [[ "$status" == 75 ]] || fail 'unknown worker restore must hold delivery'
+  expect_worker_steps $'--forward browser\n--forward code\n--forward processor\n--restore processor'
+  ! rg -q 'update-traffic assistant-agent .*agent-old=100' "$STUB_RELEASE_CALLS" || fail 'unknown worker rollback restored old agent traffic'
+
+  prepare_ordinary_workers
+  export RESUME_WEB_PROBE_FAIL=1
+  if release_staged_services; then fail 'reviewed postadmission probe failure must fail'; fi
+  expect_worker_steps $'--forward browser\n--forward code\n--forward processor'
+
+  prepare_ordinary_workers
+  unset OWNER_WORKER_BASELINE
+  status=0
+  release_staged_services || status=$?
+  [[ "$status" == 75 && ! -s "$worker_calls" && ! -s "$STUB_SERVICE_UPDATE_CALLS" ]] ||
+    fail 'incomplete ordinary worker evidence reached staging'
+)
 
 # BASIC5 must never enter the staging path outside a paired Firestore release.
 reset_case; TEST_BASIC5_CAPABILITY=true
@@ -749,6 +829,7 @@ import sys
 calls=open(sys.argv[1]).read().splitlines(); events=open(sys.argv[2]).read().splitlines()
 assert not any('assistant-web-new2=100' in x for x in calls), calls
 assert any(x.startswith('record:resume:') for x in events), events
+assert not any(x=='native-phase:closeR' for x in events), events
 PYCASE
 reset_case; prepare_firestore_state; export RELEASE_MODULES=browser FAIL_AGENT_READY_RECEIPT=1
 if release_staged_services; then fail 'failed paired agent readiness receipt must prevent unpaused creation'; fi
@@ -914,6 +995,10 @@ release_bootstrap_scaling() {
   printf 'bootstrap:%s:%s:%s\n' "$1" "$2" "$3" >>"$STUB_ADMISSION_CALLS"
   if [[ "$1" == --bootstrap-agent-resume ]]; then
     [[ "${basic_editor_admission_possible:-false}" == true ]] || fail 'seal admission before the reachable agent successor create'
+    if [[ -n "${OWNER_RELEASE_RESTORE_TARGET_PROOF+x}" ]]; then
+      [[ -s "$RUNNER_TEMP/owner-release-recovery-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/admission.json" ]] ||
+        fail 'durable admission marker must precede the reachable agent successor create'
+    fi
     printf 'bootstrap-agent-admission:true\n' >>"$STUB_ADMISSION_CALLS"
     [[ "${FAIL_BOOTSTRAP_AGENT_STALE:-0}" != 1 ]] || return 0
     python3 - "$STUB_ROOT/state.json" "$3" <<'PYCASE'
@@ -1131,6 +1216,61 @@ reset_case; prepare_firestore_state
 export FAIL_BOOTSTRAP_UNKNOWN=1
 if release_staged_services >/dev/null 2>&1; then fail 'unknown scaling restoration must fail closed'; fi
 if rg -q '^native-phase:restoreC' "$STUB_ADMISSION_CALLS"; then fail 'unknown scaling outcome resumed legacy traffic'; fi
+unset FAIL_BOOTSTRAP_UNKNOWN
+
+assert_reviewed_recovery() {
+  local expected="$1" status=0 journal="$RUNNER_TEMP/owner-release-recovery-${GITHUB_RUN_ID}-1"
+  RELEASE_DRAINED_API_TRANSITION=true release_staged_services >"$TEST_ROOT/reviewed-release.log" 2>&1 || status=$?
+  [[ "$status" == 75 ]] || fail "reviewed interruption must stop for observation ($status)"
+  python3 - "$journal" "$expected" "$TAG" "$GITHUB_RUN_ID" <<'PYCASE' || { cat "$TEST_ROOT/reviewed-release.log" "$STUB_ADMISSION_CALLS" >&2; fail 'incorrect reviewed recovery outcome'; }
+import json,sys
+from pathlib import Path
+root=Path(sys.argv[1]); outcome=json.loads((root/'outcome.json').read_text()); expected=sys.argv[2]
+assert outcome['decision']==expected and outcome['source']==sys.argv[3],outcome
+assert outcome['runId']==sys.argv[4] and outcome['attempt']=='1',outcome
+assert outcome['observationRequired'] and not outcome['mutationAuthorized'],outcome
+assert (root/'admission.json').exists()==(expected=='api3_forward_only'),list(root.iterdir())
+assert (root/'outcome.json').stat().st_mode & 0o777 == 0o600
+PYCASE
+  if rg -q '^native-phase:(restoreC|repauseP|closeR)|^traffic:assistant-agent:agent-old=100' "$STUB_ADMISSION_CALLS"; then
+    fail 'reviewed interruption executed an unqualified compensating mutation'
+  fi
+}
+
+reset_case; prepare_firestore_state
+export GITHUB_EVENT_NAME=workflow_dispatch GITHUB_RUN_ID=12361 RUNNER_TEMP="$TEST_ROOT"
+export OWNER_RELEASE_RESTORE_TARGET_PROOF='fixture-reviewed-pair' FAIL_WEB_PROMOTE=1
+assert_reviewed_recovery rehydrate_original_children
+grep -q '^restore-review:pre_admission_restore$' "$STUB_ADMISSION_CALLS" || fail 'pre-admission selection skipped review'
+: >"$STUB_ADMISSION_CALLS"
+if release_staged_services >/dev/null 2>&1; then fail 'same attempt must not restart'; fi
+if rg -q '^stage:|^native-phase:|^traffic:' "$STUB_ADMISSION_CALLS"; then fail 'restart reached mutations'; fi
+
+reset_case; prepare_firestore_state
+export GITHUB_EVENT_NAME=workflow_dispatch GITHUB_RUN_ID=12362 FAIL_BOOTSTRAP_AGENT_RESUME=1
+assert_reviewed_recovery api3_forward_only
+grep -q '^restore-review:post_admission_forward$' "$STUB_ADMISSION_CALLS" || fail 'post-admission selection skipped review'
+if rg -q '^restore-review:pre_admission_restore$' "$STUB_ADMISSION_CALLS"; then fail 'lost admission request selected API 1'; fi
+
+reset_case; prepare_firestore_state
+export GITHUB_EVENT_NAME=workflow_dispatch GITHUB_RUN_ID=12365 FAIL_RESTORE_REVIEW=before_web_resume
+assert_reviewed_recovery api3_forward_only
+grep -q '^restore-review:before_web_resume$' "$STUB_ADMISSION_CALLS" || fail 'web resume skipped its own exact review'
+grep -q '^restore-review:post_admission_forward$' "$STUB_ADMISSION_CALLS" || fail 'rejected web resume skipped forward-only selection'
+if rg -q '^native-phase:createR$|^restore-review:pre_admission_restore$' "$STUB_ADMISSION_CALLS"; then
+  fail 'failed web resume checkpoint created an unpaused web or selected API 1'
+fi
+unset FAIL_RESTORE_REVIEW
+
+reset_case; prepare_firestore_state
+export GITHUB_EVENT_NAME=workflow_dispatch GITHUB_RUN_ID=12363 FAIL_ADMISSION_CAPTURE=1 FAIL_RESTORE_REVIEW=pre_admission_restore
+assert_reviewed_recovery observation_required
+
+reset_case; prepare_firestore_state
+export GITHUB_EVENT_NAME=workflow_dispatch GITHUB_RUN_ID=12364 FAIL_RESTORE_REVIEW=before_mutation
+if release_staged_services >/dev/null 2>&1; then fail 'invalid or expired restore review must refuse staging'; fi
+if rg -q '^stage:|^native-phase:|^traffic:' "$STUB_ADMISSION_CALLS"; then fail 'unverified restore review reached mutations'; fi
+unset FAIL_RESTORE_REVIEW OWNER_RELEASE_RESTORE_TARGET_PROOF RUNNER_TEMP
 unset FAIL_BOOTSTRAP_UNKNOWN OWNER_RELEASE_BOOTSTRAP_RECEIPT OWNER_RELEASE_BOOTSTRAP_SHA256
 bash "$ROOT/google-calendar-release-config.test.sh"
 echo 'staged release protocol tests passed'

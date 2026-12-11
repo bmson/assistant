@@ -53,6 +53,8 @@ export interface OwnerSessionClaims {
   /** Must equal the stored owner session generation to be accepted. */
   gen: number;
   iat: number;
+  /** Local G2 activation at sign-in. Never added to a previously issued session. */
+  g2Activation?: string;
   exp: number;
 }
 

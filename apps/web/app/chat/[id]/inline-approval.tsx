@@ -1,7 +1,9 @@
 'use client';
 
+import type { EmailApprovalReview } from '@assistant/application/approvals';
 import type { InlineApprovalDetail, InlineApprovalStatus } from '@assistant/application/chat';
 import { Check, CircleHelp, X } from 'lucide-react';
+import Link from 'next/link';
 import { AlwaysApproveButton } from '@/app/approvals/always-approve-button';
 import { ConfirmButton } from '@/lib/ui-client';
 import { DecisionActions, DecisionReceipt } from './decision-card';
@@ -13,6 +15,7 @@ export interface InlineApprovalPart {
   summary: string;
   status?: InlineApprovalStatus;
   details?: InlineApprovalDetail[];
+  emailReview?: EmailApprovalReview;
   rememberLabel?: string | null;
 }
 
@@ -48,36 +51,45 @@ export function ApprovalRow({
     // and say the work is moving again.
     const justNow = resolution !== undefined;
     return (
-      <DecisionReceipt
-        outcome={
-          status === 'approved'
-            ? 'accepted'
-            : status === 'denied'
-              ? 'declined'
-              : status === 'expired'
-                ? 'lapsed'
-                : 'dismissed'
-        }
-        summary={part.summary}
-        verdict={
-          status === 'approved'
-            ? justNow
-              ? 'Approved — resuming'
-              : 'Approved'
-            : status === 'denied'
-              ? 'Declined'
-              : status === 'expired'
-                ? 'Expired'
-                : 'No longer available'
-        }
-        title={`${part.shortCode} · ${part.summary}`}
-        live={justNow}
-      />
+      <div>
+        <DecisionReceipt
+          outcome={
+            status === 'approved'
+              ? 'accepted'
+              : status === 'denied'
+                ? 'declined'
+                : status === 'expired'
+                  ? 'lapsed'
+                  : 'dismissed'
+          }
+          summary={part.summary}
+          verdict={
+            status === 'approved'
+              ? justNow
+                ? 'Approved — resuming'
+                : 'Approved'
+              : status === 'denied'
+                ? 'Declined'
+                : status === 'expired'
+                  ? 'Expired'
+                  : 'No longer available'
+          }
+          title={`${part.shortCode} · ${part.summary}`}
+          live={justNow}
+        />
+        {part.emailReview ? (
+          <details className="mt-2 text-sm">
+            <summary>Reviewed email</summary>
+            <p className="whitespace-pre-wrap break-words">{part.emailReview.body}</p>
+            {part.emailReview.diff ? <EmailChangeSummary diff={part.emailReview.diff} /> : null}
+          </details>
+        ) : null}
+      </div>
     );
   }
 
   return (
-    <div className="py-2">
+    <div id={`approval-${part.approvalId}`} className="scroll-mt-4 py-2">
       <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
         <p className="min-w-0 flex-[1_1_12rem] break-words whitespace-pre-wrap text-sm font-medium [overflow-wrap:anywhere]">
           {part.summary}
@@ -107,19 +119,35 @@ export function ApprovalRow({
           </dl>
         </details>
       ) : null}
+      {part.emailReview ? (
+        <details open={detailsOpenByDefault} className="mt-2 text-sm">
+          <summary>Email details</summary>
+          <p className="whitespace-pre-wrap break-words">{part.emailReview.body}</p>
+          {part.emailReview.diff ? <EmailChangeSummary diff={part.emailReview.diff} /> : null}
+        </details>
+      ) : null}
       <DecisionActions>
-        <ConfirmButton
-          variant="primary"
-          size="sm"
-          disabled={disabled}
-          pending={busy && busyDecision === 'approved'}
-          pendingLabel="Approving…"
-          confirmLabel="Approve?"
-          onConfirm={() => onResolve(part.approvalId, 'approved')}
-        >
-          <Check aria-hidden="true" />
-          Approve
-        </ConfirmButton>
+        {part.emailReview?.requiresChoice ? (
+          <Link
+            className="text-sm font-medium text-accent underline"
+            href={`/approvals#${part.approvalId}`}
+          >
+            Review wording in Approvals
+          </Link>
+        ) : (
+          <ConfirmButton
+            variant="primary"
+            size="sm"
+            disabled={disabled}
+            pending={busy && busyDecision === 'approved'}
+            pendingLabel="Approving…"
+            confirmLabel="Approve?"
+            onConfirm={() => onResolve(part.approvalId, 'approved')}
+          >
+            <Check aria-hidden="true" />
+            Approve
+          </ConfirmButton>
+        )}
         <ConfirmButton
           variant="outline"
           size="sm"
@@ -143,5 +171,16 @@ export function ApprovalRow({
         ) : null}
       </DecisionActions>
     </div>
+  );
+}
+
+function EmailChangeSummary({ diff }: { diff: NonNullable<EmailApprovalReview['diff']> }) {
+  return (
+    <dl className="mt-2 whitespace-pre-wrap break-words">
+      <dt>Original wording</dt>
+      <dd>{diff.before}</dd>
+      <dt>Proposed wording</dt>
+      <dd>{diff.after}</dd>
+    </dl>
   );
 }

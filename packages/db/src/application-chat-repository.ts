@@ -19,6 +19,7 @@ import {
   composerChecklistCancellationRequestHash,
   EMAIL_REVIEW_CHAT_BUDGET_PROFILE,
   isChatAdmissionCancellationProjection,
+  isConfirmedEmailAddress,
   isOwnerTaskMemoryEphemeral,
   isPinnedOwnerChatRequestMessage,
   MAX_CHECKLIST_CORRECTION_LEDGER_ROWS,
@@ -30,6 +31,7 @@ import {
   ownerTurnReferencesEphemeralContext,
   ownerTurnRequestsEphemeralMemory,
   recallSurfaceRefs,
+  resolveConfirmedEmail,
   withChatAdmissionPhase,
 } from '@assistant/persistence';
 import {
@@ -49,8 +51,10 @@ import {
   or,
   sql,
 } from 'drizzle-orm';
+import { resolvePostgresBirthdayGift } from './birthday-gift-idea.js';
 import type { Db } from './client.js';
 import { createPostgresExecutionEvidenceRepository } from './execution-evidence-repository.js';
+import { resolvePostgresGiftThankYou } from './gift-thank-you.js';
 import { assertPostgresInstallationOwner } from './installation-owner.js';
 import { lockPostgresOwnerChatAction } from './owner-chat-action-lock.js';
 import {
@@ -62,8 +66,10 @@ import {
   agents,
   approvals,
   budgets,
+  contacts,
   conversations,
   goals,
+  mcpConnections,
   messages,
   models,
   recallSurfaces,
@@ -194,8 +200,27 @@ export function createPostgresApplicationChatPersistence(
   return {
     kind: 'application-chat-persistence',
 
+    async resolveGiftThankYou(agentId, messageId, reference, now) {
+      if ((await assertPostgresInstallationOwner(db)) !== agentId) return null;
+      return resolvePostgresGiftThankYou(db, agentId, messageId, reference, now);
+    },
+
+    async resolveBirthdayGift(agentId, messageId, reference, now) {
+      if ((await assertPostgresInstallationOwner(db)) !== agentId) return null;
+      return resolvePostgresBirthdayGift(db, agentId, messageId, reference, now);
+    },
+
     async privacyObservationGeneration(agentId) {
       return postgresPrivacyObservationFence(db, agentId);
+    },
+
+    async hasEnabledMcpConnection(agentId) {
+      const [connection] = await db
+        .select({ id: mcpConnections.id })
+        .from(mcpConnections)
+        .where(and(eq(mcpConnections.agentId, agentId), eq(mcpConnections.enabled, true)))
+        .limit(1);
+      return Boolean(connection);
     },
 
     async resolveAgent() {
@@ -622,14 +647,18 @@ export function createPostgresApplicationChatPersistence(
 
     async listMessagesByIds(agentId, conversationId, ids) {
       if (!(await owned(agentId, conversationId))) return null;
-      if (!ids.length) return [];
+      // Firestore can also address a briefing by its task-derived key.
+      const postgresIds = ids.filter((id) =>
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id),
+      );
+      if (!postgresIds.length) return [];
       return db
         .select()
         .from(messages)
         .where(
           and(
             eq(messages.conversationId, conversationId),
-            inArray(messages.id, ids),
+            inArray(messages.id, postgresIds),
             isNull(messages.hiddenAt),
           ),
         )
@@ -674,6 +703,7 @@ export function createPostgresApplicationChatPersistence(
                 summary: approvals.summary,
                 status: approvals.status,
                 payload: approvals.payload,
+                resolutionPayload: approvals.resolutionPayload,
                 toolName: toolCalls.toolName,
                 expiresAt: approvals.expiresAt,
               })
@@ -1141,6 +1171,19 @@ export function createPostgresApplicationChatPersistence(
         if (operationMessage)
           throw new Error('Chat operation ID was already used for a different request');
 
+        const confirmedEmail = input.confirmedEmail
+          ? resolveConfirmedEmail(
+              input.confirmedEmail,
+              isConfirmedEmailAddress(input.confirmedEmail.recipient)
+                ? []
+                : await tx
+                    .select({ name: contacts.name, emails: contacts.emails })
+                    .from(contacts)
+                    .where(
+                      sql`lower(btrim(${contacts.name})) = lower(${input.confirmedEmail.recipient})`,
+                    ),
+            )
+          : undefined;
         const [budget] = await tx.select().from(budgets).where(eq(budgets.scope, 'task_default'));
         const [clock] = await tx.execute<{ now: string }>(sql`select clock_timestamp() as now`);
         if (!clock) throw new Error('Missing database clock');
@@ -1184,6 +1227,7 @@ export function createPostgresApplicationChatPersistence(
           trust: 'owner',
           payload: {
             text: input.text,
+            ...(confirmedEmail ? { confirmedEmail } : {}),
             ...(ephemeralMemory ? { memoryRetention: OWNER_TASK_MEMORY_RETENTION } : {}),
             triggerMessageId: messageId,
             requestAt: now.toISOString(),

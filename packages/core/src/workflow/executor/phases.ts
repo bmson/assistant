@@ -3,17 +3,30 @@ import {
   createPostgresExecutionContextRepository,
   createPostgresExecutionEvidenceRepository,
   createPostgresExecutionJobRepository,
+  createPostgresOwnerContextRepository,
+  createPostgresScheduleRepository,
   createPostgresTaskRepository,
+  postgresPrivacyObservationFence,
+  readPostgresSchoolDeadlinePreference,
+  readPostgresSchoolDeadlines,
 } from '@assistant/db';
-import type { CostRepository, ToolCallEffectOutcome } from '@assistant/persistence';
+import {
+  type CostRepository,
+  currentSchoolDeadlineCandidates,
+  hasEveningCommitmentCheck,
+  ownerLocalDay,
+  SAVED_NEWS_SEARCH,
+  sensitiveDisclosure,
+  type ToolCallEffectOutcome,
+} from '@assistant/persistence';
 import type { ModelMessage } from 'ai';
 import { hashCallbackToken } from '../../browse.js';
-import { PROMPT_VERSION } from '../../chat.js';
+import { PROMPT_VERSION, postOwnerNoticeWithDecisionFence } from '../../chat.js';
 import { isJobPending } from '../../code-exec.js';
 import { loadConfig } from '../../config.js';
 import { getRate, reconcileReservation } from '../../cost.js';
 import { type Plan, PlanSchema, type TaskState, type Trust } from '../../events.js';
-import { codeJobName, runCodeJob } from '../../memory/jobs.js';
+import { codeJobName, prepareLookAheadWeather, runCodeJob } from '../../memory/jobs.js';
 import { retrieveOwnerContext } from '../../memory/recall-context.js';
 import { recordRecallMetric } from '../../memory/recall-metrics.js';
 import {
@@ -22,6 +35,7 @@ import {
 } from '../../memory/situation-context.js';
 import type { ModelRouter } from '../../model-router/router.js';
 import { approvalHeadline, approvalPrompt, clarifyingQuestion } from '../../owner-text.js';
+import { runEveningLookAhead } from '../../proactive/evening-look-ahead.js';
 import { buildPublicActivityQuery } from '../active-read-intent.js';
 import { deliveredChannels, markApprovalsNotified } from '../approvals.js';
 import {
@@ -29,6 +43,9 @@ import {
   type DocumentReadIntent,
   documentReadDispatchFailure,
 } from '../artifact-intent.js';
+import { bookingDisclosureForRead, bookingModelWindow } from '../booking-disclosure.js';
+import { readPostgresEveningDeliveries } from '../briefing.js';
+import { calendarDisclosureForRead, calendarDisclosureWindow } from '../calendar-disclosure.js';
 import type {
   ChecklistCancellationResumeProjection,
   ChecklistCorrectionResumeProjection,
@@ -54,6 +71,7 @@ import {
 } from '../owner-intent.js';
 import { PLANNER_VERSION, PlanningUnavailableError, planTask } from '../planner.js';
 import { detectPersonalReadRequest } from '../read-intent.js';
+import { sensitiveAnswerWindow } from '../sensitive-answer.js';
 import {
   budgetResumeAt,
   isMissionSessionTask,
@@ -63,9 +81,9 @@ import {
 } from './context-helpers.js';
 import { maybeEnqueueKnownSenderReply, stageFinalResponse } from './finalize.js';
 import {
-  noticeParts,
   notifyAttention,
   notifyOwnerAndConversation,
+  postBudgetPauseNotice,
   postConversationNotice,
   recordGoalBlocked,
   taskBudgetPermissionRequest,
@@ -193,11 +211,28 @@ export async function preparePlanningRecall(rc: RunContext): Promise<boolean> {
     });
   const text = intent.ownerAuthoredText;
   const ownerWindow = ownerAuthoredWindow(window, intent);
+  const read =
+    rc.resolvedReadIntent?.kind === 'personal'
+      ? rc.resolvedReadIntent.personal
+      : detectPersonalReadRequest(ownerWindow);
+  const disclosure =
+    task.type === 'chat_turn' && task.trust === 'owner' && intent.separation !== 'unknown'
+      ? bookingDisclosureForRead(text, rc.resolvedReadIntent, read)
+      : undefined;
   const noRead = explicitlyOptsOutOfRecall(text);
-  const privateRead = task.trust === 'owner' && detectPersonalReadRequest(ownerWindow) !== null;
+  const privateRead = task.trust === 'owner' && read !== null;
   const localTransformation =
     intent.authorizedScopes.length === 0 &&
     isSelfContainedTextTransformation(text, intent.externalText);
+  // A fresh booking lookup has a current source and no need to disclose
+  // unrelated historical records in its private model context.
+  if (disclosure) {
+    state.plannerState = { ...state.plannerState, planningRecall: { status: 'not_applicable' } };
+    state.contextWindow = compact(window) as unknown as TaskState['contextWindow'];
+    return deps.persistence?.tasks
+      ? checkpointTask(deps.persistence.tasks, task, state, { preserveFailureCounters: true })
+      : true;
+  }
   const recallMode = resolveRecallMode({
     resolvedReadIntent: rc.resolvedReadIntent ?? { kind: 'none' },
     ownerIntent: intent,
@@ -244,7 +279,13 @@ export async function preparePlanningRecall(rc: RunContext): Promise<boolean> {
         .filter((_, index) => index !== window.findLastIndex((message) => message.role === 'user'))
         .flatMap((message) =>
           typeof message.content === 'string'
-            ? [{ role: message.role, text: message.content, representation: 'rendered' as const }]
+            ? [
+                {
+                  role: message.role,
+                  text: message.content,
+                  representation: 'rendered' as const,
+                },
+              ]
             : [],
         ),
       graphEnabled,
@@ -262,8 +303,10 @@ export async function preparePlanningRecall(rc: RunContext): Promise<boolean> {
           ? 'The owner explicitly asked about an earlier situation-pack decision, but that private decision lookup was unavailable. Do not invent or guess the remembered choice; state the lookup limitation briefly.'
           : 'The owner explicitly asked about an earlier situation-pack decision, and no matching confirmed choice was found in the active packs. This does not prove the owner never stated it; answer from the current conversation or ask one focused question.'
         : undefined;
+    const privacy = sensitiveDisclosure(text);
     const situationEvidence = situationLookupNotice ?? '';
-    state.recall = layered.sources.length > 0 ? layered.sources : undefined;
+    const sources = layered.sources.filter((source) => privacy.text(source.label) === source.label);
+    state.recall = sources.length > 0 ? sources : undefined;
     const status =
       layered.historyFailed && (!graphEnabled || layered.graphFailed) ? 'unavailable' : 'complete';
     state.plannerState = {
@@ -395,19 +438,130 @@ export async function runCodeJobPhase(
   const { db, router } = deps;
   const lease = task;
   const job = codeJobName(task);
+  if (!job && hasEveningCommitmentCheck(task)) {
+    const firestore = deps.persistence?.driver === 'firestore';
+    const notices = firestore ? deps.persistence?.ownerNotices : undefined;
+    const scheduleReader = firestore
+      ? deps.persistence?.schedules
+      : createPostgresScheduleRepository(db);
+    const useBuiltInJob = deps.builtInEveningLookAhead === true;
+    const briefing = deps.persistence?.briefing;
+    const deliveryReader =
+      deps.eveningDeliveryReader ??
+      (useBuiltInJob
+        ? firestore
+          ? briefing?.eveningDeliveries?.bind(briefing)
+          : readPostgresEveningDeliveries.bind(null, db)
+        : undefined);
+    let summary = 'evening: unavailable (owner notice storage)';
+    if ((!firestore || notices?.observationFence) && (!useBuiltInJob || scheduleReader)) {
+      summary = await runEveningLookAhead(
+        {
+          calendarReader: deps.eveningCalendarReader,
+          householdTravelReader: deps.householdTravelReviewReader,
+          schoolCalendarReader: deps.eveningSchoolCalendarReader,
+          schoolWeekReader: deps.eveningSchoolWeekReader,
+          deliveryReader,
+          composed:
+            useBuiltInJob && scheduleReader
+              ? {
+                  readSchedule: scheduleReader.getByName.bind(scheduleReader),
+                  prepareWeather: () => prepareLookAheadWeather(deps, task),
+                  readCalendar: deps.calendarReader,
+                  householdCalendarLink: deps.householdCalendarLink,
+                  readCare: deps.weeklyCareReader,
+                  readSchoolDeadlines: async ({ tomorrow, timeZone }, now) => {
+                    const preference = firestore
+                      ? await briefing?.schoolDeadlinePreference?.(task.agentId)
+                      : await readPostgresSchoolDeadlinePreference(db, task.agentId);
+                    if (!preference?.scheduleEnabled) return null;
+                    const evidence = firestore
+                      ? await briefing?.schoolDeadlines?.(task.agentId, tomorrow, now)
+                      : await readPostgresSchoolDeadlines(db, task.agentId, tomorrow, now);
+                    if (!evidence) return null;
+                    const items = currentSchoolDeadlineCandidates(evidence, now)
+                      .filter(({ cutoff }) => cutoff.iso === tomorrow)
+                      .sort((a, b) => a.ingestId.localeCompare(b.ingestId))
+                      .slice(0, 4);
+                    return items.length
+                      ? {
+                          preference,
+                          cutoffDate: tomorrow,
+                          slot: 'evening',
+                          ownerTimeZone: timeZone,
+                          ownerDay: ownerLocalDay(timeZone, now),
+                          items,
+                        }
+                      : null;
+                  },
+                }
+              : undefined,
+          executionContext:
+            deps.persistence?.executionContext ?? createPostgresExecutionContextRepository(db),
+          ownerContext: deps.persistence?.ownerContext ?? createPostgresOwnerContextRepository(db),
+          observationFence:
+            notices?.observationFence?.bind(notices) ??
+            ((agentId) => postgresPrivacyObservationFence(db, agentId)),
+          publish: (input) => postOwnerNoticeWithDecisionFence(notices ?? db, input),
+        },
+        task,
+      ).catch(() => 'evening: unavailable (publication unverified)');
+    }
+    if (!(await renewTaskLease(deps.persistence?.tasks ?? db, lease))) return LOST_LEASE;
+    if (useBuiltInJob) {
+      const completed = await completeTask(deps.persistence?.tasks ?? db, lease, {
+        status: 'done',
+        progress: summary,
+      });
+      return completed ? { outcome: 'done', detail: summary } : LOST_LEASE;
+    }
+  }
+  if (job === SAVED_NEWS_SEARCH) {
+    const result = (await deps.savedNewsSearch?.(lease)) ?? 'unavailable';
+    const summary = {
+      inactive: 'Saved news search inactive.',
+      unavailable: 'Saved news source unavailable.',
+      'no-result': 'Saved news search returned no public article.',
+      read: 'Read one article from the saved news search.',
+    }[result];
+    const completed = await completeTask(deps.persistence?.tasks ?? db, lease, {
+      status: 'done',
+      progress: summary,
+    });
+    return completed ? { outcome: 'done', detail: summary } : LOST_LEASE;
+  }
   if (job) {
     const outcome = await runCodeJob(
       {
         db,
         router,
+        builtInEveningLookAhead: deps.builtInEveningLookAhead,
         workspace: deps.workspace,
         documentProcessor: deps.documentProcessor,
         documentExtractionRepository: deps.documentExtractionRepository,
         importJobRepository: deps.importJobRepository,
         calendarReader: deps.calendarReader,
+        thanksgivingPackSources: deps.thanksgivingPackSources,
+        weeklyShipmentRuntime: deps.weeklyShipmentRuntime,
+        weeklyCommitmentRuntime: deps.weeklyCommitmentRuntime,
+        weeklySignalRuntime: deps.weeklySignalRuntime,
+        weeklyAuditEvidence: deps.weeklyAuditEvidence,
+        newsBriefingReader: deps.newsBriefingReader,
+        schoolPickupReader: deps.schoolPickupReader,
+        isWakeBriefAuthorized: deps.isWakeBriefAuthorized,
+        householdAgendaReader: deps.householdAgendaReader,
+        householdHandoffReader: deps.householdHandoffReader,
+        outdoorCalendarReader: deps.outdoorCalendarReader,
+        outdoorVenue: deps.outdoorVenue,
+        householdCalendarLink: deps.householdCalendarLink,
+        householdTravelReviewReader: deps.householdTravelReviewReader,
         calendarEventReader: deps.calendarEventReader,
+        observeCalendarDigest: deps.observeCalendarDigest,
         emailThreadReader: deps.emailThreadReader,
         repairRepositoryReader: deps.repairRepositoryReader,
+        weeklyReconnectJob: deps.weeklyReconnectJob,
+        renewalDigestJob: deps.renewalDigestJob,
+        weeklyReviewJob: deps.weeklyReviewJob,
         calendarCancellationEnabled:
           job === 'briefing.compose' &&
           deps.dispatcher
@@ -716,12 +870,7 @@ export async function resumePendingApprovals(rc: RunContext): Promise<ExecuteRes
             outcome.budgetRetry,
           );
           if (!parked) return LOST_LEASE;
-          await postConversationNotice(
-            deps.persistence?.messages ?? db,
-            task,
-            `I'm pausing here — the approved action doesn't fit the remaining budget (${outcome.reason}). It resumes automatically when the budget resets.`,
-            noticeParts('parked'),
-          );
+          await postBudgetPauseNotice(deps, task, { ...outcome, approvedAction: true });
           return { outcome: 'parked', detail: outcome.reason };
         }
         if (outcome.kind === 'executed' && isJobPending(outcome.result)) {
@@ -804,7 +953,10 @@ export async function resumePendingApprovals(rc: RunContext): Promise<ExecuteRes
         return approval ? [{ pending, approval }] : [];
       });
       const missingOwner = notices.filter(
-        ({ approval }) => !approval.notifiedChannels.includes('owner'),
+        ({ pending, approval }) =>
+          pending.toolName !== 'contacts.update' &&
+          pending.toolName !== 'memory.forget' &&
+          !approval.notifiedChannels.includes('owner'),
       );
       if (deps.notifyApproval && missingOwner.length > 0) {
         try {
@@ -924,6 +1076,7 @@ export async function runDirectDocumentRead(rc: RunContext): Promise<ExecuteResu
         outcome.budgetRetry,
       );
       if (!parked) return LOST_LEASE;
+      await postBudgetPauseNotice(deps, task, outcome);
       return { outcome: 'parked', detail: outcome.reason };
     }
     if (outcome.kind === 'awaiting_approval') {
@@ -1339,6 +1492,28 @@ function latestOwnerRequestText(window: ModelMessage[]): string {
 
 export async function runPlanPhase(rc: RunContext): Promise<ExecuteResult | { plan: Plan | null }> {
   const { deps, db, router, task, agent, state, window, dispatcher, artifactIntent } = rc;
+  const ownerText = rc.ctx.ownerIntent?.ownerAuthoredText ?? '';
+  const modelWindow = () => {
+    if (
+      task.type !== 'chat_turn' ||
+      task.trust !== 'owner' ||
+      rc.ctx.ownerIntent?.separation === 'unknown'
+    )
+      return window;
+    const resolved = rc.resolvedReadIntent;
+    const read =
+      resolved?.kind === 'personal'
+        ? resolved.personal
+        : rc.ctx.ownerIntent
+          ? detectPersonalReadRequest(ownerAuthoredWindow(window, rc.ctx.ownerIntent))
+          : undefined;
+    if (bookingDisclosureForRead(ownerText, resolved, read))
+      return bookingModelWindow(window, ownerText);
+    const disclosure =
+      resolved?.kind === 'combined' ? undefined : calendarDisclosureForRead(read, ownerText);
+    const projected = sensitiveAnswerWindow(window, sensitiveDisclosure(ownerText));
+    return disclosure ? calendarDisclosureWindow(projected, disclosure) : projected;
+  };
   const lease = task;
   if (isMissionSessionTask(task) && !missionSessionInstruction(task)) {
     const text = `Mission session ${missionSessionId(task)} has no saved instruction, so I stopped before doing work. Review the mission and wake it again with a clear next step.`;
@@ -1358,7 +1533,7 @@ export async function runPlanPhase(rc: RunContext): Promise<ExecuteResult | { pl
   let plan = task.plan ? PlanSchema.parse(task.plan) : null;
   if (!plan && !artifactIntent) {
     try {
-      plan = await planTask({ db, router }, task, agent, window, {
+      plan = await planTask({ db, router }, task, agent, modelWindow(), {
         tainted: state.untrustedContext === true,
         ownerIntent: rc.ctx.ownerIntent,
         repository: deps.persistence?.tasks,
@@ -1379,12 +1554,7 @@ export async function runPlanPhase(rc: RunContext): Promise<ExecuteResult | { pl
           decision.budgetRetry,
         );
         if (!parked) return LOST_LEASE;
-        await postConversationNotice(
-          deps.persistence?.messages ?? db,
-          task,
-          `I'm pausing here — ${decision.reason}. This resumes automatically when the budget resets; you can also raise the caps on the Costs page.`,
-          noticeParts('parked'),
-        );
+        await postBudgetPauseNotice(deps, task, decision);
         return { outcome: 'parked', detail: decision.reason };
       }
       if (decision?.mode === 'park') {
@@ -1549,7 +1719,7 @@ export async function runPlanPhase(rc: RunContext): Promise<ExecuteResult | { pl
         if (retryStillAllowed && currentIntent) {
           let replanned: Plan | null = null;
           try {
-            replanned = await planTask({ db, router }, task, agent, window, {
+            replanned = await planTask({ db, router }, task, agent, modelWindow(), {
               tainted: state.untrustedContext,
               ownerIntent: currentIntent,
               repository: deps.persistence?.tasks,

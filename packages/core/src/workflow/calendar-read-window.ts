@@ -33,8 +33,17 @@ export function calendarSourceInstant(value: string): number | undefined {
 
 /** Date-only values are civil source dates, never UTC midnight instants. */
 export function calendarCivilBoundary(day: string, timeZone: string): number | undefined {
-  if (!DATE_ONLY.test(day)) return undefined;
-  const target = Date.parse(`${day}T00:00:00Z`);
+  return calendarCivilTime(day, '00:00', timeZone);
+}
+
+/** Resolve date and clock from the source timezone, rejecting nonexistent wall times. */
+export function calendarCivilTime(
+  day: string,
+  clock: string,
+  timeZone: string,
+): number | undefined {
+  if (!DATE_ONLY.test(day) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(clock)) return undefined;
+  const target = Date.parse(`${day}T${clock}:00Z`);
   if (!Number.isFinite(target) || new Date(target).toISOString().slice(0, 10) !== day)
     return undefined;
   let candidate = target;

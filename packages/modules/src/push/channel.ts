@@ -1,8 +1,11 @@
 import { truncateAtBoundary } from '@assistant/core/owner-text';
+import { leaveTripPushDeadline } from '@assistant/core/proactive/leave-trip';
 import type {
   ActiveDeviceToken,
   DeviceTokenRepository,
   ExecutionContextRepository,
+  LeaveTripCalendarReader,
+  LeaveTripRepository,
   NotificationOutboxLeg,
   NotificationOutboxRepository,
   NotificationOutboxSendResult,
@@ -10,18 +13,31 @@ import type {
   OwnerNoticePurpose,
   PingDecision,
   ProactiveCanaryRepository,
+  PulseCommitmentNotificationTarget,
+  PulseMailNotificationTarget,
+  SavedMessageNotificationTarget,
+  ShipmentNotificationTarget,
 } from '@assistant/persistence';
 import {
+  commitmentCanSnoozeForOneHour,
+  commitmentReminderOperationId,
+  commitmentSnoozeOperationId,
   drainNotificationOutbox,
   HEALTH_CANARY_PUSH_TEXT,
   healthCanaryDeliveryDay,
+  isCanonicalNotificationDueAt,
+  isSavedNotificationMessageId,
+  isSavedNotificationMessageKind,
   isWatchdogOutageDeliveryKey,
+  LEAVE_TRIP_PUSH_TEXT,
   type NotificationDeliveryResult,
   type NotificationLegResult,
   notificationDeliveryKey,
   notificationLeg,
   ownerLocalDay,
   ownerLocalMidnightUtc,
+  PULSE_MAIL_RESOLUTION_CATEGORY,
+  pulseMailResolutionTarget,
   pushDeviceKey,
   sendNotificationOutboxLeg,
   WATCHDOG_OUTAGE_TEXT,
@@ -36,8 +52,14 @@ export interface PushChannelDeps {
   /** The owner the notices belong to: their id selects devices, their name titles the alert. */
   owner: () => Promise<{ id: string; name: string }>;
   loadTask?: ExecutionContextRepository['getTask'];
+  admitAmbientSleepWindow?: (agentId: string, now: Date) => Promise<PingDecision>;
   admitAnswerReady?: (deliveryKey: string, now: Date) => Promise<PingDecision>;
   admitHealthCanary?: (deliveryKey: string, day: string, now: Date) => Promise<PingDecision | null>;
+  admitLeaveTrip?: (
+    agentId: string,
+    deliveryKey: string,
+    now: Date,
+  ) => Promise<{ expiresAt: number; decision: PingDecision } | null>;
   admitWatchdog?: (deliveryKey: string, now: Date) => Promise<PingDecision>;
 }
 
@@ -68,6 +90,28 @@ export function healthCanaryAdmission(
   };
 }
 
+export function leaveTripPushAdmission(
+  owner: () => Promise<{ id: string; timezone: string }>,
+  policy: NudgePolicyRepository,
+  trips: LeaveTripRepository,
+  calendar: LeaveTripCalendarReader,
+): NonNullable<PushChannelDeps['admitLeaveTrip']> {
+  return async (agentId, deliveryKey, now) => {
+    const agent = await owner();
+    if (agent.id !== agentId) return null;
+    const expiresAt = await leaveTripPushDeadline(trips, calendar, agentId, deliveryKey, now);
+    const policyTime = new Date(Math.max(+now, Date.now()));
+    if (expiresAt === null || +policyTime >= expiresAt) return null;
+    const decision = await policy.evaluate(agent, {
+      urgency: 'ambient',
+      channel: notificationDeliveryKey('leave-by', deliveryKey),
+      now: policyTime,
+    });
+    if (decision.deliver && !(await trips.deliveryRecord(agentId, deliveryKey))) return null;
+    return { decision, expiresAt };
+  };
+}
+
 /**
  * Push bodies are glanceable plain text: markdown stays on the dashboard.
  *
@@ -83,6 +127,10 @@ function plain(text: string, max = 220): string {
 /** The app's UNNotificationCategory identifiers (NotificationManager.swift). */
 const ATTENTION_CATEGORY = 'ASSISTANT_ATTENTION';
 const UPDATE_CATEGORY = 'ASSISTANT_UPDATE';
+const COMMITMENT_CATEGORY = 'ASSISTANT_COMMITMENT';
+const SNOOZABLE_COMMITMENT_CATEGORY = 'ASSISTANT_COMMITMENT_SNOOZABLE';
+const PULSE_REVIEW_CATEGORY = 'ASSISTANT_PULSE_REVIEW';
+const SHIPMENT_CATEGORY = 'ASSISTANT_SHIPMENT';
 const WATCHDOG_BODY = 'Scheduled checks need attention. Open Assistant for details.';
 const ANSWER_READY_TTL_MS = 15 * 60_000;
 const ANSWER_READY_MAX_ATTEMPTS = 3;
@@ -96,8 +144,9 @@ async function deliver(
     body: string;
     category: string;
     data?: Record<string, string>;
-    purpose?: 'answer-ready' | 'watchdog-outage' | 'health-canary';
+    purpose?: 'answer-ready' | 'watchdog-outage' | 'health-canary' | 'leave-by';
     healthCanaryDay?: string;
+    urgency?: 'ambient';
   },
   applicationConfirmationNoticeFence?: import('@assistant/persistence').ApplicationConfirmationNoticeFence,
 ): Promise<NotificationDeliveryResult> {
@@ -153,6 +202,7 @@ async function sendPushOutboxLeg(
     data?: unknown;
     purpose?: unknown;
     healthCanaryDay?: unknown;
+    urgency?: unknown;
   } | null;
   if (
     !destination ||
@@ -207,10 +257,36 @@ async function sendPushOutboxLeg(
       };
     }
   }
+  const leaveTrip = alert.purpose === 'leave-by';
+  // Earlier local previews wrote generic push rows. They have no grant-bound key.
+  if (alert.purpose === undefined && alert.body === LEAVE_TRIP_PUSH_TEXT)
+    return { status: 'skipped', reason: 'leave-trip-authority-unavailable' };
+  let leaveTripExpiry: number | undefined;
+  if (leaveTrip) {
+    if (!deps.admitLeaveTrip)
+      return { status: 'skipped', reason: 'leave-trip-authority-unavailable' };
+    try {
+      const admission = await deps.admitLeaveTrip(row.agentId, row.deliveryKey, now);
+      if (!admission)
+        return { status: 'skipped', reason: 'leave-trip-authority-changed-or-expired' };
+      if (!admission.decision.deliver)
+        return { status: 'skipped', reason: admission.decision.reason ?? 'leave-trip-held' };
+      leaveTripExpiry = admission.expiresAt;
+    } catch {
+      return {
+        status: 'failed',
+        retryable: true,
+        retryAt: retryAt(now, row.attempts),
+        reason: 'leave-trip-authority-read-failed',
+      };
+    }
+  }
   const privateNotice = watchdog || healthCanary;
   const answerReady = alert.purpose === 'answer-ready';
-  const expiresAt = answerReady ? row.createdAt.getTime() + ANSWER_READY_TTL_MS : undefined;
-  if (expiresAt !== undefined && now.getTime() >= expiresAt)
+  const expiresAt = answerReady ? row.createdAt.getTime() + ANSWER_READY_TTL_MS : leaveTripExpiry;
+  if (leaveTripExpiry !== undefined && Math.max(+now, Date.now()) >= leaveTripExpiry)
+    return { status: 'skipped', reason: 'leave-trip-expired' };
+  if (answerReady && expiresAt !== undefined && +now >= expiresAt)
     return { status: 'skipped', reason: 'answer-ready-expired' };
   if (answerReady) {
     if (!deps.admitAnswerReady)
@@ -219,20 +295,47 @@ async function sendPushOutboxLeg(
     if (!decision.deliver)
       return { status: 'skipped', reason: decision.reason ?? 'answer-ready-held' };
   }
+  const omitSnooze =
+    alert.category === SNOOZABLE_COMMITMENT_CATEGORY &&
+    (typeof data?.commitmentDueAt !== 'string' ||
+      !commitmentCanSnoozeForOneHour(data.commitmentDueAt, now));
+  const pushData = omitSnooze
+    ? Object.fromEntries(
+        Object.entries(data ?? {}).filter(([key]) => key !== 'commitmentSnoozeOperationId'),
+      )
+    : data;
+  const ambient = alert.urgency === 'ambient' || privateNotice || answerReady;
+  if (ambient && !privateNotice && !answerReady) {
+    if (!deps.admitAmbientSleepWindow)
+      return { status: 'skipped', reason: 'ambient-sleep-window-policy-unavailable' };
+    try {
+      const decision = await deps.admitAmbientSleepWindow(row.agentId, now);
+      if (!decision.deliver)
+        return { status: 'skipped', reason: decision.reason ?? 'sleep-window' };
+    } catch {
+      return {
+        status: 'failed',
+        retryable: true,
+        retryAt: retryAt(now, row.attempts),
+        reason: 'ambient-sleep-window-policy-read-failed',
+      };
+    }
+  }
   const attemptsRemain = !answerReady || row.attempts < ANSWER_READY_MAX_ATTEMPTS;
   try {
     const result = await deps.apns.send({
+      ...(ambient ? { retryBeforeDispatch: false } : {}),
       token: device.token,
       environment: device.environment,
       title: privateNotice ? 'Assistant' : alert.title,
       body: healthCanary ? HEALTH_CANARY_PUSH_TEXT : watchdog ? WATCHDOG_BODY : alert.body,
-      category: privateNotice ? UPDATE_CATEGORY : alert.category,
+      category: privateNotice ? UPDATE_CATEGORY : omitSnooze ? COMMITMENT_CATEGORY : alert.category,
       // The outbox owns retries so each attempt uses a fresh policy decision.
       ...(privateNotice ? { expiresAt: 0 } : expiresAt !== undefined ? { expiresAt } : {}),
       ...(privateNotice
         ? { data: privatePushRoute(row.agentId, healthCanary) }
-        : alert.data && typeof alert.data === 'object'
-          ? { data: alert.data as Record<string, string> }
+        : pushData && typeof pushData === 'object'
+          ? { data: pushData as Record<string, string> }
           : {}),
     });
     if (result.ok) return { status: 'delivered', providerMessageId: result.apnsId };
@@ -289,8 +392,13 @@ export async function notifyOwnerByPush(
   deps: PushChannelDeps,
   input: {
     purpose?: OwnerNoticePurpose;
+    urgency?: 'ambient' | 'interrupt';
     taskId?: string;
     conversationId?: string | null;
+    pulseMailTarget?: PulseMailNotificationTarget;
+    pulseCommitmentTarget?: PulseCommitmentNotificationTarget;
+    savedMessageTarget?: SavedMessageNotificationTarget;
+    shipmentTarget?: ShipmentNotificationTarget;
     text: string;
     deliveryKey?: string;
     applicationConfirmationNoticeFence?: import('@assistant/persistence').ApplicationConfirmationNoticeFence;
@@ -306,9 +414,109 @@ export async function notifyOwnerByPush(
     return notificationLeg('push', 'skipped', 'health-canary-day-invalid');
   const privateNotice = watchdog || healthCanary;
   const answerReady = input.purpose === 'answer-ready';
+  const leaveTrip = input.purpose === 'leave-by';
+  if (
+    leaveTrip &&
+    (!uuid(input.conversationId) || !input.deliveryKey?.startsWith('leave-by-push:'))
+  )
+    return notificationLeg('push', 'skipped', 'leave-trip-destination-invalid');
   if (answerReady && (!uuid(input.conversationId) || !input.deliveryKey))
     return notificationLeg('push', 'skipped', 'answer-ready-destination-invalid');
   const agent = await deps.owner();
+  const pulseMailTarget = input.pulseMailTarget;
+  const shipment = input.shipmentTarget;
+  const shipmentData =
+    shipment &&
+    !pulseMailTarget &&
+    !input.pulseCommitmentTarget &&
+    !input.savedMessageTarget &&
+    !input.purpose &&
+    shipment.agentId === agent.id &&
+    typeof input.conversationId === 'string' &&
+    uuid(input.conversationId) &&
+    uuid(shipment.messageId.replace(/^briefing:/, '')) &&
+    /^delivery-today:gmail:[A-Za-z0-9_-]{1,180}$/.test(shipment.cardId)
+      ? {
+          shipmentMessageId: shipment.messageId,
+          shipmentCardId: shipment.cardId,
+          snoozeOperationId: shipmentOperationId(shipment, input.conversationId, 'snooze'),
+          doneOperationId: shipmentOperationId(shipment, input.conversationId, 'done'),
+        }
+      : undefined;
+  if (shipment && (input.pulseCommitmentTarget || input.savedMessageTarget || pulseMailTarget))
+    return notificationLeg('push', 'skipped', 'shipment-destination-invalid');
+  if (
+    pulseMailTarget &&
+    (input.purpose ||
+      pulseMailTarget.agentId !== agent.id ||
+      !uuid(input.conversationId) ||
+      !uuid(pulseMailTarget.messageId))
+  ) {
+    return notificationLeg('push', 'skipped', 'pulse-mail-destination-invalid');
+  }
+  const commitment = input.pulseCommitmentTarget;
+  if (
+    commitment &&
+    (input.savedMessageTarget ||
+      pulseMailTarget ||
+      input.purpose ||
+      commitment.agentId !== agent.id ||
+      !uuid(input.conversationId) ||
+      !uuid(commitment.messageId) ||
+      !uuid(commitment.commitmentId) ||
+      !isCanonicalNotificationDueAt(commitment.dueAt))
+  ) {
+    return notificationLeg('push', 'skipped', 'commitment-destination-invalid');
+  }
+  const revision = commitment?.expectedUpdatedAt;
+  const resolutionData =
+    commitment && revision && isCanonicalNotificationDueAt(revision)
+      ? {
+          commitmentExpectedUpdatedAt: revision,
+          commitmentOperationId: commitmentReminderOperationId(agent.id, {
+            id: commitment.commitmentId,
+            dueAt: commitment.dueAt,
+            expectedUpdatedAt: revision,
+          }),
+        }
+      : undefined;
+  const snoozeOperationId =
+    commitment &&
+    revision &&
+    resolutionData &&
+    commitmentCanSnoozeForOneHour(commitment.dueAt, new Date())
+      ? commitmentSnoozeOperationId(agent.id, {
+          id: commitment.commitmentId,
+          dueAt: commitment.dueAt,
+          expectedUpdatedAt: revision,
+        })
+      : undefined;
+  const savedMessage = input.savedMessageTarget;
+  if (
+    savedMessage &&
+    (input.purpose ||
+      pulseMailTarget ||
+      savedMessage.agentId !== agent.id ||
+      (savedMessage.conversationId !== input.conversationId &&
+        !(savedMessage.kind === 'topic-watch' && input.conversationId == null)) ||
+      !uuid(savedMessage.conversationId) ||
+      !isSavedNotificationMessageKind(savedMessage.kind) ||
+      !isSavedNotificationMessageId(savedMessage.kind, savedMessage.messageId))
+  ) {
+    return notificationLeg('push', 'skipped', 'saved-message-destination-invalid');
+  }
+  const conversationId = savedMessage?.conversationId ?? input.conversationId;
+  const resolutionVersion = pulseMailTarget?.resolutionVersion;
+  if (
+    resolutionVersion !== undefined &&
+    !pulseMailResolutionTarget.safeParse({
+      agentId: agent.id,
+      conversationId: input.conversationId,
+      messageId: pulseMailTarget?.messageId,
+      expectedVersion: resolutionVersion,
+    }).success
+  )
+    return notificationLeg('push', 'skipped', 'pulse-mail-resolution-invalid');
   return deliver(
     deps,
     agent.id,
@@ -320,22 +528,51 @@ export async function notifyOwnerByPush(
         input.text,
       ),
     {
-      title: answerReady || privateNotice ? 'Assistant' : agent.name,
+      title: answerReady || leaveTrip || privateNotice ? 'Assistant' : agent.name,
       body: healthCanary
         ? HEALTH_CANARY_PUSH_TEXT
         : watchdog
           ? WATCHDOG_BODY
           : answerReady
             ? 'Your reply is ready.'
-            : plain(input.text),
+            : plain(shipmentData ? `Delivery today. ${input.text}` : input.text),
       ...(healthCanaryDay ? { purpose: 'health-canary' as const, healthCanaryDay } : {}),
       ...(watchdog ? { purpose: 'watchdog-outage' as const } : {}),
+      ...(input.urgency === 'ambient' ? { urgency: 'ambient' as const } : {}),
       ...(answerReady ? { purpose: 'answer-ready' as const } : {}),
-      category: UPDATE_CATEGORY,
+      ...(leaveTrip ? { purpose: 'leave-by' as const } : {}),
+      category: shipmentData
+        ? SHIPMENT_CATEGORY
+        : snoozeOperationId
+          ? SNOOZABLE_COMMITMENT_CATEGORY
+          : resolutionData
+            ? COMMITMENT_CATEGORY
+            : resolutionVersion !== undefined
+              ? PULSE_MAIL_RESOLUTION_CATEGORY
+              : savedMessage?.kind === 'pulse-review'
+                ? PULSE_REVIEW_CATEGORY
+                : UPDATE_CATEGORY,
       data: {
         ...privatePushRoute(agent.id, healthCanary),
-        ...(!privateNotice && uuid(input.conversationId)
-          ? { conversationId: input.conversationId as string }
+        ...shipmentData,
+        ...(!privateNotice && uuid(conversationId)
+          ? { conversationId: conversationId as string }
+          : {}),
+        ...(pulseMailTarget ? { messageId: pulseMailTarget.messageId } : {}),
+        ...(commitment
+          ? {
+              commitmentMessageId: commitment.messageId,
+              commitmentId: commitment.commitmentId,
+              commitmentDueAt: commitment.dueAt,
+              ...resolutionData,
+              ...(snoozeOperationId ? { commitmentSnoozeOperationId: snoozeOperationId } : {}),
+            }
+          : {}),
+        ...(savedMessage
+          ? { messageId: savedMessage.messageId, messageKind: savedMessage.kind }
+          : {}),
+        ...(resolutionVersion !== undefined
+          ? { mailResolutionVersion: String(resolutionVersion) }
           : {}),
         ...(!privateNotice && !answerReady && uuid(input.taskId)
           ? { taskId: input.taskId as string }
@@ -379,6 +616,24 @@ export async function notifyApprovalsByPush(
     category: ATTENTION_CATEGORY,
     data: { route: 'approvals', agentId: agent.id },
   });
+}
+
+function shipmentOperationId(
+  shipment: ShipmentNotificationTarget,
+  conversationId: string,
+  decision: 'snooze' | 'done',
+): string {
+  const key = notificationDeliveryKey(
+    'shipment-action',
+    shipment.agentId,
+    conversationId,
+    shipment.messageId,
+    shipment.cardId,
+    decision,
+  );
+  const digest = key.slice('shipment-action:'.length);
+  // An application-defined UUID v8 retains a stable identity across outbox retries.
+  return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-8${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
 }
 
 /** Destinations are identifiers, never paths or URLs supplied by notice text. */

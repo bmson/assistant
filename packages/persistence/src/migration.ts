@@ -1,17 +1,109 @@
 import { createHash } from 'node:crypto';
+import { isC2MailNoticeReplacement } from './c2-mail-notice.js';
+import {
+  commitmentSnoozeOperationId,
+  commitmentSnoozeReceipt,
+  commitmentSnoozeReceiptId,
+} from './commitment-snooze.js';
 import { ExactTimestamp, parseExactTimestamp } from './exact-timestamp.js';
-import { parseGoogleCalendarConnection } from './google-calendar-connection.js';
+import {
+  householdAttributionAfterRestore,
+  parseGoogleCalendarConnection,
+  storedHouseholdCalendarSettings,
+} from './google-calendar-connection.js';
+import { homeWeatherSettings } from './home-weather.js';
+import { householdCalendarConsent } from './household-calendar-consent.js';
+import { householdHandoffRecord } from './household-handoff.js';
+import { householdMailConsent } from './household-mail-consent.js';
+import { isInvitationReplacement } from './invitation-signal.js';
 import {
   ownerCallGrantOperationMatchesSlot,
   parseOwnerCallGrantOperation,
   parseOwnerCallGrantOperationSlot,
 } from './owner-call-operation-receipt.js';
 import { parseOwnerCorrection } from './owner-memory-correction.js';
+import {
+  admitsOwnerOccasionSignal,
+  isOwnerOccasionReplacement,
+  type OwnerOccasionSource,
+} from './owner-occasion-signal.js';
 import { parseContactIdentityAuthority } from './profile-contact-identity.js';
+import { isPulseCardVerdict, isPulseRatingCard } from './pulse-card-rating.js';
+import { relationshipCadencePreference } from './relationship-cadence.js';
+import { relationshipEncounter } from './relationship-encounter.js';
+import { relationshipTextReceipt } from './relationship-text-receipt.js';
+import { savedPlaceRecord } from './saved-places.js';
+import { isSchoolDeadlineReplacement } from './school-form-deadline.js';
+import { schoolRhythmKey, schoolRhythmRecord } from './school-rhythm.js';
+import { isDeliveryReplacement, parseSignal } from './signals.js';
 import { toolCallReceiptKeyId } from './tool-call-receipts.js';
+import { weeklyCarePlanKey, weeklyCarePlanRecord } from './weekly-care-plan.js';
+import { weeklyReconnectState } from './weekly-reconnect.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const FINGERPRINT = /^[a-f0-9]{64}$/;
+
+function decodedData(record: MigrationRecord): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(record.data).map(([key, value]) => [key, deserializeMigrationValue(value)]),
+  );
+}
+/** SQL keeps query fields alongside the canonical JSON. Firestore uses the JSON itself. */
+export function portableSignal(record: MigrationRecord) {
+  const data = decodedData(record);
+  const signal = parseSignal(data.record);
+  if (
+    !UUID.test(signal.agentId) ||
+    signal.id !== record.id ||
+    signal.id !== data.id ||
+    signal.agentId !== data.agentId ||
+    signal.kind !== data.kind ||
+    signal.at !== data.at ||
+    JSON.stringify(signal.subjectPersonIds) !== JSON.stringify(data.subjectPersonIds)
+  )
+    throw new Error('Invalid signal migration identity or projection');
+  return signal;
+}
+
+function portableOccasionAuthority(
+  signal: Extract<ReturnType<typeof portableSignal>, { kind: 'occasion' }>,
+  lookup: (table: 'occasions' | 'contacts', id: string) => MigrationRecord | undefined,
+) {
+  const occasion = lookup('occasions', signal.sourceRefs[0].id);
+  const contact = lookup('contacts', signal.subjectPersonIds[0]);
+  return (
+    contact?.data.trust === 'owner' &&
+    admitsOwnerOccasionSignal(signal, occasion && (decodedData(occasion) as OwnerOccasionSource))
+  );
+}
+
+/** Omit withdrawn anniversary facts and redact links back to an obsolete source revision. */
+export function portableAnniversaryReadback(records: MigrationRecord[]): MigrationRecord[] {
+  const byId = new Map(
+    records
+      .filter(({ table }) => table === 'occasions' || table === 'contacts')
+      .map((row) => [`${row.table}:${row.id}`, row]),
+  );
+  const excluded = new Set<string>();
+  for (const row of records) {
+    if (row.table !== 'signals' || row.data.kind !== 'occasion') continue;
+    const signal = portableSignal(row);
+    if (
+      signal.kind === 'occasion' &&
+      !portableOccasionAuthority(signal, (table, id) => byId.get(`${table}:${id}`))
+    )
+      excluded.add(signal.id);
+  }
+  return records.flatMap((row) => {
+    if (row.table !== 'signals' || row.data.kind !== 'occasion') return [row];
+    if (excluded.has(row.id)) return [];
+    const signal = portableSignal(row);
+    if (signal.kind !== 'occasion' || !signal.replaces || !excluded.has(signal.replaces))
+      return [row];
+    const data = { ...row.data, record: serializeMigrationValueV3({ ...signal, replaces: null }) };
+    return [{ ...row, data, checksum: checksumV3(data) }];
+  });
+}
 
 /**
  * Complete installation coverage for the PostgreSQL schema. Adding a table to
@@ -20,12 +112,41 @@ const FINGERPRINT = /^[a-f0-9]{64}$/;
  */
 export const MIGRATION_TABLES = [
   {
+    table: 'household_mail_consents',
+    collection: 'householdMailConsentRecords',
+    id: 'agent_id',
+    scope: 'agent',
+  },
+  {
+    table: 'household_calendar_consents',
+    collection: 'householdCalendarConsentRecords',
+    id: 'agent_id',
+    scope: 'agent',
+  },
+  {
     table: 'google_calendar_connections',
     collection: 'googleCalendarConnections',
     id: 'agent_id',
     scope: 'agent',
   },
+  {
+    table: 'google_household_calendar_choices',
+    collection: 'googleHouseholdCalendarChoices',
+    id: 'agent_id',
+    scope: 'agent',
+  },
+  { table: 'signals', collection: 'signals', id: 'id', scope: 'agent' },
   { table: 'agents', collection: 'agents', id: 'id', scope: 'agent' },
+  {
+    table: 'google_household_attribution',
+    collection: 'googleHouseholdAttribution',
+    id: 'agent_id',
+    scope: 'agent',
+  },
+  { table: 'household_handoffs', collection: 'householdHandoffs', id: 'agent_id', scope: 'agent' },
+  { table: 'saved_places', collection: 'savedPlaces', id: 'id', scope: 'agent' },
+  { table: 'school_rhythms', collection: 'schoolRhythms', id: 'id', scope: 'agent' },
+  { table: 'weekly_care_plans', collection: 'weeklyCarePlans', id: 'id', scope: 'agent' },
   { table: 'ambient_snapshots', collection: 'ambientSnapshots', id: 'id', scope: 'agent' },
   { table: 'anomalies', collection: 'anomalies', id: 'id', scope: 'agent' },
   {
@@ -56,6 +177,12 @@ export const MIGRATION_TABLES = [
   { table: 'messages', collection: 'messages', id: 'id', scope: 'conversation' },
   { table: 'mission_reports', collection: 'missionReports', id: 'id', scope: 'agent' },
   { table: 'commitments', collection: 'commitments', id: 'id', scope: 'agent' },
+  {
+    table: 'commitment_snooze_receipts',
+    collection: 'commitmentSnoozeReceipts',
+    id: 'id',
+    scope: 'agent',
+  },
   { table: 'conversation_segments', collection: 'conversationSegments', id: 'id', scope: 'agent' },
   { table: 'tasks', collection: 'tasks', id: 'id', scope: 'agent' },
   { table: 'tool_calls', collection: 'toolCalls', id: 'id', scope: 'agent' },
@@ -255,8 +382,21 @@ export const MIGRATION_TABLES = [
     id: 'id',
     scope: 'agent',
   },
+  {
+    table: 'commitment_digest_mentions',
+    collection: 'commitmentDigestMentions',
+    id: 'id',
+    scope: 'agent',
+  },
   { table: 'proactive_moments', collection: 'proactiveMoments', id: 'id', scope: 'agent' },
+  {
+    table: 'pulse_mail_feedback',
+    collection: 'pulseMailFeedback',
+    id: 'message_id',
+    scope: 'agent',
+  },
   { table: 'proactive_pings', collection: 'proactivePings', id: 'id', scope: 'agent' },
+  { table: 'pulse_card_ratings', collection: 'pulseCardRatings', id: 'message_id', scope: 'agent' },
   { table: 'rate_limits', collection: 'rateLimits', id: 'scope', scope: 'installation' },
   { table: 'rate_table', collection: 'rateTable', id: 'key', scope: 'installation' },
   { table: 'recall_feedback', collection: 'recallFeedback', id: 'id', scope: 'agent' },
@@ -343,15 +483,94 @@ export type MigrationRuntimeExclusionsV2 = {
   maintenanceCursorPrefixes: ['owner-editor-epoch:'];
 };
 
+export const CALENDAR_DIGEST_RUNTIME_TABLE = 'calendar_change_digests';
+
+export type MigrationRuntimeExclusionsV3 = {
+  version: 3;
+  tables: [...MigrationRuntimeExclusionsV2['tables'], typeof CALENDAR_DIGEST_RUNTIME_TABLE];
+  maintenanceCursorPrefixes: ['owner-editor-epoch:'];
+};
+
+export const LEAVE_TRIP_RUNTIME_TABLE = 'leave_trips';
+
+export type MigrationRuntimeExclusionsV4 = {
+  version: 4;
+  tables: [...MigrationRuntimeExclusionsV3['tables'], typeof LEAVE_TRIP_RUNTIME_TABLE];
+  maintenanceCursorPrefixes: ['owner-editor-epoch:'];
+};
+
+export const DERIVED_HEALTH_RUNTIME_TABLE = 'derived_health';
+
+export type MigrationRuntimeExclusionsV5 = {
+  version: 5;
+  tables: [...MigrationRuntimeExclusionsV4['tables'], typeof DERIVED_HEALTH_RUNTIME_TABLE];
+  maintenanceCursorPrefixes: ['owner-editor-epoch:'];
+};
+
+// These owner records have no destination representation yet. An empty source
+// table can be accounted for without discarding any records.
+export const EMPTY_ONLY_MIGRATION_TABLES = [
+  'news_feedback',
+  'news_profiles',
+  'payroll_sources',
+  'weekly_signal_evidence',
+] as const;
+export type EmptyOnlyMigrationTable = (typeof EMPTY_ONLY_MIGRATION_TABLES)[number];
+
+export type MigrationRuntimeExclusionsV6 = Omit<MigrationRuntimeExclusionsV5, 'version'> & {
+  version: 6;
+  verifiedEmptyTables: EmptyOnlyMigrationTable[];
+};
+
 export type MigrationRuntimeExclusions =
   | MigrationRuntimeExclusionsV1
-  | MigrationRuntimeExclusionsV2;
+  | MigrationRuntimeExclusionsV2
+  | MigrationRuntimeExclusionsV3
+  | MigrationRuntimeExclusionsV4
+  | MigrationRuntimeExclusionsV5
+  | MigrationRuntimeExclusionsV6;
 
 export const INSTALLATION_RUNTIME_EXCLUSIONS_V2: MigrationRuntimeExclusionsV2 = {
   version: 2,
   tables: ['owner_editor_operations', ...ESTIMATED_COST_AUTHORITY_TABLES],
   maintenanceCursorPrefixes: ['owner-editor-epoch:'],
 };
+
+export const INSTALLATION_RUNTIME_EXCLUSIONS_V3: MigrationRuntimeExclusionsV3 = {
+  version: 3,
+  tables: [...INSTALLATION_RUNTIME_EXCLUSIONS_V2.tables, CALENDAR_DIGEST_RUNTIME_TABLE],
+  maintenanceCursorPrefixes: ['owner-editor-epoch:'],
+};
+
+export const INSTALLATION_RUNTIME_EXCLUSIONS_V4: MigrationRuntimeExclusionsV4 = {
+  version: 4,
+  tables: [...INSTALLATION_RUNTIME_EXCLUSIONS_V3.tables, LEAVE_TRIP_RUNTIME_TABLE],
+  maintenanceCursorPrefixes: ['owner-editor-epoch:'],
+};
+
+export const INSTALLATION_RUNTIME_EXCLUSIONS_V5: MigrationRuntimeExclusionsV5 = {
+  version: 5,
+  tables: [...INSTALLATION_RUNTIME_EXCLUSIONS_V4.tables, DERIVED_HEALTH_RUNTIME_TABLE],
+  maintenanceCursorPrefixes: ['owner-editor-epoch:'],
+};
+
+export function migrationExclusionsWithEmptyTables(
+  emptyTables: readonly EmptyOnlyMigrationTable[],
+): MigrationRuntimeExclusionsV5 | MigrationRuntimeExclusionsV6 {
+  const verifiedEmptyTables = EMPTY_ONLY_MIGRATION_TABLES.filter((table) =>
+    emptyTables.includes(table),
+  );
+  return verifiedEmptyTables.length
+    ? { ...INSTALLATION_RUNTIME_EXCLUSIONS_V5, version: 6, verifiedEmptyTables }
+    : INSTALLATION_RUNTIME_EXCLUSIONS_V5;
+}
+
+function accountedMigrationTables(exclusions?: MigrationRuntimeExclusions): Set<string> {
+  return new Set([
+    ...(exclusions?.tables ?? []),
+    ...(exclusions?.version === 6 ? exclusions.verifiedEmptyTables : []),
+  ]);
+}
 
 export type MigrationManifest = {
   format: 'assistant-workspace-migration';
@@ -405,7 +624,7 @@ export function migrationCoverageOmittedTables(
   runtimeExclusions?: MigrationRuntimeExclusions,
 ): string[] {
   const selected = new Set(selectedTables);
-  const excluded = new Set<string>(runtimeExclusions?.tables ?? []);
+  const excluded = accountedMigrationTables(runtimeExclusions);
   return sourceTables.filter((table) => !selected.has(table) && !excluded.has(table));
 }
 
@@ -416,10 +635,12 @@ export function migrationCoverageIsComplete(
 ): boolean {
   const selected = new Set(selectedTables);
   const source = new Set(sourceTables);
+  const expected = MIGRATION_TABLES.filter(
+    ({ table }) => table !== 'commitment_snooze_receipts' || source.has(table),
+  );
   return (
-    selected.size === MIGRATION_TABLES.length &&
-    MIGRATION_TABLES.every(({ table }) => selected.has(table)) &&
-    MIGRATION_TABLES.every(({ table }) => source.has(table)) &&
+    selected.size === expected.length &&
+    expected.every(({ table }) => selected.has(table) && source.has(table)) &&
     migrationCoverageOmittedTables(sourceTables, selectedTables, runtimeExclusions).length === 0
   );
 }
@@ -438,18 +659,35 @@ export function migrationBundleChecksum(
 function validateRuntimeExclusions(value: unknown): value is MigrationRuntimeExclusions {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const exclusion = value as Record<string, unknown>;
+  const { version, verifiedEmptyTables } = exclusion;
   const keys = Object.keys(exclusion).sort();
+  const expectedKeys = ['maintenanceCursorPrefixes', 'tables', 'version'];
+  if (version === 6) {
+    if (!Array.isArray(verifiedEmptyTables) || verifiedEmptyTables.length === 0) return false;
+    const ordered = EMPTY_ONLY_MIGRATION_TABLES.filter((table) =>
+      verifiedEmptyTables.includes(table),
+    );
+    if (JSON.stringify(ordered) !== JSON.stringify(verifiedEmptyTables)) return false;
+    expectedKeys.push('verifiedEmptyTables');
+    expectedKeys.sort();
+  }
   return (
-    keys.length === 3 &&
-    keys[0] === 'maintenanceCursorPrefixes' &&
-    keys[1] === 'tables' &&
-    keys[2] === 'version' &&
+    JSON.stringify(keys) === JSON.stringify(expectedKeys) &&
     ((exclusion.version === 1 &&
       JSON.stringify(exclusion.tables) ===
         JSON.stringify(OWNER_EDITOR_RUNTIME_EXCLUSIONS_V1.tables)) ||
       (exclusion.version === 2 &&
         JSON.stringify(exclusion.tables) ===
-          JSON.stringify(INSTALLATION_RUNTIME_EXCLUSIONS_V2.tables))) &&
+          JSON.stringify(INSTALLATION_RUNTIME_EXCLUSIONS_V2.tables)) ||
+      (exclusion.version === 3 &&
+        JSON.stringify(exclusion.tables) ===
+          JSON.stringify(INSTALLATION_RUNTIME_EXCLUSIONS_V3.tables)) ||
+      (exclusion.version === 4 &&
+        JSON.stringify(exclusion.tables) ===
+          JSON.stringify(INSTALLATION_RUNTIME_EXCLUSIONS_V4.tables)) ||
+      ((version === 5 || version === 6) &&
+        JSON.stringify(exclusion.tables) ===
+          JSON.stringify(INSTALLATION_RUNTIME_EXCLUSIONS_V5.tables))) &&
     Array.isArray(exclusion.maintenanceCursorPrefixes) &&
     exclusion.maintenanceCursorPrefixes.length === 1 &&
     exclusion.maintenanceCursorPrefixes[0] === 'owner-editor-epoch:'
@@ -739,7 +977,7 @@ export function validateMigrationBundle(
     !validateRuntimeExclusions(manifest.coverage.runtimeExclusions)
   )
     throw new Error('Invalid migration runtime exclusions');
-  const excludedRuntimeTables = new Set<string>(manifest.coverage.runtimeExclusions?.tables ?? []);
+  const excludedRuntimeTables = accountedMigrationTables(manifest.coverage.runtimeExclusions);
   if (
     manifest.coverage.runtimeExclusions &&
     manifest.coverage.omittedTables.some((table) => excludedRuntimeTables.has(table))
@@ -749,8 +987,10 @@ export function validateMigrationBundle(
     throw new Error('Complete migration coverage cannot omit tables');
   if (
     manifest.coverage.complete &&
-    (selectedTables.length !== MIGRATION_TABLES.length ||
-      MIGRATION_TABLES.some(({ table }) => !selectedTables.includes(table)))
+    (selectedTables.some((table) => !tableDefinition(table)) ||
+      MIGRATION_TABLES.some(
+        ({ table }) => table !== 'commitment_snooze_receipts' && !selectedTables.includes(table),
+      ))
   ) {
     const missingOwnerCallTables = [
       'owner_call_grant_operations',
@@ -872,6 +1112,7 @@ export function validateMigrationReferences(
 ): void {
   const ids = new Map<string, Set<string>>();
   const linkedRows = new Map<string, MigrationRecord>();
+  const ratedMomentIds = new Set<string>();
   for (const record of records) {
     const values = ids.get(record.table) ?? new Set<string>();
     values.add(record.id);
@@ -930,10 +1171,6 @@ export function validateMigrationReferences(
     )
       throw new Error(`Inconsistent ${record.table}/${record.id} parent linkage: ${field}`);
   };
-  const decodedData = (record: MigrationRecord): Record<string, unknown> =>
-    Object.fromEntries(
-      Object.entries(record.data).map(([key, value]) => [key, deserializeMigrationValue(value)]),
-    );
   const ownerCallGrantKey = (
     ownerId: string,
     approvalId: string,
@@ -980,6 +1217,7 @@ export function validateMigrationReferences(
     });
   };
   const directlyOwned = new Set<MigrationTable>([
+    'saved_places',
     'ambient_snapshots',
     'anomalies',
     'application_confirmations',
@@ -988,6 +1226,7 @@ export function validateMigrationReferences(
     'calendar_event_snapshots',
     'call_sessions',
     'commitments',
+    'commitment_snooze_receipts',
     'conversation_segments',
     'conversations',
     'device_tokens',
@@ -1018,13 +1257,17 @@ export function validateMigrationReferences(
     'notification_prefs',
     'occasions',
     'owner_card',
+    'commitment_digest_mentions',
     'proactive_moments',
     'proactive_pings',
+    'pulse_mail_feedback',
+    'pulse_card_ratings',
     'recall_feedback',
     'recall_metrics',
     'recall_surfaces',
     'schedules',
     'self_maintenance',
+    'signals',
     'situation_packs',
     'skills',
     'suggestions',
@@ -1034,7 +1277,23 @@ export function validateMigrationReferences(
     'watches',
     'writing_samples',
   ]);
+  const currentAnniversaries = new Set<string>();
   for (const record of records) {
+    if (
+      record.table === 'saved_places' &&
+      savedPlaceRecord.parse(decodedData(record)).id !== record.id
+    )
+      throw new Error('Invalid saved place migration identity');
+    if (record.table === 'agents' && record.data.homeWeather != null)
+      homeWeatherSettings.parse(decodedData(record).homeWeather);
+    if (record.table === 'household_handoffs') {
+      if (record.id !== sourceAgentId || record.data.agentId !== sourceAgentId)
+        throw new Error('Invalid household handoff migration owner');
+      requireReference(record, 'agentId', 'agents', true);
+      householdHandoffRecord.parse(decodedData(record));
+    }
+    if (record.table === 'agents' && record.data.weeklyReconnect != null)
+      weeklyReconnectState.parse(decodedData(record).weeklyReconnect);
     if (record.table === 'google_calendar_connections') {
       if (record.id !== sourceAgentId || record.data.agentId !== sourceAgentId)
         throw new Error('Invalid Google Calendar migration owner');
@@ -1044,7 +1303,147 @@ export function validateMigrationReferences(
         throw new Error('Invalid Google Calendar migration state');
       }
     }
-    if (record.table === 'contacts') parseContactIdentityAuthority(record.data.identityAuthority);
+    if (record.table === 'household_calendar_consents') {
+      const state = householdCalendarConsent.parse(decodedData(record).state);
+      if (
+        record.id !== sourceAgentId ||
+        record.data.agentId !== sourceAgentId ||
+        state.participant !== null ||
+        state.invitation !== null ||
+        state.recoveryEpoch !== undefined
+      )
+        throw new Error('Household Calendar transfer must carry a scoped consent reset.');
+    }
+    if (record.table === 'household_mail_consents') {
+      const state = householdMailConsent.parse(decodedData(record).state);
+      if (
+        record.id !== sourceAgentId ||
+        record.data.agentId !== sourceAgentId ||
+        state.participant !== null ||
+        state.invitation !== null
+      )
+        throw new Error('Household Mail transfer must carry a scoped consent reset.');
+    }
+    if (record.table === 'weekly_care_plans') {
+      const plan = weeklyCarePlanRecord.parse(decodedData(record).record);
+      if (
+        plan.ownerId !== sourceAgentId ||
+        record.data.agentId !== sourceAgentId ||
+        record.id !== weeklyCarePlanKey(sourceAgentId, plan.childId, plan.weekStart) ||
+        record.data.revision !== plan.revision
+      )
+        throw new Error('Invalid weekly care plan migration identity');
+    }
+    if (record.table === 'school_rhythms') {
+      const rhythm = schoolRhythmRecord.parse(decodedData(record).record);
+      if (
+        rhythm.ownerId !== sourceAgentId ||
+        record.data.agentId !== sourceAgentId ||
+        record.id !== schoolRhythmKey(sourceAgentId, rhythm.childId) ||
+        record.data.revision !== rhythm.revision
+      )
+        throw new Error('Invalid school rhythm migration identity');
+    }
+    if (record.table === 'google_household_attribution') {
+      if (record.id !== sourceAgentId || record.data.agentId !== sourceAgentId)
+        throw new Error('Invalid household attribution migration owner');
+      requireReference(record, 'agentId', 'google_calendar_connections', true);
+      householdAttributionAfterRestore(decodedData(record).settings, sourceAgentId);
+    }
+    if (record.table === 'google_household_calendar_choices') {
+      if (record.id !== sourceAgentId || record.data.agentId !== sourceAgentId)
+        throw new Error('Invalid household Calendar migration owner');
+      requireReference(record, 'agentId', 'google_calendar_connections', true);
+      storedHouseholdCalendarSettings.parse(decodedData(record).settings);
+    }
+    if (record.table === 'signals') {
+      const signal = portableSignal(record);
+      if (signal.kind === 'occasion') {
+        if (!portableOccasionAuthority(signal, linked))
+          throw new Error('Invalid anniversary source authority in migration');
+        if (signal.validTo === null) {
+          if (currentAnniversaries.has(signal.dedupeKey))
+            throw new Error('Duplicate current anniversary signal in migration');
+          currentAnniversaries.add(signal.dedupeKey);
+        }
+      }
+      if (signal.supersededBy) {
+        const target = linked('signals', signal.supersededBy);
+        const next = target && portableSignal(target);
+        const valid =
+          next?.validFrom === signal.validTo &&
+          ('noticeIdentity' in signal
+            ? next !== undefined &&
+              'noticeIdentity' in next &&
+              isC2MailNoticeReplacement(signal, next)
+            : signal.kind === 'occasion'
+              ? next?.kind === 'occasion' && isOwnerOccasionReplacement(signal, next)
+              : signal.kind === 'delivery'
+                ? next?.kind === 'delivery' && isDeliveryReplacement(signal, next)
+                : signal.kind === 'school-form-deadline'
+                  ? next?.kind === 'school-form-deadline' &&
+                    isSchoolDeadlineReplacement(signal, next)
+                  : signal.kind === 'invitation'
+                    ? next?.kind === 'invitation' && isInvitationReplacement(signal, next)
+                    : signal.kind === 'bill' &&
+                      next?.kind === 'payment' &&
+                      next.agentId === signal.agentId &&
+                      next.billIdentity === signal.billIdentity &&
+                      next.amountMinor === signal.amountMinor &&
+                      next.validFrom > signal.validFrom &&
+                      JSON.stringify(next.subjectPersonIds) ===
+                        JSON.stringify(signal.subjectPersonIds));
+        if (!valid) throw new Error('Invalid signal migration supersession');
+      }
+      if (
+        (signal.kind === 'delivery' || signal.kind === 'school-form-deadline') &&
+        signal.replaces !== null
+      ) {
+        const predecessor = linked('signals', signal.replaces);
+        const prior = predecessor && portableSignal(predecessor);
+        if (prior?.kind !== signal.kind || prior.supersededBy !== signal.id)
+          throw new Error('Invalid mail signal migration predecessor');
+      }
+      if (signal.kind === 'occasion' && signal.replaces !== null) {
+        const predecessor = linked('signals', signal.replaces);
+        const prior = predecessor && portableSignal(predecessor);
+        if (
+          prior?.kind !== 'occasion' ||
+          prior.supersededBy !== signal.id ||
+          !isOwnerOccasionReplacement(prior, signal)
+        )
+          throw new Error('Invalid anniversary migration predecessor');
+      }
+      if ('noticeIdentity' in signal && signal.replaces !== null) {
+        const predecessor = linked('signals', signal.replaces);
+        const prior = predecessor && portableSignal(predecessor);
+        if (
+          !prior ||
+          !('noticeIdentity' in prior) ||
+          prior.supersededBy !== signal.id ||
+          !isC2MailNoticeReplacement(prior, signal)
+        )
+          throw new Error('Invalid typed mail notice migration predecessor');
+      }
+      if (signal.kind === 'invitation' && signal.replaces !== null) {
+        const predecessor = linked('signals', signal.replaces);
+        const prior = predecessor && portableSignal(predecessor);
+        if (
+          prior?.kind !== 'invitation' ||
+          prior.supersededBy !== signal.id ||
+          !isInvitationReplacement(prior, signal)
+        )
+          throw new Error('Invalid invitation migration predecessor');
+      }
+    }
+    if (record.table === 'contacts') {
+      parseContactIdentityAuthority(record.data.identityAuthority);
+      relationshipCadencePreference.nullish().parse(record.data.relationshipCadence);
+      relationshipEncounter.nullish().parse(record.data.relationshipEncounter);
+      relationshipTextReceipt.nullish().parse(record.data.relationshipTextReceipt);
+      if ('phoneImportReceipts' in record.data || 'phone_import_receipts' in record.data)
+        throw new Error('Installation-local Contacts receipts cannot be imported');
+    }
     if (
       record.table !== 'agents' &&
       'agentId' in record.data &&
@@ -1194,6 +1593,20 @@ export function validateMigrationReferences(
         'conversationId',
         record.data.conversationId,
       );
+    }
+    if (record.table === 'commitment_snooze_receipts') {
+      requireReference(record, 'commitmentId', 'commitments', true);
+      requireParent(record, 'commitmentId', 'commitments', 'agentId', sourceAgentId);
+      const parsed = commitmentSnoozeReceipt.safeParse(decodedData(record).receipt);
+      if (
+        !parsed.success ||
+        parsed.data.id !== record.data.commitmentId ||
+        parsed.data.operationId !== record.data.operationId ||
+        commitmentSnoozeOperationId(sourceAgentId, parsed.data) !== parsed.data.operationId ||
+        commitmentSnoozeReceiptId(parsed.data.id, parsed.data.operationId) !== record.id ||
+        Date.parse(parsed.data.snoozedUntil) >= Date.parse(parsed.data.dueAt)
+      )
+        throw new Error(`Invalid commitment Snooze receipt: ${record.id}`);
     }
     if (record.table === 'conversation_segments') {
       requireReference(record, 'conversationId', 'conversations', true);
@@ -1389,7 +1802,50 @@ export function validateMigrationReferences(
       requireReference(record, 'taskId', 'tasks');
       requireReference(record, 'conversationId', 'conversations');
     }
-    if (record.table === 'recall_feedback') requireReference(record, 'messageId', 'messages', true);
+    if (record.table === 'pulse_card_ratings') {
+      requireReference(record, 'messageId', 'messages', true);
+      requireReference(record, 'momentId', 'proactive_moments', true);
+      const moment = linked('proactive_moments', record.data.momentId);
+      const message = linked('messages', record.data.messageId);
+      const conversation = linked('conversations', message?.data.conversationId);
+      const rating = decodedData(record);
+      const momentDeliveredAt = moment && decodedData(moment).deliveredAt;
+      const unrated =
+        rating.verdict === null &&
+        rating.revision === 0 &&
+        rating.operationId === null &&
+        rating.ratedAt === null;
+      const rated =
+        isPulseCardVerdict(rating.verdict) &&
+        typeof rating.revision === 'number' &&
+        Number.isInteger(rating.revision) &&
+        rating.revision > 0 &&
+        rating.revision <= 2_147_483_647 &&
+        typeof rating.operationId === 'string' &&
+        UUID.test(rating.operationId) &&
+        rating.ratedAt instanceof Date;
+      if (
+        rating.agentId !== sourceAgentId ||
+        rating.messageId !== record.id ||
+        typeof rating.momentId !== 'string' ||
+        ratedMomentIds.has(rating.momentId) ||
+        moment?.data.agentId !== sourceAgentId ||
+        conversation?.data.agentId !== sourceAgentId ||
+        message?.data.role !== 'assistant' ||
+        message?.data.origin !== 'assistant' ||
+        typeof rating.cardId !== 'string' ||
+        rating.cardId !== moment.data.momentKey ||
+        !(rating.deliveredAt instanceof Date) ||
+        !(momentDeliveredAt instanceof Date) ||
+        rating.deliveredAt.getTime() !== momentDeliveredAt.getTime() ||
+        !isPulseRatingCard(decodedData(message).parts, rating.cardId, moment.data.kind) ||
+        !(unrated || rated)
+      )
+        throw new Error(`Invalid Pulse card rating linkage or receipt: ${record.id}`);
+      ratedMomentIds.add(rating.momentId);
+    }
+    if (record.table === 'recall_feedback' || record.table === 'pulse_mail_feedback')
+      requireReference(record, 'messageId', 'messages', true);
   }
   for (const slot of ownerCallSlots) {
     if (slot.currentGrantId === null) continue;

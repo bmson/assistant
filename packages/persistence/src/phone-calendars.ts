@@ -227,6 +227,17 @@ export function phoneCalendarSourceCoverage(
   return { sources, sourceComplete };
 }
 
+export function phoneCalendarSnapshotIsFresh(snapshot: PhoneCalendarSnapshot, now: Date): boolean {
+  const received = Date.parse(snapshot.syncedAt);
+  const captured = snapshot.capturedAt ? Date.parse(snapshot.capturedAt) : received;
+  const effective = Math.min(received, captured);
+  return (
+    Number.isFinite(effective) &&
+    effective <= now.getTime() + 5 * 60_000 &&
+    now.getTime() - effective <= 30 * 60_000
+  );
+}
+
 export function phoneCalendarCoverage(
   snapshot: PhoneCalendarSnapshot,
   timeMin?: string,
@@ -234,13 +245,7 @@ export function phoneCalendarCoverage(
   now = new Date(),
   calendarIds?: string[],
 ) {
-  const received = Date.parse(snapshot.syncedAt);
-  const captured = snapshot.capturedAt ? Date.parse(snapshot.capturedAt) : received;
-  const effective = Math.min(received, captured);
-  const fresh =
-    Number.isFinite(effective) &&
-    effective <= now.getTime() + 5 * 60_000 &&
-    now.getTime() - effective <= 30 * 60_000;
+  const fresh = phoneCalendarSnapshotIsFresh(snapshot, now);
   const { sources, sourceComplete } = phoneCalendarSourceCoverage(snapshot, calendarIds);
   const complete = fresh && sourceComplete && !snapshot.truncated;
   const covered = Boolean(

@@ -36,6 +36,7 @@ import { FirestoreGraphDateBackfillRepository } from './graph-date-backfill.js';
 import { FirestoreGraphRecallRepository } from './graph-recall.js';
 import { FirestoreHistoryRecallRepository } from './history-recall.js';
 import { FirestoreKnowledgeGraphSyncRepository } from './knowledge-graph-sync.js';
+import { createFirestoreLeaveTripRepository } from './leave-trips.js';
 import { FirestoreMaintenanceRepository } from './maintenance.js';
 import { FirestoreMemoryConsolidationRepository } from './memory-consolidation.js';
 import { FirestoreMemoryExtractionRepository } from './memory-extraction.js';
@@ -53,11 +54,14 @@ import { FirestoreNudgePolicyRepository } from './nudge-policy.js';
 import { FirestoreOwnerCardCompilationRepository } from './owner-card-compilation.js';
 import { FirestoreOwnerContextRepository } from './owner-context.js';
 import { FirestoreOwnerNoticeRepository, firestoreOwnerNotices } from './owner-notices.js';
+import { createFirestorePayrollSourceRepository } from './payroll-source.js';
 import { createFirestoreProactiveCanaryRepository } from './proactive-canaries.js';
+import { FirestoreProfilePeopleReadRepository } from './profile-people-read.js';
 import { FirestorePulseRepository } from './pulse.js';
 import { FirestoreRecallMetricsRepository } from './recall-metrics.js';
 import { FirestoreRecallSurfacingRepository } from './recall-surfacing.js';
 import { FirestoreReminderDeliveryRepository } from './reminders.js';
+import { FirestoreScheduleRepository } from './schedules.js';
 import { FirestoreSelfImprovementRepository } from './self-improvement.js';
 import { FirestoreSelfMaintenanceRepository } from './self-maintenance.js';
 import { FirestoreSelfRepairRepository } from './self-repair.js';
@@ -72,12 +76,14 @@ import { FirestoreTaskRepository } from './task-lifecycle.js';
 import { FirestoreToolExecutionRepository } from './tool-execution.js';
 import { FirestoreVoiceContextRepository } from './voice-context.js';
 import { FirestoreWatchRepository } from './watches.js';
+import { createFirestoreWeeklySignalAudit } from './weekly-signal-audit.js';
 
 /** Composes migrated operations only; this is not a complete application driver switch. */
 export function createFirestoreExecutionPersistence(
   store: InstallationStore,
   agentId: string,
   skillEmbeddingSpace: EmbeddingSpace,
+  calendarDigestEnabled = false,
 ): ExecutionPersistence & {
   tasks: FirestoreTaskRepository;
   maintenance: FirestoreMaintenanceRepository;
@@ -86,9 +92,25 @@ export function createFirestoreExecutionPersistence(
   const notifications = new FirestoreOwnerNoticeRepository(store, agentId);
   const situationDecisionContext = new FirestoreSituationToolRepository(store, agentId);
   return {
+    payrollSource: (owner) => {
+      if (owner !== agentId) throw new Error('Payroll source is outside this installation');
+      return createFirestorePayrollSourceRepository(store, owner);
+    },
     driver: 'firestore',
+    schedules: new FirestoreScheduleRepository(store),
     proactiveCanaries: createFirestoreProactiveCanaryRepository(store),
-    googleCalendarConnection: createFirestoreGoogleCalendarConnectionRepository(store),
+    googleCalendarConnection: createFirestoreGoogleCalendarConnectionRepository(
+      store,
+      calendarDigestEnabled,
+    ),
+    listHouseholdCalendarContacts: async (ownerId) => {
+      if (ownerId !== agentId) return [];
+      const contacts = await new FirestoreProfilePeopleReadRepository(
+        store,
+        agentId,
+      ).listContacts();
+      return contacts.filter((contact) => !('agentId' in contact) || contact.agentId === agentId);
+    },
     conversationSearch: new FirestoreConversationSearchRepository(store, capturedEmbeddingSpace),
     tasks: new FirestoreTaskRepository(store),
     costs: new FirestoreCostRepository(store),
@@ -121,6 +143,7 @@ export function createFirestoreExecutionPersistence(
     reminderDelivery: new FirestoreReminderDeliveryRepository(store, agentId),
     maintenance: new FirestoreMaintenanceRepository(store, agentId, capturedEmbeddingSpace),
     notifications,
+    leaveTrips: createFirestoreLeaveTripRepository(store),
     notificationOutbox: new FirestoreNotificationOutboxRepository(store, agentId),
     goals: new FirestoreGoalRuntimeRepository(store, agentId),
     missions: new FirestoreMissionRepository(store, agentId),
@@ -155,6 +178,7 @@ export function createFirestoreExecutionPersistence(
     selfRepairAudit: new FirestoreAuditInvestigationRepository(store),
     dream: new FirestoreDreamRepository(store, agentId),
     selfImprovement: new FirestoreSelfImprovementRepository(store, agentId),
+    weeklySignalAudit: createFirestoreWeeklySignalAudit(store),
     graphDateBackfill: new FirestoreGraphDateBackfillRepository(store, agentId),
     graphCuriosity: new FirestoreGraphCuriosityRepository(store, agentId),
   };

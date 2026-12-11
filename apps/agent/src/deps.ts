@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { refreshOwnerMemoryRemoval } from '@assistant/application';
+import { createPostgresProfileMemoryCommandPersistence } from '@assistant/application/profile';
 import {
   type Config,
   estimatedCostApprovalEnabled,
@@ -9,6 +11,10 @@ import {
   repoRoot,
   validateAgentPersistenceConfig,
 } from '@assistant/config';
+import {
+  calendarChangeDigestEnabled,
+  householdCalendarProtectionEnabled,
+} from '@assistant/config/google-calendar';
 import {
   createConnectedModelProviders,
   type DocumentProcessorConfig,
@@ -27,12 +33,16 @@ import {
   conversations,
   createDb,
   createPostgresAuditInvestigationRepository,
+  createPostgresContactAliasChatRepository,
   createPostgresConversationSearchRepository,
   createPostgresCostRepository,
   createPostgresExecutionPersistence,
   createPostgresMcpOAuthRepository,
+  createPostgresMemoryForgetChatRepository,
   createPostgresModelConnectionRepository,
+  createPostgresOccasionCorrectionRepository,
   createPostgresOccasionToolReadRepository,
+  createPostgresScheduleRepository,
   createPostgresSelfRepairRepository,
   type Db,
   tasks,
@@ -56,6 +66,10 @@ import {
   FirestoreModelConnectionRepository,
   FirestoreOccasionToolRepository,
   FirestoreOwnerNoticeRepository,
+  FirestoreProfileMemoryMaintenance,
+  FirestoreProfileMemoryManagementRepository,
+  FirestoreProfileOccasionCommandRepository,
+  FirestoreProfilePeopleCommandRepository,
   FirestoreReminderRepository,
   FirestoreScheduleRepository,
   FirestoreSituationToolRepository,
@@ -105,18 +119,22 @@ import type { BrowserJobLauncher } from '@assistant/tools/browser';
 import {
   registerAuditTools,
   registerBuiltinTools,
+  registerContactAliasChatTools,
   registerPortableBirthdayOccasionTool,
   registerPortableContactLookupTool,
   registerPortableConversationSearchTool,
   registerPortableGoalProgressTool,
   registerPortableGoalTools,
   registerPortableGraphSnapshotTool,
+  registerPortableMemoryForgetTool,
   registerPortableMemoryTools,
+  registerPortableOccasionCorrectionTool,
   registerPortableOccasionTools,
   registerPortableOwnerNotifyTool,
   registerPortableReadResultTool,
   registerPortableTaskTools,
   registerPortableWebWorkspaceTools,
+  registerRecurringDigestTools,
   registerSelfRepairTools,
   registerSituationTools,
   registerSportsTools,
@@ -146,6 +164,7 @@ import { and, eq } from 'drizzle-orm';
 // The installation's composition file, at the repository root. Importing it
 // here is what bakes the chosen modules into the built image.
 import composition from '../../../assistant.config.js';
+import type { OwnerCareSources } from './care-coverage.js';
 import { firestoreMaintenanceReady as checkFirestoreMaintenanceReady } from './firestore-maintenance-ready.js';
 
 /**
@@ -156,6 +175,7 @@ export interface AgentDeps {
   config: Config;
   db: Db;
   persistence?: ExecutionPersistence;
+  careCoverageSources?: OwnerCareSources;
   firestoreStore?: InstallationStore;
   firestoreTasks?: FirestoreTaskRepository;
   documentExtractionRepository?: DocumentExtractionRepository;
@@ -341,6 +361,8 @@ function dashboardOwnerNotifier(deps: AgentDeps): OwnerNotifier {
         emailObserverEffectFence,
         applicationConfirmationNoticeFence,
       ));
+    if (sourceConversationId === destination)
+      return notificationLeg('dashboard', 'skipped', 'already-in-source-conversation');
     return persistDashboardNotice(deps, persistence, {
       agentId: agent.id,
       conversationId: destination,
@@ -590,6 +612,8 @@ function firestoreDashboardOwnerNotifier(deps: AgentDeps): OwnerNotifier {
           emailObserverEffectFence,
           applicationConfirmationNoticeFence,
         ));
+      if (conversationId === destinationId)
+        return notificationLeg('dashboard', 'skipped', 'already-in-source-conversation');
       return persistDashboardNotice(deps, persistence, {
         agentId,
         conversationId: destinationId,
@@ -633,7 +657,7 @@ function firestoreDashboardOwnerNotifier(deps: AgentDeps): OwnerNotifier {
  * leg, which is composed separately and never gated. Approvals bypass the
  * policy entirely: the owner is the one waiting on them.
  */
-function policyGatedOutOfBand(
+export function policyGatedOutOfBand(
   policy: Db | NudgePolicyRepository,
   owner: () => Promise<{ id: string; timezone: string }>,
   inner: OwnerNotifier,
@@ -645,11 +669,15 @@ function policyGatedOutOfBand(
       if (
         input.purpose === 'answer-ready' ||
         input.purpose === 'watchdog-outage' ||
-        input.purpose === 'health-canary'
+        input.purpose === 'health-canary' ||
+        input.purpose === 'leave-by'
       )
         return inner.notifyOwner(input);
       const decision = await evaluateOutOfBandPing(policy, await owner(), {
         urgency: input.urgency ?? 'interrupt',
+        ...(input.pulseMomentId && input.deliveryKey?.startsWith('pulse-notice:')
+          ? { pulseOrigin: { momentId: input.pulseMomentId, deliveryKey: input.deliveryKey } }
+          : {}),
         ...(input.deliveryKey?.startsWith('curiosity-notice:')
           ? { channel: curiosityNudgeChannel(input.deliveryKey) }
           : {}),
@@ -891,6 +919,7 @@ export function composeFirestoreAgent(config: Config): AgentDeps {
     store,
     config.FIRESTORE_AGENT_ID,
     embeddingSpace,
+    calendarChangeDigestEnabled(config),
   );
   const documentExtractionRepository = new FirestoreDocumentExtractionRepository(
     store,
@@ -1016,9 +1045,29 @@ export function composeFirestoreAgent(config: Config): AgentDeps {
   );
   registerAuditTools(registry, new FirestoreAuditInvestigationRepository(store));
   if (persistence.selfRepair) registerSelfRepairTools(registry, persistence.selfRepair);
+  const memoryMaintenance = new FirestoreProfileMemoryMaintenance(store);
+  registerPortableMemoryForgetTool(
+    registry,
+    new FirestoreProfileMemoryManagementRepository(store, embeddingSpace),
+    (agentId, memoryId) =>
+      refreshOwnerMemoryRemoval(
+        { maintenance: memoryMaintenance, ownerCards: persistence.ownerCardCompilation },
+        agentId,
+        memoryId,
+      ),
+  );
   const occasions = new FirestoreOccasionToolRepository(store, config.FIRESTORE_AGENT_ID);
   registerPortableOccasionTools(registry, occasions);
+  registerPortableOccasionCorrectionTool(
+    registry,
+    new FirestoreProfileOccasionCommandRepository(store, config.FIRESTORE_AGENT_ID),
+  );
   registerPortableBirthdayOccasionTool(registry, occasions);
+  registerContactAliasChatTools(
+    registry,
+    new FirestoreProfilePeopleCommandRepository(store, config.FIRESTORE_AGENT_ID),
+    (agentId) => compileOwnerCard(persistence.ownerCardCompilation, agentId),
+  );
   registerPortableContactLookupTool(
     registry,
     new FirestoreContactLookupRepository(store, config.FIRESTORE_AGENT_ID),
@@ -1030,6 +1079,12 @@ export function composeFirestoreAgent(config: Config): AgentDeps {
       embeddingSpaceKey: embeddingSpaceIdentityKey(embeddingSpace),
     }),
     conversations,
+  });
+  registerRecurringDigestTools(registry, {
+    executionContext: persistence.executionContext,
+    executionEvidence: persistence.executionEvidence,
+    schedules: new FirestoreScheduleRepository(store),
+    getTimezone: ownerTimezone,
   });
   registerSituationTools(
     registry,
@@ -1058,6 +1113,7 @@ export function composeFirestoreAgent(config: Config): AgentDeps {
     persistence.toolExecution,
     config.INTERNAL_API_SECRET || config.AUTH_SECRET,
     config.OWNER_EMAIL,
+    householdCalendarProtectionEnabled(config),
   );
   const modules: InstalledModuleSet = {
     ...installedModules,
@@ -1115,10 +1171,14 @@ export function buildDeps(): AgentDeps {
   if (cached) return cached;
 
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    cached = buildFirestoreDeps(config);
-    return cached;
-  }
+  cached =
+    config.PERSISTENCE_DRIVER === 'firestore'
+      ? buildFirestoreDeps(config)
+      : composePostgresAgent(config);
+  return cached;
+}
+
+export function composePostgresAgent(config: Config): AgentDeps {
   const db = createDb(config.DATABASE_URL, {
     max: config.DB_POOL_MAX,
     idleTimeoutSeconds: config.DB_IDLE_TIMEOUT_SECONDS,
@@ -1131,7 +1191,7 @@ export function buildDeps(): AgentDeps {
     sourceWritesFenced: config.POSTGRES_SOURCE_WRITES_FENCED && !config.RESTORE_REHEARSAL,
     readOnly: config.RESTORE_REHEARSAL,
   });
-  const persistence = createPostgresExecutionPersistence(db);
+  const persistence = createPostgresExecutionPersistence(db, calendarChangeDigestEnabled(config));
   const modelConnections = createPostgresModelConnectionRepository(db);
   const providerSource = estimatedCostRuntimeSource(config);
   const router = new ModelRouter(
@@ -1197,6 +1257,26 @@ export function buildDeps(): AgentDeps {
     undefined,
     { oauth: agentMcpOAuth(config, () => createPostgresMcpOAuthRepository(db)) },
   );
+  registerRecurringDigestTools(registry, {
+    executionContext: persistence.executionContext,
+    executionEvidence: persistence.executionEvidence,
+    schedules: createPostgresScheduleRepository(db),
+    getTimezone: async (agentId) => {
+      const owner = await getAgent(db);
+      if (owner.id !== agentId) throw new Error('Digest schedule owner mismatch');
+      return owner.timezone;
+    },
+  });
+  const profileMemory = createPostgresProfileMemoryCommandPersistence(db);
+  registerPortableMemoryForgetTool(
+    registry,
+    createPostgresMemoryForgetChatRepository(db),
+    (agentId, memoryId) => refreshOwnerMemoryRemoval(profileMemory, agentId, memoryId),
+  );
+  registerContactAliasChatTools(registry, createPostgresContactAliasChatRepository(db), (agentId) =>
+    compileOwnerCard(persistence.ownerCardCompilation, agentId),
+  );
+  registerPortableOccasionCorrectionTool(registry, createPostgresOccasionCorrectionRepository(db));
   registerConfiguredGitHubAppTools(registry, config, () => assertPostgresInstallationOwner(db));
   registerAuditTools(registry, createPostgresAuditInvestigationRepository(db));
   registerSelfRepairTools(registry, createPostgresSelfRepairRepository(db));
@@ -1216,6 +1296,7 @@ export function buildDeps(): AgentDeps {
     persistence.toolExecution,
     config.INTERNAL_API_SECRET || config.AUTH_SECRET,
     config.OWNER_EMAIL,
+    householdCalendarProtectionEnabled(config),
   );
   const modules: InstalledModuleSet = {
     ...installedModules,
@@ -1224,8 +1305,7 @@ export function buildDeps(): AgentDeps {
         name: 'drainDashboardNotificationOutbox',
         portable: true,
         run: async () => {
-          if (!cached) throw new Error('Dashboard notification sweep is not ready');
-          return drainDashboardNotificationOutbox(cached);
+          return drainDashboardNotificationOutbox(composed);
         },
       },
       ...installedModules.sweepSteps,
@@ -1235,7 +1315,7 @@ export function buildDeps(): AgentDeps {
 
   const browserLauncher = modules.exportsOf(browserModule);
   const documentProcessor = modules.exportsOf(documentsModule);
-  cached = {
+  const composed: AgentDeps = {
     config,
     db,
     router,
@@ -1255,5 +1335,5 @@ export function buildDeps(): AgentDeps {
     ...(browserLauncher ? { browserLauncher } : {}),
     ...(documentProcessor ? { documentProcessor } : {}),
   };
-  return cached;
+  return composed;
 }

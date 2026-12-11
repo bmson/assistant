@@ -1,3 +1,4 @@
+import type { HomeWeatherRepository } from './home-weather.js';
 import type { Records } from './records.js';
 
 export type OwnerCardSnapshot = Pick<Records['ownerCard'], 'content' | 'compiledAt'>;
@@ -7,6 +8,11 @@ export type OwnerAmbientSnapshot = Pick<
 >;
 export type OwnerLocationPing = Records['locationPings'];
 export type OwnerCommitment = Records['commitments'];
+export type CommitmentDueWindow = { start: Date; endExclusive: Date };
+
+export function commitmentDueInWindow(dueAt: Date | null, window: CommitmentDueWindow): boolean {
+  return dueAt instanceof Date && dueAt >= window.start && dueAt < window.endExclusive;
+}
 
 /**
  * Read-only data needed to assemble the private context for an owner chat.
@@ -18,6 +24,7 @@ export type OwnerCommitment = Records['commitments'];
 export interface OwnerContextRepository {
   readonly kind: 'owner-context-repository';
 
+  getHomeWeather?: HomeWeatherRepository['getHomeWeather'];
   getOwnerCard(agentId: string): Promise<OwnerCardSnapshot | null>;
   getAmbientSnapshot(agentId: string): Promise<OwnerAmbientSnapshot | null>;
   getLatestLocation(input: {
@@ -31,6 +38,8 @@ export interface OwnerContextRepository {
     agentId: string;
     now: Date;
     limit: number;
+    dueWindow?: CommitmentDueWindow;
+    personId?: string;
   }): Promise<OwnerCommitment[]>;
 }
 

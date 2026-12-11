@@ -318,6 +318,49 @@ export function normalizeDirections(
   };
 }
 
+/** Resolve only a uniquely corroborated street address. */
+export async function appleGeocodeVenue(input: {
+  address: string;
+  credentials: MapKitCredentials;
+  signal: AbortSignal;
+  authorize?: () => Promise<boolean>;
+  fetchImpl?: MapsFetch;
+}): Promise<Point | null> {
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const token = await accessToken(input.credentials, fetchImpl, input.signal);
+  if (input.authorize && !(await input.authorize())) return null;
+  const params = new URLSearchParams({ q: input.address });
+  const response = await fetchImpl(`${API}/geocode?${params}`, {
+    headers: { authorization: `Bearer ${token}` },
+    signal: withTimeout(input.signal),
+  });
+  if (!response.ok) return null;
+  const { results } = (await response.json()) as {
+    results?: Array<{
+      formattedAddressLines?: string[];
+      structuredAddress?: { subThoroughfare?: string; thoroughfare?: string };
+      coordinate?: { latitude: number; longitude: number };
+    }>;
+  };
+  const result = results?.[0];
+  const normalize = (address: string) =>
+    address
+      .normalize('NFKC')
+      .toLowerCase()
+      .replace(/[,\s]+/g, ' ')
+      .trim();
+  if (
+    results?.length !== 1 ||
+    !result?.structuredAddress?.subThoroughfare ||
+    !result.structuredAddress.thoroughfare ||
+    !result.formattedAddressLines ||
+    normalize(result.formattedAddressLines.join(' ')) !== normalize(input.address) ||
+    !result.coordinate
+  )
+    return null;
+  return { lat: result.coordinate.latitude, lng: result.coordinate.longitude };
+}
+
 export async function appleDirections(input: {
   credentials: MapKitCredentials;
   /** Coordinates, or an address/place the owner named. */
@@ -331,6 +374,7 @@ export async function appleDirections(input: {
   now?: Date;
   fetchImpl?: MapsFetch;
   signal?: AbortSignal;
+  beforeDirectionsRequest?: () => Promise<void>;
 }): Promise<DirectionsResult | { error: string }> {
   const fetchImpl = input.fetchImpl ?? fetch;
   const token = await accessToken(input.credentials, fetchImpl, input.signal);
@@ -349,6 +393,7 @@ export async function appleDirections(input: {
     params.set('arrivalDate', input.arriveBy.toISOString().replace(/\.\d+Z$/, 'Z'));
   else if (input.departAt)
     params.set('departureDate', input.departAt.toISOString().replace(/\.\d+Z$/, 'Z'));
+  await input.beforeDirectionsRequest?.();
   const response = await fetchImpl(`${API}/directions?${params}`, {
     headers: { authorization: `Bearer ${token}` },
     signal: withTimeout(input.signal),

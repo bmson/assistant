@@ -36,6 +36,7 @@ import type { GraphDateBackfillRepository } from './graph-date-backfill.js';
 import type { GraphRecallRepository } from './graph-recall.js';
 import type { HistoryRecallRepository } from './history-recall.js';
 import type { KnowledgeGraphSyncRepository } from './knowledge-graph-sync.js';
+import type { LeaveTripRepository } from './leave-trip.js';
 import type { MaintenanceRepository } from './maintenance.js';
 import type { MemoryConsolidationRepository } from './memory-consolidation.js';
 import type { MemoryExtractionRepository } from './memory-extraction.js';
@@ -55,11 +56,14 @@ import type {
 import type { NudgePolicyRepository } from './nudge-policy.js';
 import type { OwnerCardCompilationRepository } from './owner-card-compilation.js';
 import type { AmbientSnapshotRepository, OwnerContextRepository } from './owner-context.js';
+import type { PayrollSourceRepository } from './payroll-source.js';
 import type { ProactiveCanaryRepository } from './proactive-canaries.js';
+import type { ProfileContact } from './profile-people-read.js';
 import type { PulseRepository } from './pulse.js';
 import type { RecallMetricsRepository } from './recall-metrics.js';
 import type { RecallSurfacingRepository } from './recall-surfacing.js';
 import type { ReminderDeliveryRepository } from './reminders.js';
+import type { ScheduleRepository } from './schedules.js';
 import type { SelfImprovementRepository } from './self-improvement.js';
 import type { SelfMaintenanceRepository } from './self-maintenance.js';
 import type { SelfRepairRepository } from './self-repair.js';
@@ -71,11 +75,14 @@ import type { SuggestionRepository } from './suggestions.js';
 import type { TaskRepository } from './task-lifecycle.js';
 import type { VoiceContextRepository } from './voice-context.js';
 import type { WatchRepository } from './watches.js';
+import type { WeeklySignalAuditRepository } from './weekly-signal-audit.js';
 
 /** One store supplies every migrated executor operation. Remaining domain ports are separate. */
 export interface ExecutionPersistence {
   readonly driver: 'postgres' | 'firestore';
+  readonly schedules?: Pick<ScheduleRepository, 'getByName'>;
   readonly googleCalendarConnection?: GoogleCalendarConnectionRepository;
+  readonly listHouseholdCalendarContacts?: (agentId: string) => Promise<ProfileContact[]>;
   readonly tasks: TaskRepository;
   readonly costs: CostRepository;
   readonly messages: MessageRepository;
@@ -112,6 +119,7 @@ export interface ExecutionPersistence {
   readonly watches: WatchRepository;
   readonly notifications: NotificationsConversationRepository;
   /** Durable per-destination owner notification intents and receipts. */
+  readonly leaveTrips?: LeaveTripRepository;
   readonly notificationOutbox: NotificationOutboxRepository;
   readonly goals: GoalRuntimeRepository;
   readonly missions: MissionRepository;
@@ -164,8 +172,10 @@ export interface ExecutionPersistence {
   readonly anomalyScan?: AnomalyScanRepository;
   /** Present where background producers post their dashboard copy portably. */
   readonly ownerNotices?: OwnerNoticeRepository;
+  readonly payrollSource?: (agentId: string) => PayrollSourceRepository;
   /** Present where producers record one-tap suggestions portably. */
   readonly suggestions?: SuggestionRepository;
+  readonly readAcceptedHouseholdSuggestion?: SuggestionRepository['acceptedForTask'];
   /** Present where the `briefing.compose` job has a portable adapter. */
   readonly briefing?: BriefingRepository;
   /** Present where the `pulse.check` job has a portable adapter. */
@@ -182,6 +192,7 @@ export interface ExecutionPersistence {
   readonly dream?: DreamRepository;
   /** Present where the `self.improve` job has a portable adapter. */
   readonly selfImprovement?: SelfImprovementRepository;
+  readonly weeklySignalAudit?: WeeklySignalAuditRepository;
   /** Present where the `memory.graph_date_backfill` job has a portable adapter. */
   readonly graphDateBackfill?: GraphDateBackfillRepository;
   /** Present where the `graph.curiosity` job has a portable adapter. */

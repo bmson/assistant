@@ -15,7 +15,9 @@ export type BoundedFormDataResult =
 export const DEFAULT_MAX_MULTIPART_BODY_BYTES = 26 * 1024 * 1024;
 export const DEFAULT_MAX_BODY_DURATION_MS = 10_000;
 
-function rejectOversizedDeclaredBody(request: Request, maxBytes: number): boolean {
+type HttpBody = Pick<Request, 'headers' | 'body'>;
+
+function rejectOversizedDeclaredBody(request: HttpBody, maxBytes: number): boolean {
   const length = request.headers.get('content-length');
   if (!length || !/^\d+$/.test(length) || Number(length) <= maxBytes) return false;
   void request.body?.cancel().catch(() => undefined);
@@ -24,7 +26,7 @@ function rejectOversizedDeclaredBody(request: Request, maxBytes: number): boolea
 
 /** Read a request body into a bounded buffer; never wait for stream cancellation. */
 export async function readBoundedBytes(
-  request: Request,
+  request: HttpBody,
   maxBytes: number,
   maxDurationMs = DEFAULT_MAX_BODY_DURATION_MS,
 ): Promise<BoundedBytesResult> {
@@ -101,13 +103,17 @@ export async function readBoundedFormData(
 
 /** Read a JSON request without allowing an unbounded text() or json() allocation. */
 export async function readBoundedJson(
-  request: Request,
+  request: HttpBody,
   maxBytes = DEFAULT_MAX_JSON_BODY_BYTES,
   maxDurationMs = DEFAULT_MAX_BODY_DURATION_MS,
+  { allowEmptyObject = false }: { allowEmptyObject?: boolean } = {},
 ): Promise<BoundedJsonResult> {
   const bounded = await readBoundedBytes(request, maxBytes, maxDurationMs);
-  if (!bounded.ok)
+  if (!bounded.ok) {
+    if (allowEmptyObject && !request.body && bounded.status === 400) return { ok: true, value: {} };
     return bounded.status === 400 ? { ...bounded, error: 'Request body must be JSON.' } : bounded;
+  }
+  if (allowEmptyObject && bounded.value.length === 0) return { ok: true, value: {} };
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bounded.value);
     return { ok: true, value: JSON.parse(text) as unknown };

@@ -76,7 +76,8 @@ function scriptedRouter(scripts: Record<string, Script>) {
                 content: fact.content,
                 kind: 'fact',
                 category: fact.category ?? 'knowledge',
-                subject: modelSubject(fact.subject ?? 'owner'),
+                subject:
+                  fact.subject === '' ? { type: 'none' } : modelSubject(fact.subject ?? 'owner'),
                 relationship: fact.relationship ?? '',
                 importance: 3,
                 confidence: 0.9,
@@ -200,7 +201,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore memory extracti
           role: index % 2 === 0 ? 'user' : 'assistant',
           parts: [],
           text: `${marker}: ${options.source ?? `line ${index} of a conversation worth remembering`}`,
-          origin: 'chat',
+          origin: index % 2 === 0 ? (options.trust === undefined ? 'owner' : 'chat') : 'assistant',
           channelMessageId: null,
           embedding: null,
           hiddenAt: null,
@@ -236,6 +237,41 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore memory extracti
     if (!lease?.leaseToken) throw new Error('could not claim memory extraction task');
     return { taskId, lease: { taskId, leaseToken: lease.leaseToken } };
   }
+
+  it('saves a subjectless nightly fact when the People roster exceeds its lookup limit', async () => {
+    const writer = store.db.bulkWriter();
+    const createdAt = new Date();
+    for (let index = 0; index < 5000; index += 1) {
+      const id = randomUUID();
+      void writer.create(store.doc('contacts', id), {
+        id,
+        name: `Synthetic contact ${index}`,
+        createdAt,
+      });
+    }
+    await writer.close();
+
+    const conversationId = await conversation('SUBJECTLESS');
+    const content = 'The community recycling bins are collected on Mondays.';
+    const { router } = scriptedRouter({ SUBJECTLESS: { facts: [{ content, subject: '' }] } });
+    const taskId = await extractionTask();
+    const result = await executeTask(
+      {
+        db,
+        router,
+        dispatcher: unavailable('dispatcher') as ExecutorDeps['dispatcher'],
+        persistence,
+      },
+      taskId,
+    );
+
+    expect(result.outcome, result.detail).toBe('done');
+    expect(await memories()).toEqual([
+      expect.objectContaining({ content, subjectContactId: null }),
+    ]);
+    expect(await checkpoint(taskId)).toContain(`memory:${conversationId}`);
+    expect(sqlAccesses).toEqual([]);
+  }, 60_000);
 
   it('pages past fixture-created commitments before building title-resolution candidates', async () => {
     const ordinaryConversationId = await conversation('RESOLUTION_ORDINARY', { lines: 1 });
@@ -332,7 +368,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore memory extracti
     const external = await conversation('EXTERNAL', { trust: 'external' });
     const owned = await conversation('OWNED', {
       source:
-        'Sam prefers aisle seats, and Maya is training for the Berlin marathon. Maya’s birthday is June 9.',
+        'Sam prefers aisle seats, and my sister Maya is training for the Berlin marathon. Maya’s birthday is June 9.',
     });
     const { router, calls } = scriptedRouter({
       OWNED: {
@@ -594,7 +630,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore memory extracti
   });
 
   it('saves occasion-only output before checkpointing and validates new people against source text', async () => {
-    const source = 'The owner says Élín’s birthday is June 9.';
+    const source = 'My friend Élín’s birthday is June 9.';
     const conversationId = await conversation('OCCASION_ONLY', { source });
     const { router } = scriptedRouter({
       OCCASION_ONLY: { occasions: [{ subject: 'Élín', month: 6, day: 9 }] },
@@ -710,7 +746,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore memory extracti
     const prepared = await store.collection('preparedMemoryExtractions').get();
     expect(prepared.size).toBe(1);
     expect(prepared.docs[0]?.get('sourceHash')).toMatch(/^[a-f0-9]{64}$/);
-    expect(prepared.docs[0]?.get('extractionVersion')).toBe('memory-extraction-v3');
+    expect(prepared.docs[0]?.get('extractionVersion')).toBe('memory-extraction-v4');
     const preparedFact = prepared.docs[0]?.get('payload').facts[0];
     expect(preparedFact.embeddingSpaceKey).toBe(embeddingSpaceIdentityKey(SPACE));
 
@@ -865,7 +901,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore memory extracti
           notes: '',
           originTrust: 'owner',
           quarantined: false,
-          ownerConfirmed: true,
+          ownerConfirmed: false,
           source: 'manual',
           createdAt: now,
           updatedAt: now,

@@ -139,6 +139,10 @@ and set in Settings → Notifications.
 > shape of work — the application-confirmation _watch_ and the goal-automation _schedule_ — and copies
 > their security discipline verbatim rather than inventing a new one.
 
+**Inbox topic watches.** An owner can ask in chat to watch their inbox for a specific phrase, such as “Let me know when an email about the library book sale arrives.” The watch matches that phrase in the subject or body of authenticated incoming mail, ignoring case and repeated whitespace. It posts in the chat where it was saved. List saved watches from any owner chat. Asking to cancel or delete a watch by name stops its notices and keeps its cancelled record in the list. If several active watches match the name, the assistant asks which one. A phrase match makes no judgement about the importance of a message.
+
+**Inbox importance watches.** “Let me know when anything important arrives in my inbox” saves an alert for authenticated incoming mail that the existing triage has recorded as actionable soon or today (importance 4 or 5). Unknown or incomplete scores and messages that arrived before the watch was saved produce no alert. The watch uses the same expiry, origin chat, and delivery limits as other inbox watches. “Anything important in my inbox?” searches the messages Gmail currently marks important or starred.
+
 ## Goal / non-goals
 
 **Goal.** Turn the assistant from purely reactive (it acts when the owner writes to it, or when a
