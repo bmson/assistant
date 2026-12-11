@@ -34,6 +34,7 @@ import type { EmailImportance } from '../../../packages/modules/src/google/email
 import {
   type EmailSyncDeps,
   processForwardedIngest,
+  processMessage,
 } from '../../../packages/modules/src/google/email-sync.js';
 
 function required<T>(value: T | null | undefined): T {
@@ -72,7 +73,7 @@ it('keeps one useful mixed-day incident across arrival, completion, briefing, pu
     device: 'Pixel 9',
     location: 'Oslo',
   };
-  const originalQuote = `A sign-in to owner@example.test at ${facts.eventAt} from Pixel 9 in Oslo.`;
+  const originalQuote = `A new sign-in to owner@example.test from Pixel 9 in Oslo at ${facts.eventAt}.`;
   const recoveryQuote = `Recovery copy of ${originalId}: ${originalQuote}`;
   const routine: EmailImportance = {
     category: 'transactional',
@@ -135,7 +136,6 @@ it('keeps one useful mixed-day incident across arrival, completion, briefing, pu
     'practice',
   ];
   const latestByThread = new Map<string, string>();
-  let scoreIndex = 0;
   const deps = {
     db,
     persistence,
@@ -148,11 +148,14 @@ it('keeps one useful mixed-day incident across arrival, completion, briefing, pu
       PROACTIVE_CARDS_ENABLED: false,
     },
     router: {
-      object: async () => ({
+      // Direct mail first asks whether the sender is automated; answer per sender.
+      object: async (_role: string, { prompt = '' }: { prompt?: string }) => ({
         ok: true,
         modelId: 'fixture',
         degraded: false,
-        object: scores[scoreIndex++],
+        object: prompt.includes('\nSnippet: ')
+          ? { automated: true }
+          : scores[names.findIndex((name) => prompt.includes(`From: ${name}@example.test\n`))],
       }),
     },
     workspace: {},
@@ -162,6 +165,48 @@ it('keeps one useful mixed-day incident across arrival, completion, briefing, pu
     },
     observeInboundEmail: async () => {},
   } as unknown as EmailSyncDeps;
+  // C2 admits Security only from an authenticated sender line in direct mail; a
+  // forward is unverifiable. The other mail keeps the forwarded path.
+  const gmail = new Map<string, { body: string; from: string; subject: string; rfc: string }>();
+  const mailbox = (await sync.mailbox()).email;
+  const directDeps = {
+    ...deps,
+    config: { ...deps.config, EMAIL_INGEST_MODE: 'direct' },
+    googleClient: {
+      configured: () => true,
+      api: async (path: string) => {
+        const id = /\/messages\/([^?]+)/u.exec(path)?.[1];
+        const item = id ? gmail.get(id) : undefined;
+        if (!id || !item) throw new Error('Unexpected synthetic Gmail request');
+        return {
+          id,
+          threadId: `${marker}-thread-${id.slice(marker.length + 1)}`,
+          internalDate: String(now.getTime()),
+          labelIds: ['INBOX'],
+          payload: {
+            mimeType: 'text/plain',
+            body: { data: Buffer.from(item.body).toString('base64url') },
+            headers: [
+              { name: 'From', value: item.from },
+              { name: 'To', value: mailbox },
+              { name: 'Subject', value: item.subject },
+              { name: 'Message-ID', value: item.rfc },
+              {
+                name: 'Authentication-Results',
+                value: 'mx.google.com; dkim=pass header.d=example.test',
+              },
+            ],
+          },
+        };
+      },
+    },
+    durableEmailObservers: [
+      {
+        identity: { key: 'google.direct-email-routing', version: 1, workClass: 'idempotent_db' },
+      },
+    ],
+    operationalReady: async () => true,
+  } as unknown as EmailSyncDeps;
   try {
     for (const [index, name] of names.entries()) {
       const channelMessageId = `gmail:${marker}-${name}`;
@@ -169,6 +214,16 @@ it('keeps one useful mixed-day incident across arrival, completion, briefing, pu
       const providerId = `${marker}-${name}`;
       const thread = `${marker}-thread-${name}`;
       latestByThread.set(thread, providerId);
+      if (name.startsWith('security-')) {
+        gmail.set(providerId, {
+          body: required(bodies[index]),
+          from: `${name}@example.test`,
+          subject: `${marker} ${name}`,
+          rfc: index === 0 ? originalId : `<${marker}-${name}@provider.example>`,
+        });
+        await processMessage(directDeps, agentId, mailbox, new Map(), providerId);
+        continue;
+      }
       await processForwardedIngest(deps, {
         agentId,
         message: { id: providerId, threadId: thread, internalDate: String(now.getTime()) },
@@ -189,12 +244,20 @@ it('keeps one useful mixed-day incident across arrival, completion, briefing, pu
       ...new Set(ingests.flatMap((row) => (row.conversationId ? [row.conversationId] : []))),
     );
     expect(ingests).toHaveLength(7);
-    expect(ingests.every((row) => row.pipelineStage === 'complete')).toBe(true);
+    // Direct mail stays persisted until its routing observer runs.
+    expect(
+      ingests.map((row) =>
+        channels.slice(0, 2).includes(row.channelMessageId)
+          ? row.pipelineStage === 'message_persisted'
+          : row.pipelineStage === 'complete',
+      ),
+    ).not.toContain(false);
     const original = required(ingests.find((row) => row.channelMessageId === channels[0]));
     const recovery = required(ingests.find((row) => row.channelMessageId === channels[1]));
     expect(original.securityIncidentId).toBeTruthy();
     expect(recovery.securityIncidentId).toBe(original.securityIncidentId);
-    expect(arrival.filter((text) => text.includes('security-'))).toHaveLength(1);
+    // Direct intake records the incident; the next producer raises it once.
+    expect(arrival.filter((text) => text.includes('security-'))).toHaveLength(0);
     expect(arrival.some((text) => /receipt|practice/u.test(text))).toBe(false);
     const [incident] = await db
       .select()
@@ -210,8 +273,7 @@ it('keeps one useful mixed-day incident across arrival, completion, briefing, pu
       .select()
       .from(securityIncidentAttention)
       .where(eq(securityIncidentAttention.incidentId, incident.id));
-    expect(attention).toHaveLength(1);
-    expect(attention[0]).toMatchObject({ producer: 'arrival', deliveryStatus: 'accepted' });
+    expect(attention).toHaveLength(0);
 
     // Calendar lifecycle is durable input to all later producers, not a model's claim.
     await db.insert(emailBookingOccurrences).values([
@@ -349,11 +411,17 @@ it('keeps one useful mixed-day incident across arrival, completion, briefing, pu
       },
       { now: later },
     );
-    expect(briefing.securityIncidents).toBe(0); // arrival already admitted this revision
+    expect(briefing.securityIncidents).toBe(1);
     expect(briefing.bookingCancellations).toBe(1);
     expect(briefing.upcoming).toBe(1);
     expect(prompts).toHaveLength(1);
-    expect(prompts[0]).not.toContain('Security notices requiring review:');
+    expect(prompts[0]).toContain('Security notices requiring review:');
+    expect(
+      await db
+        .select()
+        .from(securityIncidentAttention)
+        .where(eq(securityIncidentAttention.incidentId, incident.id)),
+    ).toEqual([expect.objectContaining({ producer: 'briefing' })]);
     expect(prompts[0]).not.toContain(`${marker} receipt`);
     expect(prompts[0]).not.toContain(`${marker} practice`);
     const cancellations = await db
@@ -410,21 +478,10 @@ it('keeps one useful mixed-day incident across arrival, completion, briefing, pu
       }),
     ).resolves.toEqual({ ok: true });
     expect(await listOwnerSecurityReviews(sync, agentId, 10)).toEqual([]);
-    await processForwardedIngest(deps, {
-      agentId,
-      message: {
-        id: `${marker}-security-recovery`,
-        threadId: `${marker}-thread-security-recovery`,
-      },
-      from: 'security-recovery@example.test',
-      subject: `${marker} security-recovery`,
-      text: recoveryQuote,
-      rfcMessageId: `<${marker}-security-recovery@provider.example>`,
-      authenticated: true,
-      contactTrustByEmail: new Map(),
-      channelMessageId: required(channels[1]),
-    });
-    expect(arrival.filter((text) => text.includes('security-'))).toHaveLength(1);
+    expect(
+      await processMessage(directDeps, agentId, mailbox, new Map(), `${marker}-security-recovery`),
+    ).toBe('skipped');
+    expect(arrival.filter((text) => text.includes('security-'))).toHaveLength(0);
     const refresh = await runBriefing(
       {
         db,

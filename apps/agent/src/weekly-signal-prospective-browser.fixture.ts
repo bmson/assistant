@@ -21,6 +21,7 @@ export async function prospectiveSettingsBrowser({
   space,
   output,
   browserMode = true,
+  family = 'calendar',
 }: {
   driver: 'postgres' | 'firestore';
   agentId: string;
@@ -30,7 +31,9 @@ export async function prospectiveSettingsBrowser({
   space: unknown;
   output: string;
   browserMode?: boolean;
+  family?: 'calendar' | 'commitment' | 'shipment';
 }) {
+  const timeLimit = process.env.H2_PROSPECTIVE_SHARED_COMPILER === '1' ? 720_000 : 240_000;
   const socket = createServer();
   await new Promise<void>((ok) => socket.listen(0, '127.0.0.1', ok));
   const address = socket.address();
@@ -104,7 +107,8 @@ export async function prospectiveSettingsBrowser({
   try {
     await mkdir(output, { recursive: true });
     for (let i = 0; ; i++) {
-      if (i > 600 || child.exitCode !== null) throw new Error('Web fixture failed to start');
+      if (i * 500 > timeLimit || child.exitCode !== null)
+        throw new Error('Web fixture failed to start');
       const ready = await new Promise<boolean>((ok) => {
         const client = createConnection(address.port, '127.0.0.1');
         client.once('connect', () => {
@@ -125,13 +129,33 @@ export async function prospectiveSettingsBrowser({
         secret,
       });
     const request = (url: string, init: RequestInit = {}) =>
-      fetch(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(360_000) });
+      fetch(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(timeLimit + 120_000) });
+    const kind = family === 'commitment' ? 'commitment-due' : 'event-lead';
+    const otherKind = family === 'commitment' ? 'event-lead' : 'commitment-due';
+    const enableButton =
+      family === 'shipment'
+        ? 'Enable shipment audit'
+        : family === 'commitment'
+          ? 'Enable commitment audit'
+          : 'Enable weekly audit';
+    const withdrawButton =
+      family === 'shipment'
+        ? 'Withdraw shipment audit'
+        : family === 'commitment'
+          ? 'Withdraw commitment audit'
+          : 'Withdraw weekly audit';
+    const formName =
+      family === 'shipment'
+        ? 'Weekly shipment audit'
+        : family === 'commitment'
+          ? 'Weekly commitment audit'
+          : 'Weekly calendar audit';
     const pulseKinds = `${origin}/api/mobile/v1/settings/pulse-kinds`;
     const pulseHeaders = { Authorization: `Bearer ${mobileToken}` };
     const expectedKinds = (enabled: boolean) => ({
       kinds: expect.arrayContaining([
-        expect.objectContaining({ id: 'event-lead', enabled }),
-        expect.objectContaining({ id: 'commitment-due', enabled: true }),
+        expect.objectContaining({ id: kind, enabled }),
+        expect.objectContaining({ id: otherKind, enabled: true }),
       ]),
     });
     const readUpcomingEvents = async (enabled: boolean) => {
@@ -144,7 +168,7 @@ export async function prospectiveSettingsBrowser({
       const saved = await request(pulseKinds, {
         method: 'PATCH',
         headers: { ...pulseHeaders, 'content-type': 'application/json' },
-        body: JSON.stringify({ changes: { 'event-lead': enabled } }),
+        body: JSON.stringify({ changes: { [kind]: enabled } }),
       });
       expect(saved.status).toBe(200);
       expect(await saved.json()).toMatchObject(expectedKinds(enabled));
@@ -199,7 +223,7 @@ export async function prospectiveSettingsBrowser({
     const page = await context.newPage();
     const settings = async () => {
       await signIn(ownerEmail);
-      await page.goto(`${origin}/settings`, { timeout: 240_000 });
+      await page.goto(`${origin}/settings`, { timeout: timeLimit });
     };
     return {
       close,
@@ -207,7 +231,7 @@ export async function prospectiveSettingsBrowser({
       readUpcomingEvents,
       async read(report: WeeklyAuditReport) {
         const checkDenied = async () => {
-          const reply = await context.request.get(url, { maxRedirects: 0, timeout: 240_000 });
+          const reply = await context.request.get(url, { maxRedirects: 0, timeout: timeLimit });
           const body = await reply.text();
           expect(reply.headers().location ?? body).toContain('/api/auth/signin');
           for (const row of report.top) {
@@ -221,10 +245,20 @@ export async function prospectiveSettingsBrowser({
         await checkDenied();
         await settings();
         const link = page.getByRole('link', { name: 'Open weekly Improvements' });
-        await link.click({ timeout: 240_000 });
-        await page.waitForURL(url, { timeout: 240_000 });
-        const article = page.locator('article').filter({ hasText: `Week of ${report.startDate}` });
-        await article.waitFor({ timeout: 240_000 });
+        await link.click({ timeout: timeLimit });
+        await page.waitForURL(url, { timeout: timeLimit });
+        const article = page
+          .locator('article')
+          .filter({ hasText: `Week of ${report.startDate}` })
+          .filter({
+            hasText:
+              family === 'shipment'
+                ? 'Verified shipment notices'
+                : family === 'commitment'
+                  ? 'Commitment alerts'
+                  : 'In-person event leads',
+          });
+        await article.waitFor({ timeout: timeLimit });
         expect(
           await article
             .locator('[data-occurrence-key]')
@@ -232,6 +266,26 @@ export async function prospectiveSettingsBrowser({
         ).toEqual(report.top.map(({ key }) => key));
         const body = await article.innerText();
         for (const text of countsOf(report)) expect(body).toContain(text);
+        if (family === 'shipment') {
+          const rows = await article.locator('[data-occurrence-key]').evaluateAll((nodes) =>
+            nodes.map((node) => ({
+              key: node.getAttribute('data-occurrence-key'),
+              deadline: node.querySelector('time')?.getAttribute('datetime'),
+              reason: node.textContent?.split(' · ')[0],
+            })),
+          );
+          expect(rows).toEqual(
+            report.top.map(({ key, deadline }) => ({
+              key,
+              deadline,
+              reason: 'Shipment notice could not be saved',
+            })),
+          );
+          await writeFile(
+            resolve(output, `${driver}-rendered-miss-reasons.json`),
+            JSON.stringify(rows, null, 2),
+          );
+        }
         expect(await article.getByRole('button').count()).toBe(0);
         await article.screenshot({
           path: resolve(output, `${driver}-prospective-improvements.png`),
@@ -239,21 +293,17 @@ export async function prospectiveSettingsBrowser({
       },
       async withdraw() {
         await settings();
-        await page
-          .getByRole('button', { name: 'Withdraw weekly audit' })
-          .click({ timeout: 240_000 });
-        await page
-          .getByRole('button', { name: 'Enable weekly audit' })
-          .waitFor({ timeout: 240_000 });
-        await page.goto(url, { timeout: 240_000 });
-        await page.getByText('No weekly reports are available.').waitFor({ timeout: 240_000 });
+        await page.getByRole('button', { name: withdrawButton }).click({ timeout: timeLimit });
+        await page.getByRole('button', { name: enableButton }).waitFor({ timeout: timeLimit });
+        await page.goto(url, { timeout: timeLimit });
+        await page.getByText('No weekly reports are available.').waitFor({ timeout: timeLimit });
       },
       async enroll() {
         await settings();
         await page
           .getByRole('heading', { name: 'Settings', exact: true })
           .waitFor({ timeout: 30_000 });
-        const form = page.getByRole('form', { name: 'Weekly calendar audit' });
+        const form = page.getByRole('form', { name: formName });
         if (!(await form.count())) {
           await writeFile(
             resolve(output, `${driver}-settings-diagnostic.txt`),
@@ -261,12 +311,11 @@ export async function prospectiveSettingsBrowser({
           );
           throw new Error('Weekly audit form missing from signed-in Settings');
         }
-        await form.locator('select[name="calendarId"]').selectOption('pulse@example.test');
-        await page.getByRole('checkbox', { name: /I authorize this weekly audit/ }).check();
-        await page.getByRole('button', { name: 'Enable weekly audit' }).click({ timeout: 240_000 });
-        await page
-          .getByRole('button', { name: 'Withdraw weekly audit' })
-          .waitFor({ timeout: 240_000 });
+        if (family === 'calendar')
+          await form.locator('select[name="calendarId"]').selectOption('pulse@example.test');
+        await form.getByRole('checkbox', { name: /I authorize/ }).check();
+        await page.getByRole('button', { name: enableButton }).click({ timeout: timeLimit });
+        await page.getByRole('button', { name: withdrawButton }).waitFor({ timeout: timeLimit });
       },
     };
   } catch (error) {

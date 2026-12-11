@@ -2,7 +2,11 @@
 
 import { useActionState } from 'react';
 import { btn } from '@/lib/ui';
-import { saveWeeklyAudit } from './weekly-audit-actions';
+import {
+  saveWeeklyAudit,
+  saveWeeklyCommitmentAudit,
+  saveWeeklyShipmentAudit,
+} from './weekly-audit-actions';
 
 export function WeeklyAuditControls({
   enabled,
@@ -50,6 +54,79 @@ export function WeeklyAuditControls({
       <div>
         <button type="submit" className={btn.outline} disabled={pending}>
           {enabled ? 'Withdraw weekly audit' : 'Enable weekly audit'}
+        </button>
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </form>
+  );
+}
+
+export function WeeklyCommitmentAuditControls({
+  enabled,
+  revision,
+  available,
+}: {
+  enabled: boolean;
+  revision: string | null;
+  available: boolean;
+}) {
+  const [error, action, pending] = useActionState(saveWeeklyCommitmentAudit, null);
+  if (!enabled && !available) return null;
+  return (
+    <form action={action} className="grid gap-3 text-sm" aria-label="Weekly commitment audit">
+      <input type="hidden" name="revision" value={revision ?? ''} />
+      <input type="hidden" name="intent" value={enabled ? 'withdraw' : 'enable'} />
+      {enabled ? (
+        <p>
+          Commitment audit is enabled. Withdrawing stops collection and hides saved commitment
+          reports.
+        </p>
+      ) : (
+        <label className="flex gap-2">
+          <input type="checkbox" name="consent" value="yes" required />
+          <span>I authorize the weekly audit of alerts for commitments in my workspace.</span>
+        </label>
+      )}
+      <div>
+        <button type="submit" className={btn.outline} disabled={pending}>
+          {enabled ? 'Withdraw commitment audit' : 'Enable commitment audit'}
+        </button>
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </form>
+  );
+}
+
+export function WeeklyShipmentAuditControls({
+  enabled,
+  revision,
+  available,
+}: {
+  enabled: boolean;
+  revision: string | null;
+  available: boolean;
+}) {
+  const [error, action, pending] = useActionState(saveWeeklyShipmentAudit, null);
+  if (!enabled && !available) return null;
+  return (
+    <form action={action} className="grid gap-3 text-sm" aria-label="Weekly shipment audit">
+      <input type="hidden" name="revision" value={revision ?? ''} />
+      <input type="hidden" name="intent" value={enabled ? 'withdraw' : 'enable'} />
+      {enabled ? (
+        <p>
+          Shipment audit is enabled. Withdrawing stops collection and hides saved shipment reports.
+        </p>
+      ) : (
+        <label className="flex gap-2">
+          <input type="checkbox" name="consent" value="yes" required />
+          <span>
+            I authorize the weekly audit of Daily Briefing notices for verified shipment dates.
+          </span>
+        </label>
+      )}
+      <div>
+        <button type="submit" className={btn.outline} disabled={pending}>
+          {enabled ? 'Withdraw shipment audit' : 'Enable shipment audit'}
         </button>
       </div>
       {error && <p role="alert">{error}</p>}

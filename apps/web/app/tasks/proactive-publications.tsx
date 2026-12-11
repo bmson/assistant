@@ -14,7 +14,12 @@ export function ProactivePublishingCosts({
 }: {
   publishingCosts: PublishingCosts;
 }) {
-  const briefing = publishingCosts?.briefing;
+  const publications = publishingCosts
+    ? [
+        { label: 'Morning Briefing', summary: 'Briefing', ...publishingCosts.briefing },
+        { label: 'Evening look-ahead', summary: 'Evening look-ahead', ...publishingCosts.evening },
+      ].filter(({ saved }) => saved > 0)
+    : [];
   return (
     <section
       aria-labelledby="proactive-model-costs"
@@ -23,11 +28,12 @@ export function ProactivePublishingCosts({
       <h2 id="proactive-model-costs" className="text-lg font-semibold text-strong">
         Proactive publishing model cost
       </h2>
-      {briefing && publishingCosts ? (
+      {publishingCosts ? (
         <>
           <p className="mt-1 text-sm text-muted">
-            Recorded model costs for saved Chat publications in the last 24 hours. Briefing cards
-            share the cost of the whole briefing.
+            Recorded model costs for saved Chat publications in the last 24 hours. When multiple
+            cards share an operation, its cost belongs to the whole publication. Card shares stay
+            unpriced.
           </p>
           <div className="mt-3 overflow-x-auto">
             <table className="w-full text-left text-sm tabular-nums">
@@ -42,20 +48,20 @@ export function ProactivePublishingCosts({
                 </tr>
               </thead>
               <tbody>
-                <tr>
-                  <th scope="row" className="py-1 font-medium">
-                    Morning Briefing
-                  </th>
-                  <td>{briefing.saved}</td>
-                  <td>{briefing.known}</td>
-                  <td>0</td>
-                  <td>{briefing.unknown}</td>
-                  <td>
-                    {briefing.known
-                      ? usd((briefing.reportedMicros + briefing.estimatedMicros) / briefing.known)
-                      : '—'}
-                  </td>
-                </tr>
+                {publications.map(
+                  ({ label, saved, known, unknown, reportedMicros, estimatedMicros }) => (
+                    <tr key={label}>
+                      <th scope="row" className="py-1 font-medium">
+                        {label}
+                      </th>
+                      <td>{saved}</td>
+                      <td>{known}</td>
+                      <td>0</td>
+                      <td>{unknown}</td>
+                      <td>{known ? usd((reportedMicros + estimatedMicros) / known) : '—'}</td>
+                    </tr>
+                  ),
+                )}
                 {publishingCosts.byKind.map(({ label, saved, shared, unknown }) => (
                   <tr key={label}>
                     <th scope="row" className="py-1 font-medium">
@@ -71,19 +77,24 @@ export function ProactivePublishingCosts({
               </tbody>
             </table>
           </div>
-          {briefing.known > 0 ? (
-            <p className="mt-3 text-sm text-muted">
-              Known Briefing totals · {usd(briefing.reportedMicros)} provider-reported ·{' '}
-              {usd(briefing.estimatedMicros)} estimated
-              {briefing.provenZero > 0 ? ` · ${briefing.provenZero} with no model dispatch` : ''}
-            </p>
-          ) : null}
-          {briefing.hasPartialAmount ? (
-            <p className="mt-2 text-sm text-muted">
-              Partial Briefing totals · {usd(briefing.partialReportedMicros)} provider-reported ·{' '}
-              {usd(briefing.partialEstimatedMicros)} estimated. These costs are outside the average.
-            </p>
-          ) : null}
+          {publications.map((totals) => (
+            <div key={totals.label}>
+              {totals.known > 0 ? (
+                <p className="mt-3 text-sm text-muted">
+                  Known {totals.summary} totals · {usd(totals.reportedMicros)} provider-reported ·{' '}
+                  {usd(totals.estimatedMicros)} estimated
+                  {totals.provenZero > 0 ? ` · ${totals.provenZero} with no model dispatch` : ''}
+                </p>
+              ) : null}
+              {totals.hasPartialAmount ? (
+                <p className="mt-2 text-sm text-muted">
+                  Partial {totals.summary} totals · {usd(totals.partialReportedMicros)}{' '}
+                  provider-reported · {usd(totals.partialEstimatedMicros)} estimated. These costs
+                  are outside the average.
+                </p>
+              ) : null}
+            </div>
+          ))}
         </>
       ) : (
         <p className="mt-1 text-sm text-muted">Publishing cost data is unavailable.</p>

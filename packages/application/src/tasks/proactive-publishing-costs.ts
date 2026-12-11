@@ -4,6 +4,7 @@ import {
   briefingCostReadLimit,
   costBasis,
   type PulseDeliveryClaim,
+  savedScheduledCardClaims,
   storedLedgerUsdToMicros,
 } from '@assistant/persistence';
 import { proactiveKindLabel, verifiedProactiveCohort } from './pulse-deliveries.js';
@@ -77,44 +78,62 @@ export function proactivePublishingCostsView(
 ) {
   if (publications.length > briefingCostReadLimit)
     throw new Error('Briefing publication read exceeded its bound');
-  const occurrences = verifiedProactiveCohort(claims);
+  const occurrences = verifiedProactiveCohort([
+    ...claims,
+    ...savedScheduledCardClaims(publications),
+  ]);
   const byTask = new Map<string, BriefingCostPublication | null>();
-  const sharedKeys = new Set<string>();
+  const taskKinds = new Map<string, BriefingCostPublication['kind']>();
   for (const publication of publications) {
     const previous = byTask.get(publication.taskId);
-    if (previous === undefined) byTask.set(publication.taskId, publication);
-    else if (previous?.messageId !== publication.messageId) byTask.set(publication.taskId, null);
-    for (const cardKey of publication.cardKeys) sharedKeys.add(cardKey);
+    if (previous === undefined) {
+      byTask.set(publication.taskId, publication);
+      taskKinds.set(publication.taskId, publication.kind);
+    } else if (previous?.messageId !== publication.messageId) byTask.set(publication.taskId, null);
   }
 
-  const briefing = {
-    saved: byTask.size,
+  const empty = () => ({
+    saved: 0,
     known: 0,
+    unknown: 0,
     provenZero: 0,
     reportedMicros: 0,
     estimatedMicros: 0,
     partialReportedMicros: 0,
     partialEstimatedMicros: 0,
     hasPartialAmount: false,
-  };
-  for (const publication of byTask.values()) {
-    if (!publication?.canonicalPublication) continue;
+  });
+  const briefing = empty();
+  const evening = empty();
+  const sharedKeys = new Map<string, string | null>();
+  for (const [taskId, publication] of byTask) {
+    const totals = taskKinds.get(taskId) === 'evening-look-ahead' ? evening : briefing;
+    totals.saved++;
+    if (!publication?.canonicalPublication) {
+      totals.unknown++;
+      continue;
+    }
+    for (const cardKey of publication.cardKeys) {
+      const parent = sharedKeys.get(cardKey);
+      if (parent === undefined) sharedKeys.set(cardKey, taskId);
+      else if (parent !== taskId) sharedKeys.set(cardKey, null);
+    }
     const cost = publicationCost(publication);
     if (cost.known) {
-      briefing.known++;
-      if (cost.provenZero) briefing.provenZero++;
-      briefing.reportedMicros = addMicros(briefing.reportedMicros, cost.reportedMicros);
-      briefing.estimatedMicros = addMicros(briefing.estimatedMicros, cost.estimatedMicros);
-    } else if (cost.hasPricedEvent) {
-      briefing.hasPartialAmount = true;
-      briefing.partialReportedMicros = addMicros(
-        briefing.partialReportedMicros,
-        cost.reportedMicros,
-      );
-      briefing.partialEstimatedMicros = addMicros(
-        briefing.partialEstimatedMicros,
-        cost.estimatedMicros,
-      );
+      totals.known++;
+      if (cost.provenZero) totals.provenZero++;
+      totals.reportedMicros = addMicros(totals.reportedMicros, cost.reportedMicros);
+      totals.estimatedMicros = addMicros(totals.estimatedMicros, cost.estimatedMicros);
+    } else {
+      totals.unknown++;
+      if (cost.hasPricedEvent) {
+        totals.hasPartialAmount = true;
+        totals.partialReportedMicros = addMicros(totals.partialReportedMicros, cost.reportedMicros);
+        totals.partialEstimatedMicros = addMicros(
+          totals.partialEstimatedMicros,
+          cost.estimatedMicros,
+        );
+      }
     }
   }
 
@@ -124,12 +143,13 @@ export function proactivePublishingCostsView(
     const label = proactiveKindLabel(claim.kind);
     const count = byKind.get(label) ?? { saved: 0, shared: 0, unknown: 0 };
     count.saved++;
-    if (sharedKeys.has(claim.momentKey)) count.shared++;
+    if (sharedKeys.get(claim.momentKey)) count.shared++;
     else count.unknown++;
     byKind.set(label, count);
   }
   return {
-    briefing: { ...briefing, unknown: briefing.saved - briefing.known },
+    briefing,
+    evening,
     byKind: [...byKind.entries()]
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([label, count]) => ({ label, ...count })),

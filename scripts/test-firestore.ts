@@ -246,6 +246,7 @@ const files = [
   'scripts/consumer-owner-claim.test.ts',
   'scripts/profile-library-parity.test.ts',
   'apps/web/app/api/mobile/v1/memory/people/[id]/contact-field.integration.test.ts',
+  'apps/web/app/api/mobile/v1/memory/people/[id]/contact-people.integration.test.ts',
   'scripts/profile-people-read.test.ts',
   'scripts/mobile-workspace-memory.test.ts',
   'apps/agent/src/task-runner.test.ts',

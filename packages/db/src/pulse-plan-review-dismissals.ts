@@ -1,21 +1,23 @@
 import {
   countPlanReviewDismissals,
   matchesPlanReviewSuggestion,
+  planningSuggestionOrigin,
   planReviewDeliveryStart,
   planReviewMomentKind,
   planReviewReadLimit,
   type ReadPlanReviewDismissals,
 } from '@assistant/persistence';
-import { and, eq, gte, lt, sql } from 'drizzle-orm';
+import { and, eq, gte, isNull, lt, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { conversations, messages, proactiveMoments, suggestions } from './schema.js';
 
 export function postgresPlanReviewDismissals(db: Db): ReadPlanReviewDismissals {
-  return async (agentId, asOf) => {
+  return async (agentId, asOf, kind = planReviewMomentKind) => {
     const rows = await db
       .select({
         moment: {
           agentId: proactiveMoments.agentId,
+          kind: proactiveMoments.kind,
           momentKey: proactiveMoments.momentKey,
           deliveredAt: proactiveMoments.deliveredAt,
         },
@@ -23,6 +25,7 @@ export function postgresPlanReviewDismissals(db: Db): ReadPlanReviewDismissals {
           id: messages.id,
           conversationId: messages.conversationId,
           role: messages.role,
+          hiddenAt: messages.hiddenAt,
           origin: messages.origin,
           createdAt: messages.createdAt,
           parts: messages.parts,
@@ -43,7 +46,7 @@ export function postgresPlanReviewDismissals(db: Db): ReadPlanReviewDismissals {
         and(
           eq(suggestions.agentId, proactiveMoments.agentId),
           eq(suggestions.sourceRef, proactiveMoments.momentKey),
-          eq(suggestions.origin, 'pulse'),
+          eq(suggestions.origin, planningSuggestionOrigin(kind)),
           eq(suggestions.createdAt, proactiveMoments.deliveredAt),
         ),
       )
@@ -57,6 +60,7 @@ export function postgresPlanReviewDismissals(db: Db): ReadPlanReviewDismissals {
           eq(messages.conversationId, conversations.id),
           eq(messages.createdAt, proactiveMoments.deliveredAt),
           eq(messages.role, 'assistant'),
+          isNull(messages.hiddenAt),
           eq(messages.origin, 'assistant'),
           sql`${messages.parts} @> jsonb_build_array(
             jsonb_build_object('type', 'suggestion', 'suggestionId', ${suggestions.id}),
@@ -69,7 +73,7 @@ export function postgresPlanReviewDismissals(db: Db): ReadPlanReviewDismissals {
       .where(
         and(
           eq(proactiveMoments.agentId, agentId),
-          eq(proactiveMoments.kind, planReviewMomentKind),
+          eq(proactiveMoments.kind, kind),
           gte(proactiveMoments.deliveredAt, planReviewDeliveryStart(asOf)),
           lt(proactiveMoments.deliveredAt, asOf),
         ),

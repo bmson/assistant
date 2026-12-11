@@ -61,12 +61,23 @@ vi.mock('@/lib/server', () => ({
   },
   newsSettingsWritesAllowed: () => false,
   weeklyAuditSettings: async () => null,
+  weeklyCommitmentAuditSettings: async () => null,
+  weeklyShipmentAuditSettings: async () => null,
   savedNewsSearchSettings: async () => {
     throw new Error('No saved news search fixture');
   },
   listOwnerMcpConnections: async () => [],
   isMcpOAuthConfigured: () => false,
-  getWorkspaceSettings: async () => ({ policies: [] }),
+  getWorkspaceSettings: async () => ({
+    policies: [],
+    agent: { timezone: 'UTC' },
+    notificationPrefs: {
+      sleepStart: '',
+      sleepEnd: '',
+      windDownEnabled: false,
+      shortNightEnabled: false,
+    },
+  }),
   householdHandoffSettingsView: async () => null,
   leaveTripSettingsPorts: async () => {
     throw new Error('No leave trip fixture');

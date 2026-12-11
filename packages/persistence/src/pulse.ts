@@ -9,13 +9,15 @@ import type { BriefingBookingOccurrence } from './briefing.js';
 import type { CalendarRecoveryObservation } from './calendar-recovery.js';
 import { commitmentIsActive } from './commitment-maintenance.js';
 import type { FixedLeaveLead, LeaveTripAdmission } from './leave-trip.js';
-import { inMomentHorizon } from './moment-framework.js';
+import { inMomentHorizon, MOMENT_HORIZON_HOURS } from './moment-framework.js';
 import { ownerLocalDay } from './nudge-policy.js';
 import { type PracticeChangeMailFact, practiceChangeFromMail } from './practice-change-mail.js';
 import { isPulseKindDisabled } from './pulse-kind-preferences.js';
 import type { Records } from './records.js';
 import { RENEWAL_DIGEST_MESSAGE_PART } from './renewal-schedule.js';
 import type { SituationPackView } from './situations-schema.js';
+
+export const PULSE_COMMITMENT_HORIZON_HOURS = MOMENT_HORIZON_HOURS.interrupt;
 
 /** A rescheduled deadline is a new observation, unlike a retry of the same deadline. */
 export function commitmentDueMomentKey(id: string, dueAt: Date): string {
@@ -540,6 +542,7 @@ export interface PulseRepository {
   ambientDailyCap(agentId: string): Promise<number | null>;
   /** Current Upcoming events choice, read only for an active weekly audit. */
   eventLeadDisabled?(agentId: string): Promise<boolean>;
+  commitmentDueDisabled?(agentId: string): Promise<boolean>;
   /** Keys of every moment of this kind already delivered. */
   momentKeys(agentId: string, kind: string): Promise<string[]>;
   recordCalendarRecovery?(

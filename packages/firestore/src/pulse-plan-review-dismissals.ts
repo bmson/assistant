@@ -12,7 +12,7 @@ import {
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
 export function firestorePlanReviewDismissals(store: InstallationStore): ReadPlanReviewDismissals {
-  return (agentId, asOf) =>
+  return (agentId, asOf, kind = planReviewMomentKind) =>
     store.db.runTransaction(
       async (tx) => {
         const snapshot = await tx.get(
@@ -30,7 +30,7 @@ export function firestorePlanReviewDismissals(store: InstallationStore): ReadPla
           snapshot.docs.map(async (doc) => {
             const moment = decodeRecord<Records['proactiveMoments']>(doc.data());
             if (
-              moment.kind !== planReviewMomentKind ||
+              moment.kind !== kind ||
               moment.agentId !== agentId ||
               typeof moment.id !== 'string' ||
               doc.id !== documentKey(moment.id) ||

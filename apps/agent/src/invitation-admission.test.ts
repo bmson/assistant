@@ -912,6 +912,7 @@ describe('C2 invitation mail admission', () => {
                           items: [
                             expect.objectContaining({
                               source: {
+                                label: 'Review invitation',
                                 href: `https://mail.google.com/mail/u/0/#all/${dueMail.id}`,
                               },
                             }),

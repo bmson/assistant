@@ -2860,6 +2860,38 @@ final class APIModelsTests: XCTestCase {
         return NativeGeneratedCardCatalog.supportsComplete(spec: spec)
     }
 
+    func testSavedGeneratedCardClocksUseOwnerDateAndRepeatedHourOffset() throws {
+        let zone = "America/Los_Angeles"
+        let locale = Locale(identifier: "en_US")
+        let before = "2026-11-26T07:45:00Z"
+        let after = "2026-11-26T08:15:00Z"
+        let first = "2026-11-01T08:30:00Z"
+        let second = "2026-11-01T01:30-0800"
+        let beforeClock = try XCTUnwrap(GeneratedCardValue.clockAndDay(before, ownerTimeZoneID: zone, locale: locale))
+        let afterClock = try XCTUnwrap(GeneratedCardValue.clockAndDay(after, ownerTimeZoneID: zone, locale: locale))
+        XCTAssertTrue(beforeClock.day.contains("Nov 25"))
+        XCTAssertTrue(beforeClock.time.hasPrefix("11:45"))
+        XCTAssertTrue(afterClock.day.contains("Nov 26"))
+        XCTAssertTrue(afterClock.time.hasPrefix("12:15"))
+        let firstClock = try XCTUnwrap(GeneratedCardValue.displayInstant(first, ownerTimeZoneID: zone, locale: locale))
+        let secondClock = try XCTUnwrap(GeneratedCardValue.displayInstant(second, ownerTimeZoneID: zone, locale: locale))
+        XCTAssertTrue(firstClock.contains("1:30"))
+        XCTAssertTrue(secondClock.contains("1:30"))
+        XCTAssertTrue(firstClock.hasSuffix("GMT-7"))
+        XCTAssertTrue(secondClock.hasSuffix("GMT-8"))
+        XCTAssertEqual(GeneratedCardValue.instant(second)?.date,
+                       GeneratedCardValue.instant("2026-11-01T09:30:00Z")?.date)
+        XCTAssertNil(GeneratedCardValue.displayInstant(first, ownerTimeZoneID: nil))
+        XCTAssertNil(GeneratedCardValue.displayInstant(first, ownerTimeZoneID: "Not/A_TimeZone"))
+        let sourceClock = try XCTUnwrap(GeneratedCardValue.clockAndDay(before, ownerTimeZoneID: nil, locale: locale))
+        XCTAssertTrue(sourceClock.day.contains("Nov 26"))
+        XCTAssertTrue(sourceClock.time.hasPrefix("7:45"))
+        XCTAssertTrue(sourceClock.time.hasSuffix("GMT") || sourceClock.time.hasSuffix("GMT+0"))
+        for invalid in ["2026-11-26", "2026-11-26T07:45:00", "2026-11-26T07:45:00+25:00", "2026-02-30T00:00Z"] {
+            XCTAssertNil(GeneratedCardValue.instant(invalid))
+        }
+    }
+
     func testGeneratedCardValuesReadOnlyWhatTheServerAdmits() {
         XCTAssertEqual(GeneratedCardValue.number("1,190 USD"), 1190)
         XCTAssertEqual(GeneratedCardValue.number("$38.50"), 38.5)
@@ -4503,6 +4535,7 @@ final class APIModelsTests: XCTestCase {
             Set([
                 .chat,
                 .chats,
+                .today,
                 .activity,
                 .goals,
                 .approvals,
