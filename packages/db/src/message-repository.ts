@@ -19,7 +19,7 @@ import {
 } from './schema.js';
 import { postgresWeeklyCareCurrent } from './weekly-care-plans.js';
 
-export function createPostgresMessageRepository(db: Db): MessageRepository {
+export function createPostgresMessageRepository(db: Db, publicationTime?: Date): MessageRepository {
   return {
     kind: 'message-repository',
     async readVisibleNoticeId({ agentId, conversationId, channelMessageId, text }) {
@@ -146,6 +146,9 @@ export function createPostgresMessageRepository(db: Db): MessageRepository {
           weeklyCareFences: _weeklyCareFences,
           ...messageInput
         } = input;
+        const values = publicationTime
+          ? { ...messageInput, createdAt: publicationTime }
+          : messageInput;
         const refs = input.role === 'assistant' ? recallSurfaceRefs(input.parts) : [];
         let ownerAgentId: string | undefined;
         if (refs.length > 0) {
@@ -223,13 +226,13 @@ export function createPostgresMessageRepository(db: Db): MessageRepository {
         const [row] = input.channelMessageId
           ? await tx
               .insert(messages)
-              .values(messageInput)
+              .values(values)
               .onConflictDoNothing({
                 target: messages.channelMessageId,
                 where: sql`${messages.channelMessageId} IS NOT NULL`,
               })
               .returning()
-          : await tx.insert(messages).values(messageInput).returning();
+          : await tx.insert(messages).values(values).returning();
         if (row && input.role === 'assistant') {
           if (refs.length > 0) {
             if (!ownerAgentId)

@@ -4,6 +4,7 @@ import {
   contactFieldOperationReadback,
   normalizeSelectedContactField,
 } from './contact-field-import.js';
+import { resolveBookingLocalDateTime } from './email-booking.js';
 import type { CadenceContact } from './relationship-cadence.js';
 
 const receiptKey = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -14,6 +15,7 @@ const evidence = z.strictObject({
   receiptKey,
   numberBinding: receiptKey,
   occurredAt: instant,
+  ownerReported: z.literal(true).optional(),
 });
 export const relationshipTextReceipt = z.strictObject({
   revision: z.number().int().nonnegative(),
@@ -182,19 +184,32 @@ export function applyTextReceiptDecision(
       exclusions: [...state.exclusions, { receiptKey: candidate.receiptKey, decision: 'refused' }],
     });
   }
-  if (exclusion) return result('conflict');
-  if (state.confirmed?.receiptKey === candidate.receiptKey)
-    return result(
-      state.confirmed.numberBinding === candidate.numberBinding &&
-        state.confirmed.occurredAt === candidate.occurredAt
-        ? 'unchanged'
-        : 'conflict',
-    );
-  // Keep capacity for a withdrawal before accepting a new confirmation.
-  if (state.exclusions.length >= 32) return result('conflict');
-  if (state.confirmed && state.confirmed.occurredAt >= candidate.occurredAt)
-    return result('conflict');
-  return changed({ confirmed: candidate, exclusions: state.exclusions });
+  return confirmTextReceipt(state, candidate);
+}
+
+function confirmTextReceipt(
+  state: RelationshipTextReceipt,
+  candidate: NonNullable<RelationshipTextReceipt['confirmed']>,
+) {
+  const conflict = { outcome: 'conflict' as const, state };
+  if (state.exclusions.some(({ receiptKey }) => receiptKey === candidate.receiptKey))
+    return conflict;
+  if (state.confirmed?.receiptKey === candidate.receiptKey) {
+    return state.confirmed.numberBinding === candidate.numberBinding &&
+      state.confirmed.occurredAt === candidate.occurredAt
+      ? { outcome: 'unchanged' as const, state }
+      : conflict;
+  }
+  // Keep capacity for a withdrawal before accepting a confirmation.
+  if (
+    state.exclusions.length >= 32 ||
+    (state.confirmed && state.confirmed.occurredAt >= candidate.occurredAt)
+  )
+    return conflict;
+  return {
+    outcome: 'changed' as const,
+    state: { ...state, confirmed: candidate, revision: state.revision + 1 },
+  };
 }
 
 /** Keep observation references opaque and recheck the current binding on every read. */
@@ -279,12 +294,14 @@ export function syntheticTextReceiptSource(input: {
 
 export type TextReceiptCommand =
   | { action: 'confirm' | 'refuse' | 'undo-refusal'; receiptId: string; token: string }
+  | { action: 'report'; revision: number; binding: string; localTime: string; timeZone: string }
   | { action: 'withdraw'; revision: number };
 
 export type TextReceiptView = {
   revision: number;
   available: boolean;
-  confirmed: { occurredAt: string; active: boolean } | null;
+  confirmed: { occurredAt: string; active: boolean; ownerReported?: true } | null;
+  report: { name: string; numbers: { number: string; binding: string }[] } | null;
   choices: {
     receiptId: string;
     source: string;
@@ -306,18 +323,57 @@ export interface TextReceiptRepository {
 
 /** C8 consumes B4's receipt through its existing canonical readback. */
 function textDirectory(contacts: readonly CadenceContact[]): TextReceiptPerson[] {
-  return contacts.map((person) => {
-    const saved = { ...person, phones: person.phones ?? [], emails: person.emails ?? [] };
-    const confirmedPhones = (person.phoneImportReceipts ?? []).flatMap(({ operationId }) => {
-      const result = contactFieldOperationReadback(saved, {
-        kind: 'phone',
-        contactId: person.id,
-        operationId,
-      });
-      return 'value' in result ? [result.value] : [];
+  return contacts.map((person) => ({
+    ...person,
+    phones: person.phones ?? [],
+    confirmedPhones: selectedPhones(person).map(({ number }) => number),
+  }));
+}
+
+function selectedPhones(person: CadenceContact) {
+  const saved = { ...person, phones: person.phones ?? [] };
+  const numbers = new Map<string, string>();
+  for (const receipt of person.phoneImportReceipts ?? []) {
+    const result = contactFieldOperationReadback(saved, {
+      kind: 'phone',
+      contactId: person.id,
+      operationId: receipt.operationId,
     });
-    return { ...saved, confirmedPhones };
-  });
+    if ('value' in result && !numbers.has(result.value)) {
+      numbers.set(result.value, hash(['owner-reported-text-number', person.id, receipt.binding]));
+    }
+  }
+  return Array.from(numbers, ([number, binding]) => ({ number, binding }));
+}
+
+function reportNumbers(person: CadenceContact, contacts: readonly CadenceContact[]) {
+  const directory = contacts.map((row) => ({ ...row, phones: row.phones ?? [] }));
+  const contact = directory.find(({ id }) => id === person.id);
+  if (!contact) return [];
+  return selectedPhones(person).filter(({ number }) => matchesNumber(contact, number, directory));
+}
+
+function ownerReportedObservation(
+  person: CadenceContact,
+  contacts: readonly CadenceContact[],
+  state: RelationshipTextReceipt,
+  now: Date,
+) {
+  const receipt = state.confirmed;
+  if (
+    !receipt?.ownerReported ||
+    !(Date.parse(receipt.occurredAt) <= +now) ||
+    state.exclusions.some(({ receiptKey }) => receiptKey === receipt.receiptKey) ||
+    !reportNumbers(person, contacts).some(({ binding }) => binding === receipt.numberBinding)
+  )
+    return null;
+
+  return {
+    sourceKind: 'message' as const,
+    sourceRef: receipt.receiptKey,
+    occurredAt: receipt.occurredAt,
+    ownerReported: true as const,
+  };
 }
 
 function currentTextReview(
@@ -340,7 +396,7 @@ function boundTextObservation(
   source: SyntheticTextReceiptSource | null,
   now: Date,
 ) {
-  if (!source || !state.confirmed) return null;
+  if (!source || !state.confirmed || state.confirmed.ownerReported) return null;
   const person = directory.find((row) => row.id === personId);
   if (
     !person ||
@@ -380,16 +436,24 @@ export function textReceiptView(
   source: SyntheticTextReceiptSource | null,
   now: Date,
 ): TextReceiptView | null {
-  if (!source && !person.relationshipTextReceipt) return null;
+  const numbers = reportNumbers(person, contacts);
+  const report = numbers.length ? { name: person.name, numbers } : null;
+  if (!report && !source && !person.relationshipTextReceipt) return null;
   const directory = source ? textDirectory(contacts) : [];
   const state = readTextReceiptState(person.relationshipTextReceipt);
   return {
     revision: state.revision,
     available: source !== null,
+    report,
     confirmed: state.confirmed
       ? {
           occurredAt: state.confirmed.occurredAt,
-          active: Boolean(boundTextObservation(person.id, ownerId, directory, state, source, now)),
+          ...(state.confirmed.ownerReported ? { ownerReported: true as const } : {}),
+          active: Boolean(
+            state.confirmed.ownerReported
+              ? ownerReportedObservation(person, contacts, state, now)
+              : boundTextObservation(person.id, ownerId, directory, state, source, now),
+          ),
         }
       : null,
     choices: source
@@ -418,9 +482,28 @@ export function decideContactTextReceipt(
   source: SyntheticTextReceiptSource | null,
   command: TextReceiptCommand,
   now: Date,
+  timeZone: string,
 ) {
   const state = readTextReceiptState(person.relationshipTextReceipt);
   if (command.action === 'withdraw') return applyTextReceiptDecision(state, command);
+  if (command.action === 'report') {
+    const conflict = { outcome: 'conflict' as const, state };
+    if (
+      command.revision !== state.revision ||
+      command.timeZone !== timeZone ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(command.localTime) ||
+      !reportNumbers(person, contacts).some(({ binding }) => binding === command.binding)
+    )
+      return conflict;
+    const occurredAt = resolveBookingLocalDateTime(command.localTime, timeZone);
+    if (!occurredAt || !(Date.parse(occurredAt) <= +now)) return conflict;
+    return confirmTextReceipt(state, {
+      receiptKey: hash(['owner-reported-text', ownerId, person.id, occurredAt]),
+      numberBinding: command.binding,
+      occurredAt,
+      ownerReported: true,
+    });
+  }
   const review = source
     ? currentTextReview(
         person.id,
@@ -441,19 +524,30 @@ export function cadenceTextReceipts(
   source: SyntheticTextReceiptSource | null,
   now: Date,
 ) {
-  const observations = new Map<string, NonNullable<ReturnType<typeof observedTextReceipt>>>();
+  const observations = new Map<
+    string,
+    NonNullable<
+      ReturnType<typeof observedTextReceipt> | ReturnType<typeof ownerReportedObservation>
+    >
+  >();
   const unavailablePersonIds = new Set<string>();
   const directory = source ? textDirectory(contacts) : [];
+  let syntheticUnavailable = false;
   for (const person of contacts) {
-    if (!person.relationshipCadence || !person.relationshipTextReceipt?.confirmed) continue;
+    if (!person.relationshipTextReceipt?.confirmed) continue;
     const state = readTextReceiptState(person.relationshipTextReceipt);
-    const observed = boundTextObservation(person.id, ownerId, directory, state, source, now);
+    const observed = state.confirmed?.ownerReported
+      ? ownerReportedObservation(person, contacts, state, now)
+      : boundTextObservation(person.id, ownerId, directory, state, source, now);
     if (observed) observations.set(person.id, observed);
-    else unavailablePersonIds.add(person.id);
+    else {
+      unavailablePersonIds.add(person.id);
+      if (!state.confirmed?.ownerReported) syntheticUnavailable = true;
+    }
   }
   const coverage = source
     ? 'observed_only'
-    : unavailablePersonIds.size
+    : syntheticUnavailable
       ? 'unavailable'
       : 'outside_permission';
   return { observations, unavailablePersonIds, coverage } as const;

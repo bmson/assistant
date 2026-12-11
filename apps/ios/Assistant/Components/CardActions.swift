@@ -151,7 +151,7 @@ extension GeneratedCardValue {
         let facts = card.facts
             .filter { !$0.sensitive }
             .map { fact in
-                let value = displayInstant(fact.value) ?? fact.value
+                let value = sourceDisplayInstant(fact.value) ?? fact.value
                 return "\(CardText.presentationLabel(fact.label)): \(value)"
             }
         return ([card.title, card.subtitle].filter { !$0.isEmpty } + facts).joined(separator: "\n")

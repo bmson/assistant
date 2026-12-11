@@ -1,6 +1,7 @@
 'use client';
 
 import type { TextReceiptCommand, TextReceiptView } from '@assistant/persistence';
+import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 
 function receiptDate(value: string, timeZone: string) {
@@ -22,8 +23,11 @@ export function ReconnectTextReceipt({
   initial: TextReceiptView;
   timeZone: string;
 }) {
+  const router = useRouter();
   const [view, setView] = useState(initial);
   const [selected, setSelected] = useState('');
+  const [binding, setBinding] = useState('');
+  const [localTime, setLocalTime] = useState('');
   const [pending, run] = useTransition();
   const [status, setStatus] = useState<{ message: string; error?: boolean } | null>(null);
   const option = view.choices.find(({ receiptId }) => receiptId === selected);
@@ -42,13 +46,17 @@ export function ReconnectTextReceipt({
           throw new Error(result.error ?? 'Reopen People to check what was saved.');
         setView(result.view as TextReceiptView);
         setSelected('');
+        setBinding('');
+        setLocalTime('');
         const message = {
           confirm: 'Text receipt confirmed.',
+          report: 'Direct text exchange saved.',
           refuse: 'Text receipt refused.',
           'undo-refusal': 'Refusal undone. Review and confirm the receipt to use it.',
           withdraw: 'Text receipt withdrawn.',
         }[command.action];
         setStatus({ message });
+        router.refresh();
       } catch (error) {
         setStatus({
           message:
@@ -62,10 +70,15 @@ export function ReconnectTextReceipt({
   const buttonClass = 'rounded border border-edge px-3 py-2 font-medium disabled:opacity-50';
   return (
     <div className="mt-4 space-y-3 border-t border-edge pt-3 text-sm">
-      <h3 className="font-medium">Text receipt</h3>
+      <h3 className="font-medium">Text contact</h3>
       {view.confirmed ? (
         <div className="space-y-2">
-          <p>Last text you confirmed · {receiptDate(view.confirmed.occurredAt, timeZone)}</p>
+          <p>
+            {view.confirmed.ownerReported
+              ? 'You reported a direct text exchange'
+              : 'Last text you confirmed'}{' '}
+            · {receiptDate(view.confirmed.occurredAt, timeZone)}
+          </p>
           {view.confirmed.active ? (
             <p className="text-muted">This receipt can be used for reconnect suggestions.</p>
           ) : (
@@ -79,9 +92,52 @@ export function ReconnectTextReceipt({
             disabled={pending}
             onClick={() => decide({ action: 'withdraw', revision: view.revision })}
           >
-            Withdraw text receipt
+            {view.confirmed.ownerReported ? 'Withdraw text exchange' : 'Withdraw text receipt'}
           </button>
         </div>
+      ) : null}
+      {view.report ? (
+        <fieldset className="space-y-2" disabled={pending}>
+          <legend className="font-medium">Record a direct text exchange</legend>
+          <p className="text-muted">
+            Confirm an exchange you had with {view.report.name}. People saves your report and the
+            date and time for reconnect suggestions.
+          </p>
+          <label className="grid gap-1">
+            Confirmed phone number
+            <select
+              className="rounded border border-edge bg-raised p-2"
+              value={binding}
+              onChange={(event) => setBinding(event.target.value)}
+            >
+              <option value="">Choose a number</option>
+              {view.report.numbers.map(({ number, binding }) => (
+                <option value={binding} key={binding}>
+                  {number}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="grid gap-1">
+            Date and time ({timeZone})
+            <input
+              className="rounded border border-edge bg-raised p-2"
+              type="datetime-local"
+              value={localTime}
+              onChange={(event) => setLocalTime(event.target.value)}
+            />
+          </label>
+          <button
+            type="button"
+            className={buttonClass}
+            disabled={!binding || !localTime}
+            onClick={() =>
+              decide({ action: 'report', revision: view.revision, binding, localTime, timeZone })
+            }
+          >
+            Confirm text exchange
+          </button>
+        </fieldset>
       ) : null}
       {!view.available ? (
         <p className="text-muted">Personal text history is unavailable.</p>

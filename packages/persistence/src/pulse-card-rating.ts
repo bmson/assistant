@@ -1,7 +1,21 @@
 import type { Records } from './records.js';
 
-export const pulseRatingKinds = ['event-lead', 'bill-due'] as const;
-export type PulseRatingKind = (typeof pulseRatingKinds)[number];
+const ratingCardCategories = {
+  'event-lead': 'event',
+  'bill-due': 'email',
+  'mail-action': 'email',
+  'practice-change': 'event',
+  'commitment-due': 'commitment',
+  'situation-change': 'commitment',
+  'thanksgiving-pack': 'commitment',
+  'trip-pack': 'commitment',
+  'calendar-unverified': 'event',
+  'calendar-cancelled': 'event',
+  'calendar-moved': 'event',
+  'calendar-declined': 'event',
+} as const;
+export const pulseRatingKinds = Object.keys(ratingCardCategories) as PulseRatingKind[];
+export type PulseRatingKind = keyof typeof ratingCardCategories;
 export type PulseCardVerdict = 'useful' | 'not_useful';
 export type PulseCardRating = Records['pulseCardRatings'];
 export type PulseCardRatingChoice = {
@@ -48,7 +62,7 @@ export function isPulseRatingCard(parts: unknown, cardId: string, kind: unknown)
   const card = matches[0].data;
   return (
     card.kind === 'proactive-alert' &&
-    card.category === (kind === 'event-lead' ? 'event' : 'email') &&
+    card.category === ratingCardCategories[kind] &&
     typeof card.title === 'string' &&
     Boolean(card.title.trim())
   );

@@ -20,6 +20,7 @@ export function postgresBriefingCostPublications(db: Db): ReadBriefingCostPublic
           .where(
             and(
               eq(conversations.agentId, agentId),
+              eq(conversations.channel, 'chat'),
               eq(tasks.agentId, agentId),
               eq(tasks.type, 'scheduled'),
               eq(messages.role, 'assistant'),
@@ -27,7 +28,7 @@ export function postgresBriefingCostPublications(db: Db): ReadBriefingCostPublic
               isNull(messages.hiddenAt),
               gte(messages.createdAt, pulseDeliveryWindowStart(asOf)),
               lt(messages.createdAt, asOf),
-              sql`${messages.parts} @> '[{"type":"data-card","data":{"kind":"briefing"}}]'::jsonb`,
+              sql`(${messages.parts} @> '[{"type":"data-card","data":{"kind":"briefing"}}]'::jsonb or ${messages.channelMessageId} like 'evening-look-ahead:combined:%')`,
             ),
           )
           .limit(briefingCostReadLimit + 1);

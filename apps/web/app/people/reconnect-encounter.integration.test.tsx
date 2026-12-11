@@ -9,6 +9,7 @@ import {
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
 import { POST as encounterPost } from '@/app/api/people/reconnect-encounter/route';
+import { POST as textPost } from '@/app/api/people/reconnect-text-receipt/route';
 import { ResponseCards } from '@/app/chat/[id]/response-card';
 import { getRelationshipCadence } from '@/lib/server';
 import { cadenceFixtureMailbox as mailbox } from '../../../../packages/tools/test-fixtures/c8-relationship-cadence.js';
@@ -210,6 +211,44 @@ for (const driver of ['postgres', 'firestore'] as const) {
             batch: buildReconnectBatch(state, current, 'fictional-occurrence'),
           },
         });
+        expect(await board()).toContain('You confirmed meeting 40 days ago');
+
+        const target = await fixture.contact(avery.id);
+        if (!target) throw new Error('Missing confirmed person');
+        expect(
+          await fixture.importField({
+            kind: 'phone',
+            contactId: avery.id,
+            operationId: randomUUID(),
+            selection: { value: '+12025550110', expectedContactRevision: target.identityRevision },
+          }),
+        ).toMatchObject({ outcome: 'saved' });
+        const review = (await repo.getPersonSettings(avery.id))?.textReceipt;
+        const selectedPhone = review?.report?.numbers[0];
+        if (!selectedPhone) throw new Error('Missing selected phone binding');
+        const text = (body: Record<string, unknown>) =>
+          textPost(
+            new Request(`${origin}/api/people/reconnect-text-receipt`, {
+              method: 'POST',
+              headers: { origin, 'content-type': 'application/json' },
+              body: JSON.stringify({ personId: avery.id, ...body }),
+            }),
+          );
+        const logged = await text({
+          action: 'report',
+          binding: selectedPhone.binding,
+          revision: review.revision,
+          localTime: '2026-02-04T16:00',
+          timeZone: 'UTC',
+        });
+        expect(logged.status).toBe(200);
+        expect(await detail()).toContain('Text exchange you reported');
+        expect(await board()).not.toContain('You confirmed meeting 40 days ago');
+        expect(
+          (await text({ action: 'withdraw', revision: (await logged.json()).view.revision }))
+            .status,
+        ).toBe(200);
+        expect(await detail()).toContain('Meeting you confirmed');
         expect(await board()).toContain('You confirmed meeting 40 days ago');
 
         await fixture.writeCalendar({

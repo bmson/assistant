@@ -8,6 +8,6 @@ The configured owner time zone is used when available, with the phone's time zon
 
 ## Acceptance
 
-Synthetic inputs cover a 06:42 estimated wake available at 06:55, at the inclusive 07:00 cutoff, and after the cutoff at 07:01. The latter can display a wake time when it arrives but misses the deadline. A sleep-window end of 07:00 without wake evidence stays unknown. The tests also cover both daylight-saving transitions and category withdrawal during a read.
+Synthetic inputs cover a 06:42 estimated wake available at 06:55, at the inclusive 07:00 cutoff, and after the cutoff at 07:01. The latter can display a wake time when it arrives but misses the deadline. A sleep-window end of 07:00 without wake evidence stays unknown. The tests also cover both daylight-saving transitions and category withdrawal during a read. The separate G2 debug preview uses this same calculation with fictional sleep and awake intervals. [Synthetic morning briefing](g2-derived-health.md#synthetic-morning-briefing)
 
 The foreground phone slice leaves the B8 board item open. Native permission behavior and background delivery require device evidence. The owner criterion of wake time known by 07:00 on 90% of opted-in days requires a separately authorized pilot, including agreed eligibility and time-zone rules. Synthetic results do not measure that rate. Server delivery remains dependent on G2.

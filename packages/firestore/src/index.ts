@@ -28,6 +28,7 @@ export {
   FirestoreCostRepository,
 } from './costs.js';
 export { firestoreDeliveryNotice } from './delivery-notice.js';
+export { firestoreDerivedHealth } from './derived-health.js';
 export { FirestoreDeviceTokenRepository } from './device-tokens.js';
 export { FirestoreDocumentCatalogRepository } from './document-catalog.js';
 export { FirestoreDocumentDeletionRepository } from './document-deletion.js';
