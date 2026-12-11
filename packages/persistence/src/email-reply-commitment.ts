@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { emailIngestReadable } from './email-ingest-readiness.js';
 import type { EmailSyncLease } from './email-sync.js';
+import { scoreEligibleMoment } from './moment-framework.js';
+import { pulseNoticeMessageId } from './pulse-deliveries.js';
 import type { Records } from './records.js';
 
 export const emailReplyCommitmentPrefix = 'email-reply:v1:';
@@ -69,6 +71,8 @@ export interface SentReplySettlement {
   binding: LinkedEmailReply;
   sentProviderId: string;
   sentMessageId: string;
+  /** Present only when the authenticated provider reply may produce a private closure notice. */
+  closureNoticeSentAt?: Date;
   expectedPrivacyGeneration: string | null;
   lease: EmailSyncLease;
 }
@@ -223,5 +227,58 @@ export function sentReplyResolution(input: SentReplySettlement, now: Date) {
     resolvedAt: now,
     snoozedUntil: null,
     updatedAt: now,
+  };
+}
+
+/** Call only at the existing authenticated settlement boundary, after rechecking both sources.
+ * Several matching obligations from one sent response share one quiet message. Each original
+ * commitment keeps its own digest receipt. No mailbox text or participant identifier enters it.
+ */
+export function settledReplyNotice(input: SentReplySettlement, now: Date, enabled: boolean) {
+  const at = input.closureNoticeSentAt?.getTime();
+  if (
+    at === undefined ||
+    !Number.isFinite(at) ||
+    at > now.getTime() ||
+    now.getTime() - at >= 86_400_000
+  )
+    return null;
+  const score = scoreEligibleMoment('commitment-closed', {
+    urgency: 1 / (1 + (now.getTime() - at) / 86_400_000),
+    confidence: 1,
+    novelty: 1,
+    preference: enabled ? 1 : 0,
+  });
+  if (!score) return null;
+  const group = createHash('sha256')
+    .update(
+      JSON.stringify([
+        input.binding.agentId,
+        input.binding.mailbox,
+        input.binding.threadId,
+        input.sentProviderId,
+        input.sentMessageId,
+      ]),
+    )
+    .digest('hex');
+  const key = `commitment-closed:${group}`;
+  const text = 'Your sent reply closed the matching tracked email work.';
+  return {
+    key,
+    receiptKey: `${key}:${input.binding.commitmentId}`,
+    messageId: pulseNoticeMessageId(input.binding.agentId, key),
+    text,
+    card: {
+      type: 'data-card',
+      data: {
+        kind: 'proactive-alert',
+        id: key,
+        category: 'commitment',
+        urgencyLabel: 'Recently closed',
+        title: 'Reply sent',
+        summary: text,
+        details: [{ label: 'Review', value: 'Recently closed commitments' }],
+      },
+    },
   };
 }
