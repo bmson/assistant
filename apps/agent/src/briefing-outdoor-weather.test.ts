@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { updateSavedPlace } from '@assistant/application/saved-places';
@@ -8,6 +8,7 @@ import { encryptStoredCredential } from '@assistant/core/mcp-secrets';
 import {
   agents,
   createDb,
+  createPostgresApplicationChatPersistence,
   createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
   createPostgresHomeWeatherRepository,
@@ -26,6 +27,7 @@ import {
 import {
   createFirestoreExecutionPersistence,
   createFirestoreSavedPlacesRepository,
+  FirestoreApplicationChatPersistence,
   FirestoreOwnerContextRepository,
   FirestoreScheduleRepository,
   readFirestoreSavedBriefing,
@@ -44,14 +46,20 @@ import {
   TOMORROW_CHECK_SCHEDULE,
   WEATHER_IMPACT_EVENING_SCHEDULE,
 } from '@assistant/persistence';
+import { type ToolContext, ToolRegistry } from '@assistant/tools';
+import { type GoogleClient, registerCalendarReadTools } from '@assistant/tools/modules/google';
 import { Firestore } from '@google-cloud/firestore';
 import { eq } from 'drizzle-orm';
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { postOwnerNoticeWithDecisionFence } from '../../../packages/core/src/chat.js';
 import { clearMapsTokenCache } from '../../../packages/core/src/maps/apple.js';
 import { runCodeJob } from '../../../packages/core/src/memory/jobs.js';
 import { runBriefing } from '../../../packages/core/src/workflow/briefing.js';
 import type { BriefingCard } from '../../../packages/core/src/workflow/briefing-card.js';
+import { stageFinalResponse } from '../../../packages/core/src/workflow/executor/finalize.js';
+import { taskState } from '../../../packages/core/src/workflow/machine.js';
+import { detectPersonalReadRequest } from '../../../packages/core/src/workflow/read-intent.js';
+import { responseCardsForFinal } from '../../../packages/core/src/workflow/response-cards.js';
 import { createSuggestion } from '../../../packages/core/src/workflow/suggestions.js';
 import {
   decodeRecord,
@@ -75,6 +83,19 @@ vi.mock('../../../packages/core/src/chat.js', async (original) => {
     ...chat,
     postOwnerNoticeWithDecisionFence: vi.fn(chat.postOwnerNoticeWithDecisionFence),
   };
+});
+
+// These cases check venue selection, permissions and privacy, not timing. The forecast path
+// has wall-clock budgets (12 s weather reads, 4 s per calendar permission check, 20 s of
+// calendar pages). Under CI load the emulator and the disposable database can exceed them,
+// turning forecasts into omissions. No case here waits for a budget to expire, so this file
+// stretches every AbortSignal timeout tenfold.
+const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+beforeEach(() => {
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => realTimeout(ms * 10));
+});
+afterEach(() => {
+  vi.mocked(AbortSignal.timeout).mockRestore();
 });
 
 const NOW = new Date('2026-11-19T15:00:00Z');
@@ -428,11 +449,103 @@ async function fixture(
   };
 }
 
+async function saveRequestedAgenda(
+  fixture: Fixture,
+  deps: ReturnType<typeof executorDeps>,
+  text: string,
+  client: GoogleClient,
+) {
+  const chat = fixture.store
+    ? new FirestoreApplicationChatPersistence(fixture.store, fixture.agentId)
+    : createPostgresApplicationChatPersistence(fixture.db);
+  const { agentId } = fixture;
+  const conversation = await chat.createConversation(agentId);
+  const admission = {
+    agentId,
+    conversationId: conversation.id,
+    clientOperationId: randomUUID(),
+    text,
+    requestHash: createHash('sha256').update(text).digest('hex'),
+    autonomous: false,
+    force: false,
+    spoken: false,
+  };
+  const turn = await chat.admitChatTurn(admission);
+  if (turn.kind !== 'admitted' || !turn.lease) throw new Error('Missing ordinary owner chat lease');
+  const window = [{ role: 'user' as const, content: text }];
+  const request = detectPersonalReadRequest(window, { now: NOW, timeZone: DISPLAY_ZONE });
+  if (!request?.timeWindow) throw new Error('Missing requested agenda time window');
+  const args = {
+    timeMin: request.timeWindow.timeMin,
+    timeMax: request.timeWindow.timeMax,
+    maxResults: 50,
+  };
+  const tool = registerCalendarReadTools(new ToolRegistry(), {
+    client,
+    ownerEmail: OWNER_EMAIL,
+    botEmail: 'assistant@example.test',
+  }).get('calendar.list_events')?.tool;
+  if (!tool) throw new Error('Missing ordinary calendar tool');
+  const result = await tool.execute(args, {
+    agentId,
+    taskId: turn.task.id,
+    trust: 'owner',
+  } as ToolContext);
+  const cards = responseCardsForFinal({
+    evidence: [
+      {
+        toolName: 'calendar.list_events',
+        status: 'succeeded',
+        fromCurrentTask: true,
+        args,
+        result,
+      },
+    ],
+    readRequest: request,
+    requestText: text,
+  });
+  const state = taskState(turn.lease);
+  state.requestTimeZone = DISPLAY_ZONE;
+  const final = await stageFinalResponse(deps, turn.lease, state, window, {
+    text: 'Here is your agenda.',
+    progress: 'Read the requested calendars.',
+    terminalStatus: 'done',
+    outcome: 'done',
+    responseCards: cards,
+  });
+  expect(final.outcome, final.detail).toBe('done');
+  const repeat = await chat.admitChatTurn(admission);
+  expect(repeat).toMatchObject({ kind: 'admitted', created: false, task: { id: turn.task.id } });
+  const page = await chat.listMessages(agentId, conversation.id);
+  const answers = page?.messages.filter(
+    (row) => row.role === 'assistant' && row.taskId === turn.task.id,
+  );
+  expect(answers).toHaveLength(1);
+  const answer = answers?.[0];
+  if (!answer) throw new Error('Missing durable agenda reply');
+  const [reopened] = (await chat.listMessagesByIds(agentId, conversation.id, [answer.id])) ?? [];
+  expect(reopened?.parts).toEqual(answer.parts);
+  const parts = reopened?.parts as Array<{ data?: BriefingCard }>;
+  return {
+    operationId: admission.clientOperationId,
+    taskId: turn.task.id,
+    messageId: answer.id,
+    conversationId: conversation.id,
+    window: request.timeWindow,
+    items: parts
+      .flatMap((part) => part.data?.sections ?? [])
+      .flatMap((section) => (section.type === 'agenda' ? section.items : [])),
+    savedParts: parts,
+  };
+}
+
 for (const driver of ['postgres', 'firestore'] as const) {
   it
     .skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)
     .each([
       'complete',
+      'deep-pages',
+      'repeated-token',
       'school-and-forecast',
       'partial',
       'removed',
@@ -461,6 +574,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
       const sourceChecks: string[] = [];
       const modelInputs: string[] = [];
       let allowed = true;
+      const extraPages = Array.from({ length: 19 }, (_, i) => `extra-${i + 1}`);
+      let agendaInput: { timeMin: string; timeMax: string } | undefined;
+      const agendaWindows: Array<{ from: string | null; until: string | null }> = [];
       let withdrawSelection: (() => Promise<void>) | undefined;
       const geocodeQueries: string[] = [];
       const forecasts: Array<{ point: string; format: string | null; timezone: string | null }> =
@@ -498,6 +614,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
         description: 'The rehearsal will be held outdoors.',
         location: FIELD,
       };
+      const atStart = { ...timed('at-start', 'Outdoor riverside walk', 0), location: HARBOR };
+      const atSplit = { ...timed('at-split', 'Outdoor night market', 36), location: PLAZA };
       const booked = {
         ...timed('protected-booking', BOOKING_TITLE, 8),
         description: `Outdoor event. Reference: ${BOOKING_REF}`,
@@ -564,8 +682,17 @@ for (const driver of ['postgres', 'firestore'] as const) {
             return Response.json({
               items: [{ ...timed('denied', DENIED, 12), location: RAW_ADDRESS }],
             });
-          expect(url.searchParams.get('timeMin')).toBe(NOW.toISOString());
-          expect(url.searchParams.get('timeMax')).toBe('2026-11-22T15:00:00.000Z');
+          const requested = {
+            from: url.searchParams.get('timeMin'),
+            until: url.searchParams.get('timeMax'),
+          };
+          if (agendaInput) agendaWindows.push(requested);
+          expect(requested.from).toBe(NOW.toISOString());
+          expect(requested.until).toBe(
+            agendaInput && agendaInput.timeMax < '2026-11-22T15:00:00.000Z'
+              ? agendaInput.timeMax
+              : '2026-11-22T15:00:00.000Z',
+          );
           expect(url.searchParams.get('fields')).toContain('location');
           if (scenario === 'permission-in-page') allowed = false;
           if (scenario === 'protected-booking') return Response.json({ items: [booked] });
@@ -582,20 +709,63 @@ for (const driver of ['postgres', 'firestore'] as const) {
           if (page === 'first')
             return Response.json({
               items: [
+                ...(scenario === 'deep-pages' ? [atStart] : []),
                 early,
-                ...Array.from({ length: 49 }, (_, index) =>
-                  timed(`routine-${index}`, `Late routine ${index}`, 37 + index / 4),
+                ...Array.from({ length: scenario === 'deep-pages' ? 48 : 49 }, (_, index) =>
+                  timed(
+                    `routine-${index}`,
+                    `Late routine ${index}`,
+                    scenario === 'deep-pages' ? 5 + index / 4 : 37 + index / 4,
+                  ),
                 ),
               ],
               nextPageToken: 'second',
             });
           if (page === 'second')
-            return Response.json({ items: [late, secondLate], nextPageToken: 'third' });
+            return Response.json({
+              items: [...(scenario === 'deep-pages' ? [atSplit] : []), late, secondLate],
+              nextPageToken:
+                scenario === 'deep-pages'
+                  ? extraPages[0]
+                  : scenario === 'repeated-token'
+                    ? 'second'
+                    : 'third',
+            });
+          if (scenario === 'deep-pages' && extraPages.includes(page)) {
+            return Response.json({
+              items: Array.from({ length: 50 }, (_, index) =>
+                timed(
+                  `${page}-${index}`,
+                  'Routine appointment',
+                  52.3 + extraPages.indexOf(page) / 40 + index / 4000,
+                ),
+              ),
+              nextPageToken: extraPages[extraPages.indexOf(page) + 1] ?? 'third',
+            });
+          }
           expect(page).toBe('third');
           if (scenario === 'partial') throw new Error('Synthetic late provider page unavailable');
           return Response.json({
             items: [
-              { ...timed('private', DENIED, 53), location: RAW_ADDRESS, visibility: 'private' },
+              {
+                ...timed('private', DENIED, 53),
+                location: RAW_ADDRESS,
+                visibility: 'private',
+                iCalUID: 'private-copy',
+              },
+              ...(scenario === 'deep-pages'
+                ? [
+                    {
+                      ...timed('private-copy', 'Outdoor class masked copy', 53),
+                      location: HARBOR,
+                      iCalUID: 'private-copy',
+                    },
+                    {
+                      ...timed('before-start', 'Outdoor walk already started', -0.1),
+                      location: HARBOR,
+                    },
+                  ]
+                : []),
               timed('missing-place', '[outdoor] Sketching meetup', 53),
               {
                 ...timed('unnamed-address', 'Outdoor practice', 54),
@@ -678,6 +848,18 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const [timezone, instant, temperature, weatherCode] = sample;
         if (scenario === 'permission-in-forecast') allowed = false;
         if (point === '52.5,13.4' && scenario === 'removed') await removeConfirmedVenue();
+        if (scenario === 'deep-pages' && (point === '21.3,-157.8' || point === '52.5,13.4')) {
+          const start = point === '21.3,-157.8';
+          return Response.json({
+            timezone,
+            hourly_units: { temperature_2m: '°C' },
+            hourly: {
+              time: [(+NOW + (start ? 0 : 36) * HOUR) / 1000, Date.parse(String(instant)) / 1000],
+              temperature_2m: [start ? 10 : 7, temperature],
+              weather_code: [0, weatherCode],
+            },
+          });
+        }
         return Response.json({
           timezone,
           hourly_units: { temperature_2m: '°C' },
@@ -881,7 +1063,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const lookAhead = card?.sections.find(
           (section) => section.title === 'Outdoor look-ahead · 36–72 hours',
         );
-        const full = scenario === 'complete' || scenario === 'partial' || Boolean(schoolSourceId);
+        const full =
+          ['complete', 'deep-pages', 'repeated-token', 'partial'].includes(scenario) ||
+          Boolean(schoolSourceId);
         const denied = scenario === 'default-off' || scenario === 'different-owner';
         const geography =
           scenario === 'selection-in-geocode' ||
@@ -902,7 +1086,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(publication.mock.calls).toHaveLength(retries ? 2 : 1);
         expect(outdoorDetails).toEqual(
           (full
-            ? ['first', 'second', 'third']
+            ? [
+                'first',
+                'second',
+                ...(scenario === 'deep-pages' ? extraPages : []),
+                ...(scenario === 'repeated-token' ? [] : ['third']),
+              ]
             : denied || scenario === 'selection-before-detail'
               ? []
               : ['first']
@@ -1009,7 +1198,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           if (denied || scenario === 'protected-booking') expect(lookAhead).toBeUndefined();
           else expect(saved?.text).toContain('Outdoor calendar coverage is incomplete');
         }
-        if (scenario === 'complete') {
+        if (scenario === 'complete' || scenario === 'deep-pages') {
           for (const [title, note] of [
             ['[outdoor] Sketching meetup', 'Event location unconfirmed'],
             ['Outdoor practice', 'Event location unconfirmed'],
@@ -1026,7 +1215,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             );
           }
           expect(saved?.text).not.toContain('Outdoor calendar coverage is incomplete');
-        } else if (scenario === 'partial') {
+        } else if (scenario === 'partial' || scenario === 'repeated-token') {
           expect(saved?.text).toContain('Outdoor calendar coverage is incomplete');
           expect(saved?.text).not.toContain('Outdoor exhibition');
         }
@@ -1049,6 +1238,183 @@ for (const driver of ['postgres', 'firestore'] as const) {
           expect(saved?.text).toContain(SCHOOL_LINK);
           expect(saved?.text).not.toContain('November 26');
           expect(saved?.text).not.toContain('School arts newsletter');
+        }
+        if (
+          [
+            'complete',
+            'deep-pages',
+            'partial',
+            'protected-booking',
+            'default-off',
+            'removed',
+          ].includes(scenario)
+        ) {
+          vi.useFakeTimers({ toFake: ['Date'] });
+          vi.setSystemTime(NOW);
+          const agendaRows = [
+            early,
+            late,
+            secondLate,
+            { ...timed('last-inside', 'Outdoor walk before cutoff', 71.75), location: FIELD },
+            timed('missing-place', '[outdoor] Sketching meetup', 53),
+            { ...timed('same-title', EARLY, 4.5), location: HARBOR },
+            { ...timed('at-cutoff', 'Outdoor walk at cutoff', 72), location: FIELD },
+            booked,
+          ];
+          const agendaClient = {
+            ...client,
+            async api(input: string) {
+              if (input.includes('calendarList'))
+                return {
+                  items: [
+                    {
+                      id: OWNER_SOURCE,
+                      summary: 'Synthetic owner',
+                      timeZone: DISPLAY_ZONE,
+                      accessRole: 'owner',
+                    },
+                  ],
+                };
+              const url = new URL(input);
+              expect(decodeURIComponent(url.pathname.split('/').at(-2) ?? '')).toBe(OWNER_SOURCE);
+              const timeMin = url.searchParams.get('timeMin') ?? '';
+              const timeMax = url.searchParams.get('timeMax') ?? '';
+              agendaInput = { timeMin, timeMax };
+              if (scenario === 'deep-pages') {
+                return {
+                  items: [
+                    early,
+                    ...Array.from({ length: 49 }, (_, i) =>
+                      timed(`routine-${i}`, `Late routine ${i}`, 5 + i / 4),
+                    ),
+                  ],
+                  nextPageToken: 'second',
+                };
+              }
+              return {
+                items: agendaRows.filter(
+                  (row) => row.start.dateTime < timeMax && row.end.dateTime > timeMin,
+                ),
+              };
+            },
+          } as unknown as GoogleClient;
+          const before = counts();
+          const prompt =
+            scenario === 'deep-pages'
+              ? 'Show my calendar for the next 72 hours.'
+              : 'Show my calendar this week.';
+          const answer = await saveRequestedAgenda(state, syntheticDeps, prompt, agendaClient);
+          const note = (id: string) =>
+            answer.items.find((item) =>
+              (item as { sourceVariants?: Array<{ eventId?: string }> }).sourceVariants?.some(
+                (source) => source.eventId === id,
+              ),
+            )?.note;
+          const output = process.env.ASSISTANT_B6_EVIDENCE_DIR;
+          if (output)
+            await writeFile(
+              join(output, `${driver}-chat-${scenario}.json`),
+              JSON.stringify({ answer, before, after: counts(), agendaWindows }, null, 2),
+            );
+          expect(note('same-title') ?? '').not.toMatch(/Forecast at/);
+          expect(note('at-cutoff') ?? '').not.toMatch(/Forecast at/);
+          if (scenario === 'deep-pages') {
+            expect(note('early')).toContain(EARLY_FORECAST);
+            expect(note('last-inside')).toBeUndefined();
+            const supplement = answer.savedParts
+              .flatMap((part) => part.data?.sections ?? [])
+              .find((section) => section.title === 'Outdoor events from remaining calendar pages');
+            const text = JSON.stringify(supplement);
+            for (const marker of [
+              LATE_FORECAST,
+              SECOND_LATE_FORECAST,
+              'mostly clear · 19 °C',
+              '5:00 AM HST · clear · 10 °C',
+              '4:00 AM GMT+1 · clear · 7 °C',
+            ]) {
+              expect(text).toContain(marker);
+              expect(saved?.text).toContain(marker);
+            }
+            for (const marker of [
+              'Outdoor walk at cutoff',
+              'Outdoor walk already started',
+              'Outdoor class masked copy',
+              DENIED,
+              RAW_ADDRESS,
+            ]) {
+              expect(text).not.toContain(marker);
+              expect(saved?.text).not.toContain(marker);
+            }
+            expect(text).not.toContain(EARLY);
+            expect(
+              answer.savedParts.some(
+                (part) => (part.data as { complete?: boolean } | undefined)?.complete === false,
+              ),
+            ).toBe(true);
+          } else if (scenario === 'complete' || scenario === 'partial') {
+            expect(note('early')).toContain(EARLY_FORECAST);
+            expect(note('late')).toContain(LATE_FORECAST);
+            expect(note('second-late')).toContain(SECOND_LATE_FORECAST);
+            if (scenario === 'complete') {
+              expect(note('last-inside')).toContain('mostly clear · 19 °C');
+              expect(note('missing-place')).toContain('Event location unconfirmed');
+            } else {
+              expect(note('last-inside') ?? '').not.toContain('Forecast at');
+              expect(JSON.stringify(answer.savedParts)).toContain(
+                'Outdoor calendar coverage is incomplete',
+              );
+            }
+          } else if (scenario === 'removed') {
+            expect(note('late')).toContain('Event location unconfirmed');
+            expect(note('late')).not.toContain(LATE_FORECAST);
+          } else {
+            expect(JSON.stringify(answer.savedParts)).not.toContain('Forecast at');
+            expect(geocodeQueries.length).toBe(before[4]);
+          }
+          if (scenario === 'complete') {
+            const narrower = await saveRequestedAgenda(
+              state,
+              syntheticDeps,
+              'What does my calendar look like today?',
+              agendaClient,
+            );
+            expect(JSON.stringify(narrower.items)).toContain(EARLY_FORECAST);
+            expect(JSON.stringify(narrower.items)).not.toContain(LATE_FORECAST);
+            expect(agendaWindows.at(-1)).toEqual({
+              from: NOW.toISOString(),
+              until: '2026-11-20T08:00:00.000Z',
+            });
+            await withdrawSelection?.();
+            const beforeWithdrawalRead = counts();
+            const withdrawn = await saveRequestedAgenda(
+              state,
+              syntheticDeps,
+              'Show my calendar for the next 72 hours.',
+              agendaClient,
+            );
+            expect(withdrawn.window).toMatchObject({
+              timeMin: NOW.toISOString(),
+              timeMax: new Date(+NOW + 72 * HOUR).toISOString(),
+            });
+            expect(JSON.stringify(withdrawn.items)).not.toContain('Forecast at');
+            expect(counts()).toEqual(beforeWithdrawalRead);
+            if (output)
+              await writeFile(
+                join(output, `${driver}-chat-window-and-withdrawal.json`),
+                JSON.stringify(
+                  {
+                    narrower,
+                    withdrawn,
+                    agendaWindows,
+                    before: beforeWithdrawalRead,
+                    after: counts(),
+                  },
+                  null,
+                  2,
+                ),
+              );
+          }
+          vi.useRealTimers();
         }
         const output = process.env.ASSISTANT_B6_EVIDENCE_DIR;
         if (output)

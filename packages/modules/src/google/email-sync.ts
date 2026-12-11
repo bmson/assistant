@@ -1565,7 +1565,23 @@ export async function processForwardedIngest(
       // and the daily cap govern whether the phone buzzes for it.
       const sender = parseSenderName(gmailHeader(msg.payload, 'From')) ?? from;
       alerted = await deps
-        .notifyOwner({ text: importantEmailNotice(sender, subject, score), urgency: 'ambient' })
+        .notifyOwner({
+          text: importantEmailNotice(sender, subject, score),
+          urgency: 'ambient',
+          ...(!securityObservation &&
+          record.admittedSourceKind === 'message' &&
+          record.admittedSourceId
+            ? {
+                conversationId,
+                savedMessageTarget: {
+                  kind: 'forwarded-mail',
+                  agentId,
+                  conversationId,
+                  messageId: record.admittedSourceId,
+                },
+              }
+            : {}),
+        })
         .then(() => {
           if (!securityClaimed) recordArrivalAlert(from);
           return true;

@@ -3,10 +3,10 @@
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
     "packages/config/src/index.ts": "253350cecfff50f3ace1f485f31bfec77c2f38bb172b5ed28b0e794f69ce509b",
-    "apps/agent/src/deps.ts": "ee340612a0cb71085ada4ece49ab88b4b1f4e06613662b6e22db1bc7276117e4",
+    "apps/agent/src/deps.ts": "6897acbd767c8131160e44c78359155b88d1537b6ee22636a2a6d89c6c8dd954",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "750ce3107188805ce39e503b00d923765e7b45fd8b0787417d628ba5a8d68ef3",
-    "apps/web/proxy.ts": "6319ac0f75a32948e5c21f8081669c9cf8ca0bdf3c473d65fdf23f3a18443fd3",
+    "apps/web/lib/server.ts": "5016c54b048a91741c2c8f77c7574bb7f9c0ebe40bb2e591c02f9ef25e5d5d38",
+    "apps/web/proxy.ts": "7274a1ee2ca4939482362314967ad6af71751c22f6c7ccd1609d7de5fee336d5",
     "packages/db/drizzle/meta/_journal.json": "89d02000bec1d8b1e15ca9bd16748af2291f2af90ef5820d63bce1d374aff434",
     "infra/gcp/release-contracts.json": "5726030513595468bda31652a04bcdfc6af46427eda1e29b2ba7fb29db1539d5"
   },
@@ -75,7 +75,7 @@
     }
   },
   "agentWebSchemaCompatible": true,
-  "webApiRouteCount": 144,
+  "webApiRouteCount": 145,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {
       "methods": ["GET"],
@@ -199,7 +199,7 @@
     },
     "apps/web/app/api/mobile/v1/cards/route.ts": {
       "methods": ["GET"],
-      "sha256": "e4bf887053d1cff239686b863ff3b53116975d5bb54eae34f7ee1392aec72e35"
+      "sha256": "d11eb4c264fd80b6e469fd0614e17269c5e2e3fd0c62439c15365a6aef82e1f4"
     },
     "apps/web/app/api/mobile/v1/chat/cancel/route.ts": {
       "methods": ["POST"],
@@ -207,7 +207,7 @@
     },
     "apps/web/app/api/mobile/v1/chat/commitment-card/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "3637da809fc99e74d33bc62566a3b5c218fa2c768c5bf6eb24ceb655f53e3b5c"
+      "sha256": "3446203b6aaac0921474d32e197d10b84225b15f3c64ac13d0c184e9b3789c13"
     },
     "apps/web/app/api/mobile/v1/chat/delivery-notice/route.ts": {
       "methods": ["GET", "POST"],
@@ -232,6 +232,10 @@
     "apps/web/app/api/mobile/v1/chat/route.ts": {
       "methods": ["POST"],
       "sha256": "2e63385791b19c9a5e317acabfad573a5f07b52cc0c6dfa65d4f46c8b508a1e6"
+    },
+    "apps/web/app/api/mobile/v1/chat/security-card/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "ed6ee8cad8d6f0d09ad1b3d53ca5adcaf04ee22bf4ff0254c938590ec7ee8995"
     },
     "apps/web/app/api/mobile/v1/chat/status/route.ts": {
       "methods": ["GET"],
@@ -295,7 +299,7 @@
     },
     "apps/web/app/api/mobile/v1/email-obligations/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "e72c251a774fa06a5d74df9ca299c860b850f6efa74f3b59a9466f263b6cc8c4"
+      "sha256": "0434368c0fa625c2fc817d7519998cc8e063b4b58f38d82ccfa5409b6a09eb2f"
     },
     "apps/web/app/api/mobile/v1/goals/[id]/route.ts": {
       "methods": ["GET", "PATCH", "POST"],

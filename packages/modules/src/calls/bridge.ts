@@ -49,6 +49,7 @@ export interface BridgeDeps extends FinishDeps {
     deliveryKey?: string;
     text: string;
     taskId?: string;
+    callCheckinTarget?: { agentId: string; callId: string; checkinId: string; revision: number };
   }): Promise<NotificationDeliveryResult | undefined>;
   /** Where the owner answers a check-in, e.g. https://…/calls/<id>. */
   callUrl(callId: string): string;
@@ -497,6 +498,16 @@ export function handleMediaStream(socket: MediaSocket, deps: BridgeDeps): void {
             const receipt = await deps.notifyOwner({
               deliveryKey: notificationDeliveryKey('call-checkin', session.id, checkin.id),
               taskId: session.taskId,
+              ...(checkin.revision !== undefined
+                ? {
+                    callCheckinTarget: {
+                      agentId: session.agentId,
+                      callId: session.id,
+                      checkinId: checkin.id,
+                      revision: checkin.revision,
+                    },
+                  }
+                : {}),
               text: `On the phone with ${who}: "${persistedQuestion}" Answer here: ${deps.callUrl(session.id)}`,
             });
             delivered = hasEffectiveNotificationDelivery(receipt);

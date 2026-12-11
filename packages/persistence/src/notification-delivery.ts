@@ -31,7 +31,16 @@ export interface PulseCommitmentNotificationTarget {
   expectedUpdatedAt?: string;
 }
 
-export type SavedNotificationMessageKind = 'briefing' | 'reminder' | 'topic-watch' | 'pulse-review';
+export type SavedNotificationMessageKind =
+  | 'briefing'
+  | 'reminder'
+  | 'topic-watch'
+  | 'pulse-review'
+  | 'mission-report'
+  | 'application-notice'
+  | 'answer-ready'
+  | 'graph-curiosity'
+  | 'forwarded-mail';
 
 export function isSavedNotificationMessageKind(
   value: unknown,
@@ -40,7 +49,12 @@ export function isSavedNotificationMessageKind(
     value === 'briefing' ||
     value === 'reminder' ||
     value === 'topic-watch' ||
-    value === 'pulse-review'
+    value === 'pulse-review' ||
+    value === 'mission-report' ||
+    value === 'application-notice' ||
+    value === 'answer-ready' ||
+    value === 'graph-curiosity' ||
+    value === 'forwarded-mail'
   );
 }
 
@@ -54,7 +68,7 @@ export function isPulseReviewNotificationCard(card: {
   switch (card.category) {
     case 'event':
       // Practice changes use the originating mail key, but are event cards.
-      return /^(event-lead|calendar-(unverified|cancelled|moved|declined)|mail-action):.+/.test(
+      return /^(event-lead|calendar-(unverified|cancelled|moved|declined)|mail-action|leave-by):.+/.test(
         card.id,
       );
     case 'email':
@@ -80,6 +94,20 @@ export function isSavedNotificationMessageId(
 ): boolean {
   const id = kind === 'briefing' ? value.replace(/^briefing:/i, '') : value;
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+}
+
+export interface SavedNoticeLookup {
+  agentId: string;
+  conversationId: string;
+  channelMessageId: string;
+  text: string;
+}
+
+/** The native transcript must be able to render the saved notice itself. */
+export function matchesSavedNoticeText(parts: unknown, text: string): boolean {
+  if (!text.trim() || !Array.isArray(parts) || parts.length !== 1) return false;
+  const [part] = parts as Array<{ type?: unknown; text?: unknown } | null>;
+  return part?.type === 'text' && part.text === text;
 }
 
 /** A freshly published briefing card whose initial action version is zero. */

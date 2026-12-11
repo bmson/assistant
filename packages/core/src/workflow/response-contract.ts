@@ -64,6 +64,7 @@ import {
 } from './memory-read-answer.js';
 import { guardMutationReply } from './mutation-receipt.js';
 import { occasionCorrectionReply } from './occasion-correction.js';
+import { ownerWorkReply } from './owner-work.js';
 import { personCalendarResponse } from './person-calendar.js';
 import { matchesHistoricalMemorySearch, type PersonalReadRequest } from './read-intent.js';
 import { effectiveReminders } from './reminder-state.js';
@@ -5308,6 +5309,7 @@ export function enforceResponseContract(
   const watchCancellation = namedWatchCancellationReply(opts?.admittedMutationText ?? '', evidence);
   if (watchCancellation) return watchCancellation;
   const occasionCorrection =
+    ownerWorkReply(opts?.admittedMutationText ?? '', evidence) ??
     contactAliasReply(opts?.admittedMutationText ?? '', evidence) ??
     memoryForgetReply(opts?.admittedMutationText ?? '', evidence) ??
     occasionCorrectionReply(opts?.admittedMutationText ?? '', evidence);

@@ -1,5 +1,6 @@
 import {
   type AgentRow,
+  createPostgresMessageRepository,
   createPostgresMissionRepository,
   type Db,
   type TaskRow,
@@ -9,6 +10,7 @@ import {
   type ExecutionPersistence,
   type MissionReport,
   notificationDeliveryKey,
+  notificationLeg,
   type TaskRepository,
 } from '@assistant/persistence';
 import { eq } from 'drizzle-orm';
@@ -669,6 +671,7 @@ export async function repairMissionReports(
 ): Promise<number> {
   if (!scopedAgentId) throw new Error('Mission report repair requires an installation agent id');
   const reports = deps.persistence?.missions ?? createPostgresMissionRepository(deps.db);
+  const messages = deps.persistence?.messages ?? createPostgresMessageRepository(deps.db);
   const ids = await reports.dueReports(scopedAgentId, limit);
   let repaired = 0;
   for (const id of ids) {
@@ -699,7 +702,7 @@ export async function repairMissionReports(
     if (report.chatStatus === 'pending' || report.chatStatus === 'failed') {
       if (conversationId) {
         try {
-          await persistMessage(deps.persistence?.messages ?? deps.db, {
+          await persistMessage(messages, {
             conversationId,
             taskId: report.missionId,
             channelMessageId: report.id,
@@ -776,12 +779,29 @@ export async function repairMissionReports(
         });
       } else {
         try {
-          const receipt = await deps.notifyOwner({
-            deliveryKey: notificationDeliveryKey('mission-report', report.id),
-            taskId: report.missionId,
-            conversationId,
-            text: report.text,
-          });
+          const messageId = conversationId
+            ? await messages.readVisibleNoticeId?.({
+                agentId: report.agentId,
+                conversationId,
+                channelMessageId: report.id,
+                text: report.text,
+              })
+            : null;
+          const receipt =
+            messageId && conversationId
+              ? await deps.notifyOwner({
+                  deliveryKey: notificationDeliveryKey('mission-report', report.id),
+                  taskId: report.missionId,
+                  conversationId,
+                  savedMessageTarget: {
+                    kind: 'mission-report',
+                    agentId: report.agentId,
+                    conversationId,
+                    messageId,
+                  },
+                  text: report.text,
+                })
+              : notificationLeg('push', retry ? 'failed' : 'skipped', 'saved-message-unavailable');
           const statuses = receipt?.legs.map((leg) => leg.status) ?? [];
           const status = statuses.includes('delivered')
             ? 'delivered'

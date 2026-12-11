@@ -120,6 +120,8 @@ const PORTABLE_TOOLS = [
   'sms.send',
   'sports.scores',
   'task.schedule',
+  'tasks.cancel_work',
+  'tasks.work_status',
   'tools.read_result',
   'watch.cancel',
   'watch.create',

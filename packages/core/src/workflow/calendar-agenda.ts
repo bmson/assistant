@@ -1159,6 +1159,22 @@ export function calendarAgendaCards(input: {
     return [];
   const usable = rows.filter(successful);
   const complete = coverageComplete(rows);
+  // Only an unfinished, unfiltered list proves which calendars the ordinary
+  // agenda actually read. Search results must never gain unrelated events.
+  const last = usable.at(-1);
+  const lastResult = record(last?.result);
+  const lastArgs = record(last?.args);
+  const remainingCalendarIds =
+    !complete &&
+    input.request?.firstToolName === 'calendar.list_events' &&
+    !input.request.queryTerms.length &&
+    rows.every((row) => row.toolName === 'calendar.list_events') &&
+    input.request.timeWindow &&
+    lastArgs.timeMin === input.request.timeWindow.timeMin &&
+    lastArgs.timeMax === input.request.timeWindow.timeMax &&
+    (text(lastResult.nextPageToken) || lastResult.paginationUnavailable === true)
+      ? list(lastResult.calendarsSearchedIds).map(text).filter(Boolean)
+      : [];
   const names = [
     ...new Set(
       usable.flatMap((row) => list(record(row.result).calendarsSearched).map(text)).filter(Boolean),
@@ -1545,6 +1561,15 @@ export function calendarAgendaCards(input: {
           .digest('hex')
           .slice(0, 24)}`,
         presentation: 'calendar-agenda',
+        ...(index === 0 && window
+          ? {
+              outdoorForecastRead: {
+                timeMin: window.timeMin,
+                timeMax: window.timeMax,
+                remainingCalendarIds,
+              },
+            }
+          : {}),
         title: 'Agenda',
         date: dateLabel(day, zone),
         ...(zone ? { timeZone: zone } : {}),
