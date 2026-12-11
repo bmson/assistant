@@ -11,6 +11,12 @@ Agenda and briefing cards carry an encrypted reference to the requested time win
 
 An evening briefing with another verified finding can include a private link to compare tomorrow’s coverage when the owner has selected a Work free/busy source and the participant has explicitly chosen a calendar they own and enabled busy-times-only caregiver coverage in their own Settings. The link also binds the owner’s Calendar connection and selection revision. Opening it in the signed-in web view checks ownership and reads busy times from the selected Work calendars and the exact shared calendar. It displays only overlapping intervals and asks the owner to confirm coverage. The stored evening briefing contains no shared times or event titles. Earlier comparison links expire when this permission model takes effect. Changing either selection or stopping caregiver coverage invalidates saved links immediately. Stopping caregiver coverage leaves the ordinary briefing permission in place.
 
+## Confirmed care times
+
+The participant can separately share a bounded window of personally confirmed care times for the named owner's school and care planning. This source is Off by default. It comes from the participant's explicit entries and confirmation in Settings. Calendar busy times, free calendar time, existing briefing grants, and Mail labels do not establish confirmed care.
+
+A complete window with no confirmed slots is valid. Requests outside the selected window, expired or withdrawn grants, and mismatched accounts yield no evidence. The internal reader clips confirmed slots to the requested window. It returns only positive intervals and a private revision fence. Before writing a dependent result, the care-plan publisher checks the fence in the same transaction. Briefing and notification projections carry only the resulting coverage.
+
 In the protected local profile, general Calendar readers restrict Google reads to proven ownership and omit phone snapshots without authoritative provenance. B2 and C6 still use their own classifications and source checks. The D3 handoff storage and consent rules inherited from C6 remain separate from G4.
 
 ## Storage and validation

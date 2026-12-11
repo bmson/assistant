@@ -61,6 +61,7 @@ export { FirestoreGraphRecallRepository } from './graph-recall.js';
 export { FirestoreHistoryRecallRepository } from './history-recall.js';
 export {
   createFirestoreHouseholdCalendarConsentRepository,
+  firestoreConfirmedCareCurrent,
   prepareRestoredHouseholdCalendarConsent,
 } from './household-calendar-consent.js';
 export { createFirestoreHouseholdHandoffRepository } from './household-handoffs.js';
