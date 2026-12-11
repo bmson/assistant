@@ -32,7 +32,7 @@ export const confirmedCareSelection = z
         Date.parse(start) >= Date.parse(window.timeMin) &&
         Date.parse(end) <= Date.parse(window.timeMax) &&
         Date.parse(start) < Date.parse(end) &&
-        (!index || Date.parse(intervals[index - 1].end) <= Date.parse(start)),
+        (index === 0 || Date.parse(intervals[index - 1]?.end ?? '') <= Date.parse(start)),
     ),
   );
 
