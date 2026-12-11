@@ -11,6 +11,7 @@ const accountEmail = 'owner@example.test';
 
 function selectedCalendar() {
   const saved = {
+    ownerId: 'synthetic-owner',
     connection: {
       id: 'synthetic-connection',
       status: 'connected',
