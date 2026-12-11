@@ -3,11 +3,11 @@ import {
   canConfirmHouseholdRole,
   confirmedCareIsCurrent,
   plannedCaregiverSelection,
-  selectedCaregiverSourceCurrent,
   profileContactIdentityRevision,
   type SchoolPickupAuthority,
   type SchoolRhythmFence,
   schoolRhythmKey,
+  selectedCaregiverSourceCurrent,
   type WeeklyCarePlanFence,
   type WeeklyCarePlanRepository,
   weeklyCarePlanKey,
@@ -96,8 +96,18 @@ async function readLockedCaregiverConsent(db: Db, ownerId: string) {
   return row?.state;
 }
 
-export async function postgresCaregiverCoverageCurrent(db: Db, ownerId: string, expected: ConfirmedCareFence, at: Date) {
-  return confirmedCareIsCurrent(await readLockedCaregiverConsent(db, ownerId), ownerId, expected, at);
+export async function postgresCaregiverCoverageCurrent(
+  db: Db,
+  ownerId: string,
+  expected: ConfirmedCareFence,
+  at: Date,
+) {
+  return confirmedCareIsCurrent(
+    await readLockedCaregiverConsent(db, ownerId),
+    ownerId,
+    expected,
+    at,
+  );
 }
 
 export function createPostgresWeeklyCarePlanRepository(db: Db): WeeklyCarePlanRepository {
@@ -131,7 +141,14 @@ export function createPostgresWeeklyCarePlanRepository(db: Db): WeeklyCarePlanRe
         if (record.days !== null && !(await postgresSchoolCareCurrent(tx as unknown as Db, record)))
           return false;
         const caregiver = plannedCaregiverSelection(record.days);
-        if (caregiver && !selectedCaregiverSourceCurrent(await readLockedCaregiverConsent(tx as unknown as Db, record.ownerId), caregiver, new Date()))
+        if (
+          caregiver &&
+          !selectedCaregiverSourceCurrent(
+            await readLockedCaregiverConsent(tx as unknown as Db, record.ownerId),
+            caregiver,
+            new Date(),
+          )
+        )
           return false;
         const rows =
           expected === null

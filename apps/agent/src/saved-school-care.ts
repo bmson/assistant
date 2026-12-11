@@ -165,7 +165,9 @@ export function savedSchoolCareSources(
     async readGrants({ ownerId }) {
       const [base, caregiver] = await Promise.all([
         connections.get(ownerId),
-        caregiverConsent?.(ownerId).then((service) => service?.confirmedCareSource()).catch(() => null),
+        caregiverConsent?.(ownerId)
+          .then((service) => service?.confirmedCareSource())
+          .catch(() => null),
       ]);
       if (base?.ownerId !== ownerId || base.connection?.status !== 'connected') return null;
       const schools = base.household?.choices.filter(({ purpose }) => purpose === 'school') ?? [];
@@ -303,7 +305,11 @@ export function savedSchoolCareSources(
     async readPlannedCaregiver(request, expected, window) {
       const service = await caregiverConsent?.(request.ownerId);
       const source = await service?.confirmedCareSource();
-      if (!source || source.fence.revision !== expected.revision || source.fence.sourceId !== expected.sourceId)
+      if (
+        !source ||
+        source.fence.revision !== expected.revision ||
+        source.fence.sourceId !== expected.sourceId
+      )
         return null;
       const care = await service?.readConfirmedCare(source.reference, {
         timeMin: window.start,
