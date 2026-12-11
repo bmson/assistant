@@ -366,33 +366,21 @@ final class MobileControlsUITests: XCTestCase {
                         geometry.lifetime = .keepAlways
                         add(geometry)
                     } else {
-                        let details = surface.buttons.matching(NSPredicate(format: "label == %@", "Details")).firstMatch
+                        // Owner refinement (apps/ios/docs/figma-design-contract.md):
+                        // conversation card details are shown inline rather than
+                        // in a redundant Details dropdown.
                         let facts = surface.staticTexts.matching(NSPredicate(format: "label == %@", sourceFact))
                         let summaries = surface.staticTexts.matching(NSPredicate(format: "label == %@", actionSummary))
-                        try require(details.waitForExistence(timeout: waitBudget()), "Details missing: \(key)", app)
-                        try require(facts.count == 0 && summaries.count == 0, "Details must begin collapsed: \(key)", app)
-                        try revealTogether([details], surface: surface, app: app)
-                        let detailFrame = details.frame
-                        let detailHittable = details.isHittable
-                        try require(meetsMinimumTargetHeight(detailFrame) && detailHittable,
-                                    "44pt Details \(key): \(targetMeasurement(details, frame: detailFrame, hittable: detailHittable))", app)
-                        details.tap()
+                        let details = surface.buttons.matching(NSPredicate(format: "label == %@", "Details"))
                         try require(facts.firstMatch.waitForExistence(timeout: waitBudget()) && facts.count == 1 && summaries.count == 1,
-                                    "Expansion must show exact fact and summary once: \(key)", app)
+                                    "Inline details must show the exact fact and summary once: \(key)", app)
+                        try require(details.count == 0, "Details must not hide behind a dropdown: \(key)", app)
                         if textSize == "default" {
                             try revealTogether([facts.firstMatch, summaries.firstMatch], surface: surface, app: app)
                         } else {
                             try revealTogether([facts.firstMatch], surface: surface, app: app, fullyVisible: false)
                         }
-                        try capture(app, key + "-expanded-source")
-                        try revealTogether([details], surface: surface, app: app)
-                        details.tap()
-                        let collapsed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                            facts.count == 0 && summaries.count == 0
-                        }, object: nil)
-                        try require(XCTWaiter.wait(for: [collapsed], timeout: waitBudget()) == .completed,
-                                    "Second tap must collapse exact source facts: \(key)", app)
-                        try capture(app, key + "-collapsed-source")
+                        try capture(app, key + "-inline-source")
                     }
                     try assertTransport(app)
                 }
