@@ -11,7 +11,12 @@ import {
   ownerNoticeObservationFence,
   weeklyReviewWindow,
 } from '@assistant/core';
-import type { CareCoverageDay, CareWeekRequest } from '@assistant/core/proactive/care-coverage';
+import {
+  type CareCoverageDay,
+  type CareCoverageWitness,
+  type CareWeekRequest,
+  extendedCareFinding,
+} from '@assistant/core/proactive/care-coverage';
 import {
   agents,
   conversations,
@@ -19,6 +24,7 @@ import {
   lockPostgresPrivacyObservationFence,
   maintenanceCursors,
   messages,
+  postgresCaregiverCoverageCurrent,
   postgresSchoolCareCurrent,
   postgresSchoolPickupCurrent,
   postgresWeeklyCareCurrent,
@@ -30,6 +36,7 @@ import {
 import {
   decodeRecord,
   FirestoreOwnerNoticeRepository,
+  firestoreCaregiverCoverageCurrent,
   firestoreSchoolCareCurrent,
   firestoreSchoolPickupCurrent,
   firestoreWeeklyCareCurrent,
@@ -43,8 +50,6 @@ import {
   isWeeklyReviewSchedule,
   ownerLocalDay,
   type Records,
-  type SchoolCareAuthority,
-  type WeeklyCarePlanFence,
 } from '@assistant/persistence';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { AgentDeps } from './deps.js';
@@ -67,13 +72,8 @@ import {
 } from './weekly-vehicle-service.js';
 
 /** C7 supplies assessed intervals and a current, owner-scoped evidence witness. */
-export interface WeeklyCareCoverage {
+export interface WeeklyCareCoverage extends CareCoverageWitness {
   days: readonly CareCoverageDay[];
-  revision: string;
-  carePlanFences?: WeeklyCarePlanFence[];
-  schoolAuthorities?: SchoolCareAuthority[];
-  expiresAt: Date;
-  isCurrent(now: Date): Promise<boolean>;
 }
 
 type ReadCare = (request: CareWeekRequest) => Promise<WeeklyCareCoverage | null>;
@@ -334,6 +334,15 @@ export async function weeklyReviewJob(
                     detail: `${stamp(gap.start)} – ${stamp(gap.end)}. Confirm who can cover this time.`,
                   }))
               : [];
+          const covered = !lead && day.coverage === 'covered' && extendedCareFinding(day, now);
+          if (covered) {
+            gaps.push({
+              key: findingKey(['confirmed-care', day.childId, day.date]),
+              childId: day.childId,
+              title: covered.title,
+              detail: covered.detail,
+            });
+          }
           if (
             !lead &&
             day.school === 'early-dismissal' &&
@@ -688,7 +697,7 @@ export async function weeklyReviewJob(
         const previous = readDecision(cursorRow?.get('cursor'));
         if (previous?.week === scope) return previous;
         if (previous && previous.week > scope) return null;
-        const [staleCare, staleSchools] = await Promise.all([
+        const [staleCare, staleSchools, staleCaregivers] = await Promise.all([
           staleChildren(care?.carePlanFences, (binding) =>
             binding.ownerId === agentId && binding.weekStart === monday
               ? firestoreWeeklyCareCurrent(tx, store, binding, at)
@@ -699,7 +708,11 @@ export async function weeklyReviewJob(
               ? firestoreSchoolCareCurrent(tx, store, binding)
               : Promise.resolve(false),
           ),
+          staleChildren(care?.caregiverFences, ({ source }) =>
+            firestoreCaregiverCoverageCurrent(tx, store, agentId, source, at),
+          ),
         ]);
+        for (const childId of staleCaregivers) staleCare.add(childId);
         const refs = receiptKeys.map((key) =>
           store.doc('maintenanceCursors', careReceiptName(agentId, key)),
         );
@@ -833,6 +846,10 @@ export async function weeklyReviewJob(
             ? postgresSchoolCareCurrent(tx as unknown as Db, binding)
             : Promise.resolve(false),
         );
+        const staleCaregivers = await staleChildren(care?.caregiverFences, ({ source }) =>
+          postgresCaregiverCoverageCurrent(tx as unknown as Db, agentId, source, at),
+        );
+        for (const childId of staleCaregivers) staleCare.add(childId);
         const priorReceipts = receiptKeys.length
           ? await tx
               .select({ name: maintenanceCursors.name })

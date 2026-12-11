@@ -546,6 +546,7 @@ export async function runCodeJobPhase(
         weeklyAuditEvidence: deps.weeklyAuditEvidence,
         newsBriefingReader: deps.newsBriefingReader,
         schoolPickupReader: deps.schoolPickupReader,
+        readCare: deps.weeklyCareReader,
         isWakeBriefAuthorized: deps.isWakeBriefAuthorized,
         shortNightSource: deps.shortNightSource,
         householdAgendaReader: deps.householdAgendaReader,

@@ -1,6 +1,10 @@
 import {
+  type ConfirmedCareFence,
   canConfirmHouseholdRole,
+  confirmedCareIsCurrent,
   type ProfileContact,
+  plannedCaregiverSelection,
+  selectedCaregiverSourceCurrent,
   profileContactIdentityRevision,
   type SchoolPickupAuthority,
   type SchoolRhythmFence,
@@ -90,6 +94,15 @@ export async function firestoreWeeklyCareCurrent(
   );
 }
 
+async function readCaregiverConsent(tx: Transaction, store: InstallationStore, ownerId: string) {
+  const row = await tx.get(store.doc('householdCalendarConsentRecords', ownerId));
+  return row.get('agentId') === ownerId ? decodeRecord(row.get('state')) : undefined;
+}
+
+export async function firestoreCaregiverCoverageCurrent(tx: Transaction, store: InstallationStore, ownerId: string, expected: ConfirmedCareFence, at: Date) {
+  return confirmedCareIsCurrent(await readCaregiverConsent(tx, store, ownerId), ownerId, expected, at);
+}
+
 export function createFirestoreWeeklyCarePlanRepository(
   store: InstallationStore,
 ): WeeklyCarePlanRepository {
@@ -124,6 +137,9 @@ export function createFirestoreWeeklyCarePlanRepository(
           (prior.exists && prior.get('agentId') !== record.ownerId) ||
           (record.days !== null && !(await firestoreSchoolCareCurrent(tx, store, record)))
         )
+          return false;
+        const caregiver = plannedCaregiverSelection(record.days);
+        if (caregiver && !selectedCaregiverSourceCurrent(await readCaregiverConsent(tx, store, record.ownerId), caregiver, store.now()))
           return false;
         tx.set(
           ref,

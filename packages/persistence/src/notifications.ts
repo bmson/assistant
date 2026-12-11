@@ -1,5 +1,9 @@
 import type { BirthdayGiftReference, BirthdayGiftTarget } from './birthday-gift-idea.js';
-import type { BriefingSchoolPickupPublication, MorningCommitment } from './briefing.js';
+import type {
+  BriefingSchoolCarePublication,
+  BriefingSchoolPickupPublication,
+  MorningCommitment,
+} from './briefing.js';
 import type { BriefingDelivery } from './briefing-delivery.js';
 import type { GiftThankYouReference } from './gift-thank-you.js';
 import type { GroundedBill, GroundedBillWindow } from './grounded-bill.js';
@@ -83,6 +87,7 @@ export interface OwnerNoticeDecisionFenceInput {
   groundedBill?: { bill: GroundedBill; window: GroundedBillWindow };
   invitationReminders?: { slot: InvitationReminderSlot; items: readonly InvitationReminder[] };
   schoolPickups?: readonly BriefingSchoolPickupPublication[];
+  schoolCare?: readonly BriefingSchoolCarePublication[];
   householdHandoff?: HouseholdHandoffPublication;
 }
 
@@ -112,5 +117,6 @@ export type OwnerNoticeDecisionFenceResult =
       inactiveWeatherOccurrences?: string[];
       inactiveGroundedBill?: true;
       inactiveSchoolChildIds?: string[];
+      inactiveSchoolCareChildIds?: string[];
       inactiveSecurityIncidents: Array<{ incidentId: string; revision: number }>;
     };
