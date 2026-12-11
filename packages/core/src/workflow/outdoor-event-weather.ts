@@ -183,13 +183,16 @@ export async function outdoorForecastNotes(
     if (!timed) return 'Event time unconfirmed';
     if (!saved || !deps?.credentials) return 'Event location unconfirmed';
     if (signal.aborted) return 'Hourly forecast unavailable';
+    // A check cut short by the read budget says nothing about the venue.
+    const unconfirmed = () =>
+      signal.aborted ? 'Hourly forecast unavailable' : 'Event location unconfirmed';
     const authorize = async () =>
       !signal.aborted &&
       matchesCurrent(await readPlaces(), event) &&
       (await checkAuthority(event.isAuthorized)) &&
       matchesCurrent(await readPlaces(), event) &&
       !signal.aborted;
-    if (!(await authorize())) return 'Event location unconfirmed';
+    if (!(await authorize())) return unconfirmed();
     const address = saved.details.address;
     const key = normalized(address);
     let lookup = places.get(key);
@@ -210,8 +213,8 @@ export async function outdoorForecastNotes(
       Math.abs(place.lat) > 90 ||
       Math.abs(place.lng) > 180
     )
-      return 'Event location unconfirmed';
-    if (!(await authorize())) return 'Event location unconfirmed';
+      return unconfirmed();
+    if (!(await authorize())) return unconfirmed();
 
     const point = `${place.lat},${place.lng}`;
     let request = forecasts.get(point);
@@ -239,7 +242,7 @@ export async function outdoorForecastNotes(
       if (!request) return 'Hourly forecast unavailable';
       const forecast = await request;
       if (signal.aborted) return 'Hourly forecast unavailable';
-      if (!(await authorize())) return 'Event location unconfirmed';
+      if (!(await authorize())) return unconfirmed();
       const eventStart = Date.parse(event.start);
       const rows = forecast?.hourly.filter((row) => {
         // Use the provider's absolute interval, including venues whose local
