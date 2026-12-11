@@ -49,6 +49,7 @@ vi.mock('@assistant/core', () => ({
   repairMissionReports: mocks.repairMissionReports,
 }));
 vi.mock('@assistant/firestore', () => ({
+  createFirestoreWeeklySignalCollection: () => ({ prune: async () => 0 }),
   FirestoreScheduleRepository: class {
     readonly kind = 'schedule-repository';
     constructor(readonly store: unknown) {}
@@ -185,6 +186,7 @@ describe('POST /internal/sweep in Firestore mode', () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({
+      expiredWeeklySignalEvidence: 0,
       expiredApprovalsWoke: 1,
       expiredSuggestions: 5,
       resumedApprovalTasks: 1,

@@ -79,13 +79,21 @@ it('counts only attributed policy holds and picks the earliest receipt per occur
     { id: '02', createdAt, reason: 'quiet-hours', moment: mail },
     { id: '01', createdAt: new Date(createdAt.getTime() - 1), reason: 'daily-cap', moment: mail },
     { id: '05', createdAt, reason: 'daily-cap', moment: null },
+    {
+      id: '07',
+      createdAt,
+      reason: 'sleep-window',
+      moment: { momentKey: 'sleep', kind: 'bill-due' },
+    },
     { id: '06', createdAt, reason: 'transport-failure', moment: { ...event, momentKey: 'failed' } },
   ]);
   expect(await pulsePhoneHoldsView(read, 'fixture-owner', asOf)).toEqual({
-    total: 2,
+    total: 3,
+    unlinked: [{ label: 'Daily alert limit', count: 1 }],
     byKind: [
       { label: 'Upcoming events', reasons: [{ label: 'Quiet hours', count: 1 }] },
       { label: 'Mail actions', reasons: [{ label: 'Daily alert limit', count: 1 }] },
+      { label: 'Bills due', reasons: [{ label: 'Sleep window', count: 1 }] },
     ],
   });
   expect(read).toHaveBeenCalledWith({

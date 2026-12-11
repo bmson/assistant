@@ -25,6 +25,7 @@ import {
   commitmentDigestMomentKey,
   commitmentDueMomentKey,
   EVENING_WEATHER_RECEIPT_TASK_LIMIT,
+  earlyBriefingGrant,
   eveningDelivery,
   eveningPublicationIsCurrent,
   eveningPublicationKey,
@@ -56,6 +57,7 @@ import {
   parseSignal,
   priorEveningPublicationKeys,
   publishedShipmentCardId,
+  ShipmentPublicationRolledBack,
   sameBirthdayGift,
   sameBriefingDelivery,
   sameEveningWeatherTask,
@@ -73,6 +75,7 @@ import { readFirestoreGiftThankYou } from './gift-thank-you.js';
 import { readFirestoreGroundedBillNomination } from './grounded-bill.js';
 import { messageRecord } from './messages.js';
 import { readFirestoreNewsClaim } from './news-briefing.js';
+import { FirestoreOwnerAuthRepository } from './owner-auth.js';
 import {
   assertPrivacyErasureGenerationInTransaction,
   privacyErasureIsActive,
@@ -538,7 +541,9 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
     )
       throw new Error('Invalid owner notice decision fence');
     const fence = await readPrivacyErasureFence(this.store, this.agentId);
-    return this.store.db.runTransaction(async (tx) => {
+    let checkedShipment = false;
+    const publication = this.store.db.runTransaction<OwnerNoticeDecisionFenceResult>(async (tx) => {
+      checkedShipment = false;
       const owner = await this.owner(tx);
       const erasure = await tx.get(this.store.doc('privacyErasureJobs', this.agentId));
       let currentGeneration: string | null = null;
@@ -565,6 +570,30 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           tx,
         );
         if (saved) return { status: 'posted', ...saved, replayed: true };
+      }
+      const early = input.privateEarlyBriefing;
+      if (early) {
+        const health = await tx.get(this.store.doc('derivedHealth', this.agentId));
+        const grant =
+          health.get('agentId') === this.agentId
+            ? earlyBriefingGrant(health.get('state'), early.occurrenceId, this.store.now())
+            : null;
+        const deviceId = /^device:([a-f0-9]{24})$/.exec(grant?.publisher ?? '')?.[1];
+        const device = deviceId
+          ? await new FirestoreOwnerAuthRepository(this.store).getDevice(deviceId, tx)
+          : null;
+        if (
+          owner.timezone !== early.timeZone ||
+          grant?.revision !== early.revision ||
+          grant.scope !== early.scope ||
+          (grant.publisher !== 'signed-in-owner' && device?.revokedAt !== null)
+        )
+          return {
+            status: 'stale',
+            inactiveEarlyBriefing: true,
+            inactiveSuggestionSourceRefs: [],
+            inactiveSecurityIncidents: [],
+          };
       }
 
       const reminders = input.birthdayReminders ?? [];
@@ -1264,6 +1293,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         (input.deduplicateBriefing && input.taskId
           ? briefingMessageKey(input.taskId)
           : randomUUID());
+      checkedShipment = deliveryMoments.length > 0;
       const message = this.appendNoticeInTransaction(tx, destination, {
         id: messageId,
         text: input.text,
@@ -1383,6 +1413,14 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         ...(shipmentCardId ? { shipmentCardId } : {}),
         ...(createdHandoff ? { householdHandoffPublished: true } : {}),
       };
+    });
+    return publication.catch((error: unknown) => {
+      const code = (error as { code?: unknown } | null)?.code;
+      if (checkedShipment && (code === 3 || code === 9))
+        throw new ShipmentPublicationRolledBack('Atomic shipment publication was rejected', {
+          cause: error,
+        });
+      throw error;
     });
   }
 

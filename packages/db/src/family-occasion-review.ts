@@ -32,8 +32,8 @@ export function createPostgresFamilyOccasionWriter(db: Db, agentId: string): Fam
           'selectedContactOperationId' in input ? input.selectedContactOperationId : undefined;
         if (
           !contact ||
-          (input.kind === 'anniversary' && contact.trust !== 'owner') ||
-          (operationId && (input.kind !== 'birthday' || contact.trust === 'owner'))
+          (input.kind === 'anniversary' && !operationId && contact.trust !== 'owner') ||
+          (operationId && contact.trust === 'owner')
         )
           return null;
         const rows = await tx
@@ -47,7 +47,14 @@ export function createPostgresFamilyOccasionWriter(db: Db, agentId: string): Fam
             ),
           )
           .for('update');
-        if (operationId && rows.length !== 0) return null;
+        if (
+          operationId &&
+          rows.some(
+            (row) =>
+              input.kind === 'birthday' || (row.month === input.month && row.day === input.day),
+          )
+        )
+          return null;
         if ('shippingLeadDays' in input) {
           const birthday = confirmedBirthday(rows);
           if (
@@ -74,19 +81,30 @@ export function createPostgresFamilyOccasionWriter(db: Db, agentId: string): Fam
         )
           return null;
         const active = familyRows.filter((row) => !row.quarantined);
-        if (active.length === 1 && active[0] && matchesFamilyOccasionChoice(active[0], input))
+        if (
+          !operationId &&
+          active.length === 1 &&
+          active[0] &&
+          matchesFamilyOccasionChoice(active[0], input)
+        )
           return active[0];
         const identityRevision = profileContactIdentityRevision({
           driver: 'postgres',
           ownerId: agentId,
           native: contact.native,
         });
-        if (familyOccasionRevision(familyRows, identityRevision) !== input.expected) return null;
+        if (
+          familyOccasionRevision(operationId ? rows : familyRows, identityRevision) !==
+          input.expected
+        )
+          return null;
 
-        const winner = familyRows.find((row) => row.month === input.month && row.day === input.day);
+        const winner = operationId
+          ? undefined
+          : familyRows.find((row) => row.month === input.month && row.day === input.day);
         const now = new Date();
         if (!canConfirmOccasionBirthday(input, winner, now)) return null;
-        const obsolete = active.filter((row) => row.id !== winner?.id);
+        const obsolete = operationId ? [] : active.filter((row) => row.id !== winner?.id);
         const accepted = {
           contactId: input.contactId,
           kind: input.kind,
@@ -115,14 +133,17 @@ export function createPostgresFamilyOccasionWriter(db: Db, agentId: string): Fam
           await tx
             .delete(occasionImportLineage)
             .where(eq(occasionImportLineage.occasionId, winner.id));
+        const insert = tx
+          .insert(occasions)
+          .values({ ...accepted, agentId, ...(operationId ? { id: operationId } : {}) });
         const [saved] = winner
           ? await tx.update(occasions).set(accepted).where(eq(occasions.id, winner.id)).returning()
-          : await tx
-              .insert(occasions)
-              .values({ ...accepted, agentId, ...(operationId ? { id: operationId } : {}) })
-              .returning();
-        if (!saved) throw new Error('Occasion readback is missing');
-        return saved;
+          : await (operationId
+              ? insert.onConflictDoNothing({ target: occasions.id })
+              : insert
+            ).returning();
+        if (!saved && !operationId) throw new Error('Occasion readback is missing');
+        return saved ?? null;
       });
     },
   };

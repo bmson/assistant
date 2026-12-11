@@ -4,14 +4,18 @@ import {
   insideSleepWindow,
   isPingSuppression,
   matchesPulsePingOrigin,
+  matchesWatchdogHold,
   type NudgePolicyRepository,
   ownerLocalMidnightUtc,
   ownerLocalMinutes,
   type PingDecision,
+  pulseDeliveryWindowStart,
   type ReadPulsePhoneHoldClaims,
   stableNudgePingId,
+  watchdogHoldMomentReadLimit,
+  watchdogHoldOutboxKey,
 } from '@assistant/persistence';
-import { and, count, eq, gte, lt, sql } from 'drizzle-orm';
+import { and, count, eq, gte, lt, lte, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { notificationPrefs, proactiveMoments, proactivePings } from './schema.js';
 
@@ -129,6 +133,30 @@ export function createPostgresNudgePolicyRepository(db: Db): NudgePolicyReposito
             )
             .for('key share');
           if (moment && matchesPulsePingOrigin(origin, moment, agent.id)) pulseMomentId = moment.id;
+        }
+        if (!decision.deliver && decision.reason && !pulseMomentId) {
+          const key = watchdogHoldOutboxKey(opts, agent.timezone, now);
+          if (key) {
+            const candidates = await tx
+              .select({
+                id: proactiveMoments.id,
+                kind: proactiveMoments.kind,
+                momentKey: proactiveMoments.momentKey,
+              })
+              .from(proactiveMoments)
+              .where(
+                and(
+                  eq(proactiveMoments.agentId, agent.id),
+                  eq(proactiveMoments.kind, 'watchdog-outage'),
+                  gte(proactiveMoments.deliveredAt, pulseDeliveryWindowStart(now)),
+                  lte(proactiveMoments.deliveredAt, now),
+                ),
+              )
+              .limit(watchdogHoldMomentReadLimit + 1)
+              .for('key share');
+            if (candidates.length <= watchdogHoldMomentReadLimit)
+              pulseMomentId = candidates.find((row) => matchesWatchdogHold(row, agent.id, key))?.id;
+          }
         }
         await tx.insert(proactivePings).values({
           ...(id ? { id } : {}),

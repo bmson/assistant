@@ -18,7 +18,11 @@ export { recheckRenewals, runRenewalDigest } from './proactive/renewal-digest.js
 export * from './queue.js';
 export * from './sports/index.js';
 export * from './voice.js';
-export { type BriefingCalendarReader, findConflicts } from './workflow/briefing.js';
+export {
+  type BriefingCalendarReader,
+  findConflicts,
+  readPostgresShipmentAuditSource,
+} from './workflow/briefing.js';
 export {
   parseContactAliasEdit,
   parseContactAliasRead,

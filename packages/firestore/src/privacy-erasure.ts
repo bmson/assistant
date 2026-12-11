@@ -321,6 +321,7 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
     await this.store.db.runTransaction(async (tx) => {
       await this.activeJob(tx, agentId, generation);
       await eraseFirestorePhoneCalendarSharing(tx, this.store, agentId, this.store.now());
+      tx.delete(this.store.doc('derivedHealth', agentId));
     });
   }
 

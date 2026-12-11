@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { loadConfig } from '@assistant/config';
+import { readyG2Activation } from '@assistant/config/g2-activation';
 import { headers } from 'next/headers';
 import { redirect, unauthorized } from 'next/navigation';
 import NextAuth from 'next-auth';
@@ -46,7 +47,11 @@ export const { handlers, auth, signOut } = NextAuth({
   session: { strategy: 'jwt' },
   callbacks: {
     async jwt({ token, account }) {
-      const claims = token as typeof token & { assistantFormSessionScope?: unknown };
+      const claims = token as typeof token & {
+        assistantFormSessionScope?: unknown;
+        assistantG2Activation?: unknown;
+      };
+      if (account) claims.assistantG2Activation = readyG2Activation(config);
       const scope = formSessionScopeForJwt({
         accountPresent: Boolean(account),
         existingScope: claims.assistantFormSessionScope,
@@ -57,10 +62,16 @@ export const { handlers, auth, signOut } = NextAuth({
       return token;
     },
     session({ session, token }) {
-      const scope = (token as typeof token & { assistantFormSessionScope?: unknown })
-        .assistantFormSessionScope;
+      const claims = token as typeof token & {
+        assistantFormSessionScope?: unknown;
+        assistantG2Activation?: unknown;
+      };
       return Object.assign(session, {
-        assistantFormSessionScope: isValidFormSessionScope(scope) ? scope : null,
+        assistantFormSessionScope: isValidFormSessionScope(claims.assistantFormSessionScope)
+          ? claims.assistantFormSessionScope
+          : null,
+        assistantG2Activation:
+          typeof claims.assistantG2Activation === 'string' ? claims.assistantG2Activation : null,
       });
     },
     signIn({ profile }) {
@@ -77,6 +88,7 @@ export interface OwnerSession {
   user: { email: string; name?: string | null };
   /** Opaque per-browser login scope used only to partition local form drafts. */
   formSessionScope?: string;
+  g2Activation?: string;
 }
 
 /**
@@ -115,17 +127,22 @@ export async function isAuthed(): Promise<OwnerSession | null> {
     return claims
       ? {
           user: { email: config.OWNER_EMAIL, name: config.OWNER_NAME },
+          ...(claims.g2Activation ? { g2Activation: claims.g2Activation } : {}),
           ...(isValidFormSessionScope(claims.sid) ? { formSessionScope: claims.sid } : {}),
         }
       : null;
   }
   const session = await auth();
   if (session?.user?.email === config.OWNER_EMAIL) {
-    const formSessionScope = (session as typeof session & { assistantFormSessionScope?: unknown })
-      .assistantFormSessionScope;
+    const { assistantFormSessionScope: formSessionScope, assistantG2Activation: g2Activation } =
+      session as typeof session & {
+        assistantFormSessionScope?: unknown;
+        assistantG2Activation?: unknown;
+      };
     return {
       user: { email: session.user.email, name: session.user.name },
       ...(isValidFormSessionScope(formSessionScope) ? { formSessionScope } : {}),
+      ...(typeof g2Activation === 'string' ? { g2Activation } : {}),
     };
   }
   return null;
