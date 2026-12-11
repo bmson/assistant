@@ -269,7 +269,7 @@ describe('prerequisites pre-auth source and configuration binding', () => {
     );
     const recovery = workflow.slice(workflow.indexOf('  recovery-pair:\n'));
     expect(fingerprint(recovery)).toBe(
-      '3777df478f8a3c56fbf4bde98aace57a44d1406a3d678c19a7714ca9080e9dea',
+      '424b61c280d2aaaf51e406cd9d5f72a9c71eb595498f4e4757a3a4c93d25dd95',
     );
     const observe = workflow.split('  observe:\n')[1]?.split('  archived-runtime:\n')[0];
     if (!observe) throw new Error('observe job missing');
