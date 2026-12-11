@@ -19,13 +19,13 @@ import {
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
 import {
+  awarenessTaskSchedule,
   commitmentDigestMomentKey,
   commitmentDueMomentKey,
   DAILY_BRIEFING,
   inMomentHorizon,
   momentReceiptId,
   PROACTIVE_AWARENESS_SCHEDULE,
-  awarenessTaskSchedule,
   type Records,
   scoreMoment,
 } from '@assistant/persistence';
@@ -323,8 +323,16 @@ describe('D1 moment framework', () => {
           );
           setClock(+now + 2 * HOUR);
           expect((await run()).summary).toContain('no qualifying observation');
-          const secondRead = store ? (await store.collection('messages').where('taskId','==',reviewTask.id).get()).docs.map(row=>row.get('id')) :
-            (await db.select({id:messages.id}).from(messages).where(eq(messages.taskId,reviewTask.id))).map(row=>row.id);
+          const secondRead = store
+            ? (
+                await store.collection('messages').where('taskId', '==', reviewTask.id).get()
+              ).docs.map((row) => row.get('id'))
+            : (
+                await db
+                  .select({ id: messages.id })
+                  .from(messages)
+                  .where(eq(messages.taskId, reviewTask.id))
+              ).map((row) => row.id);
           expect(secondRead).toEqual([notice[0]?.id]);
           expect((await runPulse({ db, persistence }, { agentId, now })).delivered).toBeNull();
           expect(
@@ -333,7 +341,8 @@ describe('D1 moment framework', () => {
               trigger: {
                 source: 'schedule',
                 payload: {
-                  scheduleId:awarenessTaskSchedule(reviewTask), schedule:awareness.name,
+                  scheduleId: awarenessTaskSchedule(reviewTask),
+                  schedule: awareness.name,
                   instruction: 'An owner-customized review',
                 },
               },

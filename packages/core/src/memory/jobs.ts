@@ -24,9 +24,9 @@ import type {
   ReminderEventDependency,
 } from '@assistant/persistence';
 import {
-  PROACTIVE_AWARENESS_SCHEDULE,
   awarenessTaskSchedule,
   currentAwarenessSchedule,
+  PROACTIVE_AWARENESS_SCHEDULE,
   repairNoticeNeedsOwner,
   SAVED_NEWS_SEARCH,
   WEEKLY_COMMITMENT_AUDIT,
@@ -294,7 +294,8 @@ export interface CodeJobOutcome {
 
 export function codeJobName(task: TaskRow): CodeJobName | null {
   const payload = (task.trigger as { payload?: { job?: unknown } } | null)?.payload;
-  if (awarenessTaskSchedule(task) && isCodeJobEnabled('life-awareness.review')) return 'life-awareness.review';
+  if (awarenessTaskSchedule(task) && isCodeJobEnabled('life-awareness.review'))
+    return 'life-awareness.review';
   if (payload?.job === 'life-awareness.review') return null;
   const job = typeof payload?.job === 'string' ? payload.job : null;
   return job && CODE_JOBS.has(job) ? (job as CodeJobName) : null;
@@ -791,8 +792,19 @@ export async function runCodeJob(
     }
     case 'life-awareness.review': {
       const scheduleId = awarenessTaskSchedule(task);
-      const scheduling = deps.persistence?.schedules ?? (!deps.persistence ? createPostgresScheduleRepository(deps.db) : null);
-      if (!scheduleId || !isCodeJobEnabled(job) || !scheduling || !currentAwarenessSchedule(await scheduling.getByName(task.agentId,PROACTIVE_AWARENESS_SCHEDULE.name),task.agentId,scheduleId))
+      const scheduling =
+        deps.persistence?.schedules ??
+        (!deps.persistence ? createPostgresScheduleRepository(deps.db) : null);
+      if (
+        !scheduleId ||
+        !isCodeJobEnabled(job) ||
+        !scheduling ||
+        !currentAwarenessSchedule(
+          await scheduling.getByName(task.agentId, PROACTIVE_AWARENESS_SCHEDULE.name),
+          task.agentId,
+          scheduleId,
+        )
+      )
         return { done: true, summary: 'Life awareness: managed review unavailable' };
       await deps.heartbeat?.();
       const review = await runPulse(deps, {
