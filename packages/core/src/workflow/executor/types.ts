@@ -203,6 +203,8 @@ export interface ExecutorDeps {
   shortNightSource?: ShortNightBriefingSource;
   calendarReader?: BriefingCalendarReader;
   thanksgivingPackSources?: ThanksgivingPackSources;
+  weeklyShipmentRuntime?: import('../../proactive/weekly-signal-collection.js').WeeklySignalRuntime;
+  weeklyCommitmentRuntime?: import('../../proactive/weekly-signal-collection.js').WeeklySignalRuntime;
   weeklySignalRuntime?: import('../../proactive/weekly-signal-collection.js').WeeklySignalRuntime;
   weeklyAuditEvidence?: import('../../proactive/weekly-signal-audit.js').WeeklyAuditEvidenceReader;
   schoolPickupReader?: BriefingSchoolPickupReader;

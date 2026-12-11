@@ -94,6 +94,7 @@ import {
   parseSignal,
   priorEveningPublicationKeys,
   publishedShipmentCardId,
+  ShipmentPublicationRolledBack,
   sameBirthdayGift,
   sameBriefingDelivery,
   sameEveningWeatherTask,
@@ -808,6 +809,7 @@ export async function postOwnerNoticeWithDecisionFence(
     inactiveSuggestionSourceRefs: [],
     inactiveSecurityIncidents: [],
   };
+  let checkedShipment = false;
   const publication = db.transaction(async (tx): Promise<OwnerNoticeDecisionFenceResult> => {
     const gift = input.birthdayGift;
     const thanks = input.giftThankYou;
@@ -1561,6 +1563,7 @@ export async function postOwnerNoticeWithDecisionFence(
           ? { inactiveInvitationReminderKeys: expiredInvitationKeys }
           : {}),
       });
+    checkedShipment = Boolean(input.deliveries?.length);
     const message = await persistMessage(txDb, {
       conversationId,
       ...(input.deduplicateBriefing ? { createdAt: writeAt } : {}),
@@ -1708,6 +1711,12 @@ export async function postOwnerNoticeWithDecisionFence(
   return publication.catch((error: unknown) => {
     if (error instanceof BriefingPublicationExpired) return error.result;
     if (error === expiredNews) return staleNews;
+    const failure = error as { code?: unknown; cause?: { code?: unknown } } | null;
+    const code = failure?.cause?.code ?? failure?.code;
+    if (checkedShipment && (code === '23514' || code === '23502'))
+      throw new ShipmentPublicationRolledBack('Atomic shipment publication was rejected', {
+        cause: error,
+      });
     throw error;
   });
 }

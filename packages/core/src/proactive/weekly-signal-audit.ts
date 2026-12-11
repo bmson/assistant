@@ -8,6 +8,7 @@ import {
   type WeeklyAuditReport,
   type WeeklyAuditStage,
   type WeeklySignalAuditRepository,
+  weeklyAuditDefinition,
   weeklyAuditHash,
   weeklyAuditScopeKey,
 } from '@assistant/persistence';
@@ -16,9 +17,11 @@ import { nextRun } from '../workflow/schedule-time.js';
 import { isPhysicalLocation } from './calendar-salience.js';
 import { isFlightLikeCalendarEvent } from './flight-calendar.js';
 import { eventLeadMoments } from './pulse.js';
+import { reduceShipmentWeek } from './weekly-shipment-audit.js';
 import {
   reduceCollectedWeeklySignals,
   type WeeklySignalRuntime,
+  weeklyAuditLead,
 } from './weekly-signal-collection.js';
 
 const DAY = 86_400_000;
@@ -174,7 +177,7 @@ export async function runWeeklySignalAudit(
     task.trust !== 'assistant' ||
     typeof payload?.scheduleId !== 'string' ||
     !/^[a-f0-9-]{36}$/i.test(payload.scheduleId) ||
-    payload.schedule !== WEEKLY_SIGNAL_AUDIT.name ||
+    payload.schedule !== weeklyAuditDefinition(runtime?.family).name ||
     !task.leaseToken
   )
     return false;
@@ -191,12 +194,22 @@ export async function runWeeklySignalAudit(
   if (!Number.isFinite(due.getTime()) || due > now) return false;
 
   const authority = await store.authority(task.agentId, payload.scheduleId);
-  if (!authority || (authority.grant.pulseScheduleId && !runtime)) return false;
+  if (
+    !authority ||
+    authority.grant.family !== runtime?.family ||
+    (authority.grant.pulseScheduleId && !runtime)
+  )
+    return false;
   const window = weeklyAuditWindow(due, authority.grant.timeZone);
-  if (!window || Date.parse(authority.grant.enrolledAt) > window.start.getTime() - LEAD)
+  const lead = weeklyAuditLead(authority.grant.family);
+  if (!window || Date.parse(authority.grant.enrolledAt) > window.start.getTime() - lead)
     return false;
   const scopeKey = weeklyAuditScopeKey(task.agentId, authority);
-  const input = await readEvidence?.({ agentId: task.agentId, authority, window }).catch(() => {
+  const input = await (runtime?.family ? undefined : readEvidence)?.({
+    agentId: task.agentId,
+    authority,
+    window,
+  }).catch(() => {
     throw new Error('Weekly audit evidence could not be read');
   });
   const validInput =
@@ -206,6 +219,7 @@ export async function runWeeklySignalAudit(
   const sourceIsAvailable = validInput && validInput.coverage !== 'unavailable';
   const observations = sourceIsAvailable ? validInput.observations : [];
   const report: WeeklyAuditReport = {
+    ...(authority.grant.family ? { family: authority.grant.family } : {}),
     scheduleId: authority.scheduleId,
     grantRevision: authority.grant.revision,
     scopeKey,
@@ -223,25 +237,30 @@ export async function runWeeklySignalAudit(
   if (runtime) {
     if (
       authority.grant.accountId !== runtime.accountKey ||
-      !authority.grant.pulseCadence ||
+      (!authority.grant.pulseCadence && runtime.family !== 'shipment') ||
       payload.weeklyAuditGrantRevision !== authority.grant.revision
     )
       return false;
     const evidence = await runtime.collection.read(
       task.agentId,
       authority,
-      new Date(window.start.getTime() - 3 * 60 * 60_000),
+      new Date(
+        window.start.getTime() - (runtime.family ? lead + 2 * 60 * 60_000 : 3 * 60 * 60_000),
+      ),
       window.cutoff,
       now,
     );
-    await reduceCollectedWeeklySignals(
-      store,
-      task.agentId,
-      window,
-      report,
-      evidence,
-      authority.grant.pulseCadence,
-    );
+    if (runtime.family === 'shipment')
+      await reduceShipmentWeek(store, task.agentId, report, window, evidence);
+    else
+      await reduceCollectedWeeklySignals(
+        store,
+        task.agentId,
+        window,
+        report,
+        evidence,
+        authority.grant.pulseCadence ?? 20,
+      );
     return store.file(
       { agentId: task.agentId, taskId: task.id, leaseToken: task.leaseToken },
       authority,

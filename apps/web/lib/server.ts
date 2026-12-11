@@ -37,6 +37,9 @@ import {
   savedNewsSearchScope,
   supportedWeeklyAuditPulse,
   syntheticTextReceiptSource,
+  WEEKLY_COMMITMENT_SOURCE,
+  WEEKLY_SHIPMENT_SOURCE,
+  type WeeklyAuditFamily,
   weeklyPulseAccountKey,
 } from '@assistant/persistence';
 import { leaveTripCalendar } from '@assistant/tools/modules/google';
@@ -708,9 +711,14 @@ export async function readPostgresOwnerEditorViewInputs(
 export async function listPostgresWeeklyMissedSignalReports() {
   const db = getDb();
   const ownerId = await assertPostgresInstallationOwner(db).catch(() => null);
-  return ownerId
-    ? createPostgresWeeklySignalAudit(db).listReports(ownerId, weeklyAuditConfiguredAccountKey())
-    : [];
+  if (!ownerId) return [];
+  const audit = createPostgresWeeklySignalAudit(db);
+  const reports = await Promise.all([
+    audit.listReports(ownerId, weeklyAuditConfiguredAccountKey()),
+    audit.listReports(ownerId, undefined, 'commitment'),
+    audit.listReports(ownerId, undefined, 'shipment'),
+  ]);
+  return reports.flat().sort((a, b) => b.startDate.localeCompare(a.startDate));
 }
 
 export function getDb(): Db {
@@ -3545,7 +3553,7 @@ export async function leaveTripSettingsPorts() {
   return { agentId, places, trips, calendar, enabled, enqueue };
 }
 
-async function weeklyAuditSettingsPorts() {
+async function weeklyAuditSettingsPorts(family?: WeeklyAuditFamily) {
   const config = loadConfig();
   const firestore = config.PERSISTENCE_DRIVER === 'firestore';
   if (firestore && validateAgentPersistenceConfig(config).length)
@@ -3553,8 +3561,8 @@ async function weeklyAuditSettingsPorts() {
   const db = firestore ? null : getDb();
   const agentId = db ? await assertPostgresInstallationOwner(db) : config.FIRESTORE_AGENT_ID;
   const repository = db
-    ? createPostgresWeeklySignalCollection(db)
-    : createFirestoreWeeklySignalCollection(getFirestoreInstallationStore());
+    ? createPostgresWeeklySignalCollection(db, family)
+    : createFirestoreWeeklySignalCollection(getFirestoreInstallationStore(), family);
   const accountKey =
     (isModuleEnabled(config, 'google') || isModuleEnabled(config, 'calendar')) &&
     config.GOOGLE_OAUTH_CLIENT_SECRET &&
@@ -3571,6 +3579,7 @@ async function weeklyAuditSettingsPorts() {
     repository,
     config,
     accountKey,
+    briefing: () => scheduleRepository.getByName(agentId, 'daily-briefing'),
     pulse: () => scheduleRepository.getByName(agentId, 'pulse').then(supportedWeeklyAuditPulse),
   };
 }
@@ -3625,6 +3634,86 @@ export async function changeWeeklyAuditSettings(input: {
       revision: randomUUID(),
       accountId: accountKey,
       calendarId: input.calendarId,
+      enrolledAt: now.toISOString(),
+      timeZone: settings.agent.timezone,
+    },
+    now,
+  );
+}
+
+export async function weeklyCommitmentAuditSettings() {
+  const { agentId, repository, pulse } = await weeklyAuditSettingsPorts('commitment');
+  const [revision, authority, pulseBinding] = await Promise.all([
+    repository.revision(agentId),
+    repository.current(agentId),
+    pulse(),
+  ]);
+  return { revision, enabled: Boolean(authority), available: Boolean(pulseBinding) };
+}
+
+export async function changeWeeklyCommitmentAuditSettings(input: {
+  revision: string | null;
+  enabled: boolean;
+}): Promise<boolean> {
+  const { agentId, repository, config, pulse } = await weeklyAuditSettingsPorts('commitment');
+  const now = new Date();
+  if (config.RESTORE_REHEARSAL || config.ASSISTANT_RELEASE_WRITES_PAUSED) return false;
+  if (!input.enabled) return repository.change(agentId, input.revision, null, now);
+  const pulseBinding = await pulse();
+  if (!pulseBinding || (await repository.current(agentId))) return false;
+  const settings = await getWorkspaceSettings();
+  return repository.change(
+    agentId,
+    input.revision,
+    {
+      ...pulseBinding,
+      family: 'commitment',
+      revision: randomUUID(),
+      accountId: WEEKLY_COMMITMENT_SOURCE,
+      calendarId: WEEKLY_COMMITMENT_SOURCE,
+      enrolledAt: now.toISOString(),
+      timeZone: settings.agent.timezone,
+    },
+    now,
+  );
+}
+
+export async function weeklyShipmentAuditSettings() {
+  const { agentId, repository, briefing } = await weeklyAuditSettingsPorts('shipment');
+  const [revision, grant, schedule] = await Promise.all([
+    repository.revision(agentId),
+    repository.current(agentId),
+    briefing(),
+  ]);
+  return { revision, enabled: Boolean(grant), available: Boolean(schedule?.enabled) };
+}
+
+export async function changeWeeklyShipmentAuditSettings(input: {
+  revision: string | null;
+  enabled: boolean;
+}) {
+  const { agentId, repository, config, briefing } = await weeklyAuditSettingsPorts('shipment');
+  const now = new Date();
+  if (config.RESTORE_REHEARSAL || config.ASSISTANT_RELEASE_WRITES_PAUSED) return false;
+  if (!input.enabled) return repository.change(agentId, input.revision, null, now);
+  const schedule = await briefing();
+  if (
+    !schedule?.enabled ||
+    schedule.seedReviewRequired ||
+    (schedule.taskTemplate as { job?: string } | null)?.job !== 'briefing.compose' ||
+    (await repository.current(agentId))
+  )
+    return false;
+  const settings = await getWorkspaceSettings();
+  return repository.change(
+    agentId,
+    input.revision,
+    {
+      family: 'shipment',
+      revision: randomUUID(),
+      accountId: WEEKLY_SHIPMENT_SOURCE,
+      calendarId: WEEKLY_SHIPMENT_SOURCE,
+      briefingScheduleId: schedule.id,
       enrolledAt: now.toISOString(),
       timeZone: settings.agent.timezone,
     },

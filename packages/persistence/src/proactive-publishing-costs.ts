@@ -1,6 +1,7 @@
 import { briefingMessageKey, savedBriefingMatches, scheduledBriefingIdentity } from './briefing.js';
 import type { CostEvidence } from './cost-evidence.js';
-import { shipmentNoticeKeys } from './pulse-deliveries.js';
+import { hasEveningCommitmentCheck } from './evening-look-ahead.js';
+import type { PulseDeliveryClaim } from './pulse-deliveries.js';
 import type { Records } from './records.js';
 
 export const briefingCostReadLimit = 100;
@@ -8,6 +9,8 @@ export const briefingCostMessageReadLimit = 2_000;
 export const briefingModelNotDispatched = 'briefing-model-not-dispatched-v1';
 
 export interface BriefingCostPublication {
+  kind: 'morning-briefing' | 'evening-look-ahead';
+  publicationKey: string;
   messageId: string;
   taskId: string;
   cardKeys: string[];
@@ -25,14 +28,22 @@ export type ReadBriefingCostPublications = (
 
 type BriefingTask = Pick<
   Records['tasks'],
-  'id' | 'agentId' | 'trigger' | 'createdAt' | 'type' | 'status'
+  | 'id'
+  | 'agentId'
+  | 'trigger'
+  | 'createdAt'
+  | 'type'
+  | 'status'
+  | 'trust'
+  | 'externalEventId'
+  | 'parentTaskId'
 >;
 type BriefingMessage = Pick<
   Records['messages'],
   'id' | 'role' | 'origin' | 'parts' | 'taskId' | 'hiddenAt' | 'channelMessageId'
 >;
 
-/** The repositories supply the owned message and its task from one read snapshot. */
+/** The repositories read the owned message and its publishing task from one snapshot. */
 export function briefingCostPublication(
   message: BriefingMessage,
   task: BriefingTask,
@@ -41,42 +52,95 @@ export function briefingCostPublication(
   if (
     message.hiddenAt ||
     task.agentId !== agentId ||
+    message.taskId !== task.id ||
+    message.role !== 'assistant' ||
+    message.origin !== 'assistant' ||
     task.type !== 'scheduled' ||
-    !scheduledBriefingIdentity(task) ||
-    !savedBriefingMatches(message, task.id)
+    !Array.isArray(message.parts)
   )
     return null;
 
-  const parts = message.parts as {
-    type?: string;
-    data?: { kind?: string; id?: string; modelDispatch?: string };
-  }[];
-  const briefing = parts.find(
-    (part) =>
-      part?.type === 'data-card' &&
-      part.data?.kind === 'briefing' &&
-      part.data.id === `briefing-${task.id}`,
+  const cards = message.parts.flatMap((part) =>
+    part?.type === 'data-card' && part.data ? [part.data] : [],
+  ) as { kind?: string; id?: string; modelDispatch?: string }[];
+  const morning = cards.find(
+    (card) => card.kind === 'briefing' && card.id === 'briefing-' + task.id,
   );
-  return {
+  const morningKey = briefingMessageKey(task.id);
+  const eveningPrefix = ['evening-look-ahead', 'combined', agentId, ''].join(':');
+  const eveningKey = [message.channelMessageId, message.id].find((key) => {
+    if (!key?.startsWith(eveningPrefix)) return false;
+    const day = key.slice(eveningPrefix.length);
+    const date = new Date(day + 'T00:00:00.000Z');
+    return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day;
+  });
+  const base = {
     messageId: message.id,
     taskId: task.id,
     cardKeys: [
-      ...new Set([
-        ...shipmentNoticeKeys(parts),
-        ...parts.flatMap((part) =>
-          part?.type === 'data-card' &&
-          part.data?.kind === 'proactive-alert' &&
-          typeof part.data.id === 'string' &&
-          part.data.id.startsWith('bill-due:')
-            ? [part.data.id]
-            : [],
+      ...new Set(
+        cards.flatMap(({ kind, id }) =>
+          kind === 'proactive-alert' && typeof id === 'string' && id ? [id] : [],
         ),
-      ]),
+      ),
     ],
-    canonicalPublication:
-      message.id === briefingMessageKey(task.id) ||
-      message.channelMessageId === briefingMessageKey(task.id),
-    noModelDispatch: briefing?.data?.modelDispatch === briefingModelNotDispatched,
     taskDone: task.status === 'done',
   };
+  if (morning && scheduledBriefingIdentity(task) && savedBriefingMatches(message, task.id))
+    return {
+      ...base,
+      kind: 'morning-briefing',
+      publicationKey: morningKey,
+      canonicalPublication: message.id === morningKey || message.channelMessageId === morningKey,
+      noModelDispatch: morning.modelDispatch === briefingModelNotDispatched,
+    };
+  if (eveningKey && cards.length && hasEveningCommitmentCheck(task))
+    return {
+      ...base,
+      kind: 'evening-look-ahead',
+      publicationKey: eveningKey,
+      canonicalPublication: true,
+      noModelDispatch: false,
+    };
+  return null;
+}
+
+const publicationOnlyCardKinds = {
+  'morning-briefing': ['morning-calendar'],
+  'evening-look-ahead': [
+    'evening-calendar',
+    'evening-calendar-conflict',
+    'evening-care',
+    'evening-commitment',
+    'evening-delivery',
+    'evening-school-closure',
+  ],
+} as const;
+
+export function savedScheduledCardClaims(
+  publications: readonly BriefingCostPublication[],
+): PulseDeliveryClaim[] {
+  return publications.flatMap(({ kind, cardKeys, canonicalPublication }) =>
+    canonicalPublication
+      ? cardKeys.flatMap((momentKey) => {
+          const separator = momentKey.indexOf(':');
+          if (separator < 0 || separator === momentKey.length - 1) return [];
+          const cardKind = momentKey.slice(0, separator);
+          return publicationOnlyCardKinds[kind].some((allowed) => allowed === cardKind)
+            ? [{ kind: cardKind, momentKey, hasSavedNotice: true }]
+            : [];
+        })
+      : [],
+  );
+}
+
+export function savedScheduledPublicationClaims(
+  publications: readonly BriefingCostPublication[],
+): PulseDeliveryClaim[] {
+  return [
+    ...publications.flatMap(({ kind, publicationKey, canonicalPublication }) =>
+      canonicalPublication ? [{ kind, momentKey: publicationKey, hasSavedNotice: true }] : [],
+    ),
+    ...savedScheduledCardClaims(publications),
+  ];
 }

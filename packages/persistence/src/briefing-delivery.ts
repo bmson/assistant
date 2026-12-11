@@ -10,6 +10,7 @@ export interface BriefingDelivery {
   deliveryDate: string;
   previousDeliveryDate?: string;
   shipmentReference: string;
+  shipmentIdentity?: string;
 }
 
 export function deliveryDateWindow(date: string) {
@@ -87,8 +88,12 @@ export function briefingDeliveryFromSource(
     deliveryDate,
     ...(match.previousDeliveryDate ? { previousDeliveryDate: match.previousDeliveryDate } : {}),
     shipmentReference: match.shipmentReference,
+    shipmentIdentity: signal.shipmentIdentity,
   };
 }
+
+/** Publication had passed the owner/source rechecks and the store rejected the atomic write. */
+export class ShipmentPublicationRolledBack extends Error {}
 
 export function sameBriefingDelivery(
   actual: BriefingDelivery | null,
