@@ -1151,7 +1151,12 @@ function providerSentReply(
     }
   }
   return substantive
-    ? { sentProviderId: id, sentMessageId, ...(referencedParent ? { referencedParent } : {}) }
+    ? {
+        sentProviderId: id,
+        sentMessageId,
+        sentAt,
+        ...(referencedParent ? { referencedParent } : {}),
+      }
     : null;
 }
 
@@ -3110,7 +3115,12 @@ async function settleObservedSentReplies(
       await assertOperationalReady(deps);
       await sync.settleSentReply({
         binding,
-        ...receipt,
+        sentProviderId: receipt.sentProviderId,
+        sentMessageId: receipt.sentMessageId,
+        ...(receipt.referencedParent ? { referencedParent: receipt.referencedParent } : {}),
+        ...(deps.config.PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED
+          ? { closureNoticeSentAt: receipt.sentAt }
+          : {}),
         expectedPrivacyGeneration: observationFence,
         lease,
       });

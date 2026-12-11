@@ -157,7 +157,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const readKinds = async () => (await facade.getPulseKindSettings(agentId)).kinds;
         const cancellation = async () =>
           (await readKinds()).find(({ id }) => id === 'calendar-cancelled')?.enabled;
-        expect(await readKinds()).toHaveLength(10);
+        expect(await readKinds()).toHaveLength(11);
+        expect(await readKinds()).toContainEqual({ id:'commitment-closed', title:'Completed email follow-ups',enabled:true });
         expect((await readKinds()).every(({ enabled }) => enabled)).toBe(true);
         await f.seedFutureKind();
         await Promise.all([

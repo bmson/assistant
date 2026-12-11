@@ -50,9 +50,11 @@ import {
   invitationProviderSource,
   invitationReminderReceiptId,
   isConfirmedOpenEmailObligation,
+  isPulseKindDisabled,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
   matchesReferencedReplyParent,
+  momentReceiptId,
   notificationDashboardMessageId,
   openEmailReplyCommitment,
   parseSignal,
@@ -78,12 +80,14 @@ import {
   securityIncidentIdentity,
   securityIncidentMailboxHash,
   sentReplyResolution,
+  settledReplyNotice,
   vehicleServiceFromMail,
 } from '@assistant/persistence';
 import { FieldPath, type Transaction } from '@google-cloud/firestore';
 import { conversationDocument } from './conversation-document.js';
 import { findFirestoreGiftContact } from './gift-arrival-source.js';
 import { messageRecord } from './messages.js';
+import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
 import {
   assertPrivacyErasureFenceUnchanged,
   assertPrivacyErasureGenerationInTransaction,
@@ -298,9 +302,51 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
         !matchesReferencedReplyParent(input, await read(input.referencedParent.originalProviderId))
       )
         return false;
+      const now = this.store.now();
+      if (input.closureNoticeSentAt) {
+        const prefs = await tx.get(this.store.doc('notificationPrefs', agentId));
+        const enabled =
+          (!prefs.exists || prefs.get('agentId') === agentId) &&
+          !isPulseKindDisabled('commitment-closed', false, prefs.get('disabledPulseKinds'));
+        const notice = settledReplyNotice(input, now, enabled);
+        if (notice) {
+          const group = await tx.get(
+            this.store.doc('commitmentDigestMentions', momentReceiptId(agentId, notice.key)),
+          );
+          if (!group.exists) {
+            const notices = new FirestoreOwnerNoticeRepository(this.store, agentId);
+            const destination = await notices.prepareNoticeInTransaction(
+              tx,
+              undefined,
+              'notifications',
+            );
+            notices.appendNoticeInTransaction(tx, destination, {
+              id: notice.messageId,
+              text: notice.text,
+              extraParts: [notice.card],
+              now,
+            });
+          }
+          for (const momentKey of group.exists
+            ? [notice.receiptKey]
+            : [notice.key, notice.receiptKey]) {
+            const id = momentReceiptId(agentId, momentKey);
+            tx.create(
+              this.store.doc('commitmentDigestMentions', id),
+              encodeRecord({
+                id,
+                agentId,
+                momentKey,
+                messageId: notice.messageId,
+                deliveredAt: now,
+              }),
+            );
+          }
+        }
+      }
       tx.update(
         this.store.doc('commitments', commitmentId),
-        encodeRecord(sentReplyResolution(input, this.store.now())),
+        encodeRecord(sentReplyResolution(input, now)),
       );
       return true;
     });
