@@ -1,0 +1,408 @@
+#if DEBUG
+import SwiftUI
+
+enum DerivedHealthKind: String, CaseIterable, Codable, Identifiable {
+    case sleepWake, steps, workouts
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .sleepWake: "Sleep & wake"
+        case .steps: "Steps"
+        case .workouts: "Workouts"
+        }
+    }
+
+    var disclosure: String {
+        switch self {
+        case .sleepWake: "Shares daily sleep and wake times and minutes asleep, when available."
+        case .steps: "Shares a daily step count."
+        case .workouts: "Shares a daily workout count and total minutes."
+        }
+    }
+}
+
+struct DerivedHealthSummary: Codable, Equatable {
+    var kind: DerivedHealthKind
+    var count: Int?
+    var minutes: Int?
+    var sleepStartMinute: Int?
+    var sleepEndMinute: Int?
+    var asleepMinutes: Int?
+    var wakeMinute: Int?
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, count, minutes, sleepStartMinute, sleepEndMinute, asleepMinutes, wakeMinute
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(kind, forKey: .kind)
+        switch kind {
+        case .sleepWake:
+            try values.encode(sleepStartMinute, forKey: .sleepStartMinute)
+            try values.encode(sleepEndMinute, forKey: .sleepEndMinute)
+            try values.encode(asleepMinutes, forKey: .asleepMinutes)
+            try values.encode(wakeMinute, forKey: .wakeMinute)
+        case .steps:
+            try values.encode(count, forKey: .count)
+        case .workouts:
+            try values.encode(count, forKey: .count)
+            try values.encode(minutes, forKey: .minutes)
+        }
+    }
+
+    static func example(_ kind: DerivedHealthKind, day: PhoneHealthDay, asOf: Date) -> Self? {
+        switch kind {
+        case .sleepWake:
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = day.timeZone
+            func time(_ hour: Int, _ minute: Int) -> Date? {
+                calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day.start)
+            }
+            func localMinute(_ instant: Date) -> Int {
+                let components = calendar.dateComponents([.hour, .minute], from: instant)
+                return (components.hour ?? 0) * 60 + (components.minute ?? 0)
+            }
+
+            guard let start = time(0, 25), let firstEnd = time(4, 0),
+                  let secondStart = time(4, 52), let wake = time(6, 42),
+                  let awakeEnd = time(6, 52), start < firstEnd, firstEnd < secondStart,
+                  secondStart < wake, wake < awakeEnd, day.contains(wake) else { return nil }
+            // Fictional samples only. Use the same explicit awake evidence
+            // as the phone-only summary without asking HealthKit for data.
+            let asleep = [
+                DateInterval(start: start, end: firstEnd),
+                DateInterval(start: secondStart, end: wake)
+            ]
+            let samples = asleep.map {
+                PhoneSleepSample(interval: $0, source: "local-preview", state: .asleep)
+            } + [PhoneSleepSample(interval: DateInterval(start: wake, end: awakeEnd),
+                                  source: "local-preview", state: .awake)]
+            guard let observed = PhoneSleepSummary.derive(from: samples, day: day, asOf: asOf) else {
+                return nil
+            }
+            let minutesAsleep = asleep.filter { $0.end <= asOf }.reduce(0) { $0 + Int($1.duration / 60) }
+            return Self(kind: kind, sleepStartMinute: localMinute(observed.window.start),
+                        sleepEndMinute: localMinute(observed.window.end), asleepMinutes: minutesAsleep,
+                        wakeMinute: observed.estimatedWake.map(localMinute))
+        case .steps:
+            return Self(kind: kind, count: 0)
+        case .workouts:
+            return Self(kind: kind, count: 2, minutes: 35)
+        }
+    }
+
+    var displayValues: [String] {
+        func time(_ minute: Int) -> String {
+            Date(timeIntervalSince1970: TimeInterval(minute * 60)).formatted(
+                Date.FormatStyle(date: .omitted, time: .shortened, timeZone: TimeZone(secondsFromGMT: 0)!)
+            )
+        }
+
+        switch kind {
+        case .sleepWake:
+            return [
+                sleepStartMinute.map { "Sleep start \(time($0))" },
+                sleepEndMinute.map { "Sleep end \(time($0))" },
+                asleepMinutes.map { "\($0) min asleep" },
+                wakeMinute.map { "Wake time \(time($0))" } ?? "Wake time unavailable"
+            ].compactMap { $0 }
+        case .steps:
+            return count.map { ["\($0) steps"] } ?? []
+        case .workouts:
+            guard let count, let minutes else { return [] }
+            return ["\(count) workouts · \(minutes) min"]
+        }
+    }
+}
+
+struct DerivedHealthRead: Decodable {
+    struct Entry: Decodable {
+        let date: String
+        let expiresAt: String
+        let summary: DerivedHealthSummary
+    }
+
+    struct Kind: Decodable, Identifiable {
+        let kind: DerivedHealthKind
+        let enabled: Bool
+        let operationId: String?
+        let revision: String?
+        let latest: Entry?
+        let briefingEnabled: Bool?
+        var id: DerivedHealthKind { kind }
+    }
+
+    let ownerId: String
+    let scope: String
+    let timeZone: String
+    let revision: String?
+    let kinds: [Kind]
+    let suggestLighterDay: Bool?
+
+    func command(kind: DerivedHealthKind, enabled: Bool, operation: String,
+                 cancelling: String?, briefingEnabled: Bool? = nil) -> DerivedHealthConsent {
+        DerivedHealthConsent(ownerId: ownerId, scope: scope, revision: revision, operationId: operation,
+                             cancelOperationId: cancelling, kind: kind, enabled: enabled, briefingEnabled: briefingEnabled)
+    }
+
+    func sample(for kind: Kind, now: Date = .now) -> DerivedHealthUpload? {
+        guard kind.enabled, let revision = kind.revision, let zone = TimeZone(identifier: timeZone) else { return nil }
+        let calendar = Calendar(identifier: .iso8601)
+        let parts = calendar.dateComponents(in: zone, from: now)
+        guard let year = parts.year, let month = parts.month, let day = parts.day else { return nil }
+        let date = String(format: "%04d-%02d-%02d", year, month, day)
+        let ownerDay = PhoneHealthDay(at: now, timeZone: zone)
+        guard let summary = DerivedHealthSummary.example(kind.kind, day: ownerDay, asOf: now) else { return nil }
+        return DerivedHealthUpload(ownerId: ownerId, scope: scope, revision: revision, date: date,
+                                   summary: summary)
+    }
+}
+
+struct DerivedHealthConsent: Encodable {
+    let ownerId: String
+    let scope: String
+    let revision: String?
+    let operationId: String
+    let cancelOperationId: String?
+    let kind: DerivedHealthKind
+    let enabled: Bool
+    let briefingEnabled: Bool?
+
+    private enum CodingKeys: String, CodingKey { case ownerId, scope, revision, operationId, cancelOperationId, kind, enabled, briefingEnabled }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(ownerId, forKey: .ownerId)
+        try values.encode(scope, forKey: .scope)
+        try values.encode(revision, forKey: .revision)
+        try values.encode(operationId, forKey: .operationId)
+        try values.encodeIfPresent(cancelOperationId, forKey: .cancelOperationId)
+        try values.encode(kind, forKey: .kind)
+        try values.encode(enabled, forKey: .enabled)
+        try values.encodeIfPresent(briefingEnabled, forKey: .briefingEnabled)
+    }
+}
+
+struct DerivedHealthConsentReceipt: Decodable {
+    let operationId: String
+    let revision: String
+}
+
+struct DerivedHealthUpload: Encodable {
+    let ownerId: String
+    let scope: String
+    let revision: String
+    let date: String
+    let summary: DerivedHealthSummary
+}
+
+struct DerivedHealthUploadReceipt: Decodable { let saved: Bool }
+
+@MainActor
+struct DerivedHealthView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var readback: DerivedHealthRead?
+    @State private var confirmation: DerivedHealthKind?
+    @State private var pending: [DerivedHealthKind: DerivedHealthConsent] = [:]
+    @State private var changing = false
+    @State private var uploading: DerivedHealthKind?
+    @State private var error: String?
+    @State private var requestVersion = 0
+    @State private var checkingAdvice = false
+    @State private var advice: String?
+
+    var body: some View {
+        AssistantSettingsList {
+            Section {
+                Text("This preview uses sample data made on this iPhone. Shared summaries expire within 30 days.")
+                    .foregroundStyle(.secondary)
+                if let error { AssistantInlineFailure(message: error) }
+                if let readback, readback.ownerId == model.bootstrap?.identity.id, model.canPreviewDerivedHealth {
+                    ForEach(readback.kinds) { item in
+                        Section {
+                            Text(status(for: item))
+                                .accessibilityIdentifier("health-status-\(item.kind.rawValue)")
+                            if pending[item.kind] == nil, let entry = item.latest {
+                                Text(entry.date).foregroundStyle(.secondary)
+                                ForEach(entry.summary.displayValues, id: \.self) { Text($0) }
+                            }
+                            if item.enabled && pending[item.kind] == nil {
+                                Button("Send sample") { Task { await publish(item) } }
+                                    .frame(minHeight: 44)
+                                    .disabled(changing || uploading != nil)
+                            }
+                            if item.kind == .sleepWake, item.enabled, pending[item.kind] == nil {
+                                let briefingEnabled = item.briefingEnabled == true
+                                Button(briefingEnabled ? "Stop using for morning briefings" : "Use for morning briefings") {
+                                    Task { await change(.sleepWake, enabled: true, briefingEnabled: !briefingEnabled) }
+                                }
+                                .frame(minHeight: 44)
+                                .disabled(changing || uploading != nil)
+                                Text("Uses shared sleep summaries to time the morning briefing and, if you’ve enabled it, offer a lighter-day suggestion here.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                if briefingEnabled {
+                                    Button("Check today’s suggestion") { Task { await checkAdvice() } }
+                                        .frame(minHeight: 44)
+                                        .disabled(checkingAdvice || changing)
+                                    if let advice, scenePhase == .active {
+                                        Text(advice)
+                                    }
+                                }
+                            }
+                            if item.enabled || pending[item.kind] != nil {
+                                Button("Stop sharing", role: .destructive) {
+                                    Task { await change(item.kind, enabled: false) }
+                                }
+                                .frame(minHeight: 44)
+                                .disabled(changing)
+                            } else {
+                                Button("Share \(item.kind.title)") { confirmation = item.kind }
+                                    .frame(minHeight: 44)
+                                    .disabled(changing)
+                            }
+                        } header: { Text(item.kind.title) }
+                    }
+                } else if error == nil {
+                    ProgressView("Checking sharing")
+                }
+            }
+        }
+        .navigationTitle("Health summaries")
+        .refreshable { await refresh() }
+        .task { await refresh() }
+        .onChange(of: scenePhase) { _, phase in
+            advice = nil
+            if phase == .active { Task { await refresh() } }
+            else { requestVersion += 1 }
+        }
+        .onChange(of: model.activityConnectionVersion) { _, _ in
+            requestVersion += 1
+            readback = nil
+            advice = nil
+            Task { await refresh() }
+        }
+        .onDisappear {
+            requestVersion += 1
+            advice = nil
+        }
+        .alert("Share \(confirmation?.title ?? "summary")?", isPresented: Binding(
+            get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
+        ), presenting: confirmation) { kind in
+            Button("Share") { Task { await change(kind, enabled: true) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { kind in
+            Text("\(kind.disclosure) Sample summaries stay on your assistant server for up to 30 days. You can stop sharing anytime.")
+        }
+    }
+
+    private func status(for item: DerivedHealthRead.Kind) -> String {
+        if let command = pending[item.kind] {
+            return command.enabled ? "Sharing change unconfirmed" : "Uploads paused · removal pending"
+        }
+        if !item.enabled { return "Off" }
+        return item.latest == nil ? "No summary available" : "Sharing"
+    }
+
+    private func refresh() async {
+        guard !changing else { return }
+        advice = nil
+        requestVersion += 1
+        let version = requestVersion
+        do {
+            let fresh = try await model.readDerivedHealth()
+            guard requestVersion == version else { return }
+            apply(fresh)
+            error = nil
+        } catch {
+            guard requestVersion == version else { return }
+            readback = nil
+            if case APIError.unauthorized = error {
+                self.error = "Sign in again and pair this iPhone before sharing health summaries."
+            } else {
+                self.error = "Couldn’t verify sharing. Pull to refresh."
+            }
+        }
+    }
+
+    private func apply(_ fresh: DerivedHealthRead) {
+        readback = fresh
+        for item in fresh.kinds {
+            if let command = pending[item.kind],
+               command.scope != fresh.scope || (command.operationId == item.operationId && command.enabled == item.enabled) {
+                pending[item.kind] = nil
+            }
+        }
+    }
+
+    private func change(_ kind: DerivedHealthKind, enabled: Bool, briefingEnabled: Bool? = nil) async {
+        guard let readback, !changing else { return }
+        advice = nil
+        let outstanding = pending[kind]
+        let command = readback.command(kind: kind, enabled: enabled, operation: UUID().uuidString.lowercased(),
+                                       cancelling: outstanding?.enabled == true && !enabled ? outstanding?.operationId : nil,
+                                       briefingEnabled: briefingEnabled)
+        pending[kind] = command
+        changing = true
+        requestVersion += 1
+        defer { changing = false }
+        do {
+            let result = try await model.changeDerivedHealth(command)
+            apply(result.readback)
+            let entry = result.readback.kinds.first { $0.kind == kind }
+            guard entry?.operationId == command.operationId,
+                  entry?.enabled == enabled,
+                  briefingEnabled.map({ $0 == (entry?.briefingEnabled == true) }) ?? true,
+                  result.receipt.map({ $0.operationId == command.operationId && $0.revision == entry?.revision }) ?? true else {
+                self.error = "Couldn’t confirm that sharing change."
+                return
+            }
+            error = nil
+        } catch {
+            self.error = "Couldn’t confirm that sharing change. Pull to refresh."
+        }
+    }
+
+    private func checkAdvice() async {
+        guard !checkingAdvice, !changing else { return }
+        checkingAdvice = true
+        advice = nil
+        defer { checkingAdvice = false }
+        let version = requestVersion
+        do {
+            let fresh = try await model.readDerivedHealth()
+            guard requestVersion == version, scenePhase == .active else { return }
+            apply(fresh)
+            advice = fresh.suggestLighterDay == true
+                ? "Consider moving one flexible item to another day."
+                : "No suggestion available today."
+        } catch {
+            guard requestVersion == version, scenePhase == .active else { return }
+            readback = nil
+            self.error = "Couldn’t verify sharing. Pull to refresh."
+        }
+    }
+
+    private func publish(_ item: DerivedHealthRead.Kind) async {
+        guard uploading == nil, !changing, pending[item.kind] == nil else { return }
+        guard let command = readback?.sample(for: item) else {
+            error = "Today’s sample isn’t available yet."
+            return
+        }
+        uploading = item.kind
+        let version = requestVersion
+        defer { uploading = nil }
+        do {
+            try await model.uploadDerivedHealth(command)
+            guard requestVersion == version else { return }
+            await refresh()
+        } catch {
+            guard requestVersion == version else { return }
+            self.error = "Couldn’t confirm the sample was saved."
+        }
+    }
+}
+#endif

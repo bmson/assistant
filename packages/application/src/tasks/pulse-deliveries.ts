@@ -5,6 +5,17 @@ import {
 } from '@assistant/persistence';
 
 const labels = {
+  'morning-briefing': 'Morning Briefing',
+  'evening-look-ahead': 'Evening look-ahead',
+  'morning-calendar': 'Morning calendar cards',
+  'evening-calendar': 'Evening calendar changes',
+  'evening-calendar-conflict': 'Evening calendar conflicts',
+  'evening-care': 'Evening care reminders',
+  'evening-commitment': 'Evening commitments',
+  'evening-delivery': 'Evening delivery changes',
+  'evening-school-closure': 'School closures',
+  'school-form-deadline': 'School form deadlines',
+  'weather-impact': 'Weather impact',
   'event-lead': 'Upcoming events',
   'mail-action': 'Mail actions',
   'practice-change': 'Practice changes',

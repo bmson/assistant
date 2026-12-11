@@ -26,8 +26,11 @@ import type {
 import {
   repairNoticeNeedsOwner,
   SAVED_NEWS_SEARCH,
+  WEEKLY_COMMITMENT_AUDIT,
+  WEEKLY_SHIPMENT_AUDIT,
   WEEKLY_SIGNAL_AUDIT,
   WEEKLY_SIGNAL_COLLECTOR,
+  weeklyCollectorDefinition,
 } from '@assistant/persistence';
 import { and, eq, sql } from 'drizzle-orm';
 import {
@@ -48,6 +51,10 @@ import {
 } from '../proactive/pipeline-health.js';
 import { pulseSummary, runPulse } from '../proactive/pulse.js';
 import type { ThanksgivingPackSources } from '../proactive/thanksgiving-pack.js';
+import {
+  collectWeeklyShipments,
+  shipmentAuditObserver,
+} from '../proactive/weekly-shipment-audit.js';
 import {
   runWeeklySignalAudit,
   type WeeklyAuditEvidenceReader,
@@ -79,7 +86,6 @@ import { createHostedRepairWorker } from '../workflow/repair-hosted.js';
 import { createRepairPatchReviewer } from '../workflow/repair-review.js';
 import { runSelfMaintenance } from '../workflow/self-maintenance.js';
 import { type RepairRepositoryReader, runRepairCycle } from '../workflow/self-repair.js';
-import type { ShortNightBriefingSource } from '../workflow/short-night-briefing.js';
 import type { WakeBriefAuthorization } from '../workflow/wake-brief-authorization.js';
 import { runWatchSuggest } from '../workflow/watch-suggest.js';
 import { prepareEveningWeather, runWeatherImpactEvening } from '../workflow/weather-impact.js';
@@ -371,6 +377,8 @@ export async function runCodeJob(
     calendarReader?: BriefingCalendarReader;
     thanksgivingPackSources?: ThanksgivingPackSources;
     weeklyAuditEvidence?: WeeklyAuditEvidenceReader;
+    weeklyShipmentRuntime?: WeeklySignalRuntime;
+    weeklyCommitmentRuntime?: WeeklySignalRuntime;
     weeklySignalRuntime?: WeeklySignalRuntime;
     schoolPickupReader?: BriefingSchoolPickupReader;
     outdoorCalendarReader?: OutdoorCalendarReader;
@@ -392,7 +400,6 @@ export async function runCodeJob(
      */
     notifyOwner?: ProactiveNotifier;
     isWakeBriefAuthorized?: WakeBriefAuthorization;
-    shortNightSource?: ShortNightBriefingSource;
     persistence?: ExecutionPersistence;
     documentExtractionRepository?: DocumentExtractionRepository;
     /** Firestore-backed import lifecycle selected by the Firestore agent composition. */
@@ -756,8 +763,17 @@ export async function runCodeJob(
     }
     case WEEKLY_SIGNAL_COLLECTOR.job: {
       await deps.heartbeat?.();
+      const schedule = (task.trigger as { payload?: { schedule?: string } } | null)?.payload
+        ?.schedule;
+      const runtime =
+        schedule === weeklyCollectorDefinition('commitment').name
+          ? deps.weeklyCommitmentRuntime
+          : deps.weeklySignalRuntime;
       const captured =
-        deps.weeklySignalRuntime && (await collectWeeklySignals(deps.weeklySignalRuntime, task));
+        schedule === weeklyCollectorDefinition('shipment').name
+          ? deps.weeklyShipmentRuntime &&
+            (await collectWeeklyShipments(deps.weeklyShipmentRuntime, task))
+          : runtime && (await collectWeeklySignals(runtime, task));
       return {
         done: true,
         summary: captured ? 'Weekly audit evidence captured' : 'Weekly audit collection skipped',
@@ -765,18 +781,21 @@ export async function runCodeJob(
     }
     case 'pulse.check': {
       await deps.heartbeat?.();
-      const weeklyAuditObserver = deps.weeklySignalRuntime
-        ? await weeklyPulseObserver(deps.weeklySignalRuntime, task).catch(() => undefined)
-        : undefined;
+      const observer = (runtime?: WeeklySignalRuntime) =>
+        runtime ? weeklyPulseObserver(runtime, task).catch(() => undefined) : undefined;
+      const [weeklyAuditObserver, weeklyCommitmentObserver] = await Promise.all([
+        observer(deps.weeklySignalRuntime),
+        observer(deps.weeklyCommitmentRuntime),
+      ]);
       return {
         done: true,
         summary: pulseSummary(
           await runPulse(
-            { ...deps, weeklyAuditObserver },
+            { ...deps, weeklyAuditObserver, weeklyCommitmentObserver },
             {
               taskId: task.id,
               agentId: task.agentId,
-              now: deps.weeklySignalRuntime?.now(),
+              now: (deps.weeklySignalRuntime ?? deps.weeklyCommitmentRuntime)?.now(),
             },
           ),
         ),
@@ -807,7 +826,12 @@ export async function runCodeJob(
     }
     case 'briefing.compose': {
       await deps.heartbeat?.();
+      const shipmentAudit = deps.weeklyShipmentRuntime
+        ? await shipmentAuditObserver(deps.weeklyShipmentRuntime, task).catch(() => undefined)
+        : undefined;
       const result = await runBriefing(deps, {
+        shipmentAudit,
+        ...(shipmentAudit ? { now: deps.weeklyShipmentRuntime?.now() } : {}),
         taskId: task.id,
         agentId: task.agentId,
         trigger: task.trigger,
@@ -928,12 +952,15 @@ export async function runCodeJob(
     case WEEKLY_SIGNAL_AUDIT.job: {
       const store = deps.persistence?.weeklySignalAudit ?? createPostgresWeeklySignalAudit(deps.db);
       await deps.heartbeat?.();
-      const filed = await runWeeklySignalAudit(
-        store,
-        task,
-        deps.weeklyAuditEvidence,
-        deps.weeklySignalRuntime,
-      );
+      const schedule = (task.trigger as { payload?: { schedule?: string } } | null)?.payload
+        ?.schedule;
+      const runtime =
+        schedule === WEEKLY_SHIPMENT_AUDIT.name
+          ? deps.weeklyShipmentRuntime
+          : schedule === WEEKLY_COMMITMENT_AUDIT.name
+            ? deps.weeklyCommitmentRuntime
+            : deps.weeklySignalRuntime;
+      const filed = await runWeeklySignalAudit(store, task, deps.weeklyAuditEvidence, runtime);
       return { done: true, summary: filed ? 'Weekly audit filed' : 'Weekly audit skipped' };
     }
     case 'self.improve': {

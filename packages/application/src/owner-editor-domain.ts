@@ -164,8 +164,9 @@ export type PreparedOwnerEditor =
 export function createOwnerEditorDomain(input: {
   storage: OwnerEditorDomainStorage;
   router: EmbeddingPort;
+  scopeFamilySourceToPeople?: boolean;
 }): OwnerEditorDomainPort<PreparedOwnerEditor> {
-  const { storage, router } = input;
+  const { storage, router, scopeFamilySourceToPeople } = input;
   return {
     async prepare(
       request: OwnerEditorApply,
@@ -387,6 +388,7 @@ export function createOwnerEditorDomain(input: {
           router,
           agentId: scope.ownerId,
           context: { ...context, contacts: [snapshot.subject, snapshot.object] },
+          scopeSourceToPeople: scopeFamilySourceToPeople,
         },
         {
           subject: { label: snapshot.subject.name, kind: 'person', contactId: snapshot.subject.id },

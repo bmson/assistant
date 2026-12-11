@@ -321,6 +321,7 @@ struct GeneratedCardBlockView: View {
     /// Facts another block on this card already shows — a journey's clocks —
     /// so a countdown to the same moment need not repeat it.
     var shownElsewhere: Set<String> = []
+    var ownerTimeZoneID: String? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .title3) private var metricMinimumColumnWidth: CGFloat = 136
@@ -522,7 +523,7 @@ struct GeneratedCardBlockView: View {
             VStack(alignment: trailing ? .trailing : .leading, spacing: 1) {
                 if time.sensitive {
                     SensitiveCardValue(fact: time)
-                } else if let reading = GeneratedCardValue.clockAndDay(time.value) {
+                } else if let reading = GeneratedCardValue.clockAndDay(time.value, ownerTimeZoneID: ownerTimeZoneID) {
                     Text(reading.time)
                         .font(CardStyle.figure)
                         .foregroundStyle(ink)
@@ -663,7 +664,7 @@ struct GeneratedCardBlockView: View {
                     }
                     Spacer(minLength: 0)
                     if !shownElsewhere.contains(target.id),
-                       let reading = GeneratedCardValue.clockAndDay(target.value) {
+                       let reading = GeneratedCardValue.clockAndDay(target.value, ownerTimeZoneID: ownerTimeZoneID) {
                         VStack(alignment: .trailing, spacing: 1) {
                             Text(reading.time)
                                 .font(CardStyle.value.monospacedDigit())
@@ -944,7 +945,14 @@ private struct GeneratedPlacesMap: View {
 /// anything these would have to guess at.
 enum GeneratedCardValue {
     private static let figure = try! Regex(#"^[^\d-]{0,3}(-?\d{1,3}(?:,\d{3})+(?:\.\d+)?|-?\d+(?:\.\d+)?)\s*[^\d]{0,6}$"#)
-    private static let offset = try! Regex(#"([+-])(\d{2}):?(\d{2})$"#)
+    private static let offset = try! Regex(#"([+-])([01]\d|2[0-3]):?([0-5]\d)\z"#)
+    private static let localDateTime = #"^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?\z"#
+    private static let calendarDay: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.timeZone = .gmt
+        formatter.formatOptions = [.withFullDate]
+        return formatter
+    }()
 
     static func number(_ value: String) -> Double? {
         guard let match = value.trimmingCharacters(in: .whitespacesAndNewlines).wholeMatch(of: figure),
@@ -966,33 +974,58 @@ enum GeneratedCardValue {
     /// An ISO 8601 instant and the zone it was written in.
     static func instant(_ value: String) -> (date: Date, zone: TimeZone)? {
         let trimmed = value.trimmingCharacters(in: .whitespaces)
-        guard let date = ISO8601DateFormatter.flexible(trimmed) else { return nil }
-        if trimmed.hasSuffix("Z") { return (date, TimeZone(identifier: "UTC") ?? .current) }
-        guard let match = trimmed.firstMatch(of: offset),
-              let sign = match.output[1].substring,
-              let hours = match.output[2].substring.flatMap({ Int($0) }),
-              let minutes = match.output[3].substring.flatMap({ Int($0) }) else { return nil }
-        let seconds = (hours * 3600 + minutes * 60) * (sign == "-" ? -1 : 1)
-        return (date, TimeZone(secondsFromGMT: seconds) ?? .current)
+        let local: Substring
+        let suffix: String
+        let zone: TimeZone
+        if trimmed.hasSuffix("Z") {
+            local = trimmed.dropLast()
+            suffix = "Z"
+            zone = .gmt
+        } else {
+            guard let match = trimmed.firstMatch(of: offset),
+                  let sign = match.output[1].substring,
+                  let hours = match.output[2].substring, let hour = Int(hours),
+                  let minutes = match.output[3].substring, let minute = Int(minutes),
+                  let sourceZone = TimeZone(secondsFromGMT: (hour * 3600 + minute * 60) * (sign == "-" ? -1 : 1))
+            else { return nil }
+            local = trimmed[..<match.range.lowerBound]
+            suffix = "\(sign)\(hours):\(minutes)"
+            zone = sourceZone
+        }
+        let day = String(local.prefix(10))
+        guard local.range(of: localDateTime, options: .regularExpression) != nil,
+              let parsedDay = calendarDay.date(from: day), calendarDay.string(from: parsedDay) == day,
+              let date = ISO8601DateFormatter.flexible(String(local) + (local.count == 16 ? ":00" : "") + suffix)
+        else { return nil }
+        return (date, zone)
     }
 
-    /// An instant shown on the wall clock it was written for: a departure at
-    /// 16:40 from Keflavík reads 16:40 in San Francisco too.
-    static func displayInstant(_ value: String) -> String? {
+    static func sourceDisplayInstant(_ value: String) -> String? {
         guard let (date, zone) = instant(value) else { return nil }
-        var style = Date.FormatStyle(date: .abbreviated, time: .shortened)
-        style.timeZone = zone
-        return date.formatted(style)
+        return date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: zone))
+    }
+
+    static func displayInstant(
+        _ value: String, ownerTimeZoneID: String?, locale: Locale = .autoupdatingCurrent
+    ) -> String? {
+        guard let instant = instant(value),
+              let zone = ownerTimeZoneID.flatMap(TimeZone.init(identifier:)) else { return nil }
+        return instant.date.formatted(
+            Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, timeZone: zone)
+                .timeZone(.localizedGMT(.short))
+        )
     }
 
     /// "16:40" and "Oct 2" apart, for a departure board: the clock is the
     /// thing being read, the day is the thing being checked.
-    static func clockAndDay(_ value: String) -> (time: String, day: String)? {
-        guard let (date, zone) = instant(value) else { return nil }
-        var time = Date.FormatStyle(date: .omitted, time: .shortened)
-        time.timeZone = zone
-        var day = Date.FormatStyle().month(.abbreviated).day().weekday(.abbreviated)
-        day.timeZone = zone
+    static func clockAndDay(
+        _ value: String, ownerTimeZoneID: String?, locale: Locale = .autoupdatingCurrent
+    ) -> (time: String, day: String)? {
+        guard let (date, sourceZone) = instant(value) else { return nil }
+        let zone = ownerTimeZoneID.flatMap(TimeZone.init(identifier:)) ?? sourceZone
+        let time = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, timeZone: zone)
+            .timeZone(.localizedGMT(.short))
+        let day = Date.FormatStyle(locale: locale, timeZone: zone).month(.abbreviated).day().weekday(.abbreviated)
         return (date.formatted(time), date.formatted(day))
     }
 

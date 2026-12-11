@@ -34,6 +34,7 @@ export {
 } from './cost-repository.js';
 export { admitPostgresCuriosityQuestion } from './curiosity-admission-repository.js';
 export { postgresDeliveryNotice } from './delivery-notice.js';
+export { postgresDerivedHealth } from './derived-health.js';
 export { createPostgresDeviceTokenRepository } from './device-token-repository.js';
 export { createPostgresDocumentProcessorRepository } from './document-processor-repository.js';
 export { createPostgresDocumentSearchRepository } from './document-search-repository.js';

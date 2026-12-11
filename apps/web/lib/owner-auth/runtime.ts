@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { loadConfig } from '@assistant/config';
+import { enrollG2Device, readyG2Activation } from '@assistant/config/g2-activation';
 import { FirestoreOwnerAuthRepository, type OwnerAuthState } from '@assistant/firestore';
 import { cookies } from 'next/headers';
 import { passkeyOrigin } from '@/auth-mode';
@@ -40,6 +41,8 @@ function runtime() {
     rpName: 'Assistant',
     installationId: process.env.ASSISTANT_WORKSPACE_ID || 'assistant',
     ownerName: config.OWNER_NAME,
+    currentG2Activation: () => readyG2Activation(config),
+    enrollG2Device: (sessionEpoch, id) => enrollG2Device(config, sessionEpoch, id),
   });
   cache.__assistantOwnerAuth = { service, repository, origin: target.origin, devices: new Map() };
   return cache.__assistantOwnerAuth;

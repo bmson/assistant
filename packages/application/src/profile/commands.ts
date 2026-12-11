@@ -810,6 +810,7 @@ export async function reviewPersonOccasion(
 export async function createPostgresOwnerEditorDomain(input: {
   db: import('@assistant/db').Db;
   router: EmbeddingPort;
+  scopeFamilySourceToPeople?: boolean;
 }): Promise<OwnerEditorDomainPort<PreparedOwnerEditor>> {
   const {
     postgresOwnerEditorContact,
@@ -993,5 +994,9 @@ export async function createPostgresOwnerEditorDomain(input: {
       return saved.editorReply;
     },
   };
-  return createOwnerEditorDomain({ storage, router: input.router });
+  return createOwnerEditorDomain({
+    storage,
+    router: input.router,
+    scopeFamilySourceToPeople: input.scopeFamilySourceToPeople,
+  });
 }

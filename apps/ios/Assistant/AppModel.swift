@@ -902,6 +902,45 @@ final class AppModel {
     }
 #endif
 
+#if DEBUG
+    var canPreviewDerivedHealth: Bool {
+        client?.configuration.token.hasPrefix("asd1_") == true && bootstrap?.identity.id != nil
+    }
+
+    func readDerivedHealth() async throws -> DerivedHealthRead {
+        guard let client, let owner = bootstrap?.identity.id, canPreviewDerivedHealth else { throw APIError.unauthorized }
+        let version = connectionVersion
+        let result = try await client.readDerivedHealth()
+        guard connectionIsCurrent(client, version: version), bootstrap?.identity.id == owner, result.ownerId == owner else {
+            throw APIError.invalidResponse
+        }
+        return result
+    }
+
+    func changeDerivedHealth(_ command: DerivedHealthConsent) async throws -> (
+        receipt: DerivedHealthConsentReceipt?, readback: DerivedHealthRead
+    ) {
+        guard let client, bootstrap?.identity.id == command.ownerId, canPreviewDerivedHealth else { throw APIError.unauthorized }
+        let version = connectionVersion
+        // The response can be lost after commit. Verify with a fresh read and
+        // let the screen correlate the exact operation rather than retrying.
+        let receipt = try? await client.changeDerivedHealth(command)
+        guard connectionIsCurrent(client, version: version), bootstrap?.identity.id == command.ownerId else {
+            throw APIError.invalidResponse
+        }
+        return (receipt, try await readDerivedHealth())
+    }
+
+    func uploadDerivedHealth(_ command: DerivedHealthUpload) async throws {
+        guard let client, bootstrap?.identity.id == command.ownerId, canPreviewDerivedHealth else { throw APIError.unauthorized }
+        let version = connectionVersion
+        try await client.uploadDerivedHealth(command)
+        guard connectionIsCurrent(client, version: version), bootstrap?.identity.id == command.ownerId else {
+            throw APIError.invalidResponse
+        }
+    }
+#endif
+
     private func connectionIsCurrent(_ client: APIClient, version: Int) -> Bool {
         !Task.isCancelled && connectionIdentityIsCurrent(client, version: version)
     }
@@ -4940,6 +4979,48 @@ final class AppModel {
         }
         catch where isRequestCancellation(error) { return }
         catch { if connectionIsCurrent(client, version: version) { reportError(error) } }
+    }
+
+
+    func contactImportPerson(id: String, connection: Int) async throws -> PersonProfileContact {
+        guard let client, activityConnectionVersion == connection else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        let response = try await client.personProfile(id: id)
+        guard connectionIsCurrent(client, version: version), response.contact.id == id,
+              response.contact.identityRevision != nil else { throw APIError.invalidResponse }
+        return response.contact
+    }
+
+    func importContactAnniversary(
+        _ submission: ContactAnniversarySubmission, connection: Int, checking: Bool
+    ) async throws -> ContactPeopleImportResult {
+        guard let client, activityConnectionVersion == connection else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        var result = try await client.importContactAnniversary(submission, checking: checking)
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        if !checking, result.outcome == "saved", result.verifies(submission) {
+            result = try await client.importContactAnniversary(submission, checking: true)
+        }
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        if result.verifies(submission) { await loadPersonProfile(id: submission.destinationId) }
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        return result
+    }
+
+    func importContactRelationship(
+        _ submission: ContactRelationshipSubmission, connection: Int
+    ) async throws -> ContactPeopleImportResult {
+        guard let client, activityConnectionVersion == connection else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        let result = try await client.importContactRelationship(submission)
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        if result.verifies(submission) {
+            await loadPersonCard(id: submission.destinationId)
+            guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+            await loadPersonCard(id: submission.peerId)
+        }
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        return result
     }
 
     func importContactBirthday(

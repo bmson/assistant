@@ -1,9 +1,5 @@
 import { getPersonDossier, type PersonDossier } from '@assistant/application/people';
-import {
-  eventDateLabel,
-  lastContactLabel,
-  PERSON_GROUP_LABELS,
-} from '@assistant/application/people-presentation';
+import { eventDateLabel, PERSON_GROUP_LABELS } from '@assistant/application/people-presentation';
 import type { MemorySnapshot } from '@assistant/application/profile';
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
 import {
@@ -37,6 +33,7 @@ import { memoryNoteHref, memoryNoteReturnTo } from '@/lib/memory-note-context';
 import { ownerEditorAvailability } from '@/lib/owner-editor-availability';
 import { bindSelectedFamilyRemoval } from '@/lib/owner-editor-removal-view';
 import { buildOwnerEditorView } from '@/lib/owner-editor-view';
+import { readPeopleLastContactLabels } from '@/lib/people-last-contact';
 import { savedNoteCreatedLabel, savedNoteValidityLabel } from '@/lib/saved-note-date-display';
 import {
   assertPostgresInstallationOwner,
@@ -345,7 +342,10 @@ export default async function PersonPage({
     editorAvailable: detailEditingAvailable,
     currentPath: `/people/${id}`,
   });
-  const lastContact = lastContactLabel(dossier.lastContactAt, now);
+  const lastContact =
+    cadence?.saved || cadence?.encounter || cadence?.textReceipt?.confirmed
+      ? (await readPeopleLastContactLabels(now)).get(contact.id)
+      : null;
   const groupLabel = dossier.group === 'other' ? null : PERSON_GROUP_LABELS[dossier.group];
 
   const currentPersonNoteSnapshot = {
@@ -402,7 +402,7 @@ export default async function PersonPage({
                   {location}
                 </>
               ) : null,
-              lastContact,
+              lastContact ?? null,
             ]}
             className="text-sm"
           />
