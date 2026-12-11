@@ -8,6 +8,7 @@ import {
   calendarEventMatchEvidence,
   calendarSourceSubject,
   type HouseholdCalendarSettings,
+  isOnCallCalendarPurpose,
   type PhoneCalendarCache,
   type PhoneCalendarSnapshot,
   phoneCalendarCoverage,
@@ -1048,6 +1049,7 @@ async function collectEvents(
   opts: {
     calendarIds?: string[];
     calendarIdsOnly?: boolean;
+    excludeCalendarIds?: readonly string[];
     agentId: string;
     timeMin?: string;
     timeMax?: string;
@@ -1087,7 +1089,10 @@ async function collectEvents(
     ...googleRoster,
     calendars: [...googleRoster.calendars, ...phoneRoster(phone)],
   };
-  const available = restrictCalendarRoster(roster, deps).calendars;
+  const exclusions = new Set(opts.excludeCalendarIds);
+  const available = restrictCalendarRoster(roster, deps).calendars.filter(
+    ({ id }) => !exclusions.has(id),
+  );
   const explicit = opts.calendarIdsOnly === true || Boolean(opts.calendarIds?.length);
   const requestedNames = opts.calendarIds ?? [];
   const resolved: CalendarEntry[] = [];
@@ -1152,14 +1157,15 @@ async function collectEvents(
   const choicesById = new Map(household?.settings.choices.map((choice) => [choice.id, choice]));
   if (busyResult)
     await Promise.all(busyTargets.map(({ id }) => assertVerifiedCalendarSource(deps, id)));
-  // Keep the roster evidence for choices outside an explicit window read. An
-  // inaccessible requested source is already carried in unresolved.
+  // A dedicated rota has a separate, title-free reader. Its selection does
+  // not contribute to detail or free/busy coverage for an ordinary agenda.
   const selectedIds = new Set((explicit ? roster.calendars : available).map(({ id }) => id));
   const householdCoverageComplete =
     !household ||
     (householdRoster?.complete === true &&
       household.settings.choices.every(
-        ({ id, purpose }) => purpose === 'ignore' || selectedIds.has(id),
+        ({ id, purpose }) =>
+          purpose === 'ignore' || isOnCallCalendarPurpose(purpose) || selectedIds.has(id),
       ) &&
       (busyTargets.length === 0 || busyResult?.complete === true));
 
@@ -1842,6 +1848,7 @@ export async function listEventsInWindow(
     agentId?: string;
     household?: CalendarToolDeps['household'];
     calendarIds?: string[];
+    excludeCalendarIds?: readonly string[];
     phoneCalendars?: (agentId: string) => Promise<PhoneCalendarSnapshot | null>;
   } = {},
 ) {
@@ -1865,6 +1872,7 @@ export async function listEventsInWindow(
         : { calendarIds: [...opts.calendarIds], calendarIdsOnly: true }),
       maxResults,
       queryKey: `events:${timeMin}:${timeMax}:singleEvents=true:orderBy=startTime${opts.query ? `:q=${opts.query}` : ''}`,
+      excludeCalendarIds: context.excludeCalendarIds,
       query: (calendarId, pageSize, pageToken) => {
         const params = new URLSearchParams({
           timeMin,

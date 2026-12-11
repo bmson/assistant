@@ -18,7 +18,7 @@ private struct FixtureArguments {
             guard allowed.contains(key), values[key] == nil else { return nil }
             values[key] = args[index + 1]
         }
-        let scenes = ["approvals", "email-review", "email-compose", "email-talk", "email-compose-rewrite", "email-talk-rewrite", "email-ambiguous", "email-ambiguous-rewrite", "email-recipient", "proactive", "pulse-mail", "household-calendar", "calendar-recovery", "calendar-race",
+        let scenes = ["approvals", "email-review", "email-compose", "email-talk", "email-compose-rewrite", "email-talk-rewrite", "email-ambiguous", "email-ambiguous-rewrite", "email-recipient", "proactive", "pulse-mail", "household-calendar", "household-sharing", "household-rota", "calendar-recovery", "calendar-race",
                       "noticing-healthy", "noticing-attention", "noticing-unavailable", "noticing-cap", "school-rhythm", "school-rhythm-screen",
                       "phone-health", "phone-health-late", "phone-health-window-only", "phone-health-render-settings",
                       "phone-health-render-early", "phone-health-render-late", "commitments", "reschedule", "reschedule-reopen"]
@@ -69,7 +69,7 @@ private struct FixtureRoot: View {
         return "Email Robin and say, This is a test."
     }
     private var showsSchool: Bool { arguments.scene.hasPrefix("school-rhythm") }
-    private var showsCalendar: Bool { arguments.scene == "household-calendar" || showsSchool }
+    private var showsCalendar: Bool { ["household-calendar", "household-sharing", "household-rota"].contains(arguments.scene) || showsSchool }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -324,6 +324,8 @@ private struct FixtureRoot: View {
                     try JSONEncoder().encode(overview),
                     householdCalendar: showsCalendar,
                     schoolRhythm: showsSchool,
+                    householdRota: arguments.scene == "household-rota",
+                    householdSharing: arguments.scene == "household-sharing",
                     phoneHealth: isPhoneHealth,
                     noticing: try noticingResponse(),
                     dailyCapScenario: arguments.scene == "noticing-cap"

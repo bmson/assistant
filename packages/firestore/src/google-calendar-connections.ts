@@ -6,6 +6,7 @@ import {
   type GoogleCalendarConnectionRepository,
   googleCalendarConnectionAfterMigration,
   householdAttributionAfterRestore,
+  householdCalendarChoicesAfterRestore,
   parseGoogleCalendarConnection,
   type Records,
   readHouseholdCalendarSettings,
@@ -206,9 +207,15 @@ export async function prepareRestoredFirestoreHouseholdAttribution(
   await store.db.runTransaction(async (tx) => {
     const connection = store.doc('googleCalendarConnections', ownerId);
     const attribution = store.doc('googleHouseholdAttribution', ownerId);
-    const [owner, extension] = await tx.getAll(connection, attribution);
+    const settingsRef = store.doc('googleHouseholdCalendarChoices', ownerId);
+    const [owner, extension, choices] = await tx.getAll(connection, attribution, settingsRef);
     if (!owner?.exists) return;
     if (owner.get('agentId') !== ownerId) throw new Error('Google Calendar owner mismatch');
+    if (choices?.exists) {
+      if (choices.get('agentId') !== ownerId) throw new Error('Household Calendar owner mismatch');
+      const settings = householdCalendarChoicesAfterRestore(choices.get('settings'));
+      if (settings) tx.update(settingsRef, encodeRecord({ settings }));
+    }
     if (extension?.exists) {
       const settings = extensionSettings(extension.data(), ownerId);
       tx.update(

@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   agents,
   createPostgresApplicationChatPersistence,
@@ -204,6 +206,12 @@ describe.each(['postgres', 'firestore'] as const)('Thanksgiving pack replay on %
             expect(suggestions).toHaveLength(1);
             const [suggestion] = suggestions;
             if (!message || !suggestion) throw new Error('Missing saved proposal');
+            const evidence = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+            if (!paced && evidence)
+              writeFileSync(
+                join(evidence, `${driver}-thanksgiving-pack-parts.json`),
+                JSON.stringify(message.parts),
+              );
             expect(suggestion).toMatchObject({
               sourceRef: momentKey,
               status: 'pending',

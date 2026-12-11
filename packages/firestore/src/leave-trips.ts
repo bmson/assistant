@@ -1,9 +1,11 @@
 import {
+  isPulseKindDisabled,
   type LeaveTripPlan,
   type LeaveTripRepository,
   leaveTripCalendarCurrent,
   leaveTripPlaces,
   leaveTripRecord,
+  matchesLeaveTripPush,
   parseGoogleCalendarConnection,
   readHouseholdCalendarSettings,
   savedPlaceRecord,
@@ -54,8 +56,41 @@ export async function firestoreLeaveTripAuthority(
   );
 }
 
+export async function firestoreLeaveAlertsEnabled(
+  store: InstallationStore,
+  agentId: string,
+  tx?: Transaction,
+) {
+  const ref = store.doc('notificationPrefs', agentId);
+  const row = await (tx ? tx.get(ref) : ref.get());
+  return (
+    !row.exists ||
+    (row.get('agentId') === agentId &&
+      !isPulseKindDisabled('event-lead', false, row.get('disabledPulseKinds')))
+  );
+}
+
 export function createFirestoreLeaveTripRepository(store: InstallationStore): LeaveTripRepository {
   return {
+    alertsEnabled: (agentId) => firestoreLeaveAlertsEnabled(store, agentId),
+    deliveryRecord: (agentId, deliveryKey) =>
+      store.db.runTransaction(
+        async (tx) => {
+          const [owner, erasure] = await tx.getAll(
+            store.doc('agents', agentId),
+            store.doc('privacyErasureJobs', agentId),
+          );
+          if (owner?.get('id') !== agentId || !erasure) return null;
+          privacyErasureGeneration(erasure, agentId);
+          const record = await readFirestoreLeaveTrip(store, tx, agentId);
+          return matchesLeaveTripPush(record, deliveryKey) &&
+            (await firestoreLeaveAlertsEnabled(store, agentId, tx)) &&
+            (await firestoreLeaveTripAuthority(store, tx, agentId, record.plan))
+            ? record
+            : null;
+        },
+        { readOnly: true },
+      ),
     read: (agentId) =>
       store.db.runTransaction(
         async (tx) => {

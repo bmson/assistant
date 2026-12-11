@@ -13,7 +13,9 @@ import {
   type CalendarEventReader,
   findConflicts,
 } from '../workflow/briefing.js';
-import { calendarCivilBoundary } from '../workflow/calendar-read-window.js';
+import { calendarCivilBoundary, calendarSourceInterval } from '../workflow/calendar-read-window.js';
+import type { CareCoverageGrants, CareWeekPlan, CareWeekRequest } from './care-coverage.js';
+import { eveningSchoolWeeks } from './evening-care.js';
 
 export type EveningSchoolCalendarReader = (window: {
   agentId: string;
@@ -21,9 +23,15 @@ export type EveningSchoolCalendarReader = (window: {
   timeMax: Date;
 }) => Promise<BriefingCalendarWindow | null>;
 
-/** Both reads must come from the owner's currently selected School calendars. */
+export type EveningSchoolWeekReader = (request: CareWeekRequest) => Promise<{
+  plan: CareWeekPlan | null;
+  grants: CareCoverageGrants | null;
+}>;
+
+/** A standing no-school entry is only actionable for an otherwise scheduled school day. */
 export async function eveningSchoolClosureCard(
   read: EveningSchoolCalendarReader,
+  readWeek: EveningSchoolWeekReader,
   { tomorrow, timeZone }: EveningScheduleFence,
   agentId: string,
 ) {
@@ -31,40 +39,98 @@ export async function eveningSchoolClosureCard(
   const end = calendarCivilBoundary(nextCivilDay(tomorrow), timeZone);
   if (start === undefined || end === undefined || end <= start) return null;
   const window = { agentId, timeMin: new Date(start), timeMax: new Date(end) };
-  const closures = (result: BriefingCalendarWindow | null) => {
-    const found = new Map<string, { facts: string; calendar: string }>();
+  const earliest = start;
+  const latest = end;
+  const weeks = eveningSchoolWeeks(tomorrow);
+  async function scheduledDays() {
+    const now = new Date();
+    const rows = await Promise.all(
+      weeks.map((weekStart) =>
+        readWeek({ ownerId: agentId, weekStart, timeZone, now }).catch(() => null),
+      ),
+    );
+    return rows.flatMap((row) => {
+      if (!row?.plan?.revision || !row.grants?.revision || row.plan.expiresAt <= now) return [];
+      const { plan, grants } = row;
+      return plan.children.flatMap((child) => {
+        const school = child.school;
+        if (
+          !school?.startsWith('google:') ||
+          !child.schoolRevision ||
+          grants.sources[school] !== 'school'
+        )
+          return [];
+        return Object.entries(child.days).flatMap(([date, care]) => {
+          if (care === 'exempt' || child.nonSchoolDays?.includes(date)) return [];
+          const interval = calendarSourceInterval(care);
+          if (!interval || interval.start >= latest || interval.end <= earliest) return [];
+          return [
+            {
+              calendarId: school.slice('google:'.length),
+              date,
+              witness: JSON.stringify([
+                plan.revision,
+                grants.revision,
+                child.id,
+                child.schoolRevision,
+                care,
+              ]),
+            },
+          ];
+        });
+      });
+    });
+  }
+
+  const initialDays = await scheduledDays();
+  if (!initialDays.length) return null;
+  const closures = (result: BriefingCalendarWindow | null, days: typeof initialDays) => {
+    const found = new Map<
+      string,
+      { facts: string; identity: string; calendar: string; date: string }
+    >();
     if (!result?.complete) return found;
     const counts = new Map<string, number>();
     for (const event of result.events) {
-      if (!event.calendarId || event.calendarId.startsWith('iphone:') || !event.eventId) continue;
+      if (!event.calendarId || !event.eventId) continue;
       const identity = calendarOccurrenceKey(event);
       if (!identity) continue;
       counts.set(identity, (counts.get(identity) ?? 0) + 1);
       const summary = event.summary.trim().replace(/\s+/g, ' ').toLowerCase();
       if (
-        event.status === 'confirmed' &&
-        event.allDay &&
-        /^(?:no school|school closed|school closure)[.!]?$/.test(summary) &&
-        calendarCivilBoundary(event.start, timeZone) !== undefined &&
-        calendarCivilBoundary(event.end, timeZone) !== undefined &&
-        event.start <= tomorrow &&
-        tomorrow < event.end
+        event.status !== 'confirmed' ||
+        !event.allDay ||
+        !/^(?:no school|school closed|school closure)[.!]?$/.test(summary) ||
+        calendarCivilBoundary(event.start, timeZone) === undefined ||
+        calendarCivilBoundary(event.end, timeZone) === undefined
       )
-        found.set(identity, {
+        continue;
+      for (const day of days) {
+        if (day.calendarId !== event.calendarId || event.start > day.date || day.date >= event.end)
+          continue;
+        found.set(JSON.stringify([identity, day.date, day.witness]), {
           facts: JSON.stringify([event.start, event.end, summary]),
+          identity,
           calendar: truncateAtBoundary(event.calendar, 120),
+          date: day.date,
         });
+      }
     }
-    for (const id of found.keys()) if (counts.get(id) !== 1) found.delete(id);
+    for (const [key, entry] of found) {
+      if (counts.get(entry.identity) !== 1) found.delete(key);
+    }
     return found;
   };
-  const initial = closures(await read(window));
+  const initial = closures(await read(window), initialDays);
   if (!initial.size) return null;
-  const current = closures(await read(window));
+  const refreshed = await read(window);
+  const latestDays = await scheduledDays();
+  const current = closures(refreshed, latestDays);
   const checked = [...current].filter(
     ([identity, entry]) => initial.get(identity)?.facts === entry.facts,
   );
   if (!checked.length) return null;
+  const dates = [...new Set(checked.map(([, entry]) => entry.date))].sort();
   const calendars = [...new Set(checked.map(([, entry]) => entry.calendar).filter(Boolean))].sort();
   return {
     extraParts: [
@@ -78,7 +144,7 @@ export async function eveningSchoolClosureCard(
           title: 'School closure on a selected calendar',
           summary: 'Check pickup or care arrangements for the day.',
           details: [
-            { label: 'Date', value: displayDate(tomorrow, timeZone) },
+            { label: 'Date', value: dates.map((date) => displayDate(date, timeZone)).join(', ') },
             ...(calendars.length
               ? [
                   {

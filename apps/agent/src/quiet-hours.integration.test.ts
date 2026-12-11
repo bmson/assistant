@@ -30,6 +30,12 @@ const timezone = 'America/Los_Angeles';
 const afterMidnight = new Date('2026-08-26T07:30:00Z');
 const window = { quietStartMin: 1320, quietEndMin: 420 };
 const off = { quietStartMin: null, quietEndMin: null };
+const sleepDefaults = {
+  sleepStartMin: null,
+  sleepEndMin: null,
+  windDownEnabled: false,
+  shortNightEnabled: false,
+};
 
 async function fixture(driver: 'postgres' | 'firestore') {
   const commitment = {
@@ -130,7 +136,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         ]);
         expect(saved).toEqual({ timezone, ...window });
         const stored = await f.settings.settings.getNotificationPrefs(f.agentId);
-        expect(stored).toEqual({ ...window, ambientDailyCap: 5 });
+        expect(stored).toEqual({ ...window, ...sleepDefaults, ambientDailyCap: 5 });
         expect(await facade.getQuietHours(f.agentId)).toEqual(saved);
 
         const owner = async () => {
@@ -194,6 +200,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(await facade.getQuietHours(f.agentId)).toEqual(disabled);
         expect(await f.settings.settings.getNotificationPrefs(f.agentId)).toEqual({
           ...off,
+          ...sleepDefaults,
           ambientDailyCap: 5,
         });
         console.info('E5 synthetic readback', {

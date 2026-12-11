@@ -338,7 +338,10 @@ struct MessageBubble: View {
                     cardFormActions: cardFormActions,
                     cardFormTaskRevision: cardFormTaskRevision,
                     pulseMailContext: pulseMailCardContext,
-                    deliveryNotice: deliveryNoticeContext(for: responseCards)
+                    deliveryNotice: deliveryNoticeContext(for: responseCards),
+                    invitationRsvpMessageId: message.isDurableLogRow ? message.id : nil,
+                    invitationRsvpOpenApprovals: openApprovals,
+                    billSourceURLs: billSourceURLs
                 )
             }
 
@@ -348,6 +351,24 @@ struct MessageBubble: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
+    }
+
+    private var billSourceURLs: [String: URL] {
+        guard message.isDurableLogRow else { return [:] }
+        return Dictionary(partsForBillSource(), uniquingKeysWith: { first, _ in first })
+    }
+
+    private func partsForBillSource() -> [(String, URL)] {
+        message.parts.compactMap { part in
+            guard part.type == "data-card",
+                  let data = part.data?.objectValue,
+                  let id = data["id"]?.string, id.hasPrefix("bill-due:"),
+                  let href = data["billSourceURL"]?.string,
+                  href.range(of: #"^https://mail\.google\.com/mail/u/0/#all/[A-Za-z0-9_-]+$"#,
+                      options: .regularExpression) != nil,
+                  let url = URL(string: href) else { return nil }
+            return (id, url)
+        }
     }
 
     private var pulseMailCardContext: PulseMailCardContext? {
@@ -1589,6 +1610,8 @@ enum MessageResponseCard: Identifiable {
             let detail: String
             let meta: String
             var sourceURL: URL? = nil
+            var sourceLabel: String = "Open source message"
+            var invitationRsvpSignalId: String? = nil
         }
         struct Overlap: Hashable {
             let title: String
@@ -1682,7 +1705,17 @@ enum MessageResponseCard: Identifiable {
                                 of: #"^https://mail\.google\.com/mail/u/0/#all/[\w%-]+$"#,
                                 options: .regularExpression
                             ) != nil ? URL(string: href) : nil
-                            return ListItem(title: text(item, "title"), detail: text(item, "detail"), meta: text(item, "meta"), sourceURL: sourceURL)
+                            let label = item["source"]?.objectValue?["label"]?.string ?? ""
+                            let sourceLabel = ["Open bill email", "Open booking email", "Review invitation"].contains(label)
+                                ? label : "Open source message"
+                            let anchor = item["invitationEmailReply"] ?? item["invitationProviderRsvp"]
+                            let signalId = anchor?.objectValue?["signalId"]?.string
+                            return ListItem(
+                                title: text(item, "title"), detail: text(item, "detail"), meta: text(item, "meta"),
+                                sourceURL: sourceURL,
+                                sourceLabel: sourceLabel,
+                                invitationRsvpSignalId: signalId?.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil ? signalId : nil
+                            )
                         }
                             .filter { !$0.title.isEmpty }
                         let overlaps: [Overlap] = {
@@ -2902,13 +2935,19 @@ struct RichResponseCards: View {
     let deliveryNotice: DeliveryNoticeContext?
 
     let pulseMailContext: PulseMailCardContext?
+    let invitationRsvpMessageId: String?
+    let invitationRsvpOpenApprovals: (() -> Void)?
+    let billSourceURLs: [String: URL]
 
     init(cards: [MessageResponseCard], onSend: ((String) -> Void)? = nil,
          onRefresh: ((String, String?) async -> String?)? = nil,
          cardFormActions: NativeCardFormActions? = nil,
          cardFormTaskRevision: Int = 0,
          pulseMailContext: PulseMailCardContext? = nil,
-         deliveryNotice: DeliveryNoticeContext? = nil) {
+         deliveryNotice: DeliveryNoticeContext? = nil,
+         invitationRsvpMessageId: String? = nil,
+         invitationRsvpOpenApprovals: (() -> Void)? = nil,
+         billSourceURLs: [String: URL] = [:]) {
         self.cards = cards
         self.onSend = onSend
         self.onRefresh = onRefresh
@@ -2916,6 +2955,9 @@ struct RichResponseCards: View {
         self.cardFormTaskRevision = cardFormTaskRevision
         self.pulseMailContext = pulseMailContext
         self.deliveryNotice = deliveryNotice
+        self.invitationRsvpMessageId = invitationRsvpMessageId
+        self.invitationRsvpOpenApprovals = invitationRsvpOpenApprovals
+        self.billSourceURLs = billSourceURLs
     }
 
     @Environment(\.shipmentNotificationScroll) private var shipmentNotificationScroll
@@ -3065,7 +3107,8 @@ struct RichResponseCards: View {
             case let .generated(card):
                 generatedCard(card)
             case let .briefing(card):
-                BriefingCardView(card: card, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone)
+                BriefingCardView(card: card, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone, invitationRsvpMessageId: invitationRsvpMessageId,
+                                 openApprovals: invitationRsvpOpenApprovals)
                     .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 22)
             case let .scoreboard(_, title, games, fetchedAt, pollSeconds, live):
                 ScoreboardCardView(title: title, initialGames: games, fetchedAt: fetchedAt,
@@ -4415,6 +4458,20 @@ struct RichResponseCards: View {
             } else {
         VStack(alignment: .leading, spacing: 10) {
             alert
+            if let source = billSourceURLs[id] {
+                Link(destination: source) {
+                    Text("Open bill email").font(.subheadline)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+            }
+            if let messageId = invitationRsvpMessageId, let model,
+               id.hasPrefix("evening-commitment:") || id.hasPrefix("commitment-due:") {
+                SavedCommitmentCardAction(timeZone: timeZone ?? .current) { action in
+                    try await model.savedCommitmentCard(messageId: messageId, cardId: id, action: action)
+                }
+                .id("\(messageId)/\(id)")
+            }
             if let context = pulseMailContext, context.cardId == id {
                 PulseMailCardActions(context: context, timeZone: timeZone ?? .current)
                     .id(context.messageId)

@@ -1,6 +1,8 @@
+import { MOMENT_HORIZON_HOURS } from './moment-framework.js';
+
 /** D2 tracks occurrences independently of the interrupt ledger. Only the calendar
  * adapter can establish that an observation belongs to a currently permitted source. */
-export const CALENDAR_DIGEST_LOOKAHEAD_MS = 14 * 24 * 60 * 60 * 1000;
+export const CALENDAR_DIGEST_LOOKAHEAD_MS = MOMENT_HORIZON_HOURS.digest * 3_600_000;
 
 export interface CalendarDigestOccurrence {
   sourceId: string;
