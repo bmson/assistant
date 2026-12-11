@@ -86,7 +86,6 @@ import { createHostedRepairWorker } from '../workflow/repair-hosted.js';
 import { createRepairPatchReviewer } from '../workflow/repair-review.js';
 import { runSelfMaintenance } from '../workflow/self-maintenance.js';
 import { type RepairRepositoryReader, runRepairCycle } from '../workflow/self-repair.js';
-import type { ShortNightBriefingSource } from '../workflow/short-night-briefing.js';
 import type { WakeBriefAuthorization } from '../workflow/wake-brief-authorization.js';
 import { runWatchSuggest } from '../workflow/watch-suggest.js';
 import { prepareEveningWeather, runWeatherImpactEvening } from '../workflow/weather-impact.js';
@@ -401,7 +400,6 @@ export async function runCodeJob(
      */
     notifyOwner?: ProactiveNotifier;
     isWakeBriefAuthorized?: WakeBriefAuthorization;
-    shortNightSource?: ShortNightBriefingSource;
     persistence?: ExecutionPersistence;
     documentExtractionRepository?: DocumentExtractionRepository;
     /** Firestore-backed import lifecycle selected by the Firestore agent composition. */

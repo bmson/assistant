@@ -9,18 +9,23 @@ import * as scheduleJobs from '@assistant/core/workflow/schedules';
 import {
   createPostgresHomeWeatherRepository,
   createPostgresSavedPlacesRepository,
+  postgresDerivedHealth,
 } from '@assistant/db';
 import {
   createFirestoreSavedPlacesRepository,
   FirestoreOwnerContextRepository,
+  firestoreDerivedHealth,
 } from '@assistant/firestore';
 import {
+  changeDerivedHealthConsent,
   DAILY_BRIEFING,
+  earlyBriefingGrant,
   GOOGLE_CALENDAR_READ_SCOPE,
   isWeeklyReviewSchedule,
-  type ScheduleRepository,
   TOMORROW_CHECK_SCHEDULE,
+  timelySleepSummary,
   WEEKLY_REVIEW_SCHEDULE,
+  writeDerivedHealthSummary,
 } from '@assistant/persistence';
 import { expect, it, vi } from 'vitest';
 import { clearMapsTokenCache } from '../../../packages/core/src/maps/apple.js';
@@ -441,32 +446,73 @@ async function runHoliday(f: AmbientFixture) {
   );
 }
 
-type WakeAuthorization = (agentId: string, revision: string) => Promise<boolean>;
-type SyntheticWake = (
-  repository: ScheduleRepository,
-  owner: AmbientFixture['owner'],
-  observation: { estimatedWakeAt: Date; timezone: string; consentRevision: string },
-  authorize: WakeAuthorization,
-  now: Date,
-) => Promise<boolean>;
-
 async function runWake(f: AmbientFixture) {
   const estimatedWakeAt = at(12, 6, 42);
   const ordinary = at(12, 7, 45);
   const asleepAt = at(11, 23, 10);
   const schedule = await f.enroll(daily, ordinary, 105);
-  const observation = { estimatedWakeAt, timezone: zone, consentRevision: randomUUID() };
-  // This internal synthetic seam exists only on source revisions with the wake scheduler.
-  const wakeFromDevice = Reflect.get(scheduleJobs, 'maybeFireDeviceWakeBrief') as
-    | SyntheticWake
-    | undefined;
-  const authorize: WakeAuthorization = async (agentId, revision) =>
-    agentId === f.ownerId && revision === observation.consentRevision;
+  const repository = f.store ? firestoreDerivedHealth(f.store) : postgresDerivedHealth(f.db);
+  const scope = 'e'.repeat(64);
+  const context = {
+    ownerId: f.ownerId,
+    scope,
+    publisher: 'signed-in-owner',
+    timeZone: zone,
+    now: estimatedWakeAt,
+  };
+  const receipt = await repository.transact(f.ownerId, (state) =>
+    changeDerivedHealthConsent(state, context, {
+      ownerId: f.ownerId,
+      scope,
+      revision: null,
+      kind: 'sleepWake',
+      enabled: true,
+      briefingEnabled: true,
+      operationId: randomUUID(),
+    }),
+  );
+  if (!receipt) throw new Error('Missing fictional wake consent');
+  const observationKey = await repository.transact(f.ownerId, (state) => {
+    const saved = writeDerivedHealthSummary(state, context, {
+      ownerId: f.ownerId,
+      scope,
+      revision: receipt.revision,
+      date: date(estimatedWakeAt),
+      summary: {
+        kind: 'sleepWake',
+        sleepStartMinute: 1390,
+        sleepEndMinute: 402,
+        asleepMinutes: 452,
+        wakeMinute: 402,
+      },
+    });
+    return {
+      result: saved.next && timelySleepSummary(saved.next, zone, estimatedWakeAt)?.observationKey,
+      next: saved.next,
+    };
+  });
+  if (!observationKey) throw new Error('Missing fictional sleep summary');
+  const observation = {
+    estimatedWakeAt,
+    timezone: zone,
+    consentRevision: receipt.revision,
+    scope,
+    observationKey,
+    publisher: context.publisher,
+  };
+  const wakeFromDevice = scheduleJobs.maybeFireDeviceWakeBrief;
+  const authorize: NonNullable<ExecutorDeps['isWakeBriefAuthorized']> = async (agentId, id) =>
+    agentId === f.ownerId
+      ? repository.transact(agentId, (state) => {
+          const grant = earlyBriefingGrant(state, id, new Date());
+          return { result: grant ? { revision: grant.revision, scope: grant.scope } : null };
+        })
+      : null;
   const preWake = new Date(+estimatedWakeAt - minute);
   f.setTime(preWake);
   expect(await f.tick()).toEqual([]);
   const before = wakeFromDevice
-    ? await wakeFromDevice(f.scheduler, f.owner, observation, authorize, preWake)
+    ? await wakeFromDevice(f.scheduler, f.owner, observation, preWake)
     : null;
   expect(before).not.toBe(true);
   const eveningDay = date(at(12, 12));
@@ -498,13 +544,14 @@ async function runWake(f: AmbientFixture) {
   const extra = { calendarReader, isWakeBriefAuthorized: authorize };
   f.setTime(estimatedWakeAt);
   const accepted = wakeFromDevice
-    ? await wakeFromDevice(f.scheduler, f.owner, observation, authorize, estimatedWakeAt)
+    ? await wakeFromDevice(f.scheduler, f.owner, observation, estimatedWakeAt)
     : null;
   const wakeTask = await f.findOccurrence(occurrence);
   if (accepted) expect(wakeTask).not.toBeNull();
+  const binding = wakeTask ? await authorize(f.ownerId, occurrence) : null;
   const early = wakeTask ? await f.observe(wakeTask, extra) : null;
   const secondWake = wakeFromDevice
-    ? await wakeFromDevice(f.scheduler, f.owner, observation, authorize, estimatedWakeAt)
+    ? await wakeFromDevice(f.scheduler, f.owner, observation, estimatedWakeAt)
     : null;
   expect(secondWake).not.toBe(true);
   f.setTime(new Date(+estimatedWakeAt + 15 * minute));
@@ -530,14 +577,12 @@ async function runWake(f: AmbientFixture) {
           !content.includes('"kind":"briefing"')
         )
           return null;
-        const reference = (
-          row.trigger as { payload?: { deviceWakeBrief?: { consentRevision?: string } } }
-        ).payload?.deviceWakeBrief;
         return {
           kind: 'wake-briefing',
           exactSource:
             row.occurrence === occurrence &&
-            reference?.consentRevision === observation.consentRevision,
+            binding?.revision === observation.consentRevision &&
+            !JSON.stringify(row.trigger).includes(observation.consentRevision),
           groundedCard:
             row.checkpoint?.outcome.kind === 'delivered' &&
             row.checkpoint.outcome.messageId === message.id &&

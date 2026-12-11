@@ -204,6 +204,32 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         return try await phoneCalendarSharingMutation(request)
     }
 
+#if DEBUG
+    func readDerivedHealth() async throws -> DerivedHealthRead {
+        try await perform(derivedHealthRequest(), as: DerivedHealthRead.self)
+    }
+
+    func changeDerivedHealth(_ command: DerivedHealthConsent) async throws -> DerivedHealthConsentReceipt {
+        try await perform(derivedHealthRequest(method: "POST", body: JSONEncoder().encode(command)),
+                          as: DerivedHealthConsentReceipt.self)
+    }
+
+    func uploadDerivedHealth(_ command: DerivedHealthUpload) async throws {
+        let receipt = try await perform(derivedHealthRequest(method: "PUT", body: JSONEncoder().encode(command)),
+                                        as: DerivedHealthUploadReceipt.self)
+        guard receipt.saved else { throw APIError.invalidResponse }
+    }
+
+    private func derivedHealthRequest(method: String = "GET", body: Data? = nil) -> URLRequest {
+        var request = makeRequest(url: configuration.baseURL.appending(path: "api/mobile/v1/derived-health"))
+        request.httpMethod = method
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.httpBody = body
+        if body != nil { request.setValue("application/json", forHTTPHeaderField: "content-type") }
+        return request
+    }
+#endif
+
     func publishPhoneCalendarSnapshot(
         ownerId: String,
         publisherId: String,

@@ -142,10 +142,10 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | rescheduled delivery and local Sunday maintenance review                     |
 | D10 | Weekly reconnect suggestions                                           | 4     | S    | C8         | in review (weekly delivery and saved owner decisions)                        |
 | D11 | Personal news digest                                                   | 4     | M    | B7         | scheduled section in review, story feedback separate                         |
-| D12 | Sleep-aware delivery                                                   | 4     | M    | B8         | in review (overnight window, wind-down and lighter-day options)              |
+| D12 | Sleep-aware delivery                                                   | 4     | M    | B8 / G2    | in review (overnight options and private wake briefing)                      |
 | D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (birthday pack and trip reschedule)                                |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | in review (shared invoice and owner-promise admission)                       |
-| E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked stack retains confirmed items when sources change                     |
+| E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked stack retains confirmed items. [Private wake](g2-derived-health.md)   |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review               |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics and opt-in monthly renewal digest                           |
 | E4  | Card actions                                                           | 3     | M    | —          | in review (saved mail, shipment, commitment and invitation actions)          |
@@ -162,7 +162,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | F6  | Model evaluation for proactive jobs                                    | 4     | M    | H1         | Offline role evaluations verified, live model comparison pending             |
 | F7  | Relative dates in every calendar and mail path                         | 2     | S    | —          | done (holiday dates and school searches on both stores)                      |
 | G1  | Sensitive-topic filter                                                 | 4     | M    | —          | in review · cross-topic owner answers and scheduled briefings                |
-| G2  | Health data minimization                                               | 4     | M    | —          | open                                                                         |
+| G2  | Health data minimization                                               | 4     | M    | —          | in review ([synthetic privacy checks](g2-derived-health.md))                 |
 | G3  | Permissions live in policy, not memory                                 | 5     | S    | —          | open · owner-only note review and reviewed removal in review                 |
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Per-person Calendar sharing](g4-household-consent.md) for briefings         |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |

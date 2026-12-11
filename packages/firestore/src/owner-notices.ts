@@ -24,6 +24,7 @@ import {
   commitmentDigestMomentKey,
   commitmentDueMomentKey,
   EVENING_WEATHER_RECEIPT_TASK_LIMIT,
+  earlyBriefingGrant,
   eveningDelivery,
   eveningPublicationIsCurrent,
   eveningPublicationKey,
@@ -73,6 +74,7 @@ import { readFirestoreGiftThankYou } from './gift-thank-you.js';
 import { readFirestoreGroundedBillNomination } from './grounded-bill.js';
 import { messageRecord } from './messages.js';
 import { readFirestoreNewsClaim } from './news-briefing.js';
+import { FirestoreOwnerAuthRepository } from './owner-auth.js';
 import {
   assertPrivacyErasureGenerationInTransaction,
   privacyErasureIsActive,
@@ -563,6 +565,30 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           tx,
         );
         if (saved) return { status: 'posted', ...saved, replayed: true };
+      }
+      const early = input.privateEarlyBriefing;
+      if (early) {
+        const health = await tx.get(this.store.doc('derivedHealth', this.agentId));
+        const grant =
+          health.get('agentId') === this.agentId
+            ? earlyBriefingGrant(health.get('state'), early.occurrenceId, this.store.now())
+            : null;
+        const deviceId = /^device:([a-f0-9]{24})$/.exec(grant?.publisher ?? '')?.[1];
+        const device = deviceId
+          ? await new FirestoreOwnerAuthRepository(this.store).getDevice(deviceId, tx)
+          : null;
+        if (
+          owner.timezone !== early.timeZone ||
+          grant?.revision !== early.revision ||
+          grant.scope !== early.scope ||
+          (grant.publisher !== 'signed-in-owner' && device?.revokedAt !== null)
+        )
+          return {
+            status: 'stale',
+            inactiveEarlyBriefing: true,
+            inactiveSuggestionSourceRefs: [],
+            inactiveSecurityIncidents: [],
+          };
       }
 
       const reminders = input.birthdayReminders ?? [];

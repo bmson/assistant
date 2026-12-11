@@ -1,59 +1,77 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   getChatConversationView,
   recordOwnerForeground,
   recordOwnerForegroundWithRepository,
 } from '@assistant/application';
+import { loadConfig, parseAssistantModules } from '@assistant/config';
+import { initializeG2Activation, readyG2Activation } from '@assistant/config/g2-activation';
 import { type ExecutorDeps, executeTask, runBriefing } from '@assistant/core';
-import {
-  maybeFireDeviceWakeBrief,
-  maybeFireWakeBrief,
-  nextRun,
-  runScheduleBatch,
-} from '@assistant/core/workflow/schedules';
+import { nextRun, runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
   agents,
   assertPostgresInstallationOwner,
   commitments,
   conversations,
   createPostgresExecutionPersistence,
+  createPostgresNudgePolicyRepository,
   createPostgresScheduleRepository,
   createPostgresSettingsRepository,
   createPostgresWeeklySignalAudit,
   type Db,
   messages,
+  postgresDerivedHealth,
   proactiveMoments,
+  proactivePings,
   readPostgresSavedBriefing,
   schedules,
   tasks,
 } from '@assistant/db';
+import { exportWorkspaceSnapshot } from '@assistant/db/workspace-migration';
 import {
   createFirestoreExecutionPersistence,
   createFirestoreWeeklySignalAudit,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
   FirestoreSettingsRepository,
+  firestoreDerivedHealth,
+  type InstallationStore,
+  readFirestoreSavedBriefing,
 } from '@assistant/firestore';
 import {
   BRIEFING_DEADLINE_MS,
   briefingMessageKey,
+  changeDerivedHealthConsent,
   commitmentDueMomentKey,
   DAILY_BRIEFING,
+  ownerDerivedHealthScope,
+  readDerivedHealth,
   type ScheduleRepository,
   weeklyAuditHash,
+  writeDerivedHealthSummary,
 } from '@assistant/persistence';
 import { and, eq, like } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { runPulse } from '../../../packages/core/src/proactive/pulse.js';
+import { FirestoreNudgePolicyRepository } from '../../../packages/firestore/src/nudge-policy.js';
 import {
   disposeStore,
   emulatorStore,
   seedBudget,
 } from '../../../packages/firestore/src/test-store.js';
 import { readFirestoreBriefingHealth, readPostgresBriefingHealth } from './briefing-watchdog.js';
+import { composeFirestoreAgent, composePostgresAgent, policyGatedOutOfBand } from './deps.js';
+import { executorDeps } from './executor-deps.js';
+import { runFirestoreSweep } from './firestore-sweep.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+import { runPostgresSweep } from './postgres-sweep.js';
 
 interface Fixture {
+  databaseUrl?: string;
+  store?: InstallationStore;
   deps: ExecutorDeps;
   repo: ScheduleRepository;
   agentId: string;
@@ -63,7 +81,6 @@ interface Fixture {
   addNews(): Promise<void>;
   countSaved(taskId: string): Promise<number>;
   savedText(taskId: string): Promise<string | null>;
-  setShortNight(enabled: boolean): Promise<boolean>;
   occurrenceIds(scheduleId: string): Promise<string[]>;
   deleteSaved(taskId: string): Promise<void>;
   open(): Promise<{ ok: true; wakeBriefFired: boolean }>;
@@ -78,7 +95,9 @@ interface Fixture {
   }>;
   countMoment(key: string): Promise<number>;
   commitmentBriefingReceipts(from: Date, until: Date): Promise<Array<{ digest: string; at: Date }>>;
-  getSaved(taskId: string): Promise<{ conversationId: string; messageId: string } | null>;
+  getSaved(
+    taskId: string,
+  ): Promise<{ conversationId: string; messageId: string; createdAt: Date } | null>;
   reopen(conversationId: string): ReturnType<typeof getChatConversationView>;
   close(): Promise<void>;
 }
@@ -135,7 +154,7 @@ function commitmentFixture(agentId: string, dueAt: Date, title = 'Call the libra
 }
 
 async function postgresFixture(): Promise<Fixture> {
-  const { db, close } = await createIsolatedTestDatabase();
+  const { db, databaseUrl, close } = await createIsolatedTestDatabase();
   const agentId = await assertPostgresInstallationOwner(db);
   const repo = createPostgresScheduleRepository(db);
   await db.update(agents).set({ timezone: 'UTC' }).where(eq(agents.id, agentId));
@@ -147,6 +166,7 @@ async function postgresFixture(): Promise<Fixture> {
     .set({ enabled: true, createdAt: new Date(Date.now() - 3 * 24 * HOUR) })
     .where(eq(schedules.id, schedule.id));
   return {
+    databaseUrl,
     agentId,
     repo,
     deps: fixtureDeps(createPostgresExecutionPersistence(db), db),
@@ -208,12 +228,6 @@ async function postgresFixture(): Promise<Fixture> {
         .where(like(tasks.externalEventId, `schedule:${id}:%`));
       return rows.map((row) => row.id);
     },
-    setShortNight: (enabled) =>
-      createPostgresSettingsRepository(db).updateSleepWindow(agentId, {
-        sleepStartMin: null,
-        sleepEndMin: null,
-        shortNightEnabled: enabled,
-      }),
     async savedText(taskId) {
       const [row] = await db
         .select({ text: messages.text })
@@ -276,6 +290,7 @@ async function firestoreFixture(): Promise<Fixture> {
     },
   ) as Db;
   return {
+    store,
     agentId,
     repo,
     deps: fixtureDeps(persistence, forbiddenDb),
@@ -325,8 +340,7 @@ async function firestoreFixture(): Promise<Fixture> {
           .get()
       ).size;
     },
-    getSaved: (taskId) =>
-      persistence.ownerNotices?.readBriefingPublication?.(agentId, taskId) ?? Promise.resolve(null),
+    getSaved: (taskId) => readFirestoreSavedBriefing(store, agentId, taskId),
     reopen: (id) =>
       getChatConversationView(new FirestoreApplicationChatPersistence(store, agentId), id, {}),
     setClock: (at) => {
@@ -354,12 +368,6 @@ async function firestoreFixture(): Promise<Fixture> {
         .filter((row) => String(row.get('externalEventId')).startsWith(prefix))
         .map((row) => String(row.get('id')));
     },
-    setShortNight: (enabled) =>
-      new FirestoreSettingsRepository(store, agentId).updateSleepWindow(agentId, {
-        sleepStartMin: null,
-        sleepEndMin: null,
-        shortNightEnabled: enabled,
-      }),
     async savedText(taskId) {
       return (await store.doc('messages', briefingMessageKey(taskId)).get()).get('text') ?? null;
     },
@@ -856,221 +864,407 @@ describe('Dream owner promises in the saved E1 stack', () => {
   );
 });
 
-async function exerciseDeviceWake(fixture: Fixture) {
-  const { agentId, repo, deps } = fixture;
-  const agent = { id: agentId, timezone: 'UTC' };
-  const consentRevision = randomUUID();
-  let enabled = true;
-  const authorize = async (ownerId: string, revision: string) =>
-    enabled && ownerId === agentId && revision === consentRevision;
-  const syntheticNotify = vi.fn(async () => ({
-    legs: [{ channel: 'push', status: 'delivered' as const }],
-  }));
-  const execution = { ...deps, isWakeBriefAuthorized: authorize, notifyOwner: syntheticNotify };
+async function exerciseAcceptedSleepSummary(fixture: Fixture) {
+  const root = await mkdtemp(join(tmpdir(), 'd12-s27-authority-'));
+  const { agentId, repo, store } = fixture;
+  let closeRuntime = async () => {};
+  vi.useFakeTimers({ toFake: ['Date'] });
   try {
-    const schedule = await repo.getByName(agentId, DAILY_BRIEFING);
-    if (!schedule) throw new Error('Fixture briefing unavailable');
-    vi.useFakeTimers({ toFake: ['Date'] });
-    const setClock = (at: Date) => {
-      fixture.setClock(at);
-      vi.setSystemTime(at);
+    const config = {
+      ...loadConfig(),
+      ASSISTANT_MODULES: parseAssistantModules('minimal'),
+      ASSISTANT_WORKSPACE_ID: store?.installationId ?? randomUUID(),
+      DATABASE_URL: fixture.databaseUrl ?? 'postgres://assistant@127.0.0.1:1/offline',
+      PERSISTENCE_DRIVER: store ? ('firestore' as const) : ('postgres' as const),
+      FIRESTORE_AGENT_ID: agentId,
+      FIRESTORE_DATABASE_ID: '(default)',
+      FIRESTORE_EMBEDDING_SPACE: JSON.stringify({
+        provider: 'synthetic',
+        model: 'briefing-watchdog',
+        revision: '1',
+        dimensions: 1536,
+      }),
+      GCP_PROJECT: 'demo-assistant-test',
+      G2_SELF_HOSTED_ENABLED: !store,
+      G2_SYNTHETIC_SANDBOX: store ? randomUUID() : undefined,
+      G2_ACTIVATION_DIRECTORY: join(root, 'authority'),
+      QUEUE_DRIVER: 'inert' as const,
     };
-    const setDay = async (date: string) => {
-      const early = new Date(`${date}T06:55:00Z`);
-      setClock(early);
-      const due = nextRun(schedule.cron, agent.timezone, new Date(`${date}T00:00:00Z`));
-      expect(early < due).toBe(true);
-      await fixture.makeDue(schedule.id, due);
-      return {
-        early,
-        due,
-        observation: {
-          estimatedWakeAt: new Date(`${date}T06:42:00Z`),
-          timezone: agent.timezone,
-          consentRevision,
-        },
-      };
+    initializeG2Activation(config);
+    const readyActivation = readyG2Activation(config);
+    if (!readyActivation) throw new Error('Synthetic G2 authority unavailable');
+    const activation = readyActivation;
+    const runtime = store ? composeFirestoreAgent(config) : composePostgresAgent(config);
+    closeRuntime = store
+      ? async () => {
+          await runtime.firestoreStore?.db.terminate();
+        }
+      : async () => {
+          await runtime.db.$client.end();
+        };
+    if (store)
+      await store.doc('modelRoles', 'embed').set({
+        role: 'embed',
+        primaryModel: 'synthetic/briefing-watchdog',
+        fallbackModel: null,
+      });
+    const repository = store ? firestoreDerivedHealth(store) : postgresDerivedHealth(runtime.db);
+    const settings = store
+      ? new FirestoreSettingsRepository(store, agentId)
+      : createPostgresSettingsRepository(runtime.db);
+    const policy = store
+      ? new FirestoreNudgePolicyRepository(store, agentId)
+      : createPostgresNudgePolicyRepository(runtime.db);
+    const syntheticPhone = vi.fn(async (_input: unknown) => ({
+      legs: [{ channel: 'push', status: 'delivered' as const }],
+    }));
+    const owner = { id: agentId, timezone: 'UTC' };
+    const deps = {
+      ...runtime,
+      router: {
+        ...runtime.router,
+        object: fixture.deps.router.object,
+        embeddingSpace: async () => ({
+          provider: 'synthetic',
+          model: 'briefing-watchdog',
+          revision: '1',
+          dimensions: 1536,
+        }),
+        embed: async (texts: string[]) => texts.map(() => [1, ...Array(1535).fill(0)]),
+      } as typeof runtime.router,
+      outOfBandNotifier: policyGatedOutOfBand(policy, async () => owner, {
+        notifyOwner: syntheticPhone,
+        notifyApprovals: async () => {},
+      }),
     };
-    const first = await setDay('2026-08-25');
-    await expect(repo.setOwnerEnabled(agentId, schedule.id, false)).resolves.toBe(true);
-    expect(
-      await maybeFireDeviceWakeBrief(repo, agent, first.observation, authorize, first.early),
-    ).toBe(false);
-    expect(await maybeFireWakeBrief(repo, agent, first.early)).toBe(false);
-    expect(await runScheduleBatch(repo, agent.timezone, { now: first.due })).toEqual([]);
-    await expect(repo.setOwnerEnabled(agentId, schedule.id, true)).resolves.toBe(true);
-    await fixture.makeDue(schedule.id, first.due);
-    enabled = false;
-    expect(
-      await maybeFireDeviceWakeBrief(repo, agent, first.observation, authorize, first.early),
-    ).toBe(false);
-    enabled = true;
-    expect(await maybeFireDeviceWakeBrief(repo, agent, null, authorize, first.early)).toBe(false);
-    expect(await fixture.occurrenceIds(schedule.id)).toEqual([]);
-    setClock(first.due);
-    expect(
-      await maybeFireDeviceWakeBrief(repo, agent, first.observation, authorize, first.due),
-    ).toBe(false);
-    const [ordinary] = await runScheduleBatch(repo, agent.timezone, { now: first.due });
-    expect(ordinary?.schedule).toBe(DAILY_BRIEFING);
-
-    const second = await setDay('2026-08-26');
-    const [device, foreground, cron] = await Promise.all([
-      maybeFireDeviceWakeBrief(repo, agent, second.observation, authorize, second.early),
-      maybeFireWakeBrief(repo, agent, second.early),
-      runScheduleBatch(repo, agent.timezone, { now: second.due }),
-    ]);
-    expect(Number(device) + Number(foreground) + cron.length).toBe(1);
-    expect(await fixture.occurrenceIds(schedule.id)).toHaveLength(2);
-
-    const third = await setDay('2026-08-27');
-    expect(
-      await maybeFireDeviceWakeBrief(repo, agent, third.observation, authorize, third.early),
-    ).toBe(true);
-    expect(await maybeFireWakeBrief(repo, agent, third.early)).toBe(false);
-    const previousIds = new Set(await fixture.occurrenceIds(schedule.id));
-    const candidates = await Promise.all(
-      [...previousIds].map((id) => deps.persistence?.executionContext.getTask(agentId, id)),
-    );
-    const task = candidates.find(
-      (row) => row?.externalEventId === `schedule:${schedule.id}:wake:2026-08-27`,
-    );
-    if (!task) throw new Error('Expected the device wake task');
-    expect(JSON.stringify(task.trigger)).not.toContain(
-      third.observation.estimatedWakeAt.toISOString(),
-    );
-
-    await fixture.addNews();
-    const withdrawn = await executeTask(
-      {
-        ...execution,
-        calendarReader: async () => {
-          enabled = false;
-          return { complete: true, events: [] };
-        },
-      },
-      task.id,
-    );
-    expect(withdrawn.outcome, withdrawn.detail).toBe('sleeping');
-    const deferred = await deps.persistence?.executionContext.getTask(agentId, task.id);
-    expect(deferred).toMatchObject({ status: 'sleeping', runAfter: third.due });
-    expect(await fixture.countSaved(task.id)).toBe(0);
-    expect(syntheticNotify).not.toHaveBeenCalled();
-
-    setClock(third.due);
-    expect(await runScheduleBatch(repo, agent.timezone, { now: third.due })).toEqual([]);
-    const fallback = await executeTask(execution, task.id);
-    expect(fallback.outcome, fallback.detail).toBe('done');
-    expect(await fixture.countSaved(task.id)).toBe(1);
-    expect(await executeTask(execution, task.id)).toMatchObject({ outcome: 'not_claimable' });
-    expect(await fixture.occurrenceIds(schedule.id)).toHaveLength(3);
-    expect(syntheticNotify.mock.calls.length).toBeLessThanOrEqual(1);
-
-    const fourth = await setDay('2026-08-28');
-    enabled = true;
-    const alreadyClaimed = new Set(await fixture.occurrenceIds(schedule.id));
-    const accepted = await Promise.all([
-      maybeFireDeviceWakeBrief(repo, agent, fourth.observation, authorize, fourth.early),
-      maybeFireDeviceWakeBrief(repo, agent, fourth.observation, authorize, fourth.early),
-    ]);
-    expect(accepted.sort()).toEqual([false, true]);
-    const added = (await fixture.occurrenceIds(schedule.id)).filter(
-      (id) => !alreadyClaimed.has(id),
-    );
-    expect(added).toHaveLength(1);
-    const [earlyTask] = added;
-    if (!earlyTask) throw new Error('Expected one early briefing');
-    await fixture.addNews();
-    const early = await executeTask(execution, earlyTask);
-    expect(early.outcome, early.detail).toBe('done');
-    expect(await fixture.countSaved(earlyTask)).toBe(1);
-    setClock(fourth.due);
-    expect(await runScheduleBatch(repo, agent.timezone, { now: fourth.due })).toEqual([]);
-    expect(await fixture.occurrenceIds(schedule.id)).toHaveLength(4);
-  } finally {
-    vi.useRealTimers();
-    await fixture.close();
-  }
-}
-
-describe('device wake uses the ordinary daily briefing claim', () => {
-  it('keeps one occurrence and falls back after revocation in PostgreSQL', async () => {
-    await exerciseDeviceWake(await postgresFixture());
-  }, 90_000);
-
-  it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
-    'keeps one occurrence and falls back after revocation in Firestore',
-    async () => exerciseDeviceWake(await firestoreFixture()),
-    90_000,
-  );
-});
-
-async function exerciseShortNight(fixture: Fixture) {
-  const { agentId, repo, deps } = fixture;
-  const agent = { id: agentId, timezone: 'UTC' };
-  try {
-    const schedule = await repo.getByName(agentId, DAILY_BRIEFING);
-    if (!schedule) throw new Error('Missing briefing');
-    vi.useFakeTimers({ toFake: ['Date'] });
-    const cases = ['disabled', 'unknown', 'late', 'withdrawn', 'authorized'] as const;
-    for (const [index, scenario] of cases.entries()) {
-      const day = `2026-08-${25 + index}`;
-      const now = new Date(`${day}T06:55:00Z`);
-      fixture.setClock(now);
-      vi.setSystemTime(now);
-      const due = nextRun(schedule.cron, agent.timezone, new Date(`${day}T00:00:00Z`));
-      await fixture.makeDue(schedule.id, due);
-      expect(await fixture.setShortNight(scenario !== 'disabled')).toBe(true);
-      await fixture.addNews();
-
-      const observation = {
-        ownerId: agentId,
-        timezone: agent.timezone,
-        day,
-        receivedAt: new Date(now.getTime() + (scenario === 'late' ? 1000 : -1000)),
-        shortNight: true,
-        consentRevision: randomUUID(),
-      };
-      const read = vi.fn(async () => (scenario === 'unknown' ? null : observation));
-      const isAuthorized = vi.fn(async () => scenario !== 'withdrawn');
-      const notify = vi.fn(async () => ({
-        legs: [{ channel: 'push', status: 'delivered' as const }],
-      }));
-      const before = new Set(await fixture.occurrenceIds(schedule.id));
-      expect(await maybeFireWakeBrief(repo, agent, now)).toBe(true);
-      expect(await maybeFireWakeBrief(repo, agent, now)).toBe(false);
-      const added = (await fixture.occurrenceIds(schedule.id)).filter((id) => !before.has(id));
-      expect(added).toHaveLength(1);
-      const [taskId] = added;
-      if (!taskId) throw new Error('Missing briefing task');
-      const execution = { ...deps, shortNightSource: { read, isAuthorized }, notifyOwner: notify };
-      expect(await executeTask(execution, taskId)).toMatchObject({ outcome: 'done' });
-      expect(await fixture.countSaved(taskId)).toBe(1);
-      const text = await fixture.savedText(taskId);
-      expect(text?.match(/Short night, lighter day\?/g)?.length ?? 0).toBe(
-        scenario === 'authorized' ? 1 : 0,
+    const composed = executorDeps(deps);
+    const run = (taskId: string, overrides?: Partial<ExecutorDeps>) =>
+      executeTask(
+        { ...composed, calendarReader: fixture.deps.calendarReader, ...overrides },
+        taskId,
       );
-      expect(JSON.stringify(notify.mock.calls)).not.toContain('Short night');
-      if (scenario === 'disabled') expect(read).not.toHaveBeenCalled();
-      if (scenario === 'withdrawn')
-        expect(isAuthorized).toHaveBeenCalledWith(agentId, observation.consentRevision);
-      expect(await runScheduleBatch(repo, agent.timezone, { now: due })).toEqual([]);
-      expect(await executeTask(execution, taskId)).toMatchObject({ outcome: 'not_claimable' });
+    const schedule = await repo.getByName(agentId, DAILY_BRIEFING);
+    if (!schedule) throw new Error('Missing briefing schedule');
+    const sweep = async () => {
+      if (store) expect(await runFirestoreSweep(deps)).toMatchObject({ ready: true });
+      else await runPostgresSweep(deps);
+    };
+    function at(day: string, time: string) {
+      const now = new Date(`${day}T${time}:00Z`);
+      vi.setSystemTime(now);
+      fixture.setClock(now);
+    }
+    function consent(enabled: boolean, briefingEnabled = enabled) {
+      return repository.transact(agentId, (state, generation) => {
+        const scope = ownerDerivedHealthScope(
+          config.ASSISTANT_WORKSPACE_ID,
+          'UTC',
+          activation,
+          generation,
+        );
+        return changeDerivedHealthConsent(
+          state,
+          {
+            ownerId: agentId,
+            scope,
+            timeZone: 'UTC',
+            publisher: 'signed-in-owner',
+            now: new Date(),
+          },
+          {
+            ownerId: agentId,
+            scope,
+            kind: 'sleepWake',
+            operationId: randomUUID(),
+            revision: state?.revision ?? null,
+            enabled,
+            briefingEnabled,
+          },
+        );
+      });
+    }
+    function submit(day: string, duration: number, wakeMinute: number | null = 402) {
+      return repository.transact(agentId, (state, generation) => {
+        const revision = state?.consent.sleepWake?.revision;
+        if (!revision) throw new Error('Missing consent for fixture');
+        const scope = ownerDerivedHealthScope(
+          config.ASSISTANT_WORKSPACE_ID,
+          'UTC',
+          activation,
+          generation,
+        );
+        return writeDerivedHealthSummary(
+          state,
+          {
+            ownerId: agentId,
+            scope,
+            timeZone: 'UTC',
+            publisher: 'signed-in-owner',
+            now: new Date(),
+          },
+          {
+            ownerId: agentId,
+            scope,
+            revision,
+            date: day,
+            summary: {
+              kind: 'sleepWake',
+              sleepStartMinute: 1390,
+              sleepEndMinute: 402,
+              asleepMinutes: duration,
+              wakeMinute,
+            },
+          },
+        );
+      });
+    }
+
+    const cases = [
+      'S27',
+      'short',
+      'stale',
+      'missing',
+      'late',
+      'unconsented',
+      'withdrawn',
+      'unknown-wake',
+      'changed-owner',
+      'disabled-schedule',
+    ] as const;
+    for (const [index, scenario] of cases.entries()) {
+      const day = new Date(Date.UTC(2026, 7, 25 + index)).toISOString().slice(0, 10);
+      const before = new Set(await fixture.occurrenceIds(schedule.id));
+      const added = async () =>
+        (await fixture.occurrenceIds(schedule.id)).filter((id) => !before.has(id));
+      at(day, '06:55');
+      const due = nextRun(schedule.cron, owner.timezone, new Date(`${day}T00:00:00Z`));
+      await fixture.makeDue(schedule.id, due);
+      await settings.updateSleepWindow(agentId, {
+        sleepStartMin: scenario === 'S27' ? 22 * 60 : null,
+        sleepEndMin: scenario === 'S27' ? 7 * 60 : null,
+        shortNightEnabled: true,
+      });
+      await fixture.addNews();
+      if (scenario !== 'stale') {
+        expect(await consent(true, scenario !== 'unconsented')).not.toBeNull();
+        if (scenario === 'late') at(day, '06:58');
+        if (scenario !== 'missing')
+          expect(
+            await submit(
+              day,
+              scenario === 'S27' ? 452 : 325,
+              scenario === 'unknown-wake' ? null : 402,
+            ),
+          ).toBe(true);
+      }
+      if (scenario === 'short') expect(await submit(day, 325)).toBe(true);
+      if (scenario === 'disabled-schedule')
+        expect(await repo.setOwnerEnabled(agentId, schedule.id, false)).toBe(true);
+      const earlyCases: readonly string[] = ['S27', 'short', 'withdrawn', 'changed-owner'];
+      if (earlyCases.includes(scenario)) {
+        await sweep();
+        const [taskId] = await added();
+        if (!taskId) throw new Error(`No device wake claim for ${scenario}`);
+        expect(await added()).toHaveLength(1);
+        const task = await deps.persistence?.executionContext.getTask(agentId, taskId);
+        expect(task?.trigger).toMatchObject({ payload: { ordinaryDueAt: due.toISOString() } });
+        const privateClaim = await repository.transact(agentId, (state) => ({
+          result: state?.earlyBriefing,
+        }));
+        expect(privateClaim).toMatchObject({
+          occurrenceId: task?.externalEventId,
+          expiresAt: due.toISOString(),
+        });
+        expect(JSON.stringify(task?.trigger)).not.toMatch(
+          /deviceWakeBrief|consentRevision|wakeDispatchedAt|06:42|asleepMinutes/,
+        );
+        expect(JSON.stringify(task?.trigger)).not.toContain(privateClaim?.consentRevision);
+        expect(await fixture.open()).toMatchObject({ wakeBriefFired: false });
+        expect(
+          await composed.isWakeBriefAuthorized?.(randomUUID(), task?.externalEventId ?? ''),
+        ).toBeNull();
+        if (scenario === 'withdrawn' || scenario === 'changed-owner') {
+          let checks = 0;
+          const execution = await run(taskId, {
+            async isWakeBriefAuthorized(id, occurrenceId) {
+              const authorized = await composed.isWakeBriefAuthorized?.(id, occurrenceId);
+              if (!authorized) return null;
+              // Revoke after the worker's last positive read, before the write begins.
+              if (++checks === 2) {
+                if (scenario === 'withdrawn') expect(await consent(false)).not.toBeNull();
+                else if (store)
+                  await store.doc('agents', agentId).update({ timezone: 'America/Los_Angeles' });
+                else
+                  await runtime.db
+                    .update(agents)
+                    .set({ timezone: 'America/Los_Angeles' })
+                    .where(eq(agents.id, agentId));
+              }
+              return authorized;
+            },
+          });
+          expect(checks).toBe(2);
+          expect(execution).toMatchObject({ outcome: 'sleeping' });
+          expect(await fixture.countSaved(taskId)).toBe(0);
+          if (scenario === 'withdrawn') {
+            expect(
+              await repository.transact(agentId, (state) => ({ result: state?.earlyBriefing })),
+            ).toBeUndefined();
+            expect(
+              JSON.stringify(await deps.persistence?.executionContext.getTask(agentId, taskId)),
+            ).not.toContain(privateClaim?.consentRevision);
+          } else if (store) await store.doc('agents', agentId).update({ timezone: 'UTC' });
+          else
+            await runtime.db.update(agents).set({ timezone: 'UTC' }).where(eq(agents.id, agentId));
+        } else {
+          const delivered = await run(taskId);
+          expect(delivered.outcome, delivered.detail).toBe('done');
+          const receipt = await fixture.getSaved(taskId);
+          if (!receipt) throw new Error('No canonical saved briefing');
+          const reopened = await fixture.reopen(receipt.conversationId);
+          const message = reopened?.messages.find(({ id }) => id === receipt.messageId);
+          expect(message?.parts).toBeTruthy();
+          expect(+receipt.createdAt - Date.parse(`${day}T06:42:00Z`)).toBe(13 * 60_000);
+          expect(JSON.stringify(message)).not.toMatch(
+            /Short night|lighter day|moving one flexible item|asleepMinutes/,
+          );
+          expect(await fixture.savedText(taskId)).not.toContain('Short night');
+          const privateRead = await repository.transact(
+            agentId,
+            (state, generation, enabled) => ({
+              result: readDerivedHealth(
+                state,
+                {
+                  ownerId: agentId,
+                  scope: ownerDerivedHealthScope(
+                    config.ASSISTANT_WORKSPACE_ID,
+                    'UTC',
+                    activation,
+                    generation,
+                  ),
+                  timeZone: 'UTC',
+                  publisher: 'signed-in-owner',
+                  now: new Date(),
+                },
+                enabled,
+              ),
+            }),
+            { readShortNightPreference: true },
+          );
+          expect(privateRead.suggestLighterDay).toBe(scenario === 'short' ? true : undefined);
+          if (scenario === 'short') {
+            const search = runtime.persistence?.conversationSearch;
+            if (!search) throw new Error('Missing ordinary search repository');
+            expect(
+              await search.text({ agentId, query: 'moving one flexible item', limit: 5 }),
+            ).toEqual([]);
+            if (fixture.databaseUrl) {
+              const bundle = await exportWorkspaceSnapshot({
+                databaseUrl: fixture.databaseUrl,
+                agentId,
+                embeddingSpace: {
+                  provider: 'synthetic',
+                  model: 'briefing-watchdog',
+                  revision: '1',
+                  dimensions: 1536,
+                },
+                target: {
+                  projectId: 'demo-assistant-test',
+                  databaseId: '(default)',
+                  installationId: 'd12-private-transfer',
+                },
+              });
+              expect(bundle.manifest.coverage.runtimeExclusions?.tables).toContain(
+                'derived_health',
+              );
+              expect(bundle.manifest.tables).not.toHaveProperty('derived_health');
+              const saved = JSON.stringify(bundle.records);
+              expect(saved).toContain(receipt.messageId);
+              expect(saved).not.toMatch(
+                /suggestLighterDay|deviceWakeBrief|earlyBriefing|moving one flexible item|asleepMinutes/,
+              );
+              expect(saved).not.toContain(privateClaim?.consentRevision);
+            }
+          }
+          const briefingPushes = syntheticPhone.mock.calls.filter(([value]) => {
+            const input = value as {
+              savedMessageTarget?: { messageId: string };
+              shipmentTarget?: { messageId: string };
+            };
+            return (
+              (input.savedMessageTarget ?? input.shipmentTarget)?.messageId === receipt.messageId
+            );
+          });
+          expect(briefingPushes).toHaveLength(scenario === 'S27' ? 0 : 1);
+          expect(JSON.stringify(briefingPushes)).not.toContain('Short night');
+          const suppressed = store
+            ? (
+                await store
+                  .collection('proactivePings')
+                  .where('agentId', '==', agentId)
+                  .where('reason', '==', 'sleep-window')
+                  .where('createdAt', '==', new Date())
+                  .get()
+              ).size
+            : (
+                await runtime.db
+                  .select({ id: proactivePings.id })
+                  .from(proactivePings)
+                  .where(
+                    and(
+                      eq(proactivePings.agentId, agentId),
+                      eq(proactivePings.reason, 'sleep-window'),
+                      eq(proactivePings.createdAt, new Date()),
+                    ),
+                  )
+              ).length;
+          expect(suppressed).toBe(scenario === 'S27' ? 1 : 0);
+        }
+      } else {
+        await sweep();
+        expect(await added()).toEqual([]);
+      }
+
+      if (scenario === 'disabled-schedule') {
+        expect(await repo.setOwnerEnabled(agentId, schedule.id, true)).toBe(true);
+        await fixture.makeDue(schedule.id, due);
+      }
+      vi.setSystemTime(due);
+      fixture.setClock(due);
+      await sweep();
+      const [taskId] = await added();
+      if (!taskId) throw new Error(`No ordinary fallback for ${scenario}`);
+      if (
+        !earlyCases.includes(scenario) ||
+        scenario === 'withdrawn' ||
+        scenario === 'changed-owner'
+      ) {
+        const result = await run(taskId);
+        expect(result.outcome, result.detail).toBe('done');
+        expect(await fixture.savedText(taskId)).not.toContain('Short night, lighter day?');
+      }
+      expect(await added()).toHaveLength(1);
       expect(await fixture.countSaved(taskId)).toBe(1);
+      expect(await run(taskId)).toMatchObject({ outcome: 'not_claimable' });
+      syntheticPhone.mockClear();
     }
   } finally {
     vi.useRealTimers();
+    await closeRuntime();
     await fixture.close();
+    await rm(root, { recursive: true, force: true });
   }
 }
 
-describe('the short-night opt-in adds one suggestion to a saved briefing', () => {
-  it('qualifies permitted observations in PostgreSQL', async () => {
-    await exerciseShortNight(await postgresFixture());
+describe('S27 from an accepted synthetic summary through the ordinary runtime', () => {
+  it('uses PostgreSQL to save, reopen and check push policy', async () => {
+    await exerciseAcceptedSleepSummary(await postgresFixture());
   }, 90_000);
   it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
-    'qualifies permitted observations in Firestore',
-    async () => exerciseShortNight(await firestoreFixture()),
+    'uses Firestore to save, reopen and check push policy',
+    async () => {
+      await exerciseAcceptedSleepSummary(await firestoreFixture());
+    },
     90_000,
   );
 });
