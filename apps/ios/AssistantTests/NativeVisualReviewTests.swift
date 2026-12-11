@@ -3986,7 +3986,8 @@ final class NativeVisualReviewTests: XCTestCase {
         for element in [ConnectionGeometryElement.serverField, .keyField, .primary] {
             try await revealConnectionElement(element, window: window, host: host, scroll: scroll, recorder: recorder, required: required)
         }
-        XCTAssertGreaterThanOrEqual(try XCTUnwrap(recorder.frames[.primary]).height, 44, "Figma primary buttons keep the 44pt touch target")
+        // Layout reports 43.99999999999994 for the 44pt minimum.
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(recorder.frames[.primary]).height, 44 - 0.01, "Figma primary buttons keep the 44pt touch target")
         if hasLongError {
             XCTAssertEqual(model.errorMessage, syntheticError)
             let error = try XCTUnwrap(recorder.frames[.error])
