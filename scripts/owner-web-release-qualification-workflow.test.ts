@@ -174,7 +174,7 @@ describe('default-off workflow isolation for the read-only qualification', () =>
     expect(actions).toEqual([
       'actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5',
       'pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa',
-      'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020',
+      'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
       'actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808',
     ]);
     expect(job).not.toContain('cache:');
