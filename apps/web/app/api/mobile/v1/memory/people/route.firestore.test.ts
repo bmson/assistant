@@ -109,12 +109,24 @@ describe.skipIf(!localEmulator)('Firestore mobile people mutations with PostgreS
       trust: 'known',
     });
 
-    const { PATCH } = await import('./[id]/route.js');
+    const { GET, PATCH } = await import('./[id]/route.js');
+    // Identity edits carry the revision the phone displayed with the contact.
+    const detail = await GET(
+      new Request(`http://localhost/api/mobile/v1/memory/people/${contactId}`),
+      { params: Promise.resolve({ id: contactId }) },
+    );
+    expect(detail.status).toBe(200);
+    const expectedContactRevision = (await detail.json()).contact.identityRevision as string;
     const updated = await PATCH(
       new Request(`http://localhost/api/mobile/v1/memory/people/${contactId}`, {
         method: 'PATCH',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name: 'Rae New', relationship: 'colleague', aliases: '' }),
+        body: JSON.stringify({
+          name: 'Rae New',
+          relationship: 'colleague',
+          aliases: '',
+          expectedContactRevision,
+        }),
       }),
       { params: Promise.resolve({ id: contactId }) },
     );
@@ -122,18 +134,24 @@ describe.skipIf(!localEmulator)('Firestore mobile people mutations with PostgreS
     expect((await store.doc('contacts', contactId).get()).data()).toMatchObject({
       name: 'Rae New',
       relationship: 'colleague',
-      trust: 'known',
+      // Identity edits keep trust as it was; only the relationship command promotes it.
+      trust: 'unknown',
       aliases: ['Rae'],
     });
     const foreign = await PATCH(
       new Request(`http://localhost/api/mobile/v1/memory/people/${foreignContactId}`, {
         method: 'PATCH',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name: 'Attempted change', relationship: 'friend', aliases: '' }),
+        body: JSON.stringify({
+          name: 'Attempted change',
+          relationship: 'friend',
+          aliases: '',
+          expectedContactRevision,
+        }),
       }),
       { params: Promise.resolve({ id: foreignContactId }) },
     );
-    expect(foreign.status).toBe(400);
+    expect(foreign.status).toBe(404);
     expect((await store.doc('contacts', foreignContactId).get()).get('name')).toBe('Other owner');
     expect(() => getDb()).toThrow('PostgreSQL-backed web surface is unavailable');
   });
