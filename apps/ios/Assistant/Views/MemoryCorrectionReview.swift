@@ -8,8 +8,8 @@ struct MemoryCorrectionReview: View {
     var cleanupText: String? = nil
 
     var body: some View {
-        AssistantForm {
-            Section("Note when you opened this editor") {
+        AssistantEditor {
+            AssistantGroupedSection(title: "Note when you opened this editor") {
                 Text(presentation.openedSnapshot.content)
                     .textSelection(.enabled)
                 Text(presentation.openedSnapshot.sourceLabel.isEmpty ? "Source details unavailable." : presentation.openedSnapshot.sourceLabel)
@@ -18,7 +18,7 @@ struct MemoryCorrectionReview: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
             if let current = presentation.currentSnapshot {
-                Section("Current saved note") {
+                AssistantGroupedSection(title: "Current saved note") {
                     Text(current.content).textSelection(.enabled)
                     if presentation.canReviewCurrent {
                         Button("I reviewed the saved note — keep my draft") {
@@ -28,19 +28,21 @@ struct MemoryCorrectionReview: View {
                     }
                 }
             }
-            Section("Your corrected note") {
+            AssistantGroupedSection(title: "Your corrected note") {
                 if presentation.canEditDraft {
-                    TextField("Your corrected note", text: Binding(
+                    AssistantField("Correction") {
+                    AssistantTextField("Your corrected note", text: Binding(
                         get: { presentation.draft },
                         set: { presentation.editDraft($0) }
                     ), axis: .vertical)
                     .lineLimit(3...8)
+                    }
                 } else {
                     Text(presentation.draft).textSelection(.enabled)
                 }
             }
             if let status = presentation.statusText {
-                Section {
+                AssistantGroupedSection(title: "Your correction") {
                     Text(status)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("memory-correction-status")
@@ -70,19 +72,23 @@ struct MemoryCorrectionReview: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button(presentation.hasDispatchedSave ? "Close" : "Cancel") {
+                Button {
                     if presentation.hasDispatchedSave { onIntent(presentation.close()) }
                     else if let intent = presentation.cancelBeforeDispatch() { onIntent(intent) }
-                }
-            }
+                } label: { Image(systemName: "xmark") }
+                .buttonStyle(AssistantToolbarButtonStyle())
+                .accessibilityLabel(presentation.hasDispatchedSave ? "Close" : "Cancel")
+            }.sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .confirmationAction) {
                 if [.editing, .unavailable, .authorizing, .submitting].contains(presentation.phase) {
-                    Button(presentation.phase == .submitting ? "Saving…" : "Save correction") {
+                    Button {
                         if let intent = presentation.requestSave() { onIntent(intent) }
-                    }
+                    } label: { Image(systemName: "checkmark") }
+                    .buttonStyle(AssistantToolbarButtonStyle())
+                    .accessibilityLabel(presentation.phase == .submitting ? "Saving" : "Save correction")
                     .disabled(!presentation.canRequestAuthorization)
                 }
-            }
+            }.sharedBackgroundVisibility(.hidden)
         }
     }
 }

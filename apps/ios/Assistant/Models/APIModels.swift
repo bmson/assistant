@@ -989,6 +989,13 @@ enum ChatTranscriptItem: Identifiable, Hashable {
     case message(ChatMessage, index: Int)
     case approvedReceiptGroup([ChatMessage], firstIndex: Int)
 
+    func containsMessage(id: String) -> Bool {
+        switch self {
+        case let .message(message, _): message.id == id
+        case let .approvedReceiptGroup(messages, _): messages.contains { $0.id == id }
+        }
+    }
+
     var id: String {
         switch self {
         case let .message(message, _):

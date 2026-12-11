@@ -60,7 +60,12 @@ struct KnowledgeCleanupScreen: View {
                     AssistantEmptyState("All tidy", systemImage: "checkmark.seal",
                                         description: "Nothing on your map needs a decision right now.")
                 } else if let cleanup {
-                    ForEach(cleanup.findings) { finding in cleanupCard(finding) }
+                    AssistantGroupedSection(title: "Review suggestions", padded: false) {
+                        ForEach(Array(cleanup.findings.enumerated()), id: \.element.id) { index, finding in
+                            if index > 0 { AssistantDivider() }
+                            cleanupCard(finding)
+                        }
+                    }
                 } else if loadFailed {
                     VStack(alignment: .leading, spacing: AssistantTheme.cardContentSpacing) {
                         Text("Your map couldn’t be checked.").font(.subheadline)
@@ -129,7 +134,7 @@ struct KnowledgeCleanupScreen: View {
             .disabled(pendingIDs.contains(finding.id))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .assistantCard(in: colorScheme)
+        .padding(24)
     }
 
     @ViewBuilder
@@ -232,30 +237,33 @@ struct KnowledgeConnectionEditor: View {
     }
 
     var body: some View {
-        AssistantForm {
-            Section {
+        AssistantEditor {
+            AssistantGroupedSection {
                 Text(
                     "Say how these two are related. A correction keeps the original source for reference."
                 )
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             }
-            Section("First item") {
+            AssistantGroupedSection(title: "First item") {
                 Text(subject.displayLabel)
                 Text(subject.kind.sentenceCaseIdentifier).font(.caption).foregroundStyle(
                     .secondary)
             }
-            Section("Connected item") {
-                TextField("Name", text: $objectLabel)
+            AssistantGroupedSection(title: "Connected item") {
+                AssistantField("Name") { AssistantTextField("Name", text: $objectLabel)
                     .onChange(of: objectLabel) { _, value in
                         if value != objectIdLabel { objectId = nil }
                     }
+                }
+                AssistantField("Type") {
                 Picker("Type", selection: $objectKind) {
                     ForEach(
                         ["person", "organization", "project", "place", "event", "date", "topic"],
                         id: \.self
                     ) { Text($0.sentenceCaseIdentifier).tag($0) }
                 }
+                .labelsHidden()
                 .onChange(of: objectKind) { _, value in
                     if value != objectIdKind { objectId = nil }
                     let allowed = Self.relationshipOptions(
@@ -263,6 +271,7 @@ struct KnowledgeConnectionEditor: View {
                     if predicate != "__custom" && !allowed.contains(where: { $0.id == predicate }) {
                         predicate = "__choose"
                     }
+                }
                 }
                 if !candidates.isEmpty {
                     Menu("Choose an existing item") {
@@ -278,7 +287,7 @@ struct KnowledgeConnectionEditor: View {
                     }
                 }
             }
-            Section("Relationship") {
+            AssistantGroupedSection(title: "Relationship") {
                 if relationToCorrect == nil, let objectId {
                     Button("Swap direction", systemImage: "arrow.up.arrow.down") {
                         let previous = subject
@@ -288,26 +297,28 @@ struct KnowledgeConnectionEditor: View {
                         self.objectId = previous.id; predicate = "__choose"
                     }
                 }
-                Picker("Relationship", selection: $predicate) {
+                AssistantField("Relationship") { Picker("Relationship", selection: $predicate) {
                     Text("Choose a relationship…").tag("__choose")
                     ForEach(relationshipOptions, id: \.id) { option in
                         Text(option.label).tag(option.id)
                     }
                     Text("Use my own words…").tag("__custom")
                 }
+                .labelsHidden() }
                 if predicate == "__custom" {
-                    TextField("e.g. advises", text: $customPredicate)
+                    AssistantField("Your words") { AssistantTextField("e.g. advises", text: $customPredicate) }
                 }
                 Text("This will say: \(previewSentence)")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
-            Section("Note (optional)") {
-                TextField("How you know, e.g. met at university", text: $note, axis: .vertical)
+            AssistantGroupedSection(title: "Note (optional)") {
+                AssistantField("Note") { AssistantTextField("How you know, e.g. met at university", text: $note, axis: .vertical)
                     .lineLimit(2...5)
+                }
             }
             if let saveError {
-                Section { Text(saveError).foregroundStyle(.red) }
+                Text(saveError).foregroundStyle(.red)
             }
         }
         .navigationTitle(relationToCorrect == nil ? "Add connection" : "Correct connection")
@@ -321,17 +332,17 @@ struct KnowledgeConnectionEditor: View {
         }
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }.disabled(saving)
-            }
+                Button { dismiss() } label: { Image(systemName: "xmark") }.buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Cancel").disabled(saving)
+            }.sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .confirmationAction) {
-                Button(saving ? "Saving…" : "Save") { save() }
+                Button { save() } label: { Image(systemName: "checkmark") }.buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel(saving ? "Saving" : "Save")
                     .disabled(
                         saving || predicate == "__choose" || objectId == subject.id
                             || objectLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             || (predicate == "__custom"
                                 && customPredicate.trimmingCharacters(in: .whitespacesAndNewlines)
                                     .isEmpty))
-            }
+            }.sharedBackgroundVisibility(.hidden)
         }
     }
 
@@ -501,29 +512,30 @@ struct KnowledgeItemEditor: View {
     }
 
     var body: some View {
-        AssistantForm {
+        AssistantEditor {
             if let saveStatus {
-                Section {
                     Text(saveStatus)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .accessibilityAddTraits(.updatesFrequently)
-                }
             }
-            Section("Display name") { TextField("Name", text: $label) }
-            Section("Type") {
+            AssistantGroupedSection(title: "Edit item") {
+              AssistantField("Name") { AssistantTextField("Name", text: $label) }
+              AssistantField("Kind") {
                 Picker("Type", selection: $kind) {
                     ForEach(
                         ["person", "organization", "project", "place", "event", "date", "topic"],
                         id: \.self
                     ) { Text($0.sentenceCaseIdentifier).tag($0) }
                 }
+                .labelsHidden()
+              }
             }
             // Not gated on duplicates any more. The server only flags likely
             // duplicates, so an item it had not paired could not be merged from
             // the phone at all, while the web form has always searched the whole
             // graph. Suggestions stay as one-tap shortcuts when they exist.
-            Section("Merge into another item") {
+            AssistantGroupedSection(title: "Merge into another item") {
                 if mergeTargetId.isEmpty {
                     ForEach(duplicates) { duplicate in
                         Button {
@@ -542,7 +554,7 @@ struct KnowledgeItemEditor: View {
                         .buttonStyle(.plain)
                         .frame(minHeight: 44)
                     }
-                    TextField("Search every item", text: $mergeSearch)
+                    AssistantTextField("Search every item", text: $mergeSearch)
                         .autocorrectionDisabled()
                         .onChange(of: mergeSearch) { _, value in scheduleSearch(value) }
                     if searching {
@@ -589,11 +601,11 @@ struct KnowledgeItemEditor: View {
         .navigationTitle("Edit item")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }.disabled(saving)
-            }
+                Button { dismiss() } label: { Image(systemName: "xmark") }.buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Cancel").disabled(saving)
+            }.sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .confirmationAction) {
-                Button(saving ? "Saving…" : "Save") { save() }.disabled(saving || label.isEmpty)
-            }
+                Button { save() } label: { Image(systemName: "checkmark") }.buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel(saving ? "Saving" : "Save").disabled(saving || label.isEmpty)
+            }.sharedBackgroundVisibility(.hidden)
         }
     }
 
@@ -683,15 +695,15 @@ private struct KnowledgeForgetReview: View {
     @State private var failure: String?
 
     var body: some View {
-        AssistantForm {
+        AssistantEditor {
             if loading {
-                Section { ProgressView("Checking affected information…") }
+                ProgressView("Checking affected information…")
             } else if let impact {
-                Section("Source to forget") {
+                AssistantGroupedSection(title: "Source to forget") {
                     Text(impact.content).font(.subheadline)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Section {
+                AssistantGroupedSection(title: "This will remove") {
                     LabeledContent("Active connections", value: "\(impact.activeConnections)")
                     LabeledContent("Disconnected items", value: "\(impact.orphanedItems.count)")
                     if impact.retiredProjections > 0 {
@@ -704,12 +716,10 @@ private struct KnowledgeForgetReview: View {
                             }
                         }
                     }
-                } header: {
-                    Text("This will remove")
-                } footer: {
                     Text("The assistant won’t learn this source again from the same text.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
-                Section {
+                AssistantGroupedSection {
                     Button("Forget source", systemImage: "trash", role: .destructive) {
                         working = true
                         failure = nil
@@ -726,21 +736,21 @@ private struct KnowledgeForgetReview: View {
                     .disabled(working)
                 }
             } else {
-                Section {
+                AssistantGroupedSection {
                     Text("Couldn’t check the affected information.")
                         .foregroundStyle(.secondary)
                     Button("Try again") { Task { await load() } }
                 }
             }
             if let failure {
-                Section { Text(failure).font(.footnote).foregroundStyle(.red) }
+                Text(failure).font(.footnote).foregroundStyle(.red)
             }
         }
         .navigationTitle("Forget source")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }.disabled(working)
-            }
+                Button { dismiss() } label: { Image(systemName: "xmark") }.buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Cancel").disabled(working)
+            }.sharedBackgroundVisibility(.hidden)
         }
         .interactiveDismissDisabled(working)
         .task { await load() }
@@ -785,14 +795,14 @@ struct GraphFamilySuggestionsSheet: View {
     init(suggestions: [GraphFamilySuggestion]) { _suggestions = State(initialValue: suggestions) }
 
     var body: some View {
-        List {
-            Section {
+        AssistantEditor {
+            AssistantGroupedSection {
                 Text("These may follow from your recorded family connections. Review each one before adding it.")
                 Text("Siblings can share one parent or both. These suggestions do not assume which.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             ForEach(suggestions) { suggestion in
-                Section {
+                AssistantGroupedSection(title: "Suggested connection") {
                     Text(suggestion.sentence).font(.headline)
                     Text(suggestion.reason).font(.subheadline).foregroundStyle(.secondary)
                     DisclosureGroup("Based on recorded connections") {
@@ -820,10 +830,10 @@ struct GraphFamilySuggestionsSheet: View {
                 }
             }
             if suggestions.isEmpty {
-                Section { Text(added == 0 ? "No more suggestions to review." : "\(added) connection\(added == 1 ? "" : "s") added.") }
+                Text(added == 0 ? "No more suggestions to review." : "\(added) connection\(added == 1 ? "" : "s") added.")
             }
             if let failure {
-                Section { Text(failure).foregroundStyle(.red) }
+                Text(failure).foregroundStyle(.red)
             }
         }
         .scrollContentBackground(.hidden)
@@ -832,7 +842,7 @@ struct GraphFamilySuggestionsSheet: View {
         .navigationTitle("Family suggestions")
         .navigationBarTitleDisplayMode(.inline)
         .interactiveDismissDisabled(working != nil)
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(working != nil) } }
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button { dismiss() } label: { Image(systemName: "checkmark") }.buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Done").disabled(working != nil) }.sharedBackgroundVisibility(.hidden) }
     }
 
     private func accept(_ suggestion: GraphFamilySuggestion) async {

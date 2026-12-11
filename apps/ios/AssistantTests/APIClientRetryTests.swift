@@ -3269,7 +3269,7 @@ final class APIClientRetryTests: XCTestCase {
                     if screen == "detail" {
                         SituationPackDetail(packId: "pack")
                     } else if screen == "form" {
-                        SituationPackForm {
+                        AssistantForm {
                             Section("Item") {
                                 TextField("Title", text: .constant("Confirm ride"))
                                 TextField("Notes", text: .constant("Share the arrival time"))

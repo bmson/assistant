@@ -10,8 +10,7 @@ struct CallsView: View {
     @State private var loadFailed = false
 
     var body: some View {
-        AssistantForm {
-            Group {
+        AssistantEditor {
                 if loadFailed {
                     AssistantLoadFailureState(
                         title: "Calls couldn’t be loaded",
@@ -23,37 +22,25 @@ struct CallsView: View {
                         Text("No calls yet. Ask the assistant in chat to call someone for you.")
                             .foregroundStyle(.secondary)
                     }
-                    ForEach(calls) { call in
+                    if !calls.isEmpty {
+                    AssistantGroupedSection(title: "Recent calls", padded: false) {
+                    ForEach(Array(calls.enumerated()), id: \.element.id) { index, call in
+                        if index > 0 { AssistantDivider() }
                         NavigationLink {
                             CallDetailView(callID: call.id)
                         } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(call.title)
-                                    if call.openCheckin != nil {
-                                        Image(systemName: "questionmark.bubble.fill")
-                                            .foregroundStyle(AssistantTheme.warning(for: colorScheme))
-                                            .accessibilityLabel("Needs your answer")
-                                    }
-                                }
-                                Text("\(call.statusLabel) · \(call.summary ?? call.brief.goal)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                                Text(call.occurrenceDetails)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
+                            AssistantRow(title: call.title,
+                                detail: "\(call.openCheckin != nil ? "Needs your answer · " : "")\(call.statusLabel) · \(call.summary ?? call.brief.goal) · \(call.occurrenceDetails)",
+                                showsChevron: true)
                         }
+                        .buttonStyle(.plain)
+                    }
+                    }
                     }
                 } else if !loadFailed {
                     AssistantLoadingState(title: "Loading calls")
                 }
-            }
-            .listRowBackground(AssistantTheme.raised(for: colorScheme))
         }
-        .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .navigationTitle("Calls")
         .assistantSubmenuChrome()
@@ -103,7 +90,7 @@ struct CallDetailView: View {
     @State private var refreshGeneration = 0
 
     var body: some View {
-        AssistantForm {
+        AssistantEditor {
             Group {
                 if loadFailed {
                     AssistantLoadFailureState(
@@ -112,7 +99,7 @@ struct CallDetailView: View {
                     ) { refreshGeneration += 1 }
                 }
                 if let call {
-                    Section {
+                    AssistantGroupedSection(title: "Call details") {
                         LabeledContent("Status", value: call.statusLabel)
                         Text(call.brief.goal)
                         if let summary = call.summary { Text(summary).foregroundStyle(.secondary) }
@@ -124,9 +111,9 @@ struct CallDetailView: View {
                     if call.active {
                         if let checkin = call.openCheckin,
                            notificationCheckin.map({ $0.checkinID == checkin.id && $0.revision == checkin.revision }) ?? true {
-                            Section("The assistant is asking you") {
+                            AssistantGroupedSection(title: "The assistant is asking you") {
                                 Text("“\(checkin.question)”")
-                                TextField("Your answer", text: $answer, axis: .vertical)
+                                AssistantField("Your answer") { AssistantTextField("Your answer", text: $answer, axis: .vertical) }
                                 if checkin.revision == nil {
                                     Text("This question is from an older call record and can’t be answered from this screen.")
                                         .font(.footnote)
@@ -146,7 +133,7 @@ struct CallDetailView: View {
                                 .disabled(sending || checkin.revision == nil || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             }
                         }
-                        Section {
+                        AssistantGroupedSection {
                             Button("Hang up", role: .destructive) {
                                 guard !sending else { return }
                                 sending = true
@@ -160,11 +147,11 @@ struct CallDetailView: View {
                         }
                     }
                     if !call.notes.isEmpty {
-                        Section("Noted on the call") {
+                        AssistantGroupedSection(title: "Noted on the call") {
                             ForEach(call.notes, id: \.self) { Text($0) }
                         }
                     }
-                    Section("Transcript") {
+                    AssistantGroupedSection(title: "Transcript") {
                         if call.transcript.isEmpty {
                             Text(call.active ? "Waiting for the conversation…" : "Nothing was said.")
                                 .foregroundStyle(.secondary)
@@ -182,9 +169,7 @@ struct CallDetailView: View {
                     AssistantLoadingState(title: "Loading the call")
                 }
             }
-            .listRowBackground(AssistantTheme.raised(for: colorScheme))
         }
-        .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .navigationTitle(call?.title ?? "Call")
         .assistantSubmenuChrome()
