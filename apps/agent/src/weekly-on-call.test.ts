@@ -16,6 +16,8 @@ import {
   createPostgresSchoolRhythmRepository,
   createPostgresWeeklyCarePlanRepository,
   maintenanceCursors,
+  notificationOutbox,
+  proactiveMoments,
   schedules,
 } from '@assistant/db';
 import {
@@ -99,6 +101,7 @@ async function setup(driver: 'postgres' | 'firestore', start: string) {
 
 async function fixtureFor(time: { now: Date }, store?: Store, sql?: Sql) {
   vi.stubEnv('ASSISTANT_MODULES', 'calendar');
+  vi.stubEnv('QUEUE_DRIVER', 'inert');
   vi.stubEnv('GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED', 'true');
   vi.stubEnv('GOOGLE_ON_CALL_ROTA_PREVIEW_ENABLED', 'true');
   vi.stubEnv('GOOGLE_OAUTH_CLIENT_ID', 'synthetic');
@@ -236,6 +239,7 @@ async function fixtureFor(time: { now: Date }, store?: Store, sql?: Sql) {
     false,
     readContacts,
     false,
+    true,
   );
   const rotaService = b2 as typeof b2 & {
     saveOnCall?: (
@@ -338,6 +342,9 @@ async function fixtureFor(time: { now: Date }, store?: Store, sql?: Sql) {
   const source = {
     cancelled: false,
     cancelOnRecheck: false,
+    correctOnRecheck: false,
+    empty: false,
+    missing: false,
     withdrawDuringRead: false,
     stale: false,
     expireAfterRead: false,
@@ -395,6 +402,10 @@ async function fixtureFor(time: { now: Date }, store?: Store, sql?: Sql) {
         },
         summary: 'PRIVATE ROTA TITLE',
       };
+      if (source.missing) return { items: [] };
+      if (source.empty) return { items: [marker] };
+      if (source.correctOnRecheck && rotaReads >= 2)
+        shift.start.dateTime = '2026-12-03T12:00:00-08:00';
       if (source.expireAfterRead && rotaReads === 1) setClock(new Date(+clock() + 60_000));
       if (source.withdrawDuringRead && rotaReads === 1) await clearRota();
       const cancelled = source.cancelled || (source.cancelOnRecheck && rotaReads >= 2);
@@ -556,7 +567,30 @@ async function fixtureFor(time: { now: Date }, store?: Store, sql?: Sql) {
       : (await store?.collection('maintenanceCursors').get())?.docs
           .map((doc) => doc.data())
           .filter(({ name }) => name?.startsWith(`school-care-delivery:${ownerId}:`));
-    return { messages, cursor: raw ? JSON.parse(raw) : null, receipts };
+    const [ledger, outbox] = sql
+      ? await Promise.all([
+          sql.db
+            .select({ kind: proactiveMoments.kind })
+            .from(proactiveMoments)
+            .where(eq(proactiveMoments.agentId, ownerId)),
+          sql.db
+            .select({ adapter: notificationOutbox.adapter })
+            .from(notificationOutbox)
+            .where(eq(notificationOutbox.agentId, ownerId)),
+        ])
+      : await Promise.all([
+          store
+            ?.collection('proactiveMoments')
+            .where('agentId', '==', ownerId)
+            .get()
+            .then(({ docs }) => docs.map((doc) => ({ kind: doc.get('kind') }))),
+          store
+            ?.collection('notificationOutbox')
+            .where('agentId', '==', ownerId)
+            .get()
+            .then(({ docs }) => docs.map((doc) => ({ adapter: doc.get('adapter') }))),
+        ]);
+    return { messages, cursor: raw ? JSON.parse(raw) : null, receipts, ledger, outbox };
   };
   const executor = executorDeps(runtime, clock);
   return {
@@ -573,6 +607,11 @@ async function fixtureFor(time: { now: Date }, store?: Store, sql?: Sql) {
     source,
     reads: () => ({ rotaReads, rotaAuthorityReads, familyReads, rotaWindows }),
     hasRotaSettings: Boolean(rotaService.saveOnCall),
+    fridayGapReceipt: `school-care-delivery:${ownerId}:${createHash('sha256')
+      .update(
+        JSON.stringify(['care', childId, '2026-11-27T17:00:00.000Z', '2026-11-28T01:00:00.000Z']),
+      )
+      .digest('hex')}`,
     hasRotaGrant: async () =>
       (await connection.getHousehold?.(ownerId))?.household?.choices.some(
         ({ id, purpose }) => id === rotaId && purpose === 'on_call',
@@ -813,7 +852,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           expect(message?.text).toMatch(/11:00 AM PST.*1:00 PM PST.*2:00 PM PST.*5:00 PM PST/);
           expect(message?.text).not.toContain(blocks ? 'needs confirmation' : 'blocking your care');
           expect(primary.cursor).toMatchObject({ week: secondWeek, messageId: message?.id });
-          expect(primary.receipts).toEqual([]);
+          expect(primary.receipts).toEqual(secondary.receipts);
           const primaryPushes = f.pushCalls();
           const repeat = await f.executor.weeklyReviewJob?.(second);
           expect(repeat).toMatchObject({ summary: 'Weekly review saved' });
@@ -893,6 +932,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
     it.each([
       'cleared-before-read',
       'cancelled-before-read',
+      'corrected-on-recheck',
+      'complete-empty',
+      'missing-coverage',
       'stale-coverage',
       'cancelled-on-recheck',
       'withdrawn-during-provider-read',
@@ -938,6 +980,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
             case 'cancelled-before-read':
               f.source.cancelled = true;
               break;
+            case 'corrected-on-recheck':
+              f.source.correctOnRecheck = true;
+              break;
+            case 'complete-empty':
+              f.source.empty = true;
+              break;
+            case 'missing-coverage':
+              f.source.missing = true;
+              break;
             case 'stale-coverage':
               f.source.stale = true;
               break;
@@ -964,15 +1015,21 @@ for (const driver of ['postgres', 'firestore'] as const) {
           const outcome = await f.execute(task.id);
           const saved = await f.readback(task.id);
           expect(f.hookConsumed()).toBe(true);
-          expect(saved.receipts).toEqual([]);
+          expect(saved.ledger).toEqual([]);
+          expect(saved.outbox).toEqual([]);
+          expect(f.pushCalls()).toBe(0);
           if (scenario === 'plan-changed-in-transaction') {
             expect(saved.messages).toHaveLength(1);
             expect(saved.messages[0]?.text).toContain('Primary on-call duty');
             expect(saved.messages[0]?.text).toContain('Some care coverage could not be verified.');
             expect(saved.messages[0]?.text).not.toMatch(/Care coverage need|blocking your care/);
+            expect(saved.receipts?.every(({ cursor }) => cursor === saved.messages[0]?.id)).toBe(
+              true,
+            );
           } else {
+            expect(saved.receipts).toEqual([]);
             expect(saved.messages).toHaveLength(0);
-            if (scenario === 'cancelled-before-read') {
+            if (scenario === 'cancelled-before-read' || scenario === 'complete-empty') {
               expect(outcome).toMatchObject({ outcome: 'done', detail: 'Weekly review quiet' });
               expect(saved.cursor).toMatchObject({ week: secondWeek, messageId: null });
             } else {
@@ -988,6 +1045,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             scenario === 'cleared-before-read'
               ? 0
               : scenario === 'stale-coverage' ||
+                  scenario === 'missing-coverage' ||
                   scenario === 'expired-before-recheck' ||
                   scenario === 'withdrawn-during-provider-read'
                 ? 1
@@ -1016,6 +1074,16 @@ for (const driver of ['postgres', 'firestore'] as const) {
               cursor: { week: secondWeek, messageId: null },
             });
             await recordProof(driver, scenario, { outcome, saved, reads, retry });
+          } else if (scenario === 'corrected-on-recheck') {
+            f.setClock(new Date(+f.clock() + 15 * 60_000));
+            expect(await f.executor.weeklyReviewJob?.(task)).toMatchObject({
+              summary: 'Weekly review saved',
+            });
+            const retry = await f.readback(task.id);
+            expect(retry.messages).toHaveLength(1);
+            expect(retry.messages[0]?.text).toMatch(/Primary on-call duty.*12:00 PM/);
+            expect(retry.messages[0]?.text).not.toContain('11:00 AM');
+            await recordProof(driver, scenario, { outcome, saved, reads, retry });
           } else {
             await recordProof(driver, scenario, { outcome, saved, reads });
           }
@@ -1024,11 +1092,37 @@ for (const driver of ['postgres', 'firestore'] as const) {
       120_000,
     );
 
+    it('retains an independently authorized closure with unknown care after rota cancellation', async () => {
+      await withFixture(driver, '2026-11-28T20:00:00Z', async (f) => {
+        f.source.cancelled = true;
+        await f.prepareSchedules();
+        const task = await f.admit(secondSunday);
+        expect(await f.execute(task.id)).toMatchObject({
+          outcome: 'done',
+          detail: 'Weekly review saved',
+        });
+        const saved = await f.readback(task.id);
+        expect(saved.messages).toHaveLength(1);
+        expect(saved.messages[0]?.text).toContain(
+          'School closed. Thu, Dec 3. Care coverage is unverified.',
+        );
+        expect(saved.messages[0]?.text).not.toMatch(/Primary on-call duty|Care coverage needed/);
+        expect(saved.cursor?.messageId).toBe(saved.messages[0]?.id);
+        expect(saved.receipts).toEqual([
+          expect.objectContaining({ cursor: saved.messages[0]?.id }),
+        ]);
+        expect(saved.ledger).toEqual([]);
+        expect(saved.outbox).toEqual([]);
+        expect(f.reads().familyReads).toBe(1);
+        expect(f.pushCalls()).toBe(0);
+        await recordProof(driver, 'independent-closure-with-cancelled-rota', saved);
+      });
+    }, 120_000);
+
     it.each(['timely', 'missed'])(
       'retains D8’s %s lead policy',
       async (mode) => {
         await withFixture(driver, '2026-11-08T15:00:00Z', async (f) => {
-          if (!f.hasRotaSettings) return;
           await f.save(firstWeek, [
             ...['2026-11-23', '2026-11-24', '2026-11-25'].map((date) => ({
               date,
@@ -1049,8 +1143,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
             expect(lead.messages[0]?.text).toMatch(
               /Care coverage needed.*Fri, Nov 27.*9:00 AM.*5:00 PM/,
             );
-            expect(lead.receipts).toHaveLength(1);
-            expect(lead.receipts?.[0]?.cursor).toBe(lead.messages[0]?.id);
+            expect(lead.receipts?.filter(({ name }) => name === f.fridayGapReceipt)).toEqual([
+              expect.objectContaining({ cursor: lead.messages[0]?.id }),
+            ]);
             expect(f.reads().rotaReads).toBe(0);
           }
           const task = await f.admit(firstSunday);
@@ -1062,10 +1157,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
           if (mode === 'missed')
             expect(text).toMatch(/Care coverage needed.*Fri, Nov 27.*9:00 AM.*5:00 PM/);
           else expect(text).not.toContain('Care coverage needed');
-          expect(sunday.receipts).toHaveLength(1);
-          expect(sunday.receipts?.[0]?.cursor).toBe(
-            lead?.messages[0]?.id ?? sunday.messages[0]?.id,
-          );
+          expect(sunday.receipts?.filter(({ name }) => name === f.fridayGapReceipt)).toEqual([
+            expect.objectContaining({ cursor: lead?.messages[0]?.id ?? sunday.messages[0]?.id }),
+          ]);
           await recordProof(driver, `d8-${mode}`, { lead, sunday, reads: f.reads() });
         });
       },

@@ -40,6 +40,7 @@ vi.mock('next/headers', () => ({
 }));
 vi.mock('@assistant/config', () => ({
   envFile: '/tmp/assistant-qa-no-secrets',
+  leaveTripsEnabled: () => false,
   loadConfig: () => ({
     AUTH_URL: 'https://assistant.example',
     ...(fixture.canRotate ? { GCP_PROJECT: 'synthetic-preview' } : {}),
@@ -55,8 +56,21 @@ vi.mock('@/app/settings/actions', () => ({
   rotateMobileToken: async () => ({ error: 'Synthetic preview only.' }),
 }));
 vi.mock('@/lib/server', () => ({
+  newsSettingsService: async () => {
+    throw new Error('No news settings fixture');
+  },
+  newsSettingsWritesAllowed: () => false,
+  weeklyAuditSettings: async () => null,
+  savedNewsSearchSettings: async () => {
+    throw new Error('No saved news search fixture');
+  },
+  listOwnerMcpConnections: async () => [],
+  isMcpOAuthConfigured: () => false,
   getWorkspaceSettings: async () => ({ policies: [] }),
   householdHandoffSettingsView: async () => null,
+  leaveTripSettingsPorts: async () => {
+    throw new Error('No leave trip fixture');
+  },
   savedPlacesSettingsPorts: async () => ({
     agentId: 'fixture',
     repository: { list: async () => ({ generation: null, places: [] }) },

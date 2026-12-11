@@ -1,5 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  type GoogleOnCallReader,
+  onCallBindingCurrent,
+} from '@assistant/application/google-household-calendar';
+import { vehicleServicePreviewEnabled } from '@assistant/config';
+import {
   type BriefingCalendarReader,
   careLeadWindow,
   findConflicts,
@@ -17,6 +22,7 @@ import {
   postgresSchoolCareCurrent,
   postgresSchoolPickupCurrent,
   postgresWeeklyCareCurrent,
+  proactiveMoments,
   readLockedPostgresHouseholdCalendar,
   schedules,
   type TaskRow,
@@ -32,6 +38,7 @@ import {
 } from '@assistant/firestore';
 import {
   CARE_LEAD_SCHEDULE,
+  type GoogleCalendarConnectionState,
   isCareLeadSchedule,
   isWeeklyReviewSchedule,
   ownerLocalDay,
@@ -50,6 +57,14 @@ import {
   weeklyBirthdayShippingReceipt,
 } from './weekly-birthday-shipping.js';
 import { holidayShippingAuthority, readHolidayShipping } from './weekly-holiday-shipping.js';
+import { weeklyOnCallFindings } from './weekly-on-call.js';
+import {
+  firestoreVehicleCards,
+  serviceCard,
+  sqlVehicleCards,
+  vehicleMoment,
+  vehicleMomentId,
+} from './weekly-vehicle-service.js';
 
 /** C7 supplies assessed intervals and a current, owner-scoped evidence witness. */
 export interface WeeklyCareCoverage {
@@ -62,6 +77,22 @@ export interface WeeklyCareCoverage {
 }
 
 type ReadCare = (request: CareWeekRequest) => Promise<WeeklyCareCoverage | null>;
+type CalendarSelection = { connectionId: string | null; revision: string | null };
+export type WeeklyCalendarReader = (
+  window: Parameters<BriefingCalendarReader>[0],
+) => Promise<Awaited<ReturnType<BriefingCalendarReader>> & { selection?: CalendarSelection }>;
+
+export function weeklyCalendarSelection(
+  state: GoogleCalendarConnectionState | null,
+): CalendarSelection {
+  return {
+    connectionId: state?.connection?.id ?? null,
+    revision: state?.household?.revision ?? null,
+  };
+}
+
+class WeeklyReviewEvidenceExpired extends Error {}
+
 type Finding = {
   key: string;
   title: string;
@@ -69,6 +100,7 @@ type Finding = {
   childId?: string;
   careGap?: true;
   closure?: true;
+  coveredClosure?: true;
 };
 type Decision = { week: string; messageId: string | null; delivered: string[] };
 
@@ -96,15 +128,14 @@ async function staleChildren<T extends { childId: string }>(
   return stale;
 }
 
-class WeeklyPickupExpired extends Error {}
-
 export async function weeklyReviewJob(
   deps: Pick<AgentDeps, 'config' | 'db' | 'firestoreStore'>,
   task: TaskRow,
   clock: () => Date,
-  calendarReader: BriefingCalendarReader | undefined,
+  calendarReader: WeeklyCalendarReader | undefined,
   readCare?: ReadCare,
   readSchool?: WeeklySchoolReader,
+  readOnCall?: GoogleOnCallReader,
 ) {
   const trigger = task.trigger as {
     source?: string;
@@ -112,6 +143,7 @@ export async function weeklyReviewJob(
   };
   const { schedule: scheduleName, scheduleId, occurrenceId } = trigger.payload ?? {};
   const lead = scheduleName === CARE_LEAD_SCHEDULE.name;
+  const checkVehicle = !lead && vehicleServicePreviewEnabled(deps.config);
   const windowFor = lead
     ? (zone: string, at: Date) => {
         const leadWindow = careLeadWindow(zone, at);
@@ -193,13 +225,17 @@ export async function weeklyReviewJob(
   const fence = store
     ? await readPrivacyErasureFence(store, agentId)
     : await ownerNoticeObservationFence(deps.db, agentId);
-  const [calendar, care] = await Promise.all([
+  const rotaWindow = { timeMin: window.start.toISOString(), timeMax: window.end.toISOString() };
+  const [calendar, care, rota] = await Promise.all([
     (lead ? undefined : calendarReader)?.({
       agentId,
       timeMin: new Date(Math.max(+window.start, +now)),
       timeMax: window.end,
     }).catch(() => null),
     readCare?.({ ownerId: agentId, weekStart: window.monday, timeZone, now }).catch(() => null),
+    (lead ? undefined : readOnCall)?.(agentId, rotaWindow, now).catch(() => ({
+      state: 'unknown' as const,
+    })),
   ]);
   const dateTime = new Intl.DateTimeFormat('en-US', {
     timeZone,
@@ -325,6 +361,7 @@ export async function weeklyReviewJob(
               title: identify('School closed'),
               detail: `${date}.${coverage}`,
               closure: true,
+              ...(day.coverage === 'covered' ? { coveredClosure: true as const } : {}),
             });
           }
           return gaps;
@@ -394,27 +431,60 @@ export async function weeklyReviewJob(
     const today = ownerLocalDay(timeZone, at);
     return weeklyBirthdayShippingFindings(rows, today > monday ? today : monday, lastDay);
   };
-  let rejectedCareWrite = false;
+
+  // The final remote read detects provider cancellations and corrections.
+  // The store can fence local consent and expiry, but cannot lock Google.
+  const rotaReceipt =
+    rota?.state === 'ready' &&
+    rota.binding.ownerId === agentId &&
+    rota.window.timeMin === rotaWindow.timeMin &&
+    rota.window.timeMax === rotaWindow.timeMax &&
+    (await rota.stillCurrent(clock()).catch(() => false))
+      ? rota
+      : null;
+  const rotaExpected = Boolean(rota && rota.state !== 'off');
+  let rejectedWrite = false;
+
+  function currentBindings(
+    state: {
+      base: GoogleCalendarConnectionState | null;
+      household: GoogleCalendarConnectionState | null;
+    } | null,
+  ) {
+    const selection = weeklyCalendarSelection(state?.base ?? null);
+    return {
+      rota: Boolean(
+        rotaReceipt && onCallBindingCurrent(state?.household ?? null, rotaReceipt.binding),
+      ),
+      holiday: Boolean(holiday && holidayCurrent(state?.base ?? null)),
+      calendar:
+        !calendar?.selection ||
+        (calendar.selection.connectionId === selection.connectionId &&
+          calendar.selection.revision === selection.revision),
+    };
+  }
   function prepare(
     previous: Decision | null,
     at: Date,
     staleCare: Set<string>,
     staleSchools: Set<string>,
     received: Set<string>,
+    bindings: ReturnType<typeof currentBindings>,
     boundSchool: Awaited<ReturnType<WeeklySchoolReader>>,
     shipping: readonly WeeklyBirthdayShippingFinding[],
-    hasHolidayAuthority: boolean,
   ) {
     const seen = new Set(previous?.delivered ?? []);
     const expiredCare = Boolean(care && care.expiresAt <= at);
     const expiredSources = expiredCare || staleCare.size > 0 || staleSchools.size > 0;
-    rejectedCareWrite ||= expiredSources;
+    const verifiedRota = rotaReceipt && bindings.rota && +at < Date.parse(rotaReceipt.expiresAt);
+    const partialRota = rotaExpected && !verifiedRota;
+    rejectedWrite ||= expiredSources || partialRota || !bindings.calendar;
     const currentCare = expiredCare
       ? []
       : careFindings.flatMap((finding) => {
           const child = finding.childId;
           if (!child || staleSchools.has(child)) return [];
-          if (!staleCare.has(child)) return [finding];
+          if (!staleCare.has(child)) return finding.coveredClosure && !lead ? [] : [finding];
           return finding.closure
             ? [
                 {
@@ -426,12 +496,23 @@ export async function weeklyReviewJob(
               ]
             : [];
         });
+    const rotaFindings: Finding[] = verifiedRota
+      ? weeklyOnCallFindings(
+          rotaReceipt,
+          careCurrent && !expiredCare
+            ? (care?.days ?? []).filter(
+                ({ childId }) => !staleCare.has(childId) && !staleSchools.has(childId),
+              )
+            : [],
+          at,
+        ).map(({ identity, ...finding }) => ({ ...finding, key: findingKey(identity) }))
+      : [];
     const currentSchool = boundSchool.filter(
       ({ expiresAt, occurrences }) =>
         expiresAt > at && occurrences.every(({ pickupAt }) => Date.parse(pickupAt) > +at),
     );
     const stalePickup = schoolEvidence.length !== currentSchool.length;
-    rejectedCareWrite ||= stalePickup;
+    rejectedWrite ||= stalePickup;
     const schoolFindings = currentSchool.flatMap((item): Finding[] => {
       const first = item.occurrences[0];
       if (!first) return [];
@@ -458,20 +539,26 @@ export async function weeklyReviewJob(
         },
       ];
     });
-    const fresh = [...schoolFindings, ...calendarFindings, ...currentCare];
+    const fresh = [
+      ...schoolFindings,
+      ...(bindings.calendar ? calendarFindings : []),
+      ...currentCare,
+      ...rotaFindings,
+    ];
     const items = [...new Map(fresh.map((finding) => [finding.key, finding])).values()].filter(
       ({ key }) => !seen.has(key) && !received.has(key),
     );
     if (!lead) items.splice(7);
-    const covered = complete && !expiredSources && !stalePickup;
+    const covered = complete && bindings.calendar && !expiredSources && !stalePickup;
     const birthdays =
       covered || items.length ? shipping.filter(({ key }) => !seen.has(key)).slice(0, 6) : [];
     const holidayItem =
-      hasHolidayAuthority && holiday?.leadDay === ownerLocalDay(timeZone, at) ? holiday : null;
+      bindings.holiday && holiday?.leadDay === ownerLocalDay(timeZone, at) ? holiday : null;
     const title = `${lead ? 'School break coverage' : 'Weekly review'} · ${monday} to ${lastDay}`;
     const limitations = [
-      partialCalendar ? 'Some calendars could not be checked.' : '',
+      partialCalendar || !bindings.calendar ? 'Some calendars could not be checked.' : '',
       partialCare || expiredSources ? 'Some care coverage could not be verified.' : '',
+      partialRota ? 'On-call duty could not be verified.' : '',
     ]
       .filter(Boolean)
       .join(' ');
@@ -530,7 +617,8 @@ export async function weeklyReviewJob(
       holidayItem,
       schoolExpiresAt: currentSchool.map(({ expiresAt }) => expiresAt),
       receiptKeys: items.filter(({ careGap, closure }) => careGap || closure).map(({ key }) => key),
-      complete: covered,
+      complete: covered && !partialRota,
+      itemCount: items.length,
       decision: {
         week: scope,
         messageId: items.length || birthdays.length || holidayItem ? randomUUID() : null,
@@ -551,6 +639,25 @@ export async function weeklyReviewJob(
         .join('\n'),
       parts,
     };
+  }
+
+  function assertWriteCurrent(
+    draft: ReturnType<typeof prepare>,
+    bindings: ReturnType<typeof currentBindings>,
+    at: Date,
+  ) {
+    const writeAt = clock();
+    const day = ownerLocalDay(timeZone, writeAt);
+    const rotaExpiry = rotaReceipt ? Date.parse(rotaReceipt.expiresAt) : 0;
+    if (
+      windowFor(timeZone, writeAt)?.scope !== scope ||
+      (careCurrent && care && care.expiresAt > at && care.expiresAt <= writeAt) ||
+      (bindings.rota && rotaExpiry > +at && rotaExpiry <= +writeAt) ||
+      draft.schoolExpiresAt.some((expiresAt) => expiresAt <= writeAt) ||
+      (draft.holidayItem && draft.holidayItem.leadDay !== day) ||
+      draft.birthdays.some(({ source }) => source.due < day)
+    )
+      throw new WeeklyReviewEvidenceExpired();
   }
 
   const publication = store
@@ -621,12 +728,29 @@ export async function weeklyReviewJob(
           );
           shipping.push(...batch.filter((_, index) => !prior[index]?.exists));
         }
-        const boundHoliday = Boolean(
-          holiday &&
-            holidayCurrent(
-              (await readFirestoreHouseholdCalendarInTransaction(tx, store, agentId)).base,
-            ),
+        const bindings = currentBindings(
+          rotaReceipt || calendar?.selection || holiday
+            ? await readFirestoreHouseholdCalendarInTransaction(tx, store, agentId)
+            : null,
         );
+        const candidate = prepare(
+          previous,
+          clock(),
+          staleCare,
+          staleSchools,
+          received,
+          bindings,
+          boundSchool,
+          shipping,
+        );
+        const service = !checkVehicle
+          ? []
+          : await firestoreVehicleCards(store, tx, agentId, clock(), 7 - candidate.itemCount);
+        const notices = new FirestoreOwnerNoticeRepository(store, agentId);
+        const destination =
+          candidate.decision.messageId || service.length
+            ? await notices.prepareNoticeInTransaction(tx, task.id)
+            : null;
         at = clock();
         if (windowFor(timeZone, at)?.scope !== scope) return null;
         const draft = prepare(
@@ -635,28 +759,22 @@ export async function weeklyReviewJob(
           staleCare,
           staleSchools,
           received,
+          bindings,
           boundSchool,
           shipping,
-          boundHoliday,
         );
         const { decision: next, text, parts } = draft;
+        const vehicle = service.slice(0, 7 - draft.itemCount);
+        if (vehicle.length && !next.messageId) next.messageId = randomUUID();
         if (!next.messageId && !draft.complete) return null;
         if (next.messageId) {
-          const notices = new FirestoreOwnerNoticeRepository(store, agentId);
-          const destination = await notices.prepareNoticeInTransaction(tx, task.id);
-          const writeAt = clock();
-          if (
-            windowFor(timeZone, writeAt)?.scope !== scope ||
-            draft.schoolExpiresAt.some((expiresAt) => expiresAt <= writeAt) ||
-            (draft.holidayItem && draft.holidayItem.leadDay !== ownerLocalDay(timeZone, writeAt)) ||
-            draft.birthdays.some(({ source }) => source.due < ownerLocalDay(timeZone, writeAt))
-          )
-            throw new WeeklyPickupExpired();
+          if (!destination) throw new Error('Weekly review conversation unavailable');
+          assertWriteCurrent(draft, bindings, at);
           notices.appendNoticeInTransaction(tx, destination, {
             id: next.messageId,
             text,
             taskId: task.id,
-            extraParts: parts,
+            extraParts: [...parts, ...vehicle.map(serviceCard)],
             now: at,
           });
         }
@@ -677,6 +795,13 @@ export async function weeklyReviewJob(
               updatedAt: at,
             });
           }
+        }
+        for (const candidate of vehicle) {
+          const id = vehicleMomentId(agentId, candidate.key);
+          tx.create(store.doc('proactiveMoments', id), {
+            id,
+            ...vehicleMoment(agentId, candidate, at),
+          });
         }
         tx.set(cursorRef, { name: cursor, cursor: JSON.stringify(next), updatedAt: at });
         return next;
@@ -748,12 +873,39 @@ export async function weeklyReviewJob(
           : [];
         const saved = new Set(prior.map(({ name }) => name));
         const shipping = candidates.filter(({ key }) => !saved.has(shippingReceipt(key)));
-        const boundHoliday = Boolean(
-          holiday &&
-            holidayCurrent(
-              (await readLockedPostgresHouseholdCalendar(tx as unknown as Db, agentId)).base,
-            ),
+        const bindings = currentBindings(
+          rotaReceipt || calendar?.selection || holiday
+            ? await readLockedPostgresHouseholdCalendar(tx as unknown as Db, agentId)
+            : null,
         );
+        const candidate = prepare(
+          previous,
+          clock(),
+          staleCare,
+          staleSchools,
+          received,
+          bindings,
+          boundSchool,
+          shipping,
+        );
+        const service = !checkVehicle
+          ? []
+          : await sqlVehicleCards(tx, agentId, clock(), 7 - candidate.itemCount);
+        const [primary] =
+          candidate.decision.messageId || service.length
+            ? await tx
+                .select({ id: conversations.id })
+                .from(conversations)
+                .where(
+                  and(
+                    eq(conversations.agentId, agentId),
+                    eq(conversations.channel, 'chat'),
+                    eq(conversations.isPrimary, true),
+                    isNull(conversations.archivedAt),
+                  ),
+                )
+                .for('update')
+            : [];
         at = clock();
         if (windowFor(timeZone, at)?.scope !== scope) return null;
         const draft = prepare(
@@ -762,25 +914,15 @@ export async function weeklyReviewJob(
           staleCare,
           staleSchools,
           received,
+          bindings,
           boundSchool,
           shipping,
-          boundHoliday,
         );
         const { decision: next, text, parts } = draft;
+        const vehicle = service.slice(0, 7 - draft.itemCount);
+        if (vehicle.length && !next.messageId) next.messageId = randomUUID();
         if (!next.messageId && !draft.complete) return null;
         if (next.messageId) {
-          const [primary] = await tx
-            .select({ id: conversations.id })
-            .from(conversations)
-            .where(
-              and(
-                eq(conversations.agentId, agentId),
-                eq(conversations.channel, 'chat'),
-                eq(conversations.isPrimary, true),
-                isNull(conversations.archivedAt),
-              ),
-            )
-            .for('update');
           const destination =
             primary ??
             (
@@ -795,14 +937,7 @@ export async function weeklyReviewJob(
                 .returning({ id: conversations.id })
             )[0];
           if (!destination) throw new Error('Weekly review conversation unavailable');
-          const writeAt = clock();
-          if (
-            windowFor(timeZone, writeAt)?.scope !== scope ||
-            draft.schoolExpiresAt.some((expiresAt) => expiresAt <= writeAt) ||
-            (draft.holidayItem && draft.holidayItem.leadDay !== ownerLocalDay(timeZone, writeAt)) ||
-            draft.birthdays.some(({ source }) => source.due < ownerLocalDay(timeZone, writeAt))
-          )
-            throw new WeeklyPickupExpired();
+          assertWriteCurrent(draft, bindings, at);
           await tx.insert(messages).values({
             id: next.messageId,
             conversationId: destination.id,
@@ -810,7 +945,7 @@ export async function weeklyReviewJob(
             role: 'assistant',
             origin: 'assistant',
             text,
-            parts: [{ type: 'text', text }, ...parts],
+            parts: [{ type: 'text', text }, ...parts, ...vehicle.map(serviceCard)],
             createdAt: at,
           });
           await tx
@@ -836,6 +971,11 @@ export async function weeklyReviewJob(
             })),
           );
         }
+        if (vehicle.length) {
+          await tx
+            .insert(proactiveMoments)
+            .values(vehicle.map((candidate) => vehicleMoment(agentId, candidate, at)));
+        }
         const values = { cursor: JSON.stringify(next), updatedAt: at };
         await tx
           .insert(maintenanceCursors)
@@ -847,13 +987,13 @@ export async function weeklyReviewJob(
         return next;
       });
   const decision = await publication.catch((error: unknown) => {
-    if (!(error instanceof WeeklyPickupExpired)) throw error;
-    rejectedCareWrite = true;
+    if (!(error instanceof WeeklyReviewEvidenceExpired)) throw error;
+    rejectedWrite = true;
     return null;
   });
   if (decision) return result(decision);
   const retryAt = new Date(clock().getTime() + 15 * 60_000);
-  if ((!complete || rejectedCareWrite) && windowFor(timeZone, retryAt)?.scope === scope)
+  if ((!complete || rejectedWrite) && windowFor(timeZone, retryAt)?.scope === scope)
     return { done: false, summary: 'Weekly review waiting for source coverage', runAfter: retryAt };
   return { done: true, summary: 'Weekly review withheld (source or permission unavailable)' };
 }

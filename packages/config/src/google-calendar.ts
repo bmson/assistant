@@ -5,6 +5,27 @@ export type GoogleCalendarOAuthConfig = {
   clientSecret: string;
   callbackUrl: string;
 };
+export function googleOnCallRotaReady(
+  config: Pick<
+    Config,
+    | 'GOOGLE_ON_CALL_ROTA_PREVIEW_ENABLED'
+    | 'GOOGLE_ON_CALL_ROTA_COMPATIBILITY_CONFIRMED'
+    | 'GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED'
+    | 'RESTORE_REHEARSAL'
+    | 'ASSISTANT_RELEASE_WRITES_PAUSED'
+  >,
+  mode = process.env.NODE_ENV,
+): boolean {
+  return (
+    config.GOOGLE_ON_CALL_ROTA_PREVIEW_ENABLED &&
+    config.GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED &&
+    !config.RESTORE_REHEARSAL &&
+    !config.ASSISTANT_RELEASE_WRITES_PAUSED &&
+    (mode === 'development' ||
+      mode === 'test' ||
+      (mode === 'production' && config.GOOGLE_ON_CALL_ROTA_COMPATIBILITY_CONFIRMED))
+  );
+}
 export function googleHouseholdExtendedPurposesReady(
   config: Pick<
     Config,
@@ -93,7 +114,7 @@ export function googleCalendarOAuthConfig(
   }
 }
 
-/** D2 is qualified on isolated local stores before a separate release decision. */
+/** Operators opt in independently of the runtime build mode. */
 export function calendarChangeDigestEnabled(
   config: Pick<
     Config,
@@ -101,10 +122,8 @@ export function calendarChangeDigestEnabled(
     | 'RESTORE_REHEARSAL'
     | 'ASSISTANT_RELEASE_WRITES_PAUSED'
   >,
-  mode = process.env.NODE_ENV,
 ) {
   return (
-    (mode === 'test' || mode === 'development') &&
     config.CALENDAR_CHANGE_DIGEST_PREVIEW_ENABLED &&
     !config.RESTORE_REHEARSAL &&
     !config.ASSISTANT_RELEASE_WRITES_PAUSED

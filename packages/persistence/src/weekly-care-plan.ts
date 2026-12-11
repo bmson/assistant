@@ -19,8 +19,10 @@ const day = z.discriminatedUnion('kind', [
       kind: z.literal('confirmed'),
       camp: localInterval.nullable(),
       ownerCare: localInterval.nullable(),
+      primaryDutyBlocksCare: z.literal(true).optional(),
     })
-    .strict(),
+    .strict()
+    .refine((day) => !day.primaryDutyBlocksCare || day.ownerCare !== null),
 ]);
 export const weeklyCarePlanInput = z
   .array(day)

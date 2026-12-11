@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import {
   admittedBillEmailEvidence,
+  commitmentDueMomentKey,
+  commitmentInterruptIsCurrent,
   emailIngestReadable,
   isLeaveTripOccurrence,
   isPulseKindDisabled,
@@ -8,6 +10,7 @@ import {
   isTextOnlyProactiveNotice,
   leaveTripAdmissionCurrent,
   leaveTripMomentPrefix,
+  leaveTripSupersedesFixedLead,
   PULSE_TRIP_PROPOSAL_HISTORY_LIMIT,
   type PulseRenewalRecheck,
   type PulseRepository,
@@ -31,6 +34,7 @@ import { postgresLeaveTripAuthority, readPostgresLeaveTrip } from './leave-trips
 import { postgresPrivacyObservationFence } from './privacy-erasure-repository.js';
 import {
   agents,
+  commitments,
   conversations,
   emailBookingOccurrences,
   emailIngest,
@@ -91,13 +95,32 @@ export function createPostgresPulseAdmissionRepository(
               eq(proactiveMoments.momentKey, input.moment.key),
             ),
           );
+        if (input.commitmentDeadline) {
+          const expected = input.commitmentDeadline;
+          const [current] = await tx
+            .select()
+            .from(commitments)
+            .where(and(eq(commitments.agentId, input.agentId), eq(commitments.id, expected.id)))
+            .for('share');
+          if (
+            input.moment.kind !== 'commitment-due' ||
+            input.moment.key !== commitmentDueMomentKey(expected.id, expected.dueAt) ||
+            !commitmentInterruptIsCurrent(current, input.agentId, expected, input.now)
+          )
+            return { status: 'stale-source' as const };
+        }
         if (previous) return { status: 'already-said' as const };
         const leaveTrip =
           input.leaveTripSource || input.fixedLeaveLead
             ? await readPostgresLeaveTrip(tx, input.agentId)
             : null;
         if (input.fixedLeaveLead) {
-          if (leaveTrip && isLeaveTripOccurrence(leaveTrip.plan, input.fixedLeaveLead))
+          if (
+            leaveTrip &&
+            !input.fixedLeaveLead.allowWhileTripPending &&
+            leaveTripSupersedesFixedLead(leaveTrip) &&
+            isLeaveTripOccurrence(leaveTrip.plan, input.fixedLeaveLead)
+          )
             return { status: 'already-said' as const };
           const prefix = leaveTripMomentPrefix(input.agentId, input.fixedLeaveLead);
           if (prefix) {
@@ -331,7 +354,11 @@ export function createPostgresPulseAdmissionRepository(
             .from(notificationPrefs)
             .where(eq(notificationPrefs.agentId, input.agentId));
           if (
-            isPulseKindDisabled(input.moment.kind, Boolean(input.securityIncident), prefs?.disabled)
+            isPulseKindDisabled(
+              input.leaveTripSource ? 'event-lead' : input.moment.kind,
+              Boolean(input.securityIncident),
+              prefs?.disabled,
+            )
           )
             return { status: 'kind-disabled' as const };
           const cap = pulseDailyCap(input.pacing.dailyCap, prefs?.cap ?? null);

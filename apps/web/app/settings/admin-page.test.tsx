@@ -33,6 +33,9 @@ vi.mock('@/lib/server', () => ({
   weeklyAuditSettings: async () => null,
   getWorkspaceSettings: async () => ({ policies: [] }),
   householdHandoffSettingsView: async () => null,
+  leaveTripSettingsPorts: async () => {
+    throw new Error('No leave trip fixture');
+  },
   savedPlacesSettingsPorts: async () => ({
     agentId: 'fixture',
     repository: { list: async () => ({ generation: null, places: [] }) },

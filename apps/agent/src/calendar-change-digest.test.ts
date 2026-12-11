@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { resetConfigForTest } from '@assistant/config';
+import { loadConfig, resetConfigForTest } from '@assistant/config';
+import { calendarChangeDigestEnabled } from '@assistant/config/google-calendar';
 import { runDueSchedules } from '@assistant/core';
 import { type ExecutorDeps, executeTask } from '@assistant/core/workflow/executor';
 import {
@@ -73,7 +74,7 @@ describe('D2 through the normal schedule and code job', () => {
             timezone: 'UTC',
             workspacePrefix: id,
           };
-          const activities = 'activities@example.test';
+          const school = 'school@example.test';
           const work = 'work@example.test';
           const connection: GoogleCalendarConnectionState = {
             version: 1,
@@ -98,7 +99,7 @@ describe('D2 through the normal schedule and code job', () => {
             connectionId: sourceId,
             revision: selectionRevision,
             choices: [
-              { id: activities, purpose: 'activity' },
+              { id: school, purpose: 'school' },
               { id: work, purpose: 'work_free_busy' },
             ],
           };
@@ -158,6 +159,12 @@ describe('D2 through the normal schedule and code job', () => {
             );
           }
           const db = isolated?.db ?? (undefined as unknown as Db);
+          // The process stays a test while preparing the disposable store. The
+          // installed scheduler composes the observer and adapter after boot.
+          vi.stubEnv('NODE_ENV', 'production');
+          const config = loadConfig();
+          const digestEnabled = calendarChangeDigestEnabled(config);
+          expect(digestEnabled).toBe(true);
           const persistence = store
             ? createFirestoreExecutionPersistence(
                 store,
@@ -168,9 +175,9 @@ describe('D2 through the normal schedule and code job', () => {
                   dimensions: 1536,
                   revision: '1',
                 },
-                true,
+                digestEnabled,
               )
-            : createPostgresExecutionPersistence(db, true);
+            : createPostgresExecutionPersistence(db, digestEnabled);
           const calendar = persistence.googleCalendarConnection;
           if (!calendar?.readCalendarDigest || !calendar.commitCalendarDigest)
             throw new Error('Missing D2 repository');
@@ -210,6 +217,7 @@ describe('D2 through the normal schedule and code job', () => {
             seedTemplateRevision: 2,
           });
 
+          let rosterAuthority: 'owner' | 'foreign' | 'missing' = 'owner';
           let version = 1;
           let addSecondPage = true;
           const availabilityAt = initial + 1;
@@ -227,14 +235,17 @@ describe('D2 through the normal schedule and code job', () => {
             const url = new URL(request instanceof Request ? request.url : request.toString());
             if (decodeURIComponent(url.pathname).includes(work))
               throw new Error('Work details were requested');
-            if (url.pathname.includes('/calendarList/'))
+            if (url.pathname.includes('/calendarList/')) {
+              if (rosterAuthority === 'missing') return new Response(null, { status: 404 });
               return Response.json({
-                id: activities,
+                id: school,
                 primary: false,
-                dataOwner: owner.email,
+                dataOwner:
+                  rosterAuthority === 'owner' ? owner.email : 'different-owner@example.test',
                 accessRole: 'owner',
                 timeZone: 'UTC',
               });
+            }
             if (url.pathname.endsWith('/events/practice')) return Response.json(practice());
             if (!url.pathname.endsWith('/events')) throw new Error('Unexpected provider request');
             if (url.searchParams.get('pageToken') === 'overflow') {
@@ -274,13 +285,25 @@ describe('D2 through the normal schedule and code job', () => {
               await afterProviderRead?.();
             },
           });
-          const { loadConfig } = await import('@assistant/config');
           const observeCalendarDigest = calendarDigestObserver({
-            config: loadConfig(),
+            config,
             persistence,
           } as AgentDeps);
           expect(observeCalendarDigest).toBeDefined();
+          for (const controls of [
+            { CALENDAR_CHANGE_DIGEST_PREVIEW_ENABLED: false },
+            { RESTORE_REHEARSAL: true },
+            { ASSISTANT_RELEASE_WRITES_PAUSED: true },
+          ]) {
+            expect(
+              calendarDigestObserver({
+                config: { ...config, ...controls },
+                persistence,
+              } as AgentDeps),
+            ).toBeUndefined();
+          }
           const notifyOwner = vi.fn(async () => undefined);
+          const openNotifications = vi.spyOn(persistence.notifications, 'getOrCreate');
           const run = async (scheduledAt: number) => {
             vi.setSystemTime(scheduledAt);
             const firings = await runDueSchedules(scheduleRepository, 'UTC', { now: new Date() });
@@ -317,9 +340,13 @@ describe('D2 through the normal schedule and code job', () => {
           const baseline = await read(id);
           expect(baseline?.state.changes).toEqual([]);
           expect(baseline?.state.baseline).toHaveLength(51);
+          expect(openNotifications).not.toHaveBeenCalled();
           version = 2;
           await run(initial + 10 * minute);
           const readback = await read(id);
+          expect(openNotifications).toHaveBeenCalledExactlyOnceWith(id);
+          const conversationId = await openNotifications.mock.results[0]?.value;
+          if (!conversationId) throw new Error('Scheduled digest did not open Notifications');
           expect(readback?.state.changes).toHaveLength(1);
           expect(readback?.state.changes[0]).toMatchObject({
             previous: { start: instant(boundary), location: 'South Field' },
@@ -384,7 +411,7 @@ describe('D2 through the normal schedule and code job', () => {
               expect(
                 await calendar.saveHousehold(id, sourceId, selectionRevision, {
                   revision: randomUUID(),
-                  choices: [{ id: activities, purpose: 'work_free_busy' }],
+                  choices: [{ id: school, purpose: 'work_free_busy' }],
                 }),
               ).toBe(true);
             };
@@ -401,6 +428,9 @@ describe('D2 through the normal schedule and code job', () => {
             );
             expect(await scheduledCommit.mock.results.at(-1)?.value).toBe(false);
             expect((await read(id))?.state).toEqual({ baseline: [], changes: [] });
+            const requestsAfterWithdrawal = provider.mock.calls.length;
+            await run(initial + 40 * minute);
+            expect(provider).toHaveBeenCalledTimes(requestsAfterWithdrawal);
             expect(notifyOwner).not.toHaveBeenCalled();
             expect(
               provider.mock.calls.some(([request]) => {
@@ -410,33 +440,61 @@ describe('D2 through the normal schedule and code job', () => {
             ).toBe(false);
           };
           if (process.env.D2_LOCAL_CHROMIUM) {
-            const conversationId = await persistence.notifications.getOrCreate(id);
-            await withDigestBrowser(
-              {
-                driver,
-                databaseUrl: isolated?.databaseUrl,
-                token: isolated?.token,
-                installationId: store?.installationId,
-                ownerId: id,
-                ownerEmail: owner.email,
-                assistantEmail: seededOwner?.email ?? owner.email,
-                conversationId,
-              },
-              async (reopen) => {
-                const before = await reopen();
-                expect(await before.getByText('Calendar changes', { exact: true }).count()).toBe(1);
-                expect(
-                  await before
-                    .getByText(/Moved from .* at South Field to .* at North Field/)
-                    .count(),
-                ).toBe(1);
-                await withdraw();
-                const after = await reopen();
-                expect(await after.getByText('Calendar changes', { exact: true }).count()).toBe(0);
-                expect(await after.getByText(/South Field|North Field/).count()).toBe(0);
-              },
-            );
+            const browser = {
+              driver,
+              databaseUrl: isolated?.databaseUrl,
+              token: isolated?.token,
+              installationId: store?.installationId,
+              ownerId: id,
+              ownerEmail: owner.email,
+              assistantEmail: seededOwner?.email ?? owner.email,
+              conversationId,
+            };
+            await withDigestBrowser({ ...browser, enabled: false }, async (reopen) => {
+              const unconfigured = await reopen();
+              expect(
+                await unconfigured.getByText('Calendar changes', { exact: true }).count(),
+              ).toBe(0);
+              expect(await unconfigured.getByText(/South Field|North Field/).count()).toBe(0);
+            });
+            await withDigestBrowser({ ...browser, enabled: true }, async (reopen) => {
+              const before = await reopen();
+              expect(await before.getByText('Calendar changes', { exact: true }).count()).toBe(1);
+              expect(
+                await before.getByText(/Moved from .* at South Field to .* at North Field/).count(),
+              ).toBe(1);
+              await withdraw();
+              const after = await reopen();
+              expect(await after.getByText('Calendar changes', { exact: true }).count()).toBe(0);
+              expect(await after.getByText(/South Field|North Field/).count()).toBe(0);
+            });
           } else await withdraw();
+
+          const withdrawnSelection = (await calendar.get(id))?.household?.revision;
+          expect(typeof withdrawnSelection).toBe('string');
+          expect(
+            await calendar.saveHousehold(id, sourceId, withdrawnSelection ?? null, {
+              revision: randomUUID(),
+              choices: [{ id: school, purpose: 'school' }],
+            }),
+          ).toBe(true);
+          const openedBeforeRejectedSources = openNotifications.mock.calls.length;
+          for (const [index, authority] of (['foreign', 'missing'] as const).entries()) {
+            rosterAuthority = authority;
+            const before = provider.mock.calls.length;
+            await run(initial + (50 + index * 10) * minute);
+            const paths = provider.mock.calls
+              .slice(before)
+              .map(
+                ([request]) =>
+                  new URL(request instanceof Request ? request.url : request.toString()).pathname,
+              );
+            expect(paths).toHaveLength(1);
+            expect(paths[0]).toContain('/calendarList/');
+            expect((await read(id))?.state).toEqual({ baseline: [], changes: [] });
+            expect(openNotifications).toHaveBeenCalledTimes(openedBeforeRejectedSources);
+            expect(notifyOwner).not.toHaveBeenCalled();
+          }
         } finally {
           resolver.mockReset();
           vi.useRealTimers();

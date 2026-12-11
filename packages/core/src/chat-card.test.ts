@@ -236,3 +236,38 @@ it('uses specific labels only for known action templates, not source text contai
     ),
   ).toMatchObject({ actionLabel: 'Review email' });
 });
+
+it('keeps independent briefing alerts separate from calendar and household text proposals', () => {
+  const shipment = {
+    kind: 'proactive-alert',
+    id: 'delivery-today:gmail:fixture',
+    title: 'Delivery',
+  };
+  const briefing = [
+    { type: 'data-card', data: { kind: 'briefing', id: 'saved-briefing' } },
+    { type: 'data-card', data: shipment },
+  ];
+  const calendar = {
+    type: 'suggestion',
+    suggestionId: 'calendar',
+    proposedAction:
+      "Create a calendar event on the owner's own calendar with no attendees for: Game",
+    contextCard: shipment,
+  };
+  const household = {
+    type: 'suggestion',
+    suggestionId: 'household',
+    proposedAction: 'Review the household handoff text.',
+    actionLabel: 'Text Morgan',
+    contextCard: {
+      kind: 'proactive-alert',
+      id: 'household-handoff:fixture',
+      title: 'Household driving',
+    },
+  };
+  const cards = compactChatMessageParts('', [...briefing, calendar, household]);
+  expect(cards.slice(0, 2)).toEqual(briefing);
+  expect(cards[2]).toMatchObject({ actionLabel: 'Add to calendar' });
+  expect(cards[2]).not.toHaveProperty('contextCard');
+  expect(cards[3]).toEqual(household);
+});

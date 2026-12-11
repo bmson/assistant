@@ -1,9 +1,11 @@
 import {
+  isPulseKindDisabled,
   type LeaveTripPlan,
   type LeaveTripRepository,
   leaveTripCalendarCurrent,
   leaveTripPlaces,
   leaveTripRecord,
+  matchesLeaveTripPush,
   savedPlaceRecord,
 } from '@assistant/persistence';
 import { and, eq, isNotNull } from 'drizzle-orm';
@@ -13,7 +15,7 @@ import {
   lockPostgresPrivacyObservationFence,
   postgresPrivacyObservationFence,
 } from './privacy-erasure-repository.js';
-import { leaveTrips, savedPlaces } from './schema.js';
+import { leaveTrips, notificationPrefs, savedPlaces } from './schema.js';
 
 export async function readPostgresLeaveTrip(db: Pick<Db, 'select'>, agentId: string) {
   const [row] = await db.select().from(leaveTrips).where(eq(leaveTrips.agentId, agentId));
@@ -40,8 +42,29 @@ export async function postgresLeaveTripAuthority(db: Db, agentId: string, plan: 
   );
 }
 
+export async function postgresLeaveAlertsEnabled(db: Pick<Db, 'select'>, agentId: string) {
+  const [prefs] = await db
+    .select({
+      disabled: notificationPrefs.disabledPulseKinds,
+    })
+    .from(notificationPrefs)
+    .where(eq(notificationPrefs.agentId, agentId));
+  return !isPulseKindDisabled('event-lead', false, prefs?.disabled);
+}
+
 export function createPostgresLeaveTripRepository(db: Db): LeaveTripRepository {
   return {
+    alertsEnabled: (agentId) => postgresLeaveAlertsEnabled(db, agentId),
+    deliveryRecord: (agentId, deliveryKey) =>
+      db.transaction(async (tx) => {
+        await lockPostgresPrivacyObservationFence(tx, agentId);
+        const record = await readPostgresLeaveTrip(tx, agentId);
+        return matchesLeaveTripPush(record, deliveryKey) &&
+          (await postgresLeaveAlertsEnabled(tx, agentId)) &&
+          (await postgresLeaveTripAuthority(tx as unknown as Db, agentId, record.plan))
+          ? record
+          : null;
+      }),
     read(agentId) {
       return db.transaction(async (tx) => ({
         generation: await postgresPrivacyObservationFence(tx as unknown as Db, agentId),
