@@ -71,6 +71,7 @@ These guides document implemented source separately from product direction and d
 
 - [Installation and Firestore plan](firestore-consumer-install-plan.md)
 - [Current implementation status](firestore-implementation-status.md)
+- [Retiring PostgreSQL](postgres-retirement.md)
 - [Foundation/install preview](consumer-install-preview.md)
 - [Installation preparation](consumer-prepare.md)
 - [Image publication](consumer-image-publish.md)
