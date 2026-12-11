@@ -141,7 +141,13 @@ describe('persistNextPulseMoment', () => {
           extraParts: [
             {
               type: 'data-card',
-              data: { ...timed.card, dueAt, timeZone: 'America/Los_Angeles' },
+              // H3: commitment-due is a rated Pulse kind.
+              data: {
+                ...timed.card,
+                dueAt,
+                timeZone: 'America/Los_Angeles',
+                pulseRatingAvailable: true,
+              },
             },
           ],
         },
