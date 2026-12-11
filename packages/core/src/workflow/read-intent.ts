@@ -870,6 +870,8 @@ function timeWindow(
   };
 }
 
+const UPCOMING_CALENDAR_HOURS = /\bnext\s+([1-9]\d?)\s+hours?\b/i;
+
 function resolveTimeWindowBounds(
   text: string,
   kind: PersonalReadKind,
@@ -878,7 +880,16 @@ function resolveTimeWindowBounds(
 ): PersonalReadTimeWindow | undefined {
   if (!options.timeZone) return undefined;
   const timeZone = options.timeZone;
-  const today = civilDateAt(options.now ?? new Date(), timeZone);
+  const now = options.now ?? new Date();
+  const hours = kind === 'calendar' && UPCOMING_CALENDAR_HOURS.exec(text);
+  if (hours) {
+    return {
+      timeMin: now.toISOString(),
+      timeMax: new Date(+now + Number(hours[1]) * 3_600_000).toISOString(),
+      label: hours[0],
+    };
+  }
+  const today = civilDateAt(now, timeZone);
   const range = (start: CivilDate, days: number, label: string) =>
     timeWindow(start, addCivilDays(start, days), label, timeZone);
 
@@ -1051,10 +1062,11 @@ const SUPPORTED_RELATIVE_PERIODS = [
   /\b(?:yesterday|today|tomorrow)\b/i,
 ].map((pattern) => pattern);
 
-function unsupportedRelativePeriod(text: string): string | undefined {
+function unsupportedRelativePeriod(text: string, kind: PersonalReadKind): string | undefined {
   const allPeriods = new RegExp(RELATIVE_PERIOD.source, `${RELATIVE_PERIOD.flags}g`);
   for (const match of text.matchAll(allPeriods)) {
     const phrase = match[0];
+    if (kind === 'calendar' && UPCOMING_CALENDAR_HOURS.test(phrase)) continue;
     if (!SUPPORTED_RELATIVE_PERIODS.some((pattern) => pattern.test(phrase))) return phrase;
   }
   return undefined;
@@ -1439,7 +1451,7 @@ export function resolveTemporalIntent(
     (_, direction: string, number: string, unit: string) =>
       `${direction} ${READ_NUMBER_WORDS[number.toLowerCase()]} ${unit}`,
   );
-  const unsupported = unsupportedRelativePeriod(periodText);
+  const unsupported = unsupportedRelativePeriod(periodText, kind);
   if (unsupported) {
     const granularity = temporalGranularity(unsupported, kind, hasNamedTerms);
     return {

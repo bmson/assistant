@@ -105,9 +105,11 @@ import {
   bookingMailTitle,
   bookingOccurrenceLabel,
   bookingReference,
+  calendarTextHasBookingIdentity,
 } from './booking-disclosure.js';
 import {
   agendaSection,
+  outdoorForecastRows,
   type BriefingCard,
   type BriefingListItem,
   type BriefingSection,
@@ -134,8 +136,8 @@ import {
   OUTDOOR_FORECAST_HOURS,
   type OutdoorCalendarReader,
   type OutdoorVenueDependencies,
-  outdoorForecastEvents,
   outdoorForecastNotes,
+  visibleOutdoorForecastEvents,
 } from './outdoor-event-weather.js';
 import { weatherResponseCards } from './response-cards.js';
 import { startOfZonedDay, zonedParts } from './schedule-time.js';
@@ -458,13 +460,6 @@ function matchesBookingOccurrence(entry: UpcomingDate, event: BriefingCalendarEv
     return false;
   if (entry.allDay) return event.allDay && event.start.slice(0, 10) === entry.civilDate;
   return !event.allDay && Date.parse(event.start) === Date.parse(entry.iso);
-}
-
-function calendarTextHasBookingIdentity(sourceText: string, identity: string): boolean {
-  const escaped = identity.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped}(?:$|[^\\p{L}\\p{N}])`, 'iu').test(
-    sourceText.normalize('NFKC'),
-  );
 }
 
 function proposalDeadline(entry: UpcomingDate, timeZone: string): number | null {
@@ -1029,6 +1024,28 @@ function cancelledBookingDates(
   return [...unique.values()];
 }
 
+/** Current authenticated booking evidence also protects event-venue weather requests. */
+export function readPostgresBriefingBookings(db: Db, agentId: string) {
+  return db
+    .select({
+      bookingKey: emailBookingOccurrences.bookingKey,
+      lifecycle: emailBookingOccurrences.lifecycle,
+      dates: emailBookingOccurrences.dates,
+      sourceChannelMessageId: emailBookingOccurrences.sourceChannelMessageId,
+      sourceReceivedAt: emailBookingOccurrences.sourceReceivedAt,
+      sourceAuthenticated: emailBookingOccurrences.sourceAuthenticated,
+      version: emailBookingOccurrences.version,
+    })
+    .from(emailBookingOccurrences)
+    .where(
+      and(
+        eq(emailBookingOccurrences.agentId, agentId),
+        eq(emailBookingOccurrences.sourceAuthenticated, true),
+      ),
+    )
+    .limit(2_000);
+}
+
 /** The PostgreSQL reads behind the briefing: the same inputs the portable repository returns. */
 async function briefingInputsFromSql(
   db: Db,
@@ -1080,24 +1097,7 @@ async function briefingInputsFromSql(
           ),
         )
         .orderBy(desc(emailIngest.importance)),
-      db
-        .select({
-          bookingKey: emailBookingOccurrences.bookingKey,
-          lifecycle: emailBookingOccurrences.lifecycle,
-          dates: emailBookingOccurrences.dates,
-          sourceChannelMessageId: emailBookingOccurrences.sourceChannelMessageId,
-          sourceReceivedAt: emailBookingOccurrences.sourceReceivedAt,
-          sourceAuthenticated: emailBookingOccurrences.sourceAuthenticated,
-          version: emailBookingOccurrences.version,
-        })
-        .from(emailBookingOccurrences)
-        .where(
-          and(
-            eq(emailBookingOccurrences.agentId, agentId),
-            eq(emailBookingOccurrences.sourceAuthenticated, true),
-          ),
-        )
-        .limit(2_000),
+      readPostgresBriefingBookings(db, agentId),
       db
         .select({ title: taskTable.title, progress: taskTable.progress })
         .from(taskTable)
@@ -2016,29 +2016,11 @@ async function composeBriefing(
           })
         : [];
     let selected = selectStack();
-    // Protect booking identities even if their dates fell outside the agenda or its display cap.
-    const protectedBookingIdentities = outdoorCalendar?.events.length
-      ? inputs.bookings.flatMap(({ dates }) =>
-          (Array.isArray(dates) ? dates : []).flatMap((date) => {
-            const identity =
-              typeof date?.bookingIdentity === 'string' ? date.bookingIdentity.trim() : '';
-            return identity && bookingReference(identity) ? [identity.toLowerCase()] : [];
-          }),
-        )
-      : [];
-    const outdoorEvents = outdoorForecastEvents(
-      (outdoorCalendar?.events ?? []).filter(
-        (event) =>
-          !calendarPrivacy.isPrivate(event) &&
-          !bookingMailTitle(event.summary) &&
-          !protectedBookingIdentities.some((identity) =>
-            calendarTextHasBookingIdentity(
-              `${event.summary}\n${event.description ?? ''}`,
-              identity,
-            ),
-          ),
-      ),
+    const outdoorEvents = visibleOutdoorForecastEvents(
+      outdoorCalendar?.events ?? [],
       now,
+      calendarPrivacy.isPrivate,
+      inputs.bookings,
     );
     let outdoorEventCount = outdoorEvents.length;
     let outdoorCoverageIncomplete = outdoorCalendar?.complete === false;
@@ -2083,24 +2065,8 @@ async function composeBriefing(
           : event.allDay && event.start.slice(0, 10) > lateDate;
         (isLate ? late : early).push(event);
       }
-      const rows = (events: BriefingCalendarEvent[]) => {
-        const section = agendaSection({
-          events,
-          complete: true,
-          conflicts: [],
-          salient: [],
-          outdoorForecasts: forecasts,
-          forecastFirst: true,
-          timeZone: agent.timezone,
-          now,
-        });
-        return section?.type === 'agenda'
-          ? section.items.map((item) => ({
-              title: item.title,
-              detail: [item.day, item.time, item.note, item.location].filter(Boolean).join(' · '),
-            }))
-          : [];
-      };
+      const rows = (events: BriefingCalendarEvent[]) =>
+        outdoorForecastRows(events, forecasts, now, agent.timezone);
       const later = rows(late);
       if (outdoorCoverageIncomplete)
         later.push({

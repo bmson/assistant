@@ -66,6 +66,7 @@ import {
   isBookingProjectionSafe,
   type VerifiedHotelTotal,
 } from '../booking-disclosure.js';
+import { readPostgresBriefingBookings } from '../briefing.js';
 import { calendarAgendaSummary, wantsCalendarAgenda } from '../calendar-agenda.js';
 import {
   calendarDisclosureEvidence,
@@ -94,6 +95,7 @@ import {
   taskState,
 } from '../machine.js';
 import { selectMemoryReadAnswer } from '../memory-read-answer.js';
+import { publishedAgendaCards, withOutdoorAgendaWeather } from '../outdoor-agenda-weather.js';
 import {
   requestedPublicPageFallback,
   requestedPublicPageReceiptFindings,
@@ -240,7 +242,7 @@ async function persistFinalConversationOnce(
   recall?: RecallSource[],
   contractNotice?: boolean,
   cues?: Cue[],
-  responseCards?: Record<string, unknown>[],
+  prepareCards?: () => Promise<Record<string, unknown>[] | undefined>,
   weeklyCareFences?: PendingFinal['weeklyCareFences'],
 ): Promise<boolean | null> {
   let conversationId = task.conversationId;
@@ -269,7 +271,7 @@ async function persistFinalConversationOnce(
     parts: assistantMessageParts(body, recall, {
       contractNotice,
       cues,
-      responseCards,
+      responseCards: publishedAgendaCards(await prepareCards?.()),
       replyOrigin: chatReplyOrigin(task),
     }),
     text: body,
@@ -366,7 +368,30 @@ export async function finalizePendingResponse(
       recallSources,
       pending.contractNotice,
       pending.cues,
-      pending.responseCards,
+      async () => {
+        const cards = pending.responseCards;
+        if (
+          !cards ||
+          !deps.outdoorCalendarReader ||
+          !chatReplyOrigin(task) ||
+          isForwardedIngest(task) ||
+          !cards.some((card) => card.kind === 'briefing' && card.presentation === 'calendar-agenda')
+        )
+          return cards;
+        return withOutdoorAgendaWeather(cards, {
+          agentId: task.agentId,
+          now: new Date(),
+          read: deps.outdoorCalendarReader,
+          venue: deps.outdoorVenue,
+          bookings: () => {
+            if (deps.persistence?.driver !== 'firestore')
+              return readPostgresBriefingBookings(deps.db, task.agentId);
+            const briefing = deps.persistence.briefing;
+            if (!briefing?.bookings) throw new Error('Booking privacy evidence unavailable');
+            return briefing.bookings(task.agentId);
+          },
+        });
+      },
       pending.weeklyCareFences,
     );
   let conversationDelivered: boolean | null;
