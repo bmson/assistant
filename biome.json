@@ -10,6 +10,8 @@
       "!**/node_modules",
       "!**/drizzle",
       "!apps/ios/Assistant/Resources/mermaid.min.js",
+      "!apps/ios/Assistant/Design/SourceAssets/*.svg",
+      "!apps/ios/Assistant/Assets.xcassets/Figma*.imageset/*.svg",
       "!apps/web/app/globals.css",
       "!apps/web/next-env.d.ts"
     ]

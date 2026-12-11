@@ -1,17 +1,42 @@
 import SwiftUI
 
+#if DEBUG
+/// Root only selects this wrapper for an explicitly isolated localhost review.
+struct MoreSettingsVisualReview: View {
+    let screen: String
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        Group {
+            switch screen {
+            case "tools": MCPConnectionsView()
+            case "appearance": AppearanceSettingsScreen()
+            case "reminders": RemindersView()
+            case "agent":
+                if let settings = model.workspace?.settings.agent { AgentSettingsEditor(settings: settings) }
+                else { AssistantLoadingState(title: "Loading settings") }
+            case "calendars": PhoneCalendarsView()
+            default: MoreView(detailed: true)
+            }
+        }
+        .navigationBarBackButtonHidden(true)
+        .task { _ = await model.refreshWorkspace() }
+    }
+}
+#endif
+
 struct MoreView: View {
     private let phoneCalendarStore: PhoneCalendarStore?
+    private let detailed: Bool
 
-    init(phoneCalendarStore: PhoneCalendarStore? = nil) {
+    init(phoneCalendarStore: PhoneCalendarStore? = nil, detailed: Bool = false) {
         self.phoneCalendarStore = phoneCalendarStore
+        self.detailed = detailed
     }
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var notifications = NotificationManager.shared
-    @AppStorage(AssistantAppearance.defaultsKey) private var appearance = AssistantAppearance.dark
     @AppStorage(AppModel.shareLocationKey) private var shareLocation = false
     @AppStorage(AppModel.arrivalNudgesKey) private var arrivalNudges = false
     @AppStorage(SpeechSettings.speakRepliesKey) private var speakReplies = false
@@ -19,7 +44,6 @@ struct MoreView: View {
     @AppStorage(SpeechSettings.voiceKey) private var speechVoice = ""
     @ObservedObject private var locations = LocationManager.shared
     @State private var showingAgentSettings = false
-    @State private var showingTalk = false
     @State private var settingsActionInFlight: String?
     @State private var policyPendingDeletion: WorkspacePolicy?
     @State private var isLoadingSettings = false
@@ -35,6 +59,7 @@ struct MoreView: View {
 
     init(fixturePhoneHealthSettings: PhoneHealthSettings) {
         self.phoneCalendarStore = nil
+        self.detailed = false
         self.fixturePhoneHealthSettings = fixturePhoneHealthSettings
     }
     #endif
@@ -48,69 +73,110 @@ struct MoreView: View {
     }
 
     var body: some View {
-        AssistantSettingsList {
-            Section {
-                Button { showingAgentSettings = true } label: { assistantIdentity }
-                .disabled(model.workspace == nil)
-                .accessibilityLabel("Edit preferences for \(model.agentName)")
-                .accessibilityHint("Language, time zone, and email signature")
+        AssistantEditor {
+          if !detailed {
+            Group {
+                VStack(spacing: 16) {
+                    AssistantGroupedSection(title: "Assistant", padded: false) {
+                        Button { showingAgentSettings = true } label: {
+                            AssistantRow(title: "Assistant settings", detail: "Preferences for your assistant", showsChevron: true)
+                        }.buttonStyle(.plain).disabled(model.workspace == nil)
+                        AssistantDivider()
+                        NavigationLink { RemindersView() } label: {
+                            AssistantRow(title: "Reminders", detail: "Upcoming and recurring", showsChevron: true)
+                        }.buttonStyle(.plain)
+                        AssistantDivider()
+                        NavigationLink { PhoneCalendarsView(store: phoneCalendarStore) } label: {
+                            AssistantRow(title: "iPhone calendars", detail: "Local display and optional sharing", showsChevron: true)
+                        }.buttonStyle(.plain)
+                        AssistantDivider()
+                        NavigationLink { ConnectionView(isOnboarding: false) } label: {
+                            AssistantRow(title: "Assistant server", detail: "Manage your connection", showsChevron: true)
+                        }.buttonStyle(.plain)
+                    }
+                    AssistantGroupedSection(title: "Services", padded: false) {
+                        NavigationLink { NoticingHealthView().id(model.activityConnectionVersion) } label: {
+                            AssistantRow(title: "Noticing", detail: "What the assistant is watching", showsChevron: true)
+                        }.buttonStyle(.plain)
+                        AssistantDivider()
+                        if let phoneHealthSettings {
+                            NavigationLink {
+                                PhoneHealthView(
+                                    timeZone: model.bootstrap.flatMap { TimeZone(identifier: $0.conversation.agentTimezone) }
+                                        ?? .autoupdatingCurrent,
+                                    settings: phoneHealthSettings
+                                )
+                            } label: {
+                                AssistantRow(title: "Health summaries", detail: "Optional sleep and activity", showsChevron: true)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("phone-health.open")
+                            .id("phone-health.open")
+                            AssistantDivider()
+                        }
+#if DEBUG
+                        if model.canPreviewDerivedHealth {
+                            NavigationLink { DerivedHealthView().id(model.activityConnectionVersion) } label: {
+                                AssistantRow(title: "Health sharing preview", detail: "Debug preview", showsChevron: true)
+                            }.buttonStyle(.plain)
+                            AssistantDivider()
+                        }
+#endif
+                        NavigationLink { GoogleCalendarConnectionView() } label: {
+                            AssistantRow(title: "Google Calendar", detail: "Optional read-only connection", showsChevron: true)
+                        }.buttonStyle(.plain)
+                        AssistantDivider()
+                        NavigationLink { AIProvidersView() } label: {
+                            AssistantRow(title: "AI providers", detail: "Models and credentials", showsChevron: true)
+                        }.buttonStyle(.plain)
+                        AssistantDivider()
+                        NavigationLink { CallsView() } label: {
+                            AssistantRow(title: "Calls", detail: "Phone-call history", showsChevron: true)
+                        }.buttonStyle(.plain)
+                        AssistantDivider()
+                        NavigationLink { MCPConnectionsView() } label: {
+                            AssistantRow(title: "Connected tools", detail: "Manage connections", showsChevron: true)
+                        }.buttonStyle(.plain)
+                    }
+                    AssistantGroupedSection(title: "More", padded: false) {
+                        NavigationLink { AppearanceSettingsScreen() } label: {
+                            AssistantRow(title: "Appearance", detail: "Light, dark or system", showsChevron: true)
+                        }.buttonStyle(.plain)
+                        AssistantDivider()
+                        NavigationLink { MoreView(detailed: true) } label: {
+                            AssistantRow(title: "More settings", detail: "Appearance, speech, permissions and workspace", showsChevron: true)
+                        }.buttonStyle(.plain)
+                    }
+                }
             }
-
+            if settingsLoadFailed {
+                AssistantLoadFailureState(
+                    title: "Couldn’t refresh assistant settings",
+                    message: model.workspace == nil ? "Try again to load your preferences and rules." : "Your previous settings are shown.",
+                    retry: { Task { await reloadSettings() } }
+                )
+            }
+          } else {
             if settingsLoadFailed {
                 AssistantLoadFailureState(
                     title: "Couldn’t refresh assistant settings",
                     message: model.workspace == nil ? "Try again to load your preferences and rules." : "Your previous settings are shown. You can keep editing while we reconnect.",
                     retry: { Task { await reloadSettings() } }
                 )
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
             } else if model.workspace == nil {
-                Section { ProgressView("Loading assistant settings") }
+                ProgressView("Loading assistant settings")
             }
             if settingsActionFailed {
-                Section {
-                    AssistantInlineFailure(message: "Couldn’t confirm that change. Try again or pull to refresh your settings.")
-                }
+                AssistantInlineFailure(message: "Couldn’t confirm that change. Try again or pull to refresh your settings.")
             }
 
-            Section {
+            AssistantGroupedSection(title: "Notifications") {
                 notificationRow
-                NavigationLink {
-                    RemindersView()
-                } label: {
-                    HStack {
-                        Label("Reminders", systemImage: "bell.and.waves.left.and.right")
-                        Spacer(minLength: 12)
-                        if model.workspace?.isSectionAvailable("settings") != false,
-                           let count = model.workspace?.settings.reminders.count,
-                           count > 0 {
-                            Text("\(count)")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            } header: {
-                Text("Notifications")
-            } footer: {
                 Text("Get an alert when background work finishes or needs a decision. Notification previews stay private.")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
 
-            Section {
-                if dynamicTypeSize.isAccessibilitySize {
-                    appearancePicker.pickerStyle(.menu)
-                } else {
-                    appearancePicker.pickerStyle(.segmented)
-                }
-            } header: {
-                Text("Appearance")
-            } footer: {
-                Text("Dark keeps the conversation stage day and night. System follows this iPhone’s appearance setting.")
-            }
-
-            Section {
-                Button("Talk to the assistant", systemImage: "waveform") { showingTalk = true }
-                    .disabled(model.isSending)
-                    .accessibilityHint("Starts a hands-free conversation. You can interrupt the assistant while it speaks.")
+            AssistantGroupedSection(title: "Speech") {
                 Toggle("Speak replies aloud", isOn: $speakReplies)
                 speechPacePicker
                 if voiceChoices.count > 1 {
@@ -119,75 +185,13 @@ struct MoreView: View {
                 if let best = voiceChoices.first, !best.isNatural {
                     voiceQualityHint
                 }
-            } header: {
-                Text("Speech")
-            } footer: {
                 Text("Speak replies aloud reads new replies through the speaker, even with the ringer off. Long-press a reply to hear it once.")
-            }
-
-            Section("Services") {
-                NavigationLink {
-                    NoticingHealthView().id(model.activityConnectionVersion)
-                } label: {
-                    Label("Noticing", systemImage: "bell.badge")
-                }
-                NavigationLink {
-                    GoogleCalendarConnectionView()
-                } label: {
-                    Label("Google Calendar", systemImage: "calendar.badge.plus")
-                }
-                if let phoneHealthSettings {
-                    NavigationLink {
-                        PhoneHealthView(
-                            timeZone: model.bootstrap.flatMap { TimeZone(identifier: $0.conversation.agentTimezone) }
-                                ?? .autoupdatingCurrent,
-                            settings: phoneHealthSettings
-                        )
-                    } label: {
-                        Label("Health summaries", systemImage: "heart.text.square")
-                    }
-                    .accessibilityIdentifier("phone-health.open")
-                    .id("phone-health.open")
-                }
-#if DEBUG
-                if model.canPreviewDerivedHealth {
-                    NavigationLink {
-                        DerivedHealthView().id(model.activityConnectionVersion)
-                    } label: {
-                        Label("Health sharing preview", systemImage: "heart.text.clipboard")
-                    }
-                }
-#endif
-                NavigationLink {
-                    PhoneCalendarsView(store: phoneCalendarStore)
-                } label: {
-                    Label("iPhone calendars", systemImage: "calendar")
-                }
-                NavigationLink {
-                    ConnectionView(isOnboarding: false)
-                } label: {
-                    Label("Assistant server", systemImage: "network")
-                }
-                NavigationLink {
-                    AIProvidersView()
-                } label: {
-                    Label("AI providers", systemImage: "cpu")
-                }
-                NavigationLink {
-                    CallsView()
-                } label: {
-                    Label("Calls", systemImage: "phone")
-                }
-                NavigationLink {
-                    MCPConnectionsView()
-                } label: {
-                    Label("Connected tools", systemImage: "point.3.connected.trianglepath.dotted")
-                }
+                    .font(.footnote).foregroundStyle(.secondary)
             }
 
             if let conversation = model.activeConversation ?? model.bootstrap?.conversation,
                !conversation.models.isEmpty {
-                Section("Current chat") {
+                AssistantGroupedSection(title: "Current chat") {
                     Picker(
                         "Model",
                         selection: Binding(
@@ -215,7 +219,7 @@ struct MoreView: View {
                 }
             }
 
-            Section {
+            AssistantGroupedSection(title: "Assistant context") {
                 Toggle(isOn: $shareLocation) {
                     Label("Share iPhone location", systemImage: "location")
                 }
@@ -248,55 +252,42 @@ struct MoreView: View {
                 Text("Arrival nudges use foreground location only. Background location monitoring remains paused.")
                     .font(.caption)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-            } header: {
-                Text("Assistant context")
-            } footer: {
                 Text("Location sharing sends a ping to your own server for current-location answers. The server keeps pings for its configured retention period (3 days by default, adjustable by the owner); it is not saved as personal memory. Generic arrival nudges are a separate opt-in. Their opaque source reference expires after 5 minutes; the durable task contains no coordinates or venue name. Turn either option off at any time.")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
 
             // The lower-traffic work areas. The pull-up menu stays at eight
             // primary destinations; these open from here instead.
-            Section("Workspace") {
-                NavigationLink {
-                    WorkspaceView(area: .capabilities)
-                } label: {
-                    Label("Capabilities", systemImage: "puzzlepiece.extension")
-                }
-                NavigationLink {
-                    WorkspaceView(area: .documents)
-                } label: {
-                    Label("Documents", systemImage: "doc.text")
-                }
-                NavigationLink {
-                    WorkspaceView(area: .skills)
-                } label: {
-                    Label("Skills", systemImage: "lightbulb")
-                }
-                NavigationLink {
-                    WorkspaceView(area: .costs)
-                } label: {
-                    Label("Costs", systemImage: "dollarsign.circle")
-                }
-                NavigationLink {
-                    WorkspaceView(area: .anomalies)
-                } label: {
-                    Label("Anomalies", systemImage: "exclamationmark.triangle")
-                }
-                NavigationLink {
-                    WorkspaceView(area: .improvements)
-                } label: {
-                    Label("Improvements", systemImage: "arrow.triangle.2.circlepath")
-                }
+            AssistantGroupedSection(title: "Workspace", padded: false) {
+                NavigationLink { WorkspaceView(area: .capabilities) } label: {
+                    AssistantRow(title: "Capabilities", systemImage: "puzzlepiece.extension", showsChevron: true)
+                }.buttonStyle(.plain)
+                AssistantDivider()
+                NavigationLink { WorkspaceView(area: .documents) } label: {
+                    AssistantRow(title: "Documents", systemImage: "doc.text", showsChevron: true)
+                }.buttonStyle(.plain)
+                AssistantDivider()
+                NavigationLink { WorkspaceView(area: .skills) } label: {
+                    AssistantRow(title: "Skills", systemImage: "lightbulb", showsChevron: true)
+                }.buttonStyle(.plain)
+                AssistantDivider()
+                NavigationLink { WorkspaceView(area: .costs) } label: {
+                    AssistantRow(title: "Costs", systemImage: "dollarsign.circle", showsChevron: true)
+                }.buttonStyle(.plain)
+                AssistantDivider()
+                NavigationLink { WorkspaceView(area: .anomalies) } label: {
+                    AssistantRow(title: "Anomalies", systemImage: "exclamationmark.triangle", showsChevron: true)
+                }.buttonStyle(.plain)
+                AssistantDivider()
+                NavigationLink { WorkspaceView(area: .improvements) } label: {
+                    AssistantRow(title: "Improvements", systemImage: "arrow.triangle.2.circlepath", showsChevron: true)
+                }.buttonStyle(.plain)
             }
 
             if model.workspace?.isSectionAvailable("settings") == false {
-                Section {
-                    WorkspaceAvailabilityNotice(title: "Settings")
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                }
+                WorkspaceAvailabilityNotice(title: "Settings")
             } else if let settings = model.workspace?.settings {
-                Section("Automations") {
+                AssistantGroupedSection(title: "Automations") {
                     if settings.visibleAutomations.isEmpty {
                         Label("No automations configured", systemImage: "clock")
                             .foregroundStyle(.secondary)
@@ -315,7 +306,7 @@ struct MoreView: View {
                     }
                 }
 
-                Section {
+                AssistantGroupedSection(title: "Standing approvals") {
                     if settings.policies.isEmpty {
                         Label("No standing rules", systemImage: "checkmark.shield")
                             .foregroundStyle(.secondary)
@@ -324,31 +315,35 @@ struct MoreView: View {
                             policyRow(policy)
                         }
                     }
-                } header: {
-                    Text("Standing approvals")
-                } footer: {
                     Text("Enabled rules let the assistant take these actions without asking each time. Pausing or removing one rule stops that rule; another rule may still allow the same action.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
             }
+          }
         }
-        .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .navigationTitle("More")
-        .assistantSubmenuChrome()
-        .toolbarBackground(.visible, for: .navigationBar)
+        .navigationTitle(detailed ? "More settings" : "More")
+        .assistantSubmenuChrome(scrollsUnderHeader: true)
         .refreshable { await reloadSettings() }
         .task {
-            refreshVoiceChoices()
-            await notifications.refreshAuthorizationStatus()
-            if model.workspace == nil { await reloadSettings() }
+            if detailed {
+                refreshVoiceChoices()
+                async let notificationStatus: Void = notifications.refreshAuthorizationStatus()
+                if model.workspace == nil { await reloadSettings() }
+                await notificationStatus
+            } else if model.workspace == nil {
+                await reloadSettings()
+            }
         }
         // Downloading a voice happens in Settings, not here. Coming back to
         // this screen is the moment to notice that one arrived.
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
-            refreshVoiceChoices()
+            if detailed {
+                refreshVoiceChoices()
+                Task { await notifications.refreshAuthorizationStatus() }
+            }
             SpeechPlayer.shared.voicePreferenceChanged()
-            Task { await notifications.refreshAuthorizationStatus() }
         }
         .confirmationDialog(
             "Delete standing approval?",
@@ -377,7 +372,6 @@ struct MoreView: View {
                 NavigationStack { WorkspaceAvailabilityNotice(title: "Settings").padding() }
             }
         }
-        .fullScreenCover(isPresented: $showingTalk) { TalkView() }
     }
 
     private func reloadSettings() async {
@@ -406,14 +400,6 @@ struct MoreView: View {
         voiceChoices = SpeechVoices.choices()
         if !speechVoice.isEmpty, !voiceChoices.contains(where: { $0.identifier == speechVoice }) {
             speechVoice = ""
-        }
-    }
-
-    private var appearancePicker: some View {
-        Picker("Appearance", selection: $appearance) {
-            ForEach(AssistantAppearance.allCases) { option in
-                Text(option.label).tag(option)
-            }
         }
     }
 
@@ -856,6 +842,40 @@ struct PhoneCallPolicyScopePresentation: View {
     }
 }
 
+private struct AppearanceSettingsScreen: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(AssistantAppearance.defaultsKey) private var appearance = AssistantAppearance.light
+
+    var body: some View {
+        AssistantEditor {
+            AssistantGroupedSection(title: "Appearance") {
+            Text("Choose the appearance used in the app.").assistantTextStyle(.supporting)
+            HStack(spacing: 0) {
+                ForEach(AssistantAppearance.allCases) { option in
+                    Button { appearance = option } label: {
+                        Text(option.label)
+                            .font(.subheadline.weight(appearance == option ? .semibold : .regular))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .foregroundStyle(appearance == option ? Color.white : AssistantTheme.inkMuted(for: colorScheme))
+                            .background(appearance == option ? AssistantTheme.accent(for: colorScheme) : .clear, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(appearance == option ? .isSelected : [])
+                }
+            }
+            .padding(4)
+            .background(AssistantTheme.fieldBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 24))
+            Text("Current appearance: \(appearance.label)")
+                .assistantTextStyle(.supporting)
+            Text("System follows this iPhone’s appearance setting.")
+                .assistantTextStyle(.supporting).foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Appearance")
+        .assistantSubmenuChrome()
+    }
+}
+
 private struct RemindersView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
@@ -869,47 +889,42 @@ private struct RemindersView: View {
     }
 
     var body: some View {
-        AssistantSettingsList {
+        AssistantEditor {
             if loadFailed {
                 AssistantLoadFailureState(
                     title: "Couldn’t refresh reminders",
                     message: model.workspace == nil ? "Try again to check your active reminders." : "Previous reminders are shown. Refresh before removing one.",
                     retry: { Task { await load() } }
                 )
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
             }
             if removalFailed {
-                Section { AssistantInlineFailure(message: "Couldn’t confirm removal. Refresh to check whether the reminder is still active.") }
+                AssistantInlineFailure(message: "Couldn’t confirm removal. Refresh to check whether the reminder is still active.")
             }
             if model.workspace?.isSectionAvailable("settings") == false {
-                Section {
                     WorkspaceAvailabilityNotice(title: "Reminders")
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                }
-            } else if model.workspace == nil && !loadFailed {
-                Section { ProgressView("Loading reminders") }
+            } else if (model.workspace == nil || (isLoading && reminders.isEmpty)) && !loadFailed {
+                ProgressView("Loading reminders")
             } else if reminders.isEmpty && !loadFailed {
-                AssistantEmptyState(
-                    "No active reminders",
-                    systemImage: "bell.slash",
-                    description: "Ask in chat to be reminded once, daily, or on selected days."
-                )
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-            } else if !reminders.isEmpty {
-                Section {
-                    ForEach(reminders) { reminder in
-                        reminderRow(reminder)
-
+                AssistantGroupedSection(title: "Upcoming and recurring", systemImage: "bell") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("No active reminders").assistantTextStyle(.title)
+                        Text("Ask in chat to be reminded once, daily, or on selected days.")
+                            .assistantTextStyle(.supporting)
+                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                } footer: {
-                    Text("Removing a reminder stops queued and future alerts. Earlier chat messages stay in the conversation.")
                 }
+            } else if !reminders.isEmpty {
+                AssistantGroupedSection(title: "Upcoming and recurring", systemImage: "bell", padded: false) {
+                    ForEach(Array(reminders.enumerated()), id: \.element.id) { index, reminder in
+                        if index > 0 { AssistantDivider() }
+                        reminderRow(reminder)
+                    }
+                }
+                Text("Removing a reminder stops queued and future alerts. Earlier chat messages stay in the conversation.")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
-        .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .navigationTitle("Reminders")
         .assistantSubmenuChrome()
@@ -923,17 +938,21 @@ private struct RemindersView: View {
 
     private func reminderRow(_ reminder: WorkspaceReminder) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            AssistantGlyph(
-                systemName: reminder.repeats ? "repeat" : "bell",
-                tint: AssistantTheme.accent(for: colorScheme)
-            )
-            VStack(alignment: .leading, spacing: 5) {
-                Text(reminder.text)
-                    .font(.body.weight(.medium))
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(reminderDetail(reminder))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: reminder.repeats ? "repeat" : "bell")
+                    .font(.system(size: 20))
+                    .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                    .frame(width: 24, height: 24)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(reminder.text)
+                        .font(.body.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(reminderDetail(reminder))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             // Trailing-aligned to match the standing-approvals row: a
             // compact secondary action rather than a left-hugging control
@@ -948,7 +967,7 @@ private struct RemindersView: View {
             .accessibilityLabel("Remove reminder: \(reminder.text)")
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .padding(.vertical, 4)
+        .padding(24)
     }
 
     private func load() async {
@@ -985,29 +1004,29 @@ private struct AgentSettingsEditor: View {
     }
 
     var body: some View {
-        AssistantForm {
-            Section("Language and time") {
-                AssistantField("Time zone") {
-                    TextField("Time zone", text: $timezone)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+        AssistantEditor {
+            AssistantGroupedSection(title: "Assistant settings", padded: false) {
+                SearchableSettingsPicker("Time zone", kind: .timeZone, selection: $timezone)
+                    .padding(24)
+                AssistantDivider()
+                SearchableSettingsPicker("Language and region", kind: .languageRegion, selection: $locale)
+                    .padding(24)
+                AssistantDivider()
+                VStack(alignment: .leading, spacing: 24) {
+                    Button("Use this iPhone’s settings", systemImage: "iphone") {
+                        timezone = TimeZone.current.identifier
+                        locale = Locale.current.identifier(.bcp47)
+                    }
+                    .frame(minHeight: 44, alignment: .leading)
+                    AssistantField("Email signature") {
+                        AssistantTextField("Email signature", text: $signature, axis: .vertical)
+                            .lineLimit(2...6)
+                    }
                 }
-                AssistantField("Language and region") {
-                    TextField("Language and region", text: $locale)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-                Button("Use this iPhone’s settings", systemImage: "iphone") {
-                    timezone = TimeZone.current.identifier
-                    locale = Locale.current.identifier(.bcp47)
-                }
-            }
-            Section("Signature") {
-                TextField("Email signature", text: $signature, axis: .vertical)
-                    .lineLimit(2...6)
+                .padding(24)
             }
             if saveFailed {
-                Section { AssistantInlineFailure(message: "Couldn’t save your preferences. Your entries are kept; try again.") }
+                AssistantInlineFailure(message: "Couldn’t save your preferences. Your entries are kept; try again.")
             }
         }
         .disabled(isSaving)
@@ -1016,12 +1035,17 @@ private struct AgentSettingsEditor: View {
         .interactiveDismissDisabled(isSaving)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }.disabled(isSaving)
-            }
+                Button { dismiss() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(AssistantToolbarButtonStyle())
+                    .accessibilityLabel("Cancel")
+                    .disabled(isSaving)
+            }.sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .confirmationAction) {
-                Button(isSaving ? "Saving…" : "Save") { save() }
+                Button { save() } label: { Image(systemName: "checkmark") }
+                    .buttonStyle(AssistantToolbarButtonStyle())
+                    .accessibilityLabel(isSaving ? "Saving" : "Save")
                     .disabled(isSaving || timezone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || locale.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
+            }.sharedBackgroundVisibility(.hidden)
         }
     }
 
@@ -1048,7 +1072,7 @@ private struct McpOAuthViewIdentity: Hashable {
 /// Owner-managed remote tool servers. Connection discovery is intentionally
 /// separate from tool use: a server can describe its tools here, but every
 /// later invocation follows the owner's normal approval and autonomy policy.
-private struct MCPConnectionsView: View {
+struct MCPConnectionsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -1076,7 +1100,7 @@ private struct MCPConnectionsView: View {
             )
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    introduction
+                    AssistantGroupedSection { introduction }
                     if loadFailed {
                         AssistantLoadFailureState(
                             title: "Couldn’t refresh connected tools",
@@ -1101,8 +1125,11 @@ private struct MCPConnectionsView: View {
                             description: "Connect a tool service for your assistant to use."
                         )
                     } else {
-                        ForEach(model.mcpConnections) { connection in
-                            connectionCard(connection, viewportWidth: safeAreaViewportWidth)
+                        AssistantGroupedSection(title: "Connected", padded: false) {
+                            ForEach(Array(model.mcpConnections.enumerated()), id: \.element.id) { index, connection in
+                                if index > 0 { AssistantDivider() }
+                                connectionCard(connection, viewportWidth: safeAreaViewportWidth)
+                            }
                         }
                     }
                     addConnection
@@ -1126,29 +1153,27 @@ private struct MCPConnectionsView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(AssistantTheme.accent(for: colorScheme))
             Text("MCP connects external tools to your assistant. Tool use follows your approval rules and autonomy settings.")
-                .font(.subheadline)
+                .assistantTextStyle(.supporting)
                 .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal, 4)
     }
 
     private var addConnection: some View {
+        AssistantGroupedSection {
         DisclosureGroup(isExpanded: $showingAddConnection) {
             VStack(alignment: .leading, spacing: 13) {
 
                 mcpField("Name", placeholder: "e.g. Home Assistant", text: $name, field: .name)
                 mcpField("MCP endpoint", placeholder: "https://example.com/mcp", text: $endpoint, field: .endpoint)
-                SecureField("Bearer token (optional)", text: $bearerToken)
+                AssistantField("Bearer token (optional)") { AssistantSecureField("Bearer token (optional)", text: $bearerToken)
                     .textContentType(.password)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.go)
                     .focused($focusedField, equals: .bearer)
                     .onSubmit(add)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 46)
-                    .background(AssistantTheme.sunken(for: colorScheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
 
                 Button(action: add) {
                     HStack(spacing: 8) {
@@ -1176,7 +1201,8 @@ private struct MCPConnectionsView: View {
             Label("Add a connection", systemImage: "plus.circle")
                 .font(.headline)
         }
-        .assistantCard(in: colorScheme)
+        .disclosureGroupStyle(AssistantEvidenceDisclosureStyle())
+        }
     }
 
     private func mcpField(
@@ -1185,11 +1211,8 @@ private struct MCPConnectionsView: View {
         text: Binding<String>,
         field: MCPField
     ) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(label)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-            TextField(placeholder, text: text)
+        AssistantField(label) {
+            AssistantTextField(placeholder, text: text)
                 .textContentType(field == .endpoint ? .URL : .organizationName)
                 .keyboardType(field == .endpoint ? .URL : .default)
                 .textInputAutocapitalization(field == .endpoint ? .never : .words)
@@ -1200,16 +1223,18 @@ private struct MCPConnectionsView: View {
                     if field == .name { focusedField = .endpoint }
                     else { focusedField = .bearer }
                 }
-                .padding(.horizontal, 12)
-                .frame(minHeight: 46)
-                .background(AssistantTheme.sunken(for: colorScheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
 
     private func connectionCard(_ connection: McpConnection, viewportWidth: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
-                AssistantGlyph(systemName: connection.statusIcon, tint: statusColor(connection))
+                Image(systemName: connection.statusIcon)
+                    .font(.system(size: 20))
+                    .foregroundStyle(statusColor(connection))
+                    .frame(width: 24, height: 24)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(connection.name)
                         .font(.headline)
@@ -1259,8 +1284,6 @@ private struct MCPConnectionsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            connectionActions(connection, viewportWidth: viewportWidth)
-            Divider()
             McpSignInOptionsControl(connection: connection,
                 disabled: workingConnectionID != nil || isAdding || isLoading || loadFailed)
             if model.mcpOAuthConfigured && connection.enabled {
@@ -1270,7 +1293,12 @@ private struct MCPConnectionsView: View {
                                              ownerVersion: model.activityConnectionVersion))
             }
         }
-        .assistantCard(in: colorScheme)
+        .padding(24)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .bottom) { AssistantDivider() }
+        connectionActions(connection, viewportWidth: viewportWidth)
+            .padding(24)
+        }
     }
 
     private func checkedAtLabel(_ value: String) -> String {

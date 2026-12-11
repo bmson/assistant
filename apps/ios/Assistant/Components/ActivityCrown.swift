@@ -142,10 +142,9 @@ struct ActivityCrown: View {
 
     private func crownLabel(for thought: AssistantThought) -> some View {
         Text(thought.label)
-            .font(.caption.weight(.medium))
-            .tracking(-0.08)
+            .font(.subheadline.weight(.semibold))
             .lineLimit(usesAccessibilityLayout ? 2 : 1)
-            .minimumScaleFactor(usesAccessibilityLayout ? 1 : 0.82)
+            .minimumScaleFactor(usesAccessibilityLayout ? 1 : 0.9)
             .fixedSize(horizontal: false, vertical: usesAccessibilityLayout)
             .contentTransition(.opacity)
     }
@@ -154,10 +153,10 @@ struct ActivityCrown: View {
     private var crownDetail: some View {
         if let detail {
             Text(detail)
-                .font(.caption2.weight(.medium))
+                .font(.footnote)
                 .foregroundStyle(.white.opacity(0.68))
                 .lineLimit(usesAccessibilityLayout ? 3 : 1)
-                .minimumScaleFactor(usesAccessibilityLayout ? 1 : 0.78)
+                .minimumScaleFactor(usesAccessibilityLayout ? 1 : 0.9)
                 .fixedSize(horizontal: false, vertical: usesAccessibilityLayout)
                 .contentTransition(.opacity)
         }
@@ -195,20 +194,20 @@ struct ActivityCrown: View {
         if usesAccessibilityLayout {
             return Self.accessibilityExpandedWidth
         }
-        let estimatedCharacterWidth: CGFloat = 6.4
+        let estimatedCharacterWidth: CGFloat = 7.6
         let longestLine = max(thought.label.count, detail?.count ?? 0)
         let measuredLabel = CGFloat(longestLine) * estimatedCharacterWidth + 54
         return min(
-            228,
-            max(176, measuredLabel)
+            280,
+            max(200, measuredLabel)
         )
     }
 
     private var landscapeExpandedWidth: CGFloat {
         guard thought != nil else { return Self.collapsedWidth }
-        let estimatedCharacterWidth: CGFloat = 6.1
+        let estimatedCharacterWidth: CGFloat = 7.2
         let longestLine = max(thought?.label.count ?? 0, detail?.count ?? 0)
-        return min(196, max(154, CGFloat(longestLine) * estimatedCharacterWidth + 48))
+        return min(240, max(180, CGFloat(longestLine) * estimatedCharacterWidth + 48))
     }
 
     private var expandedMinimumHeight: CGFloat {
@@ -241,7 +240,7 @@ struct ActivityCrown: View {
     private static let dynamicIslandSafeAreaClearance: CGFloat = 48
     private static let attachmentOverlap: CGFloat = 1
     private static let legacyIslandTopInset: CGFloat = 14
-    static let standardExpandedHeight: CGFloat = 76
+    static let standardExpandedHeight: CGFloat = 86
     static let accessibilityExpandedHeight: CGFloat = 188
     static let accessibilityExpandedWidth: CGFloat = 342
 

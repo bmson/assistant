@@ -107,6 +107,10 @@ extension View {
 /// a short list of places to go for the rest. Each fact is one row — tap to
 /// read and act on it, swipe for the common moves — rather than a card
 /// carrying three buttons, which is what made the old page a wall of controls.
+private enum MemoryDestination: Hashable {
+    case library, profile, loops, voice, cleanup, data
+}
+
 struct MemoryView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
@@ -123,6 +127,7 @@ struct MemoryView: View {
     /// The map's own settings, so the preview looks like the map it opens.
     @AppStorage(GraphSettings.defaultsKey) private var graphSettingsData = Data()
     @State private var showsMap = false
+    @State private var memoryDestination: MemoryDestination?
 
     /// Enough to recognise the memory, not so many that the page becomes the
     /// library. The library is one tap away.
@@ -148,11 +153,23 @@ struct MemoryView: View {
         .scrollContentBackground(.hidden)
         .navigationTitle("Memory")
         .assistantSubmenuChrome()
+        .navigationDestination(item: $memoryDestination) { destination in
+            switch destination {
+            case .library: MemoryLibraryScreen()
+            case .profile: MemoryProfileScreen()
+            case .loops: CommitmentsScreen()
+            case .voice: WritingVoiceScreen()
+            case .cleanup: KnowledgeCleanupScreen()
+            case .data: MemoryDataScreen()
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Add memory", systemImage: "plus") { showingCreateMemory = true }
+                    .buttonStyle(AssistantToolbarButtonStyle())
                     .disabled(model.workspace?.isSectionAvailable("memory") == false || model.workspace?.memory.ownerContactId == nil)
             }
+            .sharedBackgroundVisibility(.hidden)
         }
         .refreshable {
             await model.refreshWorkspace()
@@ -189,6 +206,27 @@ struct MemoryView: View {
 
     @ViewBuilder
     private func content(_ memory: WorkspaceMemory) -> some View {
+        Section {
+            VStack(spacing: 16) {
+                AssistantGroupedSection(title: "Your knowledge", padded: false) {
+                    memoryDestinationRow("Memory library", detail: "Browse and review saved notes", destination: .library)
+                    AssistantDivider()
+                    memoryDestinationRow("Profile summary", detail: "A compact view of what matters", destination: .profile)
+                    AssistantDivider()
+                    memoryDestinationRow("Open loops", detail: "Requests waiting for a next step", destination: .loops)
+                    AssistantDivider()
+                    memoryDestinationRow("Writing voice", detail: "How the assistant writes for you", destination: .voice)
+                }
+                AssistantGroupedSection(title: "Keep it useful", padded: false) {
+                    memoryDestinationRow("Tidy up", detail: "Review duplicates and old sources", destination: .cleanup)
+                    AssistantDivider()
+                    memoryDestinationRow("Your data", detail: "Export and manage saved memory", destination: .data)
+                }
+            }
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+        }
         Section {
             mapCard
                 .listRowInsets(EdgeInsets())
@@ -234,15 +272,17 @@ struct MemoryView: View {
             }
         }
 
-        Section {
-            destination("Open loops", systemImage: "clock.arrow.circlepath") { CommitmentsScreen() }
-            destination("Profile summary", systemImage: "person.text.rectangle") { MemoryProfileScreen() }
-            destination("Writing voice", systemImage: "text.quote") { WritingVoiceScreen() }
-            destination("Tidy up the map", systemImage: "sparkles") { KnowledgeCleanupScreen() }
-            destination("Your data", systemImage: "arrow.down.circle") { MemoryDataScreen() }
-        } header: {
-            Text("More")
+    }
+
+    private func memoryDestinationRow(
+        _ title: String, detail: String, destination: MemoryDestination
+    ) -> some View {
+        Button {
+            memoryDestination = destination
+        } label: {
+            AssistantRow(title: title, detail: detail, showsChevron: true)
         }
+        .buttonStyle(.plain)
     }
 
     private var rowBackground: Color { AssistantTheme.raised(for: colorScheme) }
@@ -513,8 +553,8 @@ struct MemoryFactSheet: View {
             if inReview {
                 reviewContent
             } else {
-                AssistantForm {
-                    Section {
+                AssistantEditor {
+                    AssistantGroupedSection(title: "Saved note") {
                         Text(current.content)
                             .font(.body)
                             .textSelection(.enabled)
@@ -523,7 +563,7 @@ struct MemoryFactSheet: View {
                         LabeledContent("Saved", value: relative(current.createdAt))
                         LabeledContent("Confirmed by you", value: current.ownerConfirmed ? "Yes" : "Not yet")
                     }
-                    Section {
+                    AssistantGroupedSection(title: "Manage") {
                         if !current.ownerConfirmed {
                             Button("Yes, this is right", systemImage: "checkmark.seal") { run(action: "confirm", closes: false) }
                         }
@@ -534,7 +574,7 @@ struct MemoryFactSheet: View {
                         }
                         Button("Correct it", systemImage: "pencil") { correcting = true }
                     }
-                    Section {
+                    AssistantGroupedSection {
                         AssistantConfirmationButton(
                             "Forget this", confirmationTitle: "Forget for good",
                             hint: "Removes it and stops the assistant learning it again from the same source.",
@@ -553,8 +593,10 @@ struct MemoryFactSheet: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button(inReview ? "Later" : "Done") { dismiss() }
-            }
+                Button { dismiss() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(AssistantToolbarButtonStyle())
+                    .accessibilityLabel(inReview ? "Later" : "Done")
+            }.sharedBackgroundVisibility(.hidden)
         }
         .interactiveDismissDisabled(working)
         .sheet(isPresented: $correcting) {
@@ -644,15 +686,13 @@ struct MemoryProfileScreen: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if let card = model.workspace?.memory.card {
-                    VStack(alignment: .leading, spacing: 10) {
+                    AssistantGroupedSection(title: "At a glance") {
                         Text(card.content)
                             .font(.subheadline)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                         Text("Updated \(relative(card.compiledAt))").font(.caption).foregroundStyle(.secondary)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .assistantCard(in: colorScheme)
                 } else {
                     AssistantEmptyState("No summary yet", systemImage: "person.text.rectangle",
                                         description: "One is written once there are a few things to summarise.")
@@ -754,10 +794,11 @@ struct WritingVoiceScreen: View {
                             confirmingClear = true
                         }
                     } label: {
-                        Label("Writing voice actions", systemImage: "ellipsis")
+                        AssistantToolbarMenuLabel(title: "Writing voice actions")
                     }
                     .disabled(inFlight)
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
         }
         .confirmationDialog("Clear all writing samples?", isPresented: $confirmingClear, titleVisibility: .visible) {
@@ -789,8 +830,7 @@ struct WritingVoiceScreen: View {
     }
 
     private var voiceCard: some View {
-        VStack(alignment: .leading, spacing: AssistantTheme.cardContentSpacing) {
-            Text("Your voice").font(.headline)
+        AssistantGroupedSection(title: "Your style") {
             if !loaded && response == nil {
                 ProgressView("Loading your voice…")
                     .font(.subheadline)
@@ -826,7 +866,6 @@ struct WritingVoiceScreen: View {
                 .buttonStyle(AssistantActionButtonStyle(kind: .secondary))
                 .disabled(inFlight)
         }
-        .assistantCard(in: colorScheme)
     }
 
     @ViewBuilder
@@ -842,8 +881,7 @@ struct WritingVoiceScreen: View {
     }
 
     private func samplesCard(_ stats: WorkspaceVoiceStats) -> some View {
-        VStack(alignment: .leading, spacing: AssistantTheme.cardContentSpacing) {
-            Text("Writing samples").font(.headline)
+        AssistantGroupedSection(title: "Writing samples") {
             Text("Add messages you’ve sent. The assistant also learns from drafts you approve.")
                 .font(.subheadline).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -878,7 +916,6 @@ struct WritingVoiceScreen: View {
             Text("Mbox, text, or JSON files, up to 25 MB. Archives use only your configured email address; plain text is treated as writing you confirm is yours. Quoted and forwarded text is excluded.")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        .assistantCard(in: colorScheme)
     }
 
     private var sampleTypePicker: some View {
@@ -1051,9 +1088,9 @@ struct PersonDetailsView: View {
     private var profile: PersonProfileResponse? { model.personProfiles[personId] }
 
     var body: some View {
-        AssistantForm {
+        AssistantEditor {
             if let profile {
-                Section("Details") {
+                AssistantGroupedSection(title: "Details") {
                     LabeledContent("Relationship", value: profile.contact.relationship.isEmpty
                         ? "Not set"
                         : profile.contact.relationship)
@@ -1083,7 +1120,7 @@ struct PersonDetailsView: View {
                     }
                 }
 
-                Section {
+                AssistantGroupedSection(title: "Important dates") {
                     if profile.occasions.isEmpty {
                         Text("No birthdays or anniversaries saved.")
                             .foregroundStyle(.secondary)
@@ -1141,12 +1178,14 @@ struct PersonDetailsView: View {
                             }
                         }
                     }
-                } header: {
-                    Text("Important dates")
                 }
 
                 if !profile.mergeOptions.isEmpty {
-                    Section {
+                    AssistantGroupedSection(title: "Merge") {
+                        if let duplicate = profile.duplicate {
+                            Label("Possible duplicate — \(duplicate.reason)", systemImage: "exclamationmark.triangle")
+                                .font(.caption).foregroundStyle(AssistantTheme.warning(for: colorScheme))
+                        }
                         Picker("Merge into", selection: $mergeTarget) {
                             Text("Choose a person").tag("")
                             ForEach(profile.mergeOptions) { option in
@@ -1164,23 +1203,12 @@ struct PersonDetailsView: View {
                         }
                         .id(mergeTarget)
                         .disabled(isWorking || mergeTarget.isEmpty)
-                    } header: {
-                        // Web badges this as "possible duplicate" with the
-                        // reason; without it the phone gave no clue why these
-                        // merge options were being offered at all.
-                        if let duplicate = profile.duplicate {
-                            Label("Possible duplicate — \(duplicate.reason)", systemImage: "exclamationmark.triangle")
-                                .font(.caption)
-                                .foregroundStyle(AssistantTheme.warning(for: colorScheme))
-                        } else {
-                            Text("Merge")
-                        }
-                    } footer: {
                         Text("Moves every saved fact onto the selected person and removes this duplicate.")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
 
-                Section {
+                AssistantGroupedSection(title: "Remove") {
                     AssistantConfirmationButton(
                         "Delete \(personName)",
                         confirmationTitle: "Delete for good",
@@ -1193,10 +1221,8 @@ struct PersonDetailsView: View {
                         if deleted { dismiss() }
                     }
                     .disabled(isWorking)
-                } header: {
-                    Text("Remove")
-                } footer: {
                     Text("This cannot be undone.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
             } else {
                 ProgressView().frame(maxWidth: .infinity)
@@ -1206,8 +1232,8 @@ struct PersonDetailsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("Done") { dismiss() }
-            }
+                Button { dismiss() } label: { Image(systemName: "checkmark") }.buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Done")
+            }.sharedBackgroundVisibility(.hidden)
         }
         .task { await model.loadPersonProfile(id: personId) }
         .sheet(isPresented: $showingOccasionEditor) {
@@ -1322,28 +1348,36 @@ struct OccasionEditor: View {
     }
 
     var body: some View {
-        AssistantForm {
-            Section("Occasion") {
+        AssistantEditor {
+            AssistantGroupedSection(title: occasion == nil ? "New important date" : "Edit important date") {
+              VStack(alignment: .leading, spacing: 24) {
+                AssistantField("Type") {
                 Picker("Type", selection: $kind) {
                     Text("Birthday").tag("birthday")
                     Text("Anniversary").tag("anniversary")
                     Text("Other").tag("custom")
                 }
-                if kind == "custom" { LabeledContent("Label") { TextField("Occasion name", text: $label).multilineTextAlignment(.trailing) } }
+                .labelsHidden()
+                }
+                if kind == "custom" { AssistantField("Label") { AssistantTextField("Occasion name", text: $label) } }
+                AssistantField("Month") {
                 Picker("Month", selection: $month) {
                     Text("Choose month").tag("")
                     ForEach(1...12, id: \.self) { number in
                         Text(AssistantFormatters.monthSymbols[number - 1]).tag(String(number))
                     }
                 }
-                LabeledContent("Day") { TextField("Day", text: $day).keyboardType(.numberPad).multilineTextAlignment(.trailing) }
-                LabeledContent("Year (optional)") { TextField("Unknown", text: $year).keyboardType(.numberPad).multilineTextAlignment(.trailing) }
-                LabeledContent("Remind days before") { TextField("7", text: $leadDays).keyboardType(.numberPad).multilineTextAlignment(.trailing) }
-                LabeledContent("Notes") { TextField("Gift ideas", text: $notes, axis: .vertical).multilineTextAlignment(.trailing) }
+                .labelsHidden()
+                }
+                AssistantField("Day") { AssistantTextField("Day", text: $day).keyboardType(.numberPad) }
+                AssistantField("Year (optional)") { AssistantTextField("Unknown", text: $year).keyboardType(.numberPad) }
+                AssistantField("Remind days before") { AssistantTextField("7", text: $leadDays).keyboardType(.numberPad) }
+                AssistantField("Notes") { AssistantTextField("Gift ideas", text: $notes, axis: .vertical) }
+              }
             }
             .disabled(isSaving)
             if let failure {
-                Section { Text(failure).foregroundStyle(AssistantTheme.errorInk(for: colorScheme)) }
+                Text(failure).foregroundStyle(AssistantTheme.errorInk(for: colorScheme))
             }
         }
         .interactiveDismissDisabled(isSaving)
@@ -1351,12 +1385,14 @@ struct OccasionEditor: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
-            }
+                Button { dismiss() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Cancel")
+            }.sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .confirmationAction) {
-                Button(isSaving ? "Saving…" : "Save") { save() }
+                Button { save() } label: { Image(systemName: "checkmark") }
+                    .buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel(isSaving ? "Saving" : "Save")
                     .disabled(isSaving || month.isEmpty || day.isEmpty)
-            }
+            }.sharedBackgroundVisibility(.hidden)
         }
     }
 
@@ -1423,8 +1459,9 @@ struct PersonEditor: View {
     }
 
     var body: some View {
-        AssistantForm {
-            Section("Person") {
+        AssistantEditor {
+            AssistantGroupedSection(title: personId == nil ? "New person" : "Edit person") {
+              VStack(alignment: .leading, spacing: 24) {
                 if personId != nil && !hasDisplayedIdentityRevision {
                     Text(
                         "This server did not provide a revision for the person you opened. Reload the person before editing."
@@ -1438,15 +1475,16 @@ struct PersonEditor: View {
                         .foregroundStyle(.red)
                 }
                 AssistantField("Name") {
-                    TextField("Name", text: $name)
+                    AssistantTextField("Name", text: $name)
                 }
                 AssistantField("Relationship") {
-                    TextField("Relationship", text: $relationship)
+                    AssistantTextField("Relationship", text: $relationship)
                 }
                 AssistantField("Aliases") {
-                    TextField("Aliases, separated by commas", text: $aliases, axis: .vertical)
+                    AssistantTextField("Aliases, separated by commas", text: $aliases, axis: .vertical)
                         .lineLimit(2...5)
                 }
+              }
             }
             if let personId, let householdSetup {
                 let saved = householdSetup.roles.first { $0.contactId == personId }?.role
@@ -1496,16 +1534,20 @@ struct PersonEditor: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
-            }
+                Button { dismiss() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(AssistantToolbarButtonStyle())
+                    .accessibilityLabel("Cancel")
+            }.sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .confirmationAction) {
-                Button(isSaving ? "Saving…" : "Save") { save() }
+                Button { save() } label: { Image(systemName: "checkmark") }
+                    .buttonStyle(AssistantToolbarButtonStyle())
+                    .accessibilityLabel(isSaving ? "Saving" : "Save")
                     .disabled(
                         isSaving ||
                             name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                             (personId != nil && (!hasDisplayedIdentityRevision || requiresFreshReview))
                     )
-            }
+            }.sharedBackgroundVisibility(.hidden)
         }
     }
 
@@ -1629,18 +1671,21 @@ struct MemoryEditor: View {
     }
 
     private var existingEditor: some View {
-        AssistantForm {
-            Section(factId == nil ? "New fact" : "Correction") {
-                TextField("Something durable the assistant should remember", text: $content, axis: .vertical)
+        AssistantEditor {
+            AssistantGroupedSection(title: factId == nil ? "New memory" : "Correct memory") {
+              VStack(alignment: .leading, spacing: 24) {
+                AssistantField(factId == nil ? "Note" : "Correction") {
+                AssistantTextField("Something durable the assistant should remember", text: $content, axis: .vertical)
                     .lineLimit(3...8)
-            }
-            if factId == nil {
-                Section("How it should be used") {
+                }
+                if factId == nil {
+                    AssistantField("Kind") {
                     Picker("Topic", selection: $domain) {
                         ForEach(["identity", "work", "home", "relationships", "preferences", "health", "other"], id: \.self) { value in
                             Text(value.sentenceCaseIdentifier).tag(value)
                         }
                     }
+                    .labelsHidden()
 #if DEBUG
                     .onChange(of: domain) { _, _ in
                         QAInputDiagnostics.emit(QAInputRecord(
@@ -1651,6 +1696,8 @@ struct MemoryEditor: View {
                         ))
                     }
 #endif
+                    }
+                    AssistantField("Importance") {
                     Picker("Importance", selection: $importance) {
                         Text("Very high").tag(5)
                         Text("High").tag(4)
@@ -1658,15 +1705,18 @@ struct MemoryEditor: View {
                         Text("Low").tag(2)
                         Text("Minor").tag(1)
                     }
+                    .labelsHidden()
+                    }
                     Toggle("Keep in profile summary", isOn: $pinned)
                 }
+              }
             }
         }
         .navigationTitle(factId == nil ? "Add memory" : "Correct memory")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") {
+                Button {
 #if DEBUG
                     let attemptID = UUID()
                     QAInputDiagnostics.emit(QAInputRecord(form: .memoryEditor, event: .memoryCancelEntered, attemptID: attemptID, formID: diagnosticFormID))
@@ -1677,12 +1727,14 @@ struct MemoryEditor: View {
 #if DEBUG
                     QAInputDiagnostics.emit(QAInputRecord(form: .memoryEditor, event: .dismissReturned, attemptID: attemptID, formID: diagnosticFormID))
 #endif
-                }
-            }
+                } label: { Image(systemName: "xmark") }
+                .buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Cancel")
+            }.sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .confirmationAction) {
-                Button(isSaving ? "Saving…" : "Save") { save() }
+                Button { save() } label: { Image(systemName: "checkmark") }
+                    .buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel(isSaving ? "Saving" : "Save")
                     .disabled(isSaving || content.trimmingCharacters(in: .whitespacesAndNewlines).count < 3)
-            }
+            }.sharedBackgroundVisibility(.hidden)
         }
 #if DEBUG
         .qaInputResponsivenessProbe(form: .memoryEditor, formID: diagnosticFormID)
@@ -1737,20 +1789,14 @@ struct PersonDatesScreen: View {
     @State private var anniversaryImport: ContactPeopleDestination?
 
     var body: some View {
-        AssistantForm {
+        AssistantEditor {
             if let profile = model.personProfiles[personId] {
-                Section("Important dates") {
-                    ForEach(profile.occasions) { occasion in
+                AssistantGroupedSection(title: "Coming up", padded: false) {
+                    ForEach(Array(profile.occasions.enumerated()), id: \.element.id) { index, occasion in
+                        if index > 0 { AssistantDivider() }
                         Button { editing = occasion } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(occasion.label.isEmpty ? occasion.kind.sentenceCaseIdentifier : occasion.label)
-                                    Text("\(AssistantFormatters.monthSymbols[max(0, min(11, occasion.month - 1))]) \(occasion.day)" + (occasion.year.map { ", \($0)" } ?? ""))
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Image(systemName: "pencil").accessibilityLabel("Edit")
-                            }.frame(minHeight: 44)
+                            AssistantRow(title: occasion.label.isEmpty ? occasion.kind.sentenceCaseIdentifier : occasion.label,
+                                detail: "\(AssistantFormatters.monthSymbols[max(0, min(11, occasion.month - 1))]) \(occasion.day)" + (occasion.year.map { ", \($0)" } ?? ""), showsChevron: true)
                         }.buttonStyle(.plain)
                     }
                     if UUID(uuidString: personId) != nil, profile.contact.id == personId {
@@ -1763,8 +1809,8 @@ struct PersonDatesScreen: View {
                             }
                         }
                     }
-                    Button("Add birthday or occasion", systemImage: "calendar.badge.plus") { adding = true }
                 }
+                Button("Add birthday or occasion", systemImage: "calendar.badge.plus") { adding = true }
             } else {
                 ProgressView("Loading dates…")
                 Button("Try again") { Task { await model.loadPersonProfile(id: personId) } }
@@ -1772,7 +1818,7 @@ struct PersonDatesScreen: View {
         }
         .navigationTitle("Important dates")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button { dismiss() } label: { Image(systemName: "checkmark") }.buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Done") }.sharedBackgroundVisibility(.hidden) }
         .task { await model.loadPersonProfile(id: personId) }
         .sheet(item: $editing) { occasion in
             NavigationStack { OccasionEditor(personId: personId, occasion: occasion) }

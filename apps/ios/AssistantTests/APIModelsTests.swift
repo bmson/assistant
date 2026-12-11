@@ -4121,14 +4121,15 @@ final class APIModelsTests: XCTestCase {
         )
         // Expanded, the crown itself is what has to be cleared. Measured from
         // the physical top edge: the previous safe-area-relative number was 35,
-        // which landed inside the crown rather than below it.
+        // which landed inside the crown rather than below it. The Figma crown
+        // is 86pt tall expanded (was 76), so the overlay starts 10pt lower.
         XCTAssertEqual(
             ActivityCrown.overlayTopInset(
                 isAccessibilitySize: false,
                 isExpanded: true,
                 safeAreaTopInset: 59
             ),
-            94,
+            104,
             accuracy: 0.001
         )
         XCTAssertEqual(

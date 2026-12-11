@@ -20,51 +20,53 @@ struct AIProvidersView: View {
     private var settings: ModelProviderSettings? { model.modelProviders }
 
     var body: some View {
-        AssistantForm {
+        AssistantEditor {
             Group {
                 if loadFailed {
-                    Section {
                         AssistantLoadFailureState(
                             title: "Couldn’t refresh AI providers",
                             message: settings == nil ? "Try again to load your providers and models." : "Previous providers are shown. You can keep editing while we reconnect.",
                             retry: { Task { await load() } }
                         )
-                    }
                 }
                 if actionFailed {
-                    Section { AssistantInlineFailure(message: "Couldn’t confirm that change. Your choices are kept; try again.") }
+                    AssistantInlineFailure(message: "Couldn’t confirm that change. Your choices are kept; try again.")
                 }
                 if let settings {
                     modelsSection(settings)
                         .disabled(isSaving)
                     voiceSection(settings)
                         .disabled(isSaving)
-                    Section {
-                        ForEach(settings.connections) { connection in
+                    AssistantGroupedSection(title: "Providers", padded: false) {
+                        ForEach(Array(settings.connections.enumerated()), id: \.element.id) { index, connection in
+                            if index > 0 { AssistantDivider() }
                             NavigationLink {
                                 ModelConnectionDetailView(connectionID: connection.id)
                             } label: {
                                 connectionRow(connection, settings: settings)
+                                    .padding(.horizontal, 24).padding(.vertical, 16)
+                                    .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
                             }
+                            .buttonStyle(.plain)
                         }
+                        if !settings.connections.isEmpty { AssistantDivider() }
                         NavigationLink {
                             ConnectProviderView()
                         } label: {
                             Label("Connect a provider", systemImage: "plus.circle")
+                                .padding(.horizontal, 24).padding(.vertical, 16)
+                                .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
                         }
-                    } header: {
-                        Text("Providers")
-                    } footer: {
-                        Text("API keys are encrypted on your server and never sent back to this phone.")
+                        .buttonStyle(.plain)
                     }
                     .disabled(isSaving)
+                    Text("API keys are encrypted on your server and never sent back to this phone.")
+                        .assistantTextStyle(.supporting).foregroundStyle(.secondary)
                 } else {
-                    if !loadFailed { Section { ProgressView("Loading AI providers") } }
+                    if !loadFailed { ProgressView("Loading AI providers") }
                 }
             }
-            .listRowBackground(AssistantTheme.raised(for: colorScheme))
         }
-        .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .navigationTitle("AI providers")
         .assistantSubmenuChrome()
@@ -105,7 +107,8 @@ struct AIProvidersView: View {
     }
 
     private func modelsSection(_ settings: ModelProviderSettings) -> some View {
-        Section {
+        AssistantGroupedSection(title: "Models") {
+          VStack(alignment: .leading, spacing: 24) {
             modelPicker("Main model", selection: $mainModel, settings: settings)
             modelPicker("Fast model", selection: $fastModel, settings: settings)
             Button {
@@ -134,17 +137,17 @@ struct AIProvidersView: View {
                 isSaving || mainModel.isEmpty || fastModel.isEmpty
                     || !hasUnsavedModels
             )
-        } header: {
-            Text("Models")
-        } footer: {
             Text("The main model plans, uses tools and writes your replies. The fast model sorts, extracts and rewrites in the background.")
+                .assistantTextStyle(.supporting).foregroundStyle(.secondary)
+          }
         }
     }
 
     private func voiceSection(_ settings: ModelProviderSettings) -> some View {
         let chosen = settings.models.first { $0.id == settings.voiceModel }
         let presets = settings.voicePresets ?? []
-        return Section {
+        return AssistantGroupedSection(title: "Voice model (phone calls)") {
+          VStack(alignment: .leading, spacing: 24) {
             if !settings.voiceGroups.isEmpty {
                 NavigationLink {
                     ModelChoiceList(
@@ -175,10 +178,9 @@ struct AIProvidersView: View {
                 Text("Connect OpenAI or Google Vertex AI to add a voice model.")
                     .foregroundStyle(.secondary)
             }
-        } header: {
-            Text("Voice model (phone calls)")
-        } footer: {
             Text("Used for outgoing phone calls. Read-aloud voice and hands-free conversation are controlled in More → Speech.")
+                .assistantTextStyle(.supporting).foregroundStyle(.secondary)
+          }
         }
     }
 
@@ -236,14 +238,15 @@ private struct ModelChoiceList: View {
     @Binding var selection: String
 
     var body: some View {
-        AssistantForm {
+        AssistantEditor {
             Group {
                 if groups.isEmpty {
-                    Section { Text("No enabled models are available. Connect a provider or add a model first.").foregroundStyle(.secondary) }
+                    Text("No enabled models are available. Connect a provider or add a model first.").foregroundStyle(.secondary)
                 }
                 ForEach(groups, id: \.connection.id) { group in
-                    Section(group.connection.label) {
-                        ForEach(group.models) { catalogModel in
+                    AssistantGroupedSection(title: group.connection.label, padded: false) {
+                        ForEach(Array(group.models.enumerated()), id: \.element.id) { index, catalogModel in
+                            if index > 0 { AssistantDivider() }
                             Button {
                                 selection = catalogModel.id
                                 dismiss()
@@ -264,15 +267,15 @@ private struct ModelChoiceList: View {
                                     }
                                 }
                                 .contentShape(Rectangle())
+                                .padding(.horizontal, 24).padding(.vertical, 16)
+                                .frame(minHeight: 56)
                             }
                             .buttonStyle(.plain)
                         }
                     }
                 }
             }
-            .listRowBackground(AssistantTheme.raised(for: colorScheme))
         }
-        .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .navigationTitle(title)
         .assistantSubmenuChrome()
@@ -306,13 +309,13 @@ private struct ModelConnectionDetailView: View {
     }
 
     var body: some View {
-        AssistantForm {
+        AssistantEditor {
             Group {
                 if actionFailed {
-                    Section { AssistantInlineFailure(message: "Couldn’t confirm that change. Your entries are kept; try again.") }
+                    AssistantInlineFailure(message: "Couldn’t confirm that change. Your entries are kept; try again.")
                 }
                 if let connection {
-                    Section {
+                    AssistantGroupedSection(title: connection.label) {
                         LabeledContent("Type", value: connection.kindLabel)
                         if let url = connection.baseUrl { LabeledContent("Base URL", value: url) }
                         LabeledContent(
@@ -347,7 +350,7 @@ private struct ModelConnectionDetailView: View {
                         .disabled(isTesting || isWorking)
                     }
 
-                    Section("Models") {
+                    AssistantGroupedSection(title: "Models") {
                         if models.isEmpty {
                             Text("No models yet.").foregroundStyle(.secondary)
                         }
@@ -364,7 +367,7 @@ private struct ModelConnectionDetailView: View {
                     addModelSection
                         .disabled(isTesting || isWorking)
 
-                    Section {
+                    AssistantGroupedSection(title: "Manage") {
                         Button(connection.enabled ? "Turn off" : "Turn on") {
                             run { await model.setModelProviderEnabled(id: connectionID, enabled: !connection.enabled) }
                         }
@@ -376,12 +379,10 @@ private struct ModelConnectionDetailView: View {
                     }
                     .disabled(isWorking || isTesting)
                 } else {
-                    Section { Text("This provider is no longer connected.").foregroundStyle(.secondary) }
+                    Text("This provider is no longer connected.").foregroundStyle(.secondary)
                 }
             }
-            .listRowBackground(AssistantTheme.raised(for: colorScheme))
         }
-        .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .navigationTitle(connection?.label ?? "Provider")
         .assistantSubmenuChrome()
@@ -399,9 +400,9 @@ private struct ModelConnectionDetailView: View {
     }
 
     private var addModelSection: some View {
-        Section {
+        AssistantGroupedSection(title: "Add a model") {
             AssistantField("Model name") {
-                TextField("Model name", text: $newModel)
+                AssistantTextField("Model name", text: $newModel)
             }
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -418,7 +419,7 @@ private struct ModelConnectionDetailView: View {
                 }
             }
             AssistantField("Input price (USD per million tokens)") {
-                TextField("$ per million input tokens", text: Binding(
+                AssistantTextField("$ per million input tokens", text: Binding(
                     get: { inputPrice },
                     set: { inputPrice = $0; inputPriceFromListing = false }
                 ))
@@ -427,7 +428,7 @@ private struct ModelConnectionDetailView: View {
             Text(inputPriceFromListing ? "Input: provider listing estimate" : "Input: enter your estimate when the listing has no price")
                 .font(.caption).foregroundStyle(.secondary)
             AssistantField("Output price (USD per million tokens)") {
-                TextField("$ per million output tokens", text: Binding(
+                AssistantTextField("$ per million output tokens", text: Binding(
                     get: { outputPrice },
                     set: { outputPrice = $0; outputPriceFromListing = false }
                 ))
@@ -455,10 +456,8 @@ private struct ModelConnectionDetailView: View {
                 }
             }
             .disabled(isWorking || newModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || inputPrice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || outputPrice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        } header: {
-            Text("Add a model")
-        } footer: {
             Text("Prices keep your spending caps accurate; a model without them can’t be used. Test the connection to pick from its models.")
+                .font(.footnote).foregroundStyle(.secondary)
         }
     }
 
@@ -503,87 +502,77 @@ private struct ConnectProviderView: View {
     @State private var savedProviderID: String?
 
     var body: some View {
-        AssistantForm {
-            Group {
-                Section {
+        AssistantEditor {
+            AssistantGroupedSection(title: "Connect a provider") {
+              VStack(alignment: .leading, spacing: 24) {
+                AssistantField("Provider") {
                     Picker("Provider", selection: $kind) {
                         ForEach(ModelConnection.kinds, id: \.self) { value in
                             Text(ModelConnection.kindLabel(value)).tag(value)
                         }
                     }
-                    AssistantField("Name (optional)") {
-                        TextField("Name (optional)", text: $label)
-                    }
+                    .labelsHidden()
                 }
+                    AssistantField("Name (optional)") {
+                        AssistantTextField("Name (optional)", text: $label)
+                    }
                 if kind == "openai_compatible" {
-                    Section {
                         AssistantField("Provider ID") {
-                            TextField("Short id, e.g. groq", text: $gatewayID)
+                            AssistantTextField("Short id, e.g. groq", text: $gatewayID)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
                         AssistantField("Base URL") {
-                            TextField("Base URL", text: $baseUrl)
+                            AssistantTextField("Base URL", text: $baseUrl)
                                 .keyboardType(.URL)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
-                    }
                 }
                 if kind == "vertex" {
-                    Section {
                         AssistantField("Google Cloud project (optional)") {
-                            TextField("Google Cloud project (optional)", text: $project)
+                            AssistantTextField("Google Cloud project (optional)", text: $project)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
                         AssistantField("Location") {
-                            TextField("Location, e.g. us-central1", text: $location)
+                            AssistantTextField("Location, e.g. us-central1", text: $location)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
-                    } footer: {
                         Text("Vertex uses your server’s own Google Cloud credentials, so there’s no key to paste.")
-                    }
+                            .font(.footnote).foregroundStyle(.secondary)
                 } else {
-                    Section {
                         AssistantField("API key") {
-                            SecureField("API key", text: $apiKey)
+                            AssistantSecureField("API key", text: $apiKey)
                                 .textContentType(.password)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
-                    } footer: {
                         Text("Stored encrypted on your server and never shown again.")
-                    }
+                            .font(.footnote).foregroundStyle(.secondary)
                 }
                 if let testError {
-                    Section {
                         Label("Connected, but the test failed: \(testError)", systemImage: "exclamationmark.triangle")
                             .foregroundStyle(AssistantTheme.warning(for: colorScheme))
-                    } footer: {
                         Text("Open this provider from the providers list to test it again or check its models.")
-                    }
+                            .font(.footnote).foregroundStyle(.secondary)
                 }
                 if submissionFailed {
-                    Section { AssistantInlineFailure(message: "Couldn’t connect this provider. Your entries are kept; try again.") }
+                    AssistantInlineFailure(message: "Couldn’t connect this provider. Your entries are kept; try again.")
                 }
+              }
+              .disabled(isSaving || savedProviderID != nil)
+              Button(savedProviderID != nil ? "Done" : isSaving ? "Connecting…" : "Connect provider") {
+                  if savedProviderID != nil { dismiss() } else { connect() }
+              }
+              .buttonStyle(AssistantActionButtonStyle(kind: .primary, fillsWidth: true))
+              .disabled(isSaving || (savedProviderID == nil && kind == "openai_compatible" && (gatewayID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)))
             }
-            .disabled(isSaving || savedProviderID != nil)
-            .listRowBackground(AssistantTheme.raised(for: colorScheme))
         }
-        .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .navigationTitle("Connect a provider")
         .assistantSubmenuChrome()
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button(savedProviderID != nil ? "Done" : isSaving ? "Connecting…" : "Connect") {
-                    if savedProviderID != nil { dismiss() } else { connect() }
-                }
-                .disabled(isSaving || (savedProviderID == nil && kind == "openai_compatible" && (gatewayID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)))
-            }
-        }
     }
 
     private func connect() {

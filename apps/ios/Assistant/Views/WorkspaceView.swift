@@ -441,7 +441,7 @@ struct WorkspaceView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                header
+                workspaceIntroduction
 
                 if fileImportStage == "reading" {
                     ProgressView("Checking and reading file…")
@@ -511,19 +511,22 @@ struct WorkspaceView: View {
                             showingBackstoryImporter = true
                         }
                     } label: {
-                        Label("Document actions", systemImage: "ellipsis.circle")
+                        AssistantToolbarMenuLabel(title: "Document actions")
                     }
                     .disabled(actionsUnavailable)
                 } else if area == .skills {
                     Button("Add skill", systemImage: "plus") { showingSkillCreator = true }
+                        .buttonStyle(AssistantToolbarButtonStyle())
                         .disabled(actionsUnavailable)
                 } else if area == .costs {
                     Button("Edit limits", systemImage: "slider.horizontal.3") {
                         showingCostEditor = true
                     }
+                    .buttonStyle(AssistantToolbarButtonStyle())
                     .disabled(model.workspace == nil || actionsUnavailable)
                 }
             }
+            .sharedBackgroundVisibility(.hidden)
         }
         .fileImporter(
             isPresented: $showingDocumentImporter,
@@ -593,7 +596,50 @@ struct WorkspaceView: View {
             .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, area == .skills ? 16 : 0)
+    }
+
+    private var workspaceIntroduction: some View {
+      Group {
+        if area == .improvements {
+            AssistantGroupedSection(padded: false) {
+                header.padding(24)
+                AssistantDivider()
+                Button {
+                    issueReported = false
+                    showingIssueReporter = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Label("Report an issue", systemImage: "plus.bubble")
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).accessibilityHidden(true)
+                    }
+                }
+                .buttonStyle(AssistantActionButtonStyle(kind: .secondary, fillsWidth: true))
+                .disabled(actionsUnavailable)
+                .padding(24)
+            }
+        } else {
+        AssistantGroupedSection {
+            header
+            if area == .documents, let documents = model.overview?.documents,
+               let summary = documentCountSummary(documents) {
+                AssistantFlowLayout(spacing: 10) {
+                    ForEach(summary, id: \.self) { item in
+                        Text(item).font(.caption.weight(.medium))
+                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(summary.joined(separator: ", "))
+            }
+            if area == .skills, model.workspace?.isSectionAvailable("skills") != false,
+               let skills = model.workspace?.skills, !skills.isEmpty {
+                skillLibrarySummary(skills, activeCount: skills.filter { !$0.deprecated }.count)
+            }
+        }
+        }
+      }
     }
 
     private var isLandscape: Bool { verticalSizeClass == .compact }
@@ -722,17 +768,14 @@ struct WorkspaceView: View {
             if chats.current.isEmpty {
                 emptyState("No conversations yet", symbol: "bubble.left")
             } else {
-                ForEach(chats.current) { chat in
+              AssistantGroupedSection(title: "Recent conversations", padded: false) {
+                ForEach(Array(chats.current.enumerated()), id: \.element.id) { index, chat in
+                    if index > 0 { AssistantDivider() }
                     HStack(spacing: 12) {
                         Button {
                             openChat(chat)
                         } label: {
                             HStack(spacing: 12) {
-                                AssistantGlyph(
-                                    systemName: chat.isPrimary ? "bubble.left.fill" : "bubble.left",
-                                    tint: AssistantTheme.accent(for: colorScheme),
-                                    sunkenBackground: true
-                                )
                                 chatIdentity(chat)
                             }
                         }
@@ -753,8 +796,11 @@ struct WorkspaceView: View {
                             .disabled(actionsUnavailable)
                         }
                     }
-                    .assistantCard(in: colorScheme)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 16)
+                    .frame(minHeight: 56)
                 }
+              }
             }
             loadMoreButton(section: .chats, pagination: model.workspace?.sectionPagination?.chats?.current)
 
@@ -811,24 +857,13 @@ struct WorkspaceView: View {
         VStack(alignment: .leading, spacing: 16) {
             if let documents = model.overview?.documents {
                 let listPresentation = DocumentListPresentation(documents)
-                if let summary = documentCountSummary(documents) {
-                    AssistantFlowLayout(spacing: 10) {
-                        ForEach(summary, id: \.self) { item in
-                            Text(item)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel(summary.joined(separator: ", "))
-                }
-
-                countedSectionHeading("Filed documents", count: listPresentation.loadedCount.map { "\($0) loaded" })
                 switch listPresentation {
                 case .loaded:
-                    ForEach(documents.documents) { document in
-                        documentCard(document)
+                    AssistantGroupedSection(title: "Your documents", padded: false) {
+                        ForEach(Array(documents.documents.enumerated()), id: \.element.id) { index, document in
+                            if index > 0 { AssistantDivider() }
+                            documentCard(document)
+                        }
                     }
                 case .confirmedEmpty:
                     documentEmptyState
@@ -900,15 +935,14 @@ struct WorkspaceView: View {
             if skills.isEmpty {
                 skillEmptyState
             } else {
-                skillLibrarySummary(skills, activeCount: active.count)
-
-                skillSectionHeading("Ready to use", count: active.count)
-                    .padding(.horizontal, 16)
                 if active.isEmpty {
                     compactSkillEmptyState
                 } else {
-                    ForEach(active) { skill in
-                        skillCard(skill)
+                    AssistantGroupedSection(title: "Your procedures", padded: false) {
+                        ForEach(Array(active.enumerated()), id: \.element.id) { index, skill in
+                            if index > 0 { AssistantDivider() }
+                            skillCard(skill)
+                        }
                     }
                 }
 
@@ -933,9 +967,9 @@ struct WorkspaceView: View {
                     ("Available", capabilities.count, "square.grid.2x2", .secondary),
                 ])
 
-                sectionHeading("Optional capabilities", count: capabilities.count)
-
-                ForEach(capabilities) { capability in
+                AssistantGroupedSection(title: "Available services", padded: false) {
+                ForEach(Array(capabilities.enumerated()), id: \.element.id) { index, capability in
+                    if index > 0 { AssistantDivider() }
                     let tint: Color = if !capability.enabled {
                         .secondary
                     } else if capability.ready {
@@ -981,9 +1015,10 @@ struct WorkspaceView: View {
                             }
                         }
                     }
-                    .assistantCard(in: colorScheme)
+                    .padding(24)
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel("\(capability.title), \(capability.statusTitle). \(capability.summary)")
+                }
                 }
             }
         } else {
@@ -1003,83 +1038,76 @@ struct WorkspaceView: View {
             if model.workspace?.isSectionAvailable("billing") == false {
                 WorkspaceAvailabilityNotice(title: "Provider billing")
             } else if let billing = costs.billing {
-                sectionHeading("Provider billing")
+                AssistantGroupedSection {
+                    Text("Provider billing").assistantTextStyle(.title).accessibilityAddTraits(.isHeader)
+                }
                 ForEach(billing) { report in
                     providerBillingCard(report)
                 }
             }
             EstimatedCostOverviewCard()
-            sectionHeading("Assistant usage ledger")
-            Text("Includes estimates used for spending limits. These limits do not cap your cloud bill. Ledger costs overlap provider billing and are not added to it.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+            AssistantGroupedSection(title: "Assistant usage ledger") {
+                Text("Includes estimates used for spending limits. These limits do not cap your cloud bill. Ledger costs overlap provider billing and are not added to it.")
+                    .assistantTextStyle(.supporting)
+                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let evidence = costs.byEvidence {
                 SpendingBreakdownCard(title: "Cost evidence this month", rows: evidence.map { ($0.label, Optional($0.usd), $0.count) })
             }
-            if usesAccessibilityLayout {
-                VStack(spacing: 10) {
-                    costMetric("Today", spent: costs.dailySpentUsd, limit: costs.dailyLimitUsd)
-                    costMetric("This month", spent: costs.monthlySpentUsd, limit: costs.monthlyLimitUsd)
-                }
-            } else {
-                HStack(spacing: 10) {
-                    costMetric("Today", spent: costs.dailySpentUsd, limit: costs.dailyLimitUsd)
-                    costMetric("This month", spent: costs.monthlySpentUsd, limit: costs.monthlyLimitUsd)
-                }
-            }
-
-            if costs.parkedTasks > 0 {
-                Label(
-                    "\(costs.parkedTasks) \(costs.parkedTasks == 1 ? "task is" : "tasks are") paused at a spending limit.",
-                    systemImage: "pause.circle"
-                )
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(AssistantTheme.warningInk(for: colorScheme))
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AssistantTheme.warningSurface(for: colorScheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            }
-
-            if costs.heldUsd > 0 {
-                Label("\(currency(costs.heldUsd)) in unresolved estimates", systemImage: "clock.arrow.circlepath")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Text("Budget holds are reservation estimates, not confirmed provider charges.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            if let unknown = costs.unknownAttempts, unknown.count > 0 || !unknown.countComplete {
-                VStack(alignment: .leading, spacing: 4) {
-                    if !unknown.countComplete && unknown.count == 0 {
-                        Text("Unknown outcome coverage unavailable.")
-                            .font(.subheadline.weight(.medium))
-                    } else {
-                        Text("Outstanding unknown outcomes: \(unknown.countComplete ? "\(unknown.count)" : "at least \(unknown.count)")")
-                            .font(.subheadline.weight(.medium))
-                        if unknown.estimateComplete, let amount = unknown.estimatedUsd, let value = Double(amount) {
-                            Text("Retained reservation estimate \(currency(value)). Estimate only, not confirmed spend. Do not add this estimate to spend totals.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Text("Retained reservation estimate unavailable. Do not add an unknown estimate to spend totals.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
+            AssistantGroupedSection(title: "Budget status") {
+                costMetric("Today", spent: costs.dailySpentUsd, held: costs.heldUsd, limit: costs.dailyLimitUsd)
+                AssistantDivider()
+                costMetric("This month", spent: costs.monthlySpentUsd, held: costs.heldUsd, limit: costs.monthlyLimitUsd)
+                Text("Held amounts are reservation estimates, not confirmed provider charges. Exposure excludes the estimate for any new request.")
+                    .assistantTextStyle(.supporting)
+                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                if costs.parkedTasks > 0 {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("\(costs.parkedTasks) \(costs.parkedTasks == 1 ? "task waiting" : "tasks waiting") for budget", systemImage: "pause.circle")
+                            .assistantTextStyle(.body)
+                            .foregroundStyle(AssistantTheme.warningInk(for: colorScheme))
+                        Text("This summary does not identify which limit affected each task.")
+                            .assistantTextStyle(.supporting)
+                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-            } else if costs.unknownAttempts == nil {
-                Text("Unknown outcome coverage unavailable.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                if let unknown = costs.unknownAttempts, unknown.count > 0 || !unknown.countComplete {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if !unknown.countComplete && unknown.count == 0 {
+                            Text("Unknown outcome coverage unavailable.")
+                                .font(.subheadline.weight(.medium))
+                        } else {
+                            Text("Outstanding unknown outcomes: \(unknown.countComplete ? "\(unknown.count)" : "at least \(unknown.count)")")
+                                .font(.subheadline.weight(.medium))
+                            if unknown.estimateComplete, let amount = unknown.estimatedUsd, let value = Double(amount) {
+                                Text("Retained reservation estimate \(currency(value)). Estimate only, not confirmed spend. Do not add this estimate to spend totals.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("Retained reservation estimate unavailable. Do not add an unknown estimate to spend totals.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } else if costs.unknownAttempts == nil {
+                    Text("Unknown outcome coverage unavailable.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
 
-            sectionHeading("Usage this month")
+            AssistantGroupedSection(title: "Usage this month") {
+                Button("Edit assistant limits", systemImage: "slider.horizontal.3") {
+                    showingCostEditor = true
+                }
+                .buttonStyle(AssistantActionButtonStyle(kind: .secondary, fillsWidth: true))
+            }
             SpendingBreakdownCard(title: "By source", rows: costs.bySource.map { ($0.source, $0.usd, $0.count) })
             SpendingBreakdownCard(title: "By model", rows: costs.byModel.map { ($0.model, $0.usd, $0.count) })
-            Button("Edit assistant limits", systemImage: "slider.horizontal.3") {
-                showingCostEditor = true
-            }
-            .buttonStyle(AssistantActionButtonStyle(kind: .secondary))
         }
     }
 
@@ -1099,18 +1127,19 @@ struct WorkspaceView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let statusSummary = coverage.statusSummary {
-                if usesAccessibilityLayout {
-                    Text(statusSummary)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(AssistantTheme.warningInk(for: colorScheme))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    Label(statusSummary, systemImage: "exclamationmark.triangle")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(AssistantTheme.warningInk(for: colorScheme))
-                        .fixedSize(horizontal: false, vertical: true)
+                Group {
+                    if usesAccessibilityLayout {
+                        Text(statusSummary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        Label(statusSummary, systemImage: "exclamationmark.triangle")
+                    }
                 }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(AssistantTheme.warningInk(for: colorScheme))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .assistantPanel(in: colorScheme)
             }
             DisclosureGroup("Coverage details") {
                 VStack(alignment: .leading, spacing: 12) {
@@ -1381,11 +1410,28 @@ struct WorkspaceView: View {
 
     private func anomalies(_ anomalies: [WorkspaceAnomaly]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            sectionHeading("Needs a closer look", count: anomalies.count)
             if anomalies.isEmpty {
-                emptyState("Nothing unusual", symbol: "checkmark.shield")
+                AssistantGroupedSection {
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: "tray")
+                            .font(.system(size: 20))
+                            .frame(width: 24, height: 24)
+                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("No anomalies to show")
+                                .assistantTextStyle(.title)
+                            Text("The returned list contains no unusual approval-policy activity.")
+                                .assistantTextStyle(.supporting)
+                                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
             } else {
-                ForEach(anomalies) { anomaly in
+                AssistantGroupedSection(title: "Needs review", padded: false) {
+                ForEach(Array(anomalies.enumerated()), id: \.element.id) { index, anomaly in
+                    if index > 0 { AssistantDivider() }
                     VStack(alignment: .leading, spacing: 10) {
                         if usesAccessibilityLayout {
                             VStack(alignment: .leading, spacing: 4) {
@@ -1439,7 +1485,8 @@ struct WorkspaceView: View {
                         }
                         .disabled(actionsUnavailable)
                     }
-                    .assistantCard(in: colorScheme)
+                    .padding(24)
+                }
                 }
             }
             loadMoreButton(section: .anomalies, pagination: model.workspace?.sectionPagination?.anomalies)
@@ -1451,19 +1498,6 @@ struct WorkspaceView: View {
         let advisory = improvements.filter { !$0.applyable }
 
         return VStack(alignment: .leading, spacing: 16) {
-            Button {
-                issueReported = false
-                showingIssueReporter = true
-            } label: {
-                HStack(spacing: 10) {
-                    Label("Report an issue", systemImage: "plus.bubble")
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).accessibilityHidden(true)
-                }
-            }
-            .buttonStyle(AssistantActionButtonStyle(kind: .secondary, fillsWidth: true))
-            .disabled(actionsUnavailable)
-
             if let receipt = improvementReceipt {
                 VStack(alignment: .leading, spacing: 6) {
                     Label(receipt.receiptTitle, systemImage: "checkmark.circle")
@@ -1495,16 +1529,20 @@ struct WorkspaceView: View {
                 improvementReviewSummary(improvements, applyableCount: directlyApplyable.count)
 
                 if !directlyApplyable.isEmpty {
-                    sectionHeading("Model routing proposals", count: directlyApplyable.count)
-                    ForEach(directlyApplyable) { improvement in
-                        improvementCard(improvement)
+                    AssistantGroupedSection(title: "Model routing proposals", padded: false) {
+                        ForEach(Array(directlyApplyable.enumerated()), id: \.element.id) { index, improvement in
+                            if index > 0 { AssistantDivider() }
+                            improvementCard(improvement)
+                        }
                     }
                 }
 
                 if !advisory.isEmpty {
-                    sectionHeading("For your review", count: advisory.count)
-                    ForEach(advisory) { improvement in
-                        improvementCard(improvement)
+                    AssistantGroupedSection(title: "For your review", padded: false) {
+                        ForEach(Array(advisory.enumerated()), id: \.element.id) { index, improvement in
+                            if index > 0 { AssistantDivider() }
+                            improvementCard(improvement)
+                        }
                     }
                 }
             }
@@ -1516,11 +1554,15 @@ struct WorkspaceView: View {
         let active = repairs.issues.filter { !RepairPresentation(status: $0.status).isClosed }
         let closed = repairs.issues.filter { RepairPresentation(status: $0.status).isClosed }
         return VStack(alignment: .leading, spacing: 12) {
-            sectionHeading("Code fixes", count: active.count)
-            Text(repairs.enabled && repairs.configured
-                 ? "Investigation is on. Up to \(repairs.dailyLimit) coding attempts per day. Review changes before merging, then confirm the original problem is fixed."
-                 : "Automatic coding is not configured yet. Reports are saved for review.")
-                .font(.subheadline).foregroundStyle(.secondary)
+            AssistantGroupedSection(title: "Code fixes") {
+                Text("\(active.count) active")
+                    .assistantTextStyle(.supporting).fontWeight(.semibold)
+                Text(repairs.enabled && repairs.configured
+                     ? "Investigation is on. Up to \(repairs.dailyLimit) coding attempts per day. Review changes before merging, then confirm the original problem is fixed."
+                     : "Automatic coding is not configured yet. Reports are saved for review.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if active.isEmpty {
                 AssistantEmptyState("No active code fixes", systemImage: "wrench.and.screwdriver",
                     description: "Report a problem above, or request a code fix from a proposal.")
@@ -1555,16 +1597,30 @@ struct WorkspaceView: View {
         let primaryRetry = issue.status == "failed" && !issue.hasRecordedPullRequestArtifact
         let secondaryRetry = canRetry && !primaryRetry
         let waitingForRefresh = repairAcknowledgedRevisions[issue.id] == issue.actionRevision
-        return VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(presentation.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        return AssistantGroupedSection(padded: false) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(presentation.title)
+                        .assistantTextStyle(.supporting).fontWeight(.semibold)
+                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                         .fixedSize(horizontal: false, vertical: true)
+                    Text(issue.title).assistantTextStyle(.title)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if canRequestManualRun || secondaryRetry || presentation.canDismiss {
+                    repairActionsMenu(issue, canRequestManualRun: canRequestManualRun,
+                                      secondaryRetry: secondaryRetry, canDismiss: presentation.canDismiss,
+                                      waitingForRefresh: waitingForRefresh)
+                }
+            }
+            .padding(24)
+            AssistantDivider(strong: true)
+            VStack(alignment: .leading, spacing: 10) {
                     if workspaceActionInFlight == issue.id {
                         ProgressView("Updating report").font(.caption)
                     }
-                    Text(issue.title).font(.headline)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
                     let summary = repairSummary(issue, fallback: presentation.detail)
                     Text(summary.message).font(.subheadline).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1592,6 +1648,13 @@ struct WorkspaceView: View {
                         Text("Request saved. Refresh to see the report’s current state.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            AssistantDivider()
+            VStack(alignment: .leading, spacing: 8) {
+                AssistantFlowLayout(spacing: 8) {
                     if let url = recordedPullRequest {
                         Link(primaryPullRequestReview ? "Review recorded pull request" : "Open recorded pull request", destination: url)
                             .font(.subheadline.weight(.semibold))
@@ -1599,6 +1662,7 @@ struct WorkspaceView: View {
                     }
                     if let link = issue.runUrl, let url = URL(string: link), url.scheme == "https", url.host == "github.com" {
                         Link("View coding run", destination: url).font(.subheadline)
+                            .frame(minHeight: 44)
                     }
                     if primaryRetry && canRetry {
                         Button("Retry within daily allowance", systemImage: "arrow.clockwise") {
@@ -1614,35 +1678,12 @@ struct WorkspaceView: View {
                         }
                         .disabled(actionsUnavailable || waitingForRefresh)
                     }
-                    if canRequestManualRun || secondaryRetry || presentation.canDismiss {
-                        Menu {
-                            if secondaryRetry {
-                                Button("Retry within daily allowance", systemImage: "arrow.clockwise") {
-                                    updateRepair(issue, action: "retry")
-                                }
-                            }
-                            if canRequestManualRun {
-                                Button("Start extra attempt…", systemImage: "play") {
-                                    repairConfirmation = PendingRepairConfirmation(issue: issue, action: "run_now")
-                                }
-                            }
-                            if presentation.canDismiss {
-                                Button("Dismiss report", systemImage: "xmark", role: .destructive) {
-                                    repairConfirmation = PendingRepairConfirmation(issue: issue, action: "dismiss")
-                                }
-                            }
-                        } label: {
-                            AssistantActionMenuLabel(isUpdating: workspaceActionInFlight == issue.id)
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("More code-fix actions")
-                        .accessibilityHint("Opens alternate actions for this report")
-                        .disabled(actionsUnavailable || waitingForRefresh)
-                    }
-                    repairEvidence(issue)
+
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .assistantCard(in: colorScheme)
+                repairEvidence(issue)
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .confirmationDialog(
             repairConfirmation?.action == "run_now" ? "Start an extra coding attempt?" : "Dismiss this report?",
@@ -1666,6 +1707,35 @@ struct WorkspaceView: View {
                 ? "This starts one attempt beyond the automatic daily allowance. Provider usage may be billed."
                 : "This removes the report from the active queue. Its recorded history remains available.")
         }
+    }
+
+    private func repairActionsMenu(
+        _ issue: WorkspaceRepairIssue, canRequestManualRun: Bool, secondaryRetry: Bool,
+        canDismiss: Bool, waitingForRefresh: Bool
+    ) -> some View {
+        Menu {
+            if secondaryRetry {
+                Button("Retry within daily allowance", systemImage: "arrow.clockwise") {
+                    updateRepair(issue, action: "retry")
+                }
+            }
+            if canRequestManualRun {
+                Button("Start extra attempt…", systemImage: "play") {
+                    repairConfirmation = PendingRepairConfirmation(issue: issue, action: "run_now")
+                }
+            }
+            if canDismiss {
+                Button("Dismiss report", systemImage: "xmark", role: .destructive) {
+                    repairConfirmation = PendingRepairConfirmation(issue: issue, action: "dismiss")
+                }
+            }
+        } label: {
+            AssistantActionMenuLabel(isUpdating: workspaceActionInFlight == issue.id)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("More code-fix actions")
+        .accessibilityHint("Opens alternate actions for this report")
+        .disabled(actionsUnavailable || waitingForRefresh)
     }
 
     private func repairSummary(_ issue: WorkspaceRepairIssue, fallback: String) -> (message: String, nextStep: String) {
@@ -1733,6 +1803,7 @@ struct WorkspaceView: View {
                 .padding(.top, 8)
             }
             .font(.subheadline)
+            .disclosureGroupStyle(AssistantEvidenceDisclosureStyle())
     }
 
     private func updateRepair(_ issue: WorkspaceRepairIssue, action: String) {
@@ -1852,7 +1923,7 @@ struct WorkspaceView: View {
             Divider()
             improvementActions(improvement)
         }
-        .assistantCard(in: colorScheme)
+        .padding(24)
     }
 
     private func improvementCardHeader(_ improvement: WorkspaceImprovement) -> some View {
@@ -2036,73 +2107,79 @@ struct WorkspaceView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .assistantCard(in: colorScheme)
+        .padding(24)
 #if DEBUG
         .overlay { documentLayoutProbe("card:document:\(document.id)") }
 #endif
     }
 
     private func backstoryImports(_ imports: WorkspaceImports) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
+        AssistantGroupedSection(padded: false) {
             backstoryImportHeader(imports)
-            if let importSourceConfirmationFeedback {
-                Text(importSourceConfirmationFeedback)
-                    .font(.subheadline)
-                    .foregroundStyle(AssistantTheme.warning(for: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("assistant.imports.confirmation-feedback")
-            }
-            if imports.filesAvailability?.isAvailable == false {
-                WorkspaceAvailabilityNotice(title: "Workspace files")
-            }
-            ForEach(imports.filesAvailability?.isAvailable == false ? [] : imports.unstartedFiles) { file in
-                Group {
-                    if usesAccessibilityLayout {
-                        unstartedImportFileRow(file, vertical: true)
-                    } else {
-                        ViewThatFits(in: .horizontal) {
-                            unstartedImportFileRow(file, vertical: false)
+                .padding(24)
+            AssistantDivider(strong: true)
+            VStack(alignment: .leading, spacing: 16) {
+                if let importSourceConfirmationFeedback {
+                    Text(importSourceConfirmationFeedback)
+                        .font(.subheadline)
+                        .foregroundStyle(AssistantTheme.warning(for: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("assistant.imports.confirmation-feedback")
+                }
+                if imports.filesAvailability?.isAvailable == false {
+                    WorkspaceAvailabilityNotice(title: "Workspace files")
+                }
+                ForEach(imports.filesAvailability?.isAvailable == false ? [] : imports.unstartedFiles) { file in
+                    Group {
+                        if usesAccessibilityLayout {
                             unstartedImportFileRow(file, vertical: true)
+                        } else {
+                            ViewThatFits(in: .horizontal) {
+                                unstartedImportFileRow(file, vertical: false)
+                                unstartedImportFileRow(file, vertical: true)
+                            }
                         }
                     }
                 }
-            }
-            if let pagination = model.workspace?.sectionPagination?.importFiles {
-                loadMoreButton(section: .importFiles, pagination: pagination)
-            }
-            if imports.sourceAvailability?.isAvailable == false {
-                WorkspaceAvailabilityNotice(title: "Import history")
-            }
-            ForEach(imports.sources) { source in
-                VStack(alignment: .leading, spacing: 8) {
-                    importSourceHeader(source)
-                    Text(importSourceProgressLabel(source))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if source.quarantinedNow > 0 {
-                        Text("\(source.quarantinedNow) memories are waiting for review.")
-                            .font(.caption)
-                            .foregroundStyle(AssistantTheme.warning(for: colorScheme))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let error = source.error, !error.isEmpty {
-                        Text(error)
-                            .font(.caption)
-                            .foregroundStyle(AssistantTheme.errorInk(for: colorScheme))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    importActions(source)
+                if let pagination = model.workspace?.sectionPagination?.importFiles {
+                    loadMoreButton(section: .importFiles, pagination: pagination)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .assistantCard(in: colorScheme)
-#if DEBUG
-                .overlay { documentLayoutProbe("card:import:\(source.workspacePath)") }
-#endif
+                if imports.sourceAvailability?.isAvailable == false {
+                    WorkspaceAvailabilityNotice(title: "Import history")
+                }
+                ForEach(Array(imports.sources.enumerated()), id: \.element.id) { index, source in
+                    if index > 0 { AssistantDivider() }
+                    VStack(alignment: .leading, spacing: 8) {
+                        importSourceHeader(source)
+                        Text(importSourceProgressLabel(source))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if source.quarantinedNow > 0 {
+                            Text("\(source.quarantinedNow) memories are waiting for review.")
+                                .font(.caption)
+                                .foregroundStyle(AssistantTheme.warning(for: colorScheme))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if let error = source.error, !error.isEmpty {
+                            Text(error)
+                                .font(.caption)
+                                .foregroundStyle(AssistantTheme.errorInk(for: colorScheme))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        importActions(source)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+    #if DEBUG
+                    .overlay { documentLayoutProbe("card:import:\(source.workspacePath)") }
+    #endif
+                }
+                if let pagination = model.workspace?.sectionPagination?.importSources {
+                    loadMoreButton(section: .importSources, pagination: pagination)
+                }
             }
-            if let pagination = model.workspace?.sectionPagination?.importSources {
-                loadMoreButton(section: .importSources, pagination: pagination)
-            }
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .confirmationDialog(
             importSourceActionSelection.pending?.confirmationTitle ?? "Confirm import action",
@@ -2385,7 +2462,6 @@ struct WorkspaceView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .assistantCard(in: colorScheme)
 #if DEBUG
         .overlay { documentLayoutProbe("card:import-file:\(file.name)") }
 #endif
@@ -2506,28 +2582,32 @@ struct WorkspaceView: View {
         }
     }
 
-    private func costMetric(_ title: String, spent: Double, limit: Double?) -> some View {
+    private func costMetric(_ title: String, spent: Double, held: Double, limit: Double?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            Text(currency(spent)).font(.title3.monospacedDigit().weight(.semibold))
-            Text(limit.map { "of \(currency($0))" } ?? "No cap")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if let limit, limit > 0 {
-                GeometryReader { geometry in
-                    Capsule()
-                        .fill(AssistantTheme.sunken(for: colorScheme))
-                        .overlay(alignment: .leading) {
-                            Capsule()
-                                .fill(spent >= limit ? Color.red : AssistantTheme.accent(for: colorScheme))
-                                .frame(width: geometry.size.width * min(max(spent / limit, 0), 1))
-                        }
+            Text(title).assistantTextStyle(.title)
+            Text("Spent: \(currency(spent))")
+                .assistantTextStyle(.body)
+            Text("Reservation estimates held: \(currency(held))")
+                .assistantTextStyle(.supporting)
+                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+            if spent.isFinite && held.isFinite && (spent + held).isFinite {
+                Text(limit.map { "Estimated exposure: \(currency(spent + held)) of \(currency($0)) limit" }
+                     ?? "Estimated exposure: \(currency(spent + held)) · No cap")
+                    .assistantTextStyle(.supporting)
+                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                if let limit, limit.isFinite, spent + held >= limit {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "clock.badge.exclamationmark").frame(width: 24, height: 24)
+                        Text(spent >= limit ? "Spent amount has reached this cap." : "At this cap including reservation estimates.")
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .assistantTextStyle(.supporting).fontWeight(.semibold)
+                    .foregroundStyle(AssistantTheme.warningInk(for: colorScheme))
                 }
-                .frame(height: 6)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .assistantCard(in: colorScheme)
     }
 
     private func inlineMarkdown(_ source: String) -> AttributedString {
@@ -2676,8 +2756,6 @@ struct WorkspaceView: View {
             .foregroundStyle(.secondary)
             .padding(.top, 2)
         }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 16)
     }
 
     @ViewBuilder
@@ -2757,15 +2835,15 @@ struct WorkspaceView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .disclosureGroupStyle(AssistantEvidenceDisclosureStyle())
+            .disclosureGroupStyle(SkillEvidenceDisclosureStyle())
         }
-        .assistantCard(in: colorScheme, strokeTint: AssistantTheme.inkMuted(for: colorScheme).opacity(0.3))
+        .padding(24)
     }
 
     private func skillIdentity(_ skill: WorkspaceSkill) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(skill.name)
-                .font(.headline)
+                .assistantTextStyle(.title)
                 .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
             Label(
@@ -3181,7 +3259,7 @@ struct SpendingBreakdownCard: View {
                 }
             }
             if rows.isEmpty {
-                Text("No spending recorded this month.").font(.subheadline).foregroundStyle(.secondary)
+                Text("No breakdown entries are available.").font(.subheadline).foregroundStyle(.secondary)
             } else {
                 ForEach(breakdown.entries.prefix(5)) { entry in
                     spendingRow(entry, fraction: breakdown.fraction(for: entry))
@@ -3246,6 +3324,39 @@ struct SpendingBreakdownCard: View {
     }
 }
 
+private struct SkillEvidenceDisclosureStyle: DisclosureGroupStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(AssistantMotion.response(reduceMotion: reduceMotion)) {
+                    configuration.isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    configuration.label.fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0))
+                        .frame(width: 44, height: 44)
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
+            if configuration.isExpanded {
+                configuration.content.padding(.top, 8).transition(.opacity)
+            }
+        }
+    }
+}
+
 private struct SkillEditor: View {
     let skill: WorkspaceSkill?
 
@@ -3268,62 +3379,54 @@ private struct SkillEditor: View {
     }
 
     var body: some View {
-        AssistantForm {
-            Section {
-                TextField("e.g. Prepare a project brief", text: $name)
+        AssistantEditor {
+          AssistantGroupedSection(title: skill == nil ? "New skill" : "Edit skill") {
+            VStack(alignment: .leading, spacing: 24) {
+            AssistantField("Name") {
+                AssistantTextField("e.g. Prepare a project brief", text: $name)
                     .textInputAutocapitalization(.words)
                     .submitLabel(.next)
                     .focused($focusedField, equals: .name)
                     .onSubmit { focusedField = .preconditions }
-            } header: {
-                Label("Name", systemImage: "tag")
-            } footer: {
-                Text("Use a short name that describes the repeatable outcome.")
             }
+            Text("Use a short name that describes the repeatable outcome.").font(.footnote).foregroundStyle(.secondary)
 
-            Section {
-                TextField(
+            AssistantField("Use when") {
+                AssistantTextField(
                     "Describe the situation that should trigger this procedure.",
                     text: $preconditions,
                     axis: .vertical
                 )
                 .lineLimit(3...7)
                 .focused($focusedField, equals: .preconditions)
-            } header: {
-                Label("Use when", systemImage: "scope")
-            } footer: {
-                Text("Optional. This helps the assistant choose the skill at the right moment.")
             }
+            Text("Optional. This helps the assistant choose the skill at the right moment.").font(.footnote).foregroundStyle(.secondary)
 
-            Section {
-                TextField(
+            AssistantField("Procedure") {
+                AssistantTextField(
                     "Write the procedure in the order it should be followed.",
                     text: $steps,
                     axis: .vertical
                 )
                 .lineLimit(5...12)
                 .focused($focusedField, equals: .steps)
-            } header: {
-                Label("Procedure", systemImage: "list.bullet.rectangle")
-            } footer: {
-                Text("Required. Keep decisions and checkpoints explicit.")
             }
+            Text("Required. Keep decisions and checkpoints explicit.").font(.footnote).foregroundStyle(.secondary)
 
-            Section {
-                TextField(
+            AssistantField("Watch for") {
+                AssistantTextField(
                     "Add failure modes, exceptions, or checks worth remembering.",
                     text: $gotchas,
                     axis: .vertical
                 )
                 .lineLimit(3...8)
                 .focused($focusedField, equals: .gotchas)
-            } header: {
-                Label("Watch for", systemImage: "exclamationmark.triangle")
-            } footer: {
-                Text("Optional. Name the edge cases that make this procedure safer.")
             }
+            Text("Optional. Name the edge cases that make this procedure safer.").font(.footnote).foregroundStyle(.secondary)
+            }
+          }
             if saveFailed {
-                Section { AssistantInlineFailure(message: "Couldn’t save this skill. Your entries are kept; try again.") }
+                AssistantInlineFailure(message: "Couldn’t save this skill. Your entries are kept; try again.")
             }
         }
         .disabled(isSaving)
@@ -3333,8 +3436,9 @@ private struct SkillEditor: View {
         .interactiveDismissDisabled(isSaving)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }.disabled(isSaving)
-            }
+                Button { dismiss() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Cancel").disabled(isSaving)
+            }.sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .confirmationAction) {
                 Button { save() } label: {
                     if isSaving {
@@ -3342,15 +3446,16 @@ private struct SkillEditor: View {
                             .controlSize(.small)
                             .accessibilityLabel("Saving skill")
                     } else {
-                        Text(skill == nil ? "Add" : "Save")
+                        Image(systemName: "checkmark")
                     }
                 }
+                    .buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel(isSaving ? "Saving skill" : (skill == nil ? "Add" : "Save"))
                     .disabled(
                         isSaving
                             || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             || steps.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     )
-            }
+            }.sharedBackgroundVisibility(.hidden)
         }
     }
 
@@ -3398,27 +3503,27 @@ private struct CostLimitsEditor: View {
     }
 
     var body: some View {
-        AssistantForm {
-            Section {
+        AssistantEditor {
+            AssistantGroupedSection(title: "Assistant limits") {
+              VStack(alignment: .leading, spacing: 24) {
                 AssistantField("Default task limit (USD)") {
-                    TextField("Default task limit", text: $taskDefault)
+                    AssistantTextField("Default task limit", text: $taskDefault)
                         .keyboardType(.decimalPad)
                 }
                 AssistantField("Daily limit (USD)") {
-                    TextField("Daily limit", text: $daily)
+                    AssistantTextField("Daily limit", text: $daily)
                         .keyboardType(.decimalPad)
                 }
                 AssistantField("Monthly limit (USD)") {
-                    TextField("Monthly limit", text: $monthly)
+                    AssistantTextField("Monthly limit", text: $monthly)
                         .keyboardType(.decimalPad)
                 }
-            } header: {
-                Text("Assistant limits in USD")
-            } footer: {
                 Text("These limits pause assistant work using its usage ledger. They do not cap Google Cloud billing or stop hosting and storage charges. Limits must be between $0.01 and $10,000. Blank fields keep their current value.")
+                    .font(.footnote).foregroundStyle(.secondary)
+              }
             }
             if saveFailed {
-                Section { AssistantInlineFailure(message: "Couldn’t save these limits. Check the amounts and try again; your entries are kept.") }
+                AssistantInlineFailure(message: "Couldn’t save these limits. Check the amounts and try again; your entries are kept.")
             }
         }
         .disabled(isSaving)
@@ -3427,12 +3532,14 @@ private struct CostLimitsEditor: View {
         .interactiveDismissDisabled(isSaving)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }.disabled(isSaving)
-            }
+                Button { dismiss() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Cancel").disabled(isSaving)
+            }.sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .confirmationAction) {
-                Button(isSaving ? "Saving…" : "Save") { save() }
+                Button { save() } label: { Image(systemName: "checkmark") }
+                    .buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel(isSaving ? "Saving" : "Save")
                     .disabled(isSaving)
-            }
+            }.sharedBackgroundVisibility(.hidden)
         }
     }
 
@@ -3478,34 +3585,30 @@ private struct IssueReportForm: View {
     }
 
     var body: some View {
-        AssistantForm {
-            Section {
-                TextField("Short title", text: $title)
+        AssistantEditor {
+          AssistantGroupedSection(title: "Report an issue") {
+            VStack(alignment: .leading, spacing: 24) {
+              AssistantField("Short title") {
+                AssistantTextField("Short title", text: $title)
                     .accessibilityIdentifier("issue-report-title")
+              }
                 Text("\(cleanTitle.count)/200 characters")
                     .font(.caption).foregroundStyle(.secondary)
-            } header: {
-                Text("Issue")
-            }
-            Section {
-                TextField("Describe the steps and what went wrong", text: $happened, axis: .vertical)
+              AssistantField("What happened") {
+                AssistantTextField("Describe the steps and what went wrong", text: $happened, axis: .vertical)
                     .lineLimit(4...8)
                     .accessibilityLabel("What happened")
                     .accessibilityIdentifier("issue-report-happened")
-            } header: {
-                Text("What happened?")
-            }
-            Section {
-                TextField("Describe what should have happened", text: $expected, axis: .vertical)
+              }
+              AssistantField("What you expected") {
+                AssistantTextField("Describe what should have happened", text: $expected, axis: .vertical)
                     .lineLimit(3...6)
                     .accessibilityLabel("What you expected")
                     .accessibilityIdentifier("issue-report-expected")
-            } header: {
-                Text("What did you expect?")
-            } footer: {
+              }
                 Text("Include steps we can reproduce. Avoid passwords, API keys, and private information. Details must fit within 3,000 characters.")
-            }
-            Section {
+                    .font(.footnote).foregroundStyle(.secondary)
+              AssistantField("Related activity") {
                 Picker("Related activity", selection: $sourceTaskId) {
                     Text("None selected").tag(String?.none)
                     ForEach(model.overview?.activity.items.filter {
@@ -3514,6 +3617,7 @@ private struct IssueReportForm: View {
                         Text(task.title ?? task.type).tag(Optional(task.id))
                     }
                 }
+                .labelsHidden()
                 .accessibilityIdentifier("issue-report-related-task")
 #if DEBUG
                 .onChange(of: sourceTaskId) { _, _ in
@@ -3525,10 +3629,9 @@ private struct IssueReportForm: View {
                     ))
                 }
 #endif
-            } footer: {
+              }
                 Text("Select the task that went wrong to include its diagnostic history. Personal content stays out of the coding brief.")
-            }
-            Section {
+                    .font(.footnote).foregroundStyle(.secondary)
                 Text("The assistant will investigate. If it finds a code defect, it can prepare a fix for you to review.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 if summary.count > 3000 {
@@ -3547,15 +3650,17 @@ private struct IssueReportForm: View {
                     }
                 }
                 .disabled(!canSubmit)
+                .buttonStyle(AssistantActionButtonStyle(kind: .primary, fillsWidth: true))
                 .accessibilityIdentifier("issue-report-submit")
             }
+          }
         }
         .disabled(submitting)
         .navigationTitle("Report an issue")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") {
+                Button {
 #if DEBUG
                     let attemptID = UUID()
                     QAInputDiagnostics.emit(QAInputRecord(form: .issueReport, event: .issueCancelEntered, attemptID: attemptID, formID: diagnosticFormID))
@@ -3566,8 +3671,9 @@ private struct IssueReportForm: View {
 #if DEBUG
                     QAInputDiagnostics.emit(QAInputRecord(form: .issueReport, event: .dismissReturned, attemptID: attemptID, formID: diagnosticFormID))
 #endif
-                }.disabled(submitting)
-            }
+                } label: { Image(systemName: "xmark") }
+                    .buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Cancel").disabled(submitting)
+            }.sharedBackgroundVisibility(.hidden)
         }
         .interactiveDismissDisabled(submitting)
 #if DEBUG

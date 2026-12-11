@@ -882,7 +882,7 @@ private struct GeneratedPlacesMap: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 24) {
             if !pins.isEmpty {
                 Map(initialPosition: .automatic, interactionModes: []) {
                     ForEach(pins) { pin in
@@ -902,12 +902,14 @@ private struct GeneratedPlacesMap: View {
                     // the fact's label ("Harpa") does, and the pin sits on it.
                     Label(GeneratedCardValue.coordinate(place.value) == nil ? place.value : place.label,
                           systemImage: "mappin.and.ellipse")
-                        .font(.callout.weight(.medium))
+                        .assistantTextStyle(.supporting)
                         .foregroundStyle(AssistantTheme.accent(for: colorScheme))
                         .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 }
                 .buttonStyle(.plain)
+                .padding(.top, 24)
+                .overlay(alignment: .top) { AssistantDivider().padding(.horizontal, -24) }
                 .accessibilityHint("Opens in Maps.")
             }
         }
@@ -1037,8 +1039,10 @@ enum GeneratedCardValue {
     }
 
     static func mapsURL(_ place: String) -> URL? {
-        var components = URLComponents(string: "https://maps.apple.com/")
-        components?.queryItems = [.init(name: "q", value: place)]
+        let address = place.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !address.isEmpty else { return nil }
+        var components = URLComponents(string: "https://maps.apple.com/search")
+        components?.queryItems = [.init(name: "query", value: address)]
         return components?.url
     }
 
@@ -1056,18 +1060,18 @@ enum GeneratedCardValue {
 /// for facts, a figure for anything read at a glance (a gate, a clock), and
 /// a display size for the one thing a block is about (an airport code).
 enum CardStyle {
-    static let blockSpacing: CGFloat = 20
+    static let blockSpacing: CGFloat = 24
     static let partSpacing: CGFloat = 12
     static let labelSpacing: CGFloat = 4
-    static let gutter: CGFloat = 12
-    static let panelPadding: CGFloat = 14
-    static let panelRadius: CGFloat = 14
+    static let gutter: CGFloat = 8
+    static let panelPadding: CGFloat = 16
+    static let panelRadius: CGFloat = 12
 
     static let eyebrow = Font.caption.weight(.medium)
-    static let body = Font.callout
-    static let value = Font.callout.weight(.semibold)
+    static let body = AssistantTypography.font(.body)
+    static let value = AssistantTypography.font(.body).weight(.semibold)
     static let figure = Font.title3.weight(.semibold).monospacedDigit()
-    static let display = Font.title.weight(.bold)
+    static let display = AssistantTypography.font(.largeTitle).weight(.bold)
 
     /// Equal columns for `count` items, one column at accessibility sizes.
     static func columns(_ count: Int, accessibility: Bool) -> [GridItem] {
@@ -1128,31 +1132,30 @@ struct CardStatusPill: View {
     }
 }
 
-/// The card's action row: equal tiles, icon over a short label, so three
-/// actions read as one row rather than a stack of wide buttons.
+/// Generated actions use the same 44pt buttons as every Dialog / Base footer.
 struct CardActionButtonStyle: ButtonStyle {
     @Environment(\.cardActionSolo) private var solo
+    @Environment(\.cardActionPrimary) private var primary
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .labelStyle(CardActionLabelStyle(solo: solo))
-            .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-            .padding(.horizontal, solo ? 16 : 6)
-            .padding(.vertical, 10)
-            // Tiles in a row share its height, so a label that wraps does not
-            // leave its neighbours short.
-            .frame(maxWidth: .infinity, minHeight: solo ? 44 : 58, maxHeight: solo ? nil : .infinity)
-            .background(
-                AssistantTheme.sunken(for: colorScheme),
-                in: RoundedRectangle(cornerRadius: CardStyle.panelRadius, style: .continuous)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: CardStyle.panelRadius, style: .continuous))
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
-            .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1) : 0.48)
-            .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.82), value: configuration.isPressed)
+            .labelStyle(.titleOnly)
+            .assistantTextStyle(.button)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 44, maxHeight: solo ? nil : .infinity)
+            .foregroundStyle(isEnabled ? (primary ? AssistantTheme.onPrimary(for: colorScheme) : AssistantTheme.accent(for: colorScheme)) : AssistantTheme.disabledText(for: colorScheme))
+            .background(background(pressed: configuration.isPressed), in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func background(pressed: Bool) -> Color {
+        if !isEnabled { return AssistantTheme.disabledControl(for: colorScheme) }
+        if primary { return pressed ? AssistantTheme.primaryPressed(for: colorScheme) : AssistantTheme.accent(for: colorScheme) }
+        return pressed ? AssistantTheme.secondaryPressed(for: colorScheme) : AssistantTheme.primaryMuted(for: colorScheme)
     }
 }
 
@@ -1195,5 +1198,16 @@ extension EnvironmentValues {
     var cardActionSolo: Bool {
         get { self[CardActionSoloKey.self] }
         set { self[CardActionSoloKey.self] = newValue }
+    }
+}
+
+private struct CardActionPrimaryKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var cardActionPrimary: Bool {
+        get { self[CardActionPrimaryKey.self] }
+        set { self[CardActionPrimaryKey.self] = newValue }
     }
 }

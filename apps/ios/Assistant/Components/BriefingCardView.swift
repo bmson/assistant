@@ -1,5 +1,20 @@
 import SwiftUI
 
+enum BriefingAgendaLayout {
+    static func isAllDay(_ time: String) -> Bool {
+        let normalized = time.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return normalized == "all day" || normalized.hasPrefix("all day ·")
+    }
+    static func ordered(_ items: [MessageResponseCard.BriefingCard.AgendaItem]) -> [MessageResponseCard.BriefingCard.AgendaItem] {
+        items.filter { isAllDay($0.time) } + items.filter { !isAllDay($0.time) }
+    }
+    static func displayedTime(_ time: String) -> String {
+        guard isAllDay(time) else { return time }
+        guard let separator = time.firstIndex(of: "·") else { return "" }
+        return String(time[time.index(after: separator)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 /// The daily briefing: its one-line lead, then short labelled sections — the
 /// schedule by day, the weather in one line, and lists for what needs the
 /// owner. Older agenda rows without a card zone use the configured owner zone.
@@ -15,6 +30,7 @@ struct BriefingCardView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.conversationViewportWidth) private var conversationViewportWidth
+    @Environment(\.responseCardIsEmbedded) private var isEmbedded
 
     private var stacksEventRows: Bool {
         guard let width = conversationViewportWidth, width.isFinite, width > 0 else { return true }
@@ -33,6 +49,10 @@ struct BriefingCardView: View {
     }
 
     private var stacksRows: Bool { dynamicTypeSize.isAccessibilitySize }
+    private var bottomInsetCompensation: CGFloat {
+        guard !card.sections.isEmpty || !card.date.isEmpty || !card.lead.isEmpty else { return 0 }
+        return isEmbedded ? -22 : -24
+    }
 
     private let ownerTimeZoneID: String?
 
@@ -45,57 +65,72 @@ struct BriefingCardView: View {
     }
 
     var body: some View {
-        if card.presentation == .calendarAgenda {
-            calendarAgendaBody
-        } else {
-            legacyBody
+        Group {
+            if card.presentation == .calendarAgenda {
+                calendarAgendaBody
+            } else {
+                legacyBody
+            }
+        }
+    }
+
+    private var briefingHeader: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(card.presentation == .calendarAgenda
+                 ? (card.title.isEmpty ? "Agenda" : card.title)
+                 : (card.isWeeklyReview ? "Weekly review" : "Briefing"))
+                .assistantTextStyle(.title)
+                .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
+            Image(systemName: "sun.max")
+                .font(.system(size: 20))
+                .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                .frame(width: 24, height: 24)
+                .accessibilityHidden(true)
+        }
+        .padding(24)
+        .overlay(alignment: .bottom) { AssistantDivider(strong: true) }
+        .padding(.horizontal, -24)
+        .padding(.top, -24)
+    }
+
+    @ViewBuilder
+    private var introduction: some View {
+        if !card.date.isEmpty || !card.lead.isEmpty {
+            VStack(alignment: .leading, spacing: 16) {
+                if !card.date.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "calendar")
+                            .font(.system(size: 16))
+                            .frame(width: 24, height: 24)
+                            .accessibilityHidden(true)
+                        Text(card.date).assistantTextStyle(.supporting)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                }
+                if !card.lead.isEmpty {
+                    Text(card.lead).assistantTextStyle(.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 24)
         }
     }
 
     private var legacyBody: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if stacksRows {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(card.isWeeklyReview ? "Weekly review" : "Briefing")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                        .accessibilityAddTraits(.isHeader)
-                    if !card.date.isEmpty {
-                        Text(card.date)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            } else {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(card.isWeeklyReview ? "Weekly review" : "Briefing")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 8)
-                    if !card.date.isEmpty {
-                        Text(card.date)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                            .lineLimit(1)
-                    }
-                }
-            }
-
-            if !card.lead.isEmpty {
-                Text(card.lead)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
+        VStack(alignment: .leading, spacing: 0) {
+            briefingHeader
+            introduction
             householdCalendarLink
             ForEach(Array(card.sections.enumerated()), id: \.offset) { _, section in
-                Divider().overlay(AssistantTheme.inkMuted(for: colorScheme).opacity(0.16))
                 sectionView(section)
+                    .padding(.vertical, 24)
+                    .overlay(alignment: .top) { AssistantDivider().opacity(0.5).padding(.horizontal, -24) }
             }
         }
+        .padding(.bottom, bottomInsetCompensation)
         .accessibilityElement(children: .contain)
     }
 
@@ -169,47 +204,18 @@ struct BriefingCardView: View {
                   kind == "attention" else { return false }
             return title == "Calendars not checked" || title == "Calendar read coverage"
         }
-        return VStack(alignment: .leading, spacing: 12) {
-            calendarAgendaHeader
-            if !card.lead.isEmpty {
-                Text(card.lead)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        return VStack(alignment: .leading, spacing: 0) {
+            briefingHeader
+            introduction
             if let coverage = card.compactCoverage, !coverage.isEmpty {
-                calendarCoverageLine(coverage)
+                calendarCoverageLine(coverage).padding(.bottom, 16)
             }
             householdCalendarLink
-            ForEach(Array(card.sections.filter { !coverageSections.contains($0) }.enumerated()), id: \.offset) { _, section in
-                switch section {
-                case let .agenda(title, complete, omittedCount, items):
-                    calendarAgendaSection(title: title, complete: complete, omittedCount: omittedCount, items: items)
-                case let .list(kind, title, items, overlaps, overlapCount, overlapsTruncated, itemCount, itemsTruncated):
-                    if kind == "attention" && (!overlaps.isEmpty || itemCount != nil) {
-                        attentionSection(
-                            title: title,
-                            items: items,
-                            overlaps: overlaps,
-                            overlapCount: overlapCount,
-                            overlapsTruncated: overlapsTruncated,
-                            itemCount: itemCount,
-                            itemsTruncated: itemsTruncated
-                        )
-                    } else if kind == "attention" && title == "Calendar source differences" {
-                        CardDisclosure(collapsedLabel: "Calendar source details", expandedLabel: "Hide calendar source details", standalone: false) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                ForEach(Array(items.enumerated()), id: \.offset) { _, item in listRow(item) }
-                            }
-                        }
-                    } else {
-                        VStack(alignment: .leading, spacing: 8) {
-                            heading(title)
-                            ForEach(Array(items.enumerated()), id: \.offset) { _, item in listRow(item) }
-                        }
-                    }
-                case let .weather(title, location, temperature, condition, symbol, detail):
-                    sectionView(.weather(title: title, location: location, temperature: temperature, condition: condition, symbol: symbol, detail: detail))
+            ForEach(Array(card.sections.enumerated()), id: \.offset) { _, section in
+                if !coverageSections.contains(section) {
+                    calendarSection(section)
+                        .padding(.vertical, 24)
+                        .overlay(alignment: .top) { AssistantDivider().opacity(0.5).padding(.horizontal, -24) }
                 }
             }
             if !coverageSections.isEmpty {
@@ -222,6 +228,7 @@ struct BriefingCardView: View {
                 }
             }
         }
+        .padding(.bottom, bottomInsetCompensation)
         .accessibilityElement(children: .contain)
     }
 
@@ -229,41 +236,35 @@ struct BriefingCardView: View {
         if let url = card.householdCalendarLink {
             Link(destination: url) {
                 Text("View shared calendar")
-                    .font(.subheadline.weight(.medium))
-                    .frame(minWidth: 44, minHeight: 44)
+                    .assistantTextStyle(.supporting).fontWeight(.semibold)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
             }
         }
     }
 
-    private var calendarAgendaHeader: some View {
-        let title = Text(card.title.isEmpty ? "Agenda" : card.title)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-            .accessibilityAddTraits(.isHeader)
-        let date = Text(card.date)
-            .font(.caption.weight(.medium))
-            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-            .fixedSize(horizontal: false, vertical: true)
-        return Group {
-            if stacksRows {
-                VStack(alignment: .leading, spacing: 4) {
-                    title
-                    if !card.date.isEmpty { date }
+    @ViewBuilder
+    private func calendarSection(_ section: MessageResponseCard.BriefingCard.Section) -> some View {
+        switch section {
+        case let .agenda(title, complete, omittedCount, items):
+            calendarAgendaSection(title: title, complete: complete, omittedCount: omittedCount, items: items)
+        case let .list(kind, title, items, overlaps, overlapCount, overlapsTruncated, itemCount, itemsTruncated):
+            if kind == "attention" && (!overlaps.isEmpty || itemCount != nil) {
+                attentionSection(title: title, items: items, overlaps: overlaps, overlapCount: overlapCount,
+                    overlapsTruncated: overlapsTruncated, itemCount: itemCount, itemsTruncated: itemsTruncated)
+            } else if kind == "attention" && title == "Calendar source differences" {
+                VStack(alignment: .leading, spacing: 8) {
+                    heading(title)
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in listRow(item) }
                 }
             } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        title
-                        Spacer(minLength: 4)
-                        if !card.date.isEmpty { date.multilineTextAlignment(.trailing) }
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        title
-                        if !card.date.isEmpty { date }
-                    }
+                VStack(alignment: .leading, spacing: 8) {
+                    heading(title)
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in listRow(item) }
                 }
             }
+        case .weather:
+            sectionView(section)
         }
     }
 
@@ -274,20 +275,22 @@ struct BriefingCardView: View {
         items: [MessageResponseCard.BriefingCard.AgendaItem]
     ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            heading(title)
+            dayHeading(title)
             let mixedCalendars = Set(items.flatMap(\.calendars)).count > 1
             let initial = Array(items.prefix(6))
             groupedCalendarRows(initial, showCalendarAttribution: mixedCalendars)
             if items.count > 6 {
                 CardDisclosure(collapsedLabel: "Showing 6 of \(items.count) · Show all", expandedLabel: "Show fewer", standalone: false,
                                initiallyExpanded: expandsEventOverflowForReview) {
-                    VStack(alignment: .leading, spacing: 16) {
-                        ForEach(Array(items.dropFirst(6))) { item in
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(items.dropFirst(6).enumerated()), id: \.element.id) { index, item in
+                            if index > 0 { eventDivider("new.divider:\(item.id)") }
                             calendarAgendaRow(item, showCalendarAttribution: mixedCalendars)
                         }
                     }
                 }
             }
+            AssistantInlineAddressMap(locations: items.map(\.location))
             if let omittedCount {
                 Text("\(omittedCount) additional \(omittedCount == 1 ? "event is" : "events are") not shown.")
                     .font(.caption).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
@@ -309,14 +312,16 @@ struct BriefingCardView: View {
             .filter { group in
                 items.contains { $0.timeCategory == group }
         }
-        return VStack(alignment: .leading, spacing: 20) {
+        return VStack(alignment: .leading, spacing: 24) {
             ForEach(groups, id: \.self) { group in
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 8) {
                     heading(group.title)
                         .eventRhythmFrame("new.heading:\(group.title)")
-                    VStack(alignment: .leading, spacing: 16) {
-                        ForEach(items.filter { $0.timeCategory == group }) { item in
-                            calendarAgendaRow(item, showCalendarAttribution: showCalendarAttribution)
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(items.filter { $0.timeCategory == group }.enumerated()), id: \.element.id) { index, item in
+                            if index > 0 { eventDivider("new.divider:\(item.id)") }
+                            calendarAgendaRow(item, showCalendarAttribution: showCalendarAttribution,
+                                              visibleCategory: group == .timed ? nil : group.title)
                         }
                     }
                 }
@@ -327,7 +332,8 @@ struct BriefingCardView: View {
 
     private func calendarAgendaRow(
         _ item: MessageResponseCard.BriefingCard.AgendaItem,
-        showCalendarAttribution: Bool
+        showCalendarAttribution: Bool,
+        visibleCategory: String? = nil
     ) -> some View {
         let calendarNames = item.calendars.reduce(into: [String]()) { names, name in
             if !names.contains(name) { names.append(name) }
@@ -336,47 +342,23 @@ struct BriefingCardView: View {
         if item.timeCategory == .allDay {
             timeLabel = item.time.isEmpty ? "All day" : item.time
         } else if item.timeCategory == .timeUnavailable {
-            timeLabel = "Time unavailable"
+            timeLabel = item.time.isEmpty ? "Time unavailable" : item.time
         } else {
             timeLabel = card.agendaTimeLabel(for: item, ownerTimeZoneID: ownerTimeZoneID)
         }
-        let time = Text(timeLabel)
-            .font(.caption.monospacedDigit().weight(.medium))
-            .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-        let details = VStack(alignment: .leading, spacing: 4) {
-            Text(item.title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                .fixedSize(horizontal: false, vertical: true)
-                .eventRhythmFrame("new.title:\(item.id)")
-            if !item.location.isEmpty {
-                Text(item.location).font(.caption).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .eventRhythmFrame("new.location:\(item.id)")
-            }
-            if !item.note.isEmpty {
-                Text(item.note).font(.caption.weight(.medium)).foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .eventRhythmFrame("new.note:\(item.id)")
-                    .padding(.top, 4)
-            }
+        let displayedTime = visibleCategory == "All day" ? BriefingAgendaLayout.displayedTime(timeLabel)
+            : (timeLabel == visibleCategory ? "" : timeLabel)
+        let details = VStack(alignment: .leading, spacing: 8) {
+            eventText(item, time: displayedTime, prefix: "new")
             if showCalendarAttribution && !calendarNames.isEmpty {
                 Text(calendarNames.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                    .assistantTextStyle(.supporting).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
             }
             calendarActions(item)
         }
         .eventRhythmFrame("new.details:\(item.id)")
-        let layout = stacksEventRows
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
-        return layout {
-            time
-                .frame(width: stacksEventRows ? nil : 74, alignment: .leading)
-                .eventRhythmFrame("new.clock:\(item.id)")
-            details
-        }
+        return details
         .frame(maxWidth: .infinity, alignment: .leading)
         .eventRhythmFrame("new.row:\(item.id)")
         .accessibilityElement(children: .contain)
@@ -399,18 +381,20 @@ struct BriefingCardView: View {
         ForEach(Array(item.calendarLinks.enumerated()), id: \.offset) { _, link in
             if let url = URL(string: link.url) {
                 Link(destination: url) {
-                    Label("Open event", systemImage: "calendar")
-                        .font(.caption.weight(.medium)).frame(minHeight: 44, alignment: .leading)
+                    Label(link.label, systemImage: "calendar")
+                        .assistantTextStyle(.supporting).fontWeight(.medium).frame(minHeight: 44, alignment: .leading)
                 }
                 .accessibilityLabel("Open \(item.title) in \(link.label)")
+                .tint(AssistantTheme.accent(for: colorScheme))
             }
         }
         if let meeting = item.meetingLink, let url = URL(string: meeting.url) {
             Link(destination: url) {
                 Label(meeting.label.isEmpty ? "Join meeting" : meeting.label, systemImage: "video.fill")
-                    .font(.caption.weight(.medium)).frame(minHeight: 44, alignment: .leading)
+                    .assistantTextStyle(.supporting).fontWeight(.medium).frame(minHeight: 44, alignment: .leading)
             }
             .accessibilityLabel("Join meeting for \(item.title)")
+            .tint(AssistantTheme.accent(for: colorScheme))
         }
     }
 
@@ -454,7 +438,7 @@ struct BriefingCardView: View {
                 }
                 if availableItems.count > 3 {
                     CardDisclosure(
-                        collapsedLabel: "Show \(availableItems.count) available details",
+                        collapsedLabel: "Show \(availableItems.count - 3) more",
                         expandedLabel: "Show fewer",
                         standalone: false
                     ) {
@@ -479,7 +463,7 @@ struct BriefingCardView: View {
             }
             if overlaps.count > 3 {
                 CardDisclosure(
-                    collapsedLabel: "Show \(overlaps.count) available details",
+                    collapsedLabel: "Show \(overlaps.count - 3) more",
                     expandedLabel: "Show fewer",
                     standalone: false
                 ) {
@@ -551,7 +535,18 @@ struct BriefingCardView: View {
     }
 
     private func heading(_ text: String) -> some View {
-        CardEyebrow(text)
+        Text(text)
+            .assistantTextStyle(.supporting)
+            .fontWeight(.semibold)
+            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func dayHeading(_ text: String) -> some View {
+        Text(text)
+            .assistantTextStyle(.title)
+            .foregroundStyle(AssistantTheme.ink(for: colorScheme))
+            .fixedSize(horizontal: false, vertical: true)
             .accessibilityAddTraits(.isHeader)
     }
 
@@ -562,19 +557,36 @@ struct BriefingCardView: View {
     ) -> some View {
         var days: [String] = []
         for item in items where !days.contains(item.day) { days.append(item.day) }
-        return VStack(alignment: .leading, spacing: 20) {
-            ForEach(days, id: \.self) { day in
-                VStack(alignment: .leading, spacing: 12) {
-                    heading(day)
+        return VStack(alignment: .leading, spacing: 24) {
+          if !days.isEmpty {
+          VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(days.enumerated()), id: \.element) { index, day in
+                if index > 0 {
+                    AssistantDivider(strong: true)
+                        .eventRhythmFrame("legacy.day-divider:\(day)")
+                        .padding(.horizontal, -24)
+                        .padding(.vertical, 24)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    dayHeading(day)
                         .eventRhythmFrame("legacy.heading:\(day)")
-                    VStack(alignment: .leading, spacing: 16) {
-                        ForEach(Array(items.filter { $0.day == day }.enumerated()), id: \.offset) { _, item in
-                            agendaRow(item)
+                    let dayItems = items.filter { $0.day == day }
+                    let allDay = dayItems.filter { BriefingAgendaLayout.isAllDay($0.time) }
+                    VStack(alignment: .leading, spacing: 0) {
+                        if !allDay.isEmpty {
+                            heading("All day").padding(.bottom, 8)
+                        }
+                        ForEach(Array(BriefingAgendaLayout.ordered(dayItems).enumerated()), id: \.element.id) { index, item in
+                            if index > 0 { eventDivider("legacy.divider:\(item.id)") }
+                            agendaRow(item, hideAllDayLabel: BriefingAgendaLayout.isAllDay(item.time))
                         }
                     }
                 }
                 .eventRhythmFrame("legacy.group:\(day)")
             }
+          }
+          }
+            AssistantInlineAddressMap(locations: items.map(\.location))
             if let omittedCount {
                 Text("\(omittedCount) additional \(omittedCount == 1 ? "event is" : "events are") not shown.")
                     .font(.caption)
@@ -589,73 +601,75 @@ struct BriefingCardView: View {
         }
     }
 
-    @ViewBuilder
-    private func agendaRow(_ item: MessageResponseCard.BriefingCard.AgendaItem) -> some View {
-        // "9:30 AM – 10:30 AM" stacks start over end, so the column stays
-        // narrow and neither half is ever cut off.
+    private func eventDivider(_ id: String) -> some View {
+        AssistantDivider().opacity(0.5)
+            .eventRhythmFrame(id)
+            .padding(.horizontal, -24)
+            .padding(.vertical, 24)
+    }
+
+    private func agendaRow(_ item: MessageResponseCard.BriefingCard.AgendaItem, hideAllDayLabel: Bool = false) -> some View {
         let timeLabel = card.agendaTimeLabel(for: item, ownerTimeZoneID: ownerTimeZoneID)
-        let bounds = timeLabel.components(separatedBy: " – ")
-        let time = VStack(alignment: .leading, spacing: 1) {
-            Text(bounds.first ?? timeLabel)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                .fixedSize(horizontal: false, vertical: true)
-                .eventRhythmClockText("legacy.clock.start:\(item.id)", sourceText: bounds.first ?? timeLabel)
-                .eventRhythmFrame("legacy.clock.start:\(item.id)")
-            if bounds.count > 1 {
-                Text(bounds.dropFirst().joined(separator: " – "))
-                    .font(.caption)
-                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .eventRhythmClockText("legacy.clock.end:\(item.id)", sourceText: bounds.dropFirst().joined(separator: " – "))
-                    .eventRhythmFrame("legacy.clock.end:\(item.id)")
-            }
+        return VStack(alignment: .leading, spacing: 8) {
+            eventText(item, time: hideAllDayLabel ? BriefingAgendaLayout.displayedTime(timeLabel) : timeLabel, prefix: "legacy")
+            if !item.calendarLinks.isEmpty || item.meetingLink != nil { calendarActions(item) }
         }
-        .monospacedDigit()
-        let details = VStack(alignment: .leading, spacing: 4) {
-            Text(item.title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                .fixedSize(horizontal: false, vertical: true)
-                .eventRhythmFrame("legacy.title:\(item.id)")
-            if !item.location.isEmpty {
-                Text(item.location)
-                    .font(.caption)
-                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+            .eventRhythmFrame("legacy.details:\(item.id)")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .eventRhythmFrame("legacy.row:\(item.id)")
+            .accessibilityElement(children: .combine)
+    }
+
+    /// One text hierarchy for both briefing payloads. Server-formatted times,
+    /// titles, locations and uncertainty remain intact and wrap independently.
+    private func eventText(_ item: MessageResponseCard.BriefingCard.AgendaItem,
+                           time: String, prefix: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
+                if !time.isEmpty {
+                    Text(time).assistantTextStyle(.supporting)
+                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .eventRhythmClockText("\(prefix).time:\(item.id)", sourceText: time)
+                        .eventRhythmFrame("\(prefix).time:\(item.id)")
+                }
+                Text(item.title).assistantTextStyle(.title)
                     .fixedSize(horizontal: false, vertical: true)
-                    .eventRhythmFrame("legacy.location:\(item.id)")
+                    .eventRhythmClockText("\(prefix).title:\(item.id)", sourceText: item.title)
+                    .eventRhythmFrame("\(prefix).title:\(item.id)")
+            }
+            if !item.location.isEmpty {
+                AssistantLocationLink(location: item.location)
+                .eventRhythmFrame("\(prefix).location:\(item.id)")
             }
             if !item.note.isEmpty {
-                Label(item.note, systemImage: item.flag == "conflict" ? "exclamationmark.triangle.fill" : "sparkle")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(item.flag == "conflict"
-                                     ? AssistantTheme.warningInk(for: colorScheme)
-                                     : AssistantTheme.accent(for: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .eventRhythmFrame("legacy.note:\(item.id)")
-                    .padding(.top, 4)
+              if item.flag == "conflict" {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Calendar overlap", systemImage: "calendar.badge.exclamationmark")
+                        .assistantTextStyle(.supporting).fontWeight(.semibold)
+                        .foregroundStyle(AssistantTheme.warningInk(for: colorScheme))
+                    Text(item.note).assistantTextStyle(.supporting)
+                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .assistantPanel(in: colorScheme)
+                .eventRhythmFrame("\(prefix).note:\(item.id)")
+              } else {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "sparkle")
+                        .font(.system(size: 16))
+                        .frame(width: 24, height: 24)
+                        .accessibilityHidden(true)
+                    Text(item.note).assistantTextStyle(.supporting)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                .eventRhythmFrame("\(prefix).note:\(item.id)")
+              }
             }
         }
-        .eventRhythmFrame("legacy.details:\(item.id)")
-        if stacksEventRows {
-            VStack(alignment: .leading, spacing: 8) {
-                time.eventRhythmFrame("legacy.clock:\(item.id)")
-                details
-            }
-            .eventRhythmFrame("legacy.row:\(item.id)")
-            .accessibilityElement(children: .combine)
-        } else {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                // The clock column keeps its own width so titles line up.
-                time
-                    .frame(width: 74, alignment: .leading)
-                    .eventRhythmFrame("legacy.clock:\(item.id)")
-                details
-            }
-            .eventRhythmFrame("legacy.row:\(item.id)")
-            .accessibilityElement(children: .combine)
-        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func listRow(_ item: MessageResponseCard.BriefingCard.ListItem) -> some View {

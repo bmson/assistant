@@ -22,7 +22,8 @@ struct MemoryDataScreen: View {
                 if dataActionFailed {
                     AssistantInlineFailure(message: "Couldn’t confirm that request. Try again when your server is available.")
                 }
-                VStack(alignment: .leading, spacing: 10) {
+                AssistantGroupedSection(title: "Export your data") {
+                  VStack(alignment: .leading, spacing: 10) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Take your data with you").font(.headline)
                         Text("The saved facts, knowledge-graph connections, people profiles, and writing voice that shape recall. The export never includes credentials or embeddings.")
@@ -41,10 +42,11 @@ struct MemoryDataScreen: View {
                     }
                     .buttonStyle(AssistantActionButtonStyle(kind: .primary, fillsWidth: true))
                     .disabled(exporting || forgetting)
+                  }
                 }
-                .assistantPanel(in: colorScheme)
 
-                VStack(alignment: .leading, spacing: 10) {
+                AssistantGroupedSection(title: "Forget saved memory") {
+                  VStack(alignment: .leading, spacing: 10) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Forget long-term memory").font(.headline)
                         Text("Permanently deletes saved facts, graph connections, voice samples, and the learned voice profile. Chats, goals, people records, and connected accounts are left intact.")
@@ -79,8 +81,8 @@ struct MemoryDataScreen: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                  }
                 }
-                .assistantPanel(in: colorScheme)
             }
             .padding(16)
             .frame(maxWidth: 620)
@@ -146,65 +148,43 @@ struct VoiceProfileEditor: View {
     @State private var saveFailed = false
 
     var body: some View {
-        AssistantForm {
+        AssistantEditor {
             if loadFailed {
-                Section {
                     AssistantLoadFailureState(
                         title: "Writing voice unavailable",
                         message: "Your saved writing voice couldn’t be loaded. Try again before making changes.",
                         retry: { Task { await load() } }
                     )
-                }
-                .listRowBackground(AssistantTheme.raised(for: colorScheme))
             } else if !loaded {
-                Section {
                     ProgressView("Loading writing voice")
-                }
-                .listRowBackground(AssistantTheme.raised(for: colorScheme))
             }
             if saveFailed {
-                Section {
                     AssistantInlineFailure(message: "Couldn’t save your writing voice. Your changes are still here; try again.")
-                }
-                .listRowBackground(AssistantTheme.raised(for: colorScheme))
             }
-            Section {
-                TextField(
+            AssistantGroupedSection(title: "Writing voice") {
+              VStack(alignment: .leading, spacing: 24) {
+              AssistantField("Description") {
+                AssistantTextField(
                     "How you write: tone, sentence length, what you never do",
                     text: $description,
                     axis: .vertical
                 )
                 .lineLimit(3...10)
-            } header: {
-                Text("Your voice")
-            } footer: {
-                Text("This is what the assistant reads before it drafts anything on your behalf.")
-            }
-            .listRowBackground(AssistantTheme.raised(for: colorScheme))
-            .disabled(!loaded || isSaving)
-
-            Section {
-                TextField("One per line", text: $dos, axis: .vertical)
+              }
+              Text("This is what the assistant reads before it drafts anything on your behalf.").font(.footnote).foregroundStyle(.secondary)
+              AssistantField("Do") {
+                AssistantTextField("One per line", text: $dos, axis: .vertical)
                     .lineLimit(2...8)
-            } header: {
-                Text("Always")
-            }
-            .listRowBackground(AssistantTheme.raised(for: colorScheme))
-            .disabled(!loaded || isSaving)
-
-            Section {
-                TextField("One per line", text: $donts, axis: .vertical)
+              }
+              AssistantField("Avoid") {
+                AssistantTextField("One per line", text: $donts, axis: .vertical)
                     .lineLimit(2...8)
-            } header: {
-                Text("Never")
+              }
+              AssistantField("Signature") {
+                AssistantTextField("How you end a message", text: $signature)
+              }
+              }
             }
-            .listRowBackground(AssistantTheme.raised(for: colorScheme))
-            .disabled(!loaded || isSaving)
-
-            Section("Sign-off") {
-                TextField("How you end a message", text: $signature)
-            }
-            .listRowBackground(AssistantTheme.raised(for: colorScheme))
             .disabled(!loaded || isSaving)
         }
         .scrollContentBackground(.hidden)
@@ -214,17 +194,19 @@ struct VoiceProfileEditor: View {
         .interactiveDismissDisabled(isSaving)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
+                Button { dismiss() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Cancel")
                     .disabled(isSaving)
-            }
+            }.sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .confirmationAction) {
-                Button(isSaving ? "Saving…" : "Save") { save() }
+                Button { save() } label: { Image(systemName: "checkmark") }
+                    .buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel(isSaving ? "Saving" : "Save")
                     .disabled(
                         isSaving
                             || !loaded
                             || description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     )
-            }
+            }.sharedBackgroundVisibility(.hidden)
         }
         .task { await load() }
     }

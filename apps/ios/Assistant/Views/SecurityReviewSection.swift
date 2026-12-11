@@ -218,9 +218,21 @@ struct SecurityReviewSection: View {
     @Bindable var controller: SecurityReviewController
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            reviewHeader
+        AssistantGroupedSection(padded: false) {
+            reviewHeader.padding(24)
+            AssistantDivider(strong: true)
+            reviewContent.padding(24)
+        }
+        .accessibilityIdentifier("security-reviews-section")
+    }
 
+    private var reviewContent: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if controller.loadState == .ready && !controller.items.isEmpty {
+                Text("Showing the latest received notices. Older notices may appear as you review this list.")
+                    .assistantTextStyle(.supporting)
+                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+            }
             if controller.staleList {
                 Text("Displayed reviews may be out of date.")
                     .font(.footnote)
@@ -237,8 +249,13 @@ struct SecurityReviewSection: View {
 
             switch controller.loadState {
             case .loading where controller.items.isEmpty:
-                ProgressView("Loading security reviews…")
-                    .font(.subheadline)
+                HStack(spacing: 8) {
+                    AssistantSpinner(color: AssistantTheme.accent(for: colorScheme))
+                    Text("Loading security reviews…")
+                        .assistantTextStyle(.supporting)
+                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                }
+                    .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("security-reviews-loading")
             case .unavailable:
                 Text("Security reviews are unavailable right now. Use Refresh to try again.")
@@ -256,22 +273,19 @@ struct SecurityReviewSection: View {
                 if !controller.items.isEmpty {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(controller.items.enumerated()), id: \.element.id) { index, item in
-                            if index > 0 { Divider().padding(.vertical, 12) }
+                            if index > 0 { AssistantDivider().padding(.vertical, 16) }
                             reviewRow(item)
                         }
                     }
                 }
             }
         }
-        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .assistantCard(in: colorScheme)
-        .accessibilityIdentifier("security-reviews-section")
     }
 
     private var reviewHeader: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
                 headingAndCount
                 Spacer(minLength: 8)
                 refreshButton
@@ -302,30 +316,27 @@ struct SecurityReviewSection: View {
 
     private var heading: some View {
         Text("Security reviews")
-            .font(.headline)
+            .assistantTextStyle(.title)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityAddTraits(.isHeader)
     }
 
     private var countLabel: some View {
-        Text("\(controller.items.count)")
+        Text("\(controller.items.count) shown")
             .font(.caption.monospacedDigit())
             .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             .fixedSize(horizontal: true, vertical: false)
-            .accessibilityLabel("\(controller.items.count) security \(controller.items.count == 1 ? "review" : "reviews")")
+            .accessibilityLabel("\(controller.items.count) security \(controller.items.count == 1 ? "review" : "reviews") shown")
     }
 
     private var refreshButton: some View {
         Button {
             Task { await controller.refresh() }
         } label: {
-            if controller.isRefreshing {
-                ProgressView().controlSize(.small)
-            } else {
-                Label("Refresh", systemImage: "arrow.clockwise")
-            }
+            Image(systemName: "arrow.clockwise")
+                .frame(width: 20, height: 20)
         }
-        .buttonStyle(AssistantActionButtonStyle(kind: .neutral))
+        .buttonStyle(AssistantActionButtonStyle(kind: .neutral, minimumHeight: 52))
         .disabled(controller.isRefreshing || controller.pendingIncidentID != nil)
         .accessibilityLabel(controller.isRefreshing ? "Refreshing security reviews" : "Refresh security reviews")
         .accessibilityIdentifier("security-reviews-refresh")
