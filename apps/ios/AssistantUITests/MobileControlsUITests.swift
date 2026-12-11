@@ -250,6 +250,7 @@ final class MobileControlsUITests: XCTestCase {
         let approvalSurface = app.descendants(matching: .any)
             .matching(identifier: "fixture.surface.approvals").firstMatch
         try require(approvalSurface.waitForExistence(timeout: waitBudget()), "Approval surface unavailable", app)
+        try openPendingApproval(in: approvalSurface, app: app)
         let approveQuery = approvalSurface.buttons.matching(identifier: "assistant.approvals.approval.approved")
         let denyQuery = approvalSurface.buttons.matching(identifier: "assistant.approvals.approval.denied")
         let moreQuery = approvalSurface.buttons.matching(NSPredicate(format: "label == %@", "More"))
@@ -290,6 +291,15 @@ final class MobileControlsUITests: XCTestCase {
         try checkBudget()
     }
 
+    /// The Approvals list opens each request on its own screen, where
+    /// Approve, Deny and More live. Open the fixture's one pending request.
+    private func openPendingApproval(in surface: XCUIElement, app: XCUIApplication) throws {
+        let row = surface.buttons
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "assistant.approvals.pending.")).firstMatch
+        try require(row.waitForExistence(timeout: waitBudget()), "Pending approval row absent from native automation tree", app)
+        row.tap()
+    }
+
     /// Real simulator orientations and XCUI automation replace in-process
     /// UIView accessibility enumeration. No production account or writes.
     func testAccessibleControlsMatrix() throws {
@@ -326,6 +336,7 @@ final class MobileControlsUITests: XCTestCase {
                         try require(surface.frame.width <= 320, "Narrow AX5 fixture must remain 320pt wide: \(key)", app)
                     }
                     if fixture == "approvals" {
+                        try openPendingApproval(in: surface, app: app)
                         let actions = [surface.buttons["assistant.approvals.approval.approved"],
                                        surface.buttons["assistant.approvals.approval.denied"],
                                        surface.buttons.matching(NSPredicate(format: "label == %@", "More")).firstMatch]
