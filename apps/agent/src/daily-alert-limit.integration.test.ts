@@ -24,6 +24,12 @@ import { policyGatedOutOfBand } from './deps.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
 const timezone = 'America/Los_Angeles';
+const sleepDefaults = {
+  sleepStartMin: null,
+  sleepEndMin: null,
+  windDownEnabled: false,
+  shortNightEnabled: false,
+};
 const quiet = { quietStartMin: 22 * 60, quietEndMin: 23 * 60 };
 const changedQuiet = { quietStartMin: 21 * 60, quietEndMin: 23 * 60 };
 
@@ -114,7 +120,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         await expect(facade.updateDailyAlertLimit(f.agentId, 0)).rejects.toThrow('unavailable');
         expect(await readCap()).toEqual(saved);
         const storedWithLimit = await rawPrefs();
-        expect(storedWithLimit).toEqual({ ...quiet, ambientDailyCap: 1 });
+        expect(storedWithLimit).toEqual({ ...quiet, ...sleepDefaults, ambientDailyCap: 1 });
 
         const policy = f.execution.nudgePolicy;
         if (!policy) throw new Error('Nudge policy missing');
@@ -232,7 +238,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(removed).toEqual(initial);
         expect(await readCap()).toEqual(removed);
         const storedAfterRemove = await rawPrefs();
-        expect(storedAfterRemove).toEqual({ ...changedQuiet, ambientDailyCap: null });
+        expect(storedAfterRemove).toEqual({
+          ...changedQuiet,
+          ...sleepDefaults,
+          ambientDailyCap: null,
+        });
         console.info(
           'E5 cap synthetic readback ' +
             JSON.stringify({
