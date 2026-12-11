@@ -42,7 +42,7 @@ function dependencies(record: Record<string, unknown>) {
   const deps = {
     db: {},
     persistence: { tasks: taskRepository },
-    config: { PERSISTENCE_DRIVER: 'postgres' },
+    config: { PERSISTENCE_DRIVER: 'postgres', NEWS_BRIEFING_SERVICE_SECRET: '' },
     modules,
   } as unknown as AgentDeps;
   return { deps, taskRepository, modules };

@@ -355,6 +355,59 @@ export async function scoreEmailImportance(
   return outcome.kind === 'budget_blocked' ? fallbackImportance(input) : outcome.score;
 }
 
+const affirmativeSecurityEvents = [
+  [
+    'sign_in',
+    /\b(?:new|unrecognized|unusual|blocked|suspicious) (?:sign[ -]?in|log[ -]?in|login)(?: attempt)? (?:to\s+[^\s]+@[^\s]+|was (?:detected|blocked))\b|\ba sign-in to\s+[^\s]+@[^\s]+\s+from\b|\bwe blocked (?:a |an )?(?:sign[ -]?in|log[ -]?in|login) attempt\b/iu,
+  ],
+  [
+    'password_change',
+    /\b(?:your )?(?:password|passcode) (?:was|has been) (?:changed|reset|updated)\b/iu,
+  ],
+  ['recovery', /\b(?:your )?account recovery (?:was|has been) (?:started|requested|completed)\b/iu],
+  [
+    'account_change',
+    /\b(?:your )?(?:account email|email address|phone number|security settings) (?:was|were|has been|have been) (?:changed|updated|removed)\b/iu,
+  ],
+  [
+    'other',
+    /\b(?:we detected (?:fraud|fraudulent activity|unauthorized activity)|(?:we|our systems) blocked (?:a suspicious transaction|an unauthorized transaction))\b/iu,
+  ],
+] as const;
+
+function affirmativeSecurityEvent(line: string) {
+  const prose = line.replace(/\S+@\S+/gu, '');
+  if (/\b(?:if|for example|how to|what to do|watch for|no|not|never)\b/iu.test(prose))
+    return undefined;
+  return affirmativeSecurityEvents.find(([, match]) => match.test(line))?.[0];
+}
+
+export function affirmedSecurityEvidence(lines: readonly string[], proposed: unknown) {
+  const parsed = SecurityEvidenceSchema.safeParse(proposed);
+  const source = parsed.success ? parsed.data : null;
+  const supported = lines.flatMap((line) => {
+    const eventType = affirmativeSecurityEvent(line);
+    return eventType && line.length <= 500 ? [{ line, eventType }] : [];
+  });
+  const [event] = supported;
+  if (!event || supported.length !== 1) return null;
+  const evidence =
+    source?.evidenceQuote && event.line.includes(source.evidenceQuote.trim()) ? source : null;
+  const present = (value?: string) => Boolean(value && event.line.includes(value));
+  return {
+    eventType: event.eventType,
+    evidenceQuote: event.line,
+    ...(present(evidence?.providerIncidentRef)
+      ? { providerIncidentRef: evidence?.providerIncidentRef }
+      : {}),
+    ...(present(evidence?.affectedAccount) ? { affectedAccount: evidence?.affectedAccount } : {}),
+    ...(present(evidence?.eventAt) ? { eventAt: evidence?.eventAt } : {}),
+    ...(present(evidence?.device) ? { device: evidence?.device } : {}),
+    ...(present(evidence?.location) ? { location: evidence?.location } : {}),
+    ...(present(evidence?.recoveryCopyOf) ? { recoveryCopyOf: evidence?.recoveryCopyOf } : {}),
+  };
+}
+
 /** Keep only security fields that are explicitly present in a verified source quote. */
 export function validateSecurityEvidence(
   score: EmailImportance,

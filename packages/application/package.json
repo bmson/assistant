@@ -20,6 +20,11 @@
     "./security-incidents": "./src/security-incidents.ts",
     "./calendar-duplicates": "./src/calendar-duplicates.ts",
     "./goals": "./src/goals.ts",
+    "./leave-trip": "./src/leave-trip.ts",
+    "./saved-places": "./src/saved-places.ts",
+    "./news-profile": "./src/news-profile.ts",
+    "./news-selection": "./src/news-selection.ts",
+    "./home-weather": "./src/home-weather.ts",
     "./health": "./src/health.ts",
     "./imports": "./src/imports.ts",
     "./knowledge-graph": "./src/knowledge-graph.ts",
@@ -29,8 +34,11 @@
     "./model-providers": "./src/model-providers.ts",
     "./operations": "./src/operations.ts",
     "./people": "./src/people.ts",
+    "./today": "./src/today.ts",
+    "./person-agenda": "./src/person-agenda.ts",
     "./people-graph-projection": "./src/people-graph-projection.ts",
     "./people-presentation": "./src/people-presentation.ts",
+    "./people-relationship-review": "./src/people-relationship-review.ts",
     "./people-view": "./src/people-view.ts",
     "./proactive-health": "./src/proactive-health.ts",
     "./profile": "./src/profile.ts",
@@ -50,7 +58,13 @@
     "./owner-editor-domain": "./src/owner-editor-domain.ts",
     "./phone-call-owner-grants": "./src/phone-call-owner-grants.ts",
     "./approval-policy-presentation": "./src/approval-policy-presentation.ts",
-    "./google-calendar-connection": "./src/google-calendar-connection.ts"
+    "./google-calendar-connection": "./src/google-calendar-connection.ts",
+    "./google-household-calendar": "./src/google-household-calendar.ts",
+    "./household-handoff": "./src/household-handoff.ts",
+    "./household-calendar-consent": "./src/household-calendar-consent.ts",
+    "./household-mail-consent": "./src/household-mail-consent.ts",
+    "./school-rhythm": "./src/school-rhythm.ts",
+    "./weekly-care-plan": "./src/weekly-care-plan.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"
@@ -63,6 +77,7 @@
     "ai": "^7.0.173",
     "drizzle-orm": "^0.45.4",
     "google-auth-library": "^10.9.1",
+    "saxes": "6.0.0",
     "zod": "^4.6.7"
   }
 }

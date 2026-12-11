@@ -26,11 +26,13 @@ import {
   createEstimatedCostTransport,
   type EstimatedCostTransport,
 } from './estimated-cost-transport';
+import { ownerCardTimeLabel } from './saved-card-time';
 
 const defaultTransport = createEstimatedCostTransport();
 
 interface Props {
   part: EstimatedCostQuote;
+  timeZone?: string;
   formSessionScope?: string;
   transport?: EstimatedCostTransport;
   storage?: CostDecisionStorage;
@@ -50,6 +52,7 @@ export function InlineEstimatedCostRequest(props: Props) {
 
 function CostRequest({
   part,
+  timeZone,
   formSessionScope,
   transport = defaultTransport,
   storage,
@@ -270,6 +273,8 @@ function CostRequest({
     request?.status === 'approved'
       ? { allowanceMicros: quote.allowanceMicros, expiresAt: request.grantExpiresAt }
       : null;
+  const quoteExpiryLabel = ownerCardTimeLabel(quote.expiresAt, timeZone);
+  const grantExpiryLabel = approved && ownerCardTimeLabel(approved.expiresAt, timeZone);
   const mayRefresh =
     !unresolved &&
     !endedHere &&
@@ -298,7 +303,9 @@ function CostRequest({
               <p className="mt-2 text-xs text-muted">
                 {Date.parse(quote.expiresAt) <= now
                   ? 'This estimate has expired. Refresh it before approving.'
-                  : `Review by ${new Date(quote.expiresAt).toLocaleString()}.`}
+                  : quoteExpiryLabel
+                    ? `Review by ${quoteExpiryLabel}.`
+                    : 'Estimate expiry time unavailable.'}
               </p>
               <p className="mt-2 text-xs text-muted">
                 Declining ends only this waiting request. It will not run or spend this allowance.
@@ -307,8 +314,11 @@ function CostRequest({
           ) : null}
           {approved ? (
             <p className="mt-2 text-xs text-muted">
-              {grantExpired ? 'Unused allowance expired at' : 'Available until'}{' '}
-              {new Date(approved.expiresAt).toLocaleString()}.
+              {grantExpiryLabel
+                ? `${grantExpired ? 'Unused allowance expired at' : 'Available until'} ${grantExpiryLabel}.`
+                : grantExpired
+                  ? 'Unused allowance expired. Expiry time unavailable.'
+                  : 'Allowance expiry time unavailable.'}
               {grantExpired ? ' Previously started work may still finish.' : ''}
             </p>
           ) : null}
@@ -324,7 +334,7 @@ function CostRequest({
             </p>
           ) : null}
         </div>
-        <BudgetSummary tracking={tracking} />
+        <BudgetSummary tracking={tracking} timeZone={timeZone} />
         {pending && tracking?.complete && !quoteCurrent ? (
           <p role="status" className="mt-2 text-xs text-muted">
             The budget changed after this estimate. Refresh it before approving.
@@ -467,7 +477,13 @@ function message(cause: unknown) {
   return cause instanceof Error ? cause.message : 'This request could not be checked.';
 }
 
-function BudgetSummary({ tracking }: { tracking: EstimatedCostBudgetTracking | null }) {
+function BudgetSummary({
+  tracking,
+  timeZone,
+}: {
+  tracking: EstimatedCostBudgetTracking | null;
+  timeZone?: string;
+}) {
   if (!tracking)
     return (
       <div className="mt-3 rounded-xl border border-edge/60 bg-sunken p-3">
@@ -483,11 +499,13 @@ function BudgetSummary({ tracking }: { tracking: EstimatedCostBudgetTracking | n
     ['Awaiting approval · planned', tracking.pendingApprovalMicros, tracking.pendingApprovalMicros],
     ['Planned total', tracking.dailyPlannedExposureMicros, tracking.monthlyPlannedExposureMicros],
   ] as const;
+  const observedAt = ownerCardTimeLabel(tracking.observedAt, timeZone);
   return (
     <div className="mt-3 overflow-x-auto rounded-xl border border-edge/60 bg-sunken p-3">
       <table className="w-full text-left text-xs tabular-nums">
         <caption className="mb-2 text-left font-medium">
-          Budget last checked {new Date(tracking.observedAt).toLocaleTimeString()} · UTC periods
+          {observedAt ? `Budget last checked ${observedAt}` : 'Budget check time unavailable'} · UTC
+          periods
           {tracking.complete ? '' : ' · incomplete'}
         </caption>
         <thead>

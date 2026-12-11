@@ -132,6 +132,7 @@ struct ScoreboardCardView: View {
     let fetchedAt: Date?
     let pollSeconds: Int
     let live: Bool
+    let ownerTimeZoneID: String?
 
     @State private var games: [ScoreGame] = []
     @State private var updatedAt: Date?
@@ -154,21 +155,15 @@ struct ScoreboardCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: "sportscourt.fill")
-                    .font(.subheadline)
-                    .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                Spacer(minLength: 8)
-                if let stamp = updatedAt ?? fetchedAt {
-                    Text(polling ? "Live · \(stamp.formatted(date: .omitted, time: .shortened))"
-                                 : "Updated \(stamp.formatted(date: .omitted, time: .shortened))")
-                        .font(.caption.weight(.medium))
-                        .monospacedDigit()
-                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                        .lineLimit(1)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    headerTitle
+                    Spacer(minLength: 8)
+                    freshnessStamp.fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    headerTitle
+                    freshnessStamp
                 }
             }
             ForEach(Array(shown.enumerated()), id: \.element.key) { index, game in
@@ -205,9 +200,42 @@ struct ScoreboardCardView: View {
                     uniquingKeysWith: { _, last in last }
                 )
                 games = shown.map { fresh[$0.key] ?? $0 }
-                updatedAt = payload.fetchedAt.flatMap(ISO8601DateFormatter.flexible) ?? .now
+                if let fetchedAt = payload.fetchedAt.flatMap(ISO8601DateFormatter.flexible) {
+                    updatedAt = fetchedAt
+                }
             }
         }
+    }
+
+    private var headerTitle: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "sportscourt.fill")
+            Text(title)
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+    }
+
+    @ViewBuilder
+    private var freshnessStamp: some View {
+        if let stamp = Self.freshnessLabel(updatedAt ?? fetchedAt, ownerTimeZoneID: ownerTimeZoneID) {
+            Text(polling ? "Live · \(stamp)" : "Updated \(stamp)")
+                .font(.caption.weight(.medium))
+                .monospacedDigit()
+                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+        }
+    }
+
+    static func freshnessLabel(
+        _ stamp: Date?,
+        ownerTimeZoneID: String?,
+        locale: Locale = .autoupdatingCurrent
+    ) -> String? {
+        guard let stamp, let ownerTimeZoneID, let zone = TimeZone(identifier: ownerTimeZoneID) else { return nil }
+        return stamp.formatted(
+            Date.FormatStyle(locale: locale, timeZone: zone)
+                .month(.abbreviated).day().hour().minute().timeZone(.localizedGMT(.short))
+        )
     }
 
     private func gameView(_ game: ScoreGame) -> some View {

@@ -5,6 +5,9 @@ import {
   type EmbeddingSpace,
   type ExpiredDataCounts,
   type MaintenanceRepository,
+  PAYROLL_NOTICE_PART,
+  pruneDerivedHealth,
+  RENEWAL_DIGEST_MESSAGE_PART,
   type Records,
   snapshotEmbeddingSpace,
   toolCallReceiptKeysForReceipt,
@@ -20,6 +23,7 @@ import {
   type Transaction,
   type WhereFilterOp,
 } from '@google-cloud/firestore';
+import { firestoreDerivedHealth } from './derived-health.js';
 import { embeddingSpaceKey } from './memory.js';
 import { pruneExpiredFirestoreOwnerEditorReceipts } from './owner-editor-retention.js';
 import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
@@ -285,6 +289,13 @@ export class FirestoreMaintenanceRepository implements MaintenanceRepository {
         (row.role === 'user' || row.role === 'assistant') &&
         typeof row.text === 'string' &&
         !(
+          Array.isArray(row.parts) &&
+          row.parts.some(
+            (part) =>
+              part?.type === PAYROLL_NOTICE_PART || part?.type === RENEWAL_DIGEST_MESSAGE_PART,
+          )
+        ) &&
+        !(
           typeof row.channelMessageId === 'string' &&
           (row.channelMessageId.startsWith('visual-qa:') ||
             row.channelMessageId.startsWith('readability-'))
@@ -359,6 +370,10 @@ export class FirestoreMaintenanceRepository implements MaintenanceRepository {
     const now = validDate(input.now ?? this.store.now(), 'Invalid retention time');
     const limit = batchLimit(input.batch);
     await pruneExpiredFirestoreOwnerEditorReceipts(this.store, this.agentId, now);
+    await firestoreDerivedHealth(this.store).transact(this.agentId, (state) => ({
+      result: null,
+      next: pruneDerivedHealth(state, now),
+    }));
     const pingDays = Number.isFinite(input.proactivePingRetentionDays)
       ? Math.max(1, Math.trunc(input.proactivePingRetentionDays))
       : 90;
@@ -596,7 +611,11 @@ export class FirestoreMaintenanceRepository implements MaintenanceRepository {
           channelRefs.length ? tx.getAll(...channelRefs) : Promise.resolve([]),
         ]);
         const doomedSet = new Set(doomedIds);
-        for (const { ref } of doomed) tx.delete(ref);
+        for (const { row, ref } of doomed) {
+          tx.delete(ref);
+          tx.delete(this.store.doc('pulseMailFeedback', row.id));
+          tx.delete(this.store.doc('pulseCardRatings', row.id));
+        }
         for (const card of cards) tx.update(card.ref, { messageId: null });
         for (const commitment of commitments) tx.update(commitment.ref, { sourceMessageId: null });
         for (const row of feedback) tx.delete(row.ref);

@@ -76,7 +76,13 @@ describe('persistNextPulseMoment', () => {
           candidates: [moment('top', 100), moment('next', 40)],
         },
       );
-      expect(result).toEqual({ moment: null, notice: null, alreadySaidKeys: [], heldBy: status });
+      expect(result).toEqual({
+        moment: null,
+        notice: null,
+        alreadySaidKeys: [],
+        disabledKeys: [],
+        heldBy: status,
+      });
       expect(admitNotice).toHaveBeenCalledTimes(1);
     },
   );
@@ -92,6 +98,7 @@ describe('persistNextPulseMoment', () => {
       moment: null,
       notice: null,
       alreadySaidKeys: ['a', 'b'],
+      disabledKeys: [],
       heldBy: 'already-said',
     });
   });
@@ -134,7 +141,13 @@ describe('persistNextPulseMoment', () => {
           extraParts: [
             {
               type: 'data-card',
-              data: { ...timed.card, dueAt, timeZone: 'America/Los_Angeles' },
+              // H3: commitment-due is a rated Pulse kind.
+              data: {
+                ...timed.card,
+                dueAt,
+                timeZone: 'America/Los_Angeles',
+                pulseRatingAvailable: true,
+              },
             },
           ],
         },

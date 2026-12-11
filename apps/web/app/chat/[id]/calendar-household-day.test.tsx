@@ -1,7 +1,10 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { householdDayFixture } from './calendar-household-day.test-fixtures';
 import { ResponseCards } from './response-card';
+
+vi.mock('../pulse-rating-actions', () => ({ pulseCardRatingAction: vi.fn() }));
+vi.mock('../news-feedback-actions', () => ({ newsStoryFeedbackAction: vi.fn() }));
 
 type Raw = Record<string, unknown>;
 const render = (card: Raw) =>
@@ -44,6 +47,30 @@ describe('read-only household agenda rendering (synthetic)', () => {
     );
     expect(html).not.toContain('Next question');
     expect(html).not.toContain('For Maya');
+  });
+
+  it.each([
+    [
+      {
+        state: 'attributed',
+        people: [{ id: 'child-a', label: 'Child A' }],
+        basis: ['title_prefix'],
+      },
+      'Child A',
+    ],
+    [{ state: 'unknown' }, 'Unknown'],
+    [{ state: 'conflict' }, 'Conflicting evidence'],
+  ])('renders saved attribution independently of RSVP and driving', (subjectAttribution, label) => {
+    const card = householdDayFixture();
+    const [first] = agendaItems(card);
+    if (!first) throw new Error('Expected a synthetic agenda item');
+    (first.householdDetails as Raw).subjectAttribution = subjectAttribution;
+    first.note = `For: ${label}. · Your RSVP: accepted. · Driving: not stated.`;
+    const html = render(card);
+    expect(html).toContain(`For: ${label}.`);
+    expect(html).toContain(`>${label}</dd>`);
+    expect(html).toContain('Your RSVP: accepted');
+    expect(html).toContain('Driving: not stated.');
   });
 
   it.each([

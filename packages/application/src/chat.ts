@@ -14,10 +14,35 @@ import type {
   ApplicationChatMessage,
   ApplicationChatPersistence,
   ChatTurnCancellationResult,
+  EmailObligationDecision,
+  EmailSyncRepository,
   GeneratedCardRepository,
+  PulseCardRatingChoice,
+  PulseCardRatingRepository,
+  PulseCardRatingTarget,
+  PulseMailFeedbackChoice,
+  PulseMailFeedbackRepository,
+  SavedMessageNotificationTarget,
+} from '@assistant/persistence';
+import {
+  birthdayGiftPartType,
+  giftThankYouPartType,
+  hasEmailBodyBinding,
+  isEmailApprovalTool,
+  isPulseCardVerdict,
+  isPulseReviewNotificationCard,
+  isSavedNotificationMessageId,
+  isSavedNotificationMessageKind,
+  PULSE_MAIL_RESOLUTION_PART,
+  parseBirthdayGiftReference,
+  parseGiftThankYouReference,
+  projectEmailApproval,
+  pulseMailSource,
+  watchDashboardMessageText,
 } from '@assistant/persistence';
 import type { UIMessage } from 'ai';
 import { listSavedCards } from './cards.js';
+import { decideOwnerEmailObligation } from './email-obligations.js';
 import { taskActivityComposerChecklistCancellationPolicy } from './tasks/commands.js';
 
 export type { PostgresAgentResolutionStage };
@@ -168,6 +193,127 @@ function cardPersistence(store: ChatStore): GeneratedCardRepository | undefined 
 
 function persistedParts(row: PersistedMessage): unknown[] {
   return Array.isArray(row.parts) ? row.parts : [];
+}
+
+export type PulseMailDecision = Exclude<EmailObligationDecision, 'confirm_open'>;
+
+export async function pulseMailCard(
+  store: ChatStore,
+  obligations: Pick<EmailSyncRepository, 'getEmailObligation' | 'decideEmailObligation'>,
+  conversationId: string,
+  messageId: string,
+  choice?: { decision: PulseMailDecision; expectedVersion: number },
+  now = new Date(),
+) {
+  if (!UUID_RE.test(conversationId) || !UUID_RE.test(messageId)) return null;
+  const chat = chatPersistence(store);
+  const { id: agentId } = await chat.resolveAgent();
+  const [message] = (await chat.listMessagesByIds(agentId, conversationId, [messageId])) ?? [];
+  const channelMessageId = message && pulseMailSource(message);
+  if (!channelMessageId) return null;
+  const read = () => obligations.getEmailObligation(agentId, channelMessageId);
+  let row = await read();
+  if (!row) return { state: null, confirmed: false };
+  if (
+    choice &&
+    row.obligationVersion === choice.expectedVersion &&
+    (row.obligationStatus === 'resolved'
+      ? choice.decision === 'reopen'
+      : choice.decision !== 'reopen' &&
+        !(
+          row.obligationStatus === 'snoozed' &&
+          row.obligationSnoozedUntil &&
+          row.obligationSnoozedUntil > now
+        ))
+  ) {
+    try {
+      await decideOwnerEmailObligation(obligations, {
+        agentId,
+        channelMessageId,
+        ...choice,
+        now,
+        ...(choice.decision === 'snooze'
+          ? { snoozedUntil: new Date(now.getTime() + 86_400_000) }
+          : {}),
+      });
+    } catch {
+      // A lost write response is ambiguous. Re-read the same source below.
+    }
+    row = await read();
+  }
+  if (!row) return { state: null, confirmed: false };
+  const state = {
+    version: row.obligationVersion,
+    status:
+      row.obligationStatus === 'resolved'
+        ? ('done' as const)
+        : row.obligationStatus === 'snoozed' &&
+            row.obligationSnoozedUntil &&
+            row.obligationSnoozedUntil > now
+          ? ('snoozed' as const)
+          : ('open' as const),
+    lastDecision: row.obligationDecision,
+    snoozedUntil: row.obligationSnoozedUntil?.toISOString() ?? null,
+  };
+  const confirmed = Boolean(
+    choice &&
+      state.version === choice.expectedVersion + 1 &&
+      state.lastDecision === choice.decision,
+  );
+  return { state, confirmed };
+}
+
+export async function pulseCardRating(
+  store: ChatStore,
+  repository: PulseCardRatingRepository,
+  target: Omit<PulseCardRatingTarget, 'agentId'>,
+  choice?: PulseCardRatingChoice,
+) {
+  if (
+    !target ||
+    typeof target.conversationId !== 'string' ||
+    !UUID_RE.test(target.conversationId) ||
+    typeof target.messageId !== 'string' ||
+    !UUID_RE.test(target.messageId) ||
+    typeof target.cardId !== 'string' ||
+    !target.cardId ||
+    target.cardId.length > 4096 ||
+    (choice !== undefined &&
+      (!choice ||
+        !isPulseCardVerdict(choice.verdict) ||
+        !Number.isInteger(choice.expectedRevision) ||
+        choice.expectedRevision < 0 ||
+        choice.expectedRevision >= 2_147_483_647 ||
+        typeof choice.operationId !== 'string' ||
+        !UUID_RE.test(choice.operationId)))
+  )
+    return null;
+  const { id: agentId } = await chatPersistence(store).resolveAgent();
+  return repository.rating(
+    {
+      agentId,
+      conversationId: target.conversationId,
+      messageId: target.messageId,
+      cardId: target.cardId,
+    },
+    choice && {
+      verdict: choice.verdict,
+      expectedRevision: choice.expectedRevision,
+      operationId: choice.operationId.toLowerCase(),
+    },
+  );
+}
+
+export async function pulseMailFeedback(
+  store: ChatStore,
+  repository: PulseMailFeedbackRepository,
+  conversationId: string,
+  messageId: string,
+  choice?: PulseMailFeedbackChoice,
+) {
+  if (!UUID_RE.test(conversationId) || !UUID_RE.test(messageId)) return null;
+  const { id: agentId } = await chatPersistence(store).resolveAgent();
+  return repository.feedback({ agentId, conversationId, messageId }, choice);
 }
 
 function hasPart(row: PersistedMessage, type: string): boolean {
@@ -363,7 +509,10 @@ function toUiMessages(rows: PersistedMessage[]): UIMessage[] {
         parts: compactChatMessageParts(
           row.role === 'assistant' ? stripBackgroundNoticeEcho(row.text) : row.text,
           parts
-            .filter((part) => part?.type !== 'data-turn-origin')
+            .filter(
+              (part) =>
+                part?.type !== 'data-turn-origin' && part?.type !== PULSE_MAIL_RESOLUTION_PART,
+            )
             .map((part) =>
               row.role === 'assistant' && part?.type === 'text' && typeof part.text === 'string'
                 ? { ...part, text: stripBackgroundNoticeEcho(part.text) }
@@ -386,6 +535,102 @@ function toUiMessages(rows: PersistedMessage[]): UIMessage[] {
         },
       };
     });
+}
+
+/** Keep gift-related copy conditional on its current owner-controlled source. */
+async function projectPrivateGiftCards(
+  persistence: ApplicationChatPersistence,
+  agentId: string,
+  rows: PersistedMessage[],
+  now: Date,
+  refreshing = false,
+): Promise<PersistedMessage[]> {
+  const projected = await Promise.all(
+    rows.map(async (row) => {
+      const existing = persistedParts(row) as Array<{
+        type?: unknown;
+        data?: Record<string, unknown>;
+        birthdayGiftPlan?: boolean;
+      } | null>;
+      const ideas = existing.filter((part) => part?.type === birthdayGiftPartType);
+      const arrivals = existing.filter((part) => part?.type === giftThankYouPartType);
+      if (!ideas.length && !arrivals.length) return row;
+      let parts = existing.filter(
+        (part) => part?.type !== birthdayGiftPartType && part?.type !== giftThankYouPartType,
+      );
+      const trusted = row.role === 'assistant' && row.origin === 'assistant';
+      const ideaRef = trusted && ideas.length === 1 && parseBirthdayGiftReference(ideas[0]?.data);
+      const arrivalRef =
+        trusted && arrivals.length === 1 && parseGiftThankYouReference(arrivals[0]?.data);
+      const [idea, arrival] = await Promise.all([
+        ideaRef
+          ? persistence.resolveBirthdayGift?.(agentId, row.id, ideaRef, now).catch(() => null)
+          : null,
+        arrivalRef
+          ? persistence.resolveGiftThankYou?.(agentId, row.id, arrivalRef, now).catch(() => null)
+          : null,
+      ]);
+      const personName = (name: string) => truncateAtBoundary(name.replace(/\s+/gu, ' '), 100);
+      const sections = [
+        ...(idea
+          ? [
+              {
+                type: 'upcoming',
+                title: 'Birthday gift idea',
+                items: [
+                  {
+                    title: `${idea.idea} for ${personName(idea.name)}`,
+                    detail: 'Based on a preference you saved in People.',
+                  },
+                ],
+              },
+            ]
+          : []),
+        ...(arrival
+          ? [
+              {
+                type: 'upcoming',
+                title: 'Gift thank-you',
+                items: [
+                  {
+                    title: `Thank ${personName(arrival.name)} for the gift`,
+                    detail:
+                      arrivalRef && 'emailSignalId' in arrivalRef
+                        ? 'Based on the arrival you confirmed by email.'
+                        : 'Based on the arrival you saved in People.',
+                  },
+                ],
+              },
+            ]
+          : []),
+      ];
+      if (sections.length) {
+        parts = parts.map((part) =>
+          part?.type === 'data-card' &&
+          part.data?.kind === 'briefing' &&
+          Array.isArray(part.data.sections)
+            ? { ...part, data: { ...part.data, sections: [...part.data.sections, ...sections] } }
+            : part,
+        );
+      }
+      if (!idea) parts = parts.filter((part) => part?.birthdayGiftPlan !== true);
+      if (!idea && !row.text.trim()) {
+        parts = parts.filter(
+          (part) =>
+            part?.type !== 'text' &&
+            !(
+              part?.type === 'data-card' &&
+              part.data?.kind === 'briefing' &&
+              Array.isArray(part.data.sections) &&
+              !part.data.sections.length
+            ),
+        );
+        if (!parts.length && !refreshing) return null;
+      }
+      return { ...row, parts };
+    }),
+  );
+  return projected.filter((row) => row !== null);
 }
 
 /** Attach live approval and budget state to persisted custom message parts. */
@@ -591,6 +836,11 @@ export async function hydrateChatApprovals(
       }
       if (!isApprovalPart(part)) return part;
       const approval = approvalById.get(part.approvalId);
+      const emailReview =
+        approval &&
+        (isEmailApprovalTool(approval.toolName) || hasEmailBodyBinding(approval.payload))
+          ? projectEmailApproval(approval.id, approval.payload, approval.resolutionPayload)
+          : null;
       return approval
         ? {
             ...part,
@@ -599,13 +849,15 @@ export async function hydrateChatApprovals(
                 ? 'expired'
                 : approval.status,
             rememberLabel:
-              settled(approval) === 'pending'
+              !emailReview?.requiresChoice && settled(approval) === 'pending'
                 ? (approvalRule(approval.toolName ?? '', approval.payload)?.label ?? null)
                 : null,
-            details:
-              approval.payload &&
-              typeof approval.payload === 'object' &&
-              !Array.isArray(approval.payload)
+            ...(emailReview ? { emailReview: { ...emailReview, revision: null } } : {}),
+            details: emailReview
+              ? []
+              : approval.payload &&
+                  typeof approval.payload === 'object' &&
+                  !Array.isArray(approval.payload)
                 ? Object.entries(approval.payload).map(([key, value]) => ({
                     label: detailLabel(key),
                     value: detailValue(value),
@@ -838,15 +1090,85 @@ export function isValidChatCursor(value: string): boolean {
   return decodeMessageCursor(value) !== undefined;
 }
 
+export interface ChatConversationViewInput {
+  taskId?: string;
+  cursor?: string;
+  now?: Date;
+  messageId?: string;
+  savedMessageTarget?: SavedMessageNotificationTarget;
+  commitmentKey?: string;
+  shipmentCardId?: string;
+}
+
+async function readSavedNotificationMessage(
+  persistence: ApplicationChatPersistence,
+  agentId: string,
+  conversationId: string,
+  target: SavedMessageNotificationTarget,
+): Promise<PersistedMessage | undefined> {
+  if (
+    target.agentId !== agentId ||
+    target.conversationId !== conversationId ||
+    !isSavedNotificationMessageKind(target.kind) ||
+    !isSavedNotificationMessageId(target.kind, target.messageId)
+  )
+    return;
+  const [row] =
+    (await persistence.listMessagesByIds(agentId, conversationId, [target.messageId])) ?? [];
+  if (
+    row?.id !== target.messageId ||
+    row.conversationId !== conversationId ||
+    row.role !== 'assistant' ||
+    row.origin !== 'assistant'
+  )
+    return;
+  if (target.kind === 'topic-watch') {
+    const text = watchDashboardMessageText(row.channelMessageId, row.parts);
+    return text !== null && text === row.text ? row : undefined;
+  }
+  return hasSavedNotificationCard(row, target.kind) ? row : undefined;
+}
+
+function hasSavedNotificationCard(
+  row: PersistedMessage,
+  kind: SavedMessageNotificationTarget['kind'],
+) {
+  return persistedParts(row).some((part) => {
+    if (!part || typeof part !== 'object') return false;
+    const { type, data } = part as {
+      type?: unknown;
+      data?: { kind?: unknown; id?: unknown; category?: unknown };
+    };
+    if (type !== 'data-card' || typeof data?.id !== 'string') return false;
+    if (kind === 'briefing') return data.kind === 'briefing';
+    if (kind === 'pulse-review') return isPulseReviewNotificationCard(data);
+    return (
+      data.kind === 'proactive-alert' &&
+      data.category === 'commitment' &&
+      typeof row.taskId === 'string' &&
+      data.id === `reminder-fired:${row.taskId}`
+    );
+  });
+}
+
 export async function getChatConversationView(
   store: ChatStore,
   conversationId: string,
-  input: { taskId?: string; cursor?: string; now?: Date },
+  input: ChatConversationViewInput,
 ) {
   const persistence = chatPersistence(store);
   const agent = await persistence.resolveAgent();
   const conversation = await persistence.getConversation(agent.id, conversationId);
   if (!conversation) return null;
+  const savedNotificationMessage = input.savedMessageTarget
+    ? await readSavedNotificationMessage(
+        persistence,
+        agent.id,
+        conversation.id,
+        input.savedMessageTarget,
+      )
+    : undefined;
+  if (input.savedMessageTarget && !savedNotificationMessage) return null;
   // Every load of this view is the owner opening the thread — the dashboard
   // page and both mobile reads funnel here — so it doubles as the read
   // cursor. The chat list marks a thread unread when activity lands after
@@ -879,10 +1201,67 @@ export async function getChatConversationView(
       persistence.listEnabledModels(),
     ]);
   const messageRows = messagePage?.messages ?? [];
-  const messages = await hydrateChatApprovals(
-    store,
-    toUiMessages(collapseRuntimeMessageDuplicates(messageRows)),
+  const visibleRows = collapseRuntimeMessageDuplicates(messageRows);
+  const matchesNotificationCard = (row: PersistedMessage) =>
+    row.role === 'assistant' &&
+    row.origin === 'assistant' &&
+    persistedParts(row).some((part) => {
+      if (!part || typeof part !== 'object') return false;
+      const { type, data } = part as {
+        type?: unknown;
+        data?: { kind?: unknown; category?: unknown; id?: unknown; title?: unknown };
+      };
+      if (
+        type !== 'data-card' ||
+        data?.kind !== 'proactive-alert' ||
+        typeof data.id !== 'string' ||
+        typeof data.title !== 'string' ||
+        !data.title.trim()
+      )
+        return false;
+      return input.commitmentKey
+        ? data.category === 'commitment' && data.id === input.commitmentKey
+        : data.category === 'email' &&
+            (input.shipmentCardId
+              ? data.id === input.shipmentCardId
+              : data.id.startsWith('mail-action:') || data.id.startsWith('security-incident:'));
+    });
+  let notificationMessage =
+    savedNotificationMessage && !visibleRows.some((row) => row.id === savedNotificationMessage.id)
+      ? savedNotificationMessage
+      : undefined;
+  if (
+    !input.savedMessageTarget &&
+    input.messageId &&
+    UUID_RE.test(input.shipmentCardId ? input.messageId.replace(/^briefing:/, '') : input.messageId)
+  ) {
+    const latest = visibleRows.find((row) => row.id === input.messageId);
+    if (!latest) {
+      const [saved] =
+        (await persistence.listMessagesByIds(agent.id, conversation.id, [input.messageId])) ?? [];
+      // The extra notification row stays outside the polling cursor.
+      if (saved?.id === input.messageId && matchesNotificationCard(saved))
+        notificationMessage = saved;
+    }
+    if (
+      (input.commitmentKey || input.shipmentCardId) &&
+      !(notificationMessage || (latest && matchesNotificationCard(latest)))
+    )
+      return null;
+  } else if (input.commitmentKey || input.shipmentCardId) {
+    return null;
+  }
+  const projectedRows = await projectPrivateGiftCards(
+    persistence,
+    agent.id,
+    notificationMessage ? [notificationMessage, ...visibleRows] : visibleRows,
+    input.now ?? new Date(),
   );
+  if (input.savedMessageTarget?.kind === 'briefing') {
+    const saved = projectedRows.find(({ id }) => id === input.savedMessageTarget?.messageId);
+    if (!saved || !hasSavedNotificationCard(saved, 'briefing')) return null;
+  }
+  const messages = await hydrateChatApprovals(store, toUiMessages(projectedRows));
   return {
     conversation,
     agentName: agent.name || 'Assistant',
@@ -905,6 +1284,9 @@ export async function getChatConversationView(
     // page never sees those at all. A chat whose every message is that fresh
     // starts with no cursor and picks one up on its first tick.
     cursor: advanceCursor(messageRows, undefined),
+    ...(notificationMessage ? { notificationMessageOutsideWindow: true } : {}),
+    ...(input.commitmentKey ? { notificationCommitmentKey: input.commitmentKey } : {}),
+    ...(savedNotificationMessage ? { notificationMessageId: savedNotificationMessage.id } : {}),
     asyncTurn:
       requestedTaskStatus && requestedTaskId && requestedCursor && input.cursor
         ? { taskId: requestedTaskId, cursor: input.cursor }
@@ -974,7 +1356,12 @@ export async function getChatUpdates(
     input.conversationId,
     page,
   );
-  const messages = await hydrateChatApprovals(store, toUiMessages(visible));
+  const messages = await hydrateChatApprovals(
+    store,
+    toUiMessages(
+      await projectPrivateGiftCards(persistence, agent.id, visible, input.now ?? new Date()),
+    ),
+  );
   const refreshIds = (input.refreshIds ?? [])
     .filter((id) => UUID_RE.test(id))
     .slice(0, MAX_REFRESH_IDS);
@@ -982,7 +1369,13 @@ export async function getChatUpdates(
     ? await hydrateChatApprovals(
         store,
         toUiMessages(
-          (await persistence.listMessagesByIds(agent.id, input.conversationId, refreshIds)) ?? [],
+          await projectPrivateGiftCards(
+            persistence,
+            agent.id,
+            (await persistence.listMessagesByIds(agent.id, input.conversationId, refreshIds)) ?? [],
+            input.now ?? new Date(),
+            true,
+          ),
         ),
       )
     : [];

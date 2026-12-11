@@ -40,6 +40,18 @@ Brief template:
 | B8  | HealthKit (opt-in): sleep, wake, steps, workouts → `deviceDaily`                                                                                                                                                                | New `HealthSync.swift`, entitlements, usage strings, mobile route                                                                | Wake time known by 7:00 on 90% of opted-in days                        |
 | B9  | Mail coverage: verify forwarded ingest; optional read-only OAuth on the owner's mailbox                                                                                                                                         | Google module, H4                                                                                                                | Mail scored every day; health green                                    |
 
+### B1 · Personal Google Calendar connection health
+
+The managed health monitor checks the linked personal grant at minutes 15 and 45. Migrate untouched active schedules and preserve owner-customized and paused schedules. Use the existing refresh lease to check the current grant and skip accounts that are disconnected or already need reconnect.
+
+An explicit revocation preserves the account and makes the reconnect warning available on the phone within an hour on a healthy managed schedule. A temporary provider outage is shown as unavailable and retried on the next run. Noticing reads stored health. Denied consent preserves the warning. Successful same-account reconnect clears the active warning and retains the original Notifications message. Push delivery follows the existing health alert policy. Verify with both disposable stores before an authorized check on the owner's iPhone.
+
+### B3 · Calendar background refresh
+
+The iPhone calendar sharing screen offers a separate opt-in for background refresh. iOS chooses when to run it, so **Sync now** remains available. Reviewing or replacing the shared calendar selection clears the background opt-in so the new consent can be reviewed and enabled explicitly.
+
+Local acceptance covers registration and bounded rescheduling, a cold start with the saved calendar publisher, permission and consent checks, cancellation, and a server read that reconciles an uncertain upload. Calendar snapshot verification requires the paired server to support the authenticated readback. Owner evidence still needs an ordinary iOS background launch with the app unopened, the original post-cutover pairing investigation, and a daily canonical freshness series. Measure the share of eligible opted-in days with a confirmed capture strictly under 24 hours old at a fixed cutoff.
+
 ## C · Understanding
 
 | ID  | Spec                                                                                                                                                                                                                                                                     | Key code                                                                                                                 | Done when                                                                  |
@@ -74,12 +86,51 @@ Each kind follows [target-design.md §4](target-design.md#4-moment-engine-v2): c
 | D13 | Proposed situation packs for holiday weeks, trips, birthdays with gifts                                                                                                                                                  | A holiday-week pack proposed about 10 days ahead                                                    |
 | D14 | Grounded dream anticipations become moments                                                                                                                                                                              | Shown only with source facts                                                                        |
 
+### D3 · Household conflict proposal
+
+Start with [S03](golden-signals.md#signal-injection-benchmark). Take two
+overlapping obligations from the ordinary C6 household agenda. Verify separate
+free/busy coverage for each adult and an explicit origin and destination for
+each trip. Propose one split when both drives and appointments fit. Show the
+driver’s checked calendar window, the two travel estimates, and who would cover
+each appointment. Treat missing attribution, free/busy coverage, or a required
+route as an unresolved conflict.
+
+In Settings → Household driving, the owner confirms which appointment they
+will keep, which appointment they would hand off, their starting address,
+their selected calendar availability sources, and the adult's text number.
+The owner gives the private link to the other adult. That adult signs in with
+their own Google account, confirms use of their primary calendar’s busy times
+for the displayed window, and enters their starting address. They can use the
+same link to stop sharing. Provider free/busy access is required separately.
+The app makes no invitation send.
+
+The morning briefing proposes one split only when both trips and appointments
+fit the checked calendars. A usual-driver preference supplies no permission
+to read a calendar or send a text. Accepting opens the ordinary approval for
+the exact recipient and message. Dispatch rechecks fresh calendar, travel,
+availability consent and the running task. An edited payload or changed
+authority requires a fresh suggestion. The existing dispatcher owns the
+durable effect and replay behavior. The briefing checks consent again after
+phrasing and commits the handoff suggestion and message under the same plan
+revision. Prior driving suggestions and exact approval summaries stay out of
+new briefing recaps. A withdrawal during composition does not remove unrelated
+sections, including an independently eligible venue forecast.
+
+Local verification uses scripted identities and calendar and route responses.
+It exercises Settings, the adult link, the wake briefing, and the usual
+suggestion and approval routes on PostgreSQL and Firestore. The transport is
+a fake recipient sink. Migration 0146 stores the driving plan. The normal
+briefing also needs C6's separate attribution extension at 0148, after the
+frozen C5 migration at 0147. B2 settings continue to store only the calendar
+and purpose. The general G4 Settings preview has a separate grant.
+
 ## E · Delivery and iOS
 
 | ID  | Spec                                                                                         | Key code                                                                                                   | Done when                                                       |
 | --- | -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
 | E1  | One morning stack, assembled in code, triggered after wake (HealthKit, or first app open)    | `briefing.ts`, `schedules.ts:689` (`maybeFireWakeBrief`)                                                   | Within 15 minutes of wake on 95% of days                        |
-| E2  | Evening look-ahead as a code job over moments, replacing the prompt-only `tomorrow-check`    | `packages/db/src/seed.ts:272`                                                                              | Fires only on non-routine evenings; no false "all clear"        |
+| E2  | Evening look-ahead uses verified moments. The commitment pass runs beside the prompt.        | `packages/core/src/proactive/evening-look-ahead.ts`                                                        | Routine and incomplete nights stay quiet                        |
 | E3  | Weekly review (Sunday 18:00) and monthly renewals                                            | New code job                                                                                               | Sunday stack with week-ahead logistics                          |
 | E4  | Card actions: Add to calendar, RSVP, Text spouse (approval), Snooze, Done, Not useful        | `apps/ios/Assistant/Components/CardActions.swift`, `GeneratedCardBlocks.swift`, `MessageBubble.swift:2098` | At least one action on 80% of cards                             |
 | E5  | Settings on the phone: sleep window or quiet hours, caps, kinds, and a Noticing card from H4 | `apps/ios/Assistant/Views/MoreView.swift`, `proactive-health.ts`                                           | The owner can see why it's quiet and tune it                    |
@@ -102,12 +153,41 @@ Each kind follows [target-design.md §4](target-design.md#4-moment-engine-v2): c
 
 ## G · Trust and privacy
 
-| ID  | Spec                                                                                                                                                            | Done when                                                    |
-| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| G1  | Sensitive-topic filter (health, intimate, finances) for unrelated answers and briefings (`packages/persistence/src/card-privacy.ts:12-23` filters secrets only) | A seeded sensitive fact never appears in an unrelated answer |
-| G2  | Health data minimization: on-phone summaries, explicit consent, 30-day retention, never saved to memory automatically                                           | Privacy review passed                                        |
-| G3  | Permissions live in policy, not memory: migrate permission-like memories into reviewable standing approvals, or delete them                                     | No permission-like memories                                  |
-| G4  | Household consent: spouse calendar and mail only with consent; visibility rules in Settings                                                                     | Documented and visible                                       |
+| ID  | Spec                                                                                                                         | Done when                                                    |
+| --- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| G1  | Sensitive-topic filter (health, intimate, finances) for unrelated answers and briefings (owner chat and scheduled briefings) | A seeded sensitive fact never appears in an unrelated answer |
+| G2  | Health data minimization: on-phone summaries, explicit consent, 30-day retention, never saved to memory automatically        | Privacy review passed                                        |
+| G3  | Permissions live in policy, not memory: migrate permission-like memories into reviewable standing approvals, or delete them  | No permission-like memories                                  |
+| G4  | Household consent: spouse calendar and mail only with consent; visibility rules in Settings                                  | Documented and visible                                       |
+
+G1's first slice covers fresh private booking lookups and their mail-derived daily briefing entries.
+It projects booking logistics before answer or card composition, excludes older chat context for those
+lookups, and answers an explicit deposit question from one verified booking thread. The text projection
+keeps supported booking values and headings from mail, including a ticket confirmation title when an
+owner cancels a separate reminder in the same request. Dates, times, references, and addresses use
+bounded source spans. The deterministic booking card validates each displayed span separately and keeps the most complete
+matching check-in or checkout. Conflicting times or incomplete reads leave the card unsaved. A request for hotel details or a card
+can include a single verified reservation total from the current booking. The total stays out of
+model inputs, narrow lookups, and briefings. Explicit trip and history reads keep their own
+source contracts. Routine briefings use fixed labels for booking mail, date labels, booking tasks
+and suggestions, and calendar occurrences matched to a booking. They use a deterministic headline
+when displaying booking information.
+
+The calendar slice covers ordinary owner agendas and scheduled briefings. Recognizable health,
+intimate, and financial details, plus provider-marked private events, display as Busy. Times,
+overlaps, and ordinary entries remain visible. A specific time question can name one matching
+authorized event from complete current calendar results while keeping unrelated details out.
+Ordinary owner chat also projects recognized unrelated details from earlier conversation, retrieved
+memory, owner context and private mail evidence before model use and publication. A related request
+uses its current owner-authored subject and the existing source authorization. Scheduled briefings
+screen their generic highlights, date labels, commitments, tasks, approvals, goals, watches and
+suggestions separately from the source-verified booking, bill, household, school and gift paths.
+This controls disclosure from supported inputs. Storage and historical records remain under their
+existing owner controls.
+
+The Firestore reviewed-note removal route resolves embeddings only for commands that require them.
+The reviewed removal uses owner session, impact preview, confirmation and the canonical receipt.
+The owner’s decision about an actual note and the standing-policy inventory remain open.
 
 ## H · Evaluation
 

@@ -40,6 +40,7 @@ vi.mock('next/headers', () => ({
 }));
 vi.mock('@assistant/config', () => ({
   envFile: '/tmp/assistant-qa-no-secrets',
+  leaveTripsEnabled: () => false,
   loadConfig: () => ({
     AUTH_URL: 'https://assistant.example',
     ...(fixture.canRotate ? { GCP_PROJECT: 'synthetic-preview' } : {}),
@@ -50,10 +51,45 @@ vi.mock('@/lib/mobile-access-token', () => ({
   hasMobileTokenRotationCapability: () => fixture.canRotate,
 }));
 vi.mock('@/app/settings/actions', () => ({
+  getSchoolDeadlineSetting: async () => false,
+  setSchoolDeadlineSetting: async () => {},
   rotateMobileToken: async () => ({ error: 'Synthetic preview only.' }),
 }));
 vi.mock('@/lib/server', () => ({
-  getWorkspaceSettings: async () => ({ policies: [] }),
+  newsSettingsService: async () => {
+    throw new Error('No news settings fixture');
+  },
+  newsSettingsWritesAllowed: () => false,
+  weeklyAuditSettings: async () => null,
+  weeklyCommitmentAuditSettings: async () => null,
+  weeklyShipmentAuditSettings: async () => null,
+  savedNewsSearchSettings: async () => {
+    throw new Error('No saved news search fixture');
+  },
+  listOwnerMcpConnections: async () => [],
+  isMcpOAuthConfigured: () => false,
+  getWorkspaceSettings: async () => ({
+    policies: [],
+    agent: { timezone: 'UTC' },
+    notificationPrefs: {
+      sleepStart: '',
+      sleepEnd: '',
+      windDownEnabled: false,
+      shortNightEnabled: false,
+    },
+  }),
+  householdHandoffSettingsView: async () => null,
+  leaveTripSettingsPorts: async () => {
+    throw new Error('No leave trip fixture');
+  },
+  savedPlacesSettingsPorts: async () => ({
+    agentId: 'fixture',
+    repository: { list: async () => ({ generation: null, places: [] }) },
+  }),
+  homeWeatherSettingsPorts: async () => ({
+    agentId: 'fixture',
+    repository: { getHomeWeather: async () => null },
+  }),
 }));
 vi.mock('@/lib/task-activity', () => ({
   discoverTaskActivity: async () => ({

@@ -20,6 +20,7 @@ import {
 } from '@assistant/db';
 import {
   embeddingSpaceIdentityKey,
+  FAMILY_OCCASION_SOURCE,
   type ImportCommandRepository,
   type ImportFactWrite,
   type ImportJobFence,
@@ -903,10 +904,14 @@ export async function runImportJob(
               },
               { generation: observedPrivacyGeneration },
             );
-            await tx
-              .insert(occasionImportLineage)
-              .values({ source: payload.source, occasionId: result.occasion.id })
-              .onConflictDoNothing();
+            if (
+              result.occasion.source !== FAMILY_OCCASION_SOURCE &&
+              !(occ.kind === 'birthday' && result.occasion.ownerConfirmed)
+            )
+              await tx
+                .insert(occasionImportLineage)
+                .values({ source: payload.source, occasionId: result.occasion.id })
+                .onConflictDoNothing();
             return result;
           });
           if (savedOccasion.saved) cursor.occasionsSaved += 1;

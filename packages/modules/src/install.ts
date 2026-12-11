@@ -9,17 +9,19 @@ import {
 import { validateEmailObserverRegistry } from './email-observers.js';
 import {
   type InboundEmailObserver,
+  type InstallableModule,
   type LegacyInboundEmailObserver,
   type ModuleChannel,
-  type ModuleDefinition,
   type ModuleInternalHandler,
   type ModulePlatformContext,
+  type ModuleRuntime,
   type ModuleSweepStep,
   type ModuleTaskHandler,
   type ModuleTick,
   type ModuleWebhookHandler,
   noopOwnerNotifier,
   type OwnerNotifier,
+  type OwnerWebModuleContext,
 } from './platform.js';
 
 export interface InstalledModuleSet {
@@ -29,14 +31,14 @@ export interface InstalledModuleSet {
    * What an installed module produced, or undefined when it is absent or
    * produced nothing.
    */
-  exportsOf<Exports>(definition: ModuleDefinition<Exports>): Exports | undefined;
+  exportsOf<Exports>(definition: InstallableModule<Exports>): Exports | undefined;
   /**
    * Like `exportsOf`, but for modules declaring an `absent` null object, so the
    * caller always gets a value. Throws when a module declares neither — that is
    * a composition mistake, and failing at boot beats an undefined field
    * surfacing somewhere later.
    */
-  requireExports<Exports>(definition: ModuleDefinition<Exports>): Exports;
+  requireExports<Exports>(definition: InstallableModule<Exports>): Exports;
   /**
    * A completion summary when this code job belongs to a module that is not
    * installed, otherwise null. Jobs queued before a module was removed then
@@ -82,11 +84,11 @@ export interface InstalledModuleSet {
  * returns whatever the composition root needs to hold onto.
  */
 export function installModules(
-  definitions: readonly ModuleDefinition<unknown>[],
-  context: ModulePlatformContext,
+  definitions: readonly InstallableModule<unknown>[],
+  context: ModulePlatformContext | OwnerWebModuleContext,
 ): InstalledModuleSet {
   const installed: AssistantModule[] = [];
-  const exports = new Map<ModuleDefinition<unknown>, unknown>();
+  const exports = new Map<InstallableModule<unknown>, unknown>();
   const jobOwners = new Map<string, AssistantModule>();
   const channelOwners = new Map<string, AssistantModule>();
   const taskKindOwners = new Map<string, AssistantModule>();
@@ -107,6 +109,7 @@ export function installModules(
     map.set(key, value);
   };
 
+  const ownerWeb = 'role' in context;
   for (const definition of definitions) {
     // Job and delivery-channel ownership is recorded for every composed module,
     // installed or not, so an owner-facing task whose owning module is disabled
@@ -119,8 +122,11 @@ export function installModules(
       taskKindOwners.set(kind, definition.meta.name);
     }
     if (!isModuleEnabled(context.config, definition.meta.name)) continue;
+    let runtime: ModuleRuntime<unknown> | undefined;
+    if (ownerWeb && 'createOwnerWeb' in definition) runtime = definition.createOwnerWeb(context);
+    if (!ownerWeb && 'create' in definition) runtime = definition.create(context);
+    if (!runtime) continue;
     installed.push(definition.meta.name);
-    const runtime = definition.create(context);
     if (runtime.exports !== undefined) exports.set(definition, runtime.exports);
 
     const hooks = runtime.hooks ?? {};
@@ -176,15 +182,15 @@ export function installModules(
   // Configuration selects among what the build composes; it cannot add to it.
   // Saying so beats a module that silently never starts.
   const composed = new Set(definitions.map((definition) => definition.meta.name));
-  for (const name of context.config.ASSISTANT_MODULES) {
+  for (const name of ownerWeb ? [] : context.config.ASSISTANT_MODULES) {
     if (composed.has(name)) continue;
     console.warn(
       `ASSISTANT_MODULES names "${name}", which this build does not contain — add it to assistant.config.ts and rebuild`,
     );
   }
 
-  const exportsOf = <Exports>(definition: ModuleDefinition<Exports>) =>
-    exports.get(definition as ModuleDefinition<unknown>) as Exports | undefined;
+  const exportsOf = <Exports>(definition: InstallableModule<Exports>) =>
+    exports.get(definition as InstallableModule<unknown>) as Exports | undefined;
 
   validateEmailObserverRegistry(durableEmailObservers);
 

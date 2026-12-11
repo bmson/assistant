@@ -15,7 +15,11 @@ cat > "$fixture/bin/pg_dump" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
 [[ "${FAIL_DUMP:-false}" != true ]] || exit 17
+health_excluded=false
 for argument in "$@"; do
+  if [[ "$argument" == --exclude-table-data=public.derived_health ]]; then
+    health_excluded=true
+  fi
   if [[ "$argument" == --file=* ]]; then
     backup_file="${argument#--file=}"
     printf '%s' "$DUMP_CONTENT" > "$backup_file"
@@ -24,6 +28,7 @@ for argument in "$@"; do
     [[ -z "$(find "$(dirname "$backup_file")" \( -perm -0040 -o -perm -0004 \) -print)" ]]
   fi
 done
+[[ "$health_excluded" == true ]]
 MOCK
 
 cat > "$fixture/bin/curl" <<'MOCK'

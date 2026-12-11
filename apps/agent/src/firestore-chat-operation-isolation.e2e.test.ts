@@ -304,12 +304,22 @@ describe.skipIf(!enabled)('P02 Firestore queued owner-operation isolation', () =
         },
       } as unknown as ModelRouter;
     }
+    const sharedCalendarReference =
+      'https://assistant.example.test/api/household-calendar-sharing?view=agenda&ref=synthetic';
+    const requestedSharedDates: string[] = [];
     function runTask(taskId: string, eventId: string, summary: string, router: ModelRouter) {
       const deps: ExecutorDeps = {
         db: unavailableDb,
         persistence,
         router,
         dispatcher: calendarDispatcher(eventId, summary),
+        householdCalendarLink: async ({ agentId: audience, use, timeMin }) => {
+          expect(audience).toBe(agentId);
+          expect(use).toBe('agenda');
+          const day = new Date(timeMin).toISOString().slice(0, 10);
+          requestedSharedDates.push(day);
+          return day === '2027-10-10' ? sharedCalendarReference : null;
+        },
       };
       return executeTask(deps, taskId);
     }
@@ -443,6 +453,10 @@ describe.skipIf(!enabled)('P02 Firestore queued owner-operation isolation', () =
       ['firestore-event-operation-b', '2027-10-10T00:00:00.000Z', '2027-10-11T00:00:00.000Z'],
     ]);
     expect(finalA?.id).not.toBe(finalB?.id);
+    expect(requestedSharedDates).toEqual(['2027-10-10', '2027-10-09']);
+    expect(JSON.stringify(finalA?.parts)).not.toContain(sharedCalendarReference);
+    expect(JSON.stringify(finalB?.parts)).toContain(sharedCalendarReference);
+    expect(finalB?.text).not.toContain(sharedCalendarReference);
     const view = await getChatConversationView(chat, conversation.id, {});
     for (const [message, receipt, operation] of [
       [finalA, acceptedA, operationA],

@@ -2,13 +2,20 @@ import { randomUUID } from 'node:crypto';
 import {
   curiosityNudgePingId,
   insideQuietHours,
+  insideSleepWindow,
+  isPingSuppression,
+  matchesPulsePingOrigin,
+  matchesWatchdogHold,
   type NudgePolicyRepository,
   type OutOfBandPingInput,
   ownerLocalMidnightUtc,
   ownerLocalMinutes,
   type PingDecision,
+  pulseDeliveryWindowStart,
   type Records,
   stableNudgePingId,
+  watchdogHoldMomentReadLimit,
+  watchdogHoldOutboxKey,
 } from '@assistant/persistence';
 import { isEmulatorClosedTransaction } from './emulator-transaction.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
@@ -44,7 +51,11 @@ export class FirestoreNudgePolicyRepository implements NudgePolicyRepository {
     const channel = opts.channel ?? 'out-of-band';
     const answerReady = channel.startsWith('answer-ready:');
     const watchdog = channel.startsWith('watchdog-outage:');
-    const recheck = answerReady || watchdog || channel.startsWith('health-canary:');
+    const recheck =
+      answerReady ||
+      watchdog ||
+      channel.startsWith('health-canary:') ||
+      channel.startsWith('leave-by:');
     const stable = recheck || channel.startsWith('curiosity-nudge:');
     const id = recheck
       ? stableNudgePingId(agent.id, channel)
@@ -64,24 +75,6 @@ export class FirestoreNudgePolicyRepository implements NudgePolicyRepository {
             // Read before any ledger count so a concurrent ambient evaluation
             // for this owner contends here and reruns against the committed slot.
             await tx.get(this.store.doc('coordination', `ambient-pings:${agent.id}`));
-            let reserved = false;
-            if (stable) {
-              const prior = await tx.get(this.store.doc('proactivePings', id));
-              if (prior.exists) {
-                const row = decodeRecord<Records['proactivePings']>(prior.data());
-                if (row.agentId !== agent.id || row.channel !== channel)
-                  throw new Error('Nudge reservation ownership mismatch');
-                if (recheck && row.delivered) reserved = true;
-                else
-                  return {
-                    deliver: row.delivered,
-                    ...(!row.delivered &&
-                    (row.reason === 'quiet-hours' || row.reason === 'daily-cap')
-                      ? { reason: row.reason }
-                      : {}),
-                  };
-              }
-            }
             const prefsSnapshot = await tx.get(this.store.doc('notificationPrefs', agent.id));
             const row = prefsSnapshot.exists
               ? decodeRecord<Records['notificationPrefs']>(prefsSnapshot.data())
@@ -92,11 +85,38 @@ export class FirestoreNudgePolicyRepository implements NudgePolicyRepository {
               ? {
                   quietStartMin: optionalMinutes(row.quietStartMin),
                   quietEndMin: optionalMinutes(row.quietEndMin),
+                  sleepStartMin: optionalMinutes(row.sleepStartMin),
+                  sleepEndMin: optionalMinutes(row.sleepEndMin),
+                  windDownEnabled: row.windDownEnabled === true,
                   ambientDailyCap: optionalMinutes(row.ambientDailyCap),
                 }
               : null;
-            if (prefs && insideQuietHours(prefs, ownerLocalMinutes(agent.timezone, now))) {
+            const minutes = ownerLocalMinutes(agent.timezone, now);
+            const sleepHeld = insideSleepWindow(prefs ?? null, minutes);
+            if (opts.sleepWindowOnly)
+              return sleepHeld ? { deliver: false, reason: 'sleep-window' } : { deliver: true };
+            if (sleepHeld) {
+              decision = { deliver: false, reason: 'sleep-window' };
+            } else if (prefs && insideQuietHours(prefs, minutes)) {
               decision = { deliver: false, reason: 'quiet-hours' };
+            }
+            let reserved = false;
+            if (stable) {
+              const prior = await tx.get(this.store.doc('proactivePings', id));
+              if (prior.exists) {
+                const row = decodeRecord<Records['proactivePings']>(prior.data());
+                if (row.agentId !== agent.id || row.channel !== channel)
+                  throw new Error('Nudge reservation ownership mismatch');
+                if (recheck && row.delivered) reserved = true;
+                else if (row.delivered && sleepHeld) return decision;
+                else
+                  return {
+                    deliver: row.delivered,
+                    ...(!row.delivered && isPingSuppression(row.reason)
+                      ? { reason: row.reason }
+                      : {}),
+                  };
+              }
             }
             if (reserved && answerReady) {
               return decision.deliver && prefs?.ambientDailyCap === 0
@@ -128,6 +148,41 @@ export class FirestoreNudgePolicyRepository implements NudgePolicyRepository {
             if (reserved) return decision;
           }
 
+          const origin = opts.pulseOrigin;
+          let pulseMomentId: string | undefined;
+          if (!decision.deliver && decision.reason && origin?.momentId) {
+            const claim = await tx.get(this.store.doc('proactiveMoments', origin.momentId));
+            if (claim.exists && claim.id === documentKey(origin.momentId)) {
+              const moment = decodeRecord<Records['proactiveMoments']>(claim.data());
+              if (matchesPulsePingOrigin(origin, moment, agent.id)) pulseMomentId = moment.id;
+            }
+          }
+
+          if (!decision.deliver && decision.reason && !pulseMomentId) {
+            const key = watchdogHoldOutboxKey(opts, agent.timezone, now);
+            if (key) {
+              const candidates = await tx.get(
+                this.store
+                  .collection('proactiveMoments')
+                  .where('agentId', '==', agent.id)
+                  .where('deliveredAt', '>=', pulseDeliveryWindowStart(now))
+                  .where('deliveredAt', '<=', now)
+                  .limit(watchdogHoldMomentReadLimit + 1),
+              );
+              if (candidates.size <= watchdogHoldMomentReadLimit) {
+                const matches = candidates.docs.flatMap((claim) => {
+                  const moment = decodeRecord<Records['proactiveMoments']>(claim.data());
+                  return typeof moment.id === 'string' &&
+                    claim.id === documentKey(moment.id) &&
+                    matchesWatchdogHold(moment, agent.id, key)
+                    ? [moment.id]
+                    : [];
+                });
+                if (matches.length === 1) [pulseMomentId] = matches;
+              }
+            }
+          }
+
           // All reads precede writes; the callback has no external side effects.
           if (midnight)
             tx.set(this.store.doc('coordination', `ambient-pings:${agent.id}`), {
@@ -145,6 +200,7 @@ export class FirestoreNudgePolicyRepository implements NudgePolicyRepository {
               channel,
               delivered: decision.deliver,
               reason: decision.reason ?? null,
+              ...(pulseMomentId ? { pulseMomentId } : {}),
               // The evaluation's own clock, as in PostgreSQL: a caller pinning
               // `now` lands its row inside the day it judged.
               createdAt: now,

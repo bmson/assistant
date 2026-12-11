@@ -20,6 +20,7 @@ import {
   approvalInboxLimit,
   approvalIsResolved,
   approvalSweepBatch,
+  hasEmailBodyBinding,
   MAX_APPROVAL_POLICY_SNAPSHOT_ROWS,
   parkedApprovalIds,
   parsePhoneCallOwnerActionGrantMatch,
@@ -31,6 +32,7 @@ import {
   phoneCallOwnerNumberGrantFinalizationMatches,
   phoneCallOwnerNumberReviewSourceFingerprint,
   phoneCallToOwnerNumberGrantIsLive,
+  resolveEmailBodyReview,
 } from '@assistant/persistence';
 import { and, asc, eq, gt, inArray, lte, or, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
@@ -745,13 +747,33 @@ export async function resolveApproval(
       }
     }
 
+    let resolutionPayload = input.editedPayload ?? null;
+    if (hasEmailBodyBinding(pending.payload) || input.emailBodyChoice) {
+      const [linked] = await tx
+        .select({ toolName: toolCalls.toolName, args: toolCalls.args })
+        .from(toolCalls)
+        .where(
+          and(
+            eq(toolCalls.id, pending.toolCallId),
+            eq(toolCalls.taskId, task.id),
+            eq(toolCalls.approvalId, pending.id),
+            eq(toolCalls.status, 'awaiting_approval'),
+          ),
+        )
+        .for('update');
+      if (!linked) return null;
+      const review = resolveEmailBodyReview(input, pending.id, pending.payload, linked);
+      if (!review.ok) return { emailReviewError: review.reason };
+      resolutionPayload = review.resolutionPayload;
+    }
+
     const [resolved] = await tx
       .update(approvals)
       .set({
         status: input.decision,
         resolvedAt: sql`clock_timestamp()`,
         resolvedVia: input.via,
-        resolutionPayload: input.editedPayload ?? null,
+        resolutionPayload,
       })
       .where(
         and(
@@ -828,10 +850,13 @@ export async function resolveApproval(
     return { resolved, woken, createdPolicyId };
   });
 
+  if (resolution && 'emailReviewError' in resolution && resolution.emailReviewError) {
+    return { ok: false, reason: resolution.emailReviewError };
+  }
   if (resolution && 'ambiguous' in resolution) {
     return { ok: false, reason: 'ambiguous approval code; use the approval ID' };
   }
-  if (!resolution) {
+  if (!resolution?.resolved) {
     return { ok: false, reason: 'no pending approval matched (already resolved or expired?)' };
   }
   const { resolved, woken, createdPolicyId } = resolution;

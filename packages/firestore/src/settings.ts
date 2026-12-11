@@ -1,11 +1,20 @@
-import type {
-  NotificationPreferenceSettings,
-  OwnerSettings,
-  Records,
-  SettingsRepository,
+import {
+  mergePulseKindChanges,
+  type NotificationPreferenceSettings,
+  type OwnerSettings,
+  type PulseKindChanges,
+  type QuietHoursWindow,
+  type Records,
+  readDisabledPulseKinds,
+  type SettingsRepository,
+  type SleepDeliveryOptions,
+  type SleepWindow,
 } from '@assistant/persistence';
 import { Timestamp } from '@google-cloud/firestore';
-import { privacyErasureIsActive } from './privacy-erasure.js';
+import {
+  assertPrivacyErasureInactiveInTransaction,
+  privacyErasureIsActive,
+} from './privacy-erasure.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
 
 const PAGE_SIZE = 500;
@@ -83,8 +92,30 @@ export class FirestoreSettingsRepository implements SettingsRepository {
     return {
       quietStartMin: row.quietStartMin,
       quietEndMin: row.quietEndMin,
+      sleepStartMin: row.sleepStartMin ?? null,
+      sleepEndMin: row.sleepEndMin ?? null,
+      windDownEnabled: row.windDownEnabled === true,
+      shortNightEnabled: row.shortNightEnabled === true,
       ambientDailyCap: row.ambientDailyCap,
     };
+  }
+
+  async getDisabledPulseKinds(agentId: string): Promise<string[]> {
+    const snapshot = await this.store.doc('notificationPrefs', agentId).get();
+    if (snapshot.exists && snapshot.get('agentId') !== agentId)
+      throw new Error('Notification preferences belong to another owner');
+    return readDisabledPulseKinds(snapshot.get('disabledPulseKinds'));
+  }
+
+  async patchPulseKindPreferences(agentId: string, changes: PulseKindChanges): Promise<string[]> {
+    const saved = await this.patchOwnedNotificationPrefs(agentId, (existing) => ({
+      disabledPulseKinds: mergePulseKindChanges(
+        readDisabledPulseKinds(existing.get('disabledPulseKinds')),
+        changes,
+      ),
+    }));
+    if (saved === null) throw new Error('Pulse kind preference owner unavailable');
+    return saved.disabledPulseKinds;
   }
 
   async countHeldPings(agentId: string, since: Date) {
@@ -134,6 +165,62 @@ export class FirestoreSettingsRepository implements SettingsRepository {
         { merge: true },
       );
       return true;
+    });
+  }
+
+  updateQuietHours(agentId: string, window: QuietHoursWindow): Promise<boolean> {
+    return this.patchNotificationPrefs(agentId, window);
+  }
+
+  updateSleepWindow(agentId: string, window: SleepWindow & SleepDeliveryOptions): Promise<boolean> {
+    return this.patchNotificationPrefs(agentId, window);
+  }
+
+  updateDailyAlertCap(agentId: string, ambientDailyCap: number | null): Promise<boolean> {
+    return this.patchNotificationPrefs(agentId, { ambientDailyCap });
+  }
+
+  private async patchNotificationPrefs(
+    agentId: string,
+    input: Partial<NotificationPreferenceSettings>,
+  ): Promise<boolean> {
+    return (await this.patchOwnedNotificationPrefs(agentId, () => input)) !== null;
+  }
+
+  private async patchOwnedNotificationPrefs<
+    T extends Partial<NotificationPreferenceSettings & { disabledPulseKinds: string[] }>,
+  >(
+    agentId: string,
+    patch: (existing: FirebaseFirestore.DocumentSnapshot) => T,
+  ): Promise<T | null> {
+    if (this.configuredAgentId && agentId !== this.configuredAgentId) return null;
+    const prefsRef = this.store.doc('notificationPrefs', agentId);
+    return this.store.db.runTransaction(async (tx) => {
+      const owners = await tx.get(this.store.collection('agents').limit(2));
+      if (
+        owners.size !== 1 ||
+        owners.docs[0]?.id !== this.store.doc('agents', agentId).id ||
+        owners.docs[0]?.get('id') !== agentId
+      )
+        return null;
+      await assertPrivacyErasureInactiveInTransaction(tx, this.store, agentId);
+      const existing = await tx.get(prefsRef);
+      if (existing.exists && existing.get('agentId') !== agentId) return null;
+      const input = patch(existing);
+      const now = this.store.now();
+      tx.set(
+        prefsRef,
+        encodeRecord({
+          agentId,
+          ...(!existing.exists
+            ? { createdAt: now, quietStartMin: null, quietEndMin: null, ambientDailyCap: null }
+            : {}),
+          ...input,
+          updatedAt: now,
+        }),
+        { merge: true },
+      );
+      return input;
     });
   }
 

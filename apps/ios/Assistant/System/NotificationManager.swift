@@ -4,12 +4,67 @@ import UIKit
 
 /// A notification is navigation intent, never authority to access a thread.
 /// The model verifies the owner and loads its destination through the server.
+struct CommitmentNotificationOccurrence: Equatable, Sendable {
+    let id: String
+    let dueAt: String
+
+    var cardKey: String { "commitment-due:\(id):\(dueAt)" }
+}
+
+enum SavedNotificationMessageKind: String, Sendable {
+    case briefing
+    case reminder
+    case topicWatch = "topic-watch"
+    case pulseReview = "pulse-review"
+}
+
+struct ShipmentNotificationTarget: Equatable, Sendable {
+    let messageID: String
+    let cardID: String
+
+    init?(userInfo: [AnyHashable: Any]) {
+        guard let id = userInfo["shipmentMessageId"] as? String,
+              id.range(of: #"\A(?:briefing:)?[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}\z"#,
+                       options: .regularExpression) != nil,
+              let card = userInfo["shipmentCardId"] as? String,
+              card.range(of: #"\Adelivery-today:gmail:[A-Za-z0-9_-]{1,180}\z"#, options: .regularExpression) != nil else { return nil }
+        messageID = id.lowercased()
+        cardID = card
+    }
+}
+
+struct ShipmentNotificationChoice: Equatable, Sendable {
+    let target: ShipmentNotificationTarget
+    let operationID: UUID
+    let action: DeliveryNoticeChoice.Decision
+
+    init?(action: DeliveryNoticeChoice.Decision, userInfo: [AnyHashable: Any]) {
+        let operationKey = action == .snooze ? "snoozeOperationId" : "doneOperationId"
+        guard let target = ShipmentNotificationTarget(userInfo: userInfo),
+              let operation = userInfo[operationKey] as? String,
+              let operationID = UUID(uuidString: operation) else { return nil }
+        self.target = target
+        self.operationID = operationID
+        self.action = action
+    }
+}
+
 struct AssistantNotificationDestination: Equatable, Sendable {
     let route: AssistantRoute
     let agentID: String?
     let conversationID: String?
+    let messageID: String?
+    let commitmentOccurrence: CommitmentNotificationOccurrence?
+    let commitmentDecision: CommitmentReminderDecision?
+    let messageKind: SavedNotificationMessageKind?
 
-    init?(userInfo: [AnyHashable: Any]) {
+    let mailResolutionVersion: Int?
+
+    let shipmentChoice: ShipmentNotificationChoice?
+    let shipmentCardID: String?
+
+    init?(userInfo: [AnyHashable: Any], commitmentAction: CommitmentReminderDecision.Action? = nil, resolveMail: Bool = false,
+          shipmentChoice: ShipmentNotificationChoice? = nil, shipmentOpen: ShipmentNotificationTarget? = nil) {
         guard let rawRoute = userInfo["route"] as? String,
               let route = AssistantRoute(rawValue: rawRoute) else { return nil }
         self.route = route == .settings && userInfo["section"] as? String == "noticing" ? .noticing : route
@@ -19,8 +74,88 @@ struct AssistantNotificationDestination: Equatable, Sendable {
         } else {
             agentID = nil
         }
-        conversationID = (userInfo["conversationId"] as? String)
-            .flatMap { $0.count == 36 ? UUID(uuidString: $0)?.uuidString.lowercased() : nil }
+        conversationID = Self.uuid(userInfo["conversationId"])
+        if let value = userInfo["messageKind"] {
+            guard let rawKind = value as? String,
+                  let kind = SavedNotificationMessageKind(rawValue: rawKind) else { return nil }
+            messageKind = kind
+        } else {
+            messageKind = nil
+        }
+        self.shipmentChoice = shipmentChoice
+        shipmentCardID = shipmentOpen?.cardID
+        if shipmentChoice != nil || shipmentOpen != nil {
+            guard route == .chat, agentID != nil, conversationID != nil,
+                  messageKind == nil, userInfo["messageId"] == nil,
+                  userInfo["commitmentMessageId"] == nil, userInfo["commitmentId"] == nil,
+                  userInfo["commitmentDueAt"] == nil, !resolveMail, commitmentAction == nil else { return nil }
+            commitmentOccurrence = nil
+            commitmentDecision = nil
+            mailResolutionVersion = nil
+            messageID = shipmentOpen?.messageID
+            return
+        }
+        if userInfo["commitmentMessageId"] != nil || userInfo["commitmentId"] != nil
+            || userInfo["commitmentDueAt"] != nil {
+            guard messageKind == nil, route == .chat, agentID != nil, conversationID != nil, userInfo["messageId"] == nil,
+                  let message = Self.uuid(userInfo["commitmentMessageId"]),
+                  let commitment = Self.uuid(userInfo["commitmentId"]),
+                  let dueAt = userInfo["commitmentDueAt"] as? String,
+                  Self.isTimestamp(dueAt) else { return nil }
+            guard !resolveMail else { return nil }
+            mailResolutionVersion = nil
+            messageID = message
+            commitmentOccurrence = CommitmentNotificationOccurrence(id: commitment, dueAt: dueAt)
+            if let commitmentAction {
+                guard let expectedUpdatedAt = userInfo["commitmentExpectedUpdatedAt"] as? String,
+                      Self.isTimestamp(expectedUpdatedAt),
+                      let operationId = Self.uuid(userInfo[commitmentAction.operationKey]) else { return nil }
+                commitmentDecision = CommitmentReminderDecision(
+                    action: commitmentAction, id: commitment, dueAt: dueAt,
+                    expectedUpdatedAt: expectedUpdatedAt, operationId: operationId
+                )
+            } else {
+                commitmentDecision = nil
+            }
+            return
+        }
+        guard commitmentAction == nil else { return nil }
+        commitmentOccurrence = nil
+        commitmentDecision = nil
+        if let value = userInfo["messageId"] {
+            guard route == .chat, agentID != nil, conversationID != nil else { return nil }
+            if messageKind == .briefing, let raw = value as? String,
+               raw.lowercased().hasPrefix("briefing:"),
+               let id = Self.uuid(String(raw.dropFirst("briefing:".count))) {
+                messageID = "briefing:\(id)"
+            } else {
+                guard let id = Self.uuid(value) else { return nil }
+                messageID = id
+            }
+        } else {
+            guard messageKind == nil else { return nil }
+            messageID = nil
+        }
+        if resolveMail {
+            guard messageKind == nil, messageID != nil, let agentID, Self.uuid(agentID) == agentID,
+                  let value = userInfo["mailResolutionVersion"] as? String,
+                  let version = Int(value), (1...2_147_483_646).contains(version) else { return nil }
+            mailResolutionVersion = version
+        } else {
+            mailResolutionVersion = nil
+        }
+    }
+
+    private static func isTimestamp(_ value: String) -> Bool {
+        value.range(
+            of: #"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z\z"#,
+            options: .regularExpression
+        ) != nil
+    }
+
+    private static func uuid(_ value: Any?) -> String? {
+        guard let value = value as? String, value.count == 36 else { return nil }
+        return UUID(uuidString: value)?.uuidString.lowercased()
     }
 
     func belongsTo(ownerID: String) -> Bool {
@@ -56,6 +191,17 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     // without crossing the main actor (a Swift 6 error otherwise).
     nonisolated static let attentionCategory = "ASSISTANT_ATTENTION"
     nonisolated static let updateCategory = "ASSISTANT_UPDATE"
+    nonisolated static let commitmentCategory = "ASSISTANT_COMMITMENT"
+    nonisolated static let snoozableCommitmentCategory = "ASSISTANT_COMMITMENT_SNOOZABLE"
+    nonisolated static let snoozeCommitmentAction = "ASSISTANT_COMMITMENT_SNOOZE"
+    nonisolated static let resolveCommitmentAction = "ASSISTANT_COMMITMENT_RESOLVE"
+    nonisolated static let mailObligationCategory = "ASSISTANT_MAIL_OBLIGATION"
+    nonisolated static let resolveMailAction = "ASSISTANT_RESOLVE_MAIL_OBLIGATION"
+    nonisolated static let shipmentCategory = "ASSISTANT_SHIPMENT"
+    nonisolated static let shipmentSnoozeAction = "ASSISTANT_SHIPMENT_SNOOZE"
+    nonisolated static let shipmentDoneAction = "ASSISTANT_SHIPMENT_DONE"
+    nonisolated static let pulseReviewCategory = "ASSISTANT_PULSE_REVIEW"
+    nonisolated static let reviewPulseAction = "ASSISTANT_REVIEW_PULSE_CARD"
     nonisolated static let approveAction = "ASSISTANT_APPROVE"
     nonisolated static let denyAction = "ASSISTANT_DENY"
 
@@ -242,26 +388,105 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let actionIdentifier = response.actionIdentifier
+        let content = response.notification.request.content
+        let userInfo = content.userInfo
+        let destination = Self.responseDestination(actionIdentifier, category: content.categoryIdentifier, userInfo: userInfo)
+        let approvalID = userInfo["approvalId"] as? String
+        // UIKit may save its scene snapshot as part of completing a cold Open.
+        // Complete on the main actor, including when the payload is rejected.
+        Task { @MainActor in
+            defer { completionHandler() }
+            await handleResponse(actionIdentifier: actionIdentifier, destination: destination, approvalID: approvalID)
+        }
+    }
+
+    nonisolated static func responseDestination(
+        _ actionIdentifier: String, category: String, userInfo: [AnyHashable: Any]
+    ) -> AssistantNotificationDestination? {
+        switch actionIdentifier {
+        case shipmentSnoozeAction, shipmentDoneAction:
+            guard category == shipmentCategory,
+                  let choice = ShipmentNotificationChoice(
+                    action: actionIdentifier == shipmentSnoozeAction ? .snooze : .done, userInfo: userInfo
+                  ) else { return nil }
+            return AssistantNotificationDestination(userInfo: userInfo, shipmentChoice: choice)
+        case UNNotificationDefaultActionIdentifier where category == shipmentCategory:
+            guard let target = ShipmentNotificationTarget(userInfo: userInfo) else { return nil }
+            return AssistantNotificationDestination(userInfo: userInfo, shipmentOpen: target)
+        default:
+            guard category != shipmentCategory else { return nil }
+            break
+        }
+        if category == pulseReviewCategory || actionIdentifier == reviewPulseAction {
+            guard category == pulseReviewCategory,
+                  actionIdentifier == reviewPulseAction || actionIdentifier == UNNotificationDefaultActionIdentifier,
+                  let destination = AssistantNotificationDestination(userInfo: userInfo),
+                  destination.messageKind == .pulseReview else { return nil }
+            return destination
+        }
+        if actionIdentifier == resolveMailAction {
+            guard category == mailObligationCategory else { return nil }
+            return AssistantNotificationDestination(userInfo: userInfo, resolveMail: true)
+        }
+        if category == mailObligationCategory && actionIdentifier != UNNotificationDefaultActionIdentifier { return nil }
+        if actionIdentifier == snoozeCommitmentAction {
+            guard category == snoozableCommitmentCategory else { return nil }
+            return AssistantNotificationDestination(userInfo: userInfo, commitmentAction: .snooze)
+        }
+        if actionIdentifier == resolveCommitmentAction {
+            guard category == commitmentCategory || category == snoozableCommitmentCategory else { return nil }
+            return AssistantNotificationDestination(userInfo: userInfo, commitmentAction: .resolve)
+        }
+        if category == commitmentCategory || category == snoozableCommitmentCategory {
+            guard actionIdentifier == UNNotificationDefaultActionIdentifier else { return nil }
+        }
+        return AssistantNotificationDestination(userInfo: userInfo)
+    }
+
+    func handleResponse(actionIdentifier: String, userInfo: [AnyHashable: Any], category: String = "") async {
+        await handleResponse(
+            actionIdentifier: actionIdentifier,
+            destination: Self.responseDestination(actionIdentifier, category: category, userInfo: userInfo),
+            approvalID: userInfo["approvalId"] as? String
+        )
+    }
+
+    private func handleResponse(
+        actionIdentifier: String,
+        destination: AssistantNotificationDestination?,
+        approvalID: String?
     ) async {
-        let userInfo = response.notification.request.content.userInfo
+        guard let destination else { return }
+        if actionIdentifier == Self.resolveMailAction {
+            guard destination.mailResolutionVersion != nil else { return }
+            pendingDestination = destination
+            return
+        }
+        if actionIdentifier == Self.reviewPulseAction {
+            pendingDestination = destination
+            return
+        }
+        if destination.messageID != nil, destination.commitmentDecision == nil,
+           actionIdentifier != UNNotificationDefaultActionIdentifier {
+            return
+        }
 
         // Inline Approve/Deny actions resolve the approval in place and skip
         // navigation entirely — the handler refreshes the model behind them.
-        if response.actionIdentifier == Self.approveAction
-            || response.actionIdentifier == Self.denyAction,
-            let approvalId = userInfo["approvalId"] as? String,
-            let destination = AssistantNotificationDestination(userInfo: userInfo),
+        if actionIdentifier == Self.approveAction || actionIdentifier == Self.denyAction,
+            let approvalID,
             let ownerID = destination.agentID,
-            destination.route == .approvals {
-            let decision = response.actionIdentifier == Self.approveAction ? "approved" : "denied"
-            if let handler = await MainActor.run(body: { self.approvalDecisionHandler }) {
-                if await handler(approvalId, decision, ownerID) { return }
-            }
+            destination.route == .approvals,
+            let handler = approvalDecisionHandler {
+            let decision = actionIdentifier == Self.approveAction ? "approved" : "denied"
+            if await handler(approvalID, decision, ownerID) { return }
         }
 
-        guard let destination = AssistantNotificationDestination(userInfo: userInfo) else { return }
-        await MainActor.run { self.pendingDestination = destination }
+        pendingDestination = destination
     }
 
     private func registerCategories() {
@@ -278,7 +503,66 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
             title: "Deny",
             options: [.authenticationRequired, .destructive]
         )
+        let shipmentSnooze = UNNotificationAction(
+            identifier: Self.shipmentSnoozeAction, title: "Snooze delivery", options: [.authenticationRequired, .foreground]
+        )
+        let shipmentDone = UNNotificationAction(
+            identifier: Self.shipmentDoneAction, title: "Mark delivery done", options: [.authenticationRequired, .foreground]
+        )
+        let resolveCommitment = UNNotificationAction(
+            identifier: Self.resolveCommitmentAction,
+            title: "Mark commitment resolved",
+            options: [.authenticationRequired, .foreground]
+        )
+        let snoozeCommitment = UNNotificationAction(
+            identifier: Self.snoozeCommitmentAction,
+            title: "Snooze for 1 hour",
+            options: [.authenticationRequired, .foreground]
+        )
+        let resolveMail = UNNotificationAction(
+            identifier: Self.resolveMailAction,
+            title: "Mark obligation resolved",
+            options: [.authenticationRequired, .foreground]
+        )
+        let reviewPulseCard = UNNotificationAction(
+            identifier: Self.reviewPulseAction, title: "Review card", options: [.authenticationRequired, .foreground]
+        )
         center.setNotificationCategories([
+            UNNotificationCategory(
+                identifier: Self.pulseReviewCategory,
+                actions: [reviewPulseCard],
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: "Assistant update",
+                options: []
+            ),
+            UNNotificationCategory(
+                identifier: Self.snoozableCommitmentCategory,
+                actions: [snoozeCommitment, resolveCommitment],
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: "Commitment reminder",
+                options: []
+            ),
+            UNNotificationCategory(
+                identifier: Self.commitmentCategory,
+                actions: [resolveCommitment],
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: "Commitment reminder",
+                options: []
+            ),
+            UNNotificationCategory(
+                identifier: Self.mailObligationCategory,
+                actions: [resolveMail],
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: "Mail obligation",
+                options: []
+            ),
+            UNNotificationCategory(
+                identifier: Self.shipmentCategory,
+                actions: [shipmentSnooze, shipmentDone],
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: "Delivery notice",
+                options: []
+            ),
             UNNotificationCategory(
                 identifier: Self.attentionCategory,
                 actions: [approve, deny],

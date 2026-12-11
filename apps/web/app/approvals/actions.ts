@@ -2,6 +2,7 @@
 
 import {
   approveAndRememberApproval,
+  approveReviewedEmail,
   decideApproval,
   decideApprovals,
 } from '@assistant/application/approvals';
@@ -31,6 +32,21 @@ export async function approveApproval(approvalId: string): Promise<void> {
   await requireOwner();
   await withApprovalDecisionStore((store) => decideApproval(store, approvalId, 'approved'));
   revalidateApprovalViews();
+}
+
+export async function approveEmailBody(
+  approvalId: string,
+  revision: string,
+  choice: 'original' | 'rewrite',
+  _previous: string | null,
+  _formData: FormData,
+): Promise<string | null> {
+  await requireOwner();
+  const result = await withApprovalDecisionStore((store) =>
+    approveReviewedEmail(store, approvalId, { revision, choice }),
+  );
+  revalidateApprovalViews();
+  return result.ok ? null : result.reason;
 }
 
 export async function denyApproval(approvalId: string): Promise<void> {

@@ -23,6 +23,13 @@ function normalizedContactRelationship(row: Partial<ProfileContact>): string {
   return row.relationship;
 }
 
+function decodeProfileContact<T extends Partial<ProfileContact>>(data: unknown): T {
+  const { phoneImportReceipts: _receipts, ...contact } = decodeRecord<
+    T & { phoneImportReceipts?: unknown }
+  >(data);
+  return contact as unknown as T;
+}
+
 async function collect<T extends { id: string }>(
   query: Query,
   budget: ProfileReadBudget,
@@ -42,7 +49,7 @@ async function collectContactSnapshots(
 ): Promise<ProfileContactSnapshot[]> {
   const rows: ProfileContactSnapshot[] = [];
   for (const doc of await collectProfileDocuments(query, PAGE_SIZE, budget)) {
-    const row = decodeRecord<Partial<ProfileContact>>(doc.data());
+    const row = decodeProfileContact<Partial<ProfileContact>>(doc.data());
     if (typeof row.id !== 'string' || documentKey(row.id) !== doc.id) continue;
     if (!doc.updateTime) throw new Error('Contact identity revision is unavailable');
     rows.push({
@@ -118,7 +125,7 @@ export class FirestoreProfilePeopleReadRepository implements ProfilePeopleReadRe
       );
       const doc = docs.find((candidate) => candidate.get('trust') === 'owner');
       if (!doc) return null;
-      const row = decodeRecord<ProfileContact>(doc.data());
+      const row = decodeProfileContact<ProfileContact>(doc.data());
       if (typeof row.id !== 'string' || documentKey(row.id) !== doc.id)
         throw new Error('Malformed owner contact');
       if (!doc.updateTime) throw new Error('Contact identity revision is unavailable');
@@ -142,7 +149,7 @@ export class FirestoreProfilePeopleReadRepository implements ProfilePeopleReadRe
       ]);
       if (!doc) throw new Error('Missing profile point-read snapshot');
       if (!doc.exists) return null;
-      const row = decodeRecord<ProfileContact>(doc.data());
+      const row = decodeProfileContact<ProfileContact>(doc.data());
       if (row.id !== id) return null;
       if (!doc.updateTime) throw new Error('Contact identity revision is unavailable');
       return {

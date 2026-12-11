@@ -11,11 +11,14 @@ import type {
   EmailObserverIdentity,
   EmailObserverSource,
   EmailObserverWorkRecord,
+  EmailReplyScanScope,
   EmailSyncLease,
   EmailSyncRepository,
   EmailSyncState,
+  InvitationResponseCheckpoint,
   NewEmailIngest,
   PreparedEmailScore,
+  PulseMailResolutionTarget,
   Records,
   RecoverableDirectIngest,
   SecurityIncidentAttentionCandidate,
@@ -24,6 +27,11 @@ import type {
   SecurityIncidentSourceRecord,
 } from '@assistant/persistence';
 import {
+  activeAppointmentCommitmentId,
+  admittedSchoolDeadlineDate,
+  appointmentCommitmentObservation,
+  bindGiftArrivalContact,
+  committedEmailImportance,
   emailBookingKey,
   emailBookingObservationIsNewer,
   emailBookingOccurrenceId,
@@ -33,22 +41,54 @@ import {
   emailObserverMessageBody,
   emailObserverSourceId,
   emailObserverWorkId,
+  emailReplyCommitmentPrefix,
+  emailReplyScanAfter,
+  emailReplyScanCheckpoint,
+  encodeEmailReplyScanAfter,
+  invitationExplicitlyRequestsEmailReply,
+  invitationProviderRsvpURL,
+  invitationProviderSource,
+  invitationReminderReceiptId,
+  isConfirmedOpenEmailObligation,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
+  matchesReferencedReplyParent,
   notificationDashboardMessageId,
+  openEmailReplyCommitment,
+  parseSignal,
+  planAppointmentCommitment,
+  planC2MailNotice,
+  planDeliveryAdmission,
+  planInvitationAdmission,
+  planInvitationResponse,
+  planSchoolDeadlineAdmission,
+  prepareC2MailNotice,
+  prepareDeliverySignal,
+  prepareGiftArrivalEvidence,
+  prepareInvitationObservation,
+  prepareRenewalSignal,
+  prepareSchoolDeadline,
+  pulseMailResolutionSource,
+  readEmailReplyBinding,
   safeEmailObserverErrorCode,
   sameEmailObserverPreparedResult,
+  savedInvitationRsvpAnchor,
+  savedPulseMailResolution,
   securityIncidentId,
   securityIncidentIdentity,
   securityIncidentMailboxHash,
+  sentReplyResolution,
+  vehicleServiceFromMail,
 } from '@assistant/persistence';
 import { FieldPath, type Transaction } from '@google-cloud/firestore';
 import { conversationDocument } from './conversation-document.js';
+import { findFirestoreGiftContact } from './gift-arrival-source.js';
 import { messageRecord } from './messages.js';
 import {
   assertPrivacyErasureFenceUnchanged,
   assertPrivacyErasureGenerationInTransaction,
   assertPrivacyErasureInactiveInTransaction,
+  privacyErasureGeneration,
   privacyErasureIsActive,
   readPrivacyErasureFence,
 } from './privacy-erasure.js';
@@ -145,6 +185,250 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
     )
       throw new Error('Privacy erasure is in progress or malformed');
     return generation;
+  }
+
+  async listLinkedEmailReplies(scope: EmailReplyScanScope, limit: number) {
+    const { agentId, mailbox } = scope;
+    if (agentId !== this.agentId) return { bindings: [], after: null, nextAfter: null };
+    const checkpoint = await this.store
+      .doc('maintenanceCursors', emailReplyScanCheckpoint(scope))
+      .get();
+    const after = emailReplyScanAfter(checkpoint.get('cursor'), scope);
+    const page = await this.store
+      .collection('commitments')
+      .where('agentId', '==', agentId)
+      .where('status', 'in', ['open', 'snoozed', 'stale'])
+      .where('sourceOccurrenceKey', after ? '>' : '>=', after ?? emailReplyCommitmentPrefix)
+      .where('sourceOccurrenceKey', '<', `${emailReplyCommitmentPrefix}g`)
+      .orderBy('sourceOccurrenceKey')
+      .limit(limit)
+      .get();
+    const rows = await Promise.all(
+      page.docs.map(async (doc) => {
+        const row = decodeRecord<Records['commitments']>(doc.data());
+        if (!row.sourceMessageId) return null;
+        const message = await this.store.doc('messages', row.sourceMessageId).get();
+        const channelMessageId: unknown = message.get('channelMessageId');
+        if (typeof channelMessageId !== 'string') return null;
+        const ingest = await this.store
+          .doc('emailIngest', uuidFrom(['email-ingest', channelMessageId]))
+          .get();
+        if (ingest.get('mailbox') !== mailbox) return null;
+        return readEmailReplyBinding(
+          decodeRecord<Records['emailIngest']>(ingest.data()),
+          row,
+          decodeRecord<Records['messages']>(message.data()),
+        );
+      }),
+    );
+    const end: unknown = page.docs.at(-1)?.get('sourceOccurrenceKey');
+    return {
+      bindings: rows.flatMap((binding) => (binding ? [binding] : [])),
+      after,
+      nextAfter: page.size === limit && typeof end === 'string' ? end : null,
+    };
+  }
+
+  async saveLinkedEmailReplyScan(
+    scope: EmailReplyScanScope,
+    after: string | null,
+    lease: EmailSyncLease,
+  ) {
+    if (scope.agentId !== this.agentId) return;
+    const name = emailReplyScanCheckpoint(scope);
+    await this.store.db.runTransaction(async (tx) => {
+      await this.assertOperationalInTransaction(tx);
+      await assertPrivacyErasureGenerationInTransaction(
+        tx,
+        this.store,
+        scope.agentId,
+        scope.expectedPrivacyGeneration,
+      );
+      await this.assertLeaseInTransaction(tx, lease);
+      const owner = await tx.get(this.store.doc('agents', scope.agentId));
+      if (String(owner.get('email')).toLowerCase() !== scope.mailbox) return;
+      tx.set(
+        this.store.doc('maintenanceCursors', name),
+        encodeRecord({
+          name,
+          cursor: encodeEmailReplyScanAfter(after, scope),
+          updatedAt: this.store.now(),
+        }),
+      );
+    });
+  }
+
+  async settleSentReply(
+    input: import('@assistant/persistence').SentReplySettlement,
+  ): Promise<boolean> {
+    const { agentId, mailbox, commitmentId, originalProviderId } = input.binding;
+    if (agentId !== this.agentId) return false;
+    return this.store.db.runTransaction(async (tx) => {
+      await this.assertOperationalInTransaction(tx);
+      await assertPrivacyErasureGenerationInTransaction(
+        tx,
+        this.store,
+        agentId,
+        input.expectedPrivacyGeneration,
+      );
+      await this.assertLeaseInTransaction(tx, input.lease);
+      const owner = await tx.get(this.store.doc('agents', agentId));
+      if (String(owner.get('email')).toLowerCase() !== mailbox) return false;
+      const read = async (providerId: string, targetId?: string) => {
+        const ingest = await tx.get(
+          this.store.doc('emailIngest', uuidFrom(['email-ingest', `gmail:${providerId}`])),
+        );
+        const source = ingest.exists ? decodeRecord<Records['emailIngest']>(ingest.data()) : null;
+        if (!source?.admittedSourceId || source.admittedSourceKind !== 'message') return null;
+        const [message, record] = await Promise.all([
+          tx.get(this.store.doc('messages', source.admittedSourceId)),
+          tx.get(this.store.doc('commitments', targetId ?? source.admittedSourceId)),
+        ]);
+        return readEmailReplyBinding(
+          source,
+          record.exists ? decodeRecord<Records['commitments']>(record.data()) : null,
+          message.exists ? decodeRecord<Records['messages']>(message.data()) : null,
+          targetId ? undefined : input,
+        );
+      };
+      if (!isDeepStrictEqual(await read(originalProviderId, commitmentId), input.binding))
+        return false;
+      if (
+        input.referencedParent &&
+        !matchesReferencedReplyParent(input, await read(input.referencedParent.originalProviderId))
+      )
+        return false;
+      tx.update(
+        this.store.doc('commitments', commitmentId),
+        encodeRecord(sentReplyResolution(input, this.store.now())),
+      );
+      return true;
+    });
+  }
+
+  private async invitationForThread(tx: Transaction, threadId: string) {
+    const rows = await tx.get(
+      this.store
+        .collection('signals')
+        .where('agentId', '==', this.agentId)
+        .where('threadId', '==', threadId)
+        .where('validTo', '==', null)
+        .limit(2),
+    );
+    const doc = rows.size === 1 ? rows.docs[0] : null;
+    if (!doc) return null;
+    const item = parseSignal(decodeRecord(doc.data()));
+    if (documentKey(item.id) !== doc.id) throw new Error('Signal identity mismatch');
+    return item.kind === 'invitation' ? item : null;
+  }
+
+  async readInvitationRsvpDelivery(
+    agentId: string,
+    scope: import('@assistant/persistence').InvitationRsvpScope,
+  ) {
+    if (agentId !== this.agentId) return null;
+    const [message, chat] = await Promise.all([
+      this.store.doc('messages', scope.messageId).get(),
+      this.store.doc('conversations', scope.conversationId).get(),
+    ]);
+    if (
+      chat.get('agentId') !== agentId ||
+      message.get('conversationId') !== scope.conversationId ||
+      message.get('hiddenAt') != null ||
+      message.get('role') !== 'assistant' ||
+      message.get('origin') !== 'assistant'
+    )
+      return null;
+    const anchor = savedInvitationRsvpAnchor(message.get('parts'), scope.signalId);
+    if (!anchor) return null;
+    const receipt = await this.store
+      .doc('commitmentDigestMentions', invitationReminderReceiptId(agentId, anchor.momentKey))
+      .get();
+    return receipt.get('agentId') === agentId &&
+      receipt.get('messageId') === scope.messageId &&
+      receipt.get('momentKey') === anchor.momentKey
+      ? anchor
+      : null;
+  }
+
+  async currentInvitation(agentId: string, threadId: string) {
+    if (agentId !== this.agentId) return null;
+    return this.store.db.runTransaction(async (tx) => {
+      await this.assertOperationalInTransaction(tx);
+      const privacyGeneration = privacyErasureGeneration(
+        await tx.get(this.store.doc('privacyErasureJobs', agentId)),
+        agentId,
+      );
+      const invitation = await this.invitationForThread(tx, threadId);
+      if (!invitation) return null;
+      const rows = await tx.get(
+        this.store
+          .collection('emailIngest')
+          .where('agentId', '==', agentId)
+          .where('admittedSourceId', '==', invitation.sourceRefs[0].id)
+          .limit(2),
+      );
+      const row = rows.size === 1 ? rows.docs[0] : null;
+      const source = row ? decodeRecord<Records['emailIngest']>(row.data()) : undefined;
+      const providerMessageId = invitationProviderSource(invitation, source);
+      if (!source || !providerMessageId) return null;
+      const readback = { invitation, privacyGeneration, providerMessageId };
+      if (source.admittedSourceKind !== 'message' || !emailIngestReadable(source)) return readback;
+      const message = await tx.get(this.store.doc('messages', invitation.sourceRefs[0].id));
+      const conversationId = message.get('conversationId');
+      const text = message.get('text');
+      if (
+        typeof conversationId !== 'string' ||
+        typeof text !== 'string' ||
+        message.get('hiddenAt') != null ||
+        message.get('channelMessageId') !== source.channelMessageId
+      )
+        return readback;
+      const chat = await tx.get(this.store.doc('conversations', conversationId));
+      if (chat.get('agentId') !== agentId) return readback;
+      if (
+        source.subject &&
+        invitationExplicitlyRequestsEmailReply(text, source.emailContentProvenance)
+      )
+        return { ...readback, emailReplySubject: source.subject };
+      const providerRsvpURL = invitationProviderRsvpURL(text, source.emailContentProvenance);
+      return providerRsvpURL ? { ...readback, providerRsvpURL } : readback;
+    });
+  }
+
+  async checkpointInvitationResponse(input: InvitationResponseCheckpoint) {
+    if (input.agentId !== this.agentId) return null;
+    return this.store.db.runTransaction(async (tx) => {
+      await this.assertOperationalInTransaction(tx);
+      await assertPrivacyErasureGenerationInTransaction(
+        tx,
+        this.store,
+        input.agentId,
+        input.expectedPrivacyGeneration,
+      );
+      const owner = await tx.get(this.store.doc('agents', input.agentId));
+      const email: unknown = owner.get('email');
+      const prior = await this.invitationForThread(tx, input.threadId);
+      if (
+        prior?.id !== input.expectedId ||
+        prior.recipient !== input.recipient ||
+        typeof email !== 'string' ||
+        email.toLowerCase() !== input.recipient
+      )
+        return null;
+      if (input.reply === null || isDeepStrictEqual(prior.reply, input.reply)) return prior;
+      const change = planInvitationResponse(prior, input.reply, input.observedAt);
+      if (!change) return null;
+      tx.create(this.store.doc('signals', change.next.id), encodeRecord(change.next));
+      tx.update(
+        this.store.doc('signals', prior.id),
+        encodeRecord({
+          validTo: change.close.validTo,
+          supersededBy: change.close.supersededBy,
+        }),
+      );
+      return change.next;
+    });
   }
 
   async mailbox(): Promise<{ agentId: string; name: string; email: string }> {
@@ -1529,7 +1813,8 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
       if (channel.exists && automated.exists)
         throw new Error('Email source exists in both canonical body stores');
       let messageId: string | null = null;
-      let sourceId: string;
+      let canonicalText =
+        input.source.kind === 'message' ? (input.source.message.text ?? '') : input.source.body;
       let sourceKind: 'message' | 'automated_source';
       let conversationRef: FirebaseFirestore.DocumentReference | null = null;
       let conversationSnapshot: FirebaseFirestore.DocumentSnapshot | null = null;
@@ -1555,6 +1840,8 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
           )
             throw new Error('Existing email source message is missing or mismatched');
           messageId = existingId;
+          const text = existingMessage.get('text');
+          canonicalText = typeof text === 'string' ? text : '';
         }
       } else {
         if (channel.exists) throw new Error('Email source already exists as a visible message');
@@ -1577,10 +1864,173 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
       const existingWork = workRefs.length ? await tx.getAll(...workRefs) : [];
       if (existingWork.some((row) => row.exists))
         throw new Error('Email observer work existed before its atomic admission');
+      const appointment = appointmentCommitmentObservation(
+        stored,
+        input,
+        stored.emailContentProvenance ?? input.finalizedIngest.emailContentProvenance ?? null,
+      );
+      const bookingDoc = appointment
+        ? await tx.get(this.store.doc('emailBookingOccurrences', appointment.id))
+        : null;
+      const booking = bookingDoc?.exists
+        ? decodeRecord<Records['emailBookingOccurrences']>(bookingDoc.data())
+        : null;
+      const activeId = appointment ? activeAppointmentCommitmentId(booking, appointment.id) : null;
+      const commitmentDoc = activeId ? await tx.get(this.store.doc('commitments', activeId)) : null;
+      const sourceId =
+        sourceKind === 'message'
+          ? (messageId ?? randomUUID())
+          : emailObserverSourceId(input.agentId, channelMessageId);
+      const signalSource = {
+        ...stored,
+        emailContentProvenance:
+          stored.emailContentProvenance ?? input.finalizedIngest.emailContentProvenance,
+      };
+      const signalChanges: Array<
+        NonNullable<
+          | ReturnType<typeof planC2MailNotice>
+          | ReturnType<typeof planDeliveryAdmission>
+          | ReturnType<typeof planInvitationAdmission>
+          | ReturnType<typeof planSchoolDeadlineAdmission>
+        >
+      > = [];
+      const school = prepareSchoolDeadline(
+        {
+          ...stored,
+          emailContentProvenance:
+            input.finalizedIngest.emailContentProvenance ?? stored.emailContentProvenance,
+        },
+        canonicalText,
+        sourceId,
+        input.schoolDeadline,
+      );
+      const schoolHistory = school
+        ? await tx.get(
+            this.store.collection('signals').where('formIdentity', '==', school.formIdentity),
+          )
+        : null;
+      const schoolChange =
+        school && schoolHistory
+          ? planSchoolDeadlineAdmission(
+              school,
+              schoolHistory.docs.map((doc) => {
+                const signal = parseSignal(decodeRecord(doc.data()));
+                if (documentKey(signal.id) !== doc.id) throw new Error('Signal identity mismatch');
+                return signal;
+              }),
+            )
+          : null;
+      const delivery = prepareDeliverySignal(stored, canonicalText, sourceId);
+      if (delivery && (input.extendedMailSignals || !delivery.window)) {
+        const history = await tx.get(
+          this.store
+            .collection('signals')
+            .where('shipmentIdentity', '==', delivery.shipmentIdentity),
+        );
+        const change = planDeliveryAdmission(
+          delivery,
+          history.docs.map((doc) => {
+            const signal = parseSignal(decodeRecord(doc.data()));
+            if (documentKey(signal.id) !== doc.id) throw new Error('Signal identity mismatch');
+            return signal;
+          }),
+        );
+        if (change) signalChanges.push(change);
+      }
+      const invitation = prepareInvitationObservation(
+        signalSource,
+        canonicalText,
+        sourceId,
+        input.invitation,
+      );
+      if (invitation) {
+        const history = await tx.get(
+          this.store
+            .collection('signals')
+            .where('invitationIdentity', '==', invitation.invitationIdentity),
+        );
+        const change = planInvitationAdmission(
+          invitation,
+          history.docs.map((doc) => {
+            const item = parseSignal(decodeRecord(doc.data()));
+            if (documentKey(item.id) !== doc.id) throw new Error('Signal identity mismatch');
+            return item;
+          }),
+        );
+        if (change) signalChanges.push(change);
+      }
+      const giftEvidence =
+        sourceKind === 'message'
+          ? prepareGiftArrivalEvidence(
+              signalSource,
+              canonicalText,
+              sourceId,
+              input.giftArrivalOwnerEmail,
+            )
+          : null;
+      const giftMailbox = giftEvidence
+        ? (await tx.get(this.store.doc('agents', input.agentId))).get('email')
+        : null;
+      const giftContact =
+        giftEvidence &&
+        typeof giftMailbox === 'string' &&
+        giftMailbox.toLowerCase() === giftEvidence.mailbox
+          ? await findFirestoreGiftContact(this.store, tx, input.agentId, giftEvidence.contactEmail)
+          : null;
+      const c2Notice = prepareC2MailNotice(
+        signalSource,
+        canonicalText,
+        sourceId,
+        input.extendedMailSignals?.notice,
+      );
+      if (c2Notice) {
+        const rows = await tx.get(
+          this.store.collection('signals').where('noticeIdentity', '==', c2Notice.noticeIdentity),
+        );
+        const history = rows.docs
+          .map((doc) => {
+            const signal = parseSignal(decodeRecord(doc.data()));
+            if (documentKey(signal.id) !== doc.id) throw new Error('Signal identity mismatch');
+            return signal;
+          })
+          .filter((signal) => 'noticeIdentity' in signal);
+        const change = planC2MailNotice(c2Notice, history);
+        if (change) signalChanges.push(change);
+      }
+      if (schoolChange) signalChanges.push(schoolChange);
+      // Firestore requires all reads before the first write, including when
+      // the same canonical email qualifies for more than one signal kind.
+      for (const change of signalChanges) {
+        tx.create(this.store.doc('signals', change.next.id), encodeRecord(change.next));
+        if (change.close)
+          tx.update(
+            this.store.doc('signals', change.close.id),
+            encodeRecord({
+              validTo: change.close.validTo,
+              supersededBy: change.close.supersededBy,
+            }),
+          );
+      }
+      if (giftEvidence && giftContact) {
+        const gift = bindGiftArrivalContact(giftEvidence, giftContact.id);
+        if (gift) tx.create(this.store.doc('signals', gift.id), encodeRecord(gift));
+      }
+      const renewal =
+        sourceKind === 'message'
+          ? prepareRenewalSignal(signalSource, canonicalText, sourceId)
+          : null;
+      if (renewal) {
+        tx.create(this.store.doc('signals', renewal.id), encodeRecord(renewal));
+      }
+      const service =
+        input.recordVehicleService && sourceKind === 'message'
+          ? vehicleServiceFromMail(stored, canonicalText, sourceId)
+          : null;
+      if (service) tx.create(this.store.doc('signals', service.id), encodeRecord(service));
       const now = this.store.now();
       if (input.source.kind === 'message') {
         if (!messageId) {
-          messageId = randomUUID();
+          messageId = sourceId;
           const messageRef = this.store.doc('messages', messageId);
           tx.create(
             messageRef,
@@ -1607,9 +2057,8 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
           );
           tx.update(conversationRef!, encodeRecord({ updatedAt: now }));
         }
-        sourceId = messageId;
       } else {
-        const automatedId = emailObserverSourceId(input.agentId, channelMessageId);
+        const automatedId = sourceId;
         if (!automated.exists) {
           const sourceRow: Records['emailObserverSources'] = {
             id: automatedId,
@@ -1623,10 +2072,58 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
           };
           tx.create(automatedRef, encodeRecord(sourceRow));
         }
-        sourceId = automatedId;
+      }
+      if (appointment && bookingDoc && commitmentDoc) {
+        const plan = planAppointmentCommitment(
+          input.agentId,
+          appointment,
+          booking,
+          commitmentDoc.exists ? decodeRecord<Records['commitments']>(commitmentDoc.data()) : null,
+          {
+            id: sourceId,
+            conversationId:
+              input.source.kind === 'message' ? input.source.message.conversationId : null,
+          },
+          now,
+        );
+        if (plan?.close) {
+          tx.set(bookingDoc.ref, encodeRecord(plan.booking));
+          tx.update(commitmentDoc.ref, encodeRecord(plan.close.patch));
+        } else if (plan?.open) {
+          tx.create(bookingDoc.ref, encodeRecord(plan.booking));
+        }
+        if (plan?.open) {
+          tx.create(this.store.doc('commitments', plan.open.id), encodeRecord(plan.open));
+        }
+      }
+      if (input.trackReplyRequest && sourceKind === 'message' && input.source.kind === 'message') {
+        const reply = openEmailReplyCommitment(
+          stored,
+          {
+            id: sourceId,
+            conversationId: input.source.message.conversationId,
+          },
+          now,
+        );
+        if (reply) tx.create(this.store.doc('commitments', reply.id), encodeRecord(reply));
       }
       const updatedIngest: Records['emailIngest'] = {
         ...stored,
+        ...(stored.category === 'security'
+          ? {
+              category: input.finalizedIngest.category,
+              importance: input.finalizedIngest.importance,
+              actionable: input.finalizedIngest.actionable,
+              reason: input.finalizedIngest.reason,
+              cardCandidate: input.finalizedIngest.cardCandidate ?? false,
+              nextStep: input.finalizedIngest.nextStep ?? null,
+              securityEvidence: input.finalizedIngest.securityEvidence ?? null,
+            }
+          : {}),
+        dates: [
+          ...(Array.isArray(stored.dates) ? stored.dates : []),
+          ...admittedSchoolDeadlineDate(schoolChange?.next),
+        ],
         conversationId:
           input.source.kind === 'message' ? input.source.message.conversationId : null,
         messagePersisted: input.source.kind === 'message',
@@ -2068,6 +2565,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
         ingestMode: ingest.ingestMode,
         sourceVerification:
           ingest.ingestMode === 'forwarded' ? 'forwarded_unverified' : 'authenticated',
+        committedImportance: committedEmailImportance(ingest),
         hasExternalOrUnknown: ingest.hasExternalOrUnknown,
       };
     });
@@ -2948,42 +3446,93 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
     if (snapshot.size > 10_000) throw new Error('Email obligation scan exceeded bound');
     const rows = snapshot.docs.map((doc) => decodeRecord<Records['emailIngest']>(doc.data()));
     const latest = new Map<string, Records['emailIngest']>();
-    const newer = (a: Records['emailIngest'], b: Records['emailIngest']) => {
-      const at = a.providerReceivedAt?.getTime() ?? a.createdAt.getTime();
-      const bt = b.providerReceivedAt?.getTime() ?? b.createdAt.getTime();
-      return at === bt
-        ? String(a.providerMessageId ?? a.channelMessageId) >
-            String(b.providerMessageId ?? b.channelMessageId)
-        : at > bt;
-    };
     for (const row of rows) {
       if (row.agentId !== this.agentId || !row.providerThreadId) continue;
       const prior = latest.get(row.providerThreadId);
-      if (!prior || newer(row, prior)) latest.set(row.providerThreadId, row);
+      if (!prior || this.obligationSourceIsNewer(row, prior)) latest.set(row.providerThreadId, row);
     }
     return [...latest.values()]
       .filter((row) => row.actionable === true && emailIngestReadable(row))
-      .map((row) => ({
-        id: row.id,
-        channelMessageId: row.channelMessageId,
-        providerThreadId: row.providerThreadId,
-        providerReceivedAt: row.providerReceivedAt ?? null,
-        subject: row.subject,
-        fromEmail: row.fromEmail,
-        fromName: row.fromName ?? null,
-        obligationStatus: row.obligationStatus ?? 'unknown',
-        obligationVersion: row.obligationVersion ?? 0,
-        obligationDecision: row.obligationDecision ?? null,
-        obligationDecisionAt: row.obligationDecisionAt ?? null,
-        obligationSnoozedUntil: row.obligationSnoozedUntil ?? null,
-      }))
+      .map((row) => this.obligationView(row))
       .sort(
         (a, b) => (b.providerReceivedAt?.getTime() ?? 0) - (a.providerReceivedAt?.getTime() ?? 0),
       )
       .slice(0, 100);
   }
 
+  private obligationSourceIsNewer(a: Records['emailIngest'], b: Records['emailIngest']): boolean {
+    const at = a.providerReceivedAt?.getTime() ?? a.createdAt.getTime();
+    const bt = b.providerReceivedAt?.getTime() ?? b.createdAt.getTime();
+    return at === bt
+      ? String(a.providerMessageId ?? a.channelMessageId) >
+          String(b.providerMessageId ?? b.channelMessageId)
+      : at > bt;
+  }
+
+  private obligationView(row: Records['emailIngest']): EmailObligationRecord {
+    return {
+      id: row.id,
+      channelMessageId: row.channelMessageId,
+      providerThreadId: row.providerThreadId,
+      providerReceivedAt: row.providerReceivedAt ?? null,
+      subject: row.subject,
+      fromEmail: row.fromEmail,
+      fromName: row.fromName ?? null,
+      obligationStatus: row.obligationStatus ?? 'unknown',
+      obligationVersion: row.obligationVersion ?? 0,
+      obligationDecision: row.obligationDecision ?? null,
+      obligationDecisionAt: row.obligationDecisionAt ?? null,
+      obligationSnoozedUntil: row.obligationSnoozedUntil ?? null,
+    };
+  }
+
+  private async currentEmailObligation(tx: Transaction, channelMessageId: string) {
+    const ref = this.store.doc('emailIngest', uuidFrom(['email-ingest', channelMessageId]));
+    const snapshot = await tx.get(ref);
+    if (!snapshot.exists) return null;
+    const row = decodeRecord<Records['emailIngest']>(snapshot.data());
+    if (
+      row.agentId !== this.agentId ||
+      row.channelMessageId !== channelMessageId ||
+      !row.providerThreadId ||
+      row.actionable !== true ||
+      !emailIngestReadable(row)
+    )
+      return null;
+    const threadRows = await tx.get(
+      this.store
+        .collection('emailIngest')
+        .where('agentId', '==', this.agentId)
+        .where('providerThreadId', '==', row.providerThreadId)
+        .limit(10_001),
+    );
+    if (threadRows.size > 10_000) throw new Error('Email thread source scan exceeded bound');
+    for (const candidateDoc of threadRows.docs) {
+      if (candidateDoc.id === ref.id) continue;
+      const candidate = decodeRecord<Records['emailIngest']>(candidateDoc.data());
+      if (this.obligationSourceIsNewer(candidate, row)) return null;
+    }
+    return { row, ref };
+  }
+
+  async getEmailObligation(
+    agentId: string,
+    channelMessageId: string,
+  ): Promise<EmailObligationRecord | null> {
+    if (agentId !== this.agentId) return null;
+    return this.store.db.runTransaction(
+      async (tx) => {
+        await this.assertOperationalInTransaction(tx);
+        await assertPrivacyErasureInactiveInTransaction(tx, this.store, this.agentId);
+        const current = await this.currentEmailObligation(tx, channelMessageId);
+        return current ? this.obligationView(current.row) : null;
+      },
+      { readOnly: true },
+    );
+  }
+
   async decideEmailObligation(input: {
+    agentId?: string;
     channelMessageId: string;
     expectedVersion: number;
     decision: EmailObligationDecision;
@@ -2993,62 +3542,101 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
     if (input.decision === 'snooze' && (!input.snoozedUntil || input.snoozedUntil <= input.now)) {
       throw new Error('A snooze must end in the future');
     }
-    const ref = this.store.doc('emailIngest', uuidFrom(['email-ingest', input.channelMessageId]));
+    if (input.agentId && input.agentId !== this.agentId) return false;
     return this.store.db.runTransaction(async (tx) => {
       await this.assertOperationalInTransaction(tx);
       await assertPrivacyErasureInactiveInTransaction(tx, this.store, this.agentId);
-      const snapshot = await tx.get(ref);
-      if (!snapshot.exists) return false;
-      const row = decodeRecord<Records['emailIngest']>(snapshot.data());
-      if (
-        row.agentId !== this.agentId ||
-        row.channelMessageId !== input.channelMessageId ||
-        !row.providerThreadId ||
-        row.actionable !== true ||
-        !emailIngestReadable(row) ||
-        (input.decision === 'reopen'
-          ? row.obligationStatus !== 'resolved'
-          : row.obligationStatus === 'resolved') ||
-        (row.obligationVersion ?? 0) !== input.expectedVersion
-      )
-        return false;
-      const threadRows = await tx.get(
-        this.store
-          .collection('emailIngest')
-          .where('agentId', '==', this.agentId)
-          .where('providerThreadId', '==', row.providerThreadId)
-          .limit(10_001),
-      );
-      if (threadRows.size > 10_000) throw new Error('Email thread source scan exceeded bound');
-      const created = row.providerReceivedAt?.getTime() ?? row.createdAt.getTime();
-      const identity = String(row.providerMessageId ?? row.channelMessageId);
-      for (const candidateDoc of threadRows.docs) {
-        if (candidateDoc.id === ref.id) continue;
-        const candidate = decodeRecord<Records['emailIngest']>(candidateDoc.data());
-        const received = candidate.providerReceivedAt?.getTime() ?? candidate.createdAt.getTime();
-        const candidateIdentity = String(candidate.providerMessageId ?? candidate.channelMessageId);
-        if (received > created || (received === created && candidateIdentity > identity))
-          return false;
-      }
-      const status =
-        input.decision === 'resolve'
-          ? 'resolved'
-          : input.decision === 'snooze'
-            ? 'snoozed'
-            : 'open';
-      tx.update(
-        ref,
-        encodeRecord({
-          obligationStatus: status,
-          obligationVersion: input.expectedVersion + 1,
-          obligationDecision: input.decision,
-          obligationDecisionAt: input.now,
-          obligationSnoozedUntil: input.decision === 'snooze' ? (input.snoozedUntil ?? null) : null,
-          updatedAt: input.now,
-        }),
-      );
-      return true;
+      return this.updateEmailObligation(tx, input);
     });
+  }
+
+  async resolvePulseMailObligation(target: PulseMailResolutionTarget, now: Date) {
+    if (target.agentId !== this.agentId) return null;
+    return this.store.db.runTransaction(async (tx) => {
+      await this.assertOperationalInTransaction(tx);
+      await assertPrivacyErasureInactiveInTransaction(tx, this.store, this.agentId);
+      const messageRef = this.store.doc('messages', target.messageId);
+      const [conversation, snapshot] = await tx.getAll(
+        this.store.doc('conversations', target.conversationId),
+        messageRef,
+      );
+      if (
+        conversation?.get('id') !== target.conversationId ||
+        conversation.get('agentId') !== this.agentId ||
+        conversation.get('channel') !== 'chat' ||
+        !snapshot?.exists
+      )
+        return null;
+      const message = decodeRecord<Records['messages']>(snapshot.data());
+      const card = savedPulseMailResolution(message, target);
+      if (!card) return null;
+      if (card.receipt) return card.receipt;
+      if (
+        !(await this.updateEmailObligation(
+          tx,
+          {
+            channelMessageId: card.channelMessageId,
+            expectedVersion: target.expectedVersion,
+            decision: 'resolve',
+            now,
+          },
+          card.source,
+        ))
+      )
+        return null;
+      const result = card.resolve(now);
+      tx.update(messageRef, encodeRecord({ parts: result.parts }));
+      return result.receipt;
+    });
+  }
+
+  private async updateEmailObligation(
+    tx: Transaction,
+    input: {
+      channelMessageId: string;
+      expectedVersion: number;
+      decision: EmailObligationDecision;
+      now: Date;
+      snoozedUntil?: Date;
+    },
+    pulseSource?: string,
+  ) {
+    const current = await this.currentEmailObligation(tx, input.channelMessageId);
+    if (!current) return false;
+    const { row, ref } = current;
+    if (
+      (input.decision === 'reopen'
+        ? row.obligationStatus !== 'resolved'
+        : row.obligationStatus === 'resolved') ||
+      (row.obligationVersion ?? 0) !== input.expectedVersion
+    )
+      return false;
+    if (
+      pulseSource &&
+      (!row.providerThreadId ||
+        !row.providerMessageId ||
+        !isConfirmedOpenEmailObligation(row) ||
+        pulseMailResolutionSource(
+          row.channelMessageId,
+          row.providerThreadId,
+          row.providerMessageId,
+        ) !== pulseSource)
+    )
+      return false;
+    const status =
+      input.decision === 'resolve' ? 'resolved' : input.decision === 'snooze' ? 'snoozed' : 'open';
+    tx.update(
+      ref,
+      encodeRecord({
+        obligationStatus: status,
+        obligationVersion: input.expectedVersion + 1,
+        obligationDecision: input.decision,
+        obligationDecisionAt: input.now,
+        obligationSnoozedUntil: input.decision === 'snooze' ? (input.snoozedUntil ?? null) : null,
+        updatedAt: input.now,
+      }),
+    );
+    return true;
   }
 
   async triagedSince(since: Date): Promise<number> {

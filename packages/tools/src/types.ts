@@ -21,16 +21,27 @@ export interface StagedBrowserJob extends ToolExecutionIdentity {
 }
 
 export interface ToolContext {
+  householdHandoff?: {
+    revision: string;
+    current: () => Promise<{ to: string; body: string } | null>;
+  };
+  invitationRsvp?: import('@assistant/persistence').InvitationRsvpSendBinding;
   taskId: string;
+  /** Server-derived creation key for one accepted, saved birthday proposal. */
+  acceptedBirthdayGiftPlan?: string;
   /** Lease token from the currently claimed durable task, when running one. */
   taskLeaseToken?: string | null;
   agentId: string;
   conversationId?: string;
+  /** Text from the persisted admission of a direct owner dashboard chat turn. */
+  directOwnerChatText?: string;
   trust: Trust;
   /** True once externally controlled content has entered this workflow's model context. */
   tainted: boolean;
   /** Typed owner-authored intent; external text never contributes authorized scopes. */
   ownerIntent?: OwnerIntent;
+  /** Current owner chat text with direct authorship verified by the executor. */
+  directOwnerMemorySource?: { id: string; text: string };
   /** Server-derived admission provenance used only by the C policy matcher. */
   ownerCallRequest?: import('@assistant/persistence').DirectOwnerCallRequestBinding;
   /** Exact current owner-authored call action, parsed from the persisted trigger. */
@@ -38,6 +49,8 @@ export interface ToolContext {
   /** Server-derived quote for the v2 grant; never populated from model arguments. */
   ownerCallGrantCostUsdMicros?: number;
   ownerCallRecipient?: string;
+  /** Dispatcher-derived opt-in from the confirmed owner email body envelope. */
+  emailBodyRewriteRequested?: boolean;
   /**
    * Email addresses and phone numbers the owner/thread actually provided (from
    * the seed conversation window + trigger payload). The dispatcher treats a
@@ -52,6 +65,8 @@ export interface ToolContext {
   requestTimeZone?: string;
   /** Runtime-bound fixture copied from a successful current-task sports result. */
   verifiedReminderEvent?: ReminderEventDependency;
+  /** Current owner authorization for a single deterministic news read. */
+  savedNewsSearchRead?: import('@assistant/persistence').SavedNewsSearchRead;
   /**
    * One runtime-forced public research read for an owner compound-trip request.
    * This is created only by the executor after it replaces the matching forced
@@ -116,6 +131,8 @@ export interface AssistantTool<S extends z.ZodType = z.ZodType, Out = unknown> {
   /** Human-readable action line shown on approval cards. */
   approvalSummary?: (args: z.infer<S>) => string;
   idempotencyKey?: (args: z.infer<S>, ctx: ToolContext) => string;
+  /** With no provider effects or costs, the adapter can commit its result on the executing call row. */
+  transactionalOutcome?: true;
   cacheTtlSeconds?: number;
   /**
    * Pre-flight cost estimate (Phase 27): declared by tools that start

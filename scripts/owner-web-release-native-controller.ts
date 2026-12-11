@@ -4,8 +4,14 @@ import {
   validateEstimatedCostReleaseProfile,
 } from '../infra/gcp/estimated-cost-release-config.mjs';
 import { googleCalendarReleaseCallback } from '../infra/gcp/google-calendar-release-config.mjs';
-import { createImageResolutionReader } from './owner-release-image-resolution.js';
+import type { CurrentBinding } from './owner-release-current-snapshot.js';
+import {
+  createImageResolutionReader,
+  revisionWithRequestedImage,
+} from './owner-release-image-resolution.js';
 import { matchesNativeServiceDigest } from './owner-release-native-service-defaults.js';
+import { preloadArchivedOriginalForProtectedRelease } from './owner-restore-target-verify.js';
+import { loadRetainedServingImageEvidence } from './owner-serving-image-evidence.js';
 /** Fixed BASIC5 paired web lifecycle controller; caller supplies protected transport and operator hold verifier. */
 
 import { nativeWebCreationFixtureClient } from './owner-web-release-creation-client.js';
@@ -17,7 +23,7 @@ import {
   type Snapshot,
   type State,
 } from './owner-web-release-lifecycle-model.js';
-import { projectNativeWebSnapshot } from './owner-web-release-native-proof.js';
+import { projectNativeWebSnapshot, TEMPLATE_FIELDS } from './owner-web-release-native-proof.js';
 import type { FixtureDependencies } from './owner-web-release-native-session.js';
 import { nativeWebTrafficFixtureClient } from './owner-web-release-traffic-client.js';
 import { protectedWebTagCredential } from './owner-web-tag-cloud.js';
@@ -48,8 +54,14 @@ const NATIVE_ROOT = 'https://run.googleapis.com/v2/';
 export async function protectedNativeReleaseDependencies(
   receipts: Receipts,
 ): Promise<FixtureDependencies> {
+  const archived = await preloadArchivedOriginalForProtectedRelease();
   const token = await protectedWebTagCredential();
-  const resolveImage = createImageResolutionReader(token);
+  const resolveImage = createImageResolutionReader(
+    token,
+    fetch,
+    undefined,
+    loadRetainedServingImageEvidence(),
+  );
   // Bootstrap capture has no lifecycle yet; its current bindings are checked by
   // the admission entrypoint. Every later phase must preload its own old parent.
   let context: Context | undefined;
@@ -59,6 +71,8 @@ export async function protectedNativeReleaseDependencies(
     /* Capture precedes initialization. */
   }
   if (context) {
+    if (archived && context.image === archived.current.services.web.image)
+      throw new Error('Candidate image overlaps the archived original');
     await resolveImage(context.image);
     if (context.currentBinding) await resolveImage(context.currentBinding.proof.image);
   }
@@ -161,6 +175,33 @@ export function pairedWebContext(input: {
     // initial inventory; any remaining unsupported alias makes projection fail.
     retiredTags: [retired.tag],
   };
+}
+
+/** A reclosed service points at the failed paused template. Only the separately
+ * proved immutable canonical revision supplies the next creation baseline.
+ */
+export function reclosedWebCreationBinding(
+  binding: CurrentBinding,
+  rawOriginal: unknown,
+  predecessorRevision: string,
+  predecessorRevisionSha256: string,
+): NonNullable<NonNullable<Context['currentBinding']>['reclosed']> {
+  if (reconciliationDigest(rawOriginal) !== binding.revisionSha256)
+    throw new Error('Reviewed original web revision changed');
+  const original = revisionWithRequestedImage(rawOriginal, binding.image);
+  if (original.name !== `${binding.service}/revisions/${binding.revision}`)
+    throw new Error('Reviewed original web revision changed');
+  const originalTemplate = {
+    ...Object.fromEntries(
+      TEMPLATE_FIELDS.filter((key) => key !== 'revision' && original[key] !== undefined).map(
+        (key) => [key, original[key]],
+      ),
+    ),
+    revision: binding.revision,
+  };
+  if (reconciliationDigest(originalTemplate) !== binding.proof.templateSha256)
+    throw new Error('Reviewed original web creation template changed');
+  return { predecessorRevision, predecessorRevisionSha256, originalTemplate };
 }
 
 /** Initialize only from a fresh native read. Does not adopt a legacy capture receipt. */
