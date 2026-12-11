@@ -506,17 +506,15 @@ export function createPostgresEmailSyncRepository(
               const conversationId = await createPostgresNotificationsConversationRepository(
                 tx as unknown as Db,
               ).getOrCreate(agentId);
-              await tx
-                .insert(messages)
-                .values({
-                  id: notice.messageId,
-                  conversationId,
-                  role: 'assistant',
-                  origin: 'assistant',
-                  text: notice.text,
-                  parts: [{ type: 'text', text: notice.text }, notice.card],
-                  createdAt: now,
-                });
+              await tx.insert(messages).values({
+                id: notice.messageId,
+                conversationId,
+                role: 'assistant',
+                origin: 'assistant',
+                text: notice.text,
+                parts: [{ type: 'text', text: notice.text }, notice.card],
+                createdAt: now,
+              });
               await tx
                 .update(conversations)
                 .set({ updatedAt: now, archivedAt: null })

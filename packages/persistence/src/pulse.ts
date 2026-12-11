@@ -423,7 +423,10 @@ export function pulseDailyCap(maximum: number, owner: number | null): number {
 }
 
 export function validatePulseNotice(input: PulseNoticeInput): void {
-  if (input.awarenessScheduleId !== undefined && (!input.taskId || !input.awarenessScheduleId || input.awarenessScheduleId.length > 256))
+  if (
+    input.awarenessScheduleId !== undefined &&
+    (!input.taskId || !input.awarenessScheduleId || input.awarenessScheduleId.length > 256)
+  )
     throw new Error('Invalid awareness schedule source');
   if (
     (input.moment.kind === 'leave-by') !== !!input.leaveTripSource ||

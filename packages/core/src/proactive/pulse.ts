@@ -336,7 +336,7 @@ export async function persistNextPulseMoment(
     eventLeadPreference?: 'on' | 'off' | 'unknown';
     fenceFixedLeaveLead?: boolean;
     unverifiedAuditKeys?: Set<string>;
-    awarenessScheduleId?:string;
+    awarenessScheduleId?: string;
   },
 ): Promise<{
   moment: PulseMoment | null;
@@ -419,7 +419,7 @@ export async function persistNextPulseMoment(
       ...(input.taskId ? { taskId: input.taskId } : {}),
       now: input.now,
       observationFence: input.observationFence,
-      ...(input.awarenessScheduleId ? {awarenessScheduleId: input.awarenessScheduleId} : {}),
+      ...(input.awarenessScheduleId ? { awarenessScheduleId: input.awarenessScheduleId } : {}),
       pacing: {
         gapSince: new Date(input.now.getTime() - MIN_GAP_MINUTES * 60_000),
         windowSince: new Date(input.now.getTime() - 24 * 3600_000),
