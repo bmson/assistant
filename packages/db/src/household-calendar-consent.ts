@@ -1,4 +1,6 @@
 import {
+  type ConfirmedCareFence,
+  confirmedCareIsCurrent,
   erasedHouseholdCalendarConsent,
   type HouseholdCalendarConsentRepository,
   householdCalendarConsent,
@@ -67,6 +69,21 @@ export async function prepareRestoredHouseholdCalendarConsent(
 async function readState(tx: Tx, ownerId: string) {
   const [row] = await tx.select().from(records).where(eq(records.agentId, ownerId));
   return row ? householdCalendarConsent.parse(row.state) : null;
+}
+
+export async function postgresConfirmedCareCurrent(
+  tx: Tx,
+  ownerId: string,
+  fence: ConfirmedCareFence,
+  now = () => new Date(),
+): Promise<boolean> {
+  await lockOutsideErasure(tx, ownerId);
+  const [row] = await tx
+    .select({ state: records.state })
+    .from(records)
+    .where(eq(records.agentId, ownerId))
+    .for('share');
+  return confirmedCareIsCurrent(row?.state, ownerId, fence, now());
 }
 
 export function createPostgresHouseholdCalendarConsentRepository(
