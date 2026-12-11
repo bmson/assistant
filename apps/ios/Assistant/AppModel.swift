@@ -297,6 +297,14 @@ final class AppModel {
             notificationCall = nil
         }
     }
+    /// NavigationStack's path binding. SwiftUI writes the path back as the stack
+    /// settles, usually unchanged. Only a real change is the owner's navigation;
+    /// treating the echo as one dropped the detail a notification had just
+    /// installed, so a call check-in opened the plain Activity list.
+    func syncNavigationPath(_ path: [AssistantDestination]) {
+        guard path != navigationPath else { return }
+        navigationPath = path
+    }
     var presentedRoute: AssistantRoute? {
         get {
             guard case let .route(route) = navigationPath.first else { return nil }
