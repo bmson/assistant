@@ -124,6 +124,82 @@ const expected: MigrationTailMetadata[] = [
     folderMillis: 1795772937420,
     hash: '55c893f92e04bf8d80aca21a4d031b6bc35a6cb7f08799843132810a1ff4e1aa',
   },
+  {
+    folderMillis: 1795774301743,
+    hash: '6698cebcbdcfd80641ef0be8d3e4fa9416886ce87e42615375336cb635745000',
+  },
+  {
+    folderMillis: 1795776343960,
+    hash: '79cd2a82a74dbe2199fafb0efcafce612df35eb03d7e86533a5b017449357925',
+  },
+  {
+    folderMillis: 1795778303562,
+    hash: '0c94c7d2433155a2264f5195fda3bae883fe3e762a26906d5f0dbf607bc10887',
+  },
+  {
+    folderMillis: 1795778760983,
+    hash: '3688f0148f33803e69c6d45a063c76e58dea346da644df64923ee3f6846983d0',
+  },
+  {
+    folderMillis: 1795784399726,
+    hash: '9fb98398bef56dde80ca41395f2d843ec559d41cadd333df37cd326ddba5adc8',
+  },
+  {
+    folderMillis: 1795786926166,
+    hash: '5bc4591f6a206db2a91bb84a59326db418a5951188ec711ccc9e84258dccf72f',
+  },
+  {
+    folderMillis: 1795810150899,
+    hash: '8abcb4ab072c94f51af8647dab95b6b1561608159dc4e2f7066f9f818634d7e9',
+  },
+  {
+    folderMillis: 1796200181812,
+    hash: '6719b0785e074c712847d9c04993a3551aa3f467b1405bb26b2c3ea3e42f274b',
+  },
+  {
+    folderMillis: 1796201431578,
+    hash: 'ad5c1f19be44eb5b16156ae181be4a4cdb6cd0cca3344b270105d00618ba2f3a',
+  },
+  {
+    folderMillis: 1796203787494,
+    hash: '4b2c0ac68eec288873da170ec8fea48ce94367823e4d03b16e8a3f4eaadccd15',
+  },
+  {
+    folderMillis: 1796242571362,
+    hash: 'b76ccf5ad4a077ebb41d656688be13ddf9341ec45da3d4980913eee723efe1ec',
+  },
+  {
+    folderMillis: 1796244034705,
+    hash: '856ccb494da765438de3b8f9a79efad65ef6fb05657fb99414d51a8829d2074b',
+  },
+  {
+    folderMillis: 1796244034706,
+    hash: 'd052825b6c3f19b4182950afcaace9f03898eadf2442b832f8329fe2f501cde2',
+  },
+  {
+    folderMillis: 1796331270344,
+    hash: '70515ef842f59110d8946f9f819479820c80ee826569209fca49c3644481326b',
+  },
+  {
+    folderMillis: 1796331794296,
+    hash: '59a1948a974b46f484279dbf3580d3728e56acc77333b149af80bd7dad2dd9c7',
+  },
+  {
+    folderMillis: 1796334658245,
+    hash: 'ea92f5b19626fdce96abd4a53bf80f3cba604e42f73923ce1f1abd5e319a1f89',
+  },
+  {
+    folderMillis: 1796334658246,
+    hash: 'e05e7ad6bc4fb88549601c331190fbdacc1ba820495ac51475bf4e70df70f5c0',
+  },
+  {
+    folderMillis: 1796334658247,
+    hash: 'cef0db7112d4dee9020d13d52af5347e75f3cd6ddea353bc67b2db853c04f1f1',
+  },
+  {
+    folderMillis: 1796334658248,
+    hash: '2db9e0894262a1e358e15d049a0b105b072d73f481eec51b30d03d2a5d2cca11',
+  },
 ];
 const applied = (count: number): AppliedMigrationTailRow[] =>
   expected.slice(0, count).map((migration) => ({

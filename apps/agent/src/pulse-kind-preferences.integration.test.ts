@@ -29,6 +29,12 @@ import { policyGatedOutOfBand } from './deps.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
 const timezone = 'America/Los_Angeles';
+const sleepDefaults = {
+  sleepStartMin: null,
+  sleepEndMin: null,
+  windDownEnabled: false,
+  shortNightEnabled: false,
+};
 const quiet = { quietStartMin: 22 * 60, quietEndMin: 7 * 60 };
 const futureKind = 'synthetic-future-kind';
 const space = { provider: 'synthetic', model: 'e5-kinds', dimensions: 1536, revision: '1' };
@@ -168,6 +174,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         ]);
         expect(await settings.getNotificationPrefs(agentId)).toEqual({
           ...quiet,
+          ...sleepDefaults,
           ambientDailyCap: 5,
         });
         expect((await settings.getDisabledPulseKinds(agentId)).sort()).toEqual([
@@ -364,6 +371,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         });
         expect(await settings.getNotificationPrefs(agentId)).toEqual({
           ...quiet,
+          ...sleepDefaults,
           ambientDailyCap: 1,
         });
         expect((await settings.getDisabledPulseKinds(agentId)).sort()).toEqual([
