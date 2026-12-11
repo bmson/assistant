@@ -154,7 +154,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | E8  | Actionable push notifications                                          | 4     | M    | E4         | in review (exact Open, Pulse review and owner-scoped actions)                |
 | E9  | More shows only meaningful automations                                 | 3     | S    | A10        | in review (native Automations list)                                          |
 | F1  | Tools: `memory.forget`, `contacts.update`, `occasions.update`/`delete` | 2     | M    | —          | in review (owner-confirmed People and saved-note corrections)                |
-| F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in review (watch, digest, reminder and named goal/mission routing)                    |
+| F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in review (watch, digest, reminder and named goal/mission routing)           |
 | F3  | Reply integrity                                                        | 2     | M    | A4         | open                                                                         |
 | F4  | Dictated email bodies stay verbatim                                    | 2     | S    | —          | Dictated text and approval of wording changes                                |
 | F5  | Follow-up context and spoken register                                  | 5     | M    | A15        | Follow-up context and spoken source availability                             |
