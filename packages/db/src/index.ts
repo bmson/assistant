@@ -65,6 +65,7 @@ export { createPostgresHistoryRecallRepository } from './history-recall-reposito
 export * from './household-attribution-restore.js';
 export {
   createPostgresHouseholdCalendarConsentRepository,
+  postgresConfirmedCareCurrent,
   prepareRestoredHouseholdCalendarConsent,
 } from './household-calendar-consent.js';
 export { createPostgresHouseholdHandoffRepository } from './household-handoffs.js';

@@ -6,6 +6,10 @@ import {
 } from '@assistant/core/google-calendar-oauth';
 import { decryptStoredCredential, encryptStoredCredential } from '@assistant/core/mcp-secrets';
 import {
+  confirmedCareFence,
+  confirmedCareIsCurrent,
+  confirmedCareSelection,
+  confirmedCareWindow,
   GOOGLE_CALENDAR_READ_SCOPE,
   GOOGLE_CALENDAR_WRITE_SCOPE,
   type GoogleCalendarConnectionRepository,
@@ -142,6 +146,13 @@ export function createHouseholdCalendarConsentService(deps: {
   function grantFor(participant: Participant | null | undefined, use: HouseholdCalendarUse) {
     const grant = use === 'settings' ? participant?.grant : participant?.consumerGrants?.[use];
     return grant?.audienceEmail === audienceEmail ? grant : null;
+  }
+
+  function confirmedCareReadback(participant: Participant | null | undefined) {
+    const source = participant?.confirmedCare;
+    return source?.audienceEmail === audienceEmail
+      ? { ...source.selection, active: Date.parse(source.selection.window.timeMax) > +now() }
+      : null;
   }
 
   const ensureCurrent = async (expected: HouseholdCalendarConsent) => {
@@ -362,6 +373,72 @@ export function createHouseholdCalendarConsentService(deps: {
         participant: state?.participant ?? null,
       });
     },
+    async confirmedCareSource() {
+      const state = await read();
+      const participant = state?.participant;
+      const source = participant?.confirmedCare;
+      if (
+        !state?.recoveryEpoch ||
+        !participant ||
+        !source ||
+        source.audienceEmail !== audienceEmail ||
+        Date.parse(source.selection.window.timeMax) <= +now()
+      )
+        return null;
+      await assertDistinctAccount(participant.subject, participant.email);
+      await ensureCurrent(state);
+      if (Date.parse(source.selection.window.timeMax) <= +now()) return null;
+      const fence = {
+        ownerId,
+        revision: state.revision,
+        recoveryEpoch: state.recoveryEpoch,
+        sourceId: source.sourceId,
+        expiresAt: source.selection.window.timeMax,
+      };
+      return { fence, reference: seal('confirmed-care', fence) };
+    },
+    async readConfirmedCare(reference: string, input: unknown) {
+      const window = confirmedCareWindow.safeParse(input);
+      if (!window.success) return null;
+      const fence = unseal('confirmed-care', reference, confirmedCareFence);
+      const state = await read();
+      if (!confirmedCareIsCurrent(state, ownerId, fence, now()) || !state?.participant) return null;
+      const participant = state.participant;
+      const source = participant.confirmedCare;
+      if (!source || source.audienceEmail !== audienceEmail) return null;
+      const min = Date.parse(window.data.timeMin);
+      const max = Date.parse(window.data.timeMax);
+      if (min < Date.parse(source.selection.window.timeMin) || max > Date.parse(fence.expiresAt))
+        return null;
+      await assertDistinctAccount(participant.subject, participant.email);
+      await ensureCurrent(state);
+      if (Date.parse(fence.expiresAt) <= +now()) return null;
+      const intervals = source.selection.intervals.flatMap(({ start, end }) => {
+        const a = Math.max(min, Date.parse(start));
+        const b = Math.min(max, Date.parse(end));
+        return a < b ? [{ start: new Date(a).toISOString(), end: new Date(b).toISOString() }] : [];
+      });
+      return { fence, intervals };
+    },
+    async saveConfirmedCare(session: string, expected: string, input: unknown | null) {
+      const { state, participant } = await participantState(session);
+      if (state.revision !== expected)
+        throw new HouseholdCalendarConsentError('Sharing changed. Open Settings again.');
+      const updated = { ...participant };
+      if (input === null) delete updated.confirmedCare;
+      else {
+        await assertDistinctAccount(participant.subject, participant.email);
+        const selection = confirmedCareSelection.parse(input);
+        if (
+          !state.recoveryEpoch ||
+          Date.parse(selection.window.timeMax) <= +now() ||
+          Date.parse(selection.window.timeMin) > +now() + 8 * 86400_000
+        )
+          throw new HouseholdCalendarConsentError('Choose a current or upcoming care window.');
+        updated.confirmedCare = { audienceEmail, sourceId: randomUUID(), selection };
+      }
+      await replace(state, { invitation: state.invitation, participant: updated });
+    },
     async ownerSettings() {
       const state = await read();
       const link = new URL(settingsUrl);
@@ -374,6 +451,7 @@ export function createHouseholdCalendarConsentService(deps: {
         agenda: publicGrant(grantFor(state?.participant, 'agenda')),
         briefing: publicGrant(grantFor(state?.participant, 'briefing')),
         coverage: publicGrant(grantFor(state?.participant, 'coverage')),
+        confirmedCare: confirmedCareReadback(state?.participant),
       };
     },
     async begin(invite: string) {
@@ -428,6 +506,7 @@ export function createHouseholdCalendarConsentService(deps: {
           grant: null,
           consumerGrants: { agenda: null, briefing: null },
         };
+        delete participant.confirmedCare;
         await replace(state, { invitation: state.invitation, participant });
         return issueSession(participant);
       }
@@ -454,6 +533,7 @@ export function createHouseholdCalendarConsentService(deps: {
         sealedRefreshToken,
         grant: previous?.grant ?? null,
         ...(previous?.consumerGrants ? { consumerGrants: previous.consumerGrants } : {}),
+        ...(previous?.confirmedCare ? { confirmedCare: previous.confirmedCare } : {}),
       };
       await replace(state, { invitation: state.invitation, participant });
       return issueSession(participant);
@@ -472,6 +552,7 @@ export function createHouseholdCalendarConsentService(deps: {
         agenda: publicGrant(grantFor(participant, 'agenda')),
         briefing: publicGrant(grantFor(participant, 'briefing')),
         coverage: publicGrant(grantFor(participant, 'coverage')),
+        confirmedCare: confirmedCareReadback(participant),
         calendars,
       };
     },
@@ -509,6 +590,7 @@ export function createHouseholdCalendarConsentService(deps: {
       switch (use) {
         case 'all':
           updated.grant = null;
+          delete updated.confirmedCare;
           updated.consumerGrants = { agenda: null, briefing: null };
           break;
         case 'settings':

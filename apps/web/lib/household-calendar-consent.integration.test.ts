@@ -9,8 +9,10 @@ import {
   createFirestoreHouseholdCalendarConsentRepository,
   createInstallationStore,
   FirestorePrivacyErasureRepository,
+  firestoreConfirmedCareCurrent,
 } from '@assistant/firestore';
 import {
+  type ConfirmedCareFence,
   GOOGLE_CALENDAR_READ_SCOPE,
   type GoogleCalendarConnectionRepository,
   type HouseholdCalendarConsentRepository,
@@ -356,9 +358,10 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
         ownerEmail = 'adult-a@example.test',
         authority: string = epoch,
         clock = () => new Date('2026-11-26T17:00:00Z'),
+        boundOwner = ownerId,
       ) =>
         createHouseholdCalendarConsentService({
-          ownerId,
+          ownerId: boundOwner,
           authority,
           repository,
           ownerEmail,
@@ -752,6 +755,121 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
         }),
       );
 
+      const confirmedWindow = {
+        timeMin: '2026-11-26T08:00:00.000Z',
+        timeMax: '2026-11-29T08:00:00.000Z',
+      };
+      const confirmedDay = {
+        timeMin: '2026-11-26T18:30:00.000Z',
+        timeMax: '2026-11-26T19:30:00.000Z',
+      };
+      const careForm = async (fields: Record<string, string>, cookie = session) =>
+        POST(postRequest({ revision: revisionOf(await settings(session)), ...fields }, cookie));
+      const chosenWindow = {
+        action: 'save-confirmed-care',
+        zone: 'America/Los_Angeles',
+        from: '2026-11-26T00:00',
+        until: '2026-11-29T00:00',
+        'confirm-care': 'yes',
+      };
+      const chosenCare = {
+        ...chosenWindow,
+        'start-0': '2026-11-26T10:00',
+        'end-0': '2026-11-26T11:00',
+      };
+      const transactionCurrent = async (
+        fence: ConfirmedCareFence,
+        clock = () => new Date('2026-11-26T17:00:00Z'),
+      ) => {
+        if ('db' in eveningBackend) {
+          const { postgresConfirmedCareCurrent } = await import('@assistant/db');
+          return eveningBackend.db.transaction((tx) =>
+            postgresConfirmedCareCurrent(tx, ownerId, fence, clock),
+          );
+        }
+        const { store } = eveningBackend;
+        return store.db.runTransaction((tx) =>
+          firestoreConfirmedCareCurrent(tx, store, ownerId, fence, clock),
+        );
+      };
+      calls.length = 0;
+      expect(await settings(session)).toContain('Confirmed care times · Off');
+      expect(await service().confirmedCareSource()).toBeNull();
+      expect((await careForm({ ...chosenCare, 'confirm-care': '' })).status).toBe(409);
+      expect((await careForm(chosenCare, '')).status).toBe(409);
+      expect((await careForm({ ...chosenCare, 'end-0': '2026-11-30T11:00' })).status).toBe(409);
+      expect((await careForm(chosenCare)).status).toBe(303);
+      expect(await settings(session)).toContain('Confirmed care times · Shared');
+      expect(await settings(session)).toContain('2026-11-26T18:00:00.000Z');
+      const ownerCareSettings = await ownerPanel();
+      expect(ownerCareSettings).toContain('Shared for school and care planning');
+      expect(ownerCareSettings).toContain(confirmedWindow.timeMax);
+      expect(ownerCareSettings).not.toContain('2026-11-26T18:00:00.000Z');
+      const affirmative = await service().confirmedCareSource();
+      if (!affirmative) throw new Error('Missing participant-confirmed care');
+      expect(affirmative.reference).not.toContain(confirmedWindow.timeMax);
+      expect(affirmative.reference).not.toContain(adult);
+      expect(await service().readConfirmedCare(affirmative.reference, confirmedDay)).toEqual({
+        fence: affirmative.fence,
+        intervals: [{ start: confirmedDay.timeMin, end: '2026-11-26T19:00:00.000Z' }],
+      });
+      expect(
+        await service('former-owner@example.test').readConfirmedCare(
+          affirmative.reference,
+          confirmedDay,
+        ),
+      ).toBeNull();
+      await expect(
+        service(undefined, undefined, undefined, randomUUID()).readConfirmedCare(
+          affirmative.reference,
+          confirmedDay,
+        ),
+      ).rejects.toThrow();
+      anotherConnection = { subject: identity.sub, email: 'different-alias@example.test' };
+      await expect(
+        service().readConfirmedCare(affirmative.reference, confirmedDay),
+      ).rejects.toThrow();
+      anotherConnection = null;
+      expect(
+        await service().readConfirmedCare(affirmative.reference, {
+          ...confirmedWindow,
+          timeMin: '2026-11-25T08:00:00.000Z',
+        }),
+      ).toBeNull();
+      expect(await transactionCurrent(affirmative.fence)).toBe(true);
+      expect(await transactionCurrent({ ...affirmative.fence, ownerId: randomUUID() })).toBe(false);
+      expect(
+        await transactionCurrent(affirmative.fence, () => new Date(confirmedWindow.timeMax)),
+      ).toBe(false);
+      expect(
+        await service(
+          undefined,
+          undefined,
+          () => new Date(confirmedWindow.timeMax),
+        ).readConfirmedCare(affirmative.reference, confirmedDay),
+      ).toBeNull();
+      expect(await service().consumerLink('briefing', upcoming, true)).toBeNull();
+
+      expect((await careForm(chosenWindow)).status).toBe(303);
+      expect(await settings(session)).toContain('No confirmed care in this window.');
+      expect(await ownerPanel()).toContain('No confirmed care in the shared window');
+      const emptyCare = await service().confirmedCareSource();
+      if (!emptyCare) throw new Error('Missing complete empty care window');
+      expect(await service().readConfirmedCare(emptyCare.reference, confirmedDay)).toEqual({
+        fence: emptyCare.fence,
+        intervals: [],
+      });
+      expect(await service().readConfirmedCare(affirmative.reference, confirmedDay)).toBeNull();
+      expect(await transactionCurrent(affirmative.fence)).toBe(false);
+      expect(await transactionCurrent(emptyCare.fence)).toBe(true);
+      expect((await careForm({ action: 'revoke-confirmed-care' })).status).toBe(303);
+      expect(await settings(session)).toContain('Confirmed care times · Off');
+      expect(await service().confirmedCareSource()).toBeNull();
+      expect(await service().readConfirmedCare(emptyCare.reference, confirmedDay)).toBeNull();
+      expect(await transactionCurrent(emptyCare.fence)).toBe(false);
+      expect(await (await repository.read(ownerId))?.participant?.confirmedCare).toBeUndefined();
+      expect(calls).toEqual([]);
+
       calls.length = 0;
       expect(await service().consumerLink('agenda', upcoming)).toBeNull();
       expect(await service().consumerLink('briefing', upcoming)).toBeNull();
@@ -987,6 +1105,7 @@ describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s',
 
       expect((await save(session, 'busy', agendaId, 'coverage')).status).toBe(303);
       const beforeOwnerRead = await service().consumerLink('briefing', upcoming, true);
+      calls.length = 0;
       onOwnerRoster = async () => {
         expect((await revokeCoverage()).status).toBe(303);
       };
