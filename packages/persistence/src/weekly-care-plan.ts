@@ -21,7 +21,10 @@ const day = z.discriminatedUnion('kind', [
       camp: localInterval.nullable(),
       ownerCare: localInterval.nullable(),
       ownerOutOfOffice: localInterval.optional(),
-      caregiver: z.object({ consentRevision: uuid, sourceId: uuid, hours: localInterval }).strict().optional(),
+      caregiver: z
+        .object({ consentRevision: uuid, sourceId: uuid, hours: localInterval })
+        .strict()
+        .optional(),
       primaryDutyBlocksCare: z.literal(true).optional(),
     })
     .strict()
@@ -35,7 +38,9 @@ export const weeklyCarePlanInput = z
     (rows) =>
       new Set(
         rows.flatMap((row) =>
-          row.kind === 'confirmed' && row.caregiver ? [JSON.stringify([row.caregiver.consentRevision, row.caregiver.sourceId])] : [],
+          row.kind === 'confirmed' && row.caregiver
+            ? [JSON.stringify([row.caregiver.consentRevision, row.caregiver.sourceId])]
+            : [],
         ),
       ).size <= 1,
   );
@@ -85,11 +90,11 @@ export function selectedCaregiverSourceCurrent(
   const source = participant?.confirmedCare;
   return Boolean(
     recoveryEpoch &&
-    revision === selected.consentRevision &&
-    source &&
-    source.sourceId === selected.sourceId &&
-    source.audienceEmail !== participant?.email &&
-    Date.parse(source.selection.window.timeMax) > +now
+      revision === selected.consentRevision &&
+      source &&
+      source.sourceId === selected.sourceId &&
+      source.audienceEmail !== participant?.email &&
+      Date.parse(source.selection.window.timeMax) > +now,
   );
 }
 export interface WeeklyCarePlanRepository {

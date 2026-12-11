@@ -443,18 +443,22 @@ export async function readWeeklyCareCoverage(
             end: Math.min(slot.end, required.end),
           };
           if (window.start >= window.end || window.end <= +request.now) return;
-          const evidence = await readConfirmedCare(request, caregiverAuthority, serialize(window)).catch(
-            () => null,
+          const evidence = await readConfirmedCare(
+            request,
+            caregiverAuthority,
+            serialize(window),
+          ).catch(() => null);
+          const confirmed = availabilityIntervals(
+            evidence ?? null,
+            'caregiver',
+            request.now,
+            window,
           );
-          const confirmed = availabilityIntervals(evidence ?? null, 'caregiver', request.now, window);
           if (confirmed && evidence) {
             expiry = Math.min(expiry, +evidence.expiresAt);
             caregiverChildren.add(child.id);
           }
-          plannedCare.set(
-            JSON.stringify([child.id, day.date]),
-            confirmed,
-          );
+          plannedCare.set(JSON.stringify([child.id, day.date]), confirmed);
         });
       }),
     );

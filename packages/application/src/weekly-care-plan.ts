@@ -72,10 +72,9 @@ export function createWeeklyCarePlanService(ports: {
         (!current?.editable ||
           current.schoolRevision !== schoolRevision ||
           current.revision !== expected ||
-          (caregiver && (
-            caregiver.consentRevision !== current.caregiverCoverage?.revision ||
-            caregiver.sourceId !== current.caregiverCoverage.sourceId
-          )))
+          (caregiver &&
+            (caregiver.consentRevision !== current.caregiverCoverage?.revision ||
+              caregiver.sourceId !== current.caregiverCoverage.sourceId)))
       )
         throw new WeeklyCarePlanChanged();
       if (days === null && !prior?.days) return setup(ownerId, childId, weekStart);
