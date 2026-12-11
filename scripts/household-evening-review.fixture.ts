@@ -8,6 +8,7 @@ import {
   type InstallationStore,
 } from '@assistant/firestore';
 import {
+  EVENING_LOOK_AHEAD_LABEL,
   type HouseholdCalendarConsumerLink,
   TOMORROW_CHECK_SCHEDULE,
 } from '@assistant/persistence';
@@ -22,6 +23,7 @@ export async function savedEveningCoverageReview(
   ownerId: string,
   backend: { db: Db } | { store: InstallationStore },
   link: HouseholdCalendarConsumerLink,
+  privateValues: readonly string[],
 ) {
   const pg = await import('@assistant/db');
   const now = new Date('2026-11-26T03:30:00Z');
@@ -120,7 +122,7 @@ export async function savedEveningCoverageReview(
       'db' in backend
         ? (
             await backend.db
-              .select({ parts: pg.messages.parts })
+              .select({ parts: pg.messages.parts, text: pg.messages.text })
               .from(pg.messages)
               .where(eq(pg.messages.id, original))
           )[0]
@@ -129,9 +131,21 @@ export async function savedEveningCoverageReview(
       | Array<{ data?: { id?: string; householdCalendarLink?: string } }>
       | undefined;
     expect(parts?.some((p) => p.data?.id?.startsWith('evening-calendar-conflict:'))).toBe(true);
-    const reference = parts?.find((p) => p.data?.id?.startsWith('evening-household-review:'))?.data
-      ?.householdCalendarLink;
+    expect(saved?.text).toBe(EVENING_LOOK_AHEAD_LABEL);
+    const card = parts?.find((p) => p.data?.id?.startsWith('evening-household-review:'))?.data;
+    const reference = card?.householdCalendarLink;
     if (!reference) throw new Error('Missing saved household review');
+    expect(card).toEqual({
+      kind: 'briefing',
+      id: 'evening-household-review:2026-11-26',
+      date: '2026-11-26',
+      timeZone: 'America/Los_Angeles',
+      lead: 'Check tomorrow’s Work and shared calendar busy times to plan household coverage.',
+      sections: [],
+      householdCalendarLink: reference,
+    });
+    for (const privateValue of privateValues)
+      expect(JSON.stringify(saved)).not.toContain(privateValue);
     const out = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
     if (out)
       writeFileSync(
