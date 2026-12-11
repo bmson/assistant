@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { resetConfigForTest } from '@assistant/config';
 import { createInstallationStore } from '@assistant/firestore';
+import { BIRTHDAY_DATE_ERROR } from '@assistant/persistence';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -78,9 +79,8 @@ describe.skipIf(!localEmulator)(
         { params: Promise.resolve({ id: personId }) },
       );
       expect(invalid.status).toBe(400);
-      expect(await invalid.json()).toEqual({
-        error: 'That date does not exist. Check the month, day, and year.',
-      });
+      // Birthdays get the age-range check, which also rejects impossible dates.
+      expect(await invalid.json()).toEqual({ error: BIRTHDAY_DATE_ERROR });
 
       const response = await POST(
         new Request(url, {
