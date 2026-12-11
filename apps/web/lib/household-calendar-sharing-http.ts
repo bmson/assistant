@@ -1,4 +1,5 @@
 import type { createHouseholdCalendarConsentService } from '@assistant/application/household-calendar-consent';
+import { resolveBookingLocalDateTime } from '@assistant/persistence';
 
 type Service = ReturnType<typeof createHouseholdCalendarConsentService>;
 const path = '/api/household-calendar-sharing';
@@ -37,8 +38,34 @@ const decision = (value: string, label: string) =>
 const hidden = (name: string, value: string) =>
   `<input type="hidden" name="${name}" value="${escapeHtml(value)}">`;
 
+const confirmedCareRows = 7;
+const dateTime = (name: string, label: string, required = false) =>
+  `<label>${label} <input type="datetime-local" name="${name}"${required ? ' required' : ''}></label>`;
+const careRange = (start: string, end: string) => `${escapeHtml(start)} to ${escapeHtml(end)}`;
+function readConfirmedCareForm(form: FormData) {
+  const zone = field(form, 'zone');
+  if (field(form, 'confirm-care') !== 'yes' || !zone || zone.length > 100)
+    throw new Error('Choose a time zone and confirm what to share.');
+  const local = (value: string) => {
+    const instant = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)
+      ? resolveBookingLocalDateTime(value, zone)
+      : null;
+    if (!instant) throw new Error('Choose a valid, unambiguous local date and time.');
+    return instant;
+  };
+  const window = { timeMin: local(field(form, 'from')), timeMax: local(field(form, 'until')) };
+  const intervals = Array.from({ length: confirmedCareRows }, (_, index) => {
+    const start = field(form, `start-${index}`);
+    const end = field(form, `end-${index}`);
+    return start || end ? [{ start: local(start), end: local(end) }] : [];
+  })
+    .flat()
+    .sort((a, b) => a.start.localeCompare(b.start));
+  return { window, intervals };
+}
+
 export const sharingUsage =
-  'Choose what the household owner can see separately in Settings, the agenda, and the scheduled briefing. Agenda and briefing links check your current permission whenever they are opened.';
+  'Choose what the household owner can see separately in Settings, the agenda, and the scheduled briefing. Caregiver coverage shares busy times for a private comparison with the owner’s Work calendar. Links check your current permission whenever they are opened.';
 function page(body: string, status = 200, responseHeaders?: Headers) {
   const resultHeaders = new Headers(responseHeaders ?? headers);
   resultHeaders.set('Content-Type', 'text/html; charset=utf-8');
@@ -59,11 +86,19 @@ export function createHouseholdCalendarSharingHandlers(
       { use: 'settings', label: 'Settings preview', grant },
       { use: 'agenda', label: 'Agenda', grant: view.agenda },
       { use: 'briefing', label: 'Scheduled briefing', grant: view.briefing },
+      { use: 'coverage', label: 'Caregiver coverage', grant: view.coverage },
     ];
-    const active = uses.some(({ grant }) => grant !== null);
+    const active = view.confirmedCare !== null || uses.some(({ grant }) => grant !== null);
     const status = grant
       ? `${escapeHtml(grant.label)} · ${grant.visibility === 'busy' ? 'Busy times only' : 'Titles and times'}`
       : 'Off';
+    const calendarSelect = (label: string, selected?: string | null) =>
+      `<label>${label} <select name="calendar" required><option value="">Choose your calendar</option>${view.calendars
+        .map(
+          ({ id, label }) =>
+            `<option value="${escapeHtml(id)}"${id === selected ? ' selected' : ''}>${escapeHtml(label)}</option>`,
+        )
+        .join('')}</select></label>`;
     return page(`<p>Signed in as ${escapeHtml(view.account)}</p>
       <p>Sharing: ${status}</p>
       <ul>${uses
@@ -94,12 +129,7 @@ export function createHouseholdCalendarSharingHandlers(
         view.calendars.length
           ? `<form method="post" action="${path}">
         ${hidden('revision', view.revision)}
-        <label>Calendar <select name="calendar" required><option value="">Choose your calendar</option>${view.calendars
-          .map(
-            ({ id, label }) =>
-              `<option value="${escapeHtml(id)}"${id === view.selectedCalendar ? ' selected' : ''}>${escapeHtml(label)}</option>`,
-          )
-          .join('')}</select></label>
+        ${calendarSelect('Calendar', view.selectedCalendar)}
         <label>Where to share <select name="use">
           <option value="settings">Settings preview</option>
           <option value="agenda">Agenda</option>
@@ -112,11 +142,43 @@ export function createHouseholdCalendarSharingHandlers(
         </fieldset>
         <p>Private events appear as Busy. Locations, descriptions and attendees stay private.</p>
         ${decision('save', 'Save sharing')}
+      </form>
+      <form method="post" action="${path}">
+        ${hidden('revision', view.revision)}${hidden('use', 'coverage')}${hidden('visibility', 'busy')}
+        ${calendarSelect('Caregiver coverage calendar')}
+        ${decision('save', 'Share busy times for caregiver coverage')}
       </form>`
           : loadCalendars
             ? '<p>No calendars owned by this account were found.</p>'
             : ''
       }
+      <h2>Confirmed care times</h2>
+      <p>Share times you have agreed to provide care with ${escapeHtml(view.audienceEmail)} for their school and care planning. Only the confirmed times are shared. Leave every care slot blank to confirm that you are providing no care in the selected window.</p>
+      ${
+        view.confirmedCare
+          ? `<p>Confirmed care times · ${view.confirmedCare.active ? 'Shared' : 'Expired'}</p>
+           <p>Window (UTC) ${careRange(view.confirmedCare.window.timeMin, view.confirmedCare.window.timeMax)}</p>
+           <ul>${view.confirmedCare.intervals.map(({ start, end }) => `<li>${careRange(start, end)}</li>`).join('')}</ul>
+           ${view.confirmedCare.intervals.length ? '' : '<p>No confirmed care in this window.</p>'}
+           <form method="post" action="${path}">
+             ${hidden('revision', view.revision)}${decision('revoke-confirmed-care', 'Stop sharing confirmed care times')}
+           </form>`
+          : '<p>Confirmed care times · Off</p>'
+      }
+      <form method="post" action="${path}">
+        ${hidden('revision', view.revision)}
+        <label>Time zone <select name="zone" required>
+          <option value="">Choose your time zone</option>${['UTC', ...Intl.supportedValuesOf('timeZone')].map((zone) => `<option>${escapeHtml(zone)}</option>`).join('')}
+        </select></label>
+        ${dateTime('from', 'Window starts', true)}${dateTime('until', 'Window ends', true)}
+        <fieldset><legend>Care slots</legend>${Array.from(
+          { length: confirmedCareRows },
+          (_, index) =>
+            `<div>${dateTime(`start-${index}`, `Slot ${index + 1} starts`)}${dateTime(`end-${index}`, `Slot ${index + 1} ends`)}</div>`,
+        ).join('')}</fieldset>
+        <label><input type="checkbox" name="confirm-care" value="yes" required> I confirm the care times above and agree to share them for household care planning.</label>
+        ${decision('save-confirmed-care', 'Share confirmed care times')}
+      </form>
     `);
   };
   return {
@@ -214,15 +276,23 @@ export function createHouseholdCalendarSharingHandlers(
         }
         const session = getCookie(request, sessionName);
         if (action === 'calendars') return await settings(session, true);
-        if (action !== 'save' && action !== 'off' && action !== 'revoke-use')
-          return page('<p>Choose a sharing setting.</p>', 400);
-        await service.save(
-          session,
-          field(form, 'revision'),
-          action === 'save' ? field(form, 'visibility') : 'off',
-          field(form, 'calendar'),
-          action === 'off' ? 'all' : field(form, 'use') || 'settings',
-        );
+        if (action === 'save-confirmed-care' || action === 'revoke-confirmed-care') {
+          await service.saveConfirmedCare(
+            session,
+            field(form, 'revision'),
+            action === 'save-confirmed-care' ? readConfirmedCareForm(form) : null,
+          );
+        } else {
+          if (action !== 'save' && action !== 'off' && action !== 'revoke-use')
+            return page('<p>Choose a sharing setting.</p>', 400);
+          await service.save(
+            session,
+            field(form, 'revision'),
+            action === 'save' ? field(form, 'visibility') : 'off',
+            field(form, 'calendar'),
+            action === 'off' ? 'all' : field(form, 'use') || 'settings',
+          );
+        }
         return new Response(null, { status: 303, headers: { ...headers, Location: path } });
       } catch {
         return page(
