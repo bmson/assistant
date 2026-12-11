@@ -2118,7 +2118,7 @@ final class NativeVisualReviewTests: XCTestCase {
         let start = Date.now.addingTimeInterval(5 * 60)
         var richCards: [MessageResponseCard] = (0..<6).map { index in
             .event(id: "rhythm-rich-\(index)", start: start.addingTimeInterval(Double(index) * 86400).ISO8601Format(),
-                   time: "11:45 AM – 12:55 PM Pacific Time", title: "A deliberately long planning meeting title for the full family travel itinerary \(index)",
+                   time: index == 5 ? "09:00" : "11:45 AM – 12:55 PM Pacific Time", title: "A deliberately long planning meeting title for the full family travel itinerary \(index)",
                    location: "North waterfront conference room, beyond the old station and the harbor entrance",
                    attendees: ["Robin — accepted"], calendars: ["Family planning calendar"],
                    calendarLinkURL: "https://calendar.google.com/event/rhythm-\(index)",
@@ -2201,9 +2201,8 @@ final class NativeVisualReviewTests: XCTestCase {
                 return value
             }
             let stacked = size.isAccessibilitySize || inheritedWidth == nil || (inheritedWidth ?? 0) <= 360
-            // These are independent expectations for the unchanged standalone paper policy.
-            // The renderer's inset22 argument is for embedded cards, not this owning paper.
-            let expectedPaperInset: CGFloat = !size.isAccessibilitySize && (inheritedWidth ?? 0) > 360 ? 24 : 20
+            // Figma Dialog / Base owns fixed 24pt section padding in every viewport.
+            let expectedPaperInset: CGFloat = 24
             let expectedPaperInnerWidth = width - 32 - expectedPaperInset * 2
             let briefingPaperIDs = ["legacy": "rich.item:card-\(legacy.id)", "new": "rich.item:card-\(agenda.id)"]
             let requiredBriefingPaperIDs = Set(briefingPaperIDs.values)
@@ -2215,25 +2214,35 @@ final class NativeVisualReviewTests: XCTestCase {
             }
             let visibleRich = expanded ? richIDs : ["rhythm-rich-0", "rhythm-rich-1", "rhythm-rich-2", "rhythm-rich-same-day"]
             let visibleNew = expanded ? newItems : Array(newItems.prefix(6))
+            func visibleAgendaTime(_ item: Item) -> String {
+                let time = item.timeCategory == .allDay ? (item.time.isEmpty ? "All day" : item.time)
+                    : item.timeCategory == .timeUnavailable ? (item.time.isEmpty ? "Time unavailable" : item.time) : item.time
+                let grouped = newItems.prefix(6).contains { $0.id == item.id }
+                return grouped && item.timeCategory != .timed && time == item.timeCategory.title ? "" : time
+            }
             let cases: [(String, [String])] = [("rich", visibleRich), ("legacy", legacyItems.map(\.id)), ("new", visibleNew.map(\.id))]
             for (kind, ids) in cases {
                 for id in ids {
                     let row = try frame("\(kind).row:\(id)")
-                    let clock = try frame("\(kind).clock:\(id)")
-                    let details = try frame("\(kind).details:\(id)")
+                    let title = try frame("\(kind).title:\(id)")
                     XCTAssertGreaterThanOrEqual(row.minX, 15); XCTAssertLessThanOrEqual(row.maxX, width - 15)
-                    if stacked {
-                        XCTAssertEqual(details.minY - clock.maxY, 8, accuracy: 1, "Time-above separation")
-                        XCTAssertEqual(clock.minX, details.minX, accuracy: 1)
-                    } else {
-                        XCTAssertEqual(clock.width, 74, accuracy: 1, "Actual fixed clock allocation")
-                        XCTAssertEqual(details.minX - clock.maxX, 12, accuracy: 1)
-                    }
-                    if kind == "rich", id != "rhythm-rich-same-day" {
-                        let join = try frame("rich.join:\(id)")
-                        XCTAssertGreaterThanOrEqual(join.width + 1e-6, 44); XCTAssertGreaterThanOrEqual(join.height + 1e-6, 44)
-                        let title = try frame("rich.title:\(id)")
-                        XCTAssertFalse(title.intersects(join), "Title and actual Join target must not collide")
+                    XCTAssertGreaterThanOrEqual(title.minX, row.minX - 1)
+                    XCTAssertLessThanOrEqual(title.maxX, row.maxX + 1)
+                    if kind == "rich" {
+                        let clock = try frame("rich.clock:\(id)")
+                        let time = id == "rhythm-rich-same-day" ? "All afternoon" : id == "rhythm-rich-5" ? "09:00" : "11:45 AM – 12:55 PM Pacific Time"
+                        if stacked || time.count > 12 {
+                            XCTAssertEqual(title.minY - clock.maxY, 8, accuracy: 1, "Long or accessible times move above the title")
+                            XCTAssertEqual(clock.minX, title.minX, accuracy: 1)
+                        } else {
+                            XCTAssertEqual(title.minX - clock.maxX, 8, accuracy: 1, "Short time shares the source title line")
+                            XCTAssertEqual(title.minY, clock.minY, accuracy: 1)
+                        }
+                        if id != "rhythm-rich-same-day" {
+                            let join = try frame("rich.join:\(id)")
+                            XCTAssertGreaterThanOrEqual(join.width + 1e-6, 44); XCTAssertGreaterThanOrEqual(join.height + 1e-6, 44)
+                            XCTAssertFalse(title.intersects(join), "Title and real Join target must not collide")
+                        }
                     }
                     if kind != "rich" {
                         let paper = try frame(try XCTUnwrap(briefingPaperIDs[kind]))
@@ -2242,11 +2251,20 @@ final class NativeVisualReviewTests: XCTestCase {
                         XCTAssertLessThanOrEqual(row.width, expectedPaperInnerWidth + 1)
                         XCTAssertLessThanOrEqual(row.maxX, paper.maxX - expectedPaperInset + 1)
                         let title = try frame("\(kind).title:\(id)")
-                        XCTAssertEqual(title.minX, expectedLeading + (stacked ? 0 : 74 + 12), accuracy: 1,
-                                       "Title retains the owning paper's time/details rail")
+                        XCTAssertEqual(title.minX, expectedLeading, accuracy: 1,
+                                       "Event title retains the owning paper's content rail")
+                        let timeOmitted = kind == "new" && visibleNew.first(where: { $0.id == id }).map { visibleAgendaTime($0).isEmpty } == true
+                        if timeOmitted {
+                            XCTAssertNil(frames["\(kind).time:\(id)"], "The visible category replaces its identical row time")
+                        } else {
+                            let time = try frame("\(kind).time:\(id)")
+                            XCTAssertEqual(time.minX, expectedLeading, accuracy: 1)
+                            XCTAssertEqual(title.minY - time.maxY, 4, accuracy: 1,
+                                           "Supporting time and emphasized title remain separate and aligned")
+                        }
                         let previous: CGRect
                         if let location = frames["\(kind).location:\(id)"] {
-                            XCTAssertEqual(location.minY - title.maxY, 4, accuracy: 1)
+                            XCTAssertEqual(location.minY - title.maxY, 8, accuracy: 1)
                             if kind == "legacy", size.isAccessibilitySize {
                                 XCTAssertGreaterThan(location.height, 44, "Long AX location must grow vertically")
                             }
@@ -2259,7 +2277,7 @@ final class NativeVisualReviewTests: XCTestCase {
             }
             // Actual first-day rows and headers, not duplicated test layouts.
             let first = try frame("rich.row:rhythm-rich-0"), second = try frame("rich.row:rhythm-rich-same-day")
-            XCTAssertEqual(second.minY - first.maxY, 16, accuracy: 1)
+            XCTAssertEqual(second.minY - first.maxY, 52, accuracy: 1, "24pt section padding on each side of the 4pt divider rhythm")
             let dayPapers = frames.filter { $0.key.hasPrefix("rich.item:day-") }.sorted { $0.value.minY < $1.value.minY }
             XCTAssertEqual(dayPapers.count, expanded ? 6 : 3)
             guard dayPapers.count == (expanded ? 6 : 3) else {
@@ -2273,14 +2291,14 @@ final class NativeVisualReviewTests: XCTestCase {
                     $0.key.hasPrefix("rich.item:card-") && !requiredBriefingPaperIDs.contains($0.key)
                 }.sorted { $0.value.minY < $1.value.minY }
                 XCTAssertEqual(otherPapers.count, 1, "Production puts the interleaved non-event input after day groups")
-                XCTAssertEqual(try XCTUnwrap(otherPapers.first).value.minY - (try XCTUnwrap(dayPapers.last).value.maxY), 8, accuracy: 1,
-                               "A non-event paper keeps the existing8 gap")
+                XCTAssertEqual(try XCTUnwrap(otherPapers.first).value.minY - (try XCTUnwrap(dayPapers.last).value.maxY), 16, accuracy: 1,
+                               "Every response paper shares the Figma 16pt stack gap")
             }
             for index in 1..<dayPapers.count where index != 3 {
-                XCTAssertEqual(dayPapers[index].value.minY - dayPapers[index - 1].value.maxY, 20, accuracy: 1)
+                XCTAssertEqual(dayPapers[index].value.minY - dayPapers[index - 1].value.maxY, 16, accuracy: 1)
             }
             if expanded {
-                XCTAssertGreaterThan(dayPapers[3].value.minY - dayPapers[2].value.maxY, 20,
+                XCTAssertGreaterThan(dayPapers[3].value.minY - dayPapers[2].value.maxY, 16,
                                      "The Show more control interrupts adjacency; do not bridge it")
             }
             let richHeadings = frames.filter { $0.key.hasPrefix("rich.heading:") }
@@ -2298,7 +2316,7 @@ final class NativeVisualReviewTests: XCTestCase {
                     $0.value.minY >= paper.value.minY - 1 && $0.value.maxY <= paper.value.maxY + 1
                 }.sorted { $0.value.minY < $1.value.minY }
                 let firstRow = try XCTUnwrap(rows.first, "Missing first row INSIDE actual day paper: \(paper.key)").value
-                XCTAssertEqual(firstRow.minY - heading.maxY, 12, accuracy: 1)
+                XCTAssertEqual(firstRow.minY - heading.maxY, 24, accuracy: 1, "Header and content use independent 24pt sections")
             }
             let expectedGroups = ["legacy": ["Legacy day A", "Legacy day B"],
                                   "new": ["All day", "Timed", "Time unavailable"]]
@@ -2315,7 +2333,15 @@ final class NativeVisualReviewTests: XCTestCase {
                 for id in requiredGroupIDs.union(requiredHeadingIDs) { _ = try frame(id) }
                 let groups = try names.map { try frame("\(kind).group:\($0)") }.sorted { $0.minY < $1.minY }
                 for index in 1..<groups.count {
-                    XCTAssertEqual(groups[index].minY - groups[index - 1].maxY, 20, accuracy: 1)
+                    XCTAssertEqual(groups[index].minY - groups[index - 1].maxY, kind == "legacy" ? 49 : 24, accuracy: 1)
+                    if kind == "legacy" {
+                        let divider = try frame("legacy.day-divider:\(names[index])")
+                        let paper = try frame(try XCTUnwrap(briefingPaperIDs[kind]))
+                        XCTAssertEqual(divider.minX, paper.minX, accuracy: 1)
+                        XCTAssertEqual(divider.maxX, paper.maxX, accuracy: 1)
+                        XCTAssertEqual(divider.minY - groups[index - 1].maxY, 24, accuracy: 1)
+                        XCTAssertEqual(groups[index].minY - divider.maxY, 24, accuracy: 1)
+                    }
                 }
                 for name in names {
                     let group = try frame("\(kind).group:\(name)")
@@ -2327,40 +2353,48 @@ final class NativeVisualReviewTests: XCTestCase {
                         $0.value.minY >= group.minY - 1 && $0.value.maxY <= group.maxY + 1
                     }.sorted { $0.value.minY < $1.value.minY }
                     let firstRow = try XCTUnwrap(rows.first, "Missing first row INSIDE actual \(kind) group: \(name)").value
-                    XCTAssertEqual(firstRow.minY - heading.maxY, 12, accuracy: 1)
+                    XCTAssertEqual(firstRow.minY - heading.maxY, 8, accuracy: 1)
                 }
             }
             let legacyA = try frame("legacy.row:rhythm-legacy-0"), legacyB = try frame("legacy.row:rhythm-legacy-1")
-            XCTAssertEqual(legacyB.minY - legacyA.maxY, 16, accuracy: 1)
+            XCTAssertEqual(legacyB.minY - legacyA.maxY, 49, accuracy: 1, "24pt + soft divider + 24pt event boundary")
             let newA = try frame("new.row:rhythm-new-2"), newB = try frame("new.row:rhythm-new-3")
-            XCTAssertEqual(newB.minY - newA.maxY, 16, accuracy: 1)
+            XCTAssertEqual(newB.minY - newA.maxY, 49, accuracy: 1, "24pt + soft divider + 24pt event boundary")
+            for (kind, id, first, second) in [("legacy", "rhythm-legacy-1", legacyA, legacyB), ("new", "rhythm-new-3", newA, newB)] {
+                let divider = try frame("\(kind).divider:\(id)")
+                let paper = try frame(try XCTUnwrap(briefingPaperIDs[kind]))
+                XCTAssertEqual(divider.minX, paper.minX, accuracy: 1, "Event divider reaches the dialog edge")
+                XCTAssertEqual(divider.maxX, paper.maxX, accuracy: 1, "Event divider reaches the dialog edge")
+                XCTAssertEqual(divider.minY - first.maxY, 24, accuracy: 1)
+                XCTAssertEqual(second.minY - divider.maxY, 24, accuracy: 1)
+            }
             let textSamples = recorder.textSamples
-            let expectedClockIDs = Set(legacyItems.flatMap { ["legacy.clock.start:\($0.id)", "legacy.clock.end:\($0.id)"] })
-            XCTAssertEqual(Set(textSamples.keys), expectedClockIDs, "Both source identities must draw; missing samples cannot pass")
-            for item in legacyItems {
-                let timeParts = item.time.components(separatedBy: " – ")
-                let expectedLabels = [("start", timeParts.first ?? item.time),
-                                      ("end", timeParts.dropFirst().joined(separator: " – "))]
-                for (part, expectedText) in expectedLabels {
-                    let id = "legacy.clock.\(part):\(item.id)"
-                    let sample = try XCTUnwrap(textSamples[id], "Missing actual native TextRenderer receipt: \(id)")
-                    let allocated = try frame(id)
-                    XCTAssertEqual(sample.sourceText, expectedText, "Receipt must belong to the exact fixture clock source")
-                    XCTAssertFalse(sample.isTruncated, "Native clock Text layout truncated: \(id)")
-                    XCTAssertFalse(sample.lineBounds.isEmpty); XCTAssertFalse(sample.runBounds.isEmpty)
-                    if !stacked && part == "end" {
-                        XCTAssertGreaterThan(sample.lineBounds.count, 1, "Wide74 clock must wrap the full end time/timezone")
-                    }
-                    for nativeBounds in sample.lineBounds + sample.runBounds {
-                        XCTAssertTrue(nativeBounds.minX.isFinite && nativeBounds.minY.isFinite &&
-                                      nativeBounds.width.isFinite && nativeBounds.height.isFinite)
-                        XCTAssertGreaterThan(nativeBounds.width, 0); XCTAssertGreaterThan(nativeBounds.height, 0)
-                        // Preserve raw native local coordinates; no min/span normalization or clamping.
-                        XCTAssertGreaterThanOrEqual(nativeBounds.minX, -1)
-                        XCTAssertGreaterThanOrEqual(nativeBounds.minY, -1)
-                        XCTAssertLessThanOrEqual(nativeBounds.maxX, allocated.width + 1)
-                        XCTAssertLessThanOrEqual(nativeBounds.maxY, allocated.height + 1)
-                    }
+            let expectedTitles = legacyItems.flatMap { item -> [(String, String)] in
+                [("legacy.title:\(item.id)", item.title)]
+                    + (item.time.isEmpty ? [] : [("legacy.time:\(item.id)", item.time)])
+            } + visibleNew.flatMap { item -> [(String, String)] in
+                let time = visibleAgendaTime(item)
+                return [("new.title:\(item.id)", item.title)] + (time.isEmpty ? [] : [("new.time:\(item.id)", time)])
+            }
+            XCTAssertEqual(Set(textSamples.keys), Set(expectedTitles.map(\.0)), "Every visible time and title must report its separate actual native text layout")
+            for (id, expectedText) in expectedTitles {
+                let sample = try XCTUnwrap(textSamples[id], "Missing native TextRenderer receipt: \(id)")
+                let allocated = try frame(id)
+                XCTAssertEqual(sample.sourceText, expectedText, "Receipt must belong to the exact fixture source, including the full time and zone")
+                XCTAssertFalse(sample.isTruncated, "Native event Text layout truncated: \(id)")
+                XCTAssertFalse(sample.lineBounds.isEmpty); XCTAssertFalse(sample.runBounds.isEmpty)
+                let lineCount = sample.lineBounds.count
+                for (index, nativeBounds) in (sample.lineBounds + sample.runBounds).enumerated() {
+                    XCTAssertTrue(nativeBounds.minX.isFinite && nativeBounds.minY.isFinite && nativeBounds.width.isFinite && nativeBounds.height.isFinite)
+                    XCTAssertGreaterThan(nativeBounds.width, 0); XCTAssertGreaterThan(nativeBounds.height, 0)
+                    // Preserve raw native local coordinates; no normalization or clamping.
+                    XCTAssertGreaterThanOrEqual(nativeBounds.minX, -1)
+                    XCTAssertGreaterThanOrEqual(nativeBounds.minY, -1)
+                    // A run's typographic bounds include the space that hangs
+                    // past a soft line break; its line still fits the frame.
+                    let trailingHang: CGFloat = index < lineCount ? 1 : 4
+                    XCTAssertLessThanOrEqual(nativeBounds.maxX, allocated.width + trailingHang)
+                    XCTAssertLessThanOrEqual(nativeBounds.maxY, allocated.height + 1)
                 }
             }
             func rawBounds(_ rect: CGRect) -> [String: CGFloat] {
@@ -3638,8 +3672,12 @@ final class NativeVisualReviewTests: XCTestCase {
                 XCTFail("Missing painted-card geometry for \(id)")
                 continue
             }
-            XCTAssertEqual(frame.minX, 16, accuracy: 2, "Unexpected leading page gutter for \(id)")
-            XCTAssertEqual(frame.maxX, width - 16, accuracy: 2, "Card surface misses the trailing page gutter for \(id)")
+            // Import sources and unstarted files are rows inside the one
+            // grouped import card (Figma 24pt content padding inside the
+            // 16pt page gutter); documents span their grouped card's width.
+            let inset: CGFloat = id.hasPrefix("card:import") ? 16 + 24 : 16
+            XCTAssertEqual(frame.minX, inset, accuracy: 2, "Unexpected leading page gutter for \(id)")
+            XCTAssertEqual(frame.maxX, width - inset, accuracy: 2, "Card surface misses the trailing page gutter for \(id)")
         }
     }
 
@@ -3920,13 +3958,15 @@ final class NativeVisualReviewTests: XCTestCase {
             // reveal can repair a heading that began under the status area.
             XCTAssertEqual(viewport.minY, root.minY, accuracy: 1, "Initial viewport inherits the actual root safe-area top")
             let initialHeading = try XCTUnwrap(recorder.frames[.heading])
-            XCTAssertEqual(initialHeading.minY, root.minY + 24, accuracy: 1, "Initial heading uses the designed 24pt content gap once")
+            // The heading is the grouped card's header: the card starts at
+            // the 2pt onboarding top padding and its title sits 24pt inside.
+            XCTAssertEqual(initialHeading.minY, root.minY + 2, accuracy: 1, "Initial heading card uses the designed onboarding top padding once")
             assertConnectionRect(initialHeading, inside: windowSafe, name: "Initial unscrolled heading")
             if size == .large { try evidence.capture(window, key: "connection-root-normal-initial", test: self) }
             try await revealConnectionElement(.heading, window: window, host: host, scroll: scroll, recorder: recorder, required: required)
         } else {
             let navigation = try XCTUnwrap(connectionDescendants(window, as: UINavigationBar.self).first { !$0.isHidden })
-            XCTAssertEqual(navigation.topItem?.title, "Connection")
+            XCTAssertEqual(navigation.topItem?.title, "Assistant server")
             assertConnectionRect(navigation.convert(navigation.bounds, to: window), inside: windowSafe, name: "Actual settings navigation heading")
         }
         let form = try XCTUnwrap(recorder.frames[.form])
@@ -3946,7 +3986,8 @@ final class NativeVisualReviewTests: XCTestCase {
         for element in [ConnectionGeometryElement.serverField, .keyField, .primary] {
             try await revealConnectionElement(element, window: window, host: host, scroll: scroll, recorder: recorder, required: required)
         }
-        XCTAssertGreaterThanOrEqual(try XCTUnwrap(recorder.frames[.primary]).height, 48)
+        // Layout reports 43.99999999999994 for the 44pt minimum.
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(recorder.frames[.primary]).height, 44 - 0.01, "Figma primary buttons keep the 44pt touch target")
         if hasLongError {
             XCTAssertEqual(model.errorMessage, syntheticError)
             let error = try XCTUnwrap(recorder.frames[.error])
@@ -4684,7 +4725,7 @@ final class NativeVisualReviewTests: XCTestCase {
                 XCTAssertEqual(measured.accessibility, size.isAccessibilitySize)
                 let inset = AssistantTheme.ConversationSpacing.horizontalInset(
                     viewportWidth: inheritedWidth, accessibility: measured.accessibility)
-                XCTAssertEqual(inset, size.isAccessibilitySize || expectedWidth <= 360 ? 20 : 24)
+                XCTAssertEqual(inset, 24, "Figma Dialog / Base keeps its section alignment at every supported text size")
             }
         }
     }

@@ -33,18 +33,19 @@ Earlier modifier/clipping candidates did not fix that defect: the 393 × 852
 fixture grew its native viewport at 1/5/10pt lifts and retained a 10pt offset
 change after returning to rest. Keep this reproducer and its assertions.
 
-The eager stack keeps every row mounted. Any change to that behavior must
-preserve bottom-follow as messages arrive and streamed replies grow, the
-reader's position when browsing older messages, and row state and interactions.
-Drawing behind chrome does not establish that a lazy replacement is correct.
+`ChatTranscriptRows` uses a `LazyVStack` so opening a long log does not have to
+mount every row up front. The stack keeps the existing row identifiers and
+approval grouping. The scroll view still owns bottom-follow, reader position,
+short-transcript alignment, and clearance around the header and composer.
+When changing row identity or layout, check all of those behaviors and confirm
+that a row's disclosure remains expanded after scrolling away and back.
 
-The cost of that choice is that every row must exist when the log is first
-opened. `ChatTranscriptRows` now owns the eager stack behind an equatable
-boundary. Draft text, pull distance, and composer geometry stay in `ChatView`;
-they no longer regroup receipts or resolve preceding prompts in the rows view.
-The rows view changes when messages, send availability, or card-form state/task
-revisions change, and directly observes Reduce Motion. Its action closures
-capture the same model and state bindings throughout a screen's lifetime.
+The transcript has an equatable boundary. Draft text, pull distance, and
+composer geometry stay in `ChatView`, so those changes do not make the rows
+view regroup receipts or resolve preceding prompts. The rows view changes when
+messages, send availability, or card-form state/task revisions change, and
+it directly observes Reduce Motion. Its action closures capture the same model
+and state bindings throughout a screen's lifetime.
 
 The following boundaries reduce repeated work; their presence does not prove
 a frame-time budget.
@@ -80,10 +81,10 @@ concurrent reads by path, rather than relying on network arrival order.
 `ChatTranscriptRows` compares messages, `isSending`, `cardFormStateRevision`
 and `cardFormTaskRevision`. If you add another content input, include it in
 equality. Do not pass closures whose behavior changes with unrepresented
-state: the equality boundary would retain the old
-behavior. The transcript keeps its eager stack; this equality boundary changes
-ownership of derivation work, not scroll behavior. Full-height drawing and
-content clearance are owned by `ChatView`, outside that boundary.
+state: the equality boundary would retain the old behavior. The boundary skips
+repeated derivation work, while the lazy stack controls when SwiftUI mounts a
+row. `ChatView` owns full-height drawing and content clearance outside that
+boundary.
 
 `MessageBubble` and `ApprovedReceiptGroup` are `Equatable`, and the transcript
 attaches `.equatable()` to each. A token landing in the newest reply changes

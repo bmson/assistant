@@ -1,5 +1,320 @@
 import SwiftUI
 
+/// Connect two existing people using their graph identities, not contact IDs.
+struct PersonScopedConnectionsScreen: View {
+  let personID: String
+  @Environment(AppModel.self) private var model
+  @Environment(\.colorScheme) private var colorScheme
+  @State private var source: RelationshipGraphNode?
+  @State private var target: RelationshipGraphNode?
+  @State private var selectedPersonID: String?
+  @State private var sourceLoading = true
+  @State private var targetLoading = false
+  @State private var sourceError: String?
+  @State private var targetError: String?
+  @State private var peopleLoading = false
+  @State private var query = ""
+  @State private var predicate = ""
+  @State private var note = ""
+  @State private var saving = false
+  @State private var saveUnconfirmed = false
+  @State private var saved = false
+  @State private var receiptID: String?
+  @State private var submittedSourceID: String?
+  @State private var submittedTargetID: String?
+  @State private var submittedPredicate: String?
+  @State private var sessionVersion = -1
+  @State private var inspecting: PersonRelationSummary?
+  @FocusState private var searchFocused: Bool
+
+  private var candidates: [PersonSummary] {
+    let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    return model.people.filter {
+      $0.id != personID && !$0.id.hasPrefix("local:") &&
+        (needle.isEmpty || $0.name.localizedStandardContains(needle) || $0.relationship.localizedStandardContains(needle))
+    }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+  }
+
+  private var options: [(id: String, label: String)] {
+    KnowledgeConnectionEditor.relationshipOptions(subjectKind: "person", objectKind: "person")
+  }
+
+  var body: some View {
+    AssistantEditor {
+      if let card = model.personCards[personID], !card.relations.isEmpty {
+        AssistantGroupedSection(title: "Recorded relationships", padded: false) {
+          ForEach(Array(card.relations.enumerated()), id: \.element.id) { index, relation in
+            if index > 0 { AssistantDivider() }
+            Button { inspecting = relation } label: {
+              AssistantRow(title: relation.sentence,
+                           detail: relation.unreviewed ? "Not yet confirmed" : relation.span,
+                           showsChevron: true)
+            }.buttonStyle(.plain)
+          }
+        }
+      }
+
+      if sourceLoading {
+        AssistantGroupedSection {
+          AssistantLoadingState(title: "Loading this person’s connections")
+        }
+      } else if let sourceError {
+        AssistantGroupedSection(title: "Couldn’t open connections") {
+          Text(sourceError).assistantTextStyle(.supporting)
+          Button("Try again") { Task { await loadSource(version: sessionVersion) } }
+            .buttonStyle(AssistantActionButtonStyle(kind: .secondary))
+        }
+      } else if let source {
+        AssistantGroupedSection(title: "Connect \(source.label)") {
+          Text("Choose another person, then describe how they are connected.")
+            .assistantTextStyle(.supporting).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+          HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").accessibilityHidden(true)
+            TextField(text: $query, prompt: Text("Search people").foregroundColor(AssistantTheme.inkMuted(for: colorScheme))) {
+              Text("Search people")
+            }
+            .assistantTextStyle(.body)
+            .focused($searchFocused)
+            if !query.isEmpty {
+              Button { query = "" } label: { AssistantSearchClearGlyph() }
+                .accessibilityLabel("Clear search").frame(minWidth: 44, minHeight: 44)
+            }
+          }.assistantSearchSurface(isFocused: searchFocused)
+          if peopleLoading {
+            ProgressView("Loading people")
+          } else if !model.peopleLoaded {
+            Text("People couldn’t be loaded.").assistantTextStyle(.supporting)
+            Button("Try again") { Task { await loadPeople() } }
+          } else if candidates.isEmpty {
+            Text("No matching people in the loaded list.").assistantTextStyle(.supporting)
+          } else {
+            ForEach(candidates) { person in
+              Button { choose(person) } label: {
+                HStack(spacing: 8) {
+                  VStack(alignment: .leading, spacing: 4) {
+                    Text(person.name).assistantTextStyle(.body)
+                    if !person.relationship.isEmpty {
+                      Text(person.relationship).assistantTextStyle(.supporting)
+                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                    }
+                  }
+                  Spacer(minLength: 8)
+                  if selectedPersonID == person.id {
+                    Image(systemName: "checkmark").accessibilityHidden(true)
+                  } else {
+                    Image(systemName: "chevron.right").accessibilityHidden(true)
+                  }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .disabled(saving || saveUnconfirmed || saved || targetLoading)
+              .accessibilityValue(selectedPersonID == person.id ? "Selected" : "")
+            }
+          }
+          if model.peoplePagination?.hasMore == true {
+            Button(model.peoplePageLoading ? "Loading more people…" : "Load more people") {
+              Task { _ = await model.loadMorePeople() }
+            }
+            .disabled(model.peoplePageLoading || saving || saveUnconfirmed || saved)
+          }
+          if let error = model.peoplePageError {
+            Text(error).assistantTextStyle(.supporting).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+          }
+        }
+
+        if targetLoading {
+          AssistantGroupedSection { ProgressView("Opening person…") }
+        }
+        if let targetError {
+          AssistantGroupedSection { Text(targetError).assistantTextStyle(.supporting) }
+        }
+        if let target {
+          relationshipSection(source: source, target: target)
+        }
+      }
+    }
+    .navigationTitle("Connections")
+    .assistantSubmenuChrome()
+    .task(id: model.activityConnectionVersion) {
+      let version = model.activityConnectionVersion
+      if sessionVersion != version {
+        sessionVersion = version
+        source = nil; target = nil; selectedPersonID = nil; predicate = ""; note = ""; query = ""
+        sourceLoading = true; sourceError = nil; targetError = nil; targetLoading = false; inspecting = nil
+        saving = false; saveUnconfirmed = false; saved = false; receiptID = nil
+        submittedSourceID = nil; submittedTargetID = nil; submittedPredicate = nil
+      }
+      if source == nil && sourceError == nil { await loadSource(version: version) }
+      guard !Task.isCancelled, sessionVersion == version else { return }
+      if model.personCards[personID] == nil { await model.loadPersonCard(id: personID) }
+      guard !Task.isCancelled, sessionVersion == version else { return }
+      if !model.peopleLoaded { await loadPeople() }
+#if DEBUG
+      if ProcessInfo.processInfo.environment["ASSISTANT_VISUAL_REVIEW"] == "1",
+         URLComponents(string: model.serverURL)?.host == "127.0.0.1",
+         let id = ProcessInfo.processInfo.environment["ASSISTANT_VISUAL_REVIEW_PERSON_TARGET"],
+         let person = candidates.first(where: { $0.id == id }) {
+        choose(person)
+      }
+#endif
+    }
+#if DEBUG
+    .onChange(of: target?.id) { _, id in
+      if id != nil, ProcessInfo.processInfo.environment["ASSISTANT_VISUAL_REVIEW"] == "1",
+         URLComponents(string: model.serverURL)?.host == "127.0.0.1",
+         let value = ProcessInfo.processInfo.environment["ASSISTANT_VISUAL_REVIEW_RELATIONSHIP"],
+         options.contains(where: { $0.id == value }) { predicate = value }
+    }
+#endif
+    .refreshable { await model.loadPersonCard(id: personID); await loadPeople() }
+    .sheet(item: $inspecting) { relation in
+      NavigationStack {
+        PersonRelationshipEvidenceScreen(evidence: relation) {
+          await model.refreshPersonEvidence(id: personID)
+        }
+      }
+    }
+  }
+
+  private var relationshipLabel: String {
+    options.first(where: { $0.id == predicate })?.label ?? "Choose a relationship"
+  }
+
+  private var relationshipMenu: some View {
+    Menu {
+      ForEach(options, id: \.id) { option in
+        relationshipOption(id: option.id, label: option.label)
+      }
+    } label: {
+      AssistantField("Relationship") {
+        Text(relationshipLabel)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .foregroundStyle(predicate.isEmpty ? AssistantTheme.inkMuted(for: colorScheme) : AssistantTheme.ink(for: colorScheme))
+      }
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel("Relationship")
+    .accessibilityValue(options.first(where: { $0.id == predicate })?.label ?? "Not selected")
+    .disabled(saving || saveUnconfirmed || saved)
+  }
+
+  private func relationshipOption(id: String, label: String) -> some View {
+    Button { predicate = id } label: {
+      if predicate == id { Label(label, systemImage: "checkmark") }
+      else { Text(label) }
+    }
+  }
+
+  private func relationshipSection(source: RelationshipGraphNode, target: RelationshipGraphNode) -> some View {
+    AssistantGroupedSection(title: "Relationship") {
+      Text("\(source.label) → \(target.label)").assistantTextStyle(.body)
+      relationshipMenu
+      AssistantField("Note (optional)") {
+        AssistantTextField("How you know", text: $note, axis: .vertical).lineLimit(1...4)
+      }
+      .disabled(saving || saveUnconfirmed || saved)
+      if !predicate.isEmpty {
+        Text(KnowledgeConnectionEditor.previewSentence(subject: source.label, predicate: predicate, objectLabel: target.label))
+          .assistantTextStyle(.supporting).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+      }
+      if saving { ProgressView("Saving connection…") }
+      if saved {
+        Label("Connection saved and checked", systemImage: "checkmark.circle")
+        Button("Add another connection") {
+          self.target = nil; selectedPersonID = nil; predicate = ""; note = ""; saved = false; receiptID = nil
+        }.buttonStyle(AssistantActionButtonStyle(kind: .secondary))
+      }
+      if saveUnconfirmed {
+        Text("The save could not be confirmed. Check the recorded connections before trying to add it again.")
+          .assistantTextStyle(.supporting)
+        if receiptID != nil {
+          Button("Check this save") { Task { await checkReceipt(version: sessionVersion) } }
+            .buttonStyle(AssistantActionButtonStyle(kind: .secondary))
+            .disabled(saving)
+        } else {
+          Button("Refresh recorded connections") { Task { await model.loadPersonCard(id: personID) } }
+            .buttonStyle(AssistantActionButtonStyle(kind: .secondary))
+        }
+      }
+      Button("Save connection") { save(source: source, target: target) }
+        .buttonStyle(AssistantActionButtonStyle(kind: .primary, fillsWidth: true))
+        .disabled(predicate.isEmpty || saving || saveUnconfirmed || saved || source.id == target.id)
+    }
+  }
+  private func loadPeople() async {
+    guard !peopleLoading else { return }
+    peopleLoading = true
+    await model.loadPeople()
+    peopleLoading = false
+  }
+
+  private func node(for contactID: String) async -> RelationshipGraphNode? {
+    guard let graph = await model.relationshipGraph(personID: contactID) else { return nil }
+    let matches = graph.nodes.filter { $0.contactId == contactID && $0.kind == "person" }
+    return matches.count == 1 ? matches[0] : nil
+  }
+
+  private func loadSource(version: Int) async {
+    sourceLoading = true; sourceError = nil
+    let found = await node(for: personID)
+    guard version == model.activityConnectionVersion, !Task.isCancelled else { return }
+    source = found; sourceLoading = false
+    if found == nil { sourceError = "This person’s graph identity could not be verified. Refresh and try again." }
+  }
+
+  private func choose(_ person: PersonSummary) {
+    let version = sessionVersion
+    selectedPersonID = person.id; target = nil; targetError = nil; predicate = ""; targetLoading = true
+    Task {
+      let found = await node(for: person.id)
+      guard version == model.activityConnectionVersion, selectedPersonID == person.id else { return }
+      targetLoading = false
+      if let found, found.id != source?.id { target = found }
+      else { targetError = "This person’s graph identity could not be verified. Choose another person or try again." }
+    }
+  }
+
+  private func save(source: RelationshipGraphNode, target: RelationshipGraphNode) {
+    guard !saving, !saveUnconfirmed, !saved, !predicate.isEmpty,
+          sessionVersion == model.activityConnectionVersion, source.id != target.id else { return }
+    let version = sessionVersion
+    let mutation = KnowledgeConnectionMutation(
+      subjectLabel: source.label, subjectKind: source.kind, subjectId: source.id,
+      predicate: predicate, objectLabel: target.label, objectKind: target.kind,
+      objectId: target.id, note: note.trimmingCharacters(in: .whitespacesAndNewlines)
+    )
+    submittedSourceID = source.id; submittedTargetID = target.id; submittedPredicate = predicate
+    saving = true
+    Task {
+      let id = await model.createKnowledgeConnectionID(mutation)
+      guard version == model.activityConnectionVersion else { return }
+      receiptID = id
+      if id != nil { await checkReceipt(version: version) }
+      else { saving = false; saveUnconfirmed = true }
+    }
+  }
+
+  private func checkReceipt(version: Int) async {
+    guard let id = receiptID, version == model.activityConnectionVersion else { return }
+    saving = true
+    let relation = await model.knowledgeRelation(id: id)
+    guard version == model.activityConnectionVersion else { return }
+    saving = false
+    guard let relation, relation.id == id, relation.subject.id == submittedSourceID,
+          relation.object.id == submittedTargetID, relation.predicate == submittedPredicate,
+          relation.reviewStatus != "rejected" else {
+      saveUnconfirmed = true
+      return
+    }
+    saveUnconfirmed = false; saved = true
+    model.invalidatePersonCaches()
+    await model.loadPersonCard(id: personID)
+    await model.loadPeople()
+  }
+}
+
 /// Uses the same source-backed groups as the dossier. Directory categories
 /// are never edges, and matching names never manufacture a navigation ID.
 struct PeopleConnectionBranch: Identifiable {
@@ -102,27 +417,14 @@ struct PeopleConnectionsExplorer: View {
         if people.isEmpty {
           Text("No matching people. Try another name.").font(.subheadline)
         }
-        LazyVGrid(
-          columns: [
-            GridItem(
-              .adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 280 : 145), spacing: 12,
-              alignment: .top)
-          ], spacing: 12
-        ) {
-          ForEach(people) { person in
+        AssistantGroupedSection(title: "Your people", padded: false) {
+          ForEach(Array(people.enumerated()), id: \.element.id) { index, person in
+            if index > 0 { AssistantDivider() }
             Button {
               query = ""
               trail = [person.id]
             } label: {
-              VStack(alignment: .leading, spacing: 10) {
-                PersonInitialsBadge(initials: person.initials, size: 42)
-                Text(person.name).font(.subheadline.weight(.semibold))
-                  .fixedSize(horizontal: false, vertical: true)
-                Text("Explore connections")
-                  .font(.caption).foregroundStyle(AssistantTheme.accent(for: colorScheme))
-              }
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .assistantCard(in: colorScheme)
+              AssistantRow(title: person.name, detail: "Explore connections", showsChevron: true)
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("assistant.people.choose.\(person.id)")
@@ -139,7 +441,10 @@ struct PeopleConnectionsExplorer: View {
     }
     .sheet(item: $inspecting) { branch in
       NavigationStack {
-        List(branch.group.relations) { evidence in
+        AssistantEditor {
+          AssistantGroupedSection(title: "Recorded relationships", padded: false) {
+          ForEach(Array(branch.group.relations.enumerated()), id: \.element.id) { index, evidence in
+          if index > 0 { AssistantDivider() }
           NavigationLink {
             PersonRelationshipEvidenceScreen(evidence: evidence) {
               if let id = focusID { await model.refreshPersonEvidence(id: id) }
@@ -155,16 +460,19 @@ struct PeopleConnectionsExplorer: View {
                 Label("Not yet confirmed", systemImage: "questionmark.circle")
                   .font(.caption).foregroundStyle(AssistantTheme.warning(for: colorScheme))
               }
-            }.padding(.vertical, 6)
+            }.padding(.horizontal, 24).padding(.vertical, 16)
+              .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
           }
-          .listRowBackground(AssistantTheme.raised(for: colorScheme))
+          .buttonStyle(.plain)
+          }
+          }
         }
         .scrollContentBackground(.hidden)
         .background(AssistantTheme.canvas(for: colorScheme))
         .navigationTitle("Relationship evidence")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-          ToolbarItem(placement: .confirmationAction) { Button("Done") { inspecting = nil } }
+          ToolbarItem(placement: .confirmationAction) { Button { inspecting = nil } label: { Image(systemName: "checkmark") }.buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Done") }.sharedBackgroundVisibility(.hidden)
         }
       }
     }

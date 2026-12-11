@@ -154,23 +154,28 @@ struct ScoreboardCardView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    headerTitle
-                    Spacer(minLength: 8)
-                    freshnessStamp.fixedSize(horizontal: true, vertical: false)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    headerTitle
-                    freshnessStamp
-                }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 8) {
+                Text(title).assistantTextStyle(.title)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "trophy")
+                    .font(.system(size: 20))
+                    .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                    .frame(width: 24, height: 24).accessibilityHidden(true)
             }
+            .padding(24)
+            .overlay(alignment: .bottom) { AssistantDivider(strong: true) }
+            .padding([.horizontal, .top], -24)
             ForEach(Array(shown.enumerated()), id: \.element.key) { index, game in
-                if index > 0 {
-                    Divider().overlay(AssistantTheme.inkMuted(for: colorScheme).opacity(0.16))
-                }
-                gameView(game)
+                if index > 0 { AssistantDivider().opacity(0.5).padding(.horizontal, -24) }
+                gameView(game).padding(.vertical, 24)
+            }
+            if let stamp = Self.freshnessLabel(updatedAt ?? fetchedAt, ownerTimeZoneID: ownerTimeZoneID) {
+                Text(polling ? "Live · Updated \(stamp)" : "Updated \(stamp)")
+                    .assistantTextStyle(.caption).monospacedDigit()
+                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                    .padding(.top, 24)
+                    .overlay(alignment: .top) { AssistantDivider().opacity(0.5).padding(.horizontal, -24) }
             }
         }
         .onScrollVisibilityChange(threshold: 0.2) { onScreen = $0 }
@@ -207,25 +212,6 @@ struct ScoreboardCardView: View {
         }
     }
 
-    private var headerTitle: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "sportscourt.fill")
-            Text(title)
-        }
-        .font(.subheadline.weight(.semibold))
-        .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-    }
-
-    @ViewBuilder
-    private var freshnessStamp: some View {
-        if let stamp = Self.freshnessLabel(updatedAt ?? fetchedAt, ownerTimeZoneID: ownerTimeZoneID) {
-            Text(polling ? "Live · \(stamp)" : "Updated \(stamp)")
-                .font(.caption.weight(.medium))
-                .monospacedDigit()
-                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-        }
-    }
-
     static func freshnessLabel(
         _ stamp: Date?,
         ownerTimeZoneID: String?,
@@ -239,7 +225,7 @@ struct ScoreboardCardView: View {
     }
 
     private func gameView(_ game: ScoreGame) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 6) {
                 if game.isLive {
                     HStack(spacing: 4) {
@@ -292,7 +278,7 @@ struct ScoreboardCardView: View {
             .frame(width: 26, height: 26)
             .accessibilityHidden(true)
             Text(team.shortName)
-                .font(.body.weight(lost ? .regular : .semibold))
+                .assistantTextStyle(.title)
                 .foregroundStyle(lost ? AssistantTheme.inkMuted(for: colorScheme) : AssistantTheme.ink(for: colorScheme))
                 .lineLimit(1)
             if let record = team.record, !record.isEmpty {
@@ -305,7 +291,7 @@ struct ScoreboardCardView: View {
             Spacer(minLength: 8)
             if game.state != "pre", let score = team.score {
                 Text(score)
-                    .font(.title3.weight(lost ? .regular : .bold))
+                    .assistantTextStyle(.largeTitle)
                     .monospacedDigit()
                     .contentTransition(.numericText())
                     .foregroundStyle(lost ? AssistantTheme.inkMuted(for: colorScheme) : AssistantTheme.ink(for: colorScheme))

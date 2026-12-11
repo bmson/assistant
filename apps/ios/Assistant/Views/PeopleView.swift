@@ -10,9 +10,15 @@ import SwiftUI
 /// drift apart. Nothing here formats a date or infers a fact.
 struct PeopleView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var colorScheme
     @State private var query = ""
+    @FocusState private var searchFocused: Bool
     @State private var showsVisualGraph = false
     @State private var showsPersonCreator = false
+#if DEBUG
+    @State private var showsPreviewConnections = false
+    @State private var openedPreviewConnections = false
+#endif
 
     private var matches: [PersonSummary] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -48,11 +54,28 @@ struct PeopleView: View {
     }
 
     var body: some View {
-        AssistantSettingsList {
+        AssistantEditor {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 20)).frame(width: 24, height: 24)
+                    .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                    .accessibilityHidden(true)
+                TextField(text: $query, prompt: Text("Search people").foregroundColor(AssistantTheme.inkMuted(for: colorScheme))) {
+                    Text("Search people")
+                }
+                .assistantTextStyle(.body)
+                .focused($searchFocused)
+                if !query.isEmpty {
+                    Button { query = "" } label: { AssistantSearchClearGlyph() }
+                        .accessibilityLabel("Clear search")
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+            }
+            .assistantSearchSurface(isFocused: searchFocused)
             if !model.peopleLoaded && model.people.isEmpty {
                 AssistantLoadingState(title: "Loading people…")
             } else if model.people.isEmpty {
-                Section {
+                AssistantGroupedSection {
                     AssistantEmptyState("No people yet", systemImage: "person.2",
                         description: "Add someone here, or mention them in a conversation.")
                     Button("Add person", systemImage: "plus") { showsPersonCreator = true }
@@ -60,7 +83,7 @@ struct PeopleView: View {
                 peopleLoadMore
             } else {
                 if !comingUp.isEmpty && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Section {
+                    AssistantGroupedSection {
                         DisclosureGroup {
                             ForEach(comingUp) { person in
                                 NavigationLink(value: AssistantDestination.person(id: person.id)) {
@@ -95,18 +118,14 @@ struct PeopleView: View {
                     }
                 } else {
                     ForEach(groups) { group in
-                        Section {
-                            ForEach(group.people) { person in
+                        AssistantGroupedSection(title: group.label, padded: false) {
+                            ForEach(Array(group.people.enumerated()), id: \.element.id) { index, person in
+                                if index > 0 { AssistantDivider() }
                                 NavigationLink(value: AssistantDestination.person(id: person.id)) {
                                     personRow(person)
                                 }
+                                .buttonStyle(.plain)
                                 .disabled(person.id.hasPrefix("local:"))
-                            }
-                        } header: {
-                            HStack {
-                                Text(group.label)
-                                Spacer()
-                                Text("\(group.people.count)").monospacedDigit()
                             }
                         }
                     }
@@ -115,9 +134,9 @@ struct PeopleView: View {
             }
         }
         .navigationTitle("People")
-        .toolbarBackground(.visible, for: .navigationBar)
+        .assistantSubmenuChrome()
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 Menu {
                     NavigationLink(value: AssistantDestination.peopleConnections) {
                         Label("Explore connections", systemImage: "person.2")
@@ -127,13 +146,13 @@ struct PeopleView: View {
                     }
                     .accessibilityIdentifier("assistant.people.visual-graph")
                 } label: {
-                    Label("People actions", systemImage: "ellipsis")
+                    AssistantToolbarMenuLabel(title: "People actions")
                 }
                 .disabled(model.people.isEmpty)
-            }
-            ToolbarItem(placement: .topBarTrailing) {
                 Button("Add person", systemImage: "plus") { showsPersonCreator = true }
+                    .buttonStyle(AssistantToolbarButtonStyle())
             }
+            .sharedBackgroundVisibility(.hidden)
         }
         .sheet(isPresented: $showsPersonCreator) {
             NavigationStack { PersonEditor(person: nil) }
@@ -141,39 +160,33 @@ struct PeopleView: View {
         .fullScreenCover(isPresented: $showsVisualGraph) {
             NavigationStack { RelationshipGraphScreen() }
         }
-        .searchable(text: $query, prompt: "Name, relationship, or place")
         .refreshable { await model.loadPeople() }
-        .task { if !model.peopleLoaded { await model.loadPeople() } }
+#if DEBUG
+        .navigationDestination(isPresented: $showsPreviewConnections) {
+            PersonScopedConnectionsScreen(personID: "fixture-person")
+        }
+#endif
+        .task {
+            if !model.peopleLoaded { await model.loadPeople() }
+#if DEBUG
+            let environment = ProcessInfo.processInfo.environment
+            if !openedPreviewConnections,
+               environment["ASSISTANT_VISUAL_REVIEW"] == "1",
+               environment["ASSISTANT_VISUAL_REVIEW_PERSON_CONNECTIONS"] == "1",
+               URLComponents(string: model.serverURL)?.host == "127.0.0.1",
+               model.bootstrap?.identity.id != nil {
+                openedPreviewConnections = true
+                showsPreviewConnections = true
+            }
+#endif
+        }
     }
 
     private func personRow(_ person: PersonSummary) -> some View {
-        HStack(alignment: .center, spacing: AssistantTheme.cardContentSpacing) {
-            PersonInitialsBadge(initials: person.initials)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(person.name)
-                    .font(.headline)
-                    .fixedSize(horizontal: false, vertical: true)
-                if !person.relationship.isEmpty {
-                    Text(person.relationship)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                let details = [person.location, person.lastContact,
-                    person.trust == "unknown" ? "Unverified" : nil]
-                    .compactMap { $0 }.filter { !$0.isEmpty }
-                if !details.isEmpty {
-                    Text(details.joined(separator: " · "))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.vertical, 4)
-        .frame(minHeight: 56)
-        .contentShape(Rectangle())
+        let details = [person.relationship, person.location, person.lastContact,
+            person.trust == "unknown" ? "Unverified" : nil]
+            .compactMap { $0 }.filter { !$0.isEmpty }
+        return AssistantRow(title: person.name, detail: details.joined(separator: " · "), showsChevron: true)
     }
 
     @ViewBuilder
@@ -480,8 +493,8 @@ struct PersonRelationshipEvidenceScreen: View {
     @State private var failure: String?
 
     var body: some View {
-        AssistantForm {
-            Section("Relationship") {
+        AssistantEditor {
+            AssistantGroupedSection(title: "Recorded connection") {
                 Text(relation?.presentation.sentence ?? evidence.sentence)
                     .font(.body)
                 if !evidence.span.isEmpty {
@@ -491,18 +504,18 @@ struct PersonRelationshipEvidenceScreen: View {
             if loading {
                 ProgressView("Loading evidence…")
             } else if let relation {
-                Section("Source evidence") {
+                AssistantGroupedSection(title: "Source evidence") {
                     Text(relation.source.content).textSelection(.enabled)
                     Text(relation.source.ownerConfirmed ? "Owner-confirmed source" : "Recorded source")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if relation.reviewStatus == "rejected" {
-                    Section {
+                    AssistantGroupedSection {
                         Text("This relationship has been removed. Its original source is retained.")
                             .foregroundStyle(.secondary)
                     }
                 } else {
-                    Section {
+                    AssistantGroupedSection(title: "Actions") {
                         Button("Edit relationship", systemImage: "pencil") { editing = true }
                             .disabled(removing)
                         AssistantConfirmationButton("Remove relationship", hint: "Other claims and the original source stay saved.") {
@@ -517,19 +530,19 @@ struct PersonRelationshipEvidenceScreen: View {
                             removing = false
                         }
                         .disabled(removing)
-                    } footer: {
                         Text("Changes apply only to this claim. Other relationships and the original source are kept.")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
             } else {
-                Section {
+                AssistantGroupedSection {
                     Text("The evidence could not be loaded. It may have been removed, or your server may need updating.")
                         .foregroundStyle(.secondary)
                     Button("Try again") { Task { await load() } }
                 }
             }
             if let failure {
-                Section { Text(failure).foregroundStyle(.red) }
+                Text(failure).foregroundStyle(.red)
             }
         }
         .navigationTitle("Relationship evidence")
@@ -537,8 +550,8 @@ struct PersonRelationshipEvidenceScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Done") { dismiss() }.disabled(removing)
-            }
+                Button { dismiss() } label: { Image(systemName: "checkmark") }.buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Done").disabled(removing)
+            }.sharedBackgroundVisibility(.hidden)
         }
         .interactiveDismissDisabled(removing)
         .task { await load() }
@@ -721,6 +734,7 @@ struct PersonCardScreen: View {
     @State private var showsDates = false
     @State private var showsTree = false
     @State private var showsManage = false
+    @State private var showsConnections = false
 
     private var card: PersonCard? { model.personCards[personId] }
 
@@ -740,6 +754,9 @@ struct PersonCardScreen: View {
         .navigationTitle(card?.name ?? "Person")
         .navigationBarTitleDisplayMode(.inline)
         .assistantSubmenuChrome()
+        .navigationDestination(isPresented: $showsConnections) {
+            PersonScopedConnectionsScreen(personID: personId)
+        }
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -750,10 +767,11 @@ struct PersonCardScreen: View {
                     }
                     Button("Explore relationships", systemImage: "circle.hexagongrid") { showsTree = true }
                 } label: {
-                    Label("Person actions", systemImage: "ellipsis")
+                    AssistantToolbarMenuLabel(title: "Person actions")
                 }
                 .disabled(card == nil)
             }
+            .sharedBackgroundVisibility(.hidden)
         }
         .sheet(isPresented: $showsManage) {
             if let card {
@@ -789,7 +807,21 @@ struct PersonCardScreen: View {
         }
         .buttonStyle(AssistantActionButtonStyle(kind: .secondary, fillsWidth: true))
         .accessibilityIdentifier("assistant.person.next-two-weeks")
-
+        AssistantGroupedSection(title: "About \(card.name)", padded: false) {
+            Button { showsManage = true } label: {
+                AssistantRow(title: "Details", detail: identityLine(card), showsChevron: true)
+            }.buttonStyle(.plain)
+            AssistantDivider()
+            Button { showsDates = true } label: {
+                AssistantRow(title: "Important dates", detail: card.birthday, showsChevron: true)
+            }.buttonStyle(.plain)
+            AssistantDivider()
+            Button { showsConnections = true } label: {
+                AssistantRow(title: "Connections", detail: "\(card.relations.count) recorded relationships", showsChevron: true)
+            }.buttonStyle(.plain)
+        }
+        DisclosureGroup("More about \(card.name)") {
+        VStack(alignment: .leading, spacing: 16) {
         if card.birthday != nil || !card.howWeMet.isEmpty {
             VStack(alignment: .leading, spacing: AssistantTheme.cardContentSpacing) {
                 if let birthday = card.birthday {
@@ -909,6 +941,11 @@ struct PersonCardScreen: View {
         Text("\(card.factCount) saved \(card.factCount == 1 ? "fact" : "facts")")
             .font(.caption)
             .foregroundStyle(.secondary)
+        }
+        .padding(.top, 16)
+        }
+        .padding(24)
+        .background(AssistantTheme.raised(for: colorScheme), in: RoundedRectangle(cornerRadius: 24))
     }
 
     private func identity(_ card: PersonCard) -> some View {

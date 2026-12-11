@@ -28,6 +28,9 @@
 		B00000000000000000000001 /* AssistantApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000001 /* AssistantApp.swift */; };
 		B00000000000000000000002 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000002 /* AppModel.swift */; };
 		B00000000000000000000003 /* Design/AssistantTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000003 /* Design/AssistantTheme.swift */; };
+		F16A00000000000000000011 /* Design/FigmaDesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = F16A00000000000000000001 /* Design/FigmaDesignSystem.swift */; };
+		F16A00000000000000000012 /* RobotoMono-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = F16A00000000000000000002 /* RobotoMono-Regular.ttf */; };
+		F16A00000000000000000013 /* RobotoMono-OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = F16A00000000000000000003 /* RobotoMono-OFL.txt */; };
 		B00000000000000000000004 /* Models/APIModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000004 /* Models/APIModels.swift */; };
 		B00000000000000000000005 /* Networking/KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000005 /* Networking/KeychainStore.swift */; };
 		B00000000000000000000006 /* Networking/APIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000006 /* Networking/APIClient.swift */; };
@@ -122,6 +125,9 @@
 		B10000000000000000000004 /* System/PhoneCalendarSharingCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000000C3 /* System/PhoneCalendarSharingCoordinator.swift */; };
 		B100000000000000000011B3 /* System/PhoneCalendarBackgroundRefresh.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000011B3 /* System/PhoneCalendarBackgroundRefresh.swift */; };
 		B10000000000000000000005 /* Design/AssistantTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000003 /* Design/AssistantTheme.swift */; };
+		F16A00000000000000000021 /* Design/FigmaDesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = F16A00000000000000000001 /* Design/FigmaDesignSystem.swift */; };
+		F16A00000000000000000022 /* RobotoMono-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = F16A00000000000000000002 /* RobotoMono-Regular.ttf */; };
+		F16A00000000000000000023 /* RobotoMono-OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = F16A00000000000000000003 /* RobotoMono-OFL.txt */; };
 		B10000000000000000000006 /* Models/APIModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000004 /* Models/APIModels.swift */; };
 		B10000000000000000000007 /* Models/PhoneCalendarSharing.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000000C2 /* Models/PhoneCalendarSharing.swift */; };
 		B10000000000000000000008 /* OptimisticEdits.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000000BC /* OptimisticEdits.swift */; };
@@ -268,6 +274,9 @@
 		C00000000000000000000001 /* AssistantApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantApp.swift; sourceTree = "<group>"; };
 		C00000000000000000000002 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		C00000000000000000000003 /* Design/AssistantTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Design/AssistantTheme.swift; sourceTree = "<group>"; };
+		F16A00000000000000000001 /* Design/FigmaDesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Design/FigmaDesignSystem.swift; sourceTree = "<group>"; };
+		F16A00000000000000000002 /* RobotoMono-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = Design/Fonts/RobotoMono-Regular.ttf; sourceTree = "<group>"; };
+		F16A00000000000000000003 /* RobotoMono-OFL.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = "RobotoMono-OFL.txt"; path = Design/Fonts/OFL.txt; sourceTree = "<group>"; };
 		C00000000000000000000004 /* Models/APIModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models/APIModels.swift; sourceTree = "<group>"; };
 		C00000000000000000000005 /* Networking/KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Networking/KeychainStore.swift; sourceTree = "<group>"; };
 		C00000000000000000000006 /* Networking/APIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Networking/APIClient.swift; sourceTree = "<group>"; };
@@ -459,6 +468,9 @@
 				C000000000000000000000C3 /* System/PhoneCalendarSharingCoordinator.swift */,
 				C000000000000000000011B3 /* System/PhoneCalendarBackgroundRefresh.swift */,
 				C00000000000000000000003 /* Design/AssistantTheme.swift */,
+				F16A00000000000000000001 /* Design/FigmaDesignSystem.swift */,
+				F16A00000000000000000002 /* RobotoMono-Regular.ttf */,
+				F16A00000000000000000003 /* RobotoMono-OFL.txt */,
 				C00000000000000000000004 /* Models/APIModels.swift */,
 				C000000000000000000000C2 /* Models/PhoneCalendarSharing.swift */,
 				C000000000000000000000BC /* OptimisticEdits.swift */,
@@ -741,6 +753,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				B00000000000000000000011 /* Assets.xcassets in Resources */,
+				F16A00000000000000000012 /* RobotoMono-Regular.ttf in Resources */,
+				F16A00000000000000000013 /* RobotoMono-OFL.txt in Resources */,
 				B00000000000000000000057 /* Resources/mermaid.min.js in Resources */,
 				B00000000000000000000058 /* Resources/mermaid-LICENSE.txt in Resources */,
 			);
@@ -765,6 +779,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				B10000000000000000000044 /* Assets.xcassets in Resources */,
+				F16A00000000000000000022 /* RobotoMono-Regular.ttf in Resources */,
+				F16A00000000000000000023 /* RobotoMono-OFL.txt in Resources */,
 				B10000000000000000000045 /* Resources/mermaid.min.js in Resources */,
 				B10000000000000000000046 /* Resources/mermaid-LICENSE.txt in Resources */,
 			);
@@ -796,6 +812,7 @@
 				B000000000000000000000C3 /* System/PhoneCalendarSharingCoordinator.swift in Sources */,
 				B000000000000000000011B3 /* System/PhoneCalendarBackgroundRefresh.swift in Sources */,
 				B00000000000000000000003 /* Design/AssistantTheme.swift in Sources */,
+				F16A00000000000000000011 /* Design/FigmaDesignSystem.swift in Sources */,
 				B00000000000000000000004 /* Models/APIModels.swift in Sources */,
 				B000000000000000000000C2 /* Models/PhoneCalendarSharing.swift in Sources */,
 				B000000000000000000000BC /* OptimisticEdits.swift in Sources */,
@@ -924,6 +941,7 @@
 				B10000000000000000000004 /* System/PhoneCalendarSharingCoordinator.swift in Sources */,
 				B100000000000000000011B3 /* System/PhoneCalendarBackgroundRefresh.swift in Sources */,
 				B10000000000000000000005 /* Design/AssistantTheme.swift in Sources */,
+				F16A00000000000000000021 /* Design/FigmaDesignSystem.swift in Sources */,
 				B10000000000000000000006 /* Models/APIModels.swift in Sources */,
 				B10000000000000000000007 /* Models/PhoneCalendarSharing.swift in Sources */,
 				B10000000000000000000008 /* OptimisticEdits.swift in Sources */,

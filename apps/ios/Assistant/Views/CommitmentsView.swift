@@ -37,7 +37,12 @@ struct CommitmentsScreen: View {
                         systemImage: "checkmark.circle",
                         description: "Decisions, questions and follow-ups appear here when the assistant is still holding one open.")
                 } else {
-                    ForEach(rows) { row in loopCard(row) }
+                    AssistantGroupedSection(title: "Waiting for a next step", padded: false) {
+                        ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                            if index > 0 { AssistantDivider() }
+                            loopCard(row)
+                        }
+                    }
                 }
                 let history = model.cachedClosedCommitments
                 if !history.isEmpty {
@@ -71,7 +76,9 @@ struct CommitmentsScreen: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("About open loops", systemImage: "questionmark.circle") { showingGuide = true }
+                    .buttonStyle(AssistantToolbarButtonStyle())
             }
+            .sharedBackgroundVisibility(.hidden)
         }
         .sheet(isPresented: $showingGuide) {
             NavigationStack {
@@ -82,8 +89,8 @@ struct CommitmentsScreen: View {
                 .assistantEditorChrome()
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { showingGuide = false }
-                    }
+                        Button { showingGuide = false } label: { Image(systemName: "checkmark") }.buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Done")
+                    }.sharedBackgroundVisibility(.hidden)
                 }
             }
         }
@@ -177,12 +184,12 @@ struct CommitmentsScreen: View {
             .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
 
             Text(row.title)
-                .font(.headline)
+                .assistantTextStyle(.title)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
             if !row.nextAction.isEmpty {
                 Text("Next: \(row.nextAction)")
-                    .font(.subheadline)
+                    .assistantTextStyle(.supporting)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -210,7 +217,7 @@ struct CommitmentsScreen: View {
             }
             .disabled(pendingIDs.contains(row.id))
         }
-        .assistantCard(in: colorScheme)
+        .padding(24)
     }
 
     /// `sentenceCaseIdentifier` title-cases every word of a machine
@@ -372,17 +379,19 @@ struct CommitmentEditor: View {
     }
 
     var body: some View {
-        AssistantForm {
-            Section("What you actually said") {
+        AssistantEditor {
+            AssistantGroupedSection(title: "Correct this loop") {
+              VStack(alignment: .leading, spacing: 24) {
                 AssistantField("Title") {
-                    TextField("Title", text: $title, axis: .vertical)
+                    AssistantTextField("Title", text: $title, axis: .vertical)
                 }
                 AssistantField("Details") {
-                    TextField("Details", text: $details, axis: .vertical)
+                    AssistantTextField("Details", text: $details, axis: .vertical)
                 }
                 AssistantField("Next action") {
-                    TextField("Next action", text: $nextAction, axis: .vertical)
+                    AssistantTextField("Next action", text: $nextAction, axis: .vertical)
                 }
+              }
             }
             .disabled(isSaving)
         }
@@ -391,13 +400,17 @@ struct CommitmentEditor: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
-            }
+                Button { dismiss() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(AssistantToolbarButtonStyle())
+                    .accessibilityLabel("Cancel")
+            }.sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .confirmationAction) {
-                Button(isSaving ? "Saving…" : "Save") { save() }
+                Button { save() } label: { Image(systemName: "checkmark") }
+                    .buttonStyle(AssistantToolbarButtonStyle())
+                    .accessibilityLabel(isSaving ? "Saving" : "Save")
                     .disabled(
                         isSaving || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
+            }.sharedBackgroundVisibility(.hidden)
         }
     }
 
