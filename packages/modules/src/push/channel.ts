@@ -125,7 +125,7 @@ function plain(text: string, max = 220): string {
 }
 
 /** The app's UNNotificationCategory identifiers (NotificationManager.swift). */
-const ATTENTION_CATEGORY = 'ASSISTANT_ATTENTION';
+const APPROVAL_REVIEW_CATEGORY = 'ASSISTANT_APPROVAL_REVIEW';
 const UPDATE_CATEGORY = 'ASSISTANT_UPDATE';
 const COMMITMENT_CATEGORY = 'ASSISTANT_COMMITMENT';
 const SNOOZABLE_COMMITMENT_CATEGORY = 'ASSISTANT_COMMITMENT_SNOOZABLE';
@@ -398,6 +398,8 @@ export async function notifyOwnerByPush(
     pulseMailTarget?: PulseMailNotificationTarget;
     pulseCommitmentTarget?: PulseCommitmentNotificationTarget;
     savedMessageTarget?: SavedMessageNotificationTarget;
+    savedCardTarget?: { agentId: string; cardId: string };
+    callCheckinTarget?: { agentId: string; callId: string; checkinId: string; revision: number };
     shipmentTarget?: ShipmentNotificationTarget;
     text: string;
     deliveryKey?: string;
@@ -420,10 +422,41 @@ export async function notifyOwnerByPush(
     (!uuid(input.conversationId) || !input.deliveryKey?.startsWith('leave-by-push:'))
   )
     return notificationLeg('push', 'skipped', 'leave-trip-destination-invalid');
+  const attentionTaskId =
+    input.purpose === 'task-attention' && uuid(input.taskId) ? input.taskId : undefined;
   if (answerReady && (!uuid(input.conversationId) || !input.deliveryKey))
     return notificationLeg('push', 'skipped', 'answer-ready-destination-invalid');
   const agent = await deps.owner();
+  const savedCard = input.savedCardTarget;
   const pulseMailTarget = input.pulseMailTarget;
+  const callCheckin = input.callCheckinTarget;
+  if (
+    callCheckin &&
+    (callCheckin.agentId !== agent.id ||
+      !uuid(callCheckin.callId) ||
+      !callCheckin.checkinId.trim() ||
+      callCheckin.checkinId.length > 128 ||
+      !Number.isSafeInteger(callCheckin.revision) ||
+      callCheckin.revision < 1 ||
+      input.purpose ||
+      savedCard ||
+      pulseMailTarget ||
+      input.pulseCommitmentTarget ||
+      input.shipmentTarget ||
+      input.savedMessageTarget)
+  )
+    return notificationLeg('push', 'skipped', 'call-checkin-destination-invalid');
+  if (
+    savedCard &&
+    (savedCard.agentId !== agent.id ||
+      !uuid(savedCard.cardId) ||
+      input.purpose ||
+      pulseMailTarget ||
+      input.pulseCommitmentTarget ||
+      input.shipmentTarget ||
+      input.savedMessageTarget)
+  )
+    return notificationLeg('push', 'skipped', 'saved-card-destination-invalid');
   const shipment = input.shipmentTarget;
   const shipmentData =
     shipment &&
@@ -494,7 +527,12 @@ export async function notifyOwnerByPush(
   const savedMessage = input.savedMessageTarget;
   if (
     savedMessage &&
-    (input.purpose ||
+    ((input.purpose
+      ? !(
+          (answerReady && savedMessage.kind === 'answer-ready') ||
+          (leaveTrip && savedMessage.kind === 'pulse-review')
+        )
+      : savedMessage.kind === 'answer-ready') ||
       pulseMailTarget ||
       savedMessage.agentId !== agent.id ||
       (savedMessage.conversationId !== input.conversationId &&
@@ -553,7 +591,19 @@ export async function notifyOwnerByPush(
                 ? PULSE_REVIEW_CATEGORY
                 : UPDATE_CATEGORY,
       data: {
-        ...privatePushRoute(agent.id, healthCanary),
+        ...(savedCard
+          ? { route: 'cards', agentId: agent.id, savedCardId: savedCard.cardId }
+          : callCheckin
+            ? {
+                route: 'activity',
+                agentId: agent.id,
+                callId: callCheckin.callId,
+                checkinId: callCheckin.checkinId,
+                checkinRevision: String(callCheckin.revision),
+              }
+            : attentionTaskId
+              ? { route: 'activity', agentId: agent.id, activityTaskId: attentionTaskId }
+              : privatePushRoute(agent.id, healthCanary)),
         ...shipmentData,
         ...(!privateNotice && uuid(conversationId)
           ? { conversationId: conversationId as string }
@@ -597,9 +647,7 @@ export async function notifyApprovalsByPush(
   if (!deps.apns?.configured()) return notificationLeg('push', 'skipped', 'not-configured');
   const agent = await deps.owner();
   const single = approvals.length === 1 ? approvals[0] : undefined;
-  // No approvalId in the payload: the notifier port only carries the short
-  // code, and a wrong id would mis-resolve the notification's Approve/Deny
-  // action — the tap routes to the Approvals sheet instead.
+  // The notice identifies an approval queue rather than a specific decision.
   const deliveryKey =
     approvals.length === 1 && approvals[0]?.deliveryKey
       ? approvals[0].deliveryKey
@@ -613,7 +661,7 @@ export async function notifyApprovalsByPush(
       single !== undefined
         ? `Needs your approval: ${plain(single.summary, 160)}`
         : `${approvals.length} things need your approval`,
-    category: ATTENTION_CATEGORY,
+    category: APPROVAL_REVIEW_CATEGORY,
     data: { route: 'approvals', agentId: agent.id },
   });
 }

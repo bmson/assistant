@@ -8,7 +8,7 @@ import {
   securityIncidentIdentity,
   securityIncidentMailboxHash,
 } from '@assistant/persistence';
-import { and, asc, desc, eq, ne, notExists, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, exists, isNull, ne, notExists, or, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import {
   assertPostgresPrivacyObservationFence,
@@ -198,7 +198,7 @@ export function createPostgresSecurityIncidentRepository(
         return { incident: updated, source, duplicateEvidence, reassessmentReason };
       });
     },
-    async getForMessage(agentId, channelMessageId) {
+    async getForMessage(agentId, channelMessageId, requireAuthenticatedSource) {
       const [owner] = await db.select({ id: agents.id }).from(agents).where(ownerWhere(agentId));
       if (!owner) return null;
       const [source] = await db
@@ -208,6 +208,21 @@ export function createPostgresSecurityIncidentRepository(
           and(
             eq(securityIncidentSources.agentId, agentId),
             eq(securityIncidentSources.channelMessageId, channelMessageId),
+            requireAuthenticatedSource
+              ? exists(
+                  db
+                    .select({ id: emailIngest.id })
+                    .from(emailIngest)
+                    .where(
+                      and(
+                        eq(emailIngest.agentId, agentId),
+                        eq(emailIngest.channelMessageId, channelMessageId),
+                        eq(emailIngest.category, 'security'),
+                        eq(emailIngest.authenticated, true),
+                      ),
+                    ),
+                )
+              : undefined,
           ),
         );
       if (!source) return null;
@@ -384,6 +399,30 @@ export function createPostgresSecurityIncidentRepository(
         .from(agents)
         .where(ownerWhere(input.agentId));
       if (!owner) return false;
+      const source = input.sourceChannelMessageId;
+      const currentSource = source
+        ? exists(
+            db
+              .select({ id: securityIncidentSources.id })
+              .from(securityIncidentSources)
+              .innerJoin(
+                emailIngest,
+                and(
+                  eq(emailIngest.agentId, securityIncidentSources.agentId),
+                  eq(emailIngest.channelMessageId, securityIncidentSources.channelMessageId),
+                ),
+              )
+              .where(
+                and(
+                  eq(securityIncidentSources.agentId, input.agentId),
+                  eq(securityIncidentSources.incidentId, input.incidentId),
+                  eq(securityIncidentSources.channelMessageId, source),
+                  eq(emailIngest.category, 'security'),
+                  eq(emailIngest.authenticated, true),
+                ),
+              ),
+          )
+        : undefined;
       const rows = await db
         .update(securityIncidents)
         .set({
@@ -397,6 +436,13 @@ export function createPostgresSecurityIncidentRepository(
             eq(securityIncidents.agentId, input.agentId),
             eq(securityIncidents.id, input.incidentId),
             eq(securityIncidents.revision, input.expectedRevision),
+            currentSource,
+            source
+              ? or(
+                  isNull(securityIncidents.decisionRevision),
+                  ne(securityIncidents.decisionRevision, input.expectedRevision),
+                )
+              : undefined,
           ),
         )
         .returning({ id: securityIncidents.id });

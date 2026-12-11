@@ -58,6 +58,7 @@ export interface BriefingInputs {
 /** The `briefing.compose` job's reads. Composing and posting stay in core. */
 export interface BriefingRepository {
   readonly kind: 'briefing-repository';
+  bookings?(agentId: string): Promise<BriefingInputs['bookings']>;
   schoolDeadlines?(
     agentId: string,
     cutoffDate: string,
