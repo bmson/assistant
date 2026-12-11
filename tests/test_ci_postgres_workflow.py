@@ -36,6 +36,15 @@ for name in ("verify", "firestore", "build-smoke"):
 verify = job_block("verify")
 assert "postgres://assistant:assistant@localhost:5432/assistant" in verify
 assert "postgres://assistant:assistant@localhost:5432/assistant_test" in verify
+# Shards run whole Vitest projects. The rest shard must exclude exactly the projects the
+# others name, so a new project lands there instead of being skipped.
+named = set(re.findall(r"--project (@assistant/[a-z-]+|scripts)\b", verify))
+excluded = set(re.findall(r"--project '!(@assistant/[a-z-]+|scripts)'", verify))
+assert named and named == excluded, f"verify shards must partition the projects: {named} vs {excluded}"
+assert "--shard=" not in verify, "file sharding reorders serial projects"
+for step in ("Typecheck workspace packages", "Qualify PostgreSQL native", "Verify isolated snapshot"):
+    step_block = verify[verify.index(step) :][:400]
+    assert "if: matrix.shard == 'rest'" in step_block, f"{step} must run on one shard only"
 firestore = job_block("firestore")
 assert "postgres://assistant:assistant@localhost:5432/assistant_test" in firestore
 assert "127.0.0.1:8789" in firestore
