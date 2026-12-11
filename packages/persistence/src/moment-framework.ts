@@ -11,6 +11,10 @@ export interface MomentFactors {
 
 export function scoreMoment(factors: MomentFactors): number {
   const { consequence, urgency, confidence, novelty, preference } = factors;
+  if (
+    ![urgency, confidence, novelty, preference].every((v) => Number.isFinite(v) && v >= 0 && v <= 1)
+  )
+    return 0;
   return consequence * urgency * confidence * novelty * preference;
 }
 
@@ -31,4 +35,61 @@ export function momentHorizonEnd(now: Date, horizon: MomentHorizon): Date {
 
 export function inMomentHorizon(at: Date, now: Date, horizon: MomentHorizon): boolean {
   return at >= now && at <= momentHorizonEnd(now, horizon);
+}
+
+/** Baseline consequence for each original kind. The source producer establishes eligibility
+ * and its civil lead (for example school time, or the due day) before submitting a candidate.
+ * A stage is its own occurrence; sharing a channel never merges two source identities.
+ */
+export const momentConsequences = {
+  'leave-by': 3,
+  'conflict-proposal': 3,
+  'change-digest': 2,
+  'weather-impact': 2,
+  'occasion-lead': 1,
+  'gift-ship-by': 2,
+  'thank-you': 1,
+  'bill-due': 3,
+  renewal: 2,
+  'delivery-today': 2,
+  'rsvp-pending': 2,
+  'school-day-change': 3,
+  'break-coverage': 3,
+  reconnect: 1,
+  'news-digest': 1,
+  'sleep-aware-nudge': 1,
+  'commitment-closed': 1,
+  'catch-up': 2,
+  'event-lead': 2,
+  'commitment-due': 2,
+  'mail-action': 1,
+  'practice-change': 2,
+  'calendar-cancelled': 3,
+  'calendar-moved': 3,
+  'calendar-declined': 2,
+  'calendar-unverified': 1,
+  'situation-change': 1,
+  'thanksgiving-pack': 1,
+  'trip-pack': 2,
+} as const satisfies Record<string, MomentFactors['consequence']>;
+
+export type ScoredMomentKind = keyof typeof momentConsequences;
+
+/** Positive at the inclusive boundary. A producer awaiting a future fact, or already too late
+ * for its own lead, returns no candidate instead of stretching a due time into either horizon.
+ */
+export function horizonUrgency(at: Date, now: Date, horizon: MomentHorizon): number {
+  if (!inMomentHorizon(at, now, horizon)) return 0;
+  const remaining = (at.getTime() - now.getTime()) / 3_600_000;
+  return 1 / (1 + remaining / MOMENT_HORIZON_HOURS[horizon]);
+}
+
+export function scoreEligibleMoment(
+  kind: ScoredMomentKind,
+  evidence: Omit<MomentFactors, 'consequence'> & { consequence?: MomentFactors['consequence'] },
+) {
+  return scoreMoment({
+    ...evidence,
+    consequence: evidence.consequence ?? momentConsequences[kind],
+  });
 }

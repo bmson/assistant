@@ -19,16 +19,19 @@ import {
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
 import {
+  awarenessTaskSchedule,
   commitmentDigestMomentKey,
   commitmentDueMomentKey,
   DAILY_BRIEFING,
   inMomentHorizon,
   momentReceiptId,
+  PROACTIVE_AWARENESS_SCHEDULE,
   type Records,
   scoreMoment,
 } from '@assistant/persistence';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
+import { codeJobName, runCodeJob } from '../../../packages/core/src/memory/jobs.js';
 import {
   type PulseAuditReadback,
   type PulseDeps,
@@ -286,6 +289,65 @@ describe('D1 moment framework', () => {
           const selectedMessage = audit.mock.calls[0]?.[0].delivery?.messageId;
           if (!selectedMessage) throw new Error('The Pulse event receipt did not reopen');
           expect((await message(selectedMessage))?.text).toContain('Fictional museum visit');
+          // A separately scheduled review shares the durable occurrence and pacing fences.
+          // A missing Calendar reader and a failed mail source cannot manufacture a finding.
+          setClock(+now + 24 * HOUR);
+          const awareness = PROACTIVE_AWARENESS_SCHEDULE;
+          await scheduler.ensure({
+            agentId,
+            name: awareness.name,
+            cron: awareness.cron,
+            nextRunAt: now,
+            taskTemplate: awareness.taskTemplate,
+          });
+          const reviewTask = await scheduledTask(awareness.name);
+          const job = codeJobName(reviewTask);
+          expect(job).toBe('life-awareness.review');
+          if (!job) throw new Error('Managed awareness did not select its typed reader');
+          const run = (task = reviewTask) => runCodeJob({ db, persistence, router }, job, task);
+          expect((await run()).summary).toMatch(
+            /no qualifying observation.*Calendar unavailable; mail unavailable/,
+          );
+          const dueForReview = new Date(+now + 5 * HOUR);
+          const source = await seed('Return the fictional library map', dueForReview);
+          const review = await run();
+          expect(review.summary).toContain('commitment-due');
+          const notice = store
+            ? (
+                await store.collection('messages').where('taskId', '==', reviewTask.id).get()
+              ).docs.map((row) => decodeRecord<Records['messages']>(row.data()))
+            : await db.select().from(messages).where(eq(messages.taskId, reviewTask.id));
+          expect(notice).toHaveLength(1);
+          expect(JSON.stringify(notice[0]?.parts)).toContain(
+            commitmentDueMomentKey(source.id, dueForReview),
+          );
+          setClock(+now + 2 * HOUR);
+          expect((await run()).summary).toContain('no qualifying observation');
+          const secondRead = store
+            ? (
+                await store.collection('messages').where('taskId', '==', reviewTask.id).get()
+              ).docs.map((row) => row.get('id'))
+            : (
+                await db
+                  .select({ id: messages.id })
+                  .from(messages)
+                  .where(eq(messages.taskId, reviewTask.id))
+              ).map((row) => row.id);
+          expect(secondRead).toEqual([notice[0]?.id]);
+          expect((await runPulse({ db, persistence }, { agentId, now })).delivered).toBeNull();
+          expect(
+            codeJobName({
+              ...reviewTask,
+              trigger: {
+                source: 'schedule',
+                payload: {
+                  scheduleId: awarenessTaskSchedule(reviewTask),
+                  schedule: awareness.name,
+                  instruction: 'An owner-customized review',
+                },
+              },
+            }),
+          ).toBeNull();
           expect(model).not.toHaveBeenCalled();
         } finally {
           vi.unstubAllEnvs();
