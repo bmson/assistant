@@ -341,3 +341,48 @@ it('continues to accept a calendar display name in ordinary reader context', asy
   expect(api).toHaveBeenCalledTimes(2);
   expect(result).toMatchObject({ calendarsSearchedIds: ['family-id'], complete: true });
 });
+
+it.each([
+  { purpose: 'on_call', complete: true },
+  { purpose: 'on_call_review_required', complete: true },
+  { purpose: 'unrecognized', complete: false },
+])(
+  'keeps household agenda coverage independent of a separate $purpose source',
+  async ({ purpose, complete }) => {
+    const ownerEmail = 'owner@example.test';
+    const api = vi.fn(async (path: string) => {
+      const { pathname } = new URL(path);
+      if (pathname.endsWith('/calendarList'))
+        return {
+          items: ['family', 'rota'].map((id) => ({
+            id,
+            summary: id,
+            accessRole: 'owner',
+            dataOwner: ownerEmail,
+          })),
+        };
+      expect(pathname).toMatch(/\/calendars\/family\/events$/);
+      return { items: [] };
+    });
+    const result = await listEventsInWindow(
+      { api } as unknown as GoogleClient,
+      { timeMin: new Date('2026-11-26T00:00:00Z'), timeMax: new Date('2026-11-27T00:00:00Z') },
+      {
+        ownerEmail,
+        calendarIds: ['family'],
+        household: {
+          settings: {
+            revision: 'fixture',
+            choices: [
+              { id: 'family', purpose: 'household' },
+              { id: 'rota', purpose },
+            ],
+          },
+          contacts: async () => [],
+        },
+      },
+    );
+    expect(api).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({ complete, calendarsSearchedIds: ['family'] });
+  },
+);

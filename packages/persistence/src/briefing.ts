@@ -174,13 +174,22 @@ export function eligibleMorningPromise(
   timeZone: string,
 ): row is MorningCommitment & { dueAt: Date } {
   return (
+    eligibleRankedPromise(row, now) &&
+    ownerLocalDay(timeZone, row.dueAt) === ownerLocalDay(timeZone, now)
+  );
+}
+
+export function eligibleRankedPromise(
+  row: MorningCommitment,
+  now: Date,
+): row is MorningCommitment & { dueAt: Date } {
+  return (
     row.kind === 'promise' &&
     row.status !== 'stale' &&
     commitmentIsActive(row, now) &&
     (!row.snoozedUntil || row.snoozedUntil <= now) &&
     row.dueAt instanceof Date &&
     Number.isFinite(row.dueAt.getTime()) &&
-    ownerLocalDay(timeZone, row.dueAt) === ownerLocalDay(timeZone, now) &&
     Boolean(row.title.trim()) &&
     Boolean(row.nextAction.trim()) &&
     morningCommitmentSourceIds(row).length > 0

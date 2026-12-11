@@ -45,6 +45,7 @@ import {
   pinnedMemoryEmbed,
 } from './deps.js';
 import { executorDeps } from './executor-deps.js';
+import { configuredLeaveTripWake } from './leave-trip-wake.js';
 import { ensureRepairSchedule } from './repair-schedule.js';
 import {
   acknowledgeFirestoreSweepRecovery,
@@ -122,6 +123,14 @@ export async function runFirestoreSweep(
   const step = (name: string, fn: () => Promise<number>) => attempt(name, fn, 0);
   let releasedReservations = 0;
   let reservationsMarkedUnknown = 0;
+  if (deps.config.QUEUE_DRIVER === 'cloudtasks') {
+    await attempt(
+      'dispatchLeaveTripWake',
+      async () => configuredLeaveTripWake(deps, clock)?.(),
+      null,
+    );
+  }
+
   const report: Record<string, number> = {
     expiredWeeklySignalEvidence: await step('expireWeeklySignalEvidence', () =>
       createFirestoreWeeklySignalCollection(store).prune(new Date()),

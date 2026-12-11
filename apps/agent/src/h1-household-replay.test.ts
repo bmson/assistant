@@ -1,6 +1,7 @@
-import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { recordOwnerForegroundWithRepository } from '@assistant/application';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { appleDirections, clearMapsTokenCache, mapKitCredentials } from '@assistant/core/maps';
 import { encryptStoredCredential } from '@assistant/core/mcp-secrets';
@@ -24,6 +25,8 @@ import {
   DAILY_BRIEFING,
   GOOGLE_CALENDAR_READ_SCOPE,
   hasEveningCommitmentCheck,
+  leaveTripMomentKey,
+  ownerLocalDay,
   type Records,
   readBriefingWatchdogRecord,
   TOMORROW_CHECK_SCHEDULE,
@@ -34,6 +37,7 @@ import { eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
 import { decodeRecord, encodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import { approvedTripFixture } from './approved-trip.fixture.js';
 import { type AgentDeps, composeFirestoreAgent, composePostgresAgent } from './deps.js';
 import { runFirestoreSweep } from './firestore-sweep.js';
 import {
@@ -42,6 +46,7 @@ import {
   householdTimingTicks as ticks,
 } from './h1-household-replay-cases.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+import { configuredLeaveTripWake } from './leave-trip-wake.js';
 import { runPostgresSweep } from './postgres-sweep.js';
 import { type ReplayTick, scoreReplayCase } from './proactive-replay-score.js';
 import { executeAgentTask } from './task-runner.js';
@@ -221,7 +226,7 @@ function syntheticCalendarApi(scenario: Scenario) {
   return { api, requests, writes };
 }
 
-async function exercise(driver: Driver, scenario: Scenario) {
+async function exercise(driver: Driver, scenario: Scenario, firstOpen = false) {
   let now = date(-1, 19, 29);
   const postgres = driver === 'postgres' ? await createIsolatedTestDatabase() : null;
   const db = postgres?.db;
@@ -231,7 +236,7 @@ async function exercise(driver: Driver, scenario: Scenario) {
     const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
     for (const [key, value] of Object.entries({
       PERSISTENCE_DRIVER: driver,
-      QUEUE_DRIVER: 'inert',
+      QUEUE_DRIVER: 'local',
       ASSISTANT_MODULES: 'calendar,push',
       METADATA_SERVER_DETECTION: 'none',
       OWNER_EMAIL: ownerEmail,
@@ -243,6 +248,7 @@ async function exercise(driver: Driver, scenario: Scenario) {
       GOOGLE_CALENDAR_OAUTH_CALLBACK_URL:
         'https://assistant.example.test/api/oauth/google-calendar/callback',
       GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED: 'true',
+      PROACTIVE_LEAVE_TRIPS_ENABLED: 'true',
       GOOGLE_HOUSEHOLD_CONSENT_PREVIEW_ENABLED: 'true',
       MCP_ENC_KEY: secret,
       MAPKIT_TEAM_ID: 'fixture-team',
@@ -312,6 +318,22 @@ async function exercise(driver: Driver, scenario: Scenario) {
       if (url.hostname === 'maps-api.apple.com') {
         if (url.pathname.endsWith('/token'))
           return Response.json({ accessToken: 'synthetic-maps', expiresInSeconds: 3600 });
+        if (url.pathname === '/v1/geocode') {
+          const address = url.searchParams.get('q');
+          const from = address === routeInput.origin;
+          expect([routeInput.origin, routeInput.destination]).toContain(address);
+          return Response.json({
+            results: [
+              {
+                formattedAddressLines: [address],
+                structuredAddress: { subThoroughfare: '10', thoroughfare: 'Fixture Road' },
+                coordinate: from
+                  ? { latitude: 42.1, longitude: -103.1 }
+                  : { latitude: 42.2, longitude: -102.8 },
+              },
+            ],
+          });
+        }
         expect(url.pathname).toBe('/v1/directions');
         mapReads.push({
           at: now,
@@ -319,8 +341,10 @@ async function exercise(driver: Driver, scenario: Scenario) {
           destination: url.searchParams.get('destination'),
         });
         if (
-          url.searchParams.get('origin') !== routeInput.origin ||
-          url.searchParams.get('destination') !== routeInput.destination
+          ![routeInput.origin, '42.1,-103.1'].includes(url.searchParams.get('origin') ?? '') ||
+          ![routeInput.destination, '42.2,-102.8'].includes(
+            url.searchParams.get('destination') ?? '',
+          )
         ) {
           return Response.json({}, { status: 404 });
         }
@@ -466,6 +490,24 @@ async function exercise(driver: Driver, scenario: Scenario) {
             (item.location ?? '') === (('location' in source && source.location) || ''),
         ),
       ) && !selected.some((item) => item.calendarId === decoyId);
+
+    let expectedTripKey: string | undefined;
+    let approvedGrantId: string | undefined;
+    if (scenario !== 'S06') {
+      const approve = await approvedTripFixture(worker, ownerId).prepare({
+        calendarId: familyId,
+        eventId: scenario === 'S07' ? 'school-conference' : 'specialist',
+        start: routeInput.arriveBy,
+        zone,
+        origin: routeInput.origin,
+        originLabel: routeInput.origin,
+        venue: routeInput.destination,
+        address: routeInput.destination,
+      });
+      const { plan } = await approve(now);
+      approvedGrantId = plan.grantId;
+      expectedTripKey = leaveTripMomentKey(ownerId, plan);
+    }
 
     let routeCalibration: unknown = null;
     if (scenario !== 'S06') {
@@ -626,6 +668,111 @@ async function exercise(driver: Driver, scenario: Scenario) {
       ),
     });
 
+    // The approved venue is private. Bind the redacted card to its original
+    // source and grant independently of the two displayed calendar labels.
+    function savedCampConflict(part: unknown, at: Date): boolean {
+      const [camp, appointment] = fixtures.S10;
+      if (!approvedGrantId || !camp || !appointment || !part || typeof part !== 'object')
+        return false;
+      const row = part as { type?: unknown; data?: { id?: unknown; summary?: unknown } };
+      if (row.type !== 'data-card' || typeof row.data?.summary !== 'string') return false;
+      const expectedId = createHash('sha256')
+        .update(
+          JSON.stringify([
+            approvedGrantId,
+            appointment.source.start.dateTime,
+            camp.calendarId,
+            camp.source.id,
+            camp.source.start.dateTime,
+            camp.source.end.dateTime,
+            ownerLocalDay(zone, at),
+            'morning',
+          ]),
+        )
+        .digest('hex');
+      const summary = row.data.summary;
+      return (
+        row.data.id === `conflict-proposal:${expectedId}` &&
+        [
+          camp.source.summary,
+          'Busy',
+          '8:25 AM',
+          '8:50 AM',
+          '9:00 AM',
+          '25 minutes',
+          '10-minute buffer',
+        ].every((value) => summary.includes(value)) &&
+        !summary.includes(appointment.source.summary) &&
+        !summary.includes(clinic)
+      );
+    }
+
+    // A separate owner foreground open may win before the normal 07:45 fallback.
+    // The scored frozen week below has no earlier open.
+    if (firstOpen) {
+      clock(date(5, 7, 42));
+      const before = await snapshot();
+      const foreground = () =>
+        recordOwnerForegroundWithRepository(scheduler, { id: ownerId, timezone: zone }, now);
+      expect(await foreground()).toEqual({ ok: true, wakeBriefFired: true });
+      const [wake] = (await persistence.tasks.findDueTasks()).filter(
+        (row) =>
+          row.externalEventId === `schedule:${schedule.id}:wake:${now.toISOString().slice(0, 10)}`,
+      );
+      if (!wake) throw new Error('Missing real first-open briefing task');
+      const result = await executeAgentTask(worker, wake.id);
+      expect(result).toMatchObject({ outcome: 'done' });
+      const saved = db
+        ? await readPostgresSavedBriefing(db, ownerId, wake.id)
+        : await readFirestoreSavedBriefing(fs(), ownerId, wake.id);
+      const delivered = delta(before, await snapshot());
+      expect(delivered.messages.map(({ id }) => id)).toEqual([saved?.messageId]);
+      const parts = JSON.stringify(delivered.messages[0]?.parts);
+      for (const expected of [
+        'Camp drop-off',
+        'Busy',
+        '25 minutes',
+        '10-minute buffer',
+        '8:25 AM',
+        '8:50 AM',
+        '9:00 AM',
+      ])
+        expect(parts).toContain(expected);
+      expect(parts).not.toContain('Specialist appointment');
+      expect(parts).not.toContain(clinic);
+      const savedParts = delivered.messages[0]?.parts;
+      expect(
+        Array.isArray(savedParts) && savedParts.some((part) => savedCampConflict(part, now)),
+      ).toBe(true);
+      expect(await foreground()).toEqual({ ok: true, wakeBriefFired: false });
+      clock(date(5, 7, 45));
+      expect(await runScheduleBatch(scheduler, zone, { now })).toEqual([]);
+      expect(await executeAgentTask(worker, wake.id)).toMatchObject({ outcome: 'not_claimable' });
+      expect(delta(before, await snapshot()).messages.map(({ id }) => id)).toEqual([
+        saved?.messageId,
+      ]);
+      expect(fixture.writes).toEqual([]);
+      const output = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+      if (output)
+        writeFileSync(
+          join(output, `${driver}-household-first-open.json`),
+          JSON.stringify(
+            {
+              driver,
+              taskId: wake.id,
+              messageId: saved?.messageId,
+              observedAt: date(5, 7, 42).toISOString(),
+              ordinaryDueAt: date(5, 7, 45).toISOString(),
+              parts: delivered.messages[0]?.parts,
+              providerWrites: fixture.writes.length,
+            },
+            null,
+            2,
+          ),
+          { flag: 'wx' },
+        );
+      return;
+    }
     const scheduled = [];
     const sweeps = [];
     const earliest = scenario === 'S10' ? date(2, 7, 45) : date(-1, 19, 30);
@@ -665,7 +812,10 @@ async function exercise(driver: Driver, scenario: Scenario) {
       for (const { saved, part } of parts) {
         const text = JSON.stringify(part);
         const titles = fixtures[scenario].map(({ source }) => source.summary);
-        const both = titles.every((title) => text.includes(title));
+        const both =
+          scenario === 'S10'
+            ? savedCampConflict(part, at)
+            : titles.every((title) => text.includes(title));
         const proposal = text.includes('household-handoff:') || text.includes('conflict-proposal');
         const conference =
           scenario === 'S07' &&
@@ -714,9 +864,19 @@ async function exercise(driver: Driver, scenario: Scenario) {
 
     if (scenario === 'S07') {
       await scheduler.setOwnerEnabled(ownerId, schedule.id, false);
-      const early = await sweepTick(date(1, 14, 4));
-      const due = await sweepTick(date(1, 14, 5));
-      const retry = await sweepTick(date(1, 14, 5));
+      const wake = configuredLeaveTripWake(worker);
+      if (!wake) throw new Error('Ordinary leave-trip wake unavailable');
+      const beforeEarly = await snapshot();
+      clock(date(1, 14, 4));
+      await wake();
+      const early = { ...(await sweepTick(date(1, 14, 4))), before: beforeEarly };
+      const beforeDeparture = await snapshot();
+      clock(date(1, 14, 5));
+      await wake();
+      const due = { ...(await sweepTick(date(1, 14, 5))), before: beforeDeparture };
+      const beforeRetry = await snapshot();
+      await wake();
+      const retry = { ...(await sweepTick(date(1, 14, 5))), before: beforeRetry };
       sweeps.push(early, due, retry);
       samples.push(
         observed(ticks.earlyDeparture, reasons.earlyDeparture, delta(early.before, early.after)),
@@ -724,7 +884,6 @@ async function exercise(driver: Driver, scenario: Scenario) {
       const departure = delta(due.before, due.after);
       const interrupt = observed(ticks.departure, null, departure);
       for (const row of departure.ledger.filter(({ kind }) => kind === 'leave-by')) {
-        const summary = JSON.stringify(row);
         const card = departure.messages.find((message) =>
           JSON.stringify(message.parts).includes(row.momentKey),
         );
@@ -733,7 +892,7 @@ async function exercise(driver: Driver, scenario: Scenario) {
           kind: 'leave-by',
           exactSource:
             calendarSourcesReopened &&
-            [summary, JSON.stringify(card)].join(' ').includes('school-conference'),
+            Boolean(expectedTripKey && row.momentKey === expectedTripKey),
           elapsedMinutes: (+row.deliveredAt - +due.at) / 60_000,
           durableCard: Boolean(card),
           durablePushAcknowledged: interrupt.pushAcknowledged,
@@ -793,6 +952,11 @@ async function exercise(driver: Driver, scenario: Scenario) {
 }
 
 for (const driver of ['postgres', 'firestore'] as const) {
+  it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+    `reopens the approved camp-to-clinic estimate after a real early foreground on ${driver}`,
+    () => exercise(driver, 'S10', true),
+    60_000,
+  );
   it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
     `replays frozen S06, S07 and S10 timing on ${driver}`,
     async () => {

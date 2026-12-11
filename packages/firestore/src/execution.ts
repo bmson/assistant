@@ -36,6 +36,7 @@ import { FirestoreGraphDateBackfillRepository } from './graph-date-backfill.js';
 import { FirestoreGraphRecallRepository } from './graph-recall.js';
 import { FirestoreHistoryRecallRepository } from './history-recall.js';
 import { FirestoreKnowledgeGraphSyncRepository } from './knowledge-graph-sync.js';
+import { createFirestoreLeaveTripRepository } from './leave-trips.js';
 import { FirestoreMaintenanceRepository } from './maintenance.js';
 import { FirestoreMemoryConsolidationRepository } from './memory-consolidation.js';
 import { FirestoreMemoryExtractionRepository } from './memory-extraction.js';
@@ -142,6 +143,7 @@ export function createFirestoreExecutionPersistence(
     reminderDelivery: new FirestoreReminderDeliveryRepository(store, agentId),
     maintenance: new FirestoreMaintenanceRepository(store, agentId, capturedEmbeddingSpace),
     notifications,
+    leaveTrips: createFirestoreLeaveTripRepository(store),
     notificationOutbox: new FirestoreNotificationOutboxRepository(store, agentId),
     goals: new FirestoreGoalRuntimeRepository(store, agentId),
     missions: new FirestoreMissionRepository(store, agentId),

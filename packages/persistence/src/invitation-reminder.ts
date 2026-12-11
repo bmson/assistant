@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { emailIngestReadable } from './email-ingest-readiness.js';
+import { completeSenderLines } from './email-provenance-text.js';
 import { type InvitationSignal, invitationProviderSource } from './invitation-signal.js';
+import { momentReceiptId } from './moment-framework.js';
 import { ownerLocalDay } from './nudge-policy.js';
 import type { Records } from './records.js';
 
@@ -17,6 +19,71 @@ export interface InvitationReminder {
   providerMessageId: string;
   deadline: string | null;
   eventDate: string | null;
+  emailReply?: InvitationEmailReplyAnchor;
+  providerRsvp?: InvitationEmailReplyAnchor & { providerRsvpURL: string };
+}
+
+export interface InvitationEmailReplyAnchor {
+  signalId: string;
+  momentKey: string;
+  threadId: string;
+  providerMessageId: string;
+}
+
+/** Require an instruction from the verified sender in the complete, admitted mail. */
+export function invitationExplicitlyRequestsEmailReply(
+  text: string,
+  provenance: Records['emailIngest']['emailContentProvenance'],
+): boolean {
+  if (!provenance) return false;
+  const lines = completeSenderLines(text, provenance);
+  return lines.some((line) =>
+    /^Please (?:RSVP by replying to this email|reply to this email (?:with|to confirm) your RSVP)(?: by \d{4}-\d{2}-\d{2})?\.?$/iu.test(
+      line,
+    ),
+  );
+}
+
+/** Admit only a sender-authored instruction pointing at a provider event view. */
+export function invitationProviderRsvpURL(
+  text: string,
+  provenance: Records['emailIngest']['emailContentProvenance'],
+): string | undefined {
+  if (!provenance) return;
+  const links = new Set(
+    completeSenderLines(text, provenance).flatMap((line) => {
+      const match =
+        /^Please RSVP at (https:\/\/calendar\.google\.com\/calendar\/event\?eid=[A-Za-z0-9_-]{8,512})\.?$/u.exec(
+          line,
+        );
+      return match?.[1] ? [match[1]] : [];
+    }),
+  );
+  return links.size === 1 ? [...links][0] : undefined;
+}
+
+export function withInvitationResponseChannel(
+  reminder: InvitationReminder,
+  signal: InvitationSignal,
+  source: Records['emailIngest'],
+  text: string,
+): InvitationReminder {
+  if (
+    source.admittedSourceKind !== 'message' ||
+    !reminder.momentKey.startsWith('rsvp-pending:first:')
+  )
+    return reminder;
+  const anchor = {
+    signalId: reminder.signalId,
+    momentKey: reminder.momentKey,
+    providerMessageId: reminder.providerMessageId,
+    threadId: signal.threadId,
+  };
+  if (invitationExplicitlyRequestsEmailReply(text, source.emailContentProvenance))
+    return { ...reminder, emailReply: anchor };
+  const providerRsvpURL = invitationProviderRsvpURL(text, source.emailContentProvenance);
+  if (providerRsvpURL) return { ...reminder, providerRsvp: { ...anchor, providerRsvpURL } };
+  return reminder;
 }
 
 function hash(fields: string[]): string {
@@ -24,7 +91,7 @@ function hash(fields: string[]): string {
 }
 
 export function invitationReminderReceiptId(agentId: string, momentKey: string): string {
-  return hash([agentId, momentKey]);
+  return momentReceiptId(agentId, momentKey);
 }
 
 export function invitationReminderRootId(signal: InvitationSignal): string {
@@ -52,7 +119,7 @@ export function invitationReminderFromSource(
   owner: { id: string; email: string; timezone: string },
   slot: InvitationReminderSlot,
   now: Date,
-): InvitationReminder | null {
+): { firstKey: string; eligible: InvitationReminder[] } | null {
   if (slot.timeZone !== owner.timezone) return null;
   const due = Date.parse(root.sourceReceivedAt) + 48 * 3_600_000;
   const providerMessageId = invitationProviderSource(signal, mail);
@@ -63,7 +130,6 @@ export function invitationReminderFromSource(
       now,
     ) ||
     !Number.isFinite(due) ||
-    due <= +slot.previous ||
     due > +slot.due ||
     signal.agentId !== owner.id ||
     root.id !== invitationReminderRootId(signal) ||
@@ -86,14 +152,48 @@ export function invitationReminderFromSource(
     !/^[A-Za-z0-9_-]{1,256}$/u.test(providerMessageId)
   )
     return null;
-  return {
+  const firstKey = `rsvp-pending:first:${signal.invitationIdentity}`;
+  const fields = {
     signalId: signal.id,
-    momentKey: `rsvp-pending:first:${signal.invitationIdentity}`,
     title: signal.title,
     providerMessageId,
     deadline: signal.rsvpDeadline,
     eventDate: signal.eventDate,
   };
+  const day = ownerLocalDay(slot.timeZone, slot.due);
+  const leadDate = new Date(Date.parse(`${day}T00:00:00Z`) + 3 * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+  const eligible: InvitationReminder[] = [];
+  if (due > +slot.previous) eligible.push({ ...fields, momentKey: firstKey });
+  if (signal.rsvpDeadline === leadDate)
+    eligible.push({
+      ...fields,
+      momentKey: `rsvp-pending:deadline:${signal.invitationIdentity}:${leadDate}`,
+    });
+  return eligible.length ? { firstKey, eligible } : null;
+}
+
+/** A first mention on the deadline reminder day satisfies both stages. */
+export function selectInvitationReminder(
+  candidate: NonNullable<ReturnType<typeof invitationReminderFromSource>>,
+  receipts: readonly Pick<Records['commitmentDigestMentions'], 'momentKey' | 'deliveredAt'>[],
+  slot: InvitationReminderSlot,
+): InvitationReminder | null {
+  const today = ownerLocalDay(slot.timeZone, slot.due);
+  if (
+    receipts.some(
+      (receipt) =>
+        receipt.momentKey === candidate.firstKey &&
+        ownerLocalDay(slot.timeZone, receipt.deliveredAt) === today,
+    )
+  )
+    return null;
+  return (
+    candidate.eligible.find(
+      (item) => !receipts.some((receipt) => receipt.momentKey === item.momentKey),
+    ) ?? null
+  );
 }
 
 export const INVITATION_REMINDER_LIMIT = 5;
