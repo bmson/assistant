@@ -10,7 +10,6 @@ import {
   calendarEventSnapshots,
   channelBindings,
   conversations,
-  createDb,
   createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
   emailBookingOccurrences,
@@ -36,6 +35,7 @@ import {
   processForwardedIngest,
   processMessage,
 } from '../../../packages/modules/src/google/email-sync.js';
+import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
 function required<T>(value: T | null | undefined): T {
   if (value === null || value === undefined) throw new Error('Missing synthetic-day fixture');
@@ -43,7 +43,9 @@ function required<T>(value: T | null | undefined): T {
 }
 
 it('keeps one useful mixed-day incident across arrival, completion, briefing, pulse, dismissal and refresh', async () => {
-  const db = createDb(required(process.env.DATABASE_URL), { max: 2 });
+  // The pulse paces deliveries per owner (one-hour gap, daily cap). Earlier files deliver
+  // to the shared installation owner, so this journey needs its own installation.
+  const { db, close } = await createIsolatedTestDatabase();
   const marker = `mixed-day-${randomUUID()}`;
   const agentId = (await getAgent(db)).id;
   const persistence = createPostgresExecutionPersistence(db);
@@ -597,6 +599,6 @@ it('keeps one useful mixed-day incident across arrival, completion, briefing, pu
       await db.delete(messages).where(inArray(messages.conversationId, ownedConversations));
       await db.delete(conversations).where(inArray(conversations.id, ownedConversations));
     }
-    await db.$client.end({ timeout: 5 });
+    await close();
   }
 }, 60_000);
