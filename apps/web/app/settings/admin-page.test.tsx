@@ -31,7 +31,16 @@ vi.mock('@/lib/server', () => ({
   newsSettingsService: async () => ({ view: async () => undefined }),
   newsSettingsWritesAllowed: () => true,
   weeklyAuditSettings: async () => null,
-  getWorkspaceSettings: async () => ({ policies: [] }),
+  getWorkspaceSettings: async () => ({
+    policies: [],
+    agent: { timezone: 'UTC' },
+    notificationPrefs: {
+      sleepStart: '',
+      sleepEnd: '',
+      windDownEnabled: false,
+      shortNightEnabled: false,
+    },
+  }),
   householdHandoffSettingsView: async () => null,
   leaveTripSettingsPorts: async () => {
     throw new Error('No leave trip fixture');
