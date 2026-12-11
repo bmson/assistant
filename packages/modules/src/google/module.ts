@@ -76,8 +76,9 @@ export const googleModule = defineModule<GoogleClient>({
       clientSecret: config.GOOGLE_OAUTH_CLIENT_SECRET,
       refreshToken: config.BOT_GOOGLE_REFRESH_TOKEN,
     });
-    // The owner's own Gmail (`pnpm auth:owner-gmail`). Only mailbox sync uses
-    // it; every Gmail tool still acts as the assistant's account.
+    // The owner's own Gmail (`pnpm auth:owner-gmail`). Mailbox sync and the
+    // Gmail read tools use it; drafts, sends and label changes stay in the
+    // assistant's account.
     const ownerClient = config.OWNER_GMAIL_REFRESH_TOKEN
       ? new GoogleClient({
           clientId: config.GOOGLE_OAUTH_CLIENT_ID,
@@ -368,6 +369,7 @@ export const googleModule = defineModule<GoogleClient>({
 
     registerGmailTools(registry, {
       client,
+      ...(ownerClient ? { ownerClient } : {}),
       botEmail: config.ASSISTANT_EMAIL,
       ownerEmail: config.OWNER_EMAIL,
       botName: config.ASSISTANT_NAME,
