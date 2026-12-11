@@ -2383,13 +2383,17 @@ final class NativeVisualReviewTests: XCTestCase {
                 XCTAssertEqual(sample.sourceText, expectedText, "Receipt must belong to the exact fixture source, including the full time and zone")
                 XCTAssertFalse(sample.isTruncated, "Native event Text layout truncated: \(id)")
                 XCTAssertFalse(sample.lineBounds.isEmpty); XCTAssertFalse(sample.runBounds.isEmpty)
-                for nativeBounds in sample.lineBounds + sample.runBounds {
+                let lineCount = sample.lineBounds.count
+                for (index, nativeBounds) in (sample.lineBounds + sample.runBounds).enumerated() {
                     XCTAssertTrue(nativeBounds.minX.isFinite && nativeBounds.minY.isFinite && nativeBounds.width.isFinite && nativeBounds.height.isFinite)
                     XCTAssertGreaterThan(nativeBounds.width, 0); XCTAssertGreaterThan(nativeBounds.height, 0)
                     // Preserve raw native local coordinates; no normalization or clamping.
                     XCTAssertGreaterThanOrEqual(nativeBounds.minX, -1)
                     XCTAssertGreaterThanOrEqual(nativeBounds.minY, -1)
-                    XCTAssertLessThanOrEqual(nativeBounds.maxX, allocated.width + 1)
+                    // A run's typographic bounds include the space that hangs
+                    // past a soft line break; its line still fits the frame.
+                    let trailingHang: CGFloat = index < lineCount ? 1 : 4
+                    XCTAssertLessThanOrEqual(nativeBounds.maxX, allocated.width + trailingHang)
                     XCTAssertLessThanOrEqual(nativeBounds.maxY, allocated.height + 1)
                 }
             }
@@ -3668,8 +3672,12 @@ final class NativeVisualReviewTests: XCTestCase {
                 XCTFail("Missing painted-card geometry for \(id)")
                 continue
             }
-            XCTAssertEqual(frame.minX, 16, accuracy: 2, "Unexpected leading page gutter for \(id)")
-            XCTAssertEqual(frame.maxX, width - 16, accuracy: 2, "Card surface misses the trailing page gutter for \(id)")
+            // Import sources and unstarted files are rows inside the one
+            // grouped import card (Figma 24pt content padding inside the
+            // 16pt page gutter); documents span their grouped card's width.
+            let inset: CGFloat = id.hasPrefix("card:import") ? 16 + 24 : 16
+            XCTAssertEqual(frame.minX, inset, accuracy: 2, "Unexpected leading page gutter for \(id)")
+            XCTAssertEqual(frame.maxX, width - inset, accuracy: 2, "Card surface misses the trailing page gutter for \(id)")
         }
     }
 
@@ -3950,13 +3958,15 @@ final class NativeVisualReviewTests: XCTestCase {
             // reveal can repair a heading that began under the status area.
             XCTAssertEqual(viewport.minY, root.minY, accuracy: 1, "Initial viewport inherits the actual root safe-area top")
             let initialHeading = try XCTUnwrap(recorder.frames[.heading])
-            XCTAssertEqual(initialHeading.minY, root.minY + 24, accuracy: 1, "Initial heading uses the designed 24pt content gap once")
+            // The heading is the grouped card's header: the card starts at
+            // the 2pt onboarding top padding and its title sits 24pt inside.
+            XCTAssertEqual(initialHeading.minY, root.minY + 2, accuracy: 1, "Initial heading card uses the designed onboarding top padding once")
             assertConnectionRect(initialHeading, inside: windowSafe, name: "Initial unscrolled heading")
             if size == .large { try evidence.capture(window, key: "connection-root-normal-initial", test: self) }
             try await revealConnectionElement(.heading, window: window, host: host, scroll: scroll, recorder: recorder, required: required)
         } else {
             let navigation = try XCTUnwrap(connectionDescendants(window, as: UINavigationBar.self).first { !$0.isHidden })
-            XCTAssertEqual(navigation.topItem?.title, "Connection")
+            XCTAssertEqual(navigation.topItem?.title, "Assistant server")
             assertConnectionRect(navigation.convert(navigation.bounds, to: window), inside: windowSafe, name: "Actual settings navigation heading")
         }
         let form = try XCTUnwrap(recorder.frames[.form])
@@ -3976,7 +3986,7 @@ final class NativeVisualReviewTests: XCTestCase {
         for element in [ConnectionGeometryElement.serverField, .keyField, .primary] {
             try await revealConnectionElement(element, window: window, host: host, scroll: scroll, recorder: recorder, required: required)
         }
-        XCTAssertGreaterThanOrEqual(try XCTUnwrap(recorder.frames[.primary]).height, 48)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(recorder.frames[.primary]).height, 44, "Figma primary buttons keep the 44pt touch target")
         if hasLongError {
             XCTAssertEqual(model.errorMessage, syntheticError)
             let error = try XCTUnwrap(recorder.frames[.error])

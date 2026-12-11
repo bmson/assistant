@@ -879,7 +879,7 @@ struct ChatTranscriptRows: View, Equatable {
     var body: some View {
         let items = messages.transcriptItems()
         let context = TranscriptContext(messages: messages)
-        LazyVStack(spacing: AssistantTheme.ConversationSpacing.surfaceGap) {
+        VStack(spacing: AssistantTheme.ConversationSpacing.surfaceGap) {
             ForEach(items) { item in
                 Group {
                     if item.id == notificationMessageOutsideWindowID {
@@ -1491,8 +1491,8 @@ struct ChatView: View {
         return ScrollViewReader { reader in
             ConversationColumn {
                 ScrollView {
-                    // The full viewport still reaches behind navigation and input.
-                    // The transcript mounts its rows as the reader approaches them.
+                    // Keep rows mounted while the reader scrolls through the
+                    // full viewport behind navigation and input.
                     Group {
                         if model.messages.isEmpty {
                             VStack(spacing: 0) { emptyConversation }

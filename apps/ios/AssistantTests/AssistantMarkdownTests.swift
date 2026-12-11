@@ -229,7 +229,7 @@ final class AssistantMarkdownTests: XCTestCase {
             let renderer = ImageRenderer(content: view)
             renderer.scale = 1
             let image = try XCTUnwrap(renderer.uiImage)
-            let gap: CGFloat = standalone ? 8 : 10
+            let gap: CGFloat = standalone ? AssistantTheme.ConversationSpacing.surfaceGap : 10
             XCTAssertEqual(image.size, CGSize(width: 320, height: 44 * 2 + gap * 2 + 40),
                 "Two 44pt controls, two \(gap)pt gaps, and 40pt of full-width content")
         }
@@ -1495,7 +1495,8 @@ final class AssistantMarkdownTests: XCTestCase {
             renderer.proposedSize = ProposedViewSize(width: 390, height: nil)
             let image = try XCTUnwrap(renderer.uiImage)
             XCTAssertGreaterThan(image.size.height, 150)
-            XCTAssertLessThan(image.size.height, 330)
+            // Two dated Figma cards: 24pt header and body padding, 16pt gap.
+            XCTAssertLessThan(image.size.height, 480)
             let attachment = XCTAttachment(image: image)
             attachment.name = "compact-calendar-\(scheme)"
             attachment.lifetime = .keepAlways
