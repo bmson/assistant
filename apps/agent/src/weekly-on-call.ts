@@ -70,7 +70,8 @@ export function weeklyOnCallFindings(
             primaryDutyCareImpact(day, interval).map(({ start, end }) => {
               const label = day.childLabel ? `${day.childLabel} · ` : '';
               const times = range(start, end);
-              return day.confirmedOwnerCare?.primaryDutyBlocksCare
+              return day.confirmedOwnerCare?.primaryDutyBlocksCare &&
+                !day.extendedCare?.caregiverUnverified
                 ? `${label}Care coverage needed ${times}. You marked primary duty as blocking your care.`
                 : `${label}Care coverage needs confirmation ${times}.`;
             }),

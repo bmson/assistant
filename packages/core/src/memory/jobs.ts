@@ -77,6 +77,7 @@ import {
   runBriefing,
 } from '../workflow/briefing.js';
 import { runDream } from '../workflow/dream.js';
+import type { WeeklyCareReader } from '../workflow/executor/care-read.js';
 import { runAssistantHealthMonitor } from '../workflow/health-monitor.js';
 import type { HouseholdHandoffReader } from '../workflow/household-conflict.js';
 import { runSelfImprove } from '../workflow/improve.js';
@@ -392,6 +393,8 @@ export async function runCodeJob(
     weeklyCommitmentRuntime?: WeeklySignalRuntime;
     weeklySignalRuntime?: WeeklySignalRuntime;
     schoolPickupReader?: BriefingSchoolPickupReader;
+    /** Saved weekly care plans for the morning care-coverage check (C7). */
+    readCare?: WeeklyCareReader;
     outdoorCalendarReader?: OutdoorCalendarReader;
     outdoorVenue?: OutdoorVenueDependencies;
     householdCalendarLink?: HouseholdCalendarConsumerLink;

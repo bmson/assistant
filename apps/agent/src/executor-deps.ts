@@ -159,8 +159,6 @@ function savedNewsSearchForAgent(deps: AgentDeps) {
  * from the hardcoded era. This file names no provider.
  */
 export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date()): ExecutorDeps {
-  const savedSchool = savedSchoolCareSources(deps);
-  const careSources = deps.careCoverageSources ?? savedSchool;
   const services = agentServices(deps);
   const { isWakeBriefAuthorized } = deviceSleepBriefing(deps, clock);
   const channels = deps.modules.channels;
@@ -196,6 +194,28 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
     (deps.firestoreStore
       ? createFirestoreHouseholdCalendarConsentRepository(deps.firestoreStore, epoch)
       : createPostgresHouseholdCalendarConsentRepository(deps.db, epoch));
+  const householdConsent = async (agentId: string) => {
+    if (!sharing || !oauth) return null;
+    if (deps.firestoreStore) {
+      if (agentId !== deps.config.FIRESTORE_AGENT_ID) return null;
+    } else await assertPostgresInstallationOwner(deps.db, agentId);
+    return createHouseholdCalendarConsentService({
+      ownerId: agentId,
+      authority: householdCalendarAuthority(deps.config),
+      ownerEmail: OWNER_EMAIL,
+      assistantEmail: ASSISTANT_EMAIL,
+      ownerCalendarIdentity: async () =>
+        (await deps.persistence?.googleCalendarConnection?.get(agentId))?.connection?.account ??
+        null,
+      ownerCalendar: deps.persistence?.googleCalendarConnection,
+      repository: sharing,
+      oauth,
+      sealKey: deps.config.MCP_ENC_KEY,
+      now: clock,
+    });
+  };
+  const savedSchool = savedSchoolCareSources(deps, sharing ? householdConsent : undefined);
+  const careSources = deps.careCoverageSources ?? savedSchool;
   type CalendarReader = NonNullable<ExecutorDeps['calendarReader']>;
   const calendarReader = async (
     { timeMin, timeMax, calendarIds, agentId }: Parameters<CalendarReader>[0],
@@ -400,23 +420,8 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
     ...(sharing && oauth
       ? {
           householdCalendarLink: async ({ agentId, use, timeMin, timeMax, compareWork }) => {
-            if (deps.firestoreStore) {
-              if (agentId !== deps.config.FIRESTORE_AGENT_ID) return null;
-            } else await assertPostgresInstallationOwner(deps.db, agentId);
-            const service = createHouseholdCalendarConsentService({
-              ownerId: agentId,
-              authority: householdCalendarAuthority(deps.config),
-              ownerEmail: deps.config.OWNER_EMAIL,
-              assistantEmail: deps.config.ASSISTANT_EMAIL,
-              ownerCalendarIdentity: async () =>
-                (await deps.persistence?.googleCalendarConnection?.get(agentId))?.connection
-                  ?.account ?? null,
-              ownerCalendar: deps.persistence?.googleCalendarConnection,
-              repository: sharing,
-              oauth,
-              sealKey: deps.config.MCP_ENC_KEY,
-            });
-            return service.consumerLink(use, { timeMin, timeMax }, compareWork);
+            const service = await householdConsent(agentId);
+            return (await service?.consumerLink(use, { timeMin, timeMax }, compareWork)) ?? null;
           },
         }
       : {}),

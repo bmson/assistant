@@ -24,9 +24,11 @@ import {
   maintenanceCursors,
   messages,
   occasions,
+  postgresCaregiverCoverageCurrent,
   postgresNewsClock,
   postgresPrivacyObservationFence,
   postgresSchoolPickupCurrent,
+  postgresWeeklyCareCurrent,
   proactiveMoments,
   readPostgresBirthdayGift,
   readPostgresGiftThankYou,
@@ -62,6 +64,7 @@ import {
   birthdayReminderReceiptField,
   briefingDeliveryFromSource,
   briefingMessageKey,
+  briefingSchoolCareIsCurrent,
   briefingSchoolPickupIsCurrent,
   commitmentDigestMomentKey,
   commitmentDueMomentKey,
@@ -1277,8 +1280,9 @@ export async function postOwnerNoticeWithDecisionFence(
       schoolPref.scheduleId === school.preference.scheduleId &&
       schoolPref.scheduleEnabled;
     const schoolPickups = input.schoolPickups ?? [];
+    const schoolCare = input.schoolCare ?? [];
     const [schoolOwner] =
-      eligible || schoolPickups.length
+      eligible || schoolPickups.length || schoolCare.length
         ? await tx
             .select({ zone: agents.timezone })
             .from(agents)
@@ -1418,6 +1422,21 @@ export async function postOwnerNoticeWithDecisionFence(
       if (!(await postgresSchoolPickupCurrent(tx as unknown as Db, input.agentId, source)))
         inactiveSchoolChildIds.push(source.childId);
     }
+    const inactiveSchoolCareChildIds: string[] = [];
+    for (const source of schoolCare) {
+      if (
+        source.plan.ownerId !== input.agentId ||
+        !(await postgresWeeklyCareCurrent(tx as unknown as Db, source.plan, new Date())) ||
+        (source.caregiver &&
+          !(await postgresCaregiverCoverageCurrent(
+            tx as unknown as Db,
+            input.agentId,
+            source.caregiver,
+            new Date(),
+          )))
+      )
+        inactiveSchoolCareChildIds.push(source.plan.childId);
+    }
     const verifiedThanks = thanks
       ? await readPostgresGiftThankYou(tx, input.agentId, new Date(), thanks)
       : null;
@@ -1439,6 +1458,10 @@ export async function postOwnerNoticeWithDecisionFence(
       if (!briefingSchoolPickupIsCurrent(source, schoolOwner?.zone, publicationNow))
         inactiveSchoolChildIds.push(source.childId);
     }
+    for (const source of schoolCare) {
+      if (!briefingSchoolCareIsCurrent(source, schoolOwner?.zone, publicationNow))
+        inactiveSchoolCareChildIds.push(source.plan.childId);
+    }
     if (
       handoff &&
       !householdHandoffPublicationCurrent(handoffPlan, input.agentId, handoff, publicationNow)
@@ -1458,6 +1481,7 @@ export async function postOwnerNoticeWithDecisionFence(
       inactiveBirthdayReminderKeys.length ||
       inactiveSchool.length ||
       inactiveSchoolChildIds.length ||
+      inactiveSchoolCareChildIds.length ||
       inactiveMorningCommitmentIds.length ||
       inactiveBirthdayGift ||
       inactiveGroundedBill ||
@@ -1468,6 +1492,7 @@ export async function postOwnerNoticeWithDecisionFence(
         status: 'stale',
         ...(inactiveBirthdayReminderKeys.length ? { inactiveBirthdayReminderKeys } : {}),
         ...(inactiveSchoolChildIds.length ? { inactiveSchoolChildIds } : {}),
+        ...(inactiveSchoolCareChildIds.length ? { inactiveSchoolCareChildIds } : {}),
         ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
         ...(inactiveInvitationReminderKeys.length ? { inactiveInvitationReminderKeys } : {}),
         ...(inactiveGiftThankYou ? { inactiveGiftThankYou: true } : {}),
@@ -1533,6 +1558,9 @@ export async function postOwnerNoticeWithDecisionFence(
     const expiredSchoolIds = schoolPickups
       .filter((source) => !briefingSchoolPickupIsCurrent(source, schoolOwner?.zone, writeAt))
       .map(({ childId }) => childId);
+    const expiredSchoolCareIds = schoolCare
+      .filter((source) => !briefingSchoolCareIsCurrent(source, schoolOwner?.zone, writeAt))
+      .map(({ plan }) => plan.childId);
     const eveningWindow = input.evening?.combined ? input.evening : input.eveningWeather;
     if (
       eveningWindow &&
@@ -1567,6 +1595,7 @@ export async function postOwnerNoticeWithDecisionFence(
       expiredCommitmentDigests.length ||
       expiredEveningDelivery ||
       expiredSchoolIds.length ||
+      expiredSchoolCareIds.length ||
       expiredPreparations.length
     )
       throw new BriefingPublicationExpired({
@@ -1577,6 +1606,9 @@ export async function postOwnerNoticeWithDecisionFence(
           ? { inactiveMorningCommitmentIds: expiredCommitmentDigests }
           : {}),
         ...(expiredSchoolIds.length ? { inactiveSchoolChildIds: expiredSchoolIds } : {}),
+        ...(expiredSchoolCareIds.length
+          ? { inactiveSchoolCareChildIds: expiredSchoolCareIds }
+          : {}),
         ...(expiredPreparations.length
           ? { inactiveBirthdayReminderKeys: expiredPreparations }
           : {}),

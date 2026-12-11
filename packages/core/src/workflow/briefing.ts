@@ -118,6 +118,7 @@ import {
   outdoorForecastRows,
   weatherSection,
 } from './briefing-card.js';
+import { readMorningCareCoverage } from './briefing-care-coverage.js';
 import { calendarDisplayProjection } from './calendar-disclosure.js';
 import {
   type CalendarRelationship,
@@ -130,6 +131,7 @@ import {
   verifiedOwnerParticipation,
 } from './calendar-relationship.js';
 import { postgresDream } from './dream.js';
+import type { WeeklyCareReader } from './executor/care-read.js';
 import { type HouseholdHandoffReader, householdAgendaEvents } from './household-conflict.js';
 import { MORNING_STACK_TARGET, morningCommitmentKey, selectMorningStack } from './morning-stack.js';
 import {
@@ -1378,6 +1380,7 @@ export async function runBriefing(
     router: ModelRouter;
     calendarReader?: BriefingCalendarReader;
     schoolPickupReader?: BriefingSchoolPickupReader;
+    readCare?: WeeklyCareReader;
     outdoorCalendarReader?: OutdoorCalendarReader;
     outdoorVenue?: OutdoorVenueDependencies;
     householdCalendarLink?: HouseholdCalendarConsumerLink;
@@ -1504,6 +1507,17 @@ async function composeBriefing(
         }));
     };
     let schoolPickups: BriefingSchoolPickupPublication[] = [];
+    const readSchoolCare = () =>
+      morningStack && scheduledAt && deps.readCare
+        ? readMorningCareCoverage(
+            deps.readCare,
+            agent.id,
+            agent.timezone,
+            scheduledAt,
+            opts.now ?? new Date(),
+          ).catch(() => [])
+        : Promise.resolve([]);
+    let schoolCare: Awaited<ReturnType<typeof readSchoolCare>> = [];
     const occurrenceExpired = () =>
       intendedDate !== undefined &&
       intendedDate !== zonedParts(agent.timezone, opts.now ?? new Date()).date;
@@ -2186,11 +2200,12 @@ async function composeBriefing(
           .catch(() => null)
       : null;
     const readNews = intendedDate && opts.taskId ? opts.readNews : undefined;
-    schoolPickups = await readSchoolPickups();
+    [schoolPickups, schoolCare] = await Promise.all([readSchoolPickups(), readSchoolCare()]);
     const hasBriefingContent = (securityIncidents: number) =>
       Boolean(householdTravel) ||
       selected.some(({ data }) => data.urgencyLabel === 'Upcoming') ||
       schoolPickups.length > 0 ||
+      schoolCare.length > 0 ||
       deliveries.length > 0 ||
       schoolDeadlines.length > 0 ||
       invitationReminders.length > 0 ||
@@ -2604,6 +2619,11 @@ async function composeBriefing(
               }),
             }
           : undefined,
+        listSection(
+          'attention',
+          'School care',
+          schoolCare.map(({ item }) => item),
+        ),
         listSection('upcoming', 'People and important dates', occasionItems()),
         schoolDeadlines.length
           ? {
@@ -2853,7 +2873,9 @@ async function composeBriefing(
         }
       }
       const refreshPickup = publishAttempt === 0 && schoolPickups.length > 0;
+      const refreshCare = publishAttempt === 0 && schoolCare.length > 0;
       if (refreshPickup) schoolPickups = await readSchoolPickups();
+      if (refreshCare) schoolCare = await readSchoolCare();
       if (householdSetupConflict) {
         const current = findHouseholdSetupConflict(await readHouseholdAgenda(), agent.timezone);
         if (!isDeepStrictEqual(current, householdSetupConflict)) {
@@ -2892,7 +2914,7 @@ async function composeBriefing(
         result.outcome = { kind: 'aborted' };
         return result;
       }
-      if (refreshPickup || outdoorCalendar || result.composedFallback) {
+      if (refreshPickup || refreshCare || outdoorCalendar || result.composedFallback) {
         // Authority can change while proposals are saved or between fenced publication attempts.
         sections = await buildSections(true);
         if (occurrenceExpired()) {
@@ -3052,6 +3074,7 @@ async function composeBriefing(
             ? { groundedBill: { bill: groundedBill, window: billWindow } }
             : {}),
           ...(schoolPickups.length ? { schoolPickups } : {}),
+          ...(schoolCare.length ? { schoolCare: schoolCare.map(({ source }) => source) } : {}),
           now,
           observationFence,
           ...(news ? { newsBriefing: news.fence } : {}),
@@ -3109,6 +3132,8 @@ async function composeBriefing(
       if (publication.inactiveGroundedBill) groundedBill = null;
       const inactiveSchoolChildren = new Set(publication.inactiveSchoolChildIds);
       schoolPickups = schoolPickups.filter(({ childId }) => !inactiveSchoolChildren.has(childId));
+      const inactiveSchoolCare = new Set(publication.inactiveSchoolCareChildIds);
+      schoolCare = schoolCare.filter(({ source }) => !inactiveSchoolCare.has(source.plan.childId));
       const inactiveDeliveries = new Set(publication.inactiveDeliveryKeys);
       if (opts.shipmentAudit && inactiveDeliveries.size)
         await opts

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { createHouseholdCalendarConsentService } from '@assistant/application/household-calendar-consent';
 import { createSchoolRhythmService } from '@assistant/application/school-rhythm';
 import {
   type CareCoverageGrants,
@@ -19,6 +20,7 @@ import {
   canConfirmHouseholdRole,
   canShowHouseholdCalendarDetails,
   isContactIdentityRevision,
+  ownerLocalDay,
 } from '@assistant/persistence';
 import {
   fetchHouseholdCalendarRoster,
@@ -38,7 +40,12 @@ const revision = (value: unknown) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const calendarId = (id: string) => `google:${id}`;
 
-export function savedSchoolCareSources(deps: AgentDeps):
+export function savedSchoolCareSources(
+  deps: AgentDeps,
+  caregiverConsent?: (
+    ownerId: string,
+  ) => Promise<ReturnType<typeof createHouseholdCalendarConsentService> | null>,
+):
   | (OwnerCareSources & {
       readDismissals: WeeklySchoolReader;
       readMorningDismissals: BriefingSchoolPickupReader;
@@ -156,7 +163,12 @@ export function savedSchoolCareSources(deps: AgentDeps):
 
   return {
     async readGrants({ ownerId }) {
-      const base = await connections.get(ownerId);
+      const [base, caregiver] = await Promise.all([
+        connections.get(ownerId),
+        caregiverConsent?.(ownerId)
+          .then((service) => service?.confirmedCareSource())
+          .catch(() => null),
+      ]);
       if (base?.ownerId !== ownerId || base.connection?.status !== 'connected') return null;
       const schools = base.household?.choices.filter(({ purpose }) => purpose === 'school') ?? [];
       const sources: CareCoverageGrants['sources'] = Object.fromEntries(
@@ -165,6 +177,9 @@ export function savedSchoolCareSources(deps: AgentDeps):
       return {
         revision: revision([base.connection.id, base.household?.revision, sources]),
         sources,
+        ...(caregiver && {
+          caregiver: caregiver.fence,
+        }),
       };
     },
     readDismissals: dismissalEvidence,
@@ -187,7 +202,7 @@ export function savedSchoolCareSources(deps: AgentDeps):
           })),
       );
     },
-    async readPlan({ ownerId, weekStart, timeZone, now }) {
+    async readPlan({ ownerId, weekStart, timeZone, now, schoolDayAt }) {
       const context = await schoolContext(ownerId);
       if (!context) return null;
       const { childRoles, ownerContacts, service } = context;
@@ -199,6 +214,22 @@ export function savedSchoolCareSources(deps: AgentDeps):
           const person = ownerContacts.get(contactId);
           if (!person) return null;
           const record = await repository.read(ownerId, contactId);
+          const weekly = await carePlans.read(ownerId, contactId, weekStart);
+          // Morning only uses the explicit extended-care choice for this school day.
+          const focus =
+            schoolDayAt && record?.settings
+              ? ownerLocalDay(record.settings.timeZone, schoolDayAt)
+              : undefined;
+          if (
+            schoolDayAt &&
+            !weekly?.days?.some(
+              (day) =>
+                day.date === focus &&
+                day.kind === 'confirmed' &&
+                (day.ownerOutOfOffice || day.caregiver),
+            )
+          )
+            return null;
           const child: CareWeekPlan['children'][number] = {
             id: contactId,
             label: person.name,
@@ -236,12 +267,14 @@ export function savedSchoolCareSources(deps: AgentDeps):
             const end = careLocalInstant(date, settings.careEnd, settings.timeZone);
             if (start && end) careDays[date] = { start, end };
           }
-          const weekly = await carePlans.read(ownerId, contactId, weekStart);
           const ownerCarePlan =
             weekly?.days &&
             weekly.schoolRevision === care.revision &&
             Date.parse(weekly.expiresAt) > +now
-              ? weekly
+              ? {
+                  ...weekly,
+                  days: focus ? weekly.days.filter(({ date }) => date === focus) : weekly.days,
+                }
               : undefined;
           return {
             child: {
@@ -268,6 +301,30 @@ export function savedSchoolCareSources(deps: AgentDeps):
     // A household role or an empty calendar is never explicit care.
     async readAvailability() {
       return null;
+    },
+    async readPlannedCaregiver(request, expected, window) {
+      const service = await caregiverConsent?.(request.ownerId);
+      const source = await service?.confirmedCareSource();
+      if (
+        !source ||
+        source.fence.revision !== expected.revision ||
+        source.fence.sourceId !== expected.sourceId
+      )
+        return null;
+      const care = await service?.readConfirmedCare(source.reference, {
+        timeMin: window.start,
+        timeMax: window.end,
+      });
+      return care
+        ? {
+            kind: 'caregiver',
+            window,
+            intervals: care.intervals,
+            complete: true,
+            observedAt: request.now,
+            expiresAt: new Date(Math.min(+request.now + 60_000, Date.parse(care.fence.expiresAt))),
+          }
+        : null;
     },
   };
 }
