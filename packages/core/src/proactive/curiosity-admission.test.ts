@@ -230,10 +230,17 @@ for (const backend of ['postgres', 'firestore'] as const) {
         expect(rows).toHaveLength(1);
         expect(rows[0]).toMatchObject({ adapter: 'push', status: 'pending', attempts: 0 });
         expect(JSON.stringify(rows[0])).not.toContain(deviceToken);
+        if (admitted.status !== 'posted') throw new Error('Curiosity notice was not committed');
         expect(rows[0]?.payload).toMatchObject({
           title: backend === 'postgres' ? 'Curiosity fixture' : 'Owner',
           body: input.question,
           category: 'ASSISTANT_UPDATE',
+          data: {
+            agentId,
+            conversationId: admitted.conversationId,
+            messageId: admitted.messageId,
+            messageKind: 'graph-curiosity',
+          },
         });
 
         // Simulate a process restart: a new adapter instance sees the committed

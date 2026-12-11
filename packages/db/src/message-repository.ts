@@ -6,7 +6,7 @@ import {
   recallSurfaceRefs,
   WeeklyCarePlanChanged,
 } from '@assistant/persistence';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { postgresApplicationConfirmationNoticeIsCurrent } from './application-confirmation-notice-fence.js';
 import type { Db } from './client.js';
 import { lockPostgresPrivacyObservationFence } from './privacy-erasure-repository.js';
@@ -19,9 +19,28 @@ import {
 } from './schema.js';
 import { postgresWeeklyCareCurrent } from './weekly-care-plans.js';
 
-export function createPostgresMessageRepository(db: Db): MessageRepository {
+export function createPostgresMessageRepository(db: Db, publicationTime?: Date): MessageRepository {
   return {
     kind: 'message-repository',
+    async readVisibleNoticeId({ agentId, conversationId, channelMessageId, text }) {
+      const [row] = await db
+        .select({ id: messages.id })
+        .from(messages)
+        .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+        .where(
+          and(
+            eq(conversations.id, conversationId),
+            eq(conversations.agentId, agentId),
+            eq(conversations.channel, 'chat'),
+            eq(messages.channelMessageId, channelMessageId),
+            eq(messages.role, 'assistant'),
+            eq(messages.origin, 'assistant'),
+            eq(messages.text, text),
+            isNull(messages.hiddenAt),
+          ),
+        );
+      return row?.id ?? null;
+    },
     append: async (input: AppendMessageInput) =>
       db.transaction(async (tx) => {
         const fence = input.notificationOutboxFence;
@@ -127,6 +146,9 @@ export function createPostgresMessageRepository(db: Db): MessageRepository {
           weeklyCareFences: _weeklyCareFences,
           ...messageInput
         } = input;
+        const values = publicationTime
+          ? { ...messageInput, createdAt: publicationTime }
+          : messageInput;
         const refs = input.role === 'assistant' ? recallSurfaceRefs(input.parts) : [];
         let ownerAgentId: string | undefined;
         if (refs.length > 0) {
@@ -204,13 +226,13 @@ export function createPostgresMessageRepository(db: Db): MessageRepository {
         const [row] = input.channelMessageId
           ? await tx
               .insert(messages)
-              .values(messageInput)
+              .values(values)
               .onConflictDoNothing({
                 target: messages.channelMessageId,
                 where: sql`${messages.channelMessageId} IS NOT NULL`,
               })
               .returning()
-          : await tx.insert(messages).values(messageInput).returning();
+          : await tx.insert(messages).values(values).returning();
         if (row && input.role === 'assistant') {
           if (refs.length > 0) {
             if (!ownerAgentId)

@@ -166,6 +166,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const snooze = { decision: 'snooze', expectedVersion: 0 } as const;
         const lostResponse = {
           getEmailObligation: email.getEmailObligation.bind(email),
+          resolvePulseMailObligation: email.resolvePulseMailObligation.bind(email),
           async decideEmailObligation(
             input: Parameters<EmailSyncRepository['decideEmailObligation']>[0],
           ) {

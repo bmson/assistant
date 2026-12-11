@@ -2,6 +2,7 @@ import type {
   EmailObligationDecision,
   EmailObligationRecord,
   EmailSyncRepository,
+  PulseMailNotificationDecision,
   PulseMailResolutionTarget,
 } from '@assistant/persistence';
 
@@ -38,6 +39,9 @@ export function resolveOwnerPulseMailObligation(
   repository: EmailSyncRepository,
   input: PulseMailResolutionTarget,
   now = new Date(),
+  decision: PulseMailNotificationDecision = 'resolve',
 ) {
-  return repository.resolvePulseMailObligation(input, now);
+  return decision === 'resolve'
+    ? repository.resolvePulseMailObligation(input, now)
+    : repository.resolvePulseMailObligation(input, now, decision);
 }

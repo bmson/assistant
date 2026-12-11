@@ -195,7 +195,9 @@ export async function admitPostgresCuriosityQuestion(
         data: {
           route: 'chat',
           agentId: owner.id,
-          ...(UUID.test(conversationId) ? { conversationId } : {}),
+          ...(UUID.test(conversationId)
+            ? { conversationId, messageId: id, messageKind: 'graph-curiosity' }
+            : {}),
           ...(input.taskId && UUID.test(input.taskId) ? { taskId: input.taskId } : {}),
         },
       };
@@ -273,7 +275,10 @@ export async function admitPostgresCuriosityQuestion(
       origin: 'assistant',
       channelMessageId: `curiosity:${input.agentId}:${input.key}`,
       text: input.question,
-      parts: [{ type: 'text', text: input.question }],
+      parts: [
+        { type: 'text', text: input.question },
+        { type: 'data-curiosity-notice', data: { id } },
+      ],
       createdAt: input.now,
     });
     await tx

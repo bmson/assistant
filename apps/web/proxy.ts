@@ -222,8 +222,10 @@ export function proxy(request: NextRequest) {
     /^\/api\/mobile\/v1\/skills\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const personOccasionsPath =
     /^\/api\/mobile\/v1\/memory\/people\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/occasions$/i;
-  const contactBirthdayPath =
-    /^\/api\/mobile\/v1\/memory\/people\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/contact-birthday$/i;
+  const contactRelationshipPath =
+    /^\/api\/mobile\/v1\/memory\/people\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/contact-relationship$/i;
+  const contactDatePath =
+    /^\/api\/mobile\/v1\/memory\/people\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/contact-(?:birthday|anniversary)$/i;
   const contactFieldPath =
     /^\/api\/mobile\/v1\/memory\/people\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/contact-(?:phone|email)$/i;
   const memoryPersonPath =
@@ -343,9 +345,11 @@ export function proxy(request: NextRequest) {
     ((path === '/api/chat' || path === '/api/mobile/v1/chat') && request.method === 'POST') ||
     (path === '/api/chat/cancel' && request.method === 'POST') ||
     (path === '/api/mobile/v1/chat/cancel' && request.method === 'POST') ||
-    (['/api/mobile/v1/chat/delivery-notice', '/api/mobile/v1/chat/commitment-card'].includes(
-      path,
-    ) &&
+    ([
+      '/api/mobile/v1/chat/delivery-notice',
+      '/api/mobile/v1/chat/commitment-card',
+      '/api/mobile/v1/chat/security-card',
+    ].includes(path) &&
       ['GET', 'POST'].includes(request.method)) ||
     (path === '/api/mobile/v1/chat/forms' && request.method === 'POST') ||
     ((path === '/api/chat/status' || path === '/api/mobile/v1/chat/status') &&
@@ -355,6 +359,7 @@ export function proxy(request: NextRequest) {
     (path === '/api/mobile/v1/activity' && request.method === 'GET') ||
     (path === '/api/mobile/v1/activity' && request.method === 'POST') ||
     (path === '/api/mobile/v1/activity/foreground' && request.method === 'POST') ||
+    (path === '/api/mobile/v1/derived-health' && ['GET', 'POST', 'PUT'].includes(request.method)) ||
     (path === '/api/mobile/v1/proactive-health' && request.method === 'GET') ||
     (path === '/api/mobile/v1/location' && request.method === 'POST') ||
     (path === '/api/mobile/v1/calendars' &&
@@ -414,7 +419,8 @@ export function proxy(request: NextRequest) {
     ) &&
       ['GET', 'PATCH', 'DELETE'].includes(request.method)) ||
     (memoryOccasionPath.test(path) && ['POST', 'PATCH', 'DELETE'].includes(request.method)) ||
-    (contactBirthdayPath.test(path) && ['GET', 'POST'].includes(request.method)) ||
+    (contactRelationshipPath.test(path) && request.method === 'POST') ||
+    (contactDatePath.test(path) && ['GET', 'POST'].includes(request.method)) ||
     (personOccasionsPath.test(path) && request.method === 'POST') ||
     (path === '/api/card-image' && request.method === 'GET') ||
     (path === '/api/mobile/v1/cards' && request.method === 'GET') ||

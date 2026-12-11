@@ -82,6 +82,7 @@ export const pushModule = defineModule<ApnsClient>({
         return policy.evaluate(agent, {
           urgency: 'ambient',
           channel: watchdogOutageNudgeChannel(deliveryKey, agent.timezone, now),
+          watchdogDeliveryKey: deliveryKey,
           now,
         });
       },

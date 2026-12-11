@@ -7,7 +7,6 @@ import {
   createPostgresEmailSyncRepository,
   createPostgresOccasionToolReadRepository,
   createPostgresOwnerContextRepository,
-  createPostgresSettingsRepository,
   type Db,
   emailBookingOccurrences,
   emailIngest,
@@ -64,6 +63,7 @@ import {
   resolveBookingLocalDateTime,
   type SchoolDeadlineCandidate,
   type SecurityIncidentAttentionCandidate,
+  ShipmentPublicationRolledBack,
   schoolDeadlineDay,
   schoolDeadlinesDue,
 } from '@assistant/persistence';
@@ -100,6 +100,7 @@ import {
 import { isFlightLikeCalendarEvent } from '../proactive/flight-calendar.js';
 import { briefingLifeContext } from '../proactive/life-context.js';
 import { type ProactiveNotifier, pingOwner } from '../proactive/notify.js';
+import type { ShipmentAuditObserver } from '../proactive/weekly-shipment-audit.js';
 import {
   bookingDisclosure,
   bookingMailTitle,
@@ -139,13 +140,15 @@ import {
 } from './outdoor-event-weather.js';
 import { weatherResponseCards } from './response-cards.js';
 import { startOfZonedDay, zonedParts } from './schedule-time.js';
-import { type ShortNightBriefingSource, shouldOfferLighterDay } from './short-night-briefing.js';
 import {
   createSuggestion,
   inactiveSuggestionSourceRefs,
   listOpenSuggestions,
 } from './suggestions.js';
-import { type WakeBriefAuthorization, wakeBriefDeferral } from './wake-brief-authorization.js';
+import {
+  readEarlyBriefingAuthority,
+  type WakeBriefAuthorization,
+} from './wake-brief-authorization.js';
 import { currentWeatherImpact, weatherImpactEligible } from './weather-impact.js';
 
 /**
@@ -1209,6 +1212,10 @@ async function briefingDeliveriesFromSql(db: Db, agentId: string, now: Date, tim
   return morning ? readPostgresDeliveryCandidates(db, agentId, now, morning) : [];
 }
 
+export function readPostgresShipmentAuditSource(db: Db, agentId: string, now: Date, date: string) {
+  return readPostgresDeliveryCandidates(db, agentId, now, deliveryDateWindow(date), false, true);
+}
+
 export function readPostgresEveningDeliveries(db: Db, agentId: string, now: Date, date: string) {
   return readPostgresDeliveryCandidates(db, agentId, now, deliveryDateWindow(date), true);
 }
@@ -1219,6 +1226,7 @@ async function readPostgresDeliveryCandidates(
   now: Date,
   window: ReturnType<typeof deliveryDateWindow>,
   evening = false,
+  audit = false,
 ) {
   const query = db
     .select({
@@ -1242,7 +1250,7 @@ async function readPostgresDeliveryCandidates(
         eq(emailIngest.admittedSourceKind, 'message'),
         eq(sql`${messages.id}::text`, emailIngest.admittedSourceId),
         eq(messages.channelMessageId, emailIngest.channelMessageId),
-        evening ? isNull(messages.hiddenAt) : undefined,
+        evening || audit ? isNull(messages.hiddenAt) : undefined,
       ),
     )
     .leftJoin(conversations, eq(conversations.id, messages.conversationId))
@@ -1263,7 +1271,12 @@ async function readPostgresDeliveryCandidates(
         lt(signals.at, window.to.toISOString()),
       ),
     );
-  const rows = await (evening ? query.limit(EVENING_DELIVERY_SCAN_LIMIT + 1) : query);
+  const rows = await (audit
+    ? query.limit(31)
+    : evening
+      ? query.limit(EVENING_DELIVERY_SCAN_LIMIT + 1)
+      : query);
+  if (audit && rows.length > 30) return [];
   if (evening && rows.length > EVENING_DELIVERY_SCAN_LIMIT) return [];
   return rows
     .map(({ signal, source, messageText, messageOwner, observerBody }) => {
@@ -1305,6 +1318,7 @@ type BriefingPersistence = Pick<
 function briefingOccurrence(
   trigger: unknown,
   timeZone: string,
+  now: Date,
 ): { date: string; due?: Date } | undefined {
   const event = trigger as {
     source?: unknown;
@@ -1315,6 +1329,7 @@ function briefingOccurrence(
       scheduleId?: unknown;
       occurrenceId?: unknown;
       wakeDispatchedAt?: unknown;
+      ordinaryDueAt?: unknown;
     };
   } | null;
   const payload = event?.payload;
@@ -1333,14 +1348,15 @@ function briefingOccurrence(
   const wake = /^wake:(\d{4}-\d{2}-\d{2})$/.exec(occurrence);
   if (wake?.[1]) {
     const date = wake[1];
-    if (typeof payload.wakeDispatchedAt !== 'string') return { date };
-    const due = new Date(payload.wakeDispatchedAt);
+    const timestamp = payload.wakeDispatchedAt ?? payload.ordinaryDueAt;
+    if (typeof timestamp !== 'string') return { date };
+    const due = new Date(timestamp);
     if (
       Number.isFinite(due.getTime()) &&
-      due.toISOString() === payload.wakeDispatchedAt &&
+      due.toISOString() === timestamp &&
       zonedParts(timeZone, due).date === date
     )
-      return { date, due };
+      return { date, due: payload.wakeDispatchedAt ? due : new Date(Math.min(+now, +due)) };
     return { date };
   }
   const due = new Date(occurrence);
@@ -1371,7 +1387,6 @@ export async function runBriefing(
     calendarCancellationEnabled?: boolean;
     notifyOwner?: ProactiveNotifier;
     isWakeBriefAuthorized?: WakeBriefAuthorization;
-    shortNightSource?: ShortNightBriefingSource;
     heartbeat?: () => Promise<void>;
     persistence?: BriefingPersistence;
   },
@@ -1380,6 +1395,7 @@ export async function runBriefing(
     now?: Date;
     agentId?: string;
     trigger?: unknown;
+    shipmentAudit?: ShipmentAuditObserver;
     readNews?: () => Promise<NewsBriefingResult | null> | undefined;
     weatherImpact?: boolean;
   } = {},
@@ -1453,7 +1469,7 @@ async function composeBriefing(
       }
     }
 
-    const occurrence = briefingOccurrence(opts.trigger, agent.timezone);
+    const occurrence = briefingOccurrence(opts.trigger, agent.timezone, now);
     const intendedDate = occurrence?.date;
     const morningStack = intendedDate !== undefined && opts.taskId !== undefined;
     if (morningStack) result.morningStackCount = 0;
@@ -1496,10 +1512,16 @@ async function composeBriefing(
       return result;
     }
 
-    const checkWakeDeferral = () =>
-      wakeBriefDeferral(opts.trigger, agent.id, opts.now ?? new Date(), deps.isWakeBriefAuthorized);
-    const deferredUntil = await checkWakeDeferral();
-    if (deferredUntil) return { ...result, deferredUntil };
+    const readEarlyAuthority = () =>
+      readEarlyBriefingAuthority(
+        opts.trigger,
+        agent.id,
+        opts.now ?? new Date(),
+        deps.isWakeBriefAuthorized,
+      );
+    const initialEarly = await readEarlyAuthority();
+    if (initialEarly && !initialEarly.authority)
+      return { ...result, deferredUntil: initialEarly.dueAt };
 
     // Financial signals are separate private in-app items from the ordinary scheduled job.
     // Its transaction selects and rechecks current evidence without exposing it
@@ -2706,7 +2728,6 @@ async function composeBriefing(
           : undefined,
       ].filter((section): section is BriefingSection => section !== undefined);
     let sections = await buildSections();
-    let lighterDay: BriefingSection | undefined;
     const deliveryParts = () =>
       (morningStack ? [] : deliveries).map(({ momentKey, shipmentReference, deliveryDate }) => ({
         type: 'data-card',
@@ -2997,46 +3018,31 @@ async function composeBriefing(
         result.outcome = { kind: 'aborted' };
         return result;
       }
-      const deferredUntil = await checkWakeDeferral();
-      if (deferredUntil) {
+      const early = await readEarlyAuthority();
+      if (early && !early.authority) {
         await settleSecurity('unknown', claimedAtDraft);
-        return { ...result, deferredUntil };
+        return { ...result, deferredUntil: early.dueAt };
       }
-      if (lighterDay) sections = sections.filter((section) => section !== lighterDay);
-      if (intendedDate && opts.taskId && deps.shortNightSource) {
-        const optedIn = async () => {
-          if (portable) return (await portable.briefing.shortNightEnabled?.(agent.id)) === true;
-          const prefs = await createPostgresSettingsRepository(db).getNotificationPrefs(agent.id);
-          return prefs?.shortNightEnabled === true;
-        };
-        if (await shouldOfferLighterDay(deps.shortNightSource, agent, intendedDate, now, optedIn)) {
-          lighterDay = {
-            type: 'upcoming',
-            title: 'Plan your day',
-            items: [
-              {
-                title: 'Short night, lighter day?',
-                detail: 'Consider moving one flexible item to another day.',
-              },
-            ],
-          };
-          sections.push(lighterDay);
-        }
-      }
-      body = buildBody();
-      card = buildCard();
-      parts[0] = { type: 'data-card', data: card };
-      if (occurrenceExpired()) {
-        await settleSecurity('unknown');
-        result.outcome = { kind: 'aborted' };
-        return result;
-      }
+      const auditShipment = (verdict: Parameters<ShipmentAuditObserver>[0], at: Date) =>
+        deliveries.length
+          ? opts.shipmentAudit?.(verdict, deliveries, at).catch(() => undefined)
+          : undefined;
+      await auditShipment('eligible', new Date());
       let publication: OwnerNoticeDecisionFenceResult;
       try {
         publication = await postOwnerNoticeWithDecisionFence(noticeStore, {
           agentId: agent.id,
           text: body,
           ...(opts.taskId ? { taskId: opts.taskId, deduplicateBriefing: true } : {}),
+          ...(early?.authority
+            ? {
+                privateEarlyBriefing: {
+                  timeZone: agent.timezone,
+                  occurrenceId: early.occurrenceId,
+                  ...early.authority,
+                },
+              }
+            : {}),
           extraParts: [
             parts[0],
             ...selected,
@@ -3102,14 +3108,21 @@ async function composeBriefing(
           })),
         });
       } catch (error) {
+        if (error instanceof ShipmentPublicationRolledBack)
+          await auditShipment('rollback', new Date());
         await settleSecurity('unknown', claimedAtDraft);
         throw error;
       }
       if (publication.status === 'posted') {
+        if (!publication.replayed) await auditShipment('posted', new Date());
         conversationId = publication.conversationId;
         if (publication.householdHandoffPublished) result.suggested += 1;
         publicationReceipt = publication;
         break;
+      }
+      if (publication.inactiveEarlyBriefing && early) {
+        await settleSecurity('unknown', claimedAtDraft);
+        return { ...result, deferredUntil: early.dueAt };
       }
 
       if (publication.inactiveNewsBriefing) news = null;
@@ -3125,6 +3138,14 @@ async function composeBriefing(
       const inactiveSchoolChildren = new Set(publication.inactiveSchoolChildIds);
       schoolPickups = schoolPickups.filter(({ childId }) => !inactiveSchoolChildren.has(childId));
       const inactiveDeliveries = new Set(publication.inactiveDeliveryKeys);
+      if (opts.shipmentAudit && inactiveDeliveries.size)
+        await opts
+          .shipmentAudit(
+            'suppressed',
+            deliveries.filter(({ momentKey }) => inactiveDeliveries.has(momentKey)),
+            new Date(),
+          )
+          .catch(() => undefined);
       deliveries = deliveries.filter((delivery) => !inactiveDeliveries.has(delivery.momentKey));
       const inactiveInvitations = new Set(publication.inactiveInvitationReminderKeys);
       invitationReminders = invitationReminders.filter(

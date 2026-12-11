@@ -291,8 +291,19 @@ final class AppModel {
             notificationNavigationVersion += 1
             pendingNotificationDestination = nil
             notificationMessageFocus = nil
-            showMailResolutionReceipt = false
+            mailNotificationReceipt = nil
+            notificationSavedCard = nil
+            notificationActivity = nil
+            notificationCall = nil
         }
+    }
+    /// NavigationStack's path binding. SwiftUI writes the path back as the stack
+    /// settles, usually unchanged. Only a real change is the owner's navigation;
+    /// treating the echo as one dropped the detail a notification had just
+    /// installed, so a call check-in opened the plain Activity list.
+    func syncNavigationPath(_ path: [AssistantDestination]) {
+        guard path != navigationPath else { return }
+        navigationPath = path
     }
     var presentedRoute: AssistantRoute? {
         get {
@@ -498,7 +509,10 @@ final class AppModel {
     @ObservationIgnored private var suggestionAnswers: [String: SuggestionAnswer] = [:]
     @ObservationIgnored private var suggestionsBeingAnswered: Set<String> = []
     @ObservationIgnored private var pendingNotificationDestination: AssistantNotificationDestination?
-    var showMailResolutionReceipt = false
+    var mailNotificationReceipt: (title: String, message: String)?
+    private(set) var notificationSavedCard: SavedCardRecord?
+    private(set) var notificationActivity: ActivityStatusResponse?
+    private(set) var notificationCall: CallCheckinNotificationTarget?
     private(set) var notificationMessageFocus: NotificationMessageFocus?
     var commitmentNotificationFeedback: String?
     private(set) var notificationMessageOutsideWindowID: String?
@@ -888,6 +902,45 @@ final class AppModel {
     }
 #endif
 
+#if DEBUG
+    var canPreviewDerivedHealth: Bool {
+        client?.configuration.token.hasPrefix("asd1_") == true && bootstrap?.identity.id != nil
+    }
+
+    func readDerivedHealth() async throws -> DerivedHealthRead {
+        guard let client, let owner = bootstrap?.identity.id, canPreviewDerivedHealth else { throw APIError.unauthorized }
+        let version = connectionVersion
+        let result = try await client.readDerivedHealth()
+        guard connectionIsCurrent(client, version: version), bootstrap?.identity.id == owner, result.ownerId == owner else {
+            throw APIError.invalidResponse
+        }
+        return result
+    }
+
+    func changeDerivedHealth(_ command: DerivedHealthConsent) async throws -> (
+        receipt: DerivedHealthConsentReceipt?, readback: DerivedHealthRead
+    ) {
+        guard let client, bootstrap?.identity.id == command.ownerId, canPreviewDerivedHealth else { throw APIError.unauthorized }
+        let version = connectionVersion
+        // The response can be lost after commit. Verify with a fresh read and
+        // let the screen correlate the exact operation rather than retrying.
+        let receipt = try? await client.changeDerivedHealth(command)
+        guard connectionIsCurrent(client, version: version), bootstrap?.identity.id == command.ownerId else {
+            throw APIError.invalidResponse
+        }
+        return (receipt, try await readDerivedHealth())
+    }
+
+    func uploadDerivedHealth(_ command: DerivedHealthUpload) async throws {
+        guard let client, bootstrap?.identity.id == command.ownerId, canPreviewDerivedHealth else { throw APIError.unauthorized }
+        let version = connectionVersion
+        try await client.uploadDerivedHealth(command)
+        guard connectionIsCurrent(client, version: version), bootstrap?.identity.id == command.ownerId else {
+            throw APIError.invalidResponse
+        }
+    }
+#endif
+
     private func connectionIsCurrent(_ client: APIClient, version: Int) -> Bool {
         !Task.isCancelled && connectionIdentityIsCurrent(client, version: version)
     }
@@ -965,6 +1018,9 @@ final class AppModel {
     }
 
     func present(_ route: AssistantRoute) {
+        notificationSavedCard = nil
+        notificationActivity = nil
+        notificationCall = nil
         if route == .chat {
             returnToChat()
         } else {
@@ -973,6 +1029,9 @@ final class AppModel {
     }
 
     func returnToChat() {
+        notificationSavedCard = nil
+        notificationActivity = nil
+        notificationCall = nil
         presentedRoute = nil
     }
 
@@ -1010,6 +1069,51 @@ final class AppModel {
                 continue
             }
             if destination.messageID != nil { notificationMessageFocus = nil }
+            // Route changes clear the previous notification detail. Install the new target afterward.
+            if let target = destination.callCheckin {
+                presentedRoute = .activity
+                notificationCall = target
+                continue
+            }
+            if let taskID = destination.activityTaskID {
+                let connection = connectionVersion
+                do {
+                    let status = try await client.activityStatus(id: taskID)
+                    guard version == notificationNavigationVersion,
+                          connectionIsCurrent(client, version: connection),
+                          self.bootstrap?.identity.id == bootstrap.identity.id else { continue }
+                    guard status.id.lowercased() == taskID else { throw APIError.invalidResponse }
+                    presentedRoute = .activity
+                    notificationActivity = status
+                    clearRecoveredError(from: .notification)
+                } catch {
+                    guard version == notificationNavigationVersion,
+                          connectionIsCurrent(client, version: connection),
+                          !isRequestCancellation(error) else { continue }
+                    errorMessage = "This notification’s task is no longer available."
+                    errorSource = .notification
+                }
+                continue
+            }
+            if let cardID = destination.savedCardID {
+                let connection = connectionVersion
+                func isCurrent() -> Bool {
+                    version == notificationNavigationVersion && connectionIsCurrent(client, version: connection)
+                        && self.bootstrap?.identity.id == bootstrap.identity.id
+                }
+                do {
+                    let card = try await client.savedNotificationCard(id: cardID)
+                    guard isCurrent() else { continue }
+                    presentedRoute = .cards
+                    notificationSavedCard = card
+                    clearRecoveredError(from: .notification)
+                } catch {
+                    guard isCurrent(), !isRequestCancellation(error) else { continue }
+                    errorMessage = "This notification’s card is no longer available."
+                    errorSource = .notification
+                }
+                continue
+            }
             guard destination.route == .chat else {
                 present(destination.route)
                 continue
@@ -1017,20 +1121,24 @@ final class AppModel {
             // Route-only notifications from older servers belong to the main
             // conversation, not whichever side chat happened to be selected.
             let target = destination.conversationID ?? bootstrap.conversation.conversation.id
-            var recordedMailResolution = false
+            var savedMailReceipt: (title: String, message: String)?
             do {
                 if let expectedVersion = destination.mailResolutionVersion,
                    let agentID = destination.agentID, let messageID = destination.messageID {
-                    try await client.resolvePulseMailObligation(
+                    let wakeAt = try await client.decidePulseMailObligation(
                         agentID: agentID,
                         conversationID: target,
                         messageID: messageID,
-                        expectedVersion: expectedVersion
+                        expectedVersion: expectedVersion, snooze: destination.snoozeMail
                     )
                     guard version == notificationNavigationVersion,
                           self.client?.configuration == client.configuration,
                           self.bootstrap?.identity.id == bootstrap.identity.id else { continue }
-                    recordedMailResolution = true
+                    if let wakeAt, let date = ISO8601DateFormatter.assistant.date(from: wakeAt) {
+                        savedMailReceipt = ("Obligation snoozed", "Snoozed until \(date.formatted(date: .abbreviated, time: .shortened)).")
+                    } else {
+                        savedMailReceipt = ("Resolution recorded", "The resolution for this notification was recorded.")
+                    }
                 }
                 let conversation = try await client.conversation(
                     id: target,
@@ -1065,7 +1173,7 @@ final class AppModel {
                 dismissHiddenMessageUndo()
                 setActiveConversation(conversation)
                 returnToChat()
-                if recordedMailResolution { showMailResolutionReceipt = true }
+                if let savedMailReceipt { mailNotificationReceipt = savedMailReceipt }
                 if let notificationMessage {
                     clearRecoveredError(from: .notification)
                     if conversation.notificationMessageOutsideWindow == true {
@@ -1088,14 +1196,16 @@ final class AppModel {
                 // A failed card-targeted read keeps the current view. It must
                 // not present an unrelated card as the result of the tap.
                 if destination.messageID != nil {
-                    if destination.mailResolutionVersion != nil && !recordedMailResolution {
-                        errorMessage = "Couldn’t confirm that the mail obligation was resolved."
+                    if destination.mailResolutionVersion != nil && savedMailReceipt == nil {
+                        errorMessage = destination.snoozeMail
+                            ? "Couldn’t confirm that the mail obligation was snoozed."
+                            : "Couldn’t confirm that the mail obligation was resolved."
                     } else if case APIError.server(status: 404, message: _) = error, destination.commitmentOccurrence != nil {
                         errorMessage = "This commitment reminder is no longer available."
                     } else if case APIError.server(status: 404, message: _) = error, destination.shipmentCardID != nil {
                         errorMessage = "This notification’s card is no longer available."
                     } else {
-                        if recordedMailResolution { showMailResolutionReceipt = true }
+                        if let savedMailReceipt { mailNotificationReceipt = savedMailReceipt }
                         errorMessage = "Couldn’t open that notification’s card."
                     }
                     errorSource = .notification
@@ -1193,7 +1303,11 @@ final class AppModel {
                           let id = data["id"]?.string else { return false }
                     return id.hasPrefix("reminder-fired:") && data["title"]?.string?.isEmpty == false
                 }
-        case .topicWatch:
+        case .answerReady:
+            return view.notificationMessageId == message.id && message.role == .assistant && !message.parts.isEmpty
+        case .forwardedMail:
+            return view.notificationMessageId == message.id && message.role == .user && !message.textBubbles.isEmpty
+        case .topicWatch, .missionReport, .applicationNotice, .graphCuriosity:
             return view.notificationMessageId == message.id && message.role == .assistant &&
                 !message.textBubbles.isEmpty
         case .pulseReview:
@@ -3330,6 +3444,19 @@ final class AppModel {
         return state
     }
 
+    func savedSecurityCard(messageId: String, cardId: String, apply: Bool) async throws -> SavedSecurityCardState? {
+        guard let client, let conversationId, let owner = bootstrap?.identity.id,
+              messages.contains(where: { $0.id == messageId && $0.isDurableLogRow }) else {
+            throw CancellationError()
+        }
+        let version = connectionVersion
+        let state = try await client.savedSecurityCard(conversationId: conversationId,
+            messageId: messageId, cardId: cardId, apply: apply)
+        guard connectionIsCurrent(client, version: version), self.conversationId == conversationId,
+              bootstrap?.identity.id == owner else { throw CancellationError() }
+        return state
+    }
+
     func savedCommitmentCard(messageId: String, cardId: String,
                              action: CommitmentReminderDecision.Action?) async throws -> SavedCommitmentCardState? {
         guard let client, let conversationId, let owner = bootstrap?.identity.id,
@@ -4852,6 +4979,48 @@ final class AppModel {
         }
         catch where isRequestCancellation(error) { return }
         catch { if connectionIsCurrent(client, version: version) { reportError(error) } }
+    }
+
+
+    func contactImportPerson(id: String, connection: Int) async throws -> PersonProfileContact {
+        guard let client, activityConnectionVersion == connection else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        let response = try await client.personProfile(id: id)
+        guard connectionIsCurrent(client, version: version), response.contact.id == id,
+              response.contact.identityRevision != nil else { throw APIError.invalidResponse }
+        return response.contact
+    }
+
+    func importContactAnniversary(
+        _ submission: ContactAnniversarySubmission, connection: Int, checking: Bool
+    ) async throws -> ContactPeopleImportResult {
+        guard let client, activityConnectionVersion == connection else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        var result = try await client.importContactAnniversary(submission, checking: checking)
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        if !checking, result.outcome == "saved", result.verifies(submission) {
+            result = try await client.importContactAnniversary(submission, checking: true)
+        }
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        if result.verifies(submission) { await loadPersonProfile(id: submission.destinationId) }
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        return result
+    }
+
+    func importContactRelationship(
+        _ submission: ContactRelationshipSubmission, connection: Int
+    ) async throws -> ContactPeopleImportResult {
+        guard let client, activityConnectionVersion == connection else { throw APIError.invalidResponse }
+        let version = connectionVersion
+        let result = try await client.importContactRelationship(submission)
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        if result.verifies(submission) {
+            await loadPersonCard(id: submission.destinationId)
+            guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+            await loadPersonCard(id: submission.peerId)
+        }
+        guard connectionIsCurrent(client, version: version) else { throw APIError.invalidResponse }
+        return result
     }
 
     func importContactBirthday(

@@ -2192,3 +2192,67 @@ describe('WEB14 generated card compatibility and privacy', () => {
     ).toBe(false);
   });
 });
+
+describe('saved generated card clocks', () => {
+  function render(timeZone: string) {
+    const facts = [
+      { id: 'from', label: 'From', value: 'Starting station' },
+      { id: 'to', label: 'To', value: 'Ending station' },
+      { id: 'before', label: 'Before midnight', value: '2026-11-26T07:45:00Z' },
+      { id: 'after', label: 'After midnight', value: '2026-11-26T08:15:00Z' },
+      { id: 'first', label: 'First 1:30', value: '2026-11-01T08:30:00Z' },
+      { id: 'second', label: 'Second 1:30', value: '2026-11-01T01:30-0800' },
+      { id: 'date', label: 'Literal date', value: '2026-11-26' },
+      { id: 'local', label: 'Unknown clock', value: '2026-11-26T07:45:00' },
+      { id: 'invalid', label: 'Invalid offset', value: '2026-11-26T07:45:00+25:00' },
+      { id: 'private', label: 'Private time', value: '2026-11-27T07:45:00Z', sensitive: true },
+    ];
+    const card = {
+      kind: 'generated-card',
+      id: 'saved-generated-clocks',
+      updatedAt: '2026-11-26T07:45:00Z',
+      spec: {
+        version: 1,
+        title: 'Fictional timetable',
+        facts,
+        blocks: [
+          {
+            type: 'journey',
+            mode: 'train',
+            fromFact: 'from',
+            toFact: 'to',
+            departFact: 'before',
+            arriveFact: 'after',
+          },
+          { type: 'countdown', dateFact: 'second' },
+          { type: 'timeline', factIds: ['first', 'second', 'date', 'local', 'invalid', 'private'] },
+        ],
+      },
+    };
+    expect(rendersAllCards([card])).toBe(true);
+    return renderToStaticMarkup(<ResponseCards cards={[card]} timeZone={timeZone} />);
+  }
+
+  it('uses the owner date and repeated-hour offset and preserves the exact stored instant', () => {
+    const html = render('America/Los_Angeles');
+    expect(html).toContain('Nov 25, 2026, 11:45 PM GMT-8');
+    expect(html).toContain('Updated Nov 25, 2026, 11:45 PM GMT-8');
+    expect(html).toContain('Nov 26, 2026, 12:15 AM GMT-8');
+    expect(html).toContain('Nov 1, 2026, 1:30 AM GMT-7');
+    expect(html.match(/Nov 1, 2026, 1:30 AM GMT-8/g)).toHaveLength(2);
+    expect(html).toContain('dateTime="2026-11-01T01:30-0800"');
+    expect(html).toContain('>2026-11-26<');
+    expect(html).toContain('>2026-11-26T07:45:00<');
+    expect(html).toContain('>2026-11-26T07:45:00+25:00<');
+    expect(html).not.toContain('2026-11-27T07:45:00Z');
+  });
+
+  it.each(['', 'Not/A_TimeZone'])('preserves source text when the owner zone is %s', (zone) => {
+    const html = render(zone);
+    expect(html).toContain('>2026-11-26T07:45:00Z<');
+    expect(html).toContain('>2026-11-01T01:30-0800<');
+    expect(html).not.toContain('<time');
+    expect(html).not.toContain('Updated');
+    expect(html).not.toContain('2026-11-27T07:45:00Z');
+  });
+});

@@ -9147,6 +9147,72 @@ extension APIClientRetryTests {
     }
 
     @MainActor
+    func testExactNotificationDetailsSurviveRoutingAndClearOnManualNavigation() async throws {
+        let model = try await notificationModel()
+        model.present(.settings)
+        let call = try XCTUnwrap(AssistantNotificationDestination(userInfo: [
+            "route": "activity", "agentId": notificationOwner, "callId": notificationPrimaryID,
+            "checkinId": "synthetic-checkin", "checkinRevision": "3",
+        ]))
+        let task = try XCTUnwrap(AssistantNotificationDestination(userInfo: [
+            "route": "activity", "agentId": notificationOwner, "activityTaskId": notificationSideID,
+        ]))
+        let card = try XCTUnwrap(AssistantNotificationDestination(userInfo: [
+            "route": "cards", "agentId": notificationOwner, "savedCardId": notificationOtherID,
+        ]))
+        let activity = ActivityStatusResponse(
+            id: notificationSideID, status: "needs_attention", progress: "Review the saved task",
+            spentUsd: "0", budgetUsdLimit: "1", updatedAt: "2026-10-03T00:00:00Z", archivedAt: nil,
+            hasPendingApproval: false, hasActiveAutonomy: false, stuckWaiting: false
+        )
+        let savedCard = SavedCardRecord(
+            id: notificationOtherID, revisionId: "saved-revision", status: "active",
+            spec: .object([:]), conversationId: nil, updatedAt: "2026-10-03T00:00:00Z"
+        )
+        StubURLProtocol.prime([
+            .success(status: 200, body: try JSONEncoder().encode(activity)),
+            .success(status: 200, body: try JSONEncoder().encode(SavedCardsResponse(cards: [savedCard]))),
+        ])
+
+        await model.openNotificationDestination(call)
+        XCTAssertEqual(model.presentedRoute, .activity)
+        XCTAssertEqual(model.notificationCall, CallCheckinNotificationTarget(
+            callID: notificationPrimaryID, checkinID: "synthetic-checkin", revision: 3
+        ))
+        XCTAssertTrue(StubURLProtocol.attempts.isEmpty)
+        // NavigationStack echoes its unchanged path back through the binding as it settles.
+        model.syncNavigationPath(model.navigationPath)
+        XCTAssertEqual(model.notificationCall?.callID, notificationPrimaryID)
+
+        await model.openNotificationDestination(task)
+        XCTAssertEqual(model.presentedRoute, .activity)
+        XCTAssertEqual(model.notificationActivity?.id, notificationSideID)
+        XCTAssertNil(model.notificationCall)
+        model.syncNavigationPath(model.navigationPath)
+        XCTAssertEqual(model.notificationActivity?.id, notificationSideID)
+
+        await model.openNotificationDestination(card)
+        XCTAssertEqual(model.presentedRoute, .cards)
+        XCTAssertEqual(model.notificationSavedCard?.id, notificationOtherID)
+        XCTAssertEqual(model.notificationSavedCard?.revisionId, savedCard.revisionId)
+        XCTAssertNil(model.notificationActivity)
+        model.syncNavigationPath(model.navigationPath)
+        XCTAssertEqual(model.notificationSavedCard?.id, notificationOtherID)
+        XCTAssertEqual(StubURLProtocol.urls.map(\.path), [
+            "/api/mobile/v1/activity/\(notificationSideID)", "/api/mobile/v1/cards",
+        ])
+        XCTAssertEqual(StubURLProtocol.urls.last?.query, "cardId=\(notificationOtherID)")
+
+        model.present(.cards)
+        XCTAssertEqual(model.presentedRoute, .cards)
+        XCTAssertNil(model.notificationSavedCard)
+        await model.openNotificationDestination(call)
+        model.navigationPath.removeLast()
+        XCTAssertNil(model.presentedRoute)
+        XCTAssertNil(model.notificationCall)
+    }
+
+    @MainActor
     func testLegacyChatNotificationReturnsToMainConversationFromASideChat() async throws {
         let model = try await notificationModel()
         StubURLProtocol.prime([.success(status: 200, body: try JSONEncoder().encode(notificationConversation(notificationSideID)))])

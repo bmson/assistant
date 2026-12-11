@@ -8,6 +8,7 @@ import {
   notificationDashboardMessageId,
   type Records,
   recallSurfaceRefs,
+  type SavedNoticeLookup,
   WeeklyCarePlanChanged,
 } from '@assistant/persistence';
 import {
@@ -53,6 +54,43 @@ export function messageRecord(
 export class FirestoreMessageRepository implements MessageRepository {
   readonly kind = 'message-repository' as const;
   constructor(readonly store: InstallationStore) {}
+
+  async readVisibleNoticeId({
+    agentId,
+    conversationId,
+    channelMessageId,
+    text,
+  }: SavedNoticeLookup) {
+    return this.store.db.runTransaction(
+      async (tx) => {
+        const [chat, receipt] = await tx.getAll(
+          this.store.doc('conversations', conversationId),
+          this.store.doc('messageChannelIds', channelMessageId),
+        );
+        const id: unknown = receipt?.get('messageId');
+        if (
+          chat?.get('id') !== conversationId ||
+          chat.get('agentId') !== agentId ||
+          chat.get('channel') !== 'chat' ||
+          receipt?.get('conversationId') !== conversationId ||
+          typeof id !== 'string' ||
+          !id
+        )
+          return null;
+        const row = await tx.get(this.store.doc('messages', id));
+        return row.get('id') === id &&
+          row.get('conversationId') === conversationId &&
+          row.get('channelMessageId') === channelMessageId &&
+          row.get('role') === 'assistant' &&
+          row.get('origin') === 'assistant' &&
+          row.get('hiddenAt') === null &&
+          row.get('text') === text
+          ? id
+          : null;
+      },
+      { readOnly: true },
+    );
+  }
 
   async append(input: AppendMessageInput): Promise<Records['messages'] | undefined> {
     const id = randomUUID();

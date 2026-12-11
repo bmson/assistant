@@ -122,6 +122,9 @@ it.skipIf(!directory).each(['postgres', 'firestore'])(
           if (unit.kind === 'commitment')
             expect(controls).toEqual(expect.arrayContaining(['Snooze 1 hour', 'Mark done']));
           expect(billEmail).toBe(unit.kind === 'bill-due');
+          expect(controls.includes('Open practice change email')).toBe(
+            unit.kind === 'practice-change',
+          );
           report.push({
             fixture: record.caseId,
             tick: record.tick,
