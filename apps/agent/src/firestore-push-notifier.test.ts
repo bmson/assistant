@@ -93,7 +93,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore push notifier',
     sent.length = 0;
     await notifyApprovalsByPush(deps, [{ taskId: 't', shortCode: 'A7', summary: 'Send the RSVP' }]);
     expect(sent.map((alert) => [alert.token, alert.body, alert.category])).toEqual([
-      [TOKEN_B, 'Needs your approval: Send the RSVP', 'ASSISTANT_ATTENTION'],
+      // E8: approval alerts carry their own review category (#1186).
+      [TOKEN_B, 'Needs your approval: Send the RSVP', 'ASSISTANT_APPROVAL_REVIEW'],
     ]);
   });
 
