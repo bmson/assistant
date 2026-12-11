@@ -65,6 +65,7 @@
     "db:migrate": "pnpm --filter @assistant/db migrate",
     "seed": "pnpm --filter @assistant/db seed",
     "auth:bot": "tsx scripts/auth-bot.ts",
+    "auth:owner-gmail": "tsx scripts/auth-owner-gmail.ts",
     "voice:ingest": "tsx scripts/ingest-voice.ts",
     "smoke:mobile": "tsx scripts/mobile-smoke.ts",
     "setup:wizard": "tsx scripts/wizard.ts",
