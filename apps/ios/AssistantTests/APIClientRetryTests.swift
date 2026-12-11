@@ -3241,7 +3241,8 @@ final class APIClientRetryTests: XCTestCase {
                 ))
                 context.draw(cgImage, in: CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
                 let offset = (cgImage.height / 2 * cgImage.width + Int(2 * image.scale)) * 4
-                let expected = scheme == .light ? [238, 245, 240] : [16, 23, 18]
+                // AssistantTheme.canvas / canvasDark from the Figma tokens.
+                let expected = scheme == .light ? [244, 245, 241] : [24, 31, 26]
                 for channel in 0..<3 {
                     XCTAssertEqual(Double(pixels[offset + channel]), Double(expected[channel]), accuracy: 2)
                 }
