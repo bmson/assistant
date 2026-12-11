@@ -68,9 +68,9 @@ final class AssistantAppDelegate: NSObject, UIApplicationDelegate {
 struct AssistantApp: App {
     @UIApplicationDelegateAdaptor(AssistantAppDelegate.self) private var appDelegate
     @State private var model: AppModel
-    // Dark by default: the owner expects the conversation stage day and
-    // night, and a silently followed system appearance read as a bug.
-    @AppStorage(AssistantAppearance.defaultsKey) private var appearance = AssistantAppearance.dark
+    // The approved Figma screen instances explicitly select Light mode.
+    // Keep an owner's saved appearance choice; new installs open in that source mode.
+    @AppStorage(AssistantAppearance.defaultsKey) private var appearance = AssistantAppearance.light
 
     init() {
         let model = AppModel(calendarBackgroundRefresh: AssistantAppDelegate.calendarRefresh)
@@ -92,6 +92,9 @@ struct AssistantApp: App {
             RootView()
                 .environment(model)
                 .preferredColorScheme(appearance.colorScheme)
+#if DEBUG
+                .modifier(AssistantNativePreviewConfiguration(serverURL: model.serverURL))
+#endif
         }
     }
 }

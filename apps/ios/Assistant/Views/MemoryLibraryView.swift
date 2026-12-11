@@ -13,6 +13,7 @@ struct MemoryLibraryScreen: View {
 
     @State private var query = MemoryLibraryQuery()
     @State private var search = ""
+    @FocusState private var searchFocused: Bool
     private var cachedResponse: MemoryLibraryResponse? { model.cachedMemoryLibrary(query) }
     private var response: MemoryLibraryResponse { cachedResponse ?? .empty }
     @State private var responseQuery = MemoryLibraryQuery()
@@ -40,6 +41,25 @@ struct MemoryLibraryScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 20)).frame(width: 24, height: 24)
+                        .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                        .accessibilityHidden(true)
+                    TextField(text: $search, prompt: Text("Search saved notes").foregroundColor(AssistantTheme.inkMuted(for: colorScheme))) {
+                        Text("Search saved notes")
+                    }
+                        .assistantTextStyle(.body)
+                        .focused($searchFocused)
+                        .submitLabel(.search)
+                        .onSubmit { apply { $0.search = search } }
+                    if !search.isEmpty {
+                        Button { search = "" } label: { AssistantSearchClearGlyph() }
+                            .accessibilityLabel("Clear search")
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                }
+                .assistantSearchSurface(isFocused: searchFocused)
                 filters
                 if loadFailed {
                     AssistantLoadFailureState(
@@ -61,8 +81,11 @@ struct MemoryLibraryScreen: View {
                     )
                 } else {
                     resultSummary(isStale: loading || loadFailed)
-                    ForEach(response.rows) { row in
-                        factCard(row)
+                    AssistantGroupedSection(title: "Saved notes", padded: false) {
+                        ForEach(Array(response.rows.enumerated()), id: \.element.id) { index, row in
+                            if index > 0 { AssistantDivider() }
+                            factCard(row)
+                        }
                     }
                     pager
                 }
@@ -72,8 +95,6 @@ struct MemoryLibraryScreen: View {
         }
         .navigationTitle("Memory library")
         .assistantSubmenuChrome()
-        .searchable(text: $search, prompt: "Search saved memories")
-        .onSubmit(of: .search) { apply { $0.search = search } }
         .onChange(of: search) { _, value in
             // Clearing the native search field also clears the applied query;
             // otherwise it looked empty while the old search still filtered.
@@ -153,7 +174,7 @@ struct MemoryLibraryScreen: View {
     private func factCard(_ row: MemoryLibraryRow) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(row.content)
-                .font(.subheadline)
+                .assistantTextStyle(.body)
                 .fixedSize(horizontal: false, vertical: true)
             AssistantFlowLayout(spacing: 8) {
                 if !row.subjectLabel.isEmpty { memoryTag(row.subjectLabel) }
@@ -170,7 +191,7 @@ struct MemoryLibraryScreen: View {
             actions(row)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .assistantCard(in: colorScheme)
+        .padding(24)
     }
 
     @ViewBuilder

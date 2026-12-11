@@ -153,7 +153,7 @@ struct MessageBubble: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .body) private var messageFontSize = 14.0
+    @ScaledMetric(relativeTo: .body) private var messageFontSize = 16.0
     @Environment(\.conversationViewportWidth) private var conversationViewportWidth
     @ScaledMetric(relativeTo: .body) private var bubbleVerticalInset = AssistantTheme.ConversationSpacing.proseVerticalInset
     // Tool-result cards support the answer; they must not hide its caveats.
@@ -163,9 +163,8 @@ struct MessageBubble: View {
         // Parse composed cards once for this render pass. The resulting value
         // is shared by card/prose selection, rendering, and the sources footer;
         // each of those paths used to decode the same explicit payload again.
-        let responseCards = message.role == .assistant
-            ? message.bubbleResponseCards(formRendererAvailable: cardFormActions != nil)
-            : []
+        let resolution = message.bubbleResponseCardResolution(formRendererAvailable: cardFormActions != nil)
+        let responseCards = message.role == .assistant ? resolution.cards : []
         // The inner menus below cover the prose bubbles; this one catches every
         // other card the stream can draw — decisions, receipts, rich cards — so
         // a long press anywhere on a row offers the same thing. Attached only
@@ -174,9 +173,9 @@ struct MessageBubble: View {
         // bubble underneath the reply it is still writing.
         Group {
             if hide != nil {
-                card(responseCards: responseCards).contextMenu { cardMenu(copyLabel: "Copy message") }
+                card(responseCards: responseCards, hasUnavailableCard: resolution.hasUnavailableCard).contextMenu { cardMenu(copyLabel: "Copy message") }
             } else {
-                card(responseCards: responseCards)
+                card(responseCards: responseCards, hasUnavailableCard: resolution.hasUnavailableCard)
             }
         }
         .onScrollVisibilityChange(threshold: 0.5) { visible in
@@ -209,7 +208,7 @@ struct MessageBubble: View {
         }
     }
 
-    private func card(responseCards: [MessageResponseCard]) -> some View {
+    private func card(responseCards: [MessageResponseCard], hasUnavailableCard: Bool) -> some View {
         // Bubbles are full-width cards like every other surface in the
         // stream: a one-word message gets the same width as a paragraph
         // rather than shrink-wrapping its text.
@@ -226,15 +225,15 @@ struct MessageBubble: View {
                     originalText: message.retractedOriginalText,
                     retractionReason: message.retractionReason
                 )
-            } else if !message.text.isEmpty && !usesPrimaryCards(responseCards: responseCards) && !message.visibleTextBubbles.isEmpty {
+            } else if !message.text.isEmpty && !usesPrimaryCards(responseCards: responseCards, hasUnavailableCard: hasUnavailableCard) && !message.visibleTextBubbles.isEmpty {
                 messageText(responseCards: responseCards)
                 if message.role == .assistant, !message.recallSources.isEmpty {
                     recallNote
                 }
-                if let sendPhase { sendPhaseLabel(sendPhase) }
+                if message.role != .assistant, let sendPhase { sendPhaseDialog(sendPhase) }
             } else if isStreaming {
                 if let sendPhase {
-                    sendPhaseLabel(sendPhase)
+                    sendPhaseDialog(sendPhase)
                 } else {
                     HStack {
                         thinkingIndicator
@@ -242,12 +241,9 @@ struct MessageBubble: View {
                     }
                 }
             } else if let fallback = message.outputFallback(isStreaming: false, hasRenderableCards: !responseCards.isEmpty) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Label(fallback.title, systemImage: "exclamationmark.circle")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AssistantTheme.ink(for: colorScheme))
+                AssistantGroupedSection(title: fallback.title, systemImage: "exclamationmark.circle") {
                     Text(fallback.detail)
-                        .font(.subheadline)
+                        .assistantTextStyle(.body)
                         .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                         .fixedSize(horizontal: false, vertical: true)
                     if let openActivity {
@@ -255,8 +251,16 @@ struct MessageBubble: View {
                             .buttonStyle(AssistantActionButtonStyle(kind: .secondary, compact: true))
                     }
                 }
-                .assistantCard(in: colorScheme)
                 .accessibilityElement(children: .contain)
+            }
+
+            if message.role == .assistant, !isStreaming, hasUnavailableCard,
+               message.outputFallback(isStreaming: false, hasRenderableCards: !responseCards.isEmpty) == nil {
+                AssistantGroupedSection(title: "Some card content is unavailable", systemImage: "exclamationmark.circle") {
+                    Text("This reply also contains a card the app couldn’t display. Review Activity or open your assistant on the web.")
+                        .assistantTextStyle(.body)
+                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                }
             }
 
             ForEach(decisionParts.indices, id: \.self) { index in
@@ -280,22 +284,15 @@ struct MessageBubble: View {
                            let approvalId = part.approvalId,
                            !approvalId.isEmpty {
                             inlineDecisionRow(approvalId: approvalId, rememberLabel: part.rememberLabel, decide: decideApproval)
-                                .padding(.horizontal, 15)
-                                .padding(.bottom, 15)
+                                .padding(24)
+                                .overlay(alignment: .top) { AssistantDivider() }
                         }
                     }
                     .background(
-                        AssistantTheme.warningSurface(for: colorScheme),
+                        AssistantTheme.bubblePaper(for: colorScheme),
                         in: RoundedRectangle(cornerRadius: AssistantTheme.cardCornerRadius, style: .continuous)
                     )
-                    .overlay {
-                        RoundedRectangle(cornerRadius: AssistantTheme.cardCornerRadius, style: .continuous)
-                            .stroke(
-                                AssistantTheme.warning(for: colorScheme)
-                                    .opacity(colorSchemeContrast == .increased ? 0.58 : 0.3),
-                                lineWidth: colorSchemeContrast == .increased ? 1.2 : 1
-                            )
-                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 24))
                 } else {
                     settledDecisionReceipt(part)
                 }
@@ -413,11 +410,16 @@ struct MessageBubble: View {
     }
 
     private func sendPhaseLabel(_ phase: ChatSendDisplayPhase) -> some View {
-        Text(phase.label)
-            .font(.subheadline)
-            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+        AssistantStatusContent(message: phase.label, isWorking: true)
             .accessibilityAddTraits(.updatesFrequently)
-            .accessibilityLabel(phase.label)
+    }
+
+    private func sendPhaseDialog(_ phase: ChatSendDisplayPhase) -> some View {
+        AssistantGroupedSection(padded: false) {
+            sendPhaseLabel(phase)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 24)
+        }
     }
 
     /// One menu for every card in the log: take a copy of what it says, or take
@@ -469,15 +471,13 @@ struct MessageBubble: View {
     private func messageText(responseCards: [MessageResponseCard]) -> some View {
         if message.role == .assistant {
             let bubbles = message.visibleTextBubbles
-            let hasSupporting = !bubbles.isEmpty && message.hasSupportingResultCards
             // A reply split by [break] cues stacks as separate sheets, the way
             // separate texts from a person stack — one paper bubble per text
             // part, copy still takes the whole reply.
             ForEach(Array(bubbles.enumerated()), id: \.offset) { index, bubble in
                 assistantBubble(
                     bubble,
-                    showsSources: hasSupporting && index == bubbles.count - 1,
-                    responseCards: responseCards
+                    phase: index == bubbles.count - 1 ? sendPhase : nil
                 )
             }
         } else {
@@ -492,28 +492,16 @@ struct MessageBubble: View {
                 .padding(.horizontal, resolvedBubbleHorizontalInset)
                 .padding(.vertical, resolvedBubbleVerticalInset)
                 .frame(
-                    maxWidth: dynamicTypeSize.isAccessibilitySize
-                        ? .infinity
-                        : min((conversationViewportWidth ?? 390) * 0.88, 420),
+                    maxWidth: .infinity,
                     alignment: .leading
                 )
                 .background(
-                    AssistantTheme.stageWell(for: colorScheme),
+                    AssistantTheme.stageDepth,
                     in: RoundedRectangle(
                         cornerRadius: AssistantTheme.conversationCornerRadius,
                         style: .continuous
                     )
                 )
-                .overlay {
-                    RoundedRectangle(
-                        cornerRadius: AssistantTheme.conversationCornerRadius,
-                        style: .continuous
-                    )
-                        .strokeBorder(
-                            .white.opacity(colorSchemeContrast == .increased ? 0.48 : 0.22),
-                            lineWidth: colorSchemeContrast == .increased ? 1.1 : 0.8
-                        )
-                }
                 .contextMenu { cardMenu(copyLabel: "Copy message") }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("You: \(message.text)")
@@ -523,42 +511,36 @@ struct MessageBubble: View {
 
     @ViewBuilder
     private var thinkingIndicator: some View {
-        let dot = AssistantTheme.bubblePaperInk(for: colorScheme)
-        let content = HStack(spacing: 5) {
+        // Loading / Typing 310:2646: fixed dots; a two-second opacity-only loop.
+        let emphasis = [
+            [0.675, 0.956, 0.956, 0.675, 0.394, 0.394, 0.675, 0.956, 0.956, 0.675, 0.394, 0.394],
+            [0.394, 0.394, 0.675, 0.956, 0.956, 0.675, 0.394, 0.394, 0.675, 0.956, 0.956, 0.675],
+            [0.956, 0.675, 0.394, 0.394, 0.675, 0.956, 0.956, 0.675, 0.394, 0.394, 0.675, 0.956]
+        ]
+        Group {
             if reduceMotion {
-                ForEach(0..<3, id: \.self) { _ in
-                    Circle().fill(dot.opacity(0.46)).frame(width: 5, height: 5)
-                }
+                typingDots(emphasis: emphasis, phase: 0)
             } else {
-                PhaseAnimator([0, 1, 2]) { phase in
-                    HStack(spacing: 5) {
-                        ForEach(0..<3, id: \.self) { index in
-                            Circle()
-                                .fill(dot.opacity(index == phase ? 0.86 : 0.28))
-                                .frame(width: 5, height: 5)
-                                .offset(y: index == phase ? -1.5 : 0)
-                        }
-                    }
+                PhaseAnimator(Array(0..<12)) { phase in
+                    typingDots(emphasis: emphasis, phase: phase)
                 } animation: { _ in
-                    .easeInOut(duration: 0.42)
+                    .timingCurve(0.42, 0, 0.58, 1, duration: 2.0 / 12.0)
                 }
             }
         }
-        .frame(height: 18)
-        .padding(.horizontal, 18)
-        .padding(.vertical, 11)
-        .background(
-            AssistantTheme.bubblePaper(for: colorScheme),
-            in: Capsule()
-        )
-        .overlay {
-            Capsule().strokeBorder(.white.opacity(colorScheme == .dark ? 0.08 : 0.58), lineWidth: 0.7)
-        }
-        .shadow(color: AssistantTheme.stageDepth.opacity(0.1), radius: 8, y: 3)
+        .frame(width: 74, height: 44)
+        .background(AssistantTheme.bubblePaper(for: colorScheme), in: Capsule())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Assistant is thinking")
+    }
 
-        content
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Assistant is thinking")
+    private func typingDots(emphasis: [[Double]], phase: Int) -> some View {
+        HStack(spacing: 4) {
+            ForEach(0..<3, id: \.self) { index in
+                Circle().fill(AssistantTheme.accent(for: colorScheme).opacity(emphasis[index][phase]))
+                    .frame(width: 5, height: 5)
+            }
+        }
     }
 
     private var resolvedBubbleHorizontalInset: CGFloat {
@@ -570,14 +552,12 @@ struct MessageBubble: View {
     /// copy unit no matter how many bubbles it was split into.
     private func assistantBubble(
         _ text: String,
-        showsSources: Bool,
-        responseCards: [MessageResponseCard]
+        phase: ChatSendDisplayPhase? = nil
     ) -> some View {
         let shape = RoundedRectangle(
             cornerRadius: AssistantTheme.conversationCornerRadius,
             style: .continuous
         )
-        let borderWidth: CGFloat = colorSchemeContrast == .increased ? 1.05 : 0.7
 
         return VStack(alignment: .leading, spacing: 0) {
             AssistantMarkdownView(
@@ -593,31 +573,15 @@ struct MessageBubble: View {
             .padding(.vertical, resolvedBubbleVerticalInset)
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if showsSources {
-                AnswerSourcesFooter(cards: responseCards, onSend: retry, onRefresh: refreshCard)
+            if let phase {
+                AssistantDivider()
+                sendPhaseLabel(phase)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 12)
             }
         }
-            .clipShape(shape.inset(by: borderWidth))
-            .background(
-                AssistantTheme.bubblePaper(for: colorScheme),
-                in: shape
-            )
-            .overlay {
-                shape
-                .strokeBorder(
-                    .white.opacity(
-                        colorSchemeContrast == .increased
-                            ? (colorScheme == .dark ? 0.34 : 0.86)
-                            : (colorScheme == .dark ? 0.14 : 0.6)
-                    ),
-                    lineWidth: borderWidth
-                )
-            }
-            .shadow(
-                color: AssistantTheme.stageDepth.opacity(colorScheme == .dark ? 0.24 : 0.1),
-                radius: 11,
-                y: 5
-            )
+            .background(AssistantTheme.bubblePaper(for: colorScheme), in: shape)
+            .clipShape(shape)
             .contextMenu { cardMenu(copyLabel: "Copy reply") }
     }
 
@@ -771,62 +735,48 @@ struct MessageBubble: View {
         message.decisionParts
     }
 
-    private func usesPrimaryCards(responseCards: [MessageResponseCard]) -> Bool {
+    private func usesPrimaryCards(responseCards: [MessageResponseCard], hasUnavailableCard: Bool) -> Bool {
         // An answer card avoids a duplicate answer. Raw lookup results never
         // replace the explanation, and neither does a card read off the reply.
-        guard message.role == .assistant, !message.hasSupportingResultCards else { return false }
+        guard message.role == .assistant, !message.hasSupportingResultCards,
+              !hasUnavailableCard else { return false }
         if MessageResponseCard.allSitUnderProse(message.parts) { return false }
         return MessageResponseCard.replacesProse(responseCards + message.suggestionParts.compactMap(\.suggestionContext))
     }
 
     private func decisionCard(_ part: MessagePart) -> some View {
         let isApproval = part.type == "approval"
-        let headerLayout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: 11))
-        return VStack(alignment: .leading, spacing: 12) {
-            headerLayout {
-                Image(systemName: isApproval ? "checkmark.shield.fill" : "creditcard.trianglebadge.exclamationmark")
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(width: 38, height: 38)
-                    .background(AssistantTheme.warning(for: colorScheme).opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(isApproval ? "Approval needed" : "Budget decision")
-                        .font(.subheadline.weight(.semibold))
-                    Text(isApproval ? "Review before continuing." : "The assistant needs more room to continue.")
-                        .font(.caption)
-                        .foregroundStyle(AssistantTheme.warningInk(for: colorScheme).opacity(0.76))
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 4) }
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 8) {
+                Text(isApproval ? "Approval needed" : "Budget decision")
+                    .assistantTextStyle(.title)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: isApproval ? "hand.raised.fill" : "creditcard.trianglebadge.exclamationmark")
+                    .font(.system(size: 20, weight: .regular))
+                    .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                    .frame(width: 24, height: 24).accessibilityHidden(true)
+            }
+            .padding(24)
+            .overlay(alignment: .bottom) { AssistantDivider(strong: true) }
+            VStack(alignment: .leading, spacing: 12) {
+                Text(part.summary ?? "Review this action before the assistant continues.")
+                    .assistantTextStyle(.body)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let code = part.shortCode, !code.isEmpty {
-                    Text(code)
-                        .font(.caption.monospaced().weight(.bold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 7)
-                        .background(AssistantTheme.warning(for: colorScheme).opacity(0.12), in: Capsule())
+                    Text(code).assistantTextStyle(.caption).monospaced()
+                }
+                if !isApproval {
+                    Text(part.taskId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                         ? "Review decision" : "This request has no task reference. Its budget cannot be reviewed here.")
+                        .assistantTextStyle(.button)
+                        .foregroundStyle(AssistantTheme.accent(for: colorScheme))
                 }
             }
-
-            Text(part.summary ?? "Review this action before the assistant continues.")
-                .font(.subheadline.weight(.semibold))
-                .multilineTextAlignment(.leading)
-                .lineLimit(4)
-
-            HStack(spacing: 8) {
-                Text("Review decision")
-                    .font(.caption.weight(.semibold))
-                Spacer()
-                Image(systemName: "arrow.right")
-                    .font(.caption.weight(.bold))
-            }
-            .padding(.top, 1)
-            .foregroundStyle(AssistantTheme.warningInk(for: colorScheme))
+            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .foregroundStyle(AssistantTheme.warningInk(for: colorScheme))
-        .padding(15)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(AssistantTheme.ink(for: colorScheme))
     }
 
     @ViewBuilder
@@ -846,49 +796,27 @@ struct MessageBubble: View {
     }
 
     private func pendingApprovalSummaryCard(_ summary: ApprovalSummary) -> some View {
-        let actionLabel = summary.pendingCount == 1 ? "action is" : "actions are"
         let answered = summary.outcomes.filter { $0.status != "pending" && $0.status != "snoozed" }.count
-        let countLabel = "\(summary.pendingCount) \(actionLabel) waiting for review."
+        let countLabel = "\(summary.pendingCount) \(summary.pendingCount == 1 ? "action is" : "actions are") waiting for review."
             + (answered > 0 ? " \(answered) already answered." : "")
-        let shape = RoundedRectangle(cornerRadius: AssistantTheme.cardCornerRadius, style: .continuous)
-
         return Button(action: openApprovals) {
-            VStack(alignment: .leading, spacing: 10) {
-                Label("Approval needed to continue", systemImage: "checkmark.shield.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AssistantTheme.warningInk(for: colorScheme))
-
-                Text(summary.purpose)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(AssistantTheme.warningInk(for: colorScheme))
-                    .multilineTextAlignment(.leading)
-
-                Text(countLabel)
-                    .font(.caption)
-                    .foregroundStyle(AssistantTheme.warningInk(for: colorScheme).opacity(0.78))
-
-                HStack(spacing: 8) {
-                    Text("Review approvals")
-                        .font(.caption.weight(.semibold))
-                    Spacer()
-                    Image(systemName: "arrow.right")
-                        .font(.caption.weight(.bold))
+            AssistantGroupedSection(title: "Approval needed to continue", systemImage: "hand.raised.fill", padded: false) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(summary.purpose).assistantTextStyle(.body)
+                    Text(countLabel).assistantTextStyle(.supporting)
                 }
-                .padding(.top, 1)
-                .foregroundStyle(AssistantTheme.warningInk(for: colorScheme))
-            }
-            .padding(15)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(AssistantTheme.warningSurface(for: colorScheme), in: shape)
-            .overlay {
-                shape.stroke(
-                    AssistantTheme.warning(for: colorScheme)
-                        .opacity(colorSchemeContrast == .increased ? 0.58 : 0.3),
-                    lineWidth: colorSchemeContrast == .increased ? 1.2 : 1
-                )
+                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Text("Review approvals").assistantTextStyle(.button)
+                    .foregroundStyle(AssistantTheme.onPrimary(for: colorScheme))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(AssistantTheme.accent(for: colorScheme), in: RoundedRectangle(cornerRadius: 12))
+                    .padding(24)
+                    .overlay(alignment: .top) { AssistantDivider() }
             }
         }
-        .buttonStyle(AssistantTactileButtonStyle(reduceMotion: reduceMotion, pressedScale: 0.985))
+        .buttonStyle(.plain)
         .accessibilityLabel("Approval needed to continue: \(summary.purpose). \(countLabel)")
         .accessibilityHint("Opens Approvals to review the pending actions.")
     }
@@ -918,7 +846,7 @@ struct MessageBubble: View {
                     AccessibilityNotification.Announcement(confirmed ? "Permission approved" : "Decision couldn’t be confirmed. Review Approvals before trying again.").post()
                 }
                 AssistantConfirmationButton("Deny", confirmationTitle: "Deny?", systemImage: "xmark",
-                    kind: .neutral, hint: "Stops this action.", compact: true, fillsWidth: true) {
+                    kind: .secondary, hint: "Stops this action.", compact: true, fillsWidth: true) {
                     guard !decidingApproval else { return }
                     decidingApproval = true
                     approvalFailureID = nil
@@ -951,18 +879,15 @@ struct MessageBubble: View {
     private func settledDecisionReceipt(_ part: MessagePart) -> some View {
         let presentation = settledDecisionPresentation(part)
         let review = DecisionReceiptPresentation(part: part)
+        let reviewAction: (() -> Void)? = review.reviewInActivity ? openActivity
+            : review.reviewInApprovals ? openApprovals : nil
         return VStack(alignment: .leading, spacing: 8) {
             DecisionReceiptCard(title: presentation.title, summary: part.summary ?? presentation.detail,
-                detail: presentation.detail, code: part.shortCode, symbol: presentation.symbol, tint: presentation.tint)
+                detail: presentation.detail, code: part.shortCode, symbol: presentation.symbol, tint: presentation.tint,
+                reviewTitle: review.reviewInActivity ? "Review Activity" : "Review Approvals",
+                reviewSymbol: review.reviewInActivity ? "list.bullet" : "checkmark.shield", reviewAction: reviewAction)
             if let emailReview = part.emailReview {
                 EmailApprovalContent(review: emailReview)
-            }
-            if review.reviewInActivity, let openActivity {
-                Button("Review Activity", systemImage: "list.bullet", action: openActivity)
-                    .buttonStyle(AssistantActionButtonStyle(kind: .secondary, compact: true))
-            } else if review.reviewInApprovals {
-                Button("Review Approvals", systemImage: "checkmark.shield", action: openApprovals)
-                    .buttonStyle(AssistantActionButtonStyle(kind: .secondary, compact: true))
             }
         }
     }
@@ -985,42 +910,20 @@ struct MessageBubble: View {
     /// off-course-card.tsx — keep the copy in step.
     @ViewBuilder
     private var offCourseCard: some View {
-        let tint = AssistantTheme.inkMuted(for: colorScheme)
-        let shape = RoundedRectangle(cornerRadius: AssistantTheme.cardCornerRadius, style: .continuous)
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Answered without checking", systemImage: "arrow.trianglehead.turn.up.right.circle.fill")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(tint)
+        AssistantGroupedSection(title: "Answered without checking",
+            systemImage: "arrow.trianglehead.turn.up.right.circle.fill", padded: false) {
             Text("That reply came from memory, not from your accounts — no lookup or action actually ran, so don’t take anything it claimed as checked or done.")
-                .font(.system(size: messageFontSize, weight: .regular))
-                .tracking(-0.08)
-                .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                .lineSpacing(2.5)
+                .assistantTextStyle(.body)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(24)
             if let runForReal, let userPrompt {
-                Button {
-                    runForReal(userPrompt)
-                } label: {
-                    Text("Run it for real")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                        .padding(.horizontal, 14)
-                        .frame(height: 36)
-                        .background(
-                            Capsule().strokeBorder(
-                                AssistantTheme.accent(for: colorScheme).opacity(0.35),
-                                lineWidth: 1
-                            )
-                        )
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(AssistantTactileButtonStyle(reduceMotion: reduceMotion, pressedScale: 0.97))
-                .accessibilityHint("Sends the same request again as a real task")
+                AssistantDivider()
+                Button("Run it for real") { runForReal(userPrompt) }
+                    .buttonStyle(AssistantActionButtonStyle(kind: .secondary, fillsWidth: true))
+                    .accessibilityHint("Sends the same request again as a real task")
+                    .padding(24)
             }
         }
-        .padding(15)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AssistantTheme.bubblePaper(for: colorScheme), in: shape)
-        .overlay { shape.strokeBorder(tint.opacity(0.25), lineWidth: 0.9) }
     }
 
     private func noticeCard(
@@ -1089,12 +992,9 @@ struct MessageBubble: View {
                     summary: presentation.summary, facts: compact?.facts ?? [],
                     diagnostics: diagnostics, detailLabel: compact?.detailLabel ?? "Failure details", text: text)
             } else {
-                VStack(alignment: .leading, spacing: 10) {
-                    Label(presentation.label, systemImage: presentation.symbol)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(presentation.tint)
+                AssistantGroupedSection(title: presentation.label, systemImage: presentation.symbol) {
                     Text(kind == .responseContract ? presentation.headline : (compact?.headline ?? presentation.headline))
-                        .font(.body.weight(.semibold))
+                        .assistantTextStyle(.title)
                         .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                     if kind == .responseContract {
                         // A checked partial answer still contains the assistant's
@@ -1111,7 +1011,7 @@ struct MessageBubble: View {
                         .textSelection(.enabled)
                     } else {
                         Text(presentation.summary)
-                            .font(.subheadline)
+                            .assistantTextStyle(.body)
                             .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                             .lineLimit(dynamicTypeSize.isAccessibilitySize || isBudgetPause ? nil : 2)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1124,7 +1024,7 @@ struct MessageBubble: View {
                         AssistantFlowLayout(spacing: 8) {
                             ForEach(Array(facts.enumerated()), id: \.offset) { _, fact in
                                 Text("\(fact.label)  \(fact.value)")
-                                    .font(.caption)
+                                    .assistantTextStyle(.supporting)
                                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                             }
                         }
@@ -1158,12 +1058,12 @@ struct MessageBubble: View {
                         CardDisclosure(collapsedLabel: "View original response", expandedLabel: "Hide original response") {
                             if let retractionReason {
                                 Text(retractionReason)
-                                    .font(.caption)
+                                    .assistantTextStyle(.supporting)
                                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                             }
                             if let originalText, !originalText.isEmpty {
                                 Text(originalText)
-                                    .font(.caption)
+                                    .assistantTextStyle(.supporting)
                                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                                     .textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1171,29 +1071,18 @@ struct MessageBubble: View {
                             }
                         }
                         .font(.caption.weight(.medium))
+                        .padding(.top, 24)
+                        .overlay(alignment: .top) { AssistantDivider().padding(.horizontal, -24) }
                     }
                     if kind != .retracted,
                        !diagnostics.isEmpty {
-                        CardDisclosure(collapsedLabel: compact?.detailLabel ?? "Details", expandedLabel: "Hide details") {
-                            Text(diagnostics.joined(separator: "\n\n"))
-                                .font(.caption)
-                                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(12)
-                                .background(
-                                    AssistantTheme.sunken(for: colorScheme).opacity(0.58),
-                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                )
-                        }
-                        .font(.caption.weight(.medium))
+                        Text(diagnostics.joined(separator: "\n\n"))
+                            .assistantTextStyle(.supporting)
+                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(.horizontal, resolvedBubbleHorizontalInset)
-                .padding(.vertical, resolvedBubbleVerticalInset)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AssistantTheme.bubblePaper(for: colorScheme), in: shape)
-                .overlay { shape.strokeBorder(presentation.tint.opacity(0.25), lineWidth: 0.9) }
                 .contextMenu { cardMenu(copyLabel: "Copy notice", copying: text) }
             }
         }
@@ -1202,71 +1091,37 @@ struct MessageBubble: View {
     private func recoveryNoticeCard(_ kind: ChatNoticeKind, headline: String, summary: String,
                                     facts: [ChatCardFact], diagnostics: [String], detailLabel: String,
                                     text: String) -> some View {
-        let shape = RoundedRectangle(cornerRadius: AssistantTheme.chatCardCornerRadius, style: .continuous)
         let recovery = RecoveryNoticePresentation(
             kind: kind, userPrompt: userPrompt, retryAvailable: retry != nil,
             activityAvailable: openActivity != nil, diagnostics: diagnostics)
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.subheadline)
-                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                    .accessibilityHidden(true)
-                Text(headline)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-            }
-            Text(summary)
-                .font(.subheadline)
+        return AssistantGroupedSection(title: headline, systemImage: "exclamationmark.circle") {
+            Text(summary).assistantTextStyle(.body)
                 .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 8)
             if !facts.isEmpty {
-                AssistantFlowLayout(spacing: 8) {
+                VStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(facts.prefix(3).enumerated()), id: \.offset) { _, fact in
-                        Text("\(fact.label)  \(fact.value)")
-                            .font(.caption)
-                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                        Text("\(fact.label)  \(fact.value)").assistantTextStyle(.supporting)
                     }
                 }
-                .padding(.top, 8)
+                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             }
             if recovery.hasActions {
-                Group {
-                    if dynamicTypeSize.isAccessibilitySize {
-                        VStack(alignment: .leading, spacing: 4) { recoveryActions(recovery) }
-                    } else {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 12) { recoveryActions(recovery) }.fixedSize(horizontal: true, vertical: false)
-                            VStack(alignment: .leading, spacing: 4) { recoveryActions(recovery) }
-                        }
-                    }
-                }
-                .padding(.top, 12)
+                let layout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+                layout { recoveryActions(recovery) }
+                    .padding(.top, 24)
+                    .overlay(alignment: .top) { AssistantDivider().padding(.horizontal, -24) }
             }
             if !recovery.diagnostics.isEmpty {
-                Divider()
-                    .overlay(AssistantTheme.inkMuted(for: colorScheme).opacity(0.18))
-                    .padding(.top, 10)
-                CardDisclosure(collapsedLabel: detailLabel, expandedLabel: "Hide details") {
-                    Text(recovery.diagnostics.joined(separator: "\n\n"))
-                        .font(.caption)
-                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(.top, 2)
+                Text(recovery.diagnostics.joined(separator: "\n\n"))
+                    .assistantTextStyle(.supporting)
+                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("assistant.chat.notice.details")
             }
         }
-        .padding(.horizontal, AssistantTheme.ConversationSpacing.horizontalInset)
-        .padding(.vertical, AssistantTheme.ConversationSpacing.verticalInset)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AssistantTheme.bubblePaper(for: colorScheme), in: shape)
-        .overlay { shape.strokeBorder(AssistantTheme.inkMuted(for: colorScheme).opacity(0.25), lineWidth: 0.9) }
         .contextMenu { cardMenu(copyLabel: "Copy notice", copying: text) }
     }
 
@@ -1276,17 +1131,13 @@ struct MessageBubble: View {
         // action task interrupted by a provider failure is Activity-only.
         if let prompt = recovery.retryPrompt, let retry {
             Button("Try again") { retry(prompt) }
-                .buttonStyle(AssistantActionButtonStyle(kind: .primary, compact: true))
+                .buttonStyle(AssistantActionButtonStyle(kind: .primary, compact: true, fillsWidth: true))
                 .accessibilityIdentifier("assistant.chat.notice.retry")
                 .accessibilityHint("Sends the same message again")
         }
         if recovery.showsActivity, let openActivity {
             Button("View activity", action: openActivity)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-                .buttonStyle(.plain)
+                .buttonStyle(AssistantActionButtonStyle(kind: recovery.retryPrompt == nil ? .primary : .secondary, fillsWidth: true))
                 .accessibilityIdentifier("assistant.chat.notice.activity")
         }
     }
@@ -1319,6 +1170,7 @@ extension MessagePart {
 }
 
 extension ChatMessage {
+    /// A supported sibling must not hide an unsupported part of the reply.
     var standaloneResponseCards: [MessageResponseCard] {
         responseCards(formRendererAvailable: false)
     }
@@ -1333,14 +1185,24 @@ extension ChatMessage {
     /// Resolve cards for an assistant bubble. Explicit parts suppress the
     /// proactive legacy parser even when suggestion pairing filters them all.
     func bubbleResponseCards(formRendererAvailable: Bool) -> [MessageResponseCard] {
-        let explicit = parts.compactMap {
-            MessageResponseCard(part: $0, formRendererAvailable: formRendererAvailable)
+        bubbleResponseCardResolution(formRendererAvailable: formRendererAvailable).cards
+    }
+
+    func bubbleResponseCardResolution(formRendererAvailable: Bool) -> (cards: [MessageResponseCard], hasUnavailableCard: Bool) {
+        var explicit: [MessageResponseCard] = []
+        var unavailable = false
+        for part in parts {
+            if let card = MessageResponseCard(part: part, formRendererAvailable: formRendererAvailable) {
+                explicit.append(card)
+            } else if part.type == "data-card" {
+                unavailable = true
+            }
         }
-        guard explicit.isEmpty else { return responseCards(from: explicit) }
+        guard explicit.isEmpty else { return (responseCards(from: explicit), unavailable) }
 
         // The proactive pulse still phrases an event alert as a sentence, in
         // an exact format this build wrote itself.
-        return MessageResponseCard.inferredLegacy(from: text)
+        return (MessageResponseCard.inferredLegacy(from: text), unavailable)
     }
 
     /// Apply the suggestion-pairing rule to cards that the caller already
@@ -1496,7 +1358,7 @@ enum MessageResponseCard: Identifiable {
         let ownerConfirmed: Bool
     }
 
-    struct ConflictEvent: Identifiable {
+    struct ConflictEvent: Identifiable, Hashable, Sendable {
         let id: String
         let title: String
         let start: String
@@ -1511,6 +1373,7 @@ enum MessageResponseCard: Identifiable {
         let overlapEnd: String
         let groups: [[ConflictEvent]]
         var evidenceNote: String? = nil
+
     }
 
     struct GeneratedFact: Identifiable {
@@ -2914,7 +2777,60 @@ struct GeneratedCardFreshness: View {
     }
 }
 
+/// Collapses the copies of one event that the server already grouped (the
+/// same meeting on several calendars) into a single row.
+enum CalendarEventProjection {
+    struct Event: Hashable {
+        let id: String
+        let title: String
+        let start: String
+        let end: String
+        let calendar: String
+        let location: String
+    }
+
+    struct Row: Identifiable {
+        let event: Event
+        let calendars: [String]
+        var earlierStart: String? = nil
+        var sourceIDs: Set<String> = []
+        var id: String { event.id }
+    }
+
+    static func rows(events: [Event], sameEvent groups: [Set<String>]) -> [Row] {
+        let known = Set(events.map(\.id))
+        var merged: [Set<String>] = []
+        for group in groups {
+            var combined = group.intersection(known)
+            guard combined.count >= 2 else { continue }
+            merged.removeAll { existing in
+                guard !existing.isDisjoint(with: combined) else { return false }
+                combined.formUnion(existing)
+                return true
+            }
+            merged.append(combined)
+        }
+        var membership: [String: Set<String>] = [:]
+        for group in merged { for id in group { membership[id] = group } }
+        var shown = Set<String>()
+        return events.compactMap { event in
+            let members = events.filter { (membership[event.id] ?? [event.id]).contains($0.id) }
+            guard let primary = members.max(by: { $0.title.count < $1.title.count }), shown.insert(primary.id).inserted else { return nil }
+            let calendars = members.map(\.calendar).reduce(into: [String]()) { names, name in
+                if !name.isEmpty && !names.contains(name) { names.append(name) }
+            }
+            let earlier = members.filter { member in
+                guard let start = ISO8601DateFormatter.flexible(member.start),
+                      let primaryStart = ISO8601DateFormatter.flexible(primary.start) else { return false }
+                return start < primaryStart
+            }.min { $0.start < $1.start }
+            return Row(event: primary, calendars: calendars, earlierStart: earlier?.start, sourceIDs: Set(members.map(\.id)))
+        }
+    }
+}
+
 struct RichResponseCards: View {
+    @ScaledMetric(relativeTo: .subheadline) private var weatherWeekdayFontSize: CGFloat = 14
     @State private var copiedAction: String?
     private struct EventRow: Identifiable {
         let id: String
@@ -3069,12 +2985,7 @@ struct RichResponseCards: View {
         .accessibilityElement(children: .contain)
     }
 
-    private func adjacentEventDayGap(before item: DisplayItem, in items: [DisplayItem]) -> CGFloat {
-        guard case .day = item,
-              let index = items.firstIndex(where: { $0.id == item.id }), index > 0,
-              case .day = items[index - 1] else { return 0 }
-        return 12
-    }
+    private func adjacentEventDayGap(before item: DisplayItem, in items: [DisplayItem]) -> CGFloat { 0 }
 
     @ViewBuilder
     private func displayItem(_ item: DisplayItem) -> some View {
@@ -3166,113 +3077,89 @@ struct RichResponseCards: View {
     }
 
     private func eventDayCard(_ group: EventDayGroup) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if !group.date.isEmpty {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(group.date)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                    Spacer(minLength: 8)
-                    if group.events.count > 1 {
-                        Text("\(group.events.count) events")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+        AssistantGroupedSection(title: group.date.isEmpty ? "Calendar" : group.date,
+                                systemImage: "calendar", headerIdentifier: "rich.heading:\(group.id)", padded: false) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(group.events.enumerated()), id: \.element.id) { index, event in
+                    if index > 0 { AssistantDivider().opacity(0.5).frame(height: 4, alignment: .top) }
+                    eventRow(event, showsJoinLink: Set(group.events.compactMap(\.meetingLinkURL)).count > 1)
+                        .eventRhythmFrame("rich.row:\(event.id)")
+                        .padding(24)
+                }
+            }
+            if group.events.contains(where: { !$0.location.isEmpty }) {
+                AssistantInlineAddressMap(locations: group.events.map(\.location))
+                    .padding(.horizontal, 24).padding(.bottom, 24)
+            }
+            let calendarURL = group.events.compactMap(\.calendarLinkURL).first.flatMap(URL.init(string:))
+            let meetingLinks = Set(group.events.compactMap(\.meetingLinkURL))
+            let meetingURL = meetingLinks.count == 1 ? meetingLinks.first.flatMap(URL.init(string:)) : nil
+            if calendarURL != nil || meetingURL != nil {
+                let layout = usesAccessibilityLayout ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+                layout {
+                    if let calendarURL {
+                        Link("Open calendar", destination: calendarURL)
+                            .buttonStyle(AssistantActionButtonStyle(kind: .primary, fillsWidth: true))
+                    }
+                    if let meetingURL {
+                        Link("Join meeting", destination: meetingURL)
+                            .buttonStyle(AssistantActionButtonStyle(kind: calendarURL == nil ? .primary : .secondary, fillsWidth: true))
+                            .eventRhythmFrame("rich.join:\(group.events.first(where: { $0.meetingLinkURL == meetingURL.absoluteString })?.id ?? group.id)")
                     }
                 }
-                .eventRhythmFrame("rich.heading:\(group.id)")
-            }
-            VStack(alignment: .leading, spacing: 16) {
-                ForEach(group.events) { event in
-                    eventRow(event)
-                        .eventRhythmFrame("rich.row:\(event.id)")
-                }
+                .padding(24)
+                .overlay(alignment: .top) { AssistantDivider() }
             }
         }
-        .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 16)
     }
 
-    private func eventRow(_ event: EventRow) -> some View {
-        let clock = VStack(alignment: .leading, spacing: 8) {
-            Text(event.time)
-                .font(.caption.monospacedDigit().weight(.medium))
-                .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-            if let imminence = eventImminence(event) {
-                Text(imminence)
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 5)
-                    .background(AssistantTheme.accent(for: colorScheme).opacity(0.12), in: Capsule())
-                    .accessibilityLabel(imminence == "Now" ? "Happening now" : "Starts \(imminence.lowercased())")
-                    .eventRhythmFrame("rich.imminence:\(event.id)")
-            }
-        }
-        let details = VStack(alignment: .leading, spacing: 4) {
-            let titleLayout = stacksEventRows
+    private func eventRow(_ event: EventRow, showsJoinLink: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            let stackedTime = stacksEventRows || event.time.count > 12
+            let titleLayout = stackedTime
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
                 : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
             titleLayout {
+                Text(event.time).assistantTextStyle(.body).monospacedDigit()
+                    .fixedSize(horizontal: !stackedTime, vertical: true)
+                    .eventRhythmFrame("rich.clock:\(event.id)")
                 Text(AssistantMarkdown.inlineAttributed(event.title))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(AssistantTheme.ink(for: colorScheme))
+                    .assistantTextStyle(.body)
                     .fixedSize(horizontal: false, vertical: true)
                     .eventRhythmFrame("rich.title:\(event.id)")
-                if !stacksEventRows { Spacer(minLength: 4) }
-                if let meetingLinkURL = event.meetingLinkURL, let url = URL(string: meetingLinkURL) {
-                    Link(destination: url) {
-                        Label("Join", systemImage: "video.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                            .contentShape(Rectangle())
-                            .eventRhythmFrame("rich.join:\(event.id)")
-                    }
-                    .accessibilityLabel("Join video meeting for \(event.title)")
-                }
             }
-
-            calendarEventLabel(event)
-
+            .foregroundStyle(AssistantTheme.ink(for: colorScheme))
             if !event.location.isEmpty {
-                Text(AssistantMarkdown.inlineAttributed(event.location))
-                    .font(.caption)
-                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
+                AssistantLocationLink(location: event.location)
             }
-
-            let attendees = event.attendees.map(eventAttendee)
-            if !attendees.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    ForEach(attendees) { attendee in
-                        HStack(spacing: 6) {
-                            if let status = attendee.status {
-                                let presentation = attendeeStatusPresentation(status)
-                                Image(systemName: presentation.symbol)
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                                    .accessibilityLabel(presentation.label)
-                            }
-                            Text(attendee.name)
-                                .font(.caption)
-                                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
+            calendarEventLabel(event)
+            if showsJoinLink, let link = event.meetingLinkURL, let url = URL(string: link) {
+                Link("Join meeting", destination: url)
+                    .buttonStyle(AssistantActionButtonStyle(kind: .secondary))
+                    .accessibilityLabel("Join meeting for \(event.title)")
+                    .eventRhythmFrame("rich.join:\(event.id)")
+            }
+            ForEach(event.attendees.map(eventAttendee)) { attendee in
+                HStack(spacing: 8) {
+                    if let status = attendee.status {
+                        let presentation = attendeeStatusPresentation(status)
+                        Image(systemName: presentation.symbol)
+                            .font(.system(size: 16))
+                            .frame(width: 20, height: 20)
+                            .accessibilityLabel(presentation.label)
                     }
+                    Text(attendee.name).assistantTextStyle(.supporting)
                 }
-                .padding(.top, event.location.isEmpty ? 0 : 4)
+                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+            }
+            if let imminence = eventImminence(event) {
+                Text(imminence).assistantTextStyle(.caption)
+                    .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                    .eventRhythmFrame("rich.imminence:\(event.id)")
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .eventRhythmFrame("rich.details:\(event.id)")
-        let layout = stacksEventRows
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
-        return layout {
-            clock
-                .frame(width: stacksEventRows ? nil : 74, alignment: .leading)
-                .eventRhythmFrame("rich.clock:\(event.id)")
-            details
-        }
     }
 
     /// The one thing on a schedule that changes what you do next: what is
@@ -3368,51 +3255,34 @@ struct RichResponseCards: View {
     }
 
     private func agendaCard(title: String, subtitle: String, items: [MessageResponseCard.AgendaItem]) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(AssistantMarkdown.inlineAttributed(title))
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                    Text(AssistantMarkdown.inlineAttributed(subtitle))
-                        .font(.subheadline)
-                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                }
-                Spacer()
-                Text("\(items.count) \(items.count == 1 ? "event" : "events")")
-                    .font(.caption.monospacedDigit().weight(.medium))
+        AssistantGroupedSection(title: title, systemImage: "calendar", padded: false) {
+            if !subtitle.isEmpty {
+                Text(AssistantMarkdown.inlineAttributed(subtitle))
+                    .assistantTextStyle(.supporting)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 9)
-                    .background(AssistantTheme.sunken(for: colorScheme), in: Capsule())
+                    .padding(24)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(alignment: .bottom) { AssistantDivider().opacity(0.5) }
             }
-
             VStack(spacing: 0) {
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                    HStack(alignment: .top, spacing: 12) {
-                        Text(item.time)
-                            .font(.subheadline.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                            .frame(width: usesAccessibilityLayout ? 90 : 80, alignment: .leading)
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(AssistantMarkdown.inlineAttributed(item.title))
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                                .fixedSize(horizontal: false, vertical: true)
-                            if !item.detail.isEmpty {
-                                Text(AssistantMarkdown.inlineAttributed(item.detail))
-                                    .font(.subheadline)
-                                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                            }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(AssistantMarkdown.inlineAttributed("\(item.time)  \(item.title)"))
+                            .assistantTextStyle(.body)
+                        if !item.detail.isEmpty {
+                            Text(AssistantMarkdown.inlineAttributed(item.detail))
+                                .assistantTextStyle(.supporting)
+                                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(.bottom, index < items.count - 1 ? 18 : 0)
+                    .padding(24)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(alignment: .bottom) {
+                        if index < items.count - 1 { AssistantDivider().opacity(0.5) }
+                    }
                 }
             }
         }
-        .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 24)
     }
 
     private func weatherCard(
@@ -3432,29 +3302,11 @@ struct RichResponseCards: View {
         let windows = dayRows.isEmpty ? split.days : WeatherPresentation.windowGroups(split.days)
         let hasForecast = !split.days.isEmpty || !dayRows.isEmpty
         let metrics = dayRows.isEmpty ? [] : WeatherPresentation.metrics(forecast.current, fallback: split.current)
-        let locationLabel = Text(AssistantMarkdown.inlineAttributed(location))
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-        let periodLabel = Text(WeatherPresentation.caption(details: details, hasForecast: hasForecast))
-            .font(.caption.weight(.medium))
-            .monospacedDigit()
-            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-
-        return VStack(alignment: .leading, spacing: 15) {
-            // Keep the place and forecast period together when they fit;
-            // stack them before either essential label must be truncated.
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    locationLabel.fixedSize()
-                    Spacer(minLength: 8)
-                    periodLabel.fixedSize()
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    locationLabel.fixedSize(horizontal: false, vertical: true)
-                    periodLabel.fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
+        return AssistantGroupedSection(title: location, systemImage: weatherSymbol(condition, symbol: symbol)) {
+            Text(WeatherPresentation.caption(details: details, hasForecast: hasForecast))
+                .assistantTextStyle(.caption)
+                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                .fixedSize(horizontal: false, vertical: true)
             weatherHeadline(reading: reading, condition: condition, symbol: symbol)
 
             if !metrics.isEmpty {
@@ -3490,7 +3342,7 @@ struct RichResponseCards: View {
                 weatherDayList(dayRows, preferFahrenheit: preferFahrenheit)
             }
         }
-        .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 22)
+
     }
 
     /// The big reading beside its condition and sky. The condition keeps one
@@ -3500,25 +3352,20 @@ struct RichResponseCards: View {
     private func weatherHeadline(reading: (value: String, unit: String), condition: String, symbol: String) -> some View {
         let temperature = HStack(alignment: .firstTextBaseline, spacing: 3) {
             Text(reading.value)
-                .font(.system(size: 52, weight: .regular, design: .rounded))
+                .assistantTextStyle(.largeTitle)
                 .monospacedDigit()
                 .foregroundStyle(AssistantTheme.ink(for: colorScheme))
             if !reading.unit.isEmpty {
                 Text(reading.unit)
-                    .font(.title2.weight(.medium))
+                    .assistantTextStyle(.supporting)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             }
         }
         .fixedSize(horizontal: true, vertical: false)
         let conditionText = Text(AssistantMarkdown.inlineAttributed(condition))
-            .font(.title3.weight(.semibold))
+            .assistantTextStyle(.body)
             .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-        let icon = Image(systemName: weatherSymbol(condition, symbol: symbol))
-            .font(.system(size: 27, weight: .medium))
-            .symbolRenderingMode(.hierarchical)
-            .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-            .frame(width: 54, height: 54)
-            .background(AssistantTheme.sunken(for: colorScheme), in: Circle())
+        let icon = EmptyView()
 
         let stacked = VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 14) {
@@ -3551,12 +3398,12 @@ struct RichResponseCards: View {
         let chip = { (metric: WeatherPresentation.Metric) in
             HStack(spacing: 5) {
                 Image(systemName: metric.symbol)
-                    .font(.caption)
+                    .assistantTextStyle(.supporting)
                     .symbolRenderingMode(.hierarchical)
                     .foregroundStyle(AssistantTheme.accent(for: colorScheme))
                     .accessibilityHidden(true)
                 Text(metric.value)
-                    .font(.subheadline.weight(.medium))
+                    .assistantTextStyle(.body)
                     .monospacedDigit()
                     .foregroundStyle(AssistantTheme.ink(for: colorScheme))
             }
@@ -3580,66 +3427,39 @@ struct RichResponseCards: View {
     /// low–high placed on a bar spanning the whole list's range. Every column
     /// is fixed-width and single-line, so no row can wrap on a narrow phone.
     private func weatherDayList(_ days: [MessageResponseCard.WeatherForecast.Day], preferFahrenheit: Bool) -> some View {
+        let weekdayFont = UIFont.systemFont(ofSize: weatherWeekdayFontSize)
+        let weekdayWidth = max(weatherWeekdayFontSize * 52 / 14,
+            days.map { ceil(($0.weekday as NSString).size(withAttributes: [.font: weekdayFont]).width) }.max() ?? 0)
         let convert = { (celsius: Double) -> Int in
             let rounded = Int(celsius.rounded())
             return preferFahrenheit ? WeatherUnits.fahrenheit(fromCelsius: rounded) : rounded
         }
-        let floor = Double(days.map { convert($0.lowC) }.min() ?? 0)
-        let ceiling = Double(days.map { convert($0.highC) }.max() ?? 0)
-        return VStack(alignment: .leading, spacing: usesAccessibilityLayout ? 12 : 9) {
+        return VStack(alignment: .leading, spacing: 24) {
             ForEach(Array(days.enumerated()), id: \.offset) { _, day in
                 let low = convert(day.lowC)
                 let high = convert(day.highC)
-                let rain = day.precipPct.flatMap { $0 >= 30 ? "\(Int($0.rounded()))%" : nil }
                 let precipitation = WeatherPresentation.precipitationName(for: day)
-                if usesAccessibilityLayout {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 8) {
-                            Text(day.weekday).font(.subheadline.weight(.semibold))
-                            Image(systemName: weatherSymbol(day.description, symbol: day.symbol))
-                                .symbolRenderingMode(.hierarchical)
-                                .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                let layout = usesAccessibilityLayout
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                    : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
+                layout {
+                    Text(day.weekday).assistantTextStyle(.supporting)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(width: usesAccessibilityLayout ? nil : weekdayWidth, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(day.description).assistantTextStyle(.supporting)
+                        if let rain = day.precipPct, rain >= 30 {
+                            Text("\(Int(rain.rounded()))% \(precipitation)").assistantTextStyle(.caption)
+                                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                         }
-                        Text([ "\(low)°–\(high)°", rain.map { "\($0) \(precipitation)" } ].compactMap { $0 }.joined(separator: " · "))
-                            .font(.subheadline)
-                            .monospacedDigit()
-                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                     }
-                    .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                } else {
-                    HStack(spacing: 10) {
-                        Text(day.weekday)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                            .frame(width: 50, alignment: .leading)
-                        Image(systemName: weatherSymbol(day.description, symbol: day.symbol))
-                            .font(.subheadline)
-                            .symbolRenderingMode(.hierarchical)
-                            .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                            .frame(width: 24)
-                            .accessibilityHidden(true)
-                        Text(rain ?? "")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                            .frame(width: 36, alignment: .leading)
-                        Text("\(low)°")
-                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                            .frame(width: 34, alignment: .trailing)
-                        WeatherRangeBar(low: Double(low), high: Double(high), floor: floor, ceiling: ceiling,
-                                        track: AssistantTheme.sunken(for: colorScheme),
-                                        fill: AssistantTheme.accent(for: colorScheme))
-                            .frame(height: 5)
-                        Text("\(high)°")
-                            .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                            .frame(width: 34, alignment: .leading)
-                    }
-                    .font(.subheadline.weight(.medium))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(day.weekday), \(day.description), low \(low), high \(high)\(rain.map { ", \($0) chance of \(precipitation)" } ?? "")")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("\(low)°–\(high)°").assistantTextStyle(.supporting)
+                        .monospacedDigit()
+                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                 }
+                .foregroundStyle(AssistantTheme.ink(for: colorScheme))
+                .accessibilityElement(children: .combine)
             }
         }
     }
@@ -3683,13 +3503,13 @@ struct RichResponseCards: View {
                 .frame(width: usesAccessibilityLayout ? 104 : 88, alignment: .leading)
             if let symbol = weatherFactSymbol(fact) {
                 Image(systemName: symbol)
-                    .font(.caption)
+                    .assistantTextStyle(.supporting)
                     .symbolRenderingMode(.hierarchical)
                     .foregroundStyle(AssistantTheme.accent(for: colorScheme))
                     .accessibilityHidden(true)
             }
             Text(AssistantMarkdown.inlineAttributed(fact.value))
-                .font(.subheadline.weight(.medium))
+                .assistantTextStyle(.body)
                 .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -3704,34 +3524,14 @@ struct RichResponseCards: View {
     }
 
     private func durationCard(title: String, duration: String, detail: String?, confidence: String?) -> some View {
-        HStack(alignment: .center, spacing: 14) {
-            Image(systemName: "timer")
-                .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                .frame(width: 44, height: 44)
-                .background(AssistantTheme.accent(for: colorScheme).opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                Text(duration)
-                    .font(.title3.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                if let detail, !detail.isEmpty {
-                    Text(detail)
-                        .font(.caption)
-                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                        .lineLimit(2)
-                }
-            }
-            Spacer(minLength: 0)
+        AssistantGroupedSection(title: title, systemImage: "timer") {
+            Text(duration).assistantTextStyle(.largeTitle)
+            if let detail, !detail.isEmpty { Text(detail).assistantTextStyle(.body) }
             if let confidence, !confidence.isEmpty {
-                Text(confidence)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                Text(confidence).assistantTextStyle(.caption)
+                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             }
         }
-        .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 20)
     }
 
     private func interviewBullet(_ text: String) -> some View {
@@ -3748,40 +3548,29 @@ struct RichResponseCards: View {
     }
 
     private func reminderCard(id: String, title: String, schedule: String, nextFires: String, enabled: Bool) -> some View {
-        HStack(alignment: .top, spacing: 13) {
-            Image(systemName: enabled ? "bell.badge.fill" : "bell.slash.fill")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                .frame(width: 42, height: 42)
-                .background(AssistantTheme.accent(for: colorScheme).opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            VStack(alignment: .leading, spacing: 5) {
-                Text(enabled ? "Reminder" : "Reminder paused")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                Text(AssistantMarkdown.inlineAttributed(title))
-                    .font(.headline)
-                    .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
+        AssistantGroupedSection(title: title, systemImage: enabled ? "bell.fill" : "bell.slash.fill") {
+            if !schedule.isEmpty && cardTimestamp(schedule) == nil {
+                Text(schedule).assistantTextStyle(.supporting)
+            }
+            HStack(spacing: 8) {
                 if let nextRun = CardText.reminderNextRunLabel(
                     nextFires, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone
                 ) {
-                    Label(nextRun, systemImage: "clock")
-                        .font(.caption)
-                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                    Text("Next · \(nextRun)")
+                        .assistantTextStyle(.caption)
                         .accessibilityIdentifier("assistant.reminder.\(id).next-run")
-                }
-                // Legacy one-time cards used the ISO next-run instant as their
-                // schedule line. Keep transport timestamps out of the UI;
-                // `nextFires` is already localized above.
-                if !schedule.isEmpty && cardTimestamp(schedule) == nil {
-                    Text(schedule)
-                        .font(.caption)
                         .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                Spacer(minLength: 0)
+                Text(enabled ? "Enabled" : "Paused")
+                    .assistantTextStyle(.caption)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(AssistantTheme.canvas(for: colorScheme), in: Capsule())
             }
-            Spacer(minLength: 0)
         }
-        .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 20)
     }
 
     @ViewBuilder
@@ -3811,7 +3600,7 @@ struct RichResponseCards: View {
         VStack(spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                 if index > 0 {
-                    Divider().padding(.vertical, 12)
+                    AssistantDivider().opacity(0.5).padding(.horizontal, -24).padding(.vertical, 24)
                 }
                 row(item)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -3827,8 +3616,8 @@ struct RichResponseCards: View {
         estimate: Int?,
         messages: [MessageResponseCard.EmailResult]
     ) -> some View {
-        VStack(alignment: .leading, spacing: 13) {
-            resultHeader(
+        VStack(alignment: .leading, spacing: 24) {
+            resultHeader(systemImage: "envelope",
                 title: title,
                 subtitle: query.isEmpty ? mailbox : query,
                 countLabel: emailCountLabel(messages: messages, estimate: estimate, complete: complete),
@@ -3836,7 +3625,7 @@ struct RichResponseCards: View {
             )
             if messages.isEmpty {
                 Text(complete ? "No matching messages." : "No messages returned in this incomplete search.")
-                    .font(.subheadline)
+                    .assistantTextStyle(.body)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             } else {
                 compactResultRows(messages) { message in
@@ -3857,11 +3646,11 @@ struct RichResponseCards: View {
         query: String,
         passages: [MessageResponseCard.DocumentPassage]
     ) -> some View {
-        VStack(alignment: .leading, spacing: 13) {
-            resultHeader(title: title, subtitle: query, countLabel: "\(passages.count) \(passages.count == 1 ? "match" : "matches")")
+        VStack(alignment: .leading, spacing: 24) {
+            resultHeader(systemImage: "doc.text", title: title, subtitle: query, countLabel: "\(passages.count) \(passages.count == 1 ? "match" : "matches")")
             if passages.isEmpty {
                 Text("No matching passages.")
-                    .font(.subheadline)
+                    .assistantTextStyle(.body)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             } else {
                 compactResultRows(passages) { passage in
@@ -3872,7 +3661,7 @@ struct RichResponseCards: View {
                     VStack(alignment: .leading, spacing: 5) {
                         headingLayout {
                             Text(AssistantMarkdown.inlineAttributed(passage.document))
-                                .font(.subheadline.weight(.semibold))
+                                .assistantTextStyle(.title)
                                 .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                                 .fixedSize(horizontal: false, vertical: true)
                             if !stacksHeading {
@@ -3891,7 +3680,7 @@ struct RichResponseCards: View {
                         }
                         if !passage.snippet.isEmpty {
                             Text(AssistantMarkdown.inlineAttributed(passage.snippet))
-                                .font(.caption)
+                                .assistantTextStyle(.supporting)
                                 .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                                 .lineLimit(2)
                         }
@@ -3907,11 +3696,11 @@ struct RichResponseCards: View {
         query: String,
         files: [MessageResponseCard.DriveFile]
     ) -> some View {
-        VStack(alignment: .leading, spacing: 13) {
-            resultHeader(title: title, subtitle: query, countLabel: "\(files.count) \(files.count == 1 ? "file" : "files")")
+        VStack(alignment: .leading, spacing: 24) {
+            resultHeader(systemImage: "folder", title: title, subtitle: query, countLabel: "\(files.count) \(files.count == 1 ? "file" : "files")")
             if files.isEmpty {
                 Text("No matching files.")
-                    .font(.subheadline)
+                    .assistantTextStyle(.body)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             } else {
                 compactResultRows(files) { file in
@@ -3924,13 +3713,13 @@ struct RichResponseCards: View {
                             if let url = URL(string: file.url) {
                                 Link(destination: url) {
                                     Text(AssistantMarkdown.inlineAttributed(file.name))
-                                        .font(.subheadline.weight(.semibold))
+                                        .assistantTextStyle(.title)
                                         .multilineTextAlignment(.leading)
                                 }
                                 .tint(AssistantTheme.accent(for: colorScheme))
                             } else {
                                 Text(AssistantMarkdown.inlineAttributed(file.name))
-                                    .font(.subheadline.weight(.semibold))
+                                    .assistantTextStyle(.title)
                                     .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                             }
                             let modifiedAt = CardText.driveModifiedTimeLabel(
@@ -3941,7 +3730,7 @@ struct RichResponseCards: View {
                                 .joined(separator: " · ")
                             if !metadata.isEmpty {
                                 Text(metadata)
-                                    .font(.caption)
+                                    .assistantTextStyle(.supporting)
                                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                                     .accessibilityIdentifier("assistant.drive.\(file.id).metadata")
                             }
@@ -3960,7 +3749,7 @@ struct RichResponseCards: View {
         complete: Bool
     ) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            resultHeader(
+            resultHeader(systemImage: "point.3.connected.trianglepath.dotted",
                 title: title,
                 subtitle: complete ? "Active, source-backed" : "Showing the closest matches",
                 countLabel: "\(edges.count) \(edges.count == 1 ? "connection" : "connections")"
@@ -3989,7 +3778,7 @@ struct RichResponseCards: View {
                         .fixedSize(horizontal: false, vertical: true)
                         if !edge.evidence.isEmpty {
                             Text("“\(edge.evidence)”")
-                                .font(.caption)
+                                .assistantTextStyle(.supporting)
                                 .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -4008,83 +3797,87 @@ struct RichResponseCards: View {
         .resultCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast)
     }
 
+    private struct CalendarOverlapNotice: Identifiable {
+        let id: String
+        let start: String
+        let end: String
+        let note: String?
+    }
+
+    private func calendarOverlapNotices(conflicts: [MessageResponseCard.CalendarConflict],
+        unique: [MessageResponseCard.ConflictEvent], rows: [CalendarEventProjection.Row]) -> [CalendarOverlapNotice] {
+        var notices: [CalendarOverlapNotice] = []
+        for conflict in conflicts {
+            let ids = Set(conflict.groups.flatMap { $0 }.compactMap { event in
+                unique.firstIndex(of: event).map { "event-\($0)" }
+            })
+            let represented = rows.filter { !$0.sourceIDs.isDisjoint(with: ids) }
+            guard represented.count > 1 else { continue }
+            let pair = represented.map(\.id).sorted().joined(separator: ":")
+            let key = "\(pair)|\(conflict.overlapStart)|\(conflict.overlapEnd)|\(conflict.evidenceNote ?? "")"
+            let notice = CalendarOverlapNotice(id: key, start: conflict.overlapStart,
+                end: conflict.overlapEnd, note: conflict.evidenceNote)
+            if !notices.contains(where: { $0.id == key }) { notices.append(notice) }
+        }
+        return notices
+    }
+
     private func calendarConflictsCard(
         title: String,
         conflicts: [MessageResponseCard.CalendarConflict],
         complete: Bool
     ) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            resultHeader(
-                title: title,
-                subtitle: complete ? "Calendar coverage is complete" : "Calendar coverage is partial",
-                countLabel: "\(conflicts.count)"
-            )
-            Text("Calendar times overlap; this does not confirm attendance.")
-                .font(.caption)
-                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-            ForEach(conflicts) { conflict in
-                VStack(alignment: .leading, spacing: 10) {
-                    Label(
-                        "Overlap \(cardTime(conflict.overlapStart))–\(cardTime(conflict.overlapEnd))",
-                        systemImage: "exclamationmark.triangle.fill"
-                    )
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                    ForEach(Array(conflict.groups.enumerated()), id: \.offset) { _, events in
-                        if let event = events.first {
-                            HStack(alignment: .top, spacing: 10) {
-                                RoundedRectangle(cornerRadius: 2)
-                                    .fill(AssistantTheme.accent(for: colorScheme).opacity(0.35))
-                                    .frame(width: 3)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("\(cardTime(event.start))–\(cardTime(event.end))")
-                                        .font(.caption.monospacedDigit().weight(.medium))
-                                        .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                                    Text(event.title)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                                        .fixedSize(horizontal: false, vertical: true)
-                                    Text(events.map(\.calendar).reduce(into: [String]()) { names, name in
-                                        if !name.isEmpty && !names.contains(name) { names.append(name) }
-                                    }.joined(separator: " · "))
-                                        .font(.caption2)
-                                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                                    if !event.location.isEmpty {
-                                        Label(event.location, systemImage: "mappin")
-                                            .font(.caption)
-                                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                                            .lineLimit(usesAccessibilityLayout ? nil : 1)
-                                    }
-                                    CardDisclosure(collapsedLabel: "Event details", expandedLabel: "Hide event details", standalone: false) {
-                                        VStack(alignment: .leading, spacing: 8) {
-                                            ForEach(events) { source in
-                                                VStack(alignment: .leading, spacing: 3) {
-                                                    Text(source.calendar).font(.caption.weight(.semibold))
-                                                    Text(source.title)
-                                                    Text("\(cardTime(source.start))–\(cardTime(source.end))")
-                                                    if !source.location.isEmpty { Text(source.location) }
-                                                }
-                                                .font(.caption)
-                                                .fixedSize(horizontal: false, vertical: true)
-                                            }
-                                        }
-                                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                                    }
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.vertical, 4)
-                        }
-                    }
-                    CardDisclosure(collapsedLabel: "Attendance details", expandedLabel: "Hide attendance details", standalone: false) {
-                        Text(conflict.evidenceNote ?? "The times overlap; personal attendance and event identity are unverified.")
-                            .font(.caption)
+        let unique = conflicts.flatMap { $0.groups.flatMap { $0 } }.reduce(into: [MessageResponseCard.ConflictEvent]()) { rows, event in
+            if !rows.contains(event) { rows.append(event) }
+        }
+        let snapshot = unique.enumerated().map { index, event in
+            CalendarEventProjection.Event(id: "event-\(index)", title: event.title, start: event.start,
+                end: event.end, calendar: event.calendar, location: event.location)
+        }
+        let sameEvent = conflicts.flatMap(\.groups).map { group in
+            Set(group.compactMap { event in unique.firstIndex(of: event).map { "event-\($0)" } })
+        }
+        let rows = CalendarEventProjection.rows(events: snapshot, sameEvent: sameEvent)
+        let notices = calendarOverlapNotices(conflicts: conflicts, unique: unique, rows: rows)
+        return VStack(alignment: .leading, spacing: 24) {
+            resultHeader(systemImage: notices.isEmpty ? "calendar" : "calendar.badge.exclamationmark",
+                title: notices.isEmpty ? "Calendar" : title,
+                subtitle: complete ? "" : "Calendar coverage is partial", countLabel: "")
+            ForEach(notices) { notice in
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Overlap \(cardTime(notice.start))–\(cardTime(notice.end))", systemImage: "calendar.badge.exclamationmark")
+                        .assistantTextStyle(.supporting).fontWeight(.semibold)
+                        .foregroundStyle(AssistantTheme.warningInk(for: colorScheme))
+                    if let note = notice.note, !note.isEmpty {
+                        Text(note).assistantTextStyle(.supporting)
                             .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .assistantPanel(in: colorScheme)
             }
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                if index > 0 { AssistantDivider().padding(.horizontal, -24) }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("\(cardTime(row.event.start))–\(cardTime(row.event.end))")
+                        .assistantTextStyle(.supporting)
+                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                    Text(row.event.title).assistantTextStyle(.title)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let earlier = row.earlierStart {
+                        Text("Earlier calendar start: \(cardTime(earlier))").assistantTextStyle(.supporting)
+                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                    }
+                    if !row.calendars.isEmpty {
+                        Text(row.calendars.joined(separator: " · ")).assistantTextStyle(.supporting)
+                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                    }
+                    if !row.event.location.isEmpty { AssistantLocationLink(location: row.event.location) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            AssistantInlineAddressMap(locations: rows.map { $0.event.location })
         }
         .resultCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast)
     }
@@ -4094,15 +3887,15 @@ struct RichResponseCards: View {
         query: String,
         results: [MessageResponseCard.SearchResult]
     ) -> some View {
-        VStack(alignment: .leading, spacing: 13) {
-            resultHeader(
+        VStack(alignment: .leading, spacing: 24) {
+            resultHeader(systemImage: "magnifyingglass",
                 title: title,
                 subtitle: query,
                 countLabel: "\(results.count) \(results.count == 1 ? "result" : "results")"
             )
             if results.isEmpty {
                 Text("No results found.")
-                    .font(.subheadline)
+                    .assistantTextStyle(.body)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             } else {
                 compactResultRows(results) { result in
@@ -4110,14 +3903,14 @@ struct RichResponseCards: View {
                         if let url = URL(string: result.url) {
                             Link(destination: url) {
                                 Text(CardText.readableSnippet(result.title))
-                                    .font(.subheadline.weight(.semibold))
+                                    .assistantTextStyle(.title)
                                     .multilineTextAlignment(.leading)
                                     .fixedSize(horizontal: false, vertical: true)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         } else {
                             Text(CardText.readableSnippet(result.title))
-                                .font(.subheadline.weight(.semibold))
+                                .assistantTextStyle(.title)
                                 .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                                 .multilineTextAlignment(.leading)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -4129,7 +3922,7 @@ struct RichResponseCards: View {
                             .lineLimit(1)
                         if !result.snippet.isEmpty {
                             Text(CardText.readableSnippet(result.snippet))
-                                .font(.caption)
+                                .assistantTextStyle(.supporting)
                                 .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                                 .lineLimit(usesAccessibilityLayout ? nil : 3)
                         }
@@ -4156,8 +3949,8 @@ struct RichResponseCards: View {
         timeZone: TimeZone
     ) -> some View {
         let spansMultipleDays = availabilitySpansMultipleDays(timeMin: timeMin, timeMax: timeMax, timeZone: timeZone)
-        return VStack(alignment: .leading, spacing: 13) {
-            resultHeader(
+        return VStack(alignment: .leading, spacing: 24) {
+            resultHeader(systemImage: "calendar.badge.clock",
                 title: "Availability",
                 subtitle: availabilityWindowCaption(timeMin: timeMin, timeMax: timeMax, timeZone: timeZone),
                 countLabel: busy.isEmpty
@@ -4170,7 +3963,7 @@ struct RichResponseCards: View {
                     : calendarsChecked.isEmpty
                         ? "Availability is unconfirmed for this window."
                         : "No conflicts found in the calendars that were checked.")
-                    .font(.subheadline)
+                    .assistantTextStyle(.body)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                     .accessibilityLabel(complete
                         ? "Nothing on the calendar in this window."
@@ -4184,7 +3977,7 @@ struct RichResponseCards: View {
                             .font(.subheadline.monospacedDigit().weight(.semibold))
                             .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                         let calendar = Text(block.calendar)
-                            .font(.caption)
+                            .assistantTextStyle(.supporting)
                             .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                         let stacked = VStack(alignment: .leading, spacing: 10) {
                             interval.fixedSize(horizontal: false, vertical: true)
@@ -4272,15 +4065,15 @@ struct RichResponseCards: View {
         messageCount: Int,
         messages: [MessageResponseCard.ThreadMessage]
     ) -> some View {
-        VStack(alignment: .leading, spacing: 13) {
-            resultHeader(
+        VStack(alignment: .leading, spacing: 24) {
+            resultHeader(systemImage: "envelope.open",
                 title: "Email thread",
                 subtitle: subject,
                 countLabel: "\(messageCount) \(messageCount == 1 ? "message" : "messages")"
             )
             if messages.isEmpty {
                 Text("No messages in this thread.")
-                    .font(.subheadline)
+                    .assistantTextStyle(.body)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             } else {
                 VStack(spacing: 0) {
@@ -4305,7 +4098,7 @@ struct RichResponseCards: View {
                             }
                             if !message.excerpt.isEmpty {
                                 Text(message.excerpt)
-                                    .font(.caption)
+                                    .assistantTextStyle(.supporting)
                                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                                     .lineLimit(usesAccessibilityLayout ? nil : 3)
                                     .truncationMode(.tail)
@@ -4335,128 +4128,93 @@ struct RichResponseCards: View {
         linkURL: String?
     ) -> some View {
         let visibleRows = rows.filter { row in row.contains { !$0.isEmpty } }
-        return VStack(alignment: .leading, spacing: 13) {
-            resultHeader(
+        let columnCount = max(1, visibleRows.map(\.count).max() ?? 1)
+        let columnsInView = min(3, columnCount)
+        let cellWidth = max(dynamicTypeSize.isAccessibilitySize ? 180 : 80,
+            ((conversationViewportWidth ?? 393) - 80 - CGFloat(columnsInView - 1) * 8) / CGFloat(columnsInView))
+        return VStack(alignment: .leading, spacing: 24) {
+            resultHeader(systemImage: "tablecells",
                 title: sheetName,
                 subtitle: "Google Sheet",
                 countLabel: "\(totalRows) \(totalRows == 1 ? "row" : "rows")"
             )
             if visibleRows.isEmpty {
                 Text("This sheet is empty.")
-                    .font(.subheadline)
+                    .assistantTextStyle(.body)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             } else {
-                Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 7) {
+                ScrollView(.horizontal, showsIndicators: true) {
+                Grid(alignment: .topLeading, horizontalSpacing: 8, verticalSpacing: 0) {
                     ForEach(Array(visibleRows.enumerated()), id: \.offset) { index, row in
                         GridRow {
                             ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
                                 Text(AssistantMarkdown.inlineAttributed(cell))
-                                    .font(index == 0 ? .caption.weight(.semibold) : .caption)
+                                    .assistantTextStyle(.supporting)
+                                    .fontWeight(index == 0 ? .semibold : .regular)
                                     .foregroundStyle(
                                         index == 0
                                             ? AssistantTheme.ink(for: colorScheme)
                                             : AssistantTheme.inkMuted(for: colorScheme)
                                     )
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
+                                    .frame(width: cellWidth, alignment: .leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.vertical, 8)
                             }
                         }
                         if index == 0, visibleRows.count > 1 {
-                            Divider().overlay(AssistantTheme.inkMuted(for: colorScheme).opacity(0.16))
+                            AssistantDivider().gridCellUnsizedAxes(.horizontal)
                         }
                     }
+                }
                 }
                 if totalRows > visibleRows.count {
                     Text("Showing the first \(visibleRows.count) of \(totalRows) rows.")
                         .font(.caption2)
                         .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                 }
-                if let linkURL, let url = URL(string: linkURL) {
-                    Link("Open spreadsheet", destination: url)
-                        .font(.caption.weight(.semibold))
-                }
+            }
+            if let linkURL, let url = URL(string: linkURL) {
+                Link("Open spreadsheet", destination: url)
+                    .buttonStyle(AssistantActionButtonStyle(kind: .primary, fillsWidth: true))
+                    .padding(.top, 24)
+                    .overlay(alignment: .top) { AssistantDivider().padding(.horizontal, -24) }
             }
         }
         .resultCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast)
     }
 
     private func resourceCard(
-        resourceType: String,
-        title: String,
-        subtitle: String,
-        details: [MessageResponseCard.Detail],
-        linkLabel: String?,
-        linkURL: String?
+        resourceType: String, title: String, subtitle: String,
+        details: [MessageResponseCard.Detail], linkLabel: String?, linkURL: String?
     ) -> some View {
-        HStack(alignment: .top, spacing: 13) {
-            Image(systemName: resourceSymbol(resourceType))
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                .frame(width: 42, height: 42)
-                .background(AssistantTheme.accent(for: colorScheme).opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            VStack(alignment: .leading, spacing: 5) {
-                Text(CardText.presentationLabel(subtitle))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                Text(AssistantMarkdown.inlineAttributed(title))
-                    .font(.headline)
-                    .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
-                detailRows(details)
-                if let linkURL, let url = URL(string: linkURL) {
-                    Link(destination: url) {
-                        Text(linkLabel ?? "Open")
-                            .multilineTextAlignment(.leading)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .tint(AssistantTheme.accent(for: colorScheme))
-                }
+        AssistantGroupedSection(title: title, systemImage: resourceSymbol(resourceType)) {
+            if !subtitle.isEmpty {
+                Text(CardText.presentationLabel(subtitle)).assistantTextStyle(.body)
             }
-            Spacer(minLength: 0)
+            detailRows(details)
+            if let linkURL, let url = URL(string: linkURL) {
+                Link(linkLabel ?? "Open", destination: url)
+                    .buttonStyle(AssistantActionButtonStyle(kind: .primary, fillsWidth: true))
+                    .padding(.top, 24)
+                    .overlay(alignment: .top) { AssistantDivider().padding(.horizontal, -24) }
+            }
         }
-        .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 20)
     }
 
     private func statusCard(
-        title: String,
-        detail: String,
-        symbol: String,
-        details: [MessageResponseCard.Detail],
-        linkLabel: String?,
-        linkURL: String?
+        title: String, detail: String, symbol: String,
+        details: [MessageResponseCard.Detail], linkLabel: String?, linkURL: String?
     ) -> some View {
-        HStack(alignment: .top, spacing: 13) {
-            Image(systemName: symbol)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                .frame(width: 42, height: 42)
-                .background(AssistantTheme.accent(for: colorScheme).opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Complete")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                Text(AssistantMarkdown.inlineAttributed(title))
-                    .font(.headline)
-                    .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                if !detail.isEmpty {
-                    Text(AssistantMarkdown.inlineAttributed(detail))
-                        .font(.subheadline)
-                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                detailRows(details)
-                if let linkURL, let url = URL(string: linkURL) {
-                    Link(destination: url) {
-                        Text(linkLabel ?? "Open")
-                            .multilineTextAlignment(.leading)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .tint(AssistantTheme.accent(for: colorScheme))
-                }
+        AssistantGroupedSection(title: title, systemImage: symbol) {
+            if !detail.isEmpty { Text(AssistantMarkdown.inlineAttributed(detail)).assistantTextStyle(.body) }
+            detailRows(details)
+            if let linkURL, let url = URL(string: linkURL) {
+                Link(linkLabel ?? "Open", destination: url)
+                    .buttonStyle(AssistantActionButtonStyle(kind: .primary, fillsWidth: true))
+                    .padding(.top, 24)
+                    .overlay(alignment: .top) { AssistantDivider().padding(.horizontal, -24) }
             }
-            Spacer(minLength: 0)
         }
-        .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 20)
     }
 
     private func proactiveAlertCard(
@@ -4526,92 +4284,48 @@ struct RichResponseCards: View {
     }
 
     private func generatedCard(_ card: MessageResponseCard.GeneratedCard) -> some View {
+        generatedCardContents(card)
+    }
+
+    private func generatedCardContents(_ card: MessageResponseCard.GeneratedCard) -> some View {
         let facts = Dictionary(card.facts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let sections = card.blockSections
         return VStack(alignment: .leading, spacing: CardStyle.blockSpacing) {
-            if usesAccessibilityLayout {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(card.title)
-                        .font(.headline.weight(.semibold))
-                        .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                        .fixedSize(horizontal: false, vertical: true)
-                    if !card.subtitle.isEmpty {
-                        Text(card.subtitle)
-                            .font(.caption)
-                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Text(CardText.presentationLabel(card.sourceLabel))
-                        .font(.caption)
-                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                        .fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Spacer(minLength: 0)
-                        ShareLink(item: GeneratedCardValue.shareText(card)) {
-                            Image(systemName: "square.and.arrow.up")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel("Share \(card.title)")
-                    }
-                }
-            } else {
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: generatedSymbol(card.icon))
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                        .frame(width: 20, height: 20)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(CardText.presentationLabel(card.sourceLabel))
-                            .font(.caption)
-                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                        Text(card.title)
-                            .font(.headline.weight(.semibold))
-                            .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                        if !card.subtitle.isEmpty {
-                            Text(card.subtitle)
-                                .font(.caption)
-                                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                        }
-                    }
-                    Spacer(minLength: 8)
-                    ShareLink(item: GeneratedCardValue.shareText(card)) {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Share \(card.title)")
-                }
+            HStack(alignment: .top, spacing: 8) {
+                Text(card.title).assistantTextStyle(.title)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: generatedSymbol(card.icon))
+                    .font(.system(size: 20, weight: .regular))
+                    .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                    .frame(width: 24, height: 24).accessibilityHidden(true)
             }
-
+            .padding(24)
+            .overlay(alignment: .bottom) { AssistantDivider(strong: true) }
+            .padding([.horizontal, .top], -24)
+            if !card.sourceLabel.isEmpty {
+                Text(CardText.presentationLabel(card.sourceLabel))
+                    .assistantTextStyle(.caption)
+                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+            }
+            if !card.subtitle.isEmpty {
+                Text(card.subtitle).assistantTextStyle(.supporting)
+                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+            }
             ForEach(sections.preview) { block in
                 generatedBlock(block, facts: facts, cardId: card.id, shownElsewhere: card.journeyClockFacts)
             }
             if !sections.details.isEmpty {
-                DisclosureGroup("More details") {
-                    VStack(alignment: .leading, spacing: CardStyle.blockSpacing) {
-                        ForEach(sections.details) { block in
-                            generatedBlock(block, facts: facts, cardId: card.id, shownElsewhere: card.journeyClockFacts)
-                        }
+                VStack(alignment: .leading, spacing: CardStyle.blockSpacing) {
+                    ForEach(sections.details) { block in
+                        generatedBlock(block, facts: facts, cardId: card.id, shownElsewhere: card.journeyClockFacts)
                     }
-                    .padding(.top, 12)
                 }
-                .font(.caption.weight(.semibold))
-                .tint(AssistantTheme.accent(for: colorScheme))
             }
 
             if let form = card.form, let cardFormActions {
-                NativeCardFormView(
-                    form: form,
+                NativeCardFormView(form: form,
                     warningFacts: form.warningFactIds.compactMap { facts[$0] },
-                    actions: cardFormActions,
-                    stateRevision: cardFormTaskRevision
-                )
-                .padding(.top, 4)
+                    actions: cardFormActions, stateRevision: cardFormTaskRevision, embedded: true)
             }
 
             GeneratedCardFreshness(card: card, refresh: onRefresh,
@@ -4624,13 +4338,15 @@ struct RichResponseCards: View {
                 generatedAction(action, card: card, facts: facts)
             }
             let tiles = actions.filter { $0.type != "reveal_sensitive" && actionAvailable($0, facts: facts) }
+            VStack(alignment: .leading, spacing: 8) {
             if !tiles.isEmpty {
-                let perRow = dynamicTypeSize.isAccessibilitySize ? 1 : 3
+                let perRow = dynamicTypeSize.isAccessibilitySize ? 1 : 2
                 Grid(horizontalSpacing: 8, verticalSpacing: 8) {
                     ForEach(Array(stride(from: 0, to: tiles.count, by: perRow)), id: \.self) { start in
                         GridRow {
                             ForEach(tiles[start..<min(start + perRow, tiles.count)]) { action in
                                 generatedAction(action, card: card, facts: facts)
+                                    .environment(\.cardActionPrimary, action.id == tiles.first?.id)
                             }
                         }
                     }
@@ -4638,12 +4354,16 @@ struct RichResponseCards: View {
                 .environment(\.cardActionSolo, tiles.count == 1)
             }
 
-            // Last in the card, after the actions: the answer, then what acts
-            // on it, then — for whoever wants it — where it came from.
-            if !card.steps.isEmpty {
-                Divider()
-                GeneratedCardSteps(steps: card.steps)
+            ShareLink(item: GeneratedCardValue.shareText(card)) {
+                Label("Share", systemImage: "square.and.arrow.up")
             }
+            .buttonStyle(AssistantActionButtonStyle(kind: tiles.isEmpty ? .primary : .secondary, fillsWidth: tiles.isEmpty))
+            .accessibilityLabel("Share \(card.title)")
+            }
+            .padding(.top, 24)
+            .overlay(alignment: .top) { AssistantDivider().padding(.horizontal, -24) }
+
+
         }
         .resultCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast)
         .accessibilityElement(children: .contain)
@@ -4661,7 +4381,7 @@ struct RichResponseCards: View {
             VStack(alignment: .leading, spacing: 12) {
                 if let title = block.values["title"]?.string, !title.isEmpty {
                     Text(CardText.presentationLabel(title))
-                        .font(.subheadline.weight(.semibold))
+                        .assistantTextStyle(.title)
                         .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                         .accessibilityAddTraits(.isHeader)
                 }
@@ -4827,7 +4547,7 @@ struct RichResponseCards: View {
         value: MessageResponseCard.GeneratedFact?
     ) -> some View {
         VStack(spacing: 4) {
-            Text(label?.value ?? "").font(.caption).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+            Text(label?.value ?? "").assistantTextStyle(.supporting).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             Text(value?.value ?? "").font(.title2.monospaced().weight(.bold))
         }
         .frame(maxWidth: .infinity)
@@ -4940,7 +4660,7 @@ struct RichResponseCards: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                         Text(AssistantMarkdown.inlineAttributed(detail.value))
-                            .font(.caption)
+                            .assistantTextStyle(.supporting)
                             .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                     }
                 }
@@ -4951,42 +4671,40 @@ struct RichResponseCards: View {
     /// Not every subtitle is a sentence. A Gmail query or a filter string is
     /// machine input — it belongs on the card as provenance, but it must never
     /// out-shout an actual result.
-    private enum ResultHeaderSubtitle {
+    private enum ResultHeaderSubtitle: Equatable {
         case prominent
         case query
     }
 
     private func resultHeader(
+        systemImage: String = "doc.text",
         title: String,
         subtitle: String,
         countLabel: String,
         subtitleStyle: ResultHeaderSubtitle = .prominent
     ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(CardText.presentationLabel(title))
-                    .font(.caption.weight(.semibold))
+        VStack(alignment: .leading, spacing: 24) {
+            HStack(alignment: .top, spacing: 8) {
+                Text(CardText.presentationLabel(title)).assistantTextStyle(.title)
+                    .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                Image(systemName: systemImage)
+                    .font(.system(size: 20, weight: .regular))
                     .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                Spacer(minLength: 4)
-                Text(countLabel)
-                    .font(.caption2.monospacedDigit().weight(.medium))
-                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: 24, height: 24).accessibilityHidden(true)
             }
-            if !subtitle.isEmpty {
-                switch subtitleStyle {
-                case .prominent:
-                    Text(AssistantMarkdown.inlineAttributed(subtitle))
-                        .font(.caption)
-                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+            .padding(24)
+            .overlay(alignment: .bottom) { AssistantDivider(strong: true) }
+            .padding([.horizontal, .top], -24)
+            if !subtitle.isEmpty || !countLabel.isEmpty {
+              HStack(alignment: .top, spacing: 8) {
+                if !subtitle.isEmpty {
+                    Text(subtitleStyle == .query ? subtitle : CardText.presentationLabel(subtitle))
+                        .assistantTextStyle(.caption)
                         .fixedSize(horizontal: false, vertical: true)
-                case .query:
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                        .lineLimit(usesAccessibilityLayout ? 3 : 2)
-                        .truncationMode(.tail)
                 }
+                if !countLabel.isEmpty { Text(countLabel).assistantTextStyle(.caption).monospacedDigit() }
+            }
+            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             }
         }
     }
@@ -4994,48 +4712,24 @@ struct RichResponseCards: View {
     /// One found message. Every field here is a raw mail header or a snippet a
     /// stranger wrote, so all three render as plain text — see `CardText`.
     private func emailRow(_ message: MessageResponseCard.EmailResult) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(CardText.senderName(message.sender.isEmpty ? message.recipient : message.sender))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                    .lineLimit(1)
-                    // Tail, not middle: the front of a name carries the identity.
-                    .truncationMode(.tail)
-                Spacer(minLength: 6)
-                if let stamp = CardText.mailDateLabel(
-                    message.date, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone
-                ) {
-                    Text(stamp)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                        .lineLimit(1)
-                        // A few glyphs of fact. The sender is the field with
-                        // slack in it, so the sender is what gives way — without
-                        // this the stack happily clips the date to `19:0…`.
-                        .fixedSize(horizontal: true, vertical: false)
+        VStack(alignment: .leading, spacing: 8) {
+            Text(CardText.senderName(message.sender.isEmpty ? message.recipient : message.sender))
+                .assistantTextStyle(.body)
+                .foregroundStyle(AssistantTheme.ink(for: colorScheme))
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(message.subject + (CardText.mailDateLabel(message.date, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone).map { " · " + $0 } ?? ""))
+                    .assistantTextStyle(.supporting)
+                if !message.snippet.isEmpty {
+                    Text(CardText.compactSummary(CardText.readableSnippet(message.snippet)))
+                        .assistantTextStyle(.supporting)
+                        .lineLimit(usesAccessibilityLayout ? nil : 2)
                 }
             }
-            Text(message.subject)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                .lineLimit(usesAccessibilityLayout ? nil : 2)
-                .truncationMode(.tail)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if !message.snippet.isEmpty {
-                Text(CardText.compactSummary(CardText.readableSnippet(message.snippet)))
-                    .font(.caption)
-                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                    .lineLimit(usesAccessibilityLayout ? nil : 2)
-                    .truncationMode(.tail)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
-        // One email per VoiceOver swipe rather than four fragments.
         .accessibilityElement(children: .combine)
     }
 
@@ -5119,82 +4813,6 @@ struct RichResponseCards: View {
     }
 }
 
-/// The work behind an answer card, folded into the card itself.
-///
-/// The lookups that composed this card — the mailbox search, the thread it
-/// opened — used to arrive as cards of their own, so one request came back as
-/// three. They arrive as a step trail now, and this is the one quiet row it
-/// gets: closed until someone wants to know where the numbers came from, and
-/// closed again on the next card, because the state lives here rather than in
-/// the transcript.
-private struct GeneratedCardSteps: View {
-    let steps: [MessageResponseCard.CardStep]
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var failedCount: Int { steps.filter(\.failed).count }
-
-    private var collapsedLabel: String {
-        let found = "Found in \(steps.count) \(steps.count == 1 ? "step" : "steps")"
-        return failedCount == 0 ? found : "\(found), \(failedCount) failed"
-    }
-
-    /// Keep the trail in the conversation's scroll view, at the card's full
-    /// content width, including at accessibility text sizes.
-    private var stepRows: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(steps) { step in
-                stepRow(step)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    var body: some View {
-        CardDisclosure(collapsedLabel: collapsedLabel, expandedLabel: "Hide steps",
-            showsBottomCollapse: steps.count > 4) {
-            stepRows
-        }
-    }
-
-    private func stepRow(_ step: MessageResponseCard.CardStep) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                // User-facing language, never the dotted call the runtime made.
-                Text(ToolStepLabel.past(for: step.tool))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                Spacer(minLength: 0)
-                if !step.count.isEmpty {
-                    Text(step.count)
-                        .font(.caption2)
-                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                }
-            }
-            // A reason is a sentence, so it gets its own line instead of the
-            // count's slot, where it would squeeze the action name off the row.
-            if step.failed {
-                Text(step.error.isEmpty ? "Did not finish" : step.error)
-                    .font(.caption2)
-                    .foregroundStyle(AssistantTheme.errorInk(for: colorScheme))
-            }
-            if !step.detail.isEmpty {
-                Text(step.detail)
-                    .font(.caption2)
-                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(
-            AssistantTheme.raised(for: colorScheme),
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-        )
-        .accessibilityElement(children: .combine)
-    }
-}
-
 /// Full-width disclosure content: no system indentation or nested paper shell.
 /// Long groups offer a second collapse control after the final item.
 struct CardDisclosure<Content: View>: View {
@@ -5261,7 +4879,7 @@ struct CardDisclosure<Content: View>: View {
     }
 }
 
-/// A compact decision history entry with the full request available on tap.
+/// Decision history uses the same Dialog / Base shell as requests and response cards.
 struct DecisionReceiptCard: View {
     let title: String
     let summary: String
@@ -5269,95 +4887,55 @@ struct DecisionReceiptCard: View {
     let code: String?
     let symbol: String
     let tint: Color
-    @State private var expanded: Bool
+    let reviewTitle: String
+    let reviewSymbol: String
+    let reviewAction: (() -> Void)?
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(title: String, summary: String, detail: String, code: String?, symbol: String,
-         tint: Color, initiallyExpanded: Bool = false) {
+         tint: Color, initiallyExpanded _: Bool = false, reviewTitle: String = "Review Approvals",
+         reviewSymbol: String = "checkmark.shield", reviewAction: (() -> Void)? = nil) {
         self.title = title
         self.summary = summary
         self.detail = detail
         self.code = code
         self.symbol = symbol
         self.tint = tint
-        _expanded = State(initialValue: initiallyExpanded)
+        self.reviewTitle = reviewTitle
+        self.reviewSymbol = reviewSymbol
+        self.reviewAction = reviewAction
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: AssistantTheme.panelCornerRadius, style: .continuous)
-        let webRequest = CardText.decisionWebRequestURL(summary)
-        Button {
-            withTransaction(TranscriptDisclosure.transaction()) { expanded.toggle() }
-        } label: {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
-                    Image(systemName: symbol)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(tint)
-                        .frame(width: 24, height: 24)
-                        .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
-                    Text(title)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(tint)
-                    Spacer(minLength: 4)
-                    if let code, !code.isEmpty {
-                        Text(code).font(.caption2.monospaced())
-                    }
-                    Image(systemName: "chevron.down")
-                        .font(.caption2.weight(.semibold))
-                        .rotationEffect(.degrees(expanded ? 180 : 0))
-                }
-                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(tint.opacity(colorScheme == .dark ? 0.09 : 0.045))
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(webRequest == nil ? summary : "Read web page")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                        .lineLimit(expanded || dynamicTypeSize.isAccessibilitySize ? nil : 3)
+        AssistantGroupedSection(title: title, systemImage: symbol, iconTint: tint, padded: false) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(summary).assistantTextStyle(.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                if detail != summary {
+                    Text(detail).assistantTextStyle(.supporting)
+                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                         .fixedSize(horizontal: false, vertical: true)
-                    if let webRequest {
-                        Label(webRequest.host ?? webRequest.absoluteString, systemImage: "globe")
-                            .font(.caption)
-                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                            .fixedSize(horizontal: false, vertical: true)
-                        if expanded {
-                            Text(webRequest.absoluteString)
-                                .font(.caption)
-                                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    if expanded, detail != summary {
-                        Divider().padding(.vertical, 3)
-                        Text(detail).font(.caption)
-                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                 }
-                .padding(14)
+                if let code, !code.isEmpty {
+                    Text(code).assistantTextStyle(.code)
+                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                }
             }
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .background(AssistantTheme.bubblePaper(for: colorScheme))
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(tint.opacity(colorSchemeContrast == .increased ? 0.45 : 0.13), lineWidth: 0.75))
-            .contentShape(Rectangle())
+            .padding(24)
+            if let reviewAction {
+                AssistantDivider()
+                Button(reviewTitle, systemImage: reviewSymbol, action: reviewAction)
+                    .buttonStyle(AssistantActionButtonStyle(kind: .secondary, fillsWidth: true))
+                    .padding(24)
+            }
         }
-        .buttonStyle(.plain)
-        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-        .accessibilityLabel(([title, summary, code ?? ""] + (expanded && detail != summary ? [detail] : []))
-            .filter { !$0.isEmpty }.joined(separator: ". "))
-        .accessibilityHint(expanded ? "Hides decision details" : "Shows the full request and decision details")
+        .multilineTextAlignment(.leading)
+        .accessibilityElement(children: .contain)
     }
 }
 
 /// The same grounded context appears alone or above its suggested action.
-/// Details expand within the paper, without repeating the alert in a second card.
+/// Relevant context stays inline, without repeating the alert in a second card.
 struct ProactiveAlertContent: View {
     let category: String
     let urgency: String
@@ -5368,7 +4946,7 @@ struct ProactiveAlertContent: View {
     var timeZone: TimeZone? = nil
     let details: [MessageResponseCard.Detail]
     var actionSummary: String? = nil
-    @State private var expanded = false
+    var grouped = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -5395,60 +4973,100 @@ struct ProactiveAlertContent: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label(urgency.isEmpty ? "For your attention" : urgency.replacingOccurrences(of: "_", with: " "), systemImage: symbol)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+        Group {
+            if grouped {
+                AssistantGroupedSection(title: urgencyLabel, systemImage: symbol, padded: false) {
+                    alertBody.padding(24)
+                    if hasDetails {
+                        AssistantDivider()
+                        inlineDetails.padding(24)
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(urgencyLabel).assistantTextStyle(.title)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: symbol).font(.system(size: 20))
+                            .frame(width: 24, height: 24).accessibilityHidden(true)
+                    }
+                    .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                    AssistantDivider(strong: true)
+                    alertBody
+                    if hasDetails {
+                        AssistantDivider()
+                        inlineDetails
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var urgencyLabel: String {
+        urgency.isEmpty ? "For your attention" : urgency.replacingOccurrences(of: "_", with: " ")
+    }
+
+    private var hasDetails: Bool {
+        !additionalDetails.isEmpty || distinctActionSummary != nil
+    }
+
+    private var additionalDetails: [MessageResponseCard.Detail] {
+        details.filter { !($0.label == "Due" && !dueAt.isEmpty && $0.value == dueAt) }
+    }
+
+    private var distinctActionSummary: String? {
+        guard let actionSummary, !actionSummary.isEmpty,
+              actionSummary != summary, actionSummary != title else { return nil }
+        return actionSummary
+    }
+
+    private var alertBody: some View {
+        VStack(alignment: .leading, spacing: 8) {
             Text(AssistantMarkdown.inlineAttributed(title))
-                .font(.subheadline.weight(.semibold))
+                .assistantTextStyle(.title)
                 .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             if !summary.isEmpty {
                 Text(AssistantMarkdown.inlineAttributed(summary))
-                    .font(.subheadline)
+                    .assistantTextStyle(.body)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                    .lineLimit(expanded || dynamicTypeSize.isAccessibilitySize ? nil : 3)
                     .fixedSize(horizontal: false, vertical: true)
             }
             let temporal = startsAt.isEmpty ? dueAt : startsAt
             if let date = Self.temporalLabel(temporal, timeZone: timeZone ?? .current) {
                 Label("\(startsAt.isEmpty ? "Due" : "Starts") \(date)", systemImage: "clock")
-                    .font(.caption)
+                    .assistantTextStyle(.supporting)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             }
-            if !details.isEmpty || !summary.isEmpty || actionSummary != nil {
-                DisclosureGroup(isExpanded: $expanded) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        if let actionSummary, !actionSummary.isEmpty, actionSummary != summary, actionSummary != title {
-                            Text(AssistantMarkdown.inlineAttributed(actionSummary))
-                                .font(.subheadline)
-                                .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        ForEach(Array(details.enumerated()), id: \.offset) { _, detail in
-                            if !(detail.label == "Due" && !dueAt.isEmpty) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(detail.label).font(.caption.weight(.medium))
-                                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                                    Text(AssistantMarkdown.inlineAttributed(detail.value)).font(.subheadline)
-                                        .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                        }
-                    }
-                    .padding(.top, 6)
-                } label: {
-                    Text("Details")
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .font(.caption.weight(.semibold))
-                .tint(AssistantTheme.accent(for: colorScheme))
+            if !startsAt.isEmpty, !dueAt.isEmpty, dueAt != startsAt,
+               let due = Self.temporalLabel(dueAt, timeZone: timeZone ?? .current) {
+                Label("Due \(due)", systemImage: "clock")
+                    .assistantTextStyle(.supporting)
+                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             }
         }
-        .accessibilityElement(children: .contain)
+    }
+
+    private var inlineDetails: some View {
+        VStack(alignment: .leading, spacing: 16) {
+                if let distinctActionSummary {
+                    Text(AssistantMarkdown.inlineAttributed(distinctActionSummary))
+                        .assistantTextStyle(.body)
+                        .foregroundStyle(AssistantTheme.ink(for: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(Array(additionalDetails.enumerated()), id: \.offset) { _, detail in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(detail.label).assistantTextStyle(.supporting).fontWeight(.medium)
+                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                        Text(AssistantMarkdown.inlineAttributed(detail.value)).assistantTextStyle(.body)
+                            .foregroundStyle(AssistantTheme.ink(for: colorScheme))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+        }
     }
 }
 
@@ -5464,7 +5082,6 @@ struct SuggestionCard: View {
     @State private var answering = false
     /// Why the last answer did not land, shown beside the controls.
     @State private var failure: String?
-    @State private var expandedReceipts: Set<String> = []
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -5480,27 +5097,14 @@ struct SuggestionCard: View {
             // approval does, so the log reads as one surface.
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(parts, id: \.suggestionId) { part in
-                    settledRow(part)
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(AssistantTheme.bubblePaper(for: colorScheme),
-                            in: RoundedRectangle(cornerRadius: AssistantTheme.cardCornerRadius, style: .continuous))
+                    settledCard(part)
                 }
             }
         }
     }
 
     private var openCard: some View {
-        let accent = AssistantTheme.accent(for: colorScheme)
-        let shape = RoundedRectangle(cornerRadius: AssistantTheme.cardCornerRadius, style: .continuous)
-        return VStack(alignment: .leading, spacing: 14) {
-            if parts.count != 1 || parts.first?.suggestionContext == nil {
-                Label(parts.count == 1 ? "Suggested next step" : "\(parts.count) suggestions", systemImage: "lightbulb.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(accent)
-                    .accessibilityAddTraits(.isHeader)
-            }
-
+        return AssistantGroupedSection(title: parts.count == 1 ? "Suggested next step" : "\(parts.count) suggestions", systemImage: "lightbulb") {
             ForEach(parts, id: \.suggestionId) { part in
                 if part.suggestionStatus.isOpen {
                     question(part)
@@ -5512,7 +5116,7 @@ struct SuggestionCard: View {
             if answering {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Saving your answer…").font(.caption)
+                    Text("Saving your answer…").assistantTextStyle(.supporting)
                 }
                 .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                 .accessibilityElement(children: .combine)
@@ -5520,31 +5124,22 @@ struct SuggestionCard: View {
 
             if let failure {
                 Label(failure, systemImage: "exclamationmark.circle")
-                    .font(.caption)
+                    .assistantTextStyle(.supporting)
                     .foregroundStyle(AssistantTheme.errorInk(for: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
             }
-        }
-        .padding(15)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AssistantTheme.bubblePaper(for: colorScheme), in: shape)
-        .overlay {
-            shape.strokeBorder(
-                accent.opacity(colorSchemeContrast == .increased ? 0.5 : 0.25),
-                lineWidth: colorSchemeContrast == .increased ? 1.2 : 0.9
-            )
         }
     }
 
     private func question(_ part: MessagePart) -> some View {
         let id = part.suggestionId ?? ""
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 24) {
             if case let .proactiveAlert(_, category, urgency, title, summary, startsAt, dueAt, timeZone, details)? = part.suggestionContext {
                 ProactiveAlertContent(category: category, urgency: urgency, title: title, summary: summary,
                     startsAt: startsAt, dueAt: dueAt, timeZone: timeZone, details: details, actionSummary: part.summary)
             } else {
                 Text(AssistantMarkdown.inlineAttributed(part.summary ?? part.proposedAction ?? "The assistant has a suggestion."))
-                    .font(.subheadline.weight(.medium))
+                    .assistantTextStyle(.body)
                     .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -5598,57 +5193,51 @@ struct SuggestionCard: View {
         }
     }
 
-    /// An answered suggestion sharing a card with one still open: a line, not
-    /// a second sheet of paper inside the first.
+    private func settledCard(_ part: MessagePart) -> some View {
+        let receipt = SuggestionReceiptPresentation(part: part)
+        return AssistantGroupedSection(title: receipt.title, systemImage: receipt.symbol, padded: false) {
+            settledContent(part).padding(24)
+            if part.suggestionStatus == .accepted, part.acceptedTaskId?.isEmpty == false, openActivity != nil {
+                AssistantDivider()
+                taskLink(part, onPaper: true).padding(24)
+            }
+        }
+    }
+
     private func settledRow(_ part: MessagePart) -> some View {
         let receipt = SuggestionReceiptPresentation(part: part)
-        let id = part.suggestionId ?? ""
-        return DisclosureGroup(isExpanded: Binding(
-            get: { expandedReceipts.contains(id) },
-            set: { if $0 { expandedReceipts.insert(id) } else { expandedReceipts.remove(id) } }
-        )) {
-            VStack(alignment: .leading, spacing: 10) {
-                if case let .proactiveAlert(_, category, urgency, title, summary, startsAt, dueAt, timeZone, details)? = part.suggestionContext {
-                    ProactiveAlertContent(category: category, urgency: urgency, title: title, summary: summary,
-                        startsAt: startsAt, dueAt: dueAt, timeZone: timeZone, details: details, actionSummary: part.summary)
-                } else if let summary = part.summary {
-                    Text(AssistantMarkdown.inlineAttributed(summary))
-                        .font(.subheadline)
-                        .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Text(receiptDetail(part, fallback: receipt.detail))
-                    .font(.caption)
+        return VStack(alignment: .leading, spacing: 8) {
+            Label(receipt.title, systemImage: receipt.symbol)
+                .assistantTextStyle(.supporting).fontWeight(.semibold)
+                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+            settledContent(part)
+            taskLink(part, onPaper: true)
+        }
+        .accessibilityIdentifier("assistant.suggestion.\(part.suggestionId ?? "").receipt")
+    }
+
+    private func settledContent(_ part: MessagePart) -> some View {
+        let receipt = SuggestionReceiptPresentation(part: part)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(AssistantMarkdown.inlineAttributed(part.suggestionTitle))
+                .assistantTextStyle(.body)
+                .fixedSize(horizontal: false, vertical: true)
+            if let summary = part.summary, summary != part.suggestionTitle {
+                Text(AssistantMarkdown.inlineAttributed(summary))
+                    .assistantTextStyle(.supporting)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(receiptDetail(part, fallback: receipt.detail))
+                .assistantTextStyle(.supporting)
+                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                .fixedSize(horizontal: false, vertical: true)
+            if let returnLabel = receipt.returnLabel(locale: locale, timeZone: timeZone) {
+                Text(returnLabel).assistantTextStyle(.supporting)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
-                taskLink(part, onPaper: true)
             }
-            .padding(.top, 10)
-        } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Label(receipt.title, systemImage: receipt.symbol)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                Text(AssistantMarkdown.inlineAttributed(part.suggestionTitle))
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let returnLabel = receipt.returnLabel(locale: locale, timeZone: timeZone) {
-                    Text(returnLabel)
-                        .font(.caption)
-                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .multilineTextAlignment(.leading)
-            .frame(minHeight: 44, alignment: .leading)
-            .accessibilityElement(children: .combine)
         }
         .multilineTextAlignment(.leading)
-        .tint(AssistantTheme.inkMuted(for: colorScheme))
-        .accessibilityIdentifier("assistant.suggestion.\(id).receipt")
-        .accessibilityHint(expandedReceipts.contains(id) ? "Hides suggestion details" : "Shows the suggestion and its current status")
     }
 
     private func receiptDetail(_ part: MessagePart, fallback: String) -> String {
@@ -5747,53 +5336,6 @@ struct SensitiveCardValue: View {
 
 /// A supporting-results disclosure belongs to the answer's paper, not the
 /// conversation background. Own the chevron color instead of inheriting the
-/// system disclosure tint from the surrounding navigation stack.
-struct AnswerSourcesFooter: View {
-    let cards: [MessageResponseCard]
-    var onSend: ((String) -> Void)? = nil
-    var onRefresh: ((String, String?) async -> String?)? = nil
-    @State private var expanded = false
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Divider().padding(.horizontal, 20)
-            sourceControl(bottom: false)
-            if expanded {
-                RichResponseCards(cards: cards, onSend: onSend, onRefresh: onRefresh)
-                    .environment(\.responseCardIsEmbedded, true)
-                sourceControl(bottom: true)
-            }
-        }
-    }
-
-    private func sourceControl(bottom: Bool) -> some View {
-        Button {
-            withTransaction(TranscriptDisclosure.transaction()) {
-                expanded.toggle()
-            }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "doc.text.magnifyingglass")
-                Text(bottom ? "Hide sources and details" : "Sources and details")
-                Spacer(minLength: 8)
-                Image(systemName: bottom ? "chevron.up" : "chevron.right")
-                    .font(.caption2.weight(.semibold))
-                    .rotationEffect(.degrees(!bottom && expanded ? 90 : 0))
-            }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-            .padding(.horizontal, 20)
-            .padding(.vertical, 6)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-        .accessibilityHint(expanded ? "Hides supporting results" : "Shows the supporting results for this answer")
-    }
-}
-
 /// Expanding evidence is a reading action, not new chat output. Preserve the
 /// content offset instead of applying the transcript's usual bottom anchoring.
 enum TranscriptDisclosure {
@@ -5843,13 +5385,8 @@ private struct ResponseCardSurface: ViewModifier {
         } else {
             padded
                 .background(AssistantTheme.raised(for: colorScheme), in: shape)
-                .overlay {
-                    shape.stroke(
-                        AssistantTheme.ink(for: colorScheme).opacity(colorSchemeContrast == .increased ? 0.22 : 0.09),
-                        lineWidth: 1
-                    )
-                }
-                .shadow(color: .black.opacity(colorScheme == .dark ? 0.10 : 0.045), radius: 12, y: 4)
+                .clipShape(shape)
+
         }
     }
 }
@@ -6917,7 +6454,7 @@ private struct AssistantMarkdownView: View {
                 // wraps to the bubble instead: on a phone, wrapping is more
                 // readable than a sideways pan, and the text stays selectable.
                 Text(text.isEmpty ? " " : text)
-                    .font(.system(size: max(12, baseFontSize * 0.9), design: .monospaced))
+                    .font(.custom("RobotoMono-Regular", size: baseFontSize * 0.875))
                     .foregroundStyle(ink)
                     .lineSpacing(3)
                     .textSelection(.enabled)
@@ -7006,9 +6543,9 @@ private struct AssistantMarkdownView: View {
     private func markdownText(_ source: String, strikethrough: Bool = false, inline: Bool = false, font: Font? = nil) -> some View {
         Text(AssistantMarkdown.attributed(source, inline: inline))
             .font(font ?? .system(size: baseFontSize, weight: .regular))
-            .tracking(-0.08)
+            .tracking(0)
             .foregroundStyle(ink)
-            .lineSpacing(2.5)
+            .lineSpacing(max(0, baseFontSize * 1.5 - UIFont.systemFont(ofSize: baseFontSize).lineHeight))
             .strikethrough(strikethrough, color: mutedInk.opacity(0.65))
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -7106,14 +6643,7 @@ private struct AssistantMarkdownView: View {
     }
 
     private func headingFont(for level: Int) -> Font {
-        switch level {
-        case 1:
-            .system(size: baseFontSize * 1.32, weight: .semibold, design: .rounded)
-        case 2:
-            .system(size: baseFontSize * 1.18, weight: .semibold, design: .rounded)
-        default:
-            .system(size: baseFontSize * 1.06, weight: .semibold)
-        }
+        .system(size: baseFontSize, weight: .semibold)
     }
 
     private func plainText(_ markdown: String) -> String {
@@ -7183,115 +6713,52 @@ struct ApprovedReceiptGroup: View, Equatable {
     }
 
     var body: some View {
-        let tint = AssistantTheme.success(for: colorScheme)
-        let shape = RoundedRectangle(cornerRadius: AssistantTheme.cardCornerRadius, style: .continuous)
-        VStack(alignment: .leading, spacing: 12) {
+        AssistantGroupedSection(title: countLabel, systemImage: "checkmark.circle.fill",
+            iconTint: AssistantTheme.success(for: colorScheme), padded: false) {
             Button {
-                // Keep the motion — this is the one transcript disclosure that
-                // animates — but take the scroll anchor out of it. Growing the
-                // card re-applies the transcript's bottom anchor on later
-                // frames, outside this transaction, which walked the tapped
-                // header out from under the finger mid-animation.
                 var transaction = Transaction(
-                    animation: reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0.02)
-                )
+                    animation: reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0.02))
                 transaction.scrollContentOffsetAdjustmentBehavior = .disabled
-                withTransaction(transaction) {
-                    isExpanded.toggle()
-                }
+                withTransaction(transaction) { isExpanded.toggle() }
             } label: {
-                HStack(alignment: .center, spacing: 11) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(tint)
-                        .frame(width: 38, height: 38)
-                        .background(
-                            tint.opacity(0.11),
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        )
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(countLabel)
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                        Text(isExpanded ? "Hide approved requests" : "Approved in sequence · Tap to view")
-                            .font(.caption)
-                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                            // Swap the caption rather than cross-fading it.
-                            // Inside the expand animation the default
-                            // dissolve held both strings on screen at once,
-                            // at two different widths, so the header read as
-                            // "Hide approved requests Tap to view" for a
-                            // quarter of a second.
-                            .contentTransition(.identity)
-                    }
-
-                    Spacer(minLength: 6)
+                HStack(spacing: 8) {
+                    Text(isExpanded ? "Hide approved requests" : "View approved requests")
+                        .assistantTextStyle(.supporting)
+                        .contentTransition(.identity)
+                    Spacer(minLength: 8)
                     Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 24, height: 24)
                         .accessibilityHidden(true)
                 }
+                .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                .frame(minHeight: 24)
+                .padding(24)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(countLabel)
-            .accessibilityHint(isExpanded ? "Double tap to hide the approved requests." : "Double tap to show the approved requests.")
-
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+            .accessibilityHint(isExpanded ? "Hides the approved requests" : "Shows the approved requests")
             if isExpanded {
-                VStack(spacing: 0) {
-                    ForEach(approvals.indices, id: \.self) { index in
-                        receiptRow(approvals[index])
-                            .padding(.vertical, index == 0 ? 0 : 11)
-                        if index < approvals.count - 1 {
-                            Divider()
-                                .overlay(AssistantTheme.inkMuted(for: colorScheme).opacity(0.16))
-                        }
-                    }
+                ForEach(approvals.indices, id: \.self) { index in
+                    AssistantDivider()
+                    receiptRow(approvals[index]).padding(24)
                 }
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                .transition(.opacity)
             }
-        }
-        .padding(13)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AssistantTheme.bubblePaper(for: colorScheme), in: shape)
-        // The rows slide in from the card's top edge, so for the length of the
-        // animation they exist above a frame that has not finished growing.
-        // Without a clip they were drawn straight over the neighbouring
-        // transcript cards — the receipts appeared on top of the message above
-        // before the card opened underneath them. Clipping after the fill and
-        // before the border keeps the stroke crisp on the final edge.
-        .clipShape(shape)
-        .overlay {
-            shape.strokeBorder(tint.opacity(0.22), lineWidth: 0.8)
         }
     }
 
     private func receiptRow(_ approval: MessagePart) -> some View {
-        HStack(alignment: .top, spacing: 9) {
-            Image(systemName: "checkmark")
-                .font(.caption.weight(.bold))
-                .foregroundStyle(AssistantTheme.success(for: colorScheme))
-                .frame(width: 18, height: 18)
-                .background(
-                    AssistantTheme.success(for: colorScheme).opacity(0.11),
-                    in: Circle()
-                )
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(approval.summary ?? "Approved request")
-                    .font(.subheadline)
-                    .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                    .lineLimit(2)
-                Text("This request was approved.")
-                    .font(.caption)
-                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-            }
-
-            Spacer(minLength: 4)
+        VStack(alignment: .leading, spacing: 8) {
+            Text(approval.summary ?? "Approved request")
+                .assistantTextStyle(.body)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("This request was approved.")
+                .assistantTextStyle(.supporting)
+                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             if let code = approval.shortCode, !code.isEmpty {
-                Text(code)
-                    .font(.caption2.monospaced().weight(.semibold))
+                Text(code).assistantTextStyle(.code)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             }
         }

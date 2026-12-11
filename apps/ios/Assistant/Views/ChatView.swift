@@ -15,6 +15,11 @@ extension EnvironmentValues {
     }
 }
 
+struct ChatMenuVisibilityKey: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
 /// Keep controls outside the scroll view’s gesture subtree while the transcript
 /// draws through the complete stage behind them. Both lift as one menu surface.
 struct ConversationColumn<Transcript: View, Composer: View>: View {
@@ -748,6 +753,10 @@ struct TranscriptFollowState {
         followsLatest = false
     }
 
+    mutating func stopFollowing() {
+        followsLatest = false
+    }
+
     func shouldPin(userIsDragging: Bool) -> Bool {
         followsLatest && !userIsDragging
     }
@@ -764,6 +773,23 @@ struct TranscriptFollowState {
 private final class TranscriptScrollTracker {
     var contentPosition: CGFloat = 0
 }
+
+private enum TranscriptBottomProximity {
+    case away, near, atMenuEdge
+
+    init(_ geometry: ScrollGeometry) {
+        let height = geometry.contentSize.height
+        let visibleBottom = geometry.visibleRect.maxY
+        if height <= geometry.containerSize.height + 1 || visibleBottom >= height - 2 {
+            self = .atMenuEdge
+        } else {
+            self = visibleBottom >= height - 64 ? .near : .away
+        }
+    }
+
+    var isNearBottom: Bool { self != .away }
+}
+
 
 /// Resolve each row's preceding user prompt in one pass over the log, avoiding
 /// a backwards scan of the transcript for every rendered row.
@@ -814,7 +840,7 @@ extension EnvironmentValues {
 }
 #endif
 
-/// The eager transcript has a boundary of its own: typing and pulling the menu
+/// The transcript has a boundary of its own: typing and pulling the menu
 /// must not regroup receipts, resolve prompts, or visit every row builder.
 /// Actions capture the same AppModel and state bindings for this screen's life;
 /// availability changes are represented by `isSending`, not changing closures.
@@ -853,7 +879,7 @@ struct ChatTranscriptRows: View, Equatable {
     var body: some View {
         let items = messages.transcriptItems()
         let context = TranscriptContext(messages: messages)
-        VStack(spacing: AssistantTheme.ConversationSpacing.surfaceGap) {
+        LazyVStack(spacing: AssistantTheme.ConversationSpacing.surfaceGap) {
             ForEach(items) { item in
                 Group {
                     if item.id == notificationMessageOutsideWindowID {
@@ -1052,8 +1078,8 @@ struct ChatView: View {
     // The directory labels need the same legibility as the content cards.
     // Scaling from subheadline keeps the two-column sheet readable before it
     // switches to the dedicated extra-large accessibility layout.
-    @ScaledMetric(relativeTo: .subheadline) private var menuTileFontSize = 16.0
-    @ScaledMetric(relativeTo: .caption2) private var menuBadgeFontSize = 9.0
+    @ScaledMetric(relativeTo: .subheadline) private var menuTileFontSize = 14.0
+    @ScaledMetric(relativeTo: .caption2) private var menuBadgeFontSize = 12.0
     @ScaledMetric(relativeTo: .subheadline) private var menuAccessibilityTextSize = 15.0
     @State private var draft = ""
     @State private var draftScope: ComposerDraftScope?
@@ -1061,6 +1087,7 @@ struct ChatView: View {
     @State private var draftSubmission: ComposerDraftSubmissionProvenance?
     @State private var composerIsVisible = false
     @State private var isAtBottom = true
+    @State private var jumpInProgress = false
     @State private var transcriptFollow = TranscriptFollowState()
     // Opening requires the actual bottom edge. `isAtBottom` deliberately has
     // a wider 64pt tolerance for unread-state UI and is too permissive for
@@ -1073,7 +1100,7 @@ struct ChatView: View {
     // A direct "Jump to latest" owns the scroll position until it has had a
     // chance to supersede an automatic scroll that may already be in flight.
     #if DEBUG
-    private var visualReviewMenuIsOpen = false
+    private var visualReviewMenuIsOpen = ProcessInfo.processInfo.environment["ASSISTANT_VISUAL_REVIEW_MENU"] == "1"
     #endif
     @State private var latestJumpRequest = 0
     // Unpositioned by default so normal finger scrolling remains authoritative.
@@ -1133,19 +1160,20 @@ struct ChatView: View {
     var fixtureTranscript: String? = nil
     @State private var fixtureTranscriptInstalled = false
 #endif
+    @State private var talkReviewTarget: TalkReviewTarget?
+    @State private var groupedTalkJump: String?
 
     // The menu is a short, two-column directory rather than a tiny icon grid.
     // Its content follows Dynamic Type; the reveal adds the device bottom inset
     // once so the menu frame and green surface share one physical distance.
     private var menuContentHeight: CGFloat {
-        26 + 4 + 11 + menuActionsHeight
+        8 + 28 + 4 + menuActionsHeight + 16
     }
 
-    private var menuRevealHeight: CGFloat {
-        PullMenuMotion.menuRevealHeight(
-            contentHeight: menuContentHeight,
-            bottomSafeAreaInset: deviceBottomSafeAreaInset
-        )
+    private var menuRevealHeight: CGFloat { menuRevealHeight(bottomInset: deviceBottomSafeAreaInset) }
+
+    private func menuRevealHeight(bottomInset: CGFloat) -> CGFloat {
+        PullMenuMotion.menuRevealHeight(contentHeight: menuContentHeight, bottomSafeAreaInset: bottomInset)
     }
 
     private var menuActionsHeight: CGFloat {
@@ -1250,8 +1278,13 @@ struct ChatView: View {
 
     var body: some View {
         GeometryReader { viewport in
+            let bottomInset = deviceBottomSafeAreaInset
+            let revealHeight = menuRevealHeight(bottomInset: bottomInset)
+            let revealProgress = min(max(visibleMenuRevealDistance / revealHeight, 0), 1)
+            let surfaceProgress = PullMenuMotion.smoothStep(revealProgress)
+            let cornerRadius = menuSheetCornerRadius(bottomInset: bottomInset, surfaceProgress: surfaceProgress)
             ZStack(alignment: .bottom) {
-                pullMenu
+                pullMenu(revealHeight: revealHeight, progress: revealProgress, cornerRadius: cornerRadius, bottomInset: bottomInset)
 
                 conversationSurface
                     // Resolve a stable viewport before the surface is
@@ -1268,14 +1301,14 @@ struct ChatView: View {
                     // through the bottom corners while typing.
                     .clipShape(
                         RoundedRectangle(
-                            cornerRadius: menuSheetCornerRadius,
+                            cornerRadius: cornerRadius,
                             style: .continuous
                         )
                     )
                     .shadow(
-                        color: .black.opacity(0.17 * menuSurfaceProgress),
-                        radius: 28 * menuSurfaceProgress,
-                        y: 14 * menuSurfaceProgress
+                        color: .black.opacity(0.17 * surfaceProgress),
+                        radius: 28 * surfaceProgress,
+                        y: 14 * surfaceProgress
                     )
                     .offset(y: -conversationRevealDistance)
                     // At the largest accessibility sizes the destination row is
@@ -1309,6 +1342,7 @@ struct ChatView: View {
                 including: menuOpen && !usesExtraLargeAccessibilityMenu ? .all : .subviews
             )
             .toolbar(.hidden, for: .navigationBar)
+            .preference(key: ChatMenuVisibilityKey.self, value: menuOpen)
             .sensoryFeedback(.selection, trigger: menuDetentFeedback)
             .sensoryFeedback(.selection, trigger: menuAutonomyFeedback)
             .sensoryFeedback(.impact(weight: .light), trigger: sendFeedback)
@@ -1350,6 +1384,17 @@ struct ChatView: View {
                 #endif
                 #if DEBUG
                 if visualReviewMenuIsOpen { setPullMenu(open: true) }
+                if localVisualReviewValue("DRAFT_STATE") != nil {
+                    draft = "Synthetic follow-up"
+                    if localVisualReviewValue("KEYBOARD") == "1" {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { composerFocused = true }
+                    }
+                }
+                if ProcessInfo.processInfo.environment["ASSISTANT_VISUAL_REVIEW"] == "1",
+                   URLComponents(string: model.serverURL)?.host == "127.0.0.1",
+                   let autonomy = ProcessInfo.processInfo.environment["ASSISTANT_VISUAL_REVIEW_AUTONOMY"] {
+                    model.nextMessageAutonomous = autonomy == "on"
+                }
                 #endif
             }
             .onChange(of: viewport.size.width) { _, width in
@@ -1429,64 +1474,33 @@ struct ChatView: View {
     /// by the same distance; the transcript itself still draws edge-to-edge.
     private var crownContentTopInset: CGFloat {
         if isLandscape { return 0 }
-        return ActivityCrown.overlayTopInset(
+        // AI-Bot Home begins at 64pt. Expanded activity still reserves its
+        // larger native clearance, including accessibility-sized status.
+        return max(64, ActivityCrown.overlayTopInset(
             isAccessibilitySize: dynamicTypeSize.isAccessibilitySize,
             isExpanded: model.activityThought != nil,
             safeAreaTopInset: safeAreaTopInset
-        )
+        ))
     }
 
-    private var stageBottomDepthOpacity: Double {
-        colorScheme == .dark ? 0.16 : 0.1
-    }
+    private var stageBottomBackdrop: some View { AssistantTheme.stage(for: colorScheme) }
 
-    private var stageBottomBackdrop: some View {
-        ZStack {
-            AssistantTheme.stage(for: colorScheme)
-            AssistantTheme.stageDepth.opacity(stageBottomDepthOpacity)
-        }
-    }
-
-    private var stageBackdrop: some View {
-        ZStack {
-            AssistantTheme.stage(for: colorScheme)
-
-            LinearGradient(
-                stops: [
-                    .init(color: .white.opacity(colorScheme == .dark ? 0.035 : 0.07), location: 0),
-                    .init(color: .clear, location: 0.38),
-                    .init(color: AssistantTheme.stageDepth.opacity(stageBottomDepthOpacity), location: 1),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-
-            RadialGradient(
-                colors: [
-                    .white.opacity(colorScheme == .dark ? 0.035 : 0.075),
-                    .clear,
-                ],
-                center: UnitPoint(x: 0.5, y: 0.04),
-                startRadius: 0,
-                endRadius: 260
-            )
-        }
-    }
+    private var stageBackdrop: some View { AssistantTheme.stage(for: colorScheme) }
 
     private var conversationSurface: some View {
-        return Group {
+        return ScrollViewReader { reader in
             ConversationColumn {
                 ScrollView {
-                    // Keep rows mounted while the reader scrolls through the
-                    // full viewport behind navigation and input.
+                    // The full viewport still reaches behind navigation and input.
+                    // The transcript mounts its rows as the reader approaches them.
                     Group {
                         if model.messages.isEmpty {
                             VStack(spacing: 0) { emptyConversation }
                         } else {
                             ChatTranscriptRows(
                                 messages: model.messages,
-                                isSending: model.isSending || model.isSettlingOrdinaryTurn,
-                                sendDisplayState: model.sendDisplayState,
+                                isSending: transcriptIsSending,
+                                sendDisplayState: transcriptSendDisplayState,
                                 openApprovals: { model.present(.approvals) },
                                 send: { sendWithComposerContext($0, force: $1) },
                                 decideApproval: { await model.decideApproval(id: $0, decision: $1) },
@@ -1583,27 +1597,27 @@ struct ChatView: View {
                 .defaultScrollAnchor(
                     model.messages.isEmpty ? .top : (pinsTranscriptToBottom ? .bottom : nil)
                 )
-                .onScrollGeometryChange(for: Bool.self) { geometry in
-                    let contentFits =
-                        geometry.contentSize.height <= geometry.containerSize.height + 1
-                    return contentFits
-                        || geometry.visibleRect.maxY >= geometry.contentSize.height - 64
-                } action: { _, atBottom in
-                    isAtBottom = atBottom
-                    if transcriptScrollPosition.isPositionedByUser {
-                        transcriptFollow.observe(atBottom: atBottom, phase: transcriptScrollPhase)
+                // Source conversations start below the top chrome when their
+                // content fits. Keep initial/follow anchoring at the latest edge
+                // for overflowing transcripts without bottom-aligning short ones.
+                .defaultScrollAnchor(.top, for: .alignment)
+                .onScrollGeometryChange(for: TranscriptBottomProximity.self) { geometry in
+                    TranscriptBottomProximity(geometry)
+                } action: { previous, current in
+                    let atBottom = current.isNearBottom
+                    if atBottom != previous.isNearBottom {
+                        isAtBottom = atBottom
+                        if transcriptScrollPosition.isPositionedByUser {
+                            transcriptFollow.observe(atBottom: atBottom, phase: transcriptScrollPhase)
+                        }
+                        if atBottom {
+                            hasUnseenMessages = false
+                            jumpInProgress = false
+                        }
                     }
-                    if atBottom {
-                        hasUnseenMessages = false
+                    if (current == .atMenuEdge) != (previous == .atMenuEdge) {
+                        isAtMenuOpeningEdge = current == .atMenuEdge
                     }
-                }
-                .onScrollGeometryChange(for: Bool.self) { geometry in
-                    let contentFits =
-                        geometry.contentSize.height <= geometry.containerSize.height + 1
-                    return contentFits
-                        || geometry.visibleRect.maxY >= geometry.contentSize.height - 2
-                } action: { _, atOpeningEdge in
-                    isAtMenuOpeningEdge = atOpeningEdge
                 }
                 // Recorded outside view state on purpose — see
                 // `TranscriptScrollTracker`. Jump to latest reads it to stop an
@@ -1614,9 +1628,10 @@ struct ChatView: View {
                     transcriptScroll.contentPosition = position
                 }
                 .onScrollPhaseChange { oldPhase, newPhase, context in
+                    if newPhase == .tracking || newPhase == .interacting { groupedTalkJump = nil }
+                    if newPhase == .interacting { jumpInProgress = false }
                     let geometry = context.geometry
-                    let atBottom = geometry.contentSize.height <= geometry.containerSize.height + 1
-                        || geometry.visibleRect.maxY >= geometry.contentSize.height - 64
+                    let atBottom = TranscriptBottomProximity(geometry).isNearBottom
                     // Include the final position after a drag or its momentum.
                     // Programmatic scrolls and layout updates do not opt out.
                     if newPhase != .idle || transcriptScrollPosition.isPositionedByUser {
@@ -1631,6 +1646,21 @@ struct ChatView: View {
                     reduceMotion ? nil : .easeInOut(duration: 0.22),
                     value: model.activityThought != nil
                 )
+                .task(id: groupedTalkJump) {
+                    guard let groupID = groupedTalkJump else { return }
+                    let conversationID = model.conversationId
+                    reader.scrollTo(groupID, anchor: .center)
+                    // The first jump is based on the lazy stack's estimated row positions.
+                    // Resolve that same ID again after the new viewport has laid out.
+                    do { try await Task.sleep(for: .milliseconds(240)) }
+                    catch { return }
+                    guard groupedTalkJump == groupID else { return }
+                    defer { groupedTalkJump = nil }
+                    guard model.conversationId == conversationID,
+                          transcriptScrollPhase == .idle || transcriptScrollPhase == .animating,
+                          model.messages.transcriptItems().contains(where: { $0.id == groupID }) else { return }
+                    reader.scrollTo(groupID, anchor: .center)
+                }
                 .onAppear {
                     positionInitialConversationIfNeeded()
                 }
@@ -1756,7 +1786,6 @@ struct ChatView: View {
                             jumpToLatest()
                         }
                         .padding(.top, floatingNoticeHeight > 0 ? 10 : 0)
-                        .transition(.opacity)
                     }
                 }
                 // Floating controls share a stack so Undo/recovery cannot
@@ -1770,7 +1799,6 @@ struct ChatView: View {
             // transcript remains mounted behind the lifted sheet, but it
             // should not compete with the revealed destinations.
             .accessibilityHidden(menuOpen)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: showsJumpToLatest)
             .animation(
                 reduceMotion ? nil : .easeOut(duration: 0.16),
                 value: model.hiddenMessageUndo
@@ -1792,13 +1820,33 @@ struct ChatView: View {
                 sendPreparedMessage(request.transcript, keepsComposerFocused: false, confirmedEmail: confirmed)
             }
         }
-        .fullScreenCover(isPresented: $showingTalk) {
-            TalkView().environment(model)
+        .fullScreenCover(isPresented: $showingTalk, onDismiss: {
+            guard let target = talkReviewTarget else { return }
+            talkReviewTarget = nil
+            switch target {
+            case let .message(id):
+                jumpToTalkReviewMessage(id)
+            case .approvals:
+                model.present(.approvals)
+            }
+        }) {
+            TalkView(onReview: { talkReviewTarget = $0 }).environment(model)
         }
     }
 
-    private var menuRevealProgress: CGFloat {
-        min(max(visibleMenuRevealDistance / menuRevealHeight, 0), 1)
+    private func jumpToTalkReviewMessage(_ messageID: String) {
+        groupedTalkJump = nil
+        guard let item = model.messages.transcriptItems().first(where: { $0.containsMessage(id: messageID) }) else {
+            model.errorMessage = "This decision is no longer in the conversation. Refresh Activity or Approvals to check its status."
+            return
+        }
+        transcriptFollow.stopFollowing()
+        switch item {
+        case .message:
+            transcriptScrollPosition.scrollTo(id: item.id, anchor: .center)
+        case .approvedReceiptGroup:
+            groupedTalkJump = item.id
+        }
     }
 
     private var visibleMenuRevealDistance: CGFloat {
@@ -1832,23 +1880,19 @@ struct ChatView: View {
 
     private var composerSurfaceInset: CGFloat { AssistantTheme.compactGutter }
 
-    private var menuSheetCornerRadius: CGFloat {
+    private func menuSheetCornerRadius(bottomInset: CGFloat, surfaceProgress: CGFloat) -> CGFloat {
         // Focus removes the curve before the keyboard arrives; the live inset
         // keeps it square until the keyboard has finished leaving. This also
         // covers an interactive keyboard dismissal after focus has changed.
         guard !composerFocused,
-              safeAreaBottomInset <= deviceBottomSafeAreaInset + 1
+              safeAreaBottomInset <= bottomInset + 1
         else { return 0 }
 
         let restingRadius: CGFloat = 17
         // The input has the same inset at the sides and bottom. Expanding its
         // radius by that inset gives the open surface the same corner centers.
         let openRadius = AssistantTheme.conversationCornerRadius + composerSurfaceInset
-        return restingRadius + (openRadius - restingRadius) * menuSurfaceProgress
-    }
-
-    private var menuSurfaceProgress: CGFloat {
-        PullMenuMotion.smoothStep(menuRevealProgress)
+        return restingRadius + (openRadius - restingRadius) * surfaceProgress
     }
 
     private func organicProgress(_ value: CGFloat) -> CGFloat {
@@ -1857,13 +1901,9 @@ struct ChatView: View {
         return 1 - (remaining * remaining * remaining)
     }
 
-    private func menuElementProgress(after start: CGFloat) -> CGFloat {
-        guard start < 1 else { return menuRevealProgress >= 1 ? 1 : 0 }
-        return min(max((menuRevealProgress - start) / (1 - start), 0), 1)
-    }
-
-    private func menuVisibilityProgress(after start: CGFloat) -> CGFloat {
-        let progress = menuElementProgress(after: start)
+    private func menuVisibilityProgress(_ revealProgress: CGFloat, after start: CGFloat) -> CGFloat {
+        guard start < 1 else { return revealProgress >= 1 ? 1 : 0 }
+        let progress = min(max((revealProgress - start) / (1 - start), 0), 1)
         return progress * progress * (3 - (2 * progress))
     }
 
@@ -2019,55 +2059,21 @@ struct ChatView: View {
             .accessibilityHidden(true)
     }
 
-    private var pullMenu: some View {
-        let handleProgress = menuElementProgress(after: 0.08)
-        let handleVisibility = menuVisibilityProgress(after: 0.08)
-        let handleUnfurl = organicProgress(handleProgress)
-
-        return VStack(spacing: 11) {
-            // The handle advertises that this sheet can be dragged closed.
-            // Its recognizer lives on the shared chat/menu container, so the
-            // same downward swipe works from a destination or the chat sheet.
-            // Its 10pt threshold leaves ordinary taps untouched.
-            Capsule()
-                .fill(AssistantTheme.ink(for: colorScheme).opacity(colorScheme == .dark ? 0.3 : 0.15))
-                .frame(width: 42, height: 4)
-                .scaleEffect(
-                    x: reduceMotion ? 1 : 0.34 + (0.66 * handleUnfurl),
-                    y: reduceMotion ? 1 : 1.7 - (0.7 * handleUnfurl),
-                    anchor: .center
-                )
-                .opacity(handleVisibility)
-
-            pullMenuActions
+    private func pullMenu(revealHeight: CGFloat, progress: CGFloat, cornerRadius: CGFloat, bottomInset: CGFloat) -> some View {
+        VStack(spacing: 4) {
+            // The reviewed source hides the mark and retains its drag target.
+            Color.clear.frame(height: 28).accessibilityHidden(true)
+            pullMenuActions(progress: progress)
         }
         .padding(.horizontal, 16)
-        .padding(.top, 26)
-        .frame(height: menuRevealHeight, alignment: .top)
+        .padding(.top, 8)
+        .padding(.bottom, 16)
+        .frame(height: revealHeight, alignment: .top)
         .background {
-            // Bleed into the bottom safe area: the menu is bottom-aligned
-            // inside the safe area, so without this the stage color shows
-            // through as a strip under the menu by the home indicator.
-            ZStack {
-                // Keep the submenu's familiar neutral-gray canvas. The green
-                // conversation stage remains behind this half-opacity glass,
-                // rather than becoming the submenu's own color.
-                AssistantTheme.canvas(for: colorScheme)
-                LinearGradient(
-                    colors: [
-                        AssistantTheme.raised(for: colorScheme).opacity(colorScheme == .dark ? 0.19 : 0.36),
-                        AssistantTheme.canvas(for: colorScheme).opacity(0.48),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            }
-            // The frame already includes the bottom safe-area allowance. Bleed
-            // upward only through the sheet's rounded corner so the window
-            // backing cannot show through that curve.
-            .padding(.top, -max(menuSheetCornerRadius, safeAreaTopInset, deviceBottomSafeAreaInset))
-            .ignoresSafeArea(.container, edges: .bottom)
-            .allowsHitTesting(false)
+            AssistantTheme.sunken(for: colorScheme)
+                .padding(.top, -max(cornerRadius, safeAreaTopInset, bottomInset))
+                .ignoresSafeArea(.container, edges: .bottom)
+                .allowsHitTesting(false)
         }
         // Hit-testing follows the open flag, which stays true for the whole
         // close drag and flips false the moment the close animation starts —
@@ -2082,17 +2088,17 @@ struct ChatView: View {
     }
 
     @ViewBuilder
-    private var pullMenuActions: some View {
+    private func pullMenuActions(progress: CGFloat) -> some View {
         if isLandscape {
             VStack(spacing: 0) {
                 pullMenuRow {
-                    pullMenuButton("Chat", icon: "bubble.left", isSelected: true, index: 0) {
+                    pullMenuButton("Chat", icon: "bubble.left", isSelected: true, index: 0, progress: progress) {
                         closePullMenu()
                     }
-                    pullMenuButton("Activity", icon: "waveform.path.ecg", index: 1) {
+                    pullMenuButton("Activity", icon: "waveform.path.ecg", index: 1, progress: progress) {
                         openRoute(.activity)
                     }
-                    pullMenuButton("Goals", icon: "scope", index: 2) {
+                    pullMenuButton("Goals", icon: "scope", index: 2, progress: progress) {
                         openRoute(.goals)
                     }
                 }
@@ -2101,35 +2107,35 @@ struct ChatView: View {
                         "Approvals",
                         icon: "checkmark.shield",
                         badge: model.pendingApprovalCount,
-                        index: 3
+                        index: 3, progress: progress
                     ) {
                         openRoute(.approvals)
                     }
-                    pullMenuButton("Chats", icon: "bubble.left.and.bubble.right", index: 4) {
+                    pullMenuButton("Chats", icon: "bubble.left.and.bubble.right", index: 4, progress: progress) {
                         openRoute(.chats)
                     }
                     pullMenuButton(
                         "Memory",
                         icon: "brain.head.profile",
                         badge: model.memoryReviewCount,
-                        index: 5
+                        index: 5, progress: progress
                     ) {
                         openRoute(.memory)
                     }
                 }
                 pullMenuRow {
-                    pullMenuButton("Cards", icon: "rectangle.stack", index: 6) {
+                    pullMenuButton("Cards", icon: "rectangle.stack", index: 6, progress: progress) {
                         openRoute(.cards)
                     }
-                    pullMenuButton("People", icon: "person.2", index: 7) {
+                    pullMenuButton("People", icon: "person.2", index: 7, progress: progress) {
                         openRoute(.people)
                     }
-                    pullMenuButton("More", icon: "ellipsis", index: 8) {
+                    pullMenuButton("More", icon: "ellipsis", index: 8, progress: progress) {
                         openRoute(.settings)
                     }
                 }
                 pullMenuRow {
-                    pullMenuButton("Today", icon: "calendar", index: 9) { openRoute(.today) }
+                    pullMenuButton("Today", icon: "calendar", index: 9, progress: progress) { openRoute(.today) }
                 }
                 pullMenuDivider
                 menuAutonomyToggle
@@ -2138,7 +2144,7 @@ struct ChatView: View {
             VStack(spacing: 10) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
-                        pullMenuActionButtons
+                        pullMenuActionButtons(progress: progress)
                     }
                     .scrollTargetLayout()
                 }
@@ -2151,22 +2157,22 @@ struct ChatView: View {
         } else {
             VStack(spacing: 0) {
                 pullMenuRow {
-                    pullMenuButton("Chat", icon: "bubble.left", isSelected: true, index: 0) {
+                    pullMenuButton("Chat", icon: "bubble.left", isSelected: true, index: 0, progress: progress) {
                         closePullMenu()
                     }
-                    pullMenuButton("Activity", icon: "waveform.path.ecg", index: 1) {
+                    pullMenuButton("Activity", icon: "waveform.path.ecg", index: 1, progress: progress) {
                         openRoute(.activity)
                     }
                 }
                 pullMenuRow {
-                    pullMenuButton("Goals", icon: "scope", index: 2) {
+                    pullMenuButton("Goals", icon: "scope", index: 2, progress: progress) {
                         openRoute(.goals)
                     }
                     pullMenuButton(
                         "Approvals",
                         icon: "checkmark.shield",
                         badge: model.pendingApprovalCount,
-                        index: 3
+                        index: 3, progress: progress
                     ) {
                         openRoute(.approvals)
                     }
@@ -2175,31 +2181,31 @@ struct ChatView: View {
                 pullMenuDivider
 
                 pullMenuRow {
-                    pullMenuButton("Chats", icon: "bubble.left.and.bubble.right", index: 4) {
+                    pullMenuButton("Chats", icon: "bubble.left.and.bubble.right", index: 4, progress: progress) {
                         openRoute(.chats)
                     }
                     pullMenuButton(
                         "Memory",
                         icon: "brain.head.profile",
                         badge: model.memoryReviewCount,
-                        index: 5
+                        index: 5, progress: progress
                     ) {
                         openRoute(.memory)
                     }
                 }
                 pullMenuRow {
-                    pullMenuButton("Cards", icon: "rectangle.stack", index: 6) {
+                    pullMenuButton("Cards", icon: "rectangle.stack", index: 6, progress: progress) {
                         openRoute(.cards)
                     }
-                    pullMenuButton("People", icon: "person.2", index: 7) {
+                    pullMenuButton("People", icon: "person.2", index: 7, progress: progress) {
                         openRoute(.people)
                     }
                 }
                 pullMenuRow {
-                    pullMenuButton("More", icon: "ellipsis", index: 8) {
+                    pullMenuButton("More", icon: "ellipsis", index: 8, progress: progress) {
                         openRoute(.settings)
                     }
-                    pullMenuButton("Today", icon: "calendar", index: 9) { openRoute(.today) }
+                    pullMenuButton("Today", icon: "calendar", index: 9, progress: progress) { openRoute(.today) }
                 }
 
                 pullMenuDivider
@@ -2230,45 +2236,45 @@ struct ChatView: View {
     // Costs, Anomalies, Improvements) live under More, keeping this directory
     // focused on the routes people revisit during a conversation.
     @ViewBuilder
-    private var pullMenuActionButtons: some View {
-        pullMenuButton("Chat", icon: "bubble.left", isSelected: true, index: 0) {
+    private func pullMenuActionButtons(progress: CGFloat) -> some View {
+        pullMenuButton("Chat", icon: "bubble.left", isSelected: true, index: 0, progress: progress) {
             closePullMenu()
         }
-        pullMenuButton("Activity", icon: "waveform.path.ecg", index: 1) {
+        pullMenuButton("Activity", icon: "waveform.path.ecg", index: 1, progress: progress) {
             openRoute(.activity)
         }
-        pullMenuButton("Goals", icon: "scope", index: 2) {
+        pullMenuButton("Goals", icon: "scope", index: 2, progress: progress) {
             openRoute(.goals)
         }
         pullMenuButton(
             "Approvals",
             icon: "checkmark.shield",
             badge: model.pendingApprovalCount,
-            index: 3
+            index: 3, progress: progress
         ) {
             openRoute(.approvals)
         }
-        pullMenuButton("Chats", icon: "bubble.left.and.bubble.right", index: 4) {
+        pullMenuButton("Chats", icon: "bubble.left.and.bubble.right", index: 4, progress: progress) {
             openRoute(.chats)
         }
         pullMenuButton(
             "Memory",
             icon: "brain.head.profile",
             badge: model.memoryReviewCount,
-            index: 5
+            index: 5, progress: progress
         ) {
             openRoute(.memory)
         }
-        pullMenuButton("Cards", icon: "rectangle.stack", index: 6) {
+        pullMenuButton("Cards", icon: "rectangle.stack", index: 6, progress: progress) {
             openRoute(.cards)
         }
-        pullMenuButton("People", icon: "person.2", index: 7) {
+        pullMenuButton("People", icon: "person.2", index: 7, progress: progress) {
             openRoute(.people)
         }
-        pullMenuButton("More", icon: "ellipsis", index: 8) {
+        pullMenuButton("More", icon: "ellipsis", index: 8, progress: progress) {
             openRoute(.settings)
         }
-        pullMenuButton("Today", icon: "calendar", index: 9) { openRoute(.today) }
+        pullMenuButton("Today", icon: "calendar", index: 9, progress: progress) { openRoute(.today) }
     }
 
     private var menuAutonomyToggle: some View {
@@ -2277,24 +2283,25 @@ struct ChatView: View {
             menuAutonomyFeedback += 1
         } label: {
             HStack(spacing: 12) {
-                Text("Auto next")
+                Label("Auto accept", systemImage: "bolt.fill")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                 Spacer(minLength: 12)
                 Capsule()
                     .fill(
                         model.nextMessageAutonomous
-                            ? AssistantTheme.accent
-                            : AssistantTheme.sunken(for: colorScheme)
+                            ? AssistantTheme.accent(for: colorScheme)
+                            : AssistantTheme.controlNeutral(for: colorScheme)
                     )
-                    .frame(width: 50, height: 30)
+                    .frame(width: 52, height: 32)
                     .overlay(alignment: model.nextMessageAutonomous ? .trailing : .leading) {
                         Circle()
-                            .fill(AssistantTheme.dashboardPaper(for: colorScheme))
-                            .frame(width: 24, height: 24)
-                            .padding(3)
+                            .fill(AssistantTheme.onPrimary(for: colorScheme))
+                            .frame(width: 28, height: 28)
+                            .padding(2)
                             .shadow(color: .black.opacity(0.1), radius: 2, y: 1)
                     }
+                    .frame(width: 64, height: 44)
             }
             .frame(maxWidth: .infinity, minHeight: menuAutonomyHeight, alignment: .leading)
             .contentShape(Rectangle())
@@ -2318,6 +2325,7 @@ struct ChatView: View {
         badge: Int = 0,
         isSelected: Bool = false,
         index: Int,
+        progress: CGFloat,
         action: @escaping () -> Void
     ) -> some View {
         // Opacity only: the tiles used to also rise 24pt while fading in,
@@ -2331,7 +2339,7 @@ struct ChatView: View {
             itemCount: pullMenuItemCount,
             columns: columns
         )
-        let visibility = menuVisibilityProgress(after: 0.18 + (CGFloat(fadeRank) * 0.09))
+        let visibility = menuVisibilityProgress(progress, after: 0.18 + (CGFloat(fadeRank) * 0.09))
 
         return Button(action: action) {
             pullMenuButtonSurface(isSelected: isSelected) {
@@ -2343,17 +2351,18 @@ struct ChatView: View {
                             .font(
                                 usesExtraLargeAccessibilityTypography
                                     ? .headline.weight(.semibold)
-                                    : .subheadline.weight(.semibold)
+                                    : .system(size: 20, weight: .regular)
                             )
                             // A fixed square slot preserves the same breathing
                             // room around every SF Symbol, including asymmetric
                             // marks such as `ellipsis` and `scope`.
-                            .frame(width: 32, height: 32)
+                            .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                            .frame(width: 24, height: 24)
                         Text(title)
                             .font(
                                 usesExtraLargeAccessibilityTypography
                                     ? .subheadline.weight(.semibold)
-                                    : .system(size: menuTileFontSize, weight: .semibold, design: .rounded)
+                                    : .system(size: menuTileFontSize, weight: .semibold)
                             )
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
@@ -2371,7 +2380,7 @@ struct ChatView: View {
                     .foregroundStyle(
                         isSelected ? AssistantTheme.accent(for: colorScheme) : AssistantTheme.ink(for: colorScheme)
                     )
-                    .padding(.horizontal, !isLandscape && !usesExtraLargeAccessibilityMenu ? 8 : 12)
+                    .padding(.horizontal, 16)
                     .frame(maxWidth: .infinity)
                     .frame(height: menuButtonHeight)
                 }
@@ -2426,11 +2435,11 @@ struct ChatView: View {
         isSelected: Bool,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 17, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         // This is just one ink wash over the menu canvas: enough to group the
         // current destination, without introducing a second green surface.
         let selectedFill = AssistantTheme.ink(for: colorScheme)
-            .opacity(colorScheme == .dark ? 0.14 : 0.055)
+            .opacity(0.06)
 
         content()
             // The current item is slightly grayer than the paper-like sheet;
@@ -2662,18 +2671,18 @@ struct ChatView: View {
     private var composer: some View {
         VStack(spacing: 8) {
             if model.cardFormComposerBinding != nil {
-                HStack(spacing: 8) {
-                    Text("Form answers will be included")
-                        .font(.caption)
-                        .foregroundStyle(AssistantTheme.stageSecondary)
-                    Spacer(minLength: 0)
-                    Button("Remove") { model.detachCardFormFromComposer() }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(AssistantTheme.accent)
-                        .frame(minHeight: 36)
-                        .accessibilityHint("Removes the form from this message. It does not discard saved answers.")
+                AssistantGroupedSection(padded: false) {
+                    let layout = dynamicTypeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                        : AnyLayout(HStackLayout(spacing: 8))
+                    layout {
+                        AssistantStatusContent(message: "Form answers will be included", systemImage: "list.clipboard")
+                        Button("Remove") { model.detachCardFormFromComposer() }
+                            .buttonStyle(AssistantActionButtonStyle(kind: .secondary))
+                            .accessibilityHint("Removes the form from this message. It does not discard saved answers.")
+                    }
+                    .padding(24)
                 }
-                .padding(.horizontal, 6)
                 .accessibilityIdentifier("assistant.chat.form-attached")
             }
             if !model.latestQuickReplies.isEmpty && !composerFocused && model.canAdmitOrdinarySend {
@@ -2712,17 +2721,10 @@ struct ChatView: View {
             }
 
             if let followUpDraftNotice {
-                HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    Image(systemName: "clock")
-                        .font(.caption2.weight(.semibold))
-                    Text(followUpDraftNotice)
-                        .font(.caption)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
+                AssistantGroupedSection(padded: false) {
+                    AssistantStatusContent(message: followUpDraftNotice)
+                        .padding(24)
                 }
-                .foregroundStyle(AssistantTheme.stageSecondary)
-                .padding(.horizontal, 10)
-                .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("assistant.chat.follow-up-draft-status")
                 .transition(.opacity)
             }
@@ -2756,18 +2758,6 @@ struct ChatView: View {
         // The column already contributes 12pt below the composer. Together
         // these paddings must equal the side inset for concentric corners.
         .padding(.bottom, composerSurfaceInset - PullMenuMotion.composerSurfaceBottomSpacing)
-        .background {
-            LinearGradient(
-                colors: [
-                    .clear,
-                    AssistantTheme.stage(for: colorScheme).opacity(0.03),
-                    AssistantTheme.stage(for: colorScheme).opacity(0.12),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea(.container)
-        }
         .animation(
             reduceMotion ? nil : .easeOut(duration: 0.18),
             value: model.nextMessageAutonomous
@@ -2841,8 +2831,8 @@ struct ChatView: View {
                     onSubmit: sendDraft
                 )
                     .disabled(model.isPreparingCalendarContext)
-                    .padding(.leading, 6)
-                    .padding(.vertical, 10)
+                    .padding(.leading, 16)
+                    .padding(.vertical, 8)
                     .frame(minHeight: 44, alignment: .leading)
                     .layoutPriority(1)
                     // Match the visible capsule instead of leaving its 8pt
@@ -2895,59 +2885,18 @@ struct ChatView: View {
                 } label: {
                     ZStack {
                         if case .stop = composerActionPolicy.primary {
-                            // A spinner in a button's position reads as a
-                            // progress indicator, not a control. The square
-                            // inside the arc says the turn can be stopped.
-                            ComposerWorkingIndicator(color: composerTextColor)
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                                        .fill(composerTextColor)
-                                        .frame(width: 8, height: 8)
-                                }
-                                .transition(.scale(scale: 0.72).combined(with: .opacity))
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 14, weight: .semibold))
                         } else if case .waiting = composerActionPolicy.primary {
-                            ProgressView()
-                                .tint(composerTextColor)
-                                .controlSize(.small)
+                            AssistantSpinner(color: composerTextColor)
                         } else {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 16, weight: .bold))
-                                .transition(.scale(scale: 0.72).combined(with: .opacity))
+                            Image(systemName: "paperplane.fill")
+                                .font(.system(size: 20, weight: .regular))
                         }
                     }
-                    .foregroundStyle(
-                        primaryIsStop || primaryIsWaiting
-                            ? AssistantTheme.stageDepth
-                            : (primarySendEnabled ? AssistantTheme.accent : composerPlaceholderColor)
-                    )
+                    .foregroundStyle(composerTextColor.opacity(primaryIsStop || primaryIsWaiting || primarySendEnabled ? 1 : 0.36))
                     .frame(width: 44, height: 44)
-                    .background(
-                        // Readiness is a state change, not a dimmed copy: with
-                        // nothing to send the button sits back in the well; a
-                        // typed draft lifts it to the solid fill that reads as
-                        // the one bright object on the stage. Its arrow takes
-                        // the brand green so the white circle stays connected
-                        // to the rest of the conversation controls.
-                        (primarySendEnabled ? sendReadyFill : AssistantTheme.raised(for: colorScheme))
-                            .opacity(primaryIsStop || primaryIsWaiting
-                                ? 0.28 : (primarySendEnabled ? 1 : (composerHasDraft ? 0.28 : 0.06))),
-                        in: Circle()
-                    )
-                    .overlay {
-                        Circle().strokeBorder(
-                            composerTextColor.opacity(primaryIsStop || primaryIsWaiting
-                                ? 0.25 : (primarySendEnabled ? 0.3 : (composerHasDraft ? 0.2 : 0.1))),
-                            lineWidth: 0.7
-                        )
-                    }
-                    .scaleEffect(primaryIsStop || primaryIsWaiting || composerHasDraft ? 1 : 0.92)
-                    .shadow(
-                        color: AssistantTheme.stageDepth.opacity(
-                            primaryIsStop || primaryIsWaiting ? 0.08 : (primarySendEnabled ? 0.16 : 0)
-                        ),
-                        radius: 7,
-                        y: 3
-                    )
+                    .background(AssistantTheme.stage(for: colorScheme), in: Circle())
                 }
                 .buttonStyle(.plain)
 #if DEBUG
@@ -2962,23 +2911,9 @@ struct ChatView: View {
                     value: model.isSending
                 )
             }
-            .padding(.leading, 10)
-            .padding(.trailing, 8)
-            .padding(.vertical, 8)
+            .padding(8)
             .frame(minHeight: 60))
         }
-        // No manual stroke or top highlight on top of the glass: the glass
-        // rim already draws the edge, and a static outline layered over the
-        // touch-reactive glass is what produced the visible double outline.
-        .shadow(
-            color: Color(hex: 0x0C2D1B, alpha: composerFocused ? 0.15 : 0.1),
-            radius: composerFocused ? 18 : 13,
-            y: composerFocused ? 8 : 5
-        )
-        .animation(
-            reduceMotion ? nil : .easeOut(duration: 0.18),
-            value: composerFocused
-        )
     }
 
     private var composerTextColor: Color {
@@ -3007,27 +2942,16 @@ struct ChatView: View {
                     // On the active fill the indicator has to switch to the dark
                     // ink the icon uses, or it draws white on white.
                     ComposerWorkingIndicator(
-                        color: listening ? AssistantTheme.stageDepth : composerTextColor
+                        color: composerTextColor
                     )
                 } else {
-                    Image(systemName: listening ? "waveform" : "mic.fill")
-                        .font(.system(size: 15, weight: .semibold))
-                        .symbolEffect(.variableColor, isActive: listening && !reduceMotion)
+                    Image(systemName: listening ? "stop.fill" : "microphone.fill")
+                        .font(.system(size: listening ? 14 : 16, weight: .semibold))
                 }
             }
-            .foregroundStyle(listening ? AssistantTheme.stageDepth : composerPlaceholderColor)
+            .foregroundStyle(composerTextColor)
             .frame(width: 44, height: 44)
-            .background(
-                (listening ? sendReadyFill : AssistantTheme.raised(for: colorScheme))
-                    .opacity(listening ? 1 : 0.06),
-                in: Circle()
-            )
-            .overlay {
-                Circle().strokeBorder(
-                    composerTextColor.opacity(listening ? 0.3 : 0.1),
-                    lineWidth: 0.7
-                )
-            }
+            .background(AssistantTheme.stage(for: colorScheme), in: Circle())
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -3219,85 +3143,19 @@ struct ChatView: View {
     private func composerInputSurface(
         @ViewBuilder content: () -> AnyView
     ) -> some View {
-        let shape = RoundedRectangle(
-            cornerRadius: AssistantTheme.conversationCornerRadius,
-            style: .continuous
-        )
-
-        if reduceTransparency {
-            content()
-                .background(
-                    AssistantTheme.stageWell(for: colorScheme),
-                    in: shape
-                )
-                .overlay {
-                    shape.strokeBorder(
-                        composerTextColor.opacity(composerFocused ? 0.32 : 0.2),
-                        lineWidth: 1
-                    )
-                }
-#if DEBUG
-                .overlay { composerPresentationMarker(.capsule) }
-#endif
-        } else if #available(iOS 26.0, *) {
-            content()
-                .background {
-                    shape.fill(
-                        AssistantTheme.stageWell(for: colorScheme)
-                            // Keep the input visually grounded in the green
-                            // conversation stage; the liquid glass remains
-                            // above an opaque well, so the input remains readable
-                            // regardless of the content moving behind it.
-                            .opacity(conversationControlBackgroundOpacity)
-                    )
-                }
-                // Not .interactive(): the glass would expand slightly on
-                // touch, which read as a duplicated, offset input outline
-                // over the field's own edge. Focus already lifts the field
-                // via the shadow and tint below.
-                .glassEffect(
-                    Glass.clear
-                        .tint(
-                            AssistantTheme.stageWell(for: colorScheme)
-                                .opacity(
-                                    composerFocused
-                                        ? 0.065
-                                        : conversationControlGlassTintOpacity
-                                )
-                        ),
-                    in: shape
-                )
-#if DEBUG
-                .overlay { composerPresentationMarker(.capsule) }
-#endif
-        } else {
-            content()
-                .background {
-                    ZStack {
-                        shape.fill(.ultraThinMaterial)
-                        shape.fill(
-                            AssistantTheme.stageWell(for: colorScheme)
-                                .opacity(0.85)
-                        )
-                        shape.fill(
-                            LinearGradient(
-                                colors: [.white.opacity(0.075), .white.opacity(0.012)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                    }
-                }
-                .overlay {
-                    shape.strokeBorder(
-                        composerTextColor.opacity(composerFocused ? 0.26 : 0.15),
-                        lineWidth: 1
-                    )
-                }
-#if DEBUG
-                .overlay { composerPresentationMarker(.capsule) }
-#endif
+        let shape = RoundedRectangle(cornerRadius: 30, style: .continuous)
+        Group {
+            if reduceTransparency {
+                content().background(AssistantTheme.stageWell(for: colorScheme), in: shape)
+            } else {
+                content()
+                    .background(AssistantTheme.stageWell(for: colorScheme).opacity(0.65), in: shape)
+                    .glassEffect(.regular.tint(AssistantTheme.stageWell(for: colorScheme).opacity(0.92)), in: shape)
+            }
         }
+#if DEBUG
+            .overlay { composerPresentationMarker(.capsule) }
+#endif
     }
 
     private func acceptDictatedTranscript(_ heard: String) {
@@ -3433,11 +3291,15 @@ struct ChatView: View {
     }
 
     private var showsJumpToLatest: Bool {
+        guard !jumpInProgress else { return false }
+#if DEBUG
+        if localVisualReviewValue("JUMP") == "1" { return !menuOpen && !model.messages.isEmpty }
+#endif
         // Visibility tracks the scroll position only. Gating on
         // `errorMessage` let any transient failure — including a non-fatal
         // overview refresh — hide the button for as long as the unrelated
         // banner stayed up, which is why it was sometimes missing.
-        !menuPullActive
+        return !menuPullActive
             && !menuOpen
             && !menuSurfaceActive
             && !isAtBottom
@@ -3503,83 +3365,15 @@ struct ChatView: View {
         )
     }
 
-    @ViewBuilder
     private var jumpToLatestSurface: some View {
-        if reduceTransparency {
-            jumpToLatestLabel
-                .foregroundStyle(AssistantTheme.stageStrong)
-                .background(
-                    AssistantTheme.stageWell(for: colorScheme),
-                    in: Capsule()
-                )
-                .overlay {
-                    Capsule().strokeBorder(
-                        .white.opacity(colorSchemeContrast == .increased ? 0.5 : 0.28),
-                        lineWidth: colorSchemeContrast == .increased ? 1.1 : 0.8
-                    )
-                }
-                .shadow(color: Color(hex: 0x0C2D1B, alpha: 0.11), radius: 11, y: 5)
-        } else if #available(iOS 26.0, *) {
-            jumpToLatestLabel
-                .foregroundStyle(AssistantTheme.stageStrong)
-                .background {
-                    Capsule().fill(
-                        AssistantTheme.stageWell(for: colorScheme)
-                            .opacity(conversationControlBackgroundOpacity)
-                    )
-                }
-                .glassEffect(
-                    // Glass.clear, matching the composer: .regular laid a
-                    // milky material over the stage fill and read as a
-                    // solid green pill next to the input's liquid glass.
-                    Glass.clear
-                        .tint(
-                            AssistantTheme.stageWell(for: colorScheme)
-                                .opacity(conversationControlGlassTintOpacity)
-                        )
-                        .interactive(),
-                    in: Capsule()
-                )
-                .shadow(color: Color(hex: 0x0C2D1B, alpha: 0.11), radius: 11, y: 5)
-        } else {
-            jumpToLatestLabel
-                .foregroundStyle(AssistantTheme.stageStrong)
-                .background {
-                    Capsule()
-                        .fill(.ultraThinMaterial)
-                        .overlay {
-                            Capsule().fill(
-                                AssistantTheme.stageWell(for: colorScheme)
-                                    .opacity(0.85)
-                            )
-                        }
-                }
-                .overlay {
-                    Capsule()
-                        .strokeBorder(
-                            .white.opacity(colorSchemeContrast == .increased ? 0.44 : 0.22),
-                            lineWidth: colorSchemeContrast == .increased ? 1.1 : 0.8
-                        )
-                }
-                .shadow(color: Color(hex: 0x0C2D1B, alpha: 0.11), radius: 11, y: 5)
-        }
-    }
-
-    private var jumpToLatestLabel: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "arrow.down")
-                .font(.system(size: 12, weight: .bold))
-            Text("Jump to latest")
-            if hasUnseenMessages {
-                Circle()
-                    .fill(AssistantTheme.stageStrong.opacity(0.9))
-                    .frame(width: 6, height: 6)
-                    .accessibilityHidden(true)
-            }
-        }
-        .font(.caption2.weight(.semibold))
-        .padding(.horizontal, 13)
-        .frame(height: 36)
+        Text("Jump to latest")
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.white)
+            .frame(minWidth: 116, minHeight: 36)
+            .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 12 : 0)
+            .background(.black, in: Capsule())
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
     }
 
     private func requestScrollToBottom() {
@@ -3680,6 +3474,9 @@ struct ChatView: View {
     /// owns initial positioning, automatic follow, and explicit jumps, so no
     /// content marker competes with viewport/inset calculations.
     private func jumpToLatest() {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { jumpInProgress = true }
         latestJumpRequest &+= 1
         let request = latestJumpRequest
         hasUnseenMessages = false
@@ -3721,6 +3518,15 @@ struct ChatView: View {
     private var canSend: Bool { composerHasDraft && model.canAdmitOrdinarySend && !model.isPreparingCalendarContext }
 
     private var composerActionPolicy: ChatComposerActionPolicy {
+#if DEBUG
+        if let state = localVisualReviewValue("DRAFT_STATE") {
+            return ChatComposerActionPolicy.resolve(
+                hasDraft: true, canSend: false, isSending: state == "sending" || state == "settling",
+                canCancel: state == "cancellable", isCancelling: state == "stopping",
+                formAdmissionPending: state == "form", hasUnresolvedTurn: state == "unknown")
+        }
+#endif
+        return
         ChatComposerActionPolicy.resolve(
             hasDraft: composerHasDraft,
             canSend: canSend,
@@ -3732,7 +3538,47 @@ struct ChatView: View {
         )
     }
 
+    private var transcriptIsSending: Bool {
+#if DEBUG
+        if localVisualReviewValue("PHASE") != nil { return true }
+#endif
+        return model.isSending || model.isSettlingOrdinaryTurn
+    }
+
+    private var transcriptSendDisplayState: ChatSendDisplayState? {
+#if DEBUG
+        if let phase = localVisualReviewValue("PHASE") {
+            let displayPhase: ChatSendDisplayPhase?
+            switch phase {
+            case "sending": displayPhase = .sending
+            case "working": displayPhase = .working
+            case "stopping": displayPhase = .stopping
+            default: displayPhase = nil
+            }
+            return displayPhase.map { ChatSendDisplayState(streamID: "stream-visual-review", phase: $0) }
+        }
+#endif
+        return model.sendDisplayState
+    }
+
+#if DEBUG
+    private func localVisualReviewValue(_ key: String) -> String? {
+        guard ProcessInfo.processInfo.environment["ASSISTANT_VISUAL_REVIEW"] == "1",
+              URLComponents(string: model.serverURL)?.host == "127.0.0.1" else { return nil }
+        return ProcessInfo.processInfo.environment["ASSISTANT_VISUAL_REVIEW_" + key]
+    }
+#endif
+
     private var followUpDraftNotice: String? {
+#if DEBUG
+        if let state = localVisualReviewValue("DRAFT_STATE") {
+            return ChatComposerActionPolicy.followUpDraftNotice(
+                hasDraft: true, isSending: state == "sending", canCancel: state == "cancellable",
+                isCancelling: state == "stopping", formAdmissionPending: state == "form",
+                hasUnresolvedTurn: state == "unknown", isSettling: state == "settling")
+        }
+#endif
+        return
         ChatComposerActionPolicy.followUpDraftNotice(
             hasDraft: composerHasDraft,
             isSending: model.isSending,
@@ -4179,83 +4025,24 @@ private final class InlineCompletionTextView: UITextView {
 private struct QuickReplySurface: ViewModifier {
     let backgroundOpacity: Double
     let glassTintOpacity: Double
-
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
-    @ViewBuilder
     func body(content: Content) -> some View {
-        let shape = Capsule()
-        let stage = AssistantTheme.stageWell(for: colorScheme)
-        let rimOpacity = colorSchemeContrast == .increased ? 0.5 : 0.28
-        let rimWidth = colorSchemeContrast == .increased ? 1.1 : 0.8
-
-        if reduceTransparency {
-            content
-                .background(stage, in: shape)
-                .overlay {
-                    shape.strokeBorder(.white.opacity(rimOpacity), lineWidth: rimWidth)
-                }
-                .shadow(color: Color(hex: 0x0C2D1B, alpha: 0.11), radius: 11, y: 5)
-        } else if #available(iOS 26.0, *) {
-            content
-                // Match Jump to latest exactly: each suggestion sits on the
-                // same stage-backed Liquid Glass, so moving paper cards never
-                // make it read as an unanchored, fading label.
-                .background(stage.opacity(backgroundOpacity), in: shape)
-                .glassEffect(
-                    Glass.clear
-                        .tint(stage.opacity(glassTintOpacity))
-                        .interactive(),
-                    in: shape
-                )
-                .shadow(color: Color(hex: 0x0C2D1B, alpha: 0.11), radius: 11, y: 5)
-        } else {
-            content
-                .background {
-                    shape
-                        .fill(.ultraThinMaterial)
-                        .overlay {
-                            shape.fill(stage.opacity(backgroundOpacity))
-                        }
-                }
-                .overlay {
-                    shape.strokeBorder(.white.opacity(rimOpacity), lineWidth: rimWidth)
-                }
-                .shadow(color: Color(hex: 0x0C2D1B, alpha: 0.11), radius: 11, y: 5)
+        content.background {
+            if reduceTransparency {
+                Capsule().fill(AssistantTheme.stageWell(for: colorScheme))
+            } else {
+                Capsule().fill(.ultraThinMaterial)
+                    .overlay { Capsule().fill(AssistantTheme.stageWell(for: colorScheme).opacity(0.92)) }
+            }
         }
     }
 }
 
 private struct ComposerWorkingIndicator: View {
     let color: Color
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        // TimelineView keeps the motion smooth even while the transcript
-        // re-renders on every streamed token — an animation started in .task
-        // stuttered or stalled under that churn. The arc breathes in length
-        // while it rotates, which reads calmer than the old rigid comet.
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { context in
-            let time = context.date.timeIntervalSinceReferenceDate
-            let rotation = (time / 1.3).truncatingRemainder(dividingBy: 1) * 360
-            let breath = 0.5 - (0.5 * cos(2 * Double.pi * (time / 1.7).truncatingRemainder(dividingBy: 1)))
-            let arcLength = 0.14 + (0.58 * breath)
-
-            ZStack {
-                Circle()
-                    .stroke(color.opacity(0.18), lineWidth: 2)
-                Circle()
-                    .trim(from: 0, to: arcLength)
-                    .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                    .rotationEffect(.degrees(rotation))
-            }
-        }
-        .frame(width: 20, height: 20)
-        .accessibilityHidden(true)
-    }
+    var body: some View { AssistantSpinner(color: color) }
 }
 
 #if DEBUG

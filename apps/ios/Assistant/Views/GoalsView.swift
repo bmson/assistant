@@ -4,7 +4,6 @@ struct GoalsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var showingGoalCreator = false
     @State private var editingGoal: GoalRecord?
@@ -15,7 +14,8 @@ struct GoalsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 16) {
+                goalFilter
                 if showingArchived ? model.archivedGoals == nil : model.overview == nil {
                     AssistantLoadingState(title: "Loading goals…")
                 } else if goals.isEmpty {
@@ -27,9 +27,24 @@ struct GoalsView: View {
                             : "Tap Add goal to create one here, or give the assistant an outcome in chat and it can keep moving it forward on a schedule."
                     )
                 } else {
-                    digest
-                    ForEach(goals) { item in
-                        goalCard(item)
+                    AssistantGroupedSection(title: showingArchived ? "Archived" : "In progress", padded: false) {
+                        ForEach(Array(goals.enumerated()), id: \.element.id) { index, item in
+                            if index > 0 { AssistantDivider() }
+                            NavigationLink {
+                                ScrollView {
+                                    goalCard(goals.first(where: { $0.id == item.id }) ?? item).padding(16)
+                                }
+                                .navigationTitle(item.goal.displayTitle)
+                                .assistantSubmenuChrome()
+                            } label: {
+                                AssistantRow(
+                                    title: item.goal.displayTitle,
+                                    detail: goalSummary(item),
+                                    showsChevron: true
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
             }
@@ -37,7 +52,7 @@ struct GoalsView: View {
             .padding(.bottom, 28)
             .frame(maxWidth: isLandscape ? 760 : .infinity, alignment: .leading)
         }
-        .navigationTitle(showingArchived ? "Archived goals" : "Goals")
+        .navigationTitle("Goals")
         .assistantSubmenuChrome()
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -45,8 +60,10 @@ struct GoalsView: View {
                     Button {
                         showingGoalCreator = true
                     } label: {
-                        Label("Add goal", systemImage: "plus")
+                        Image(systemName: "plus")
                     }
+                    .buttonStyle(AssistantToolbarButtonStyle())
+                    .accessibilityLabel("Add goal")
                 }
                 Menu {
                     Button(showingArchived ? "Current goals" : "Archived goals", systemImage: "archivebox") {
@@ -63,9 +80,10 @@ struct GoalsView: View {
                         }
                     }
                 } label: {
-                    Label("More goal actions", systemImage: "ellipsis.circle")
+                    AssistantToolbarMenuLabel(title: "More goal actions")
                 }
             }
+            .sharedBackgroundVisibility(.hidden)
         }
         // Navigation back returns to chat; the card-level "Continue in chat"
         // button remains the direct route back into the conversation.
@@ -109,59 +127,30 @@ struct GoalsView: View {
         showingArchived ? model.archivedGoals?.items ?? [] : model.overview?.goals.items ?? []
     }
 
+    private var goalFilter: some View {
+        AssistantSegments(
+            title: "Goals",
+            options: [.init(id: "active", title: "Active"), .init(id: "archived", title: "Archived")],
+            selection: Binding(
+                get: { showingArchived ? "archived" : "active" },
+                set: { value in
+                    let archived = value == "archived"
+                    guard showingArchived != archived else { return }
+                    showingArchived = archived
+                    if archived { Task { await model.refreshArchivedGoals() } }
+                }
+            )
+        )
+    }
+
+    private func goalSummary(_ item: GoalDashboardItem) -> String? {
+        if !item.blockedQuestion.isEmpty { return item.blockedQuestion }
+        if item.stalled { return "Review needed" }
+        let parts = [item.goal.progress, item.goal.nextAction].filter { !$0.isEmpty }
+        return parts.isEmpty ? item.cadenceLabel : parts.joined(separator: " · ")
+    }
+
     private var isLandscape: Bool { verticalSizeClass == .compact }
-
-    private var digest: some View {
-        let waiting = goals.filter { !$0.blockedQuestion.isEmpty || $0.stalled }.count
-        let moving = goals.filter { $0.goal.status == "active" && $0.blockedQuestion.isEmpty && !$0.stalled }.count
-        return Group {
-            if usesAccessibilityLayout {
-                VStack(alignment: .leading, spacing: 14) {
-                    metric(
-                        value: waiting,
-                        label: "Needs you",
-                        color: AssistantTheme.warning(for: colorScheme)
-                    )
-                    Divider()
-                    metric(
-                        value: moving,
-                        label: "Active",
-                        color: AssistantTheme.accent(for: colorScheme)
-                    )
-                }
-            } else {
-                HStack(spacing: 14) {
-                    metric(
-                        value: waiting,
-                        label: "Needs you",
-                        color: AssistantTheme.warning(for: colorScheme)
-                    )
-                    Divider().frame(height: 30)
-                    metric(
-                        value: moving,
-                        label: "Active",
-                        color: AssistantTheme.accent(for: colorScheme)
-                    )
-                    Spacer()
-                }
-            }
-        }
-        .assistantPanel(in: colorScheme)
-    }
-
-    private func metric(value: Int, label: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("\(value)")
-                .font(.title3.monospacedDigit().weight(.semibold))
-                .foregroundStyle(color)
-                .contentTransition(.numericText(value: Double(value)))
-                .animation(
-                    reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0),
-                    value: value
-                )
-            Text(label).font(.caption).foregroundStyle(.secondary)
-        }
-    }
 
     private func goalCard(_ item: GoalDashboardItem) -> some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -435,56 +424,68 @@ struct GoalEditor: View {
     }
 
     var body: some View {
-        AssistantForm {
-            Section {
-                AssistantField("Outcome") {
-                    TextField("What should the assistant work toward?", text: $title, axis: .vertical)
+        AssistantEditor {
+            AssistantGroupedSection(title: "Goal details") {
+                VStack(alignment: .leading, spacing: 24) {
+                AssistantField("Title") {
+                    AssistantTextField("What should the assistant work toward?", text: $title, axis: .vertical)
                         .lineLimit(1...3)
                 }
-                AssistantField("Context and constraints") {
-                    TextField("Context, constraints, definition of done", text: $description, axis: .vertical)
+                AssistantField("Description") {
+                    AssistantTextField("Context, constraints, definition of done", text: $description, axis: .vertical)
                         .lineLimit(2...5)
                 }
-            } header: {
-                Text("Goal")
-            }
-            .listRowBackground(AssistantTheme.raised(for: colorScheme))
-
-            Section("Pace and target") {
-                Picker("Pace", selection: $priority) {
-                    Text("Fast").tag(1)
-                    Text("Focused").tag(2)
-                    Text("Normal").tag(3)
-                    Text("Gentle").tag(4)
-                    Text("Low").tag(5)
+                Menu {
+                    ForEach(1...5, id: \.self) { value in
+                        Button {
+                            priority = value
+                        } label: {
+                            if priority == value {
+                                Label(priorityName(value), systemImage: "checkmark")
+                            } else {
+                                Text(priorityName(value))
+                            }
+                        }
+                        .accessibilityAddTraits(priority == value ? .isSelected : [])
+                    }
+                } label: {
+                    AssistantField("Priority") {
+                        Text(priorityTitle)
+                            .foregroundStyle(AssistantTheme.ink(for: colorScheme))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Priority")
+                .accessibilityValue(priorityTitle)
                 AssistantField("Target date") {
-                    TextField("Target date (YYYY-MM-DD)", text: $targetDate)
+                    AssistantTextField("Target date (YYYY-MM-DD)", text: $targetDate)
                         .textInputAutocapitalization(.never)
                         .keyboardType(.numbersAndPunctuation)
                 }
                 Toggle("Show updates in my main chat", isOn: $mirrorToPrimary)
+                }
             }
-            .listRowBackground(AssistantTheme.raised(for: colorScheme))
 
-            Section("Current direction") {
+            AssistantGroupedSection(title: "Current direction") {
+                VStack(alignment: .leading, spacing: 24) {
                 AssistantField("Latest progress") {
-                    TextField("Latest progress", text: $progress, axis: .vertical)
+                    AssistantTextField("Latest progress", text: $progress, axis: .vertical)
                         .lineLimit(2...5)
                 }
                 AssistantField("Next action") {
-                    TextField("Next action", text: $nextAction, axis: .vertical)
+                    AssistantTextField("Next action", text: $nextAction, axis: .vertical)
                         .lineLimit(2...5)
                 }
+                }
             }
-            .listRowBackground(AssistantTheme.raised(for: colorScheme))
         }
         .scrollContentBackground(.hidden)
-        .assistantSubmenuChrome()
+        .assistantSubmenuChrome(showsBack: false)
         .navigationTitle(goal == nil ? "New goal" : "Edit goal")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") {
+                Button {
 #if DEBUG
                     let attemptID = UUID()
                     QAInputDiagnostics.emit(QAInputRecord(form: .goalEditor, event: .goalCancelEntered, attemptID: attemptID, formID: diagnosticFormID))
@@ -495,14 +496,18 @@ struct GoalEditor: View {
 #if DEBUG
                     QAInputDiagnostics.emit(QAInputRecord(form: .goalEditor, event: .dismissReturned, attemptID: attemptID, formID: diagnosticFormID))
 #endif
-                }
-            }
+                } label: { Image(systemName: "xmark") }
+                .buttonStyle(AssistantToolbarButtonStyle())
+                .accessibilityLabel("Cancel")
+            }.sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .confirmationAction) {
-                Button(isSaving ? "Saving…" : (goal == nil ? "Start" : "Save")) {
+                Button {
                     save()
-                }
+                } label: { Image(systemName: "checkmark") }
+                .buttonStyle(AssistantToolbarButtonStyle())
+                .accessibilityLabel(isSaving ? "Saving" : (goal == nil ? "Start" : "Save"))
                 .disabled(isSaving || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
+            }.sharedBackgroundVisibility(.hidden)
         }
 #if DEBUG
         .qaInputResponsivenessProbe(form: .goalEditor, formID: diagnosticFormID)
@@ -515,6 +520,21 @@ struct GoalEditor: View {
             ))
         }
 #endif
+    }
+
+    private var priorityTitle: String {
+        priorityName(priority)
+    }
+
+    private func priorityName(_ value: Int) -> String {
+        switch value {
+        case 1: "Fast"
+        case 2: "Focused"
+        case 3: "Normal"
+        case 4: "Gentle"
+        case 5: "Low"
+        default: "Priority \(value)"
+        }
     }
 
     private func save() {

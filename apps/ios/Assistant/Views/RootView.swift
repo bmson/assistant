@@ -10,6 +10,7 @@ struct RootView: View {
     // connect the owner just triggered from the Connection form.
     @State private var hasPresentedConnection = false
     @State private var attemptedInitialConnection = false
+    @State private var chatMenuVisible = false
 
     static func isNativeCostsLink(_ url: URL) -> Bool {
         url.relativeString == "/costs" && url.baseURL == nil
@@ -17,6 +18,25 @@ struct RootView: View {
 
     var body: some View {
         GeometryReader { geometry in
+#if DEBUG
+            if isLocalNativePreview("talk") {
+                TalkView.visualReviewPaused()
+                    .task { if model.bootstrap == nil { await model.connect() } }
+            } else if isLocalNativePreview("onboarding") {
+                ConnectionView(isOnboarding: true)
+            } else if isLocalNativePreview("new-goal") {
+                NavigationStack { GoalEditor(goal: nil) }
+            } else {
+                rootContent(
+                    safeAreaTopInset: geometry.safeAreaInsets.top,
+                    safeAreaBottomInset: geometry.safeAreaInsets.bottom,
+                    safeAreaLeadingInset: geometry.safeAreaInsets.leading,
+                    safeAreaTrailingInset: geometry.safeAreaInsets.trailing,
+                    isLandscape: geometry.size.width > geometry.size.height
+                )
+                .environment(\.conversationViewportWidth, geometry.size.width)
+            }
+#else
             rootContent(
                 safeAreaTopInset: geometry.safeAreaInsets.top,
                 safeAreaBottomInset: geometry.safeAreaInsets.bottom,
@@ -26,16 +46,28 @@ struct RootView: View {
             )
             // This outer geometry is already constrained by horizontal safe
             // areas, before rootContent and ChatView ignore container edges.
-            // Standalone ChatView has no known viewport and keeps the 20pt fallback.
+            // Standalone ChatView has no known viewport and keeps the 24pt fallback.
             .environment(\.conversationViewportWidth, geometry.size.width)
+#endif
         }
         .environment(\.openURL, OpenURLAction { url in
             guard Self.isNativeCostsLink(url) else { return .systemAction }
             model.present(.costs)
             return .handled
         })
+        .statusBarHidden(true)
 #if DEBUG
         .onConnectionGeometry(.rootAvailable)
+        // Local-only native preview entry when Xcode's test service is unavailable.
+        // It opens a real destination against an explicitly isolated fixture server.
+        .onChange(of: model.bootstrap?.identity.id, initial: true) { _, identity in
+            guard identity != nil,
+                  ProcessInfo.processInfo.environment["ASSISTANT_VISUAL_REVIEW"] == "1",
+                  URLComponents(string: model.serverURL)?.host == "127.0.0.1",
+                  let name = ProcessInfo.processInfo.environment["ASSISTANT_VISUAL_REVIEW_ROUTE"],
+                  let route = AssistantRoute(rawValue: name) else { return }
+            model.present(route)
+        }
         .environment(\.dynamicTypeSize, localPendingReview && ProcessInfo.processInfo.environment["ASSISTANT_PENDING_SPENDING_LARGE_TEXT"] == "1" ? .accessibility3 : dynamicTypeSize)
         .onChange(of: model.bootstrap?.identity.id, initial: true) { _, identity in
             guard identity != nil, localPendingReview,
@@ -44,6 +76,7 @@ struct RootView: View {
             model.present(route)
         }
 #endif
+        .persistentSystemOverlays(.hidden)
         // Scoreboard cards anywhere below re-read live games through this.
         .environment(\.liveScoreboard) { [model] leagues in
             await model.liveScoreboard(leagues: leagues)
@@ -51,6 +84,11 @@ struct RootView: View {
     }
 
 #if DEBUG
+    private func isLocalNativePreview(_ route: String) -> Bool {
+        ProcessInfo.processInfo.environment["ASSISTANT_VISUAL_REVIEW"] == "1"
+            && URLComponents(string: model.serverURL)?.host == "127.0.0.1"
+            && ProcessInfo.processInfo.environment["ASSISTANT_VISUAL_REVIEW_ROUTE"] == route
+    }
     private var localPendingReview: Bool {
         URLComponents(string: model.serverURL)?.host == "127.0.0.1"
             && ProcessInfo.processInfo.environment["ASSISTANT_PENDING_SPENDING_REVIEW"] != nil
@@ -120,7 +158,7 @@ struct RootView: View {
                 }
             }
 
-            if model.bootstrap != nil && model.navigationPath.isEmpty {
+            if model.bootstrap != nil && model.navigationPath.isEmpty && !chatMenuVisible {
                 ActivityCrown(
                     thought: model.activityThought,
                     detail: model.activityDetail,
@@ -176,6 +214,7 @@ struct RootView: View {
                     .zIndex(99)
             }
         }
+        .onPreferenceChange(ChatMenuVisibilityKey.self) { chatMenuVisible = $0 }
         .overlay(alignment: .bottom) {
             if model.bootstrap != nil {
                 MobileSaveFeedback(store: model.edits)
@@ -190,7 +229,7 @@ struct RootView: View {
         // The assistant is an edge-to-edge workspace. Its own activity crown
         // handles the top interaction space, so the clock, signal, and battery
         // status bar would only compete with the app's chrome.
-        .statusBarHidden(model.bootstrap != nil)
+        .statusBarHidden(true)
         .animation(
             .easeOut(duration: reduceMotion ? 0.12 : 0.24),
             value: model.isLoading
@@ -318,7 +357,16 @@ struct RootView: View {
             case .documents: WorkspaceView(area: .documents)
             case .skills: WorkspaceView(area: .skills)
             case .capabilities: WorkspaceView(area: .capabilities)
-            case .settings: MoreView()
+            case .settings:
+#if DEBUG
+                if isLocalNativePreview("settings"), let screen = ProcessInfo.processInfo.environment["ASSISTANT_VISUAL_REVIEW_SETTINGS"] {
+                    MoreSettingsVisualReview(screen: screen)
+                } else {
+                    MoreView(detailed: isLocalNativePreview("settings") && ProcessInfo.processInfo.environment["ASSISTANT_VISUAL_REVIEW_SETTINGS"] == "detailed")
+                }
+#else
+                MoreView()
+#endif
             case .noticing: NoticingHealthView().id(model.activityConnectionVersion)
             case .costs: WorkspaceView(area: .costs)
             case .anomalies: WorkspaceView(area: .anomalies)
@@ -375,16 +423,25 @@ struct RootView: View {
 
     private var launchView: some View {
         ZStack {
-            AssistantTheme.canvas(for: colorScheme).ignoresSafeArea()
-
-            VStack(spacing: 18) {
-                Text("Waking your assistant")
-                    .font(.headline)
-                ProgressView().tint(AssistantTheme.accent(for: colorScheme))
+            AssistantTheme.stage(for: colorScheme).ignoresSafeArea()
+            VStack(spacing: 16) {
+                Image(systemName: "brain.head.profile")
+                    .font(.system(size: 20, weight: .regular))
+                    .foregroundStyle(AssistantTheme.onPrimary(for: colorScheme))
+                    .frame(width: 48, height: 48)
+                    .background(AssistantTheme.accent(for: colorScheme), in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityHidden(true)
+                Text("Assistant").assistantTextStyle(.largeTitle)
+                Text("Connecting to your assistant")
+                    .assistantTextStyle(.supporting)
+                    .frame(minHeight: 44)
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Waking your assistant")
+            .foregroundStyle(AssistantTheme.stageStrong)
+            .padding(.horizontal, 24)
+            .multilineTextAlignment(.center)
+            .accessibilityElement(children: .combine)
         }
+        .ignoresSafeArea(.container)
     }
 }
 

@@ -20,6 +20,7 @@ struct NativeCardFormView: View {
     let warningFacts: [MessageResponseCard.GeneratedFact]
     let actions: NativeCardFormActions
     let stateRevision: Int
+    var embedded = false
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var scope: CardFormScope?
@@ -34,33 +35,48 @@ struct NativeCardFormView: View {
     private var descriptor: CardFormDescriptor { form.descriptor }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(descriptor.title)
-                .font(.headline.weight(.semibold))
-                .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                .fixedSize(horizontal: false, vertical: true)
+        Group {
+            if embedded { formContent }
+            else {
+                AssistantGroupedSection(title: descriptor.title, systemImage: "list.clipboard", padded: false) {
+                    formContent.padding(24)
+                }
+            }
+        }
+        .task(id: "\(descriptor.cardRevisionId):\(stateRevision)") { await loadDraft() }
+        .confirmationDialog("Review updated form", isPresented: $showRevisionReview, titleVisibility: .visible) {
+            Button("Keep compatible answers") { Task { await reviewRevision(carry: true) } }
+            Button("Start with blank answers") { Task { await reviewRevision(carry: false) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This card changed. Check the updated fields before sending.")
+        }
+    }
+
+    private var formContent: some View {
+        VStack(alignment: .leading, spacing: 24) {
 
             ForEach(warningFacts, id: \.id) { fact in
                 Text("\(fact.label): \(fact.value)")
-                    .font(.subheadline)
+                    .assistantTextStyle(.supporting)
                     .foregroundStyle(AssistantTheme.warning(for: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if loading && draft == nil {
                 ProgressView("Loading saved answers…")
-                    .font(.subheadline)
+                    .assistantTextStyle(.supporting)
             } else if let draft {
                 if let editFailure {
                     Text(editFailure)
-                        .font(.subheadline)
+                        .assistantTextStyle(.supporting)
                         .foregroundStyle(AssistantTheme.warning(for: colorScheme))
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("cardFormSecureSaveWarning")
                 }
                 if let error, error != editFailure {
                     Text(error)
-                        .font(.subheadline)
+                        .assistantTextStyle(.supporting)
                         .foregroundStyle(AssistantTheme.warning(for: colorScheme))
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("cardFormActionWarning")
@@ -74,19 +90,21 @@ struct NativeCardFormView: View {
                     Button("Review in message") {
                         Task { await reviewInMessage() }
                     }
-                    .buttonStyle(AssistantActionButtonStyle(kind: .secondary, compact: true))
+                    .buttonStyle(AssistantActionButtonStyle(kind: .primary, compact: true, fillsWidth: true))
+                    .padding(.top, 24)
+                    .overlay(alignment: .top) { AssistantDivider() }
                     .disabled(draft.pendingReview != nil || draft.requiresFreshRevision || editFailure != nil)
                     .accessibilityHint("Places this form in the editable message box. Nothing is sent until you press Send.")
                 case .submitting:
                     HStack(spacing: 8) {
                         ProgressView()
                         Text("Saving this request…")
-                            .font(.subheadline)
+                            .assistantTextStyle(.supporting)
                             .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                     }
                 case .outcomeUnknown:
                     Text("The send result is unknown. Retry the saved request to check it safely.")
-                        .font(.subheadline)
+                        .assistantTextStyle(.supporting)
                         .foregroundStyle(AssistantTheme.warning(for: colorScheme))
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Retry same request") {
@@ -100,7 +118,7 @@ struct NativeCardFormView: View {
                     activeFormTask(pointer, draft: draft)
                 case let .rejected(_, code):
                     Text(rejectionText(code))
-                        .font(.subheadline)
+                        .assistantTextStyle(.supporting)
                         .foregroundStyle(AssistantTheme.warning(for: colorScheme))
                         .fixedSize(horizontal: false, vertical: true)
                     if !draft.requiresFreshRevision && draft.pendingReview == nil {
@@ -112,7 +130,7 @@ struct NativeCardFormView: View {
                 }
             } else if let error {
                 Text(error)
-                    .font(.subheadline)
+                    .assistantTextStyle(.supporting)
                     .foregroundStyle(AssistantTheme.warning(for: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Try loading again") { Task { await loadDraft() } }
@@ -120,49 +138,46 @@ struct NativeCardFormView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: "\(descriptor.cardRevisionId):\(stateRevision)") { await loadDraft() }
-        .confirmationDialog("Review updated form", isPresented: $showRevisionReview, titleVisibility: .visible) {
-            Button("Keep compatible answers") { Task { await reviewRevision(carry: true) } }
-            Button("Start with blank answers") { Task { await reviewRevision(carry: false) } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This card changed. Check the updated fields before sending.")
-        }
     }
 
     @ViewBuilder
     private func fieldList(_ current: CardFormDraft) -> some View {
-        ForEach(descriptor.fields, id: \.id) { field in
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 4) {
-                    Text(field.label)
-                        .font(.subheadline.weight(.medium))
+        VStack(alignment: .leading, spacing: 24) {
+            ForEach(descriptor.fields, id: \.id) { field in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(field.label + (field.required ? " · Required" : ""))
+                        .assistantTextStyle(.supporting)
+                        .fontWeight(.semibold)
                         .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-                    if field.required {
-                        Text("Required")
-                            .font(.caption)
-                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                    }
+                        .accessibilityHidden(true)
+                    fieldControl(field, value: current.values[field.id])
+                        .accessibilityHint(field.required ? "Required" : "Optional")
                 }
-                fieldControl(field, value: current.values[field.id])
             }
         }
     }
 
     @ViewBuilder
     private func fieldControl(_ field: CardFormField, value: CardFormValue?) -> some View {
+        let accessibleLabel = field.label + (field.required ? ", required" : ", optional")
         switch field.type {
         case .text:
-            TextField(field.label, text: textBinding(field.id, kind: .text))
-                .textFieldStyle(.roundedBorder)
-                .accessibilityLabel(field.label)
+            AssistantInputSurface {
+                AssistantTextField(field.label, text: textBinding(field.id, kind: .text))
+                    .accessibilityLabel(accessibleLabel)
+            }
         case .date:
-            TextField("YYYY-MM-DD", text: textBinding(field.id, kind: .date))
-                .textFieldStyle(.roundedBorder)
-                .keyboardType(.numbersAndPunctuation)
-                .textInputAutocapitalization(.never)
-                .accessibilityLabel(field.label)
-                .accessibilityHint("Enter a calendar date as year, month, and day.")
+            AssistantInputSurface {
+                HStack(spacing: 8) {
+                    AssistantTextField("YYYY-MM-DD", text: textBinding(field.id, kind: .date))
+                        .keyboardType(.numbersAndPunctuation)
+                        .textInputAutocapitalization(.never)
+                        .accessibilityLabel(accessibleLabel)
+                        .accessibilityHint("Enter a calendar date as year, month, and day.")
+                    Image(systemName: "calendar").foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                        .frame(width: 24, height: 24).accessibilityHidden(true)
+                }
+            }
         case .choice:
             Picker(field.label, selection: textBinding(field.id, kind: .choice)) {
                 if !field.required { Text("No answer").tag("") }
@@ -172,16 +187,22 @@ struct NativeCardFormView: View {
                 }
             }
             .pickerStyle(.menu)
-            .accessibilityLabel(field.label)
+            .accessibilityLabel(accessibleLabel)
         case .boolean:
-            Picker(field.label, selection: booleanBinding(field.id, value: value)) {
-                Text("Choose").tag("")
-                Text("Yes").tag("yes")
-                Text("No").tag("no")
+            VStack(alignment: .leading, spacing: 4) {
+                AssistantSegments(title: accessibleLabel, options: [
+                    .init(id: "yes", title: "Yes"), .init(id: "no", title: "No")
+                ], selection: booleanBinding(field.id, value: value))
+                .accessibilityHint("Choose Yes or No. No is a valid answer.")
+                if !field.required, value != nil {
+                    Button("Clear answer") { booleanBinding(field.id, value: value).wrappedValue = "" }
+                        .assistantTextStyle(.button)
+                        .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                        .frame(minHeight: 44)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear answer for \(field.label)")
+                }
             }
-            .pickerStyle(.segmented)
-            .accessibilityLabel(field.label)
-            .accessibilityHint("Choose Yes or No. No is a valid answer.")
         }
     }
 
@@ -236,7 +257,7 @@ struct NativeCardFormView: View {
     private func revisionNotice(_ revisionId: String) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             Text("This form has an update to review.")
-                .font(.subheadline)
+                .assistantTextStyle(.supporting)
                 .foregroundStyle(AssistantTheme.warning(for: colorScheme))
             Button("Review updated form") { showRevisionReview = true }
                 .buttonStyle(AssistantActionButtonStyle(kind: .secondary, compact: true))
@@ -253,12 +274,12 @@ struct NativeCardFormView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(AssistantTheme.ink(for: colorScheme))
             Text(SuggestionTaskReceipt.detail(for: status))
-                .font(.subheadline)
+                .assistantTextStyle(.supporting)
                 .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
             if ["waiting_approval", "waiting_budget", "needs_attention"].contains(status) {
                 Text("You can reply in the chat while this task waits. The form will stay tied to this task.")
-                    .font(.caption)
+                    .assistantTextStyle(.caption)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -271,7 +292,7 @@ struct NativeCardFormView: View {
                 }
             } else if ["done", "failed", "cancelled"].contains(status), current.pendingReview != nil {
                 Text("Review the updated form before starting another entry.")
-                    .font(.caption)
+                    .assistantTextStyle(.caption)
                     .foregroundStyle(AssistantTheme.warning(for: colorScheme))
             }
         }
@@ -377,7 +398,7 @@ struct NativeCardFormView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(AssistantTheme.ink(for: colorScheme))
             Text(SuggestionTaskReceipt.detail(for: status))
-                .font(.subheadline)
+                .assistantTextStyle(.supporting)
                 .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
             if ["done", "failed", "cancelled"].contains(status), current.pendingReview == nil,
@@ -387,7 +408,7 @@ struct NativeCardFormView: View {
                     .accessibilityHint("Opens fresh answers in the message box. Nothing is sent until you press Send.")
             } else if ["waiting_approval", "waiting_budget", "needs_attention"].contains(status) {
                 Text("You can reply in chat while this request waits. The form stays unsent until you review and send it again.")
-                    .font(.caption)
+                    .assistantTextStyle(.caption)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
             }
