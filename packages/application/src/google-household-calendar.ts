@@ -446,6 +446,7 @@ export function createGoogleHouseholdCalendarService(
     expected?: { connectionId: string; revision: string | null },
     allowUnavailable = false,
     attribution = false,
+    assertSharing?: () => Promise<void>,
   ) {
     const state = await readState(ownerId, attribution);
     const connection = state?.connection;
@@ -469,6 +470,7 @@ export function createGoogleHouseholdCalendarService(
         (current.household?.revision ?? null) !== revision
       )
         throw new HouseholdCalendarConflict();
+      await assertSharing?.();
     };
     const provider = makeProvider(ownerId, connectionId, assertCurrent);
     let roster: Roster;
@@ -914,8 +916,9 @@ export function createGoogleHouseholdCalendarService(
       ownerId: string,
       expected: { connectionId: string; revision: string },
       window: PreviewWindow,
+      assertSharing: () => Promise<void>,
     ) {
-      const current = await open(ownerId, expected, false, true);
+      const current = await open(ownerId, expected, false, true, assertSharing);
       const ids = new Set(
         current.household?.choices
           .filter(({ purpose }) => purpose === 'work_free_busy')
