@@ -181,17 +181,17 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
     expect(seen.size).toBe(121);
   });
 
-  it('forwards reads of the Activity list and UUID detail pages and rejects writes', async () => {
+  it('forwards the exact Activity pages and their owner forms and rejects other writes', async () => {
     const { proxy } = await import('../proxy.js');
     const request = (path: string, method = 'GET') =>
       proxy(new NextRequest(`http://localhost${path}`, { method }));
     for (const path of ['/tasks', `/tasks/${taskId}`]) {
-      for (const method of ['GET', 'HEAD']) {
+      for (const method of ['GET', 'HEAD', 'POST']) {
         const response = request(path, method);
         expect(response.status).toBe(200);
         expect(response.headers.get('x-middleware-next')).toBe('1');
       }
-      for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
+      for (const method of ['PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
         expect(request(path, method).status).toBe(410);
       }
     }
@@ -199,6 +199,7 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
       const response = request(path);
       expect(response.status).toBe(307);
       expect(response.headers.get('location')).toBe('http://localhost/settings');
+      expect(request(path, 'POST').status).toBe(410);
     }
   });
 
