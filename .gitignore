@@ -14,7 +14,6 @@ __pycache__/
 .env.*.tmp
 .env.local
 .env.*.local
-# Temporary credential files written by Google GitHub Actions authentication.
 gha-creds-*.json
 
 # local data
@@ -33,11 +32,12 @@ seed-data/voice/*.md
 .workspace/
 .assistant-install/
 
-# Scratch git worktrees created for isolated agent runs. They are checkouts of
-# this same repository, so committing them would nest a working copy inside it.
-.claude/worktrees/
+# local agent configs & scratch git worktrees
+.claude/
+.codex/
+.worktrees/
 
-# Xcode user state
+# Xcode user state & build artifacts
 **/xcuserdata/
 **/*.xcuserstate
 .artifacts/

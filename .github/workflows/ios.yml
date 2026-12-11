@@ -46,7 +46,7 @@ jobs:
       calendar_smoke: ${{ steps.filter.outputs.calendar_smoke }}
       noticing: ${{ steps.filter.outputs.noticing }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The diff needs both ends of the pull request, which the default
           # shallow fetch does not carry.
@@ -70,7 +70,7 @@ jobs:
       ${{ needs.changes.outputs.calendar_smoke == 'true' && needs.changes.outputs.noticing == 'true' && 116 ||
       (needs.changes.outputs.calendar_smoke == 'true' || needs.changes.outputs.noticing == 'true') && 98 || 80 }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The app targets iOS 18 but compiles iOS 26 APIs behind
       # `if #available(iOS 26.0, *)` — the Liquid Glass surfaces in ChatView.
@@ -181,7 +181,7 @@ jobs:
       - name: Preserve native control qualification evidence
         if: always() && steps.native_controls.outcome != 'skipped' && github.event_name == 'pull_request'
         timeout-minutes: 1
-        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-controls-capability-${{ github.sha }}
           path: ${{ steps.native_cleanup.outputs.upload }}
@@ -212,7 +212,7 @@ jobs:
       - name: Preserve household calendar smoke evidence
         if: always() && steps.calendar_smoke.outcome != 'skipped' && steps.calendar_smoke.outcome != ''
         timeout-minutes: 1
-        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ios-household-calendar-smoke-${{ github.sha }}
           path: ${{ steps.calendar_cleanup.outputs.upload }}
@@ -246,40 +246,10 @@ jobs:
       - name: Preserve Noticing smoke evidence
         if: always() && steps.noticing.outcome != 'skipped' && steps.noticing.outcome != ''
         timeout-minutes: 1
-        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ios-noticing-smoke-${{ github.sha }}
           path: ${{ steps.noticing_cleanup.outputs.upload }}
-          retention-days: 14
-          if-no-files-found: error
-
-      # Normally unarmed. Later allocation permits ONE ordinary push of the
-      # final local commit after Manager arms that exact SHA, then clears the
-      # flag at terminal. No force/reset/delete/recreate/repeated push while
-      # armed; no PR/manual/main/deletion/rerun capture. No late-vars assumption.
-      # This is CPU-tool feasibility, not an iPhone FPS gate.
-      - name: Optional single Debug profiling capability attempt
-        if: github.event_name == 'push' && github.ref == 'refs/heads/codex/native-profiling-capability' && !github.event.deleted && github.run_attempt == '1' && vars.NATIVE_PROFILING_CAPABILITY_SHA == github.sha
-        env:
-          ASSISTANT_PROFILE_CAPABILITY: "1"
-          DESTINATION_UDID: ${{ steps.simulator.outputs.udid }}
-          PROFILE_OUTPUT_PARENT: ${{ runner.temp }}/Assistant-profile
-        run: |
-          mkdir -p "$PROFILE_OUTPUT_PARENT"
-          profile_test_run="$(find "${RUNNER_TEMP}/Assistant-build/Build/Products" -maxdepth 1 -name '*.xctestrun' -type f)"
-          if [ -z "$profile_test_run" ] || [ "$(printf '%s\n' "$profile_test_run" | wc -l | tr -d ' ')" != '1' ]; then
-            echo '::error::Expected exactly one prebuilt xctestrun; no fallback build.'
-            exit 1
-          fi
-          export PROFILE_XCTESTRUN="$profile_test_run"
-          python3 infra/ios-profiling-capability.py
-
-      - name: Preserve optional profiling evidence including STOP
-        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/codex/native-profiling-capability' && !github.event.deleted && github.run_attempt == '1' && vars.NATIVE_PROFILING_CAPABILITY_SHA == github.sha
-        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4
-        with:
-          name: ios-profile-capability-${{ github.sha }}
-          path: ${{ runner.temp }}/Assistant-profile
           retention-days: 14
           if-no-files-found: error
 
@@ -303,7 +273,7 @@ jobs:
       # timings are review evidence, not just failure diagnostics.
       - name: Upload the test results
         if: always()
-        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ios-xcresult-${{ github.sha }}
           path: |

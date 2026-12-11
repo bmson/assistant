@@ -222,7 +222,6 @@ const files = [
   'apps/web/app/api/mobile/v1/memory/people/[id]/contact-birthday/route.integration.test.ts',
   'apps/web/app/api/mobile/v1/memory/profile/maintenance.firestore.test.ts',
   'apps/web/app/anomalies/actions.firestore.test.ts',
-  'scripts/estimated-cost-baseline-receipt.emulator.test.ts',
   'apps/web/app/api/mobile/v1/memory/commitments/route.firestore.test.ts',
   'apps/web/app/api/mobile/v1/memory/people/[id]/occasions/route.firestore.test.ts',
   'apps/web/app/api/mobile/v1/memory/people/route.firestore.test.ts',

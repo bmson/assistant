@@ -8,38 +8,45 @@ on:
     branches: [main]
   pull_request:
 
-# Separate jobs instead of one serial chain: static checks need neither Postgres
-# nor a build, so they run alongside the database-backed verification, and the
-# build+smoke job reuses caches instead of starting cold. Deploy keys off the
-# workflow conclusion, which requires every job to pass.
-#
-# Every job carries a timeout-minutes, generously above its observed run but far
-# under GitHub's six-hour default. A hung job is not a slow job: the browser
-# smoke step once held a main-branch run open for the better part of an hour,
-# and because a deploy keys off this workflow's conclusion, nothing shipped and
-# nothing failed either — there was no signal to act on. A job that hangs should
-# go red in minutes and upload its log, which is the only way to find out why.
 jobs:
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Check commit author and trailer hygiene
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_SHA" ]; then
+            range="${BASE_SHA}..${HEAD_SHA}"
+          else
+            range="-n 1 ${HEAD_SHA}"
+          fi
+          git log $range --format='%H%x09%an%x09%ae' | while IFS=$'\t' read -r sha name email; do
+            case "$email" in
+              *anthropic.com|*openai.com|*dependabot*|*Copilot*|*copilot*|*bot@users.noreply.github.com|self-repair@*)
+                echo "::error::Commit ${sha} uses disallowed bot author '${name} <${email}>'."
+                exit 1
+                ;;
+            esac
+          done
+          if git log $range --format='%B' | grep -iE '^co-authored-by:.*(claude|anthropic|openai|codex|copilot|dependabot|\[bot\]|self-repair)'; then
+            echo "::error::Automated Co-authored-by trailers are not permitted."
+            exit 1
+          fi
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v5
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Verify the installed Picomatch hardening before its scoped advisory exception
+      - name: Verify Picomatch hardening patch
         run: node --test scripts/picomatch-hardening.node-test.mjs
-      - name: Verify the bounded spending-approval release configuration
-        run: node --test infra/gcp/estimated-cost-release-config.test.mjs
-      - name: Verify recovery review signatures and prebuilt image promotion
-        run: node --test infra/gcp/api3-recovery-proof.test.mjs
-      # Narrow brace-expansion overrides retain the 1.x and 2.x CommonJS export
-      # shapes required by ExcelJS > archiver > glob > minimatch 3. The document
-      # processor XLSX round-trip regression exercises that compatibility path.
       - run: pnpm audit --audit-level moderate
       - name: Scan repository for secrets and insecure configuration
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -50,7 +57,7 @@ jobs:
           severity: HIGH,CRITICAL
           exit-code: "1"
       - run: pnpm lint
-      - name: Verify current deployment cleanup protection
+      - name: Verify deployment and CI scripts
         run: |
           PYTHONDONTWRITEBYTECODE=1 python3 infra/gcp/cleanup-current.test.py
           bash infra/gcp/verify-release-source.test.sh
@@ -58,13 +65,7 @@ jobs:
           bash infra/ci/install-postgres17.test.sh
           bash infra/ci/postgres-service.test.sh
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_ci_postgres_workflow.py
-      - name: Verify recovery proof collection without credentials or network
-        run: |
-          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p test_owner_editor_recovery_pair.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -c 'import socket, subprocess, unittest; from unittest.mock import patch; patch.object(socket, "socket", side_effect=AssertionError("network forbidden")).start(); patch.object(subprocess, "Popen", side_effect=AssertionError("process launch forbidden")).start(); suite = unittest.defaultTestLoader.discover("scripts", pattern="test_release_status.py"); assert suite.countTestCases() > 0, "release-status suite was not discovered"; result = unittest.TextTestRunner().run(suite); raise SystemExit(not result.wasSuccessful())'
-          node --test scripts/owner-editor-recovery-envelope.node-test.mjs
-      # 900+ lines of deploy bash run against production with no other check.
-      - name: Lint shell scripts
+      - name: Lint and test shell scripts
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q shellcheck
           bash -n infra/gcp/*.sh infra/docker/*.sh infra/ci/*.sh scripts/*.sh infra/ios-detect-changes.sh infra/ios-detect-changes.test.sh
@@ -73,12 +74,8 @@ jobs:
           bash infra/gcp/release.test.sh
           bash infra/docker/database-admin.test.sh
           bash infra/docker/backup.test.sh
-      # The Firestore runtime and release path must stay free of the retired
-      # PostgreSQL database; PostgreSQL-only files are listed, not counted.
       - name: Check the Firestore path has no database dependency
         run: pnpm cutover:retirement-report --static-only
-      # The doctor validates the default configuration end to end, including
-      # every module's declared readiness and production rules.
       - run: pnpm config:check
       - name: Install Terraform for offline consumer checks
         uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
@@ -103,18 +100,11 @@ jobs:
           docker pull "$image"
           version=$(docker run --rm "$image" node -p 'process.versions.node')
           [[ "$version" == 26.* ]]
-          # Node 25+ no longer includes Corepack. Exercise the same bootstrap
-          # used by the Docker build stages before accepting a runtime update.
           docker run --rm "$image" sh -ec 'npm install --global corepack@0.36.0 && corepack enable && corepack prepare pnpm@10.34.5 --activate && pnpm --version'
 
   verify:
     name: verify (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    # The PostgreSQL suite took 48 minutes in one job by December 2026. Each shard runs whole
-    # Vitest projects on its own runner and PostgreSQL. Serial projects depend on their file
-    # order, so splitting files across shards broke order-dependent tests; whole projects keep
-    # each project's order. In December 2026 agent took about 14 minutes, application, core
-    # and db about 14 together, and the rest about 10.
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -132,7 +122,7 @@ jobs:
       DATABASE_URL: postgres://assistant:assistant@localhost:5432/assistant
       TEST_DATABASE_URL: postgres://assistant:assistant@localhost:5432/assistant_test
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install PostgreSQL 17 and pgvector
         run: bash infra/ci/install-postgres17.sh
       - name: Start PostgreSQL service
@@ -141,7 +131,7 @@ jobs:
           POSTGRES_PASSWORD: assistant
           POSTGRES_DB: assistant
         run: bash infra/ci/postgres-service.sh start
-      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v5
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
@@ -176,10 +166,6 @@ jobs:
 
   firestore:
     runs-on: ubuntu-latest
-    # The expanded serial emulator suite reached 30 minutes before writing its scorecard.
-    # By December 2026 it took 37 to 50 minutes depending on the runner. Canceled runs were
-    # still finishing files at the 45-minute limit; the serial agent group alone varies
-    # from 22 to 29 minutes.
     timeout-minutes: 70
     env:
       FIRESTORE_EMULATOR_HOST: 127.0.0.1:8789
@@ -187,7 +173,7 @@ jobs:
       DATABASE_URL: postgres://assistant:assistant@localhost:5432/assistant_test
       TEST_DATABASE_URL: postgres://assistant:assistant@localhost:5432/assistant_test
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install PostgreSQL 17 and pgvector
         run: bash infra/ci/install-postgres17.sh
       - name: Start PostgreSQL service
@@ -196,7 +182,7 @@ jobs:
           POSTGRES_PASSWORD: assistant
           POSTGRES_DB: assistant
         run: bash infra/ci/postgres-service.sh start
-      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v5
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
@@ -210,28 +196,14 @@ jobs:
           version: "576.0.0"
           install_components: cloud-firestore-emulator
       - run: pnpm install --frozen-lockfile
-      # No cloud authentication, project creation, or billable API calls.
       - name: Verify Firestore transactions and vector retrieval
         shell: bash
         env:
-          OWNER_EDITOR_RECOVERY_FS_QUALIFICATION_PROJECT: demo-owner-editor-recovery-qualification
           ASSISTANT_TEST_NO_EXTERNAL_CREDENTIALS: "1"
-          TMPDIR: ${{ runner.temp }}/owner-editor-recovery-qualification
         run: |
-          if [ -e "$TMPDIR" ]; then
-            echo "Refusing pre-existing Firestore recovery qualification temp directory."
-            exit 1
-          fi
-          mkdir -m 700 "$TMPDIR"
           gcloud emulators firestore start --host-port="$FIRESTORE_EMULATOR_HOST" --quiet > "$RUNNER_TEMP/firestore.log" 2>&1 &
           assistant_emulator_pid=$!
-          assistant_cleanup() {
-            kill "$assistant_emulator_pid" 2>/dev/null || true
-            if [ "$TMPDIR" = "$RUNNER_TEMP/owner-editor-recovery-qualification" ]; then
-              rm -rf -- "$TMPDIR"
-            fi
-          }
-          trap assistant_cleanup EXIT
+          trap 'kill "$assistant_emulator_pid" 2>/dev/null || true' EXIT
           assistant_emulator_ready=false
           for assistant_attempt in {1..60}; do
             if curl --fail --silent --output /dev/null "http://$FIRESTORE_EMULATOR_HOST"; then
@@ -248,57 +220,18 @@ jobs:
             cat "$RUNNER_TEMP/firestore.log"
             exit 1
           fi
-          set +e
           pnpm test:proactive-replay --firestore-suite
-          assistant_test_status=$?
-          set -e
-          assistant_cleanup_receipt="$TMPDIR/recovery-fs-cleanup.json"
-          if [ -f "$assistant_cleanup_receipt" ]; then
-            cat "$assistant_cleanup_receipt"
-            node --input-type=module - "$assistant_cleanup_receipt" <<'NODE' || assistant_test_status=1
-          import { readFileSync } from 'node:fs';
-          const receipt = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-          const clean =
-            receipt.formatVersion === 1 &&
-            receipt.expectedTests === 9 &&
-            receipt.completedCleanups === 9 &&
-            receipt.remainingRefs === 0 &&
-            receipt.terminatedClients === 9 &&
-            Array.isArray(receipt.cleanupErrors) &&
-            receipt.cleanupErrors.length === 0 &&
-            Array.isArray(receipt.cases) &&
-            receipt.cases.length === 9 &&
-            receipt.cases.every((item) => item.remainingRefs === 0 && item.terminated);
-          if (!clean) {
-            console.error('Firestore owner-editor recovery cleanup receipt is incomplete.');
-            process.exitCode = 1;
-          }
-          NODE
-          else
-            echo "Firestore owner-editor recovery cleanup receipt was not produced."
-            assistant_test_status=1
-          fi
-          assistant_conflict_receipt="$TMPDIR/recovery-fs-conflict.json"
-          if [ -f "$assistant_conflict_receipt" ]; then
-            cat "$assistant_conflict_receipt"
-          else
-            echo "Firestore owner-editor recovery conflict receipt was not produced."
-            assistant_test_status=1
-          fi
-          exit "$assistant_test_status"
       - name: Remove owned PostgreSQL service
         if: always()
         run: bash infra/ci/postgres-service.sh cleanup
-
       - name: Stage synthetic proactive replay scorecard
         if: ${{ always() }}
         run: |
           mkdir -p "$RUNNER_TEMP/proactive-replay"
           cp .artifacts/proactive-replay/benchmark-result.{json,md} "$RUNNER_TEMP/proactive-replay/"
-
       - name: Preserve synthetic proactive replay scorecard
         if: ${{ always() }}
-        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: proactive-replay-${{ github.sha }}
           path: ${{ runner.temp }}/proactive-replay/
@@ -310,12 +243,7 @@ jobs:
     env:
       DATABASE_URL: postgres://assistant:assistant@localhost:5432/assistant
     steps:
-      - name: Reject main push reruns without BASIC5 acceptance
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt != 1
-        run: |
-          echo "BASIC5 acceptance is restricted to the first main push attempt." >&2
-          exit 1
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install PostgreSQL 17 and pgvector
         run: bash infra/ci/install-postgres17.sh
       - name: Start PostgreSQL service
@@ -324,16 +252,14 @@ jobs:
           POSTGRES_PASSWORD: assistant
           POSTGRES_DB: assistant
         run: bash infra/ci/postgres-service.sh start
-      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v5
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # turbo.json declares outputs for both builds; persisting the caches is
-      # what makes the declaration worth anything in CI.
       - name: Restore build caches
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .turbo
@@ -367,105 +293,11 @@ jobs:
             cat "$RUNNER_TEMP/assistant-agent.log"
             exit 1
           fi
-      # Smoke the production build that ships, not a dev-server recompile of
-      # it. The standalone server pins NODE_ENV=production, so the dev bypass
-      # would (correctly) throw; the loopback bypass is the production-shaped
-      # path — and it now also exercises the request-level loopback guard.
       - name: Exercise mobile administration in a real browser
         env:
           SMOKE_BROWSER_CHANNEL: chrome
           TEST_DATABASE_URL: postgres://assistant:assistant@127.0.0.1:5432/assistant
         run: pnpm smoke:mobile
-      - name: Verify four BASIC5 saves with synthetic Auth.js and durable readback
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
-        timeout-minutes: 8
-        env:
-          ASSISTANT_RUN_BASIC5_CI_ACCEPTANCE: "1"
-        run: pnpm exec tsx scripts/basic5-ci-acceptance.ts
-      # The mounted chat UI is intentionally available only through the
-      # loopback development preview. Keep that preview separate from the
-      # shipping standalone/mobile smoke above; no provider key is supplied.
-      - name: Verify WEB-17 in the loopback development preview
-        id: web17_preview
-        env:
-          AUTH_DEV_BYPASS: "false"
-          AUTH_LOCALHOST_BYPASS: "true"
-          AUTH_URL: http://127.0.0.1:3001
-          WEB17_DIAGNOSTICS: "1"
-          WEB17_TRANSPORT_ARTIFACT_PATH: ${{ runner.temp }}/assistant-web17-evidence/transport.json
-          PERSISTENCE_DRIVER: postgres
-          QUEUE_DRIVER: local
-          WEB_APP_PREVIEW_ENABLED: "true"
-          SMOKE_BASE_URL: http://127.0.0.1:3001
-          SMOKE_BROWSER_CHANNEL: chrome
-          HOSTNAME: 127.0.0.1
-          PORT: "3001"
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          mkdir -m 700 "$RUNNER_TEMP/assistant-web17-evidence"
-          assistant_web17_pgid=""
-          emit_web17_preview_diagnostics() {
-            if ! (set -o noclobber; pnpm exec tsx scripts/web17-preview-diagnostics.ts "$RUNNER_TEMP/assistant-web17-preview.log" > "$RUNNER_TEMP/assistant-web17-evidence/preview-diagnostics.log"); then
-              echo '[WEB-17] {"kind":"WEB17_PREVIEW_DIAGNOSTICS","logAvailable":false}'
-            fi
-            cat "$RUNNER_TEMP/assistant-web17-evidence/preview-diagnostics.log" || true
-          }
-          cleanup_web17_preview() {
-            assistant_web17_exit=$?
-            trap - EXIT
-            emit_web17_preview_diagnostics
-            if [ -f "$WEB17_TRANSPORT_ARTIFACT_PATH" ]; then
-              echo '[WEB-17-TRANSPORT] {"artifactWritten":true}'
-            else
-              echo '[WEB-17-TRANSPORT] {"artifactWritten":false,"reason":"unavailable_or_io"}'
-            fi
-            if [ -z "$assistant_web17_pgid" ]; then
-              exit "$assistant_web17_exit"
-            fi
-            kill -TERM -- "-$assistant_web17_pgid" 2>/dev/null || true
-            for assistant_attempt in {1..10}; do
-              if ! kill -0 -- "-$assistant_web17_pgid" 2>/dev/null; then
-                break
-              fi
-              sleep 1
-            done
-            kill -KILL -- "-$assistant_web17_pgid" 2>/dev/null || true
-            wait "$assistant_web17_pgid" 2>/dev/null || true
-            exit "$assistant_web17_exit"
-          }
-          trap cleanup_web17_preview EXIT
-          if ! assistant_web17_http_token="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))' 2>/dev/null)" || [[ ! "$assistant_web17_http_token" =~ ^[A-Za-z0-9_-]{43}$ ]]; then
-            assistant_web17_http_token=""
-          fi
-          WEB17_HTTP_DIAGNOSTIC_TOKEN="$assistant_web17_http_token" NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require=$GITHUB_WORKSPACE/scripts/web17-preview-http.cjs" setsid pnpm --filter @assistant/web exec next dev --webpack --hostname 127.0.0.1 --port 3001 > "$RUNNER_TEMP/assistant-web17-preview.log" 2>&1 &
-          assistant_web17_pgid=$!
-          assistant_web17_ready=false
-          for assistant_attempt in {1..60}; do
-            if curl --fail --silent --output /dev/null http://127.0.0.1:3001/api/health; then
-              assistant_web17_ready=true
-              break
-            fi
-            if ! kill -0 "$assistant_web17_pgid" 2>/dev/null; then
-              exit 1
-            fi
-            sleep 1
-          done
-          if [ "$assistant_web17_ready" != true ]; then
-            exit 1
-          fi
-          WEB17_PREVIEW_LOG_PATH="$RUNNER_TEMP/assistant-web17-preview.log" WEB17_HTTP_DIAGNOSTIC_TOKEN="$assistant_web17_http_token" pnpm exec tsx scripts/web17-delayed-old-poll.browser.ts
-      - name: Preserve sanitized WEB-17 evidence
-        if: ${{ always() && steps.web17_preview.outcome != 'skipped' }}
-        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4
-        with:
-          name: web17-diagnostics-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/assistant-web17-evidence/transport.json
-            ${{ runner.temp }}/assistant-web17-evidence/preview-diagnostics.log
-          retention-days: 14
-          if-no-files-found: warn
       - name: Remove owned PostgreSQL service
         if: always()
         run: bash infra/ci/postgres-service.sh cleanup

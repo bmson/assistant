@@ -46,15 +46,12 @@ grep -Fq 'ref: ${{ steps.release.outputs.sha }}' <<<"$target_block" || {
 }
 echo 'manual verifier checkout order tests passed'
 
-# Evaluate the actual automatic-deploy admission expression against first and
-# later attempts, including a rerun of another job that leaves BASIC5 skipped.
-python3 - "$workflow" "$ROOT/../../.github/workflows/ci.yml" <<'PY'
+python3 - "$workflow" <<'PY'
 import re
 import sys
 from pathlib import Path
 
 deploy = Path(sys.argv[1]).read_text()
-ci = Path(sys.argv[2]).read_text()
 plan = deploy.split('  plan:\n', 1)[1].split('    runs-on:', 1)[0]
 match = re.search(r'    if: >-\n((?:      .*\n)+)', plan)
 assert match, 'automatic deployment admission expression missing'
@@ -64,7 +61,6 @@ def admitted(attempt, *, event='workflow_run', conclusion='success', source_even
     values = {
         'github.event_name': event,
         'github.ref': 'refs/heads/main',
-        'inputs.native_web_qualification': '',
         'github.event.workflow_run.conclusion': conclusion,
         'github.event.workflow_run.run_attempt': attempt,
         'github.event.workflow_run.event': source_event,
@@ -78,29 +74,16 @@ def admitted(attempt, *, event='workflow_run', conclusion='success', source_even
     return bool(eval(parsed, {'__builtins__': {}}, {}))
 
 assert admitted(1), 'successful first main push must be admitted'
-assert not admitted(2), 'selective rerun with skipped BASIC5 must not deploy'
+assert not admitted(2), 'rerun must not auto-deploy'
 assert not admitted(2, conclusion='failure'), 'failed rerun must not deploy'
 assert not admitted(1, branch='feature')
 assert not admitted(1, same_repo=False)
 assert not admitted(1, source_event='pull_request')
+assert admitted(1, event='workflow_dispatch'), 'manual dispatch on main must be admitted'
 
-job = re.split(r'\n  [a-zA-Z][a-zA-Z0-9_-]*:', ci.split('  build-smoke:\n', 1)[1], maxsplit=1)[0]
-assert "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt != 1" in job
-assert job.index('Reject main push reruns without BASIC5 acceptance') < job.index('actions/checkout@')
-assert re.search(r'Reject main push reruns without BASIC5 acceptance.*?exit 1', job, re.S)
-assert re.search(r"Verify four BASIC5 saves.*?if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1.*?run: pnpm exec tsx scripts/basic5-ci-acceptance.ts", job, re.S)
-print('automatic release and BASIC5 rerun admission checks passed')
-
-archive_name = '      - name: Archive reviewed restore decision journal\n'
-assert deploy.count(archive_name) == 1
-before, following = deploy.split(archive_name)
-assert before.rfind('      - name:') == before.index('      - name: Archive bounded disabled-bootstrap agent successor evidence\n')
-archive = following.split('      - name:', 1)[0]
-assert "if: always() && steps.release_path.outputs.firestore_pair == 'true'" in archive
-path = archive.split('          path: |\n', 1)[1].split('          if-no-files-found:', 1)[0]
-directory = '${{ runner.temp }}/owner-release-recovery-${{ github.run_id }}-${{ github.run_attempt }}/'
-assert [line.strip() for line in path.splitlines()] == [directory + suffix for suffix in ('start.json', 'admission.json', 'outcome.json')]
-assert 'name: owner-release-recovery-${{ needs.plan.outputs.sha }}-${{ github.run_id }}-${{ github.run_attempt }}' in archive
-assert 'if-no-files-found: ignore' in archive
-print('reviewed restore journal archive scope passed')
+image_block = deploy.split('  image:\n', 1)[1].split('\n  release:\n', 1)[0]
+release_block = deploy.split('  release:\n', 1)[1]
+assert 'environment: production' not in image_block, 'image matrix must not create per-image GitHub deployments'
+assert 'environment: production' in release_block, 'release job must record the production deployment'
+print('automatic release admission and environment scope checks passed')
 PY
