@@ -6,27 +6,27 @@ gates described below, then updates the services and browser job. It assumes the
 services, service accounts, secrets, queues, and Artifact Registry already
 exist; provision or reconcile those once with `bash infra/gcp/deploy.sh`.
 
-`release.sh` selects its path from the `PERSISTENCE_DRIVER` of the live
-`assistant-agent` and `assistant-web` services (unset means `postgres`):
+`release.sh` reads the `PERSISTENCE_DRIVER` of the live `assistant-agent`
+and `assistant-web` services (unset means `postgres`). PostgreSQL is retired
+([plan](../../docs/postgres-retirement.md)), so it releases only a Firestore
+installation, through `release-firestore.sh`: no database URL or secret, and no
+backup or migration job. Before any revision changes, it checks three gates:
+database-free service templates, a managed Firestore recovery point
+(point-in-time recovery or a recent READY scheduled backup), and
+`pnpm firestore:indexes verify`. An installation whose services still run
+PostgreSQL is refused before anything changes, and the workflow neither offers
+a `postgres` input nor builds the backup and migration images.
 
-- **PostgreSQL** runs `release-postgres.sh`, the release described below and
-  unchanged by the Firestore work.
-- **Firestore** runs `release-firestore.sh`: no database URL or secret, and no
-  backup or migration job. Before any revision changes, it checks three gates:
-  database-free service templates, a managed Firestore recovery point
-  (point-in-time recovery or a recent READY scheduled backup), and
-  `pnpm firestore:indexes verify`.
-
-`RELEASE_PERSISTENCE_DRIVER=postgres|firestore`, or the workflow's
-`PERSISTENCE_DRIVER` repository variable or `persistence` input, states the
-expected path. A release stops if that contradicts the live services, or if
-the two services disagree (a cutover in progress). `deploy.sh` provisions the
-PostgreSQL composition only and refuses to run against a Firestore
-installation.
+`RELEASE_PERSISTENCE_DRIVER=firestore`, or the workflow's `PERSISTENCE_DRIVER`
+repository variable or `persistence` input, states the expected path. A release
+stops if that contradicts the live services, or if the two services disagree
+(a cutover in progress). `deploy.sh` provisions the PostgreSQL composition only
+and refuses to run against a Firestore installation; it is removed in a later
+retirement stage.
 
 The `Deploy production` workflow releases only after the `CI` workflow
 succeeds for a push to `main`. It builds and pushes the immutable images from
-GitHub Actions, then runs the migration and Cloud Run rollout. It uses GitHub's
+GitHub Actions, then runs the Cloud Run rollout. It uses GitHub's
 OIDC token and Google Workload Identity Federation, not a downloadable
 service-account key.
 
@@ -37,7 +37,7 @@ Credentials, database name, and URL options are preserved. This avoids relying
 on session state across pooled transactions during `pg_dump`, migrations, and
 identity repair. Other PostgreSQL hosts are unchanged.
 
-A failed migration remains a release gate. The release script prints the exact
+For `deploy.sh` provisioning, a failed migration remains a gate. It prints the exact
 execution's status and up to 50 recent error log entries. Missing logging
 permissions cannot turn that failure into a success. For a separate read-only
 catalog check, run `pnpm --filter @assistant/db diagnose-schema` in an environment
@@ -91,11 +91,11 @@ project, finish the bootstrap deploy before enabling GitHub deployments.
 
 ## Why a web change reaches production
 
-Every PostgreSQL release writes a release manifest with immutable Artifact Registry digests and declared API/schema compatibility ranges. It checks the live service compatibility metadata before backup or migration, stages candidate agent and web revisions with zero traffic, verifies the agent, web, and secret-safe web-to-agent readiness canary, then promotes. A failure before promotion leaves existing traffic in place. A failure after one or more promotions restores the captured revision/percentage maps; Cloud Run cannot atomically promote multiple services, so this is a bounded rollback rather than an atomic transaction. Worker job templates are checked against manifest digests before promotion and restored if a later release gate fails.
+A release works from a release manifest with immutable Artifact Registry digests and declared API/schema compatibility ranges. It checks the live service compatibility metadata before it changes anything, stages candidate agent and web revisions with zero traffic, verifies the agent, web, and secret-safe web-to-agent readiness canary, then promotes. A failure before promotion leaves existing traffic in place. A failure after one or more promotions restores the captured revision/percentage maps; Cloud Run cannot atomically promote multiple services, so this is a bounded rollback rather than an atomic transaction. Worker job templates are checked against manifest digests before promotion and restored if a later release gate fails.
 
 The manifest is archived as `release-manifest-<sha>` by the workflow. `infra/gcp/release-contracts.json` is the reviewed compatibility declaration; update it whenever a release changes the supported API or database schema range. The provisioning script stamps these declarations onto service templates. A full release refuses to migrate when the live agent/web metadata cannot prove the migration-compatible range.
 
-The workflow defaults to the agent+web set. Manual dispatch can explicitly select a web-only release for either supported persistence driver; it requires an explicit driver, the schema-unchanged declaration, and proven live-agent API/schema metadata. The fast local release accepts only `web`, resolves the live driver, and uses the same staged protocol. Firestore releases use the same no-traffic staging, cross-service readiness probe, captured-traffic rollback, and worker-image rollback path as PostgreSQL releases.
+The workflow defaults to the agent+web set. Manual dispatch can explicitly select a web-only release; it requires the explicit `firestore` driver, the schema-unchanged declaration, and proven live-agent API/schema metadata. The fast local release accepts only `web`, resolves the live driver, and uses the same staged protocol. Firestore releases use the same no-traffic staging, cross-service readiness probe, captured-traffic rollback, and worker-image rollback path as PostgreSQL releases.
 
 For a full Firestore agent+web release, the workflow reads the live
 `assistant-agent` Cloud Run service URL and runs

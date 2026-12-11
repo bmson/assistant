@@ -172,28 +172,23 @@ const cleanRepo = [
   { path: 'scripts/cutover-steps.ts', text: 'database-url' },
 ];
 
-/** A minimal repository with both release paths, mirroring infra/gcp. */
+/** A minimal repository mirroring infra/gcp: the Firestore release and the PostgreSQL leftovers. */
 function releaseRepo(overrides: Record<string, string> = {}) {
   const files: Record<string, string> = {
     'infra/gcp/release.sh': [
-      '# Selects release-postgres.sh or release-firestore.sh.',
+      '# Confirms Firestore, then hands over to release-firestore.sh.',
       'source "$ROOT/release-persistence.sh"',
       'firestore) exec bash "$ROOT/release-firestore.sh" ;;',
-      'postgres) exec bash "$ROOT/release-postgres.sh" ;;',
+      'postgres) echo "PostgreSQL is retired" >&2; exit 1 ;;',
     ].join('\n'),
     'infra/gcp/release-persistence.sh': 'service_persistence_driver() { :; }',
     'infra/gcp/release-firestore.sh': [
-      '# Mirrors release-postgres.sh without its database steps.',
+      '# Mirrors deploy.sh without its database steps.',
       'const databaseEnv = /^DATABASE_URL$/; // retirement-scan: forbids',
       'gcloud builds submit --config infra/gcp/cloudbuild-firestore.yaml',
     ].join('\n'),
     'infra/gcp/cloudbuild-firestore.yaml': 'args: [build, -f, infra/docker/agent.Dockerfile]',
     'infra/docker/agent.Dockerfile': 'FROM node:22-slim',
-    'infra/gcp/release-postgres.sh': [
-      'source "$(dirname "$0")/release-diagnostics.sh"',
-      '--set-secrets "DATABASE_URL=database-url:latest"',
-    ].join('\n'),
-    'infra/gcp/release-diagnostics.sh': '# the job contains DATABASE_URL via Secret Manager.',
     'infra/gcp/deploy.sh': [
       'refuse_firestore_installation || exit 1',
       'make_secret database-url "$PROD_DATABASE_URL"',
@@ -271,24 +266,22 @@ describe('Firestore release path proof', () => {
         '# source infra/docker/backup.sh',
         'source infra/gcp/bridge.sh',
       ].join('\n'),
-      'infra/gcp/bridge.sh': 'source infra/gcp/release-diagnostics.sh',
+      'infra/gcp/bridge.sh': 'source infra/docker/database-admin.sh',
     });
     const result = analyzeRepository(files);
     expect(result.firestorePath.ok).toBe(false);
     expect(result.firestorePath.closure).toEqual([
+      'infra/docker/database-admin.sh',
       'infra/gcp/bridge.sh',
-      'infra/gcp/release-diagnostics.sh',
       'infra/gcp/release-firestore.sh',
     ]);
     expect(result.firestorePath.problems).toContain(
-      'infra/gcp/release-diagnostics.sh is reachable from the Firestore release path',
+      'infra/docker/database-admin.sh is reachable from the Firestore release path',
     );
-    expect(
-      result.findings.find((item) => item.path === 'infra/gcp/release-diagnostics.sh'),
-    ).toEqual({
-      path: 'infra/gcp/release-diagnostics.sh',
+    expect(result.findings.find((item) => item.path === 'infra/docker/database-admin.sh')).toEqual({
+      path: 'infra/docker/database-admin.sh',
       lines: [1],
-      class: 'release-pipeline',
+      class: 'backup-tooling',
     });
     expect(result.findings.find((item) => item.path === 'infra/docker/backup.sh')?.class).toBe(
       'postgres-only',
@@ -314,23 +307,21 @@ describe('Firestore release path proof', () => {
       'infra/docker/backup.sh': 'postgres-only',
       'infra/docker/database-admin.sh': 'postgres-only',
       'infra/gcp/deploy.sh': 'postgres-only',
-      'infra/gcp/release-diagnostics.sh': 'postgres-only',
       'infra/gcp/release-firestore.sh': 'guard',
-      'infra/gcp/release-postgres.sh': 'postgres-only',
     });
   });
 
   it('fails when the Firestore path reaches a PostgreSQL-only file or references the database', () => {
     const sourcesPostgres = releaseRepo({
-      'infra/gcp/release-firestore.sh': 'source "$(dirname "$0")/release-diagnostics.sh"',
+      'infra/gcp/release-firestore.sh': 'source "$(dirname "$0")/deploy.sh"',
     });
     const reached = verifyFirestorePath(sourcesPostgres);
     expect(reached.ok).toBe(false);
     expect(reached.problems).toContain(
-      'infra/gcp/release-diagnostics.sh is reachable from the Firestore release path',
+      'infra/gcp/deploy.sh is reachable from the Firestore release path',
     );
     const reachedClass = scanRepository(sourcesPostgres).find(
-      (item) => item.path === 'infra/gcp/release-diagnostics.sh',
+      (item) => item.path === 'infra/gcp/deploy.sh',
     )?.class;
     expect(reachedClass).toBe('release-pipeline');
 
@@ -354,10 +345,8 @@ describe('Firestore release path proof', () => {
       (item) => item.path === 'infra/gcp/deploy.sh',
     )?.class;
     expect(deployClass).toBe('release-pipeline');
-    // releaseRepo's Firestore entry names release-postgres.sh in a comment only.
-    expect(verifyFirestorePath(releaseRepo()).closure).not.toContain(
-      'infra/gcp/release-postgres.sh',
-    );
+    // releaseRepo's Firestore entry names deploy.sh in a comment only.
+    expect(verifyFirestorePath(releaseRepo()).closure).not.toContain('infra/gcp/deploy.sh');
   });
 
   it('holds for this repository', async () => {

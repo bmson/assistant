@@ -88,13 +88,12 @@ on:
         required: false
         type: string
       persistence:
-        description: Expected persistence driver; auto follows the live services
+        description: Expected persistence driver; auto follows the live services (PostgreSQL is retired)
         required: false
         default: auto
         type: choice
         options:
           - auto
-          - postgres
           - firestore
       components:
         description: Component set; web-only is accepted only when the live agent contract is proven compatible
@@ -284,18 +283,20 @@ jobs:
           BREAK_GLASS: ${{ inputs.break_glass }}
         run: node infra/gcp/verify-prebuilt-firestore.mjs validate-context "$RELEASE_SHA"
       # Which release path the installation expects. A non-auto manual input wins,
-      # then the PERSISTENCE_DRIVER repository variable (set it to firestore
-      # after the cutover), then auto. release.sh always re-reads the live
-      # services and refuses an expectation they contradict, so this only
-      # narrows what is built and asserted; it never overrides production.
+      # then the PERSISTENCE_DRIVER repository variable, then auto. PostgreSQL
+      # is retired (docs/postgres-retirement.md), so firestore is the only
+      # explicit path. release.sh always re-reads the live services and refuses
+      # an expectation they contradict, or a PostgreSQL installation, so this
+      # only narrows what is built and asserted; it never overrides production.
       - name: Resolve the persistence path
         id: persistence
         env:
           REQUESTED: ${{ (github.event.inputs.persistence != 'auto' && github.event.inputs.persistence) || vars.PERSISTENCE_DRIVER || 'auto' }}
         run: |
           case "$REQUESTED" in
-            auto|postgres|firestore) echo "driver=${REQUESTED}" >> "$GITHUB_OUTPUT" ;;
-            *) echo "PERSISTENCE_DRIVER must be auto, postgres, or firestore" >&2; exit 1 ;;
+            auto|firestore) echo "driver=${REQUESTED}" >> "$GITHUB_OUTPUT" ;;
+            postgres) echo "PostgreSQL is retired (docs/postgres-retirement.md); release a Firestore installation" >&2; exit 1 ;;
+            *) echo "PERSISTENCE_DRIVER must be auto or firestore" >&2; exit 1 ;;
           esac
       - name: Resolve component selection
         id: components
@@ -307,7 +308,7 @@ jobs:
             full) echo "components=agent,web" >> "$GITHUB_OUTPUT" ;;
             web)
               if [ "$PERSISTENCE_DRIVER" = "auto" ]; then
-                echo "web-only selection requires an explicit postgres or firestore persistence driver" >&2
+                echo "web-only selection requires the explicit firestore persistence driver" >&2
                 exit 1
               fi
               echo "components=web" >> "$GITHUB_OUTPUT"
@@ -342,19 +343,14 @@ jobs:
           BUILD_BROWSER: ${{ steps.modules.outputs.browser }}
           BUILD_CODE: ${{ steps.modules.outputs.code }}
           BUILD_PROCESSOR: ${{ steps.modules.outputs.processor }}
-          PERSISTENCE: ${{ steps.persistence.outputs.driver }}
           COMPONENTS: ${{ steps.components.outputs.components }}
         run: |
           entries='[]'
           add() {
             entries="$(jq -c --arg n "$1" --arg d "$2" '. + [{name: $n, dockerfile: $d}]' <<<"$entries")"
           }
-          # The backup and migration images exist only for the PostgreSQL
+          # No backup or migration image: those served the retired PostgreSQL
           # release path. A Firestore release neither builds nor runs them.
-          if [ "$PERSISTENCE" != "firestore" ] && [ "$COMPONENTS" = "agent,web" ]; then
-            add backup infra/docker/backup.Dockerfile
-            add migrate infra/docker/migrate.Dockerfile
-          fi
           if [ "$COMPONENTS" = "agent,web" ]; then
             add agent infra/docker/agent.Dockerfile
           fi
@@ -519,12 +515,11 @@ jobs:
           retention-days: 90
 
   # ── release ────────────────────────────────────────────────────────────────
-  # The only job that changes production. release.sh picks the PostgreSQL or
-  # Firestore release path from the live services (see infra/gcp/release.sh).
-  # The PostgreSQL path runs exactly as before, against
-  # images every one of which is now built, scanned, pushed and signed —
-  # `needs: image` is the whole matrix, so a single failed image means no
-  # rollout at all.
+  # The only job that changes production. release.sh confirms from the live
+  # services that the installation runs Firestore and hands over to the
+  # Firestore release path (see infra/gcp/release.sh), against images every
+  # one of which is built, scanned, pushed and signed — `needs: image` is the
+  # whole matrix, so a single failed image means no rollout at all.
   release:
     permissions:
       actions: read
@@ -727,7 +722,8 @@ jobs:
             --project "$GCP_PROJECT" --region "$GCP_REGION" --format=json |
             node -e 'let data="";process.stdin.on("data",x=>data+=x);process.stdin.on("end",()=>{const s=JSON.parse(data);const e=s.spec?.template?.containers?.[0]?.env??s.spec?.template?.spec?.containers?.[0]?.env??[];process.stdout.write(e.find(x=>x.name==="PERSISTENCE_DRIVER")?.value||"postgres")})')"
           case "$driver" in
-            postgres|firestore) ;;
+            firestore) ;;
+            postgres) echo "live assistant-agent still runs PostgreSQL, which is retired (docs/postgres-retirement.md)" >&2; exit 1 ;;
             *) echo "live assistant-agent has an unknown persistence driver" >&2; exit 1 ;;
           esac
           if [[ -f apps/web/lib/owner-editor-runtime.ts && "$driver" != firestore ]]; then
