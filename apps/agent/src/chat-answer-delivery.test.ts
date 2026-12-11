@@ -42,7 +42,14 @@ function expectPush(send: ReturnType<typeof fakePush>, agentId: string, conversa
       title: 'Assistant',
       body: 'Your reply is ready.',
       category: 'ASSISTANT_UPDATE',
-      data: { route: 'chat', agentId, conversationId },
+      // E8: the notice opens the exact saved reply.
+      data: {
+        route: 'chat',
+        agentId,
+        conversationId,
+        messageId: expect.any(String),
+        messageKind: 'answer-ready',
+      },
     }),
   );
 }
@@ -160,12 +167,20 @@ describe('secondary conversation answer delivery', () => {
         const runtime = executorDeps(deps);
         expect(await executeTask(runtime, task.id)).toMatchObject({ outcome: 'done' });
         expect(await executeTask(runtime, task.id)).toEqual({ outcome: 'not_claimable' });
+        const saved = await store.collection('messages').where('taskId', '==', task.id).get();
         expect(
           await runtime.notifyOwner?.({
             deliveryKey: notificationDeliveryKey('task-answer', task.id),
             taskId: task.id,
             conversationId: secondary,
             purpose: 'answer-ready',
+            // A replay repeats the original notice, including its saved reply.
+            savedMessageTarget: {
+              kind: 'answer-ready',
+              agentId,
+              conversationId: secondary,
+              messageId: String(saved.docs[0]?.get('id')),
+            },
             text: 'Your reply is ready.',
             urgency: 'ambient',
           }),

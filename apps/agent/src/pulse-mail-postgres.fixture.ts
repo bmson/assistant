@@ -1,5 +1,6 @@
 import { getAgent } from '@assistant/core/chat';
 import {
+  createPostgresApplicationChatPersistence,
   createPostgresEmailSyncRepository,
   createPostgresNotificationOutboxRepository,
   createPostgresNudgePolicyRepository,
@@ -16,6 +17,7 @@ export async function createPulseMailPostgresFixture() {
     return {
       agentId,
       db: postgres.db,
+      chat: createPostgresApplicationChatPersistence(postgres.db),
       email: createPostgresEmailSyncRepository(postgres.db, agentId),
       outbox: createPostgresNotificationOutboxRepository(postgres.db),
       nudgePolicy: createPostgresNudgePolicyRepository(postgres.db),

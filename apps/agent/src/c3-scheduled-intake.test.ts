@@ -8,6 +8,7 @@ import {
 import { loadConfig } from '@assistant/config';
 import { getAgent } from '@assistant/core/chat';
 import {
+  commitmentDigestMentions,
   commitments,
   contacts,
   createDb,
@@ -33,7 +34,7 @@ import { noopOwnerNotifier, watchesModule } from '@assistant/modules';
 import type { GiftArrivalSignal, Records, WatchCreateInput } from '@assistant/persistence';
 import { ToolRegistry } from '@assistant/tools/registry';
 import { Firestore } from '@google-cloud/firestore';
-import { eq } from 'drizzle-orm';
+import { and, eq, like } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import {
   decodeRecord,
@@ -58,7 +59,8 @@ const space = {
   revision: '1',
 };
 
-async function installation(driver: 'postgres' | 'firestore', withWatches = false) {
+async function installation(driver: 'postgres' | 'firestore', withWatches = false, clock = now) {
+  const now = clock;
   const local = driver === 'postgres' ? await createIsolatedTestDatabase() : null;
   const originalStore = local ? null : emulatorStore(now);
   const owner = local
@@ -173,7 +175,11 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
   const connections: (() => Promise<unknown>)[] = [];
   async function worker(
     mode: 'direct' | 'forwarded' = 'direct',
-    options: { legacySecurity?: boolean; extendedMailSignals?: boolean } = {},
+    options: {
+      legacySecurity?: boolean;
+      extendedMailSignals?: boolean;
+      momentFramework?: boolean;
+    } = {},
   ) {
     const db = local ? createDb(local.databaseUrl) : null;
     const store = originalStore
@@ -212,6 +218,7 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
     const service = {
       config: {
         ...loadConfig(),
+        PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED: options.momentFramework === true,
         ...(options.extendedMailSignals === undefined
           ? {}
           : { GMAIL_EXTENDED_SIGNAL_READERS_CONFIRMED: options.extendedMailSignals }),
@@ -327,6 +334,35 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
         ),
       open: () =>
         db ? listCommitmentOverview(db) : getFirestoreCommitmentOverview(store!, owner.id, now()),
+      async closureNotices() {
+        const receipts = db
+          ? await db
+              .select()
+              .from(commitmentDigestMentions)
+              .where(
+                and(
+                  eq(commitmentDigestMentions.agentId, owner.id),
+                  like(commitmentDigestMentions.momentKey, 'commitment-closed:%'),
+                ),
+              )
+          : (
+              await store!
+                .collection('commitmentDigestMentions')
+                .where('agentId', '==', owner.id)
+                .get()
+            ).docs
+              .map((doc) => decodeRecord<Records['commitmentDigestMentions']>(doc.data()))
+              .filter((r) => r.momentKey.startsWith('commitment-closed:'));
+        receipts.sort((a, b) => a.momentKey.localeCompare(b.momentKey));
+        const saved = await Promise.all(
+          [...new Set(receipts.map((r) => r.messageId))].map(async (id) =>
+            db
+              ? (await db.select().from(messages).where(eq(messages.id, id)))[0]
+              : decodeRecord<Records['messages']>((await store!.doc('messages', id).get()).data()),
+          ),
+        );
+        return { receipts, saved };
+      },
       closed: () =>
         db
           ? listClosedCommitmentOverview(db)
@@ -390,9 +426,10 @@ describe('C3 through the scheduled Gmail intake handler', () => {
     it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
       `closes an earlier referenced copy of the same appointment request on ${driver}`,
       async () => {
-        const home = await installation(driver);
+        let observedAt = Date.now() - 120_000;
+        const home = await installation(driver, false, () => new Date(observedAt));
         try {
-          let worker = await home.worker();
+          let worker = await home.worker('direct', { momentFramework: true });
           expect(await worker.sweep()).toMatchObject({ status: 200 });
           const body =
             'Please reply by email to move appointment SYN-314 from Tuesday to Thursday.';
@@ -462,9 +499,36 @@ describe('C3 through the scheduled Gmail intake handler', () => {
             parent,
           ]);
           send(secondThread, secondParent, [secondEarlier, secondParent]);
+          observedAt = Date.now() - 1_000;
           expect(await worker.sweep()).toMatchObject({ status: 200 });
           await home.stop();
-          worker = await home.worker();
+          worker = await home.worker('direct', { momentFramework: true });
+          const notices = await worker.closureNotices();
+          expect(notices.saved).toHaveLength(1);
+          expect(notices.receipts).toHaveLength(3);
+          const group = notices.receipts.find((row) =>
+            /^commitment-closed:[a-f0-9]{64}$/.test(row.momentKey),
+          );
+          if (!group) throw new Error('Missing grouped closure receipt');
+          expect(notices.receipts.map((row) => row.momentKey).sort()).toEqual(
+            [
+              group.momentKey,
+              `${group.momentKey}:${earlierId}`,
+              `${group.momentKey}:${parentId}`,
+            ].sort(),
+          );
+          expect(notices.receipts.every((row) => row.messageId === notices.saved[0]?.id)).toBe(
+            true,
+          );
+          expect(notices.saved[0]?.parts).toContainEqual(
+            expect.objectContaining({
+              type: 'data-card',
+              data: expect.objectContaining({ id: group.momentKey, category: 'commitment' }),
+            }),
+          );
+          expect(JSON.stringify(notices.saved[0]?.parts)).not.toMatch(
+            /SYN-314|Tuesday|receipt number|clinic@example/,
+          );
           const closed = await worker.closed();
           expect(closed.map(({ id }) => id).sort()).toEqual([earlierId, parentId].sort());
           const settled = await Promise.all(
@@ -489,7 +553,9 @@ describe('C3 through the scheduled Gmail intake handler', () => {
           expect(await Promise.all(untouchedIds.map((id) => worker.commitment(id)))).toEqual(
             untouched,
           );
+          expect(await worker.closureNotices()).toEqual(notices);
           retain(`${driver}-referenced-appointment.json`, {
+            notices,
             reply,
             earlierId,
             parentId,

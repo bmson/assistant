@@ -33,11 +33,13 @@ import {
   isPulseReviewNotificationCard,
   isSavedNotificationMessageId,
   isSavedNotificationMessageKind,
+  matchesSavedNoticeText,
   PULSE_MAIL_RESOLUTION_PART,
   parseBirthdayGiftReference,
   parseGiftThankYouReference,
   projectEmailApproval,
   pulseMailSource,
+  savedPulseMailResolution,
   watchDashboardMessageText,
 } from '@assistant/persistence';
 import type { UIMessage } from 'ai';
@@ -199,7 +201,10 @@ export type PulseMailDecision = Exclude<EmailObligationDecision, 'confirm_open'>
 
 export async function pulseMailCard(
   store: ChatStore,
-  obligations: Pick<EmailSyncRepository, 'getEmailObligation' | 'decideEmailObligation'>,
+  obligations: Pick<
+    EmailSyncRepository,
+    'getEmailObligation' | 'decideEmailObligation' | 'resolvePulseMailObligation'
+  >,
   conversationId: string,
   messageId: string,
   choice?: { decision: PulseMailDecision; expectedVersion: number },
@@ -208,12 +213,26 @@ export async function pulseMailCard(
   if (!UUID_RE.test(conversationId) || !UUID_RE.test(messageId)) return null;
   const chat = chatPersistence(store);
   const { id: agentId } = await chat.resolveAgent();
-  const [message] = (await chat.listMessagesByIds(agentId, conversationId, [messageId])) ?? [];
+  const readMessage = async () =>
+    (await chat.listMessagesByIds(agentId, conversationId, [messageId]))?.[0];
+  const message = await readMessage();
   const channelMessageId = message && pulseMailSource(message);
   if (!channelMessageId) return null;
   const read = () => obligations.getEmailObligation(agentId, channelMessageId);
   let row = await read();
   if (!row) return { state: null, confirmed: false };
+  const operation =
+    choice && choice.decision !== 'reopen'
+      ? {
+          target: { agentId, conversationId, messageId, expectedVersion: choice.expectedVersion },
+          decision: choice.decision,
+        }
+      : null;
+  const boundCard =
+    operation && message
+      ? savedPulseMailResolution(message, operation.target, operation.decision)
+      : null;
+  let operationReceipt = boundCard?.receipt;
   if (
     choice &&
     row.obligationVersion === choice.expectedVersion &&
@@ -227,21 +246,35 @@ export async function pulseMailCard(
         ))
   ) {
     try {
-      await decideOwnerEmailObligation(obligations, {
-        agentId,
-        channelMessageId,
-        ...choice,
-        now,
-        ...(choice.decision === 'snooze'
-          ? { snoozedUntil: new Date(now.getTime() + 86_400_000) }
-          : {}),
-      });
+      if (boundCard && operation) {
+        operationReceipt =
+          (await obligations.resolvePulseMailObligation(
+            operation.target,
+            now,
+            operation.decision,
+          )) ?? undefined;
+      } else {
+        await decideOwnerEmailObligation(obligations, {
+          agentId,
+          channelMessageId,
+          ...choice,
+          now,
+          ...(choice.decision === 'snooze'
+            ? { snoozedUntil: new Date(now.getTime() + 86_400_000) }
+            : {}),
+        });
+      }
     } catch {
       // A lost write response is ambiguous. Re-read the same source below.
     }
     row = await read();
   }
   if (!row) return { state: null, confirmed: false };
+  if (boundCard && !operationReceipt && operation) {
+    const saved = await readMessage();
+    operationReceipt =
+      saved && savedPulseMailResolution(saved, operation.target, operation.decision)?.receipt;
+  }
   const state = {
     version: row.obligationVersion,
     status:
@@ -258,9 +291,10 @@ export async function pulseMailCard(
   const confirmed = Boolean(
     choice &&
       state.version === choice.expectedVersion + 1 &&
-      state.lastDecision === choice.decision,
+      state.lastDecision === choice.decision &&
+      (!boundCard || operationReceipt),
   );
-  return { state, confirmed };
+  return { state, confirmed, ...(operationReceipt ? { operationReceipt } : {}) };
 }
 
 export async function pulseCardRating(
@@ -1115,16 +1149,39 @@ async function readSavedNotificationMessage(
     return;
   const [row] =
     (await persistence.listMessagesByIds(agentId, conversationId, [target.messageId])) ?? [];
-  if (
-    row?.id !== target.messageId ||
-    row.conversationId !== conversationId ||
-    row.role !== 'assistant' ||
-    row.origin !== 'assistant'
-  )
-    return;
+  if (row?.id !== target.messageId || row.conversationId !== conversationId) return;
+  if (target.kind === 'forwarded-mail') {
+    return row.role === 'user' && row.channelMessageId?.startsWith('gmail:') && row.text.trim()
+      ? row
+      : undefined;
+  }
+  if (row.role !== 'assistant' || row.origin !== 'assistant') return;
+  if (target.kind === 'graph-curiosity') {
+    return persistedParts(row).some((part) => {
+      const marker = part as { type?: unknown; data?: { id?: unknown } } | null;
+      return marker?.type === 'data-curiosity-notice' && marker.data?.id === row.id;
+    })
+      ? row
+      : undefined;
+  }
   if (target.kind === 'topic-watch') {
     const text = watchDashboardMessageText(row.channelMessageId, row.parts);
     return text !== null && text === row.text ? row : undefined;
+  }
+  if (target.kind === 'answer-ready') {
+    return row.taskId && row.channelMessageId === `task-final:${row.taskId}` && row.text.trim()
+      ? row
+      : undefined;
+  }
+  if (target.kind === 'mission-report' || target.kind === 'application-notice') {
+    const key = row.channelMessageId;
+    if (typeof key !== 'string' || !matchesSavedNoticeText(row.parts, row.text)) return;
+    const matches =
+      target.kind === 'mission-report'
+        ? Boolean(row.taskId && key.startsWith(`mission:${row.taskId}:`))
+        : key.startsWith('application-watch-expired:') ||
+          Boolean(row.taskId && key.startsWith(`application-confirmation-notice:${row.taskId}:`));
+    return matches ? row : undefined;
   }
   return hasSavedNotificationCard(row, target.kind) ? row : undefined;
 }

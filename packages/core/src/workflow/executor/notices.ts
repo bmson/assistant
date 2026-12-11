@@ -26,6 +26,7 @@ export async function notifyOwnerOfDeliveredAnswer(
   deps: ExecutorDeps,
   task: TaskRow,
   text: string,
+  messageId?: string | null,
 ): Promise<boolean> {
   if (!deps.notifyOwner || !task.conversationId || !text.trim()) return false;
   const result = await deps
@@ -34,6 +35,16 @@ export async function notifyOwnerOfDeliveredAnswer(
       taskId: task.id,
       conversationId: task.conversationId,
       purpose: 'answer-ready',
+      ...(messageId
+        ? {
+            savedMessageTarget: {
+              kind: 'answer-ready',
+              agentId: task.agentId,
+              conversationId: task.conversationId,
+              messageId,
+            },
+          }
+        : {}),
       text: 'Your reply is ready.',
       urgency: 'ambient',
     })

@@ -339,9 +339,10 @@ struct MessageBubble: View {
                     cardFormTaskRevision: cardFormTaskRevision,
                     pulseMailContext: pulseMailCardContext,
                     deliveryNotice: deliveryNoticeContext(for: responseCards),
-                    invitationRsvpMessageId: message.isDurableLogRow ? message.id : nil,
+                    savedMessageId: message.isDurableLogRow ? message.id : nil,
                     invitationRsvpOpenApprovals: openApprovals,
-                    billSourceURLs: billSourceURLs
+                    proactiveSourceURLs: proactiveSourceURLs,
+                    securityReviewCardIds: securityReviewCardIds
                 )
             }
 
@@ -353,17 +354,35 @@ struct MessageBubble: View {
         .accessibilityElement(children: .contain)
     }
 
-    private var billSourceURLs: [String: URL] {
-        guard message.isDurableLogRow else { return [:] }
-        return Dictionary(partsForBillSource(), uniquingKeysWith: { first, _ in first })
+    private var securityReviewCardIds: Set<String> {
+        guard message.isDurableLogRow else { return [] }
+        return Set(message.parts.compactMap { part in
+            guard part.type == "data-card", let data = part.data?.objectValue,
+                  data["securityReview"]?.objectValue != nil,
+                  let id = data["id"]?.string, id.hasPrefix("security-incident:") else { return nil }
+            return id
+        })
     }
 
-    private func partsForBillSource() -> [(String, URL)] {
+    private var proactiveSourceURLs: [String: URL] {
+        guard message.isDurableLogRow else { return [:] }
+        return Dictionary(partsForProactiveSource(), uniquingKeysWith: { first, _ in first })
+    }
+
+    private func partsForProactiveSource() -> [(String, URL)] {
         message.parts.compactMap { part in
             guard part.type == "data-card",
                   let data = part.data?.objectValue,
-                  let id = data["id"]?.string, id.hasPrefix("bill-due:"),
-                  let href = data["billSourceURL"]?.string,
+                  let id = data["id"]?.string else { return nil }
+            let sourceField: String
+            if id.hasPrefix("bill-due:") {
+                sourceField = "billSourceURL"
+            } else if id.hasPrefix("mail-action:"), data["category"]?.string == "event" {
+                sourceField = "practiceSourceURL"
+            } else {
+                return nil
+            }
+            guard let href = data[sourceField]?.string,
                   href.range(of: #"^https://mail\.google\.com/mail/u/0/#all/[A-Za-z0-9_-]+$"#,
                       options: .regularExpression) != nil,
                   let url = URL(string: href) else { return nil }
@@ -2937,9 +2956,10 @@ struct RichResponseCards: View {
     let deliveryNotice: DeliveryNoticeContext?
 
     let pulseMailContext: PulseMailCardContext?
-    let invitationRsvpMessageId: String?
+    let savedMessageId: String?
     let invitationRsvpOpenApprovals: (() -> Void)?
-    let billSourceURLs: [String: URL]
+    let proactiveSourceURLs: [String: URL]
+    let securityReviewCardIds: Set<String>
 
     init(cards: [MessageResponseCard], onSend: ((String) -> Void)? = nil,
          onRefresh: ((String, String?) async -> String?)? = nil,
@@ -2947,9 +2967,9 @@ struct RichResponseCards: View {
          cardFormTaskRevision: Int = 0,
          pulseMailContext: PulseMailCardContext? = nil,
          deliveryNotice: DeliveryNoticeContext? = nil,
-         invitationRsvpMessageId: String? = nil,
+         savedMessageId: String? = nil,
          invitationRsvpOpenApprovals: (() -> Void)? = nil,
-         billSourceURLs: [String: URL] = [:]) {
+         proactiveSourceURLs: [String: URL] = [:], securityReviewCardIds: Set<String> = []) {
         self.cards = cards
         self.onSend = onSend
         self.onRefresh = onRefresh
@@ -2957,9 +2977,10 @@ struct RichResponseCards: View {
         self.cardFormTaskRevision = cardFormTaskRevision
         self.pulseMailContext = pulseMailContext
         self.deliveryNotice = deliveryNotice
-        self.invitationRsvpMessageId = invitationRsvpMessageId
+        self.savedMessageId = savedMessageId
         self.invitationRsvpOpenApprovals = invitationRsvpOpenApprovals
-        self.billSourceURLs = billSourceURLs
+        self.proactiveSourceURLs = proactiveSourceURLs
+        self.securityReviewCardIds = securityReviewCardIds
     }
 
     @Environment(\.shipmentNotificationScroll) private var shipmentNotificationScroll
@@ -3109,7 +3130,7 @@ struct RichResponseCards: View {
             case let .generated(card):
                 generatedCard(card)
             case let .briefing(card):
-                BriefingCardView(card: card, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone, invitationRsvpMessageId: invitationRsvpMessageId,
+                BriefingCardView(card: card, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone, invitationRsvpMessageId: savedMessageId,
                                  openApprovals: invitationRsvpOpenApprovals)
                     .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 22)
             case let .scoreboard(_, title, games, fetchedAt, pollSeconds, live):
@@ -4460,17 +4481,24 @@ struct RichResponseCards: View {
             } else {
         VStack(alignment: .leading, spacing: 10) {
             alert
-            if let source = billSourceURLs[id] {
+            if let source = proactiveSourceURLs[id] {
                 Link(destination: source) {
-                    Text("Open bill email").font(.subheadline)
+                    Text(id.hasPrefix("bill-due:") ? "Open bill email" : "Open practice change email")
+                        .font(.subheadline)
                         .frame(minWidth: 44, minHeight: 44, alignment: .leading)
                         .contentShape(Rectangle())
                 }
             }
-            if let messageId = invitationRsvpMessageId, let model,
+            if let messageId = savedMessageId, let model,
                id.hasPrefix("evening-commitment:") || id.hasPrefix("commitment-due:") {
                 SavedCommitmentCardAction(timeZone: timeZone ?? .current) { action in
                     try await model.savedCommitmentCard(messageId: messageId, cardId: id, action: action)
+                }
+                .id("\(messageId)/\(id)")
+            }
+            if securityReviewCardIds.contains(id), let messageId = savedMessageId, let model {
+                SavedSecurityCardAction { apply in
+                    try await model.savedSecurityCard(messageId: messageId, cardId: id, apply: apply)
                 }
                 .id("\(messageId)/\(id)")
             }

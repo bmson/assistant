@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 
 describe('patched image dependency runtime', () => {
   it('uses the fixed sharp/librsvg versions and rasterizes a simple SVG', async () => {
-    expect(sharp.versions.sharp).toBe('0.35.5');
-    expect(sharp.versions.rsvg).toBe('2.63.2');
+    expect(sharp.versions.sharp).toBe('0.35.6');
+    expect(sharp.versions.rsvg).toBe('2.63.4');
 
     const png = await sharp(
       Buffer.from(

@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  isInboxTopicWatch,
   type Records,
   type WatchCreateInput,
   type WatchRepository,
@@ -53,7 +52,9 @@ function fireEffectRecord(
 
 function effectsForFire(watch: Watch, fire: Records['watchFires'], now: Date): FireEffect[] {
   const exactDashboard = Boolean(
-    watch.conversationId && isInboxTopicWatch(watch) && fire.triggerRef.startsWith('gmail:'),
+    watch.conversationId &&
+      ((watch.kind === 'email' && fire.triggerRef.startsWith('gmail:')) ||
+        (watch.kind === 'web' && fire.triggerRef.startsWith('web:'))),
   );
   const effects = [
     fireEffectRecord(

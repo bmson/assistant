@@ -606,7 +606,16 @@ describe.each([
         expect(saved.messages.join(' ')).toContain('2:08 PM MST');
         expect(saved.messages.join(' ')).toContain('3:40 PM CST');
         expect(saved.messages.join(' ')).toContain('10-minute buffer');
-        expect(notify).toHaveBeenCalledTimes(1);
+        expect(notify).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            savedMessageTarget: expect.objectContaining({
+              kind: 'pulse-review',
+              agentId,
+              conversationId: expect.any(String),
+              messageId: expect.any(String),
+            }),
+          }),
+        );
         expect(transport).not.toHaveBeenCalled();
         expect(await state.readOutbox()).toMatchObject([
           { status: 'skipped', attempts: 1, result: { reason: 'quiet-hours' } },
@@ -689,9 +698,24 @@ describe.each([
           outcome: 'push-acknowledged',
         });
         expect(transport).toHaveBeenCalledTimes(2);
+        const exactNotice = notify.mock.lastCall?.[0].savedMessageTarget;
+        expect(exactNotice).toMatchObject({
+          kind: 'pulse-review',
+          agentId,
+          conversationId: expect.any(String),
+          messageId: expect.any(String),
+        });
         expect(transport.mock.calls[0]?.[0]).toMatchObject({
           expiresAt: Date.parse('2026-12-02T22:39:00Z'),
           body: 'It’s time to leave. Open Assistant for your trip details.',
+          category: 'ASSISTANT_PULSE_REVIEW',
+          data: {
+            route: 'chat',
+            agentId,
+            conversationId: exactNotice?.conversationId,
+            messageId: exactNotice?.messageId,
+            messageKind: 'pulse-review',
+          },
         });
         const publication = await trip(trips, agentId);
         const key = notificationOutboxDeliveryKey(agentId, leaveTripPushKey(publication));

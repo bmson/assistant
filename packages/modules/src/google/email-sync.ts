@@ -1151,7 +1151,12 @@ function providerSentReply(
     }
   }
   return substantive
-    ? { sentProviderId: id, sentMessageId, ...(referencedParent ? { referencedParent } : {}) }
+    ? {
+        sentProviderId: id,
+        sentMessageId,
+        sentAt,
+        ...(referencedParent ? { referencedParent } : {}),
+      }
     : null;
 }
 
@@ -1565,7 +1570,23 @@ export async function processForwardedIngest(
       // and the daily cap govern whether the phone buzzes for it.
       const sender = parseSenderName(gmailHeader(msg.payload, 'From')) ?? from;
       alerted = await deps
-        .notifyOwner({ text: importantEmailNotice(sender, subject, score), urgency: 'ambient' })
+        .notifyOwner({
+          text: importantEmailNotice(sender, subject, score),
+          urgency: 'ambient',
+          ...(!securityObservation &&
+          record.admittedSourceKind === 'message' &&
+          record.admittedSourceId
+            ? {
+                conversationId,
+                savedMessageTarget: {
+                  kind: 'forwarded-mail',
+                  agentId,
+                  conversationId,
+                  messageId: record.admittedSourceId,
+                },
+              }
+            : {}),
+        })
         .then(() => {
           if (!securityClaimed) recordArrivalAlert(from);
           return true;
@@ -3110,7 +3131,12 @@ async function settleObservedSentReplies(
       await assertOperationalReady(deps);
       await sync.settleSentReply({
         binding,
-        ...receipt,
+        sentProviderId: receipt.sentProviderId,
+        sentMessageId: receipt.sentMessageId,
+        ...(receipt.referencedParent ? { referencedParent: receipt.referencedParent } : {}),
+        ...(deps.config.PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED
+          ? { closureNoticeSentAt: receipt.sentAt }
+          : {}),
         expectedPrivacyGeneration: observationFence,
         lease,
       });

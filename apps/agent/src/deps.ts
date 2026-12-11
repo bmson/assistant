@@ -120,6 +120,7 @@ import {
   registerAuditTools,
   registerBuiltinTools,
   registerContactAliasChatTools,
+  registerOwnerWorkTools,
   registerPortableBirthdayOccasionTool,
   registerPortableContactLookupTool,
   registerPortableConversationSearchTool,
@@ -166,6 +167,7 @@ import { and, eq } from 'drizzle-orm';
 import composition from '../../../assistant.config.js';
 import type { OwnerCareSources } from './care-coverage.js';
 import { firestoreMaintenanceReady as checkFirestoreMaintenanceReady } from './firestore-maintenance-ready.js';
+import { firestoreOwnerWork, postgresOwnerWork } from './owner-work.js';
 
 /**
  * Process-level dependency graph. Apps compose concrete adapters here while
@@ -1021,6 +1023,7 @@ export function composeFirestoreAgent(config: Config): AgentDeps {
     config.FIRESTORE_AGENT_ID,
     config,
   );
+  registerOwnerWorkTools(registry, firestoreOwnerWork(store, config.FIRESTORE_AGENT_ID));
   registerPortableGoalTools(registry, {
     goals: firestoreGoalTools(store, config.FIRESTORE_AGENT_ID),
     missions: new FirestoreMissionRepository(store, config.FIRESTORE_AGENT_ID),
@@ -1267,6 +1270,7 @@ export function composePostgresAgent(config: Config): AgentDeps {
       return owner.timezone;
     },
   });
+  registerOwnerWorkTools(registry, postgresOwnerWork(db));
   const profileMemory = createPostgresProfileMemoryCommandPersistence(db);
   registerPortableMemoryForgetTool(
     registry,

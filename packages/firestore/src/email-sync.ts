@@ -18,6 +18,7 @@ import type {
   InvitationResponseCheckpoint,
   NewEmailIngest,
   PreparedEmailScore,
+  PulseMailNotificationDecision,
   PulseMailResolutionTarget,
   Records,
   RecoverableDirectIngest,
@@ -50,9 +51,11 @@ import {
   invitationProviderSource,
   invitationReminderReceiptId,
   isConfirmedOpenEmailObligation,
+  isPulseKindDisabled,
   isValidEmailContentProvenanceSnapshot,
   isValidEmailObserverPreparedResult,
   matchesReferencedReplyParent,
+  momentReceiptId,
   notificationDashboardMessageId,
   openEmailReplyCommitment,
   parseSignal,
@@ -68,6 +71,7 @@ import {
   prepareInvitationObservation,
   prepareRenewalSignal,
   prepareSchoolDeadline,
+  pulseMailNotificationWakeAt,
   pulseMailResolutionSource,
   readEmailReplyBinding,
   safeEmailObserverErrorCode,
@@ -78,12 +82,14 @@ import {
   securityIncidentIdentity,
   securityIncidentMailboxHash,
   sentReplyResolution,
+  settledReplyNotice,
   vehicleServiceFromMail,
 } from '@assistant/persistence';
 import { FieldPath, type Transaction } from '@google-cloud/firestore';
 import { conversationDocument } from './conversation-document.js';
 import { findFirestoreGiftContact } from './gift-arrival-source.js';
 import { messageRecord } from './messages.js';
+import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
 import {
   assertPrivacyErasureFenceUnchanged,
   assertPrivacyErasureGenerationInTransaction,
@@ -298,9 +304,51 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
         !matchesReferencedReplyParent(input, await read(input.referencedParent.originalProviderId))
       )
         return false;
+      const now = this.store.now();
+      if (input.closureNoticeSentAt) {
+        const prefs = await tx.get(this.store.doc('notificationPrefs', agentId));
+        const enabled =
+          (!prefs.exists || prefs.get('agentId') === agentId) &&
+          !isPulseKindDisabled('commitment-closed', false, prefs.get('disabledPulseKinds'));
+        const notice = settledReplyNotice(input, now, enabled);
+        if (notice) {
+          const group = await tx.get(
+            this.store.doc('commitmentDigestMentions', momentReceiptId(agentId, notice.key)),
+          );
+          if (!group.exists) {
+            const notices = new FirestoreOwnerNoticeRepository(this.store, agentId);
+            const destination = await notices.prepareNoticeInTransaction(
+              tx,
+              undefined,
+              'notifications',
+            );
+            notices.appendNoticeInTransaction(tx, destination, {
+              id: notice.messageId,
+              text: notice.text,
+              extraParts: [notice.card],
+              now,
+            });
+          }
+          for (const momentKey of group.exists
+            ? [notice.receiptKey]
+            : [notice.key, notice.receiptKey]) {
+            const id = momentReceiptId(agentId, momentKey);
+            tx.create(
+              this.store.doc('commitmentDigestMentions', id),
+              encodeRecord({
+                id,
+                agentId,
+                momentKey,
+                messageId: notice.messageId,
+                deliveredAt: now,
+              }),
+            );
+          }
+        }
+      }
       tx.update(
         this.store.doc('commitments', commitmentId),
-        encodeRecord(sentReplyResolution(input, this.store.now())),
+        encodeRecord(sentReplyResolution(input, now)),
       );
       return true;
     });
@@ -3162,7 +3210,11 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
     });
   }
 
-  async securityIncidentForMessage(agentId: string, channelMessageId: string) {
+  async securityIncidentForMessage(
+    agentId: string,
+    channelMessageId: string,
+    requireAuthenticatedSource = false,
+  ) {
     if (agentId !== this.agentId) return null;
     const snapshot = await this.store
       .collection('securityIncidentSources')
@@ -3175,6 +3227,16 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
     if (!sourceDoc) return null;
     const source = decodeRecord<Records['securityIncidentSources']>(sourceDoc.data());
     if (documentKey(source.id) !== sourceDoc.id || source.agentId !== agentId) return null;
+    if (requireAuthenticatedSource) {
+      const emails = await this.ingestQuery(channelMessageId).limit(2).get();
+      const email = emails.docs[0];
+      if (
+        emails.size !== 1 ||
+        email?.get('category') !== 'security' ||
+        email.get('authenticated') !== true
+      )
+        return null;
+    }
     const incidentDoc = await this.store.doc('securityIncidents', source.incidentId).get();
     if (!incidentDoc.exists) return null;
     const incident = decodeRecord<Records['securityIncidents']>(incidentDoc.data());
@@ -3334,6 +3396,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
     expectedRevision: number;
     disposition: 'expected' | 'dismissed';
     reason: string;
+    sourceChannelMessageId?: string;
     now: Date;
   }): Promise<boolean> {
     if (input.agentId !== this.agentId || !input.reason.trim() || input.reason.length > 500)
@@ -3351,6 +3414,25 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
         incident.revision !== input.expectedRevision
       )
         return false;
+      if (input.sourceChannelMessageId) {
+        if (incident.decisionRevision === input.expectedRevision) return false;
+        const source = await tx.get(
+          this.store.doc(
+            'securityIncidentSources',
+            securityIncidentId(input.agentId, `source:${input.sourceChannelMessageId}`),
+          ),
+        );
+        const emails = await tx.get(this.ingestQuery(input.sourceChannelMessageId).limit(2));
+        if (
+          source.get('agentId') !== input.agentId ||
+          source.get('incidentId') !== input.incidentId ||
+          source.get('channelMessageId') !== input.sourceChannelMessageId ||
+          emails.size !== 1 ||
+          emails.docs[0]?.get('category') !== 'security' ||
+          emails.docs[0]?.get('authenticated') !== true
+        )
+          return false;
+      }
       tx.update(
         ref,
         encodeRecord({
@@ -3550,7 +3632,11 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
     });
   }
 
-  async resolvePulseMailObligation(target: PulseMailResolutionTarget, now: Date) {
+  async resolvePulseMailObligation(
+    target: PulseMailResolutionTarget,
+    now: Date,
+    decision: PulseMailNotificationDecision = 'resolve',
+  ) {
     if (target.agentId !== this.agentId) return null;
     return this.store.db.runTransaction(async (tx) => {
       await this.assertOperationalInTransaction(tx);
@@ -3568,7 +3654,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
       )
         return null;
       const message = decodeRecord<Records['messages']>(snapshot.data());
-      const card = savedPulseMailResolution(message, target);
+      const card = savedPulseMailResolution(message, target, decision);
       if (!card) return null;
       if (card.receipt) return card.receipt;
       if (
@@ -3577,14 +3663,15 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
           {
             channelMessageId: card.channelMessageId,
             expectedVersion: target.expectedVersion,
-            decision: 'resolve',
+            decision,
+            ...(decision === 'snooze' ? { snoozedUntil: pulseMailNotificationWakeAt(now) } : {}),
             now,
           },
           card.source,
         ))
       )
         return null;
-      const result = card.resolve(now);
+      const result = card.decide(now);
       tx.update(messageRef, encodeRecord({ parts: result.parts }));
       return result.receipt;
     });

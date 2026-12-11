@@ -211,6 +211,13 @@ export function bookingReference(value: string): boolean {
   return BOOKING_REFERENCE.test(value);
 }
 
+export function calendarTextHasBookingIdentity(sourceText: string, identity: string): boolean {
+  const escaped = identity.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped}(?:$|[^\\p{L}\\p{N}])`, 'iu').test(
+    sourceText.normalize('NFKC'),
+  );
+}
+
 function firstLabel(value: string): string {
   return (value.trim().split(/\r?\n|[;,!?]|\s+[–—-]\s+|[.!]\s+/, 1)[0] ?? '')
     .trim()
