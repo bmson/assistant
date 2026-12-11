@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
 export const householdCalendarVisibility = z.enum(['busy', 'titles']);
-export const householdCalendarUse = z.enum(['settings', 'agenda', 'briefing']);
+export const householdCalendarUse = z.enum(['settings', 'agenda', 'briefing', 'coverage']);
 export type HouseholdCalendarUse = z.infer<typeof householdCalendarUse>;
 
 const sourceGrant = z.object({
@@ -11,6 +11,41 @@ const sourceGrant = z.object({
   visibility: householdCalendarVisibility,
   audienceEmail: z.email(),
 });
+
+const instant = z.iso.datetime({ offset: true });
+export const confirmedCareWindow = z
+  .object({ timeMin: instant, timeMax: instant })
+  .strict()
+  .refine(({ timeMin, timeMax }) => {
+    const duration = Date.parse(timeMax) - Date.parse(timeMin);
+    return duration > 0 && duration <= 8 * 86400_000;
+  });
+export const confirmedCareSelection = z
+  .object({
+    window: confirmedCareWindow,
+    intervals: z.array(z.object({ start: instant, end: instant }).strict()).max(14),
+  })
+  .strict()
+  .refine(({ window, intervals }) =>
+    intervals.every(
+      ({ start, end }, index) =>
+        Date.parse(start) >= Date.parse(window.timeMin) &&
+        Date.parse(end) <= Date.parse(window.timeMax) &&
+        Date.parse(start) < Date.parse(end) &&
+        (index === 0 || Date.parse(intervals[index - 1]?.end ?? '') <= Date.parse(start)),
+    ),
+  );
+
+export const confirmedCareFence = z
+  .object({
+    ownerId: z.string().min(1),
+    revision: z.uuid(),
+    recoveryEpoch: z.uuid(),
+    sourceId: z.uuid(),
+    expiresAt: instant,
+  })
+  .strict();
+export type ConfirmedCareFence = z.infer<typeof confirmedCareFence>;
 
 export const householdCalendarConsent = z
   .object({
@@ -27,11 +62,23 @@ export const householdCalendarConsent = z
           .extend({ audience: z.literal('owner_settings') })
           .strict()
           .nullable(),
-        // Legacy preview grants never populate either downstream use.
+        confirmedCare: z
+          .object({
+            audienceEmail: z.email(),
+            sourceId: z.uuid(),
+            selection: confirmedCareSelection,
+          })
+          .strict()
+          .optional(),
+        // Existing grants never imply permission for a new use.
         consumerGrants: z
           .object({
             agenda: sourceGrant.strict().nullable(),
             briefing: sourceGrant.strict().nullable(),
+            coverage: sourceGrant
+              .extend({ visibility: z.literal('busy') })
+              .strict()
+              .optional(),
           })
           .strict()
           .optional(),
@@ -62,6 +109,29 @@ export function portableHouseholdCalendarConsent(value: unknown): HouseholdCalen
 }
 
 export type HouseholdCalendarConsent = z.infer<typeof householdCalendarConsent>;
+/** Compare the previously authorized source inside the same transaction as its dependent write. */
+export function confirmedCareIsCurrent(
+  raw: unknown,
+  ownerId: string,
+  expected: ConfirmedCareFence,
+  now: Date,
+): boolean {
+  const current = householdCalendarConsent.safeParse(raw);
+  if (!current.success || expected.ownerId !== ownerId) return false;
+  const { participant, recoveryEpoch, revision } = current.data;
+  const source = participant?.confirmedCare;
+  return (
+    !!participant &&
+    !!source &&
+    source.audienceEmail !== participant.email &&
+    source.sourceId === expected.sourceId &&
+    source.selection.window.timeMax === expected.expiresAt &&
+    Date.parse(expected.expiresAt) > +now &&
+    recoveryEpoch === expected.recoveryEpoch &&
+    revision === expected.revision
+  );
+}
+
 export interface HouseholdCalendarConsentRepository {
   read(ownerId: string): Promise<HouseholdCalendarConsent | null>;
   replace(
@@ -73,7 +143,7 @@ export interface HouseholdCalendarConsentRepository {
 
 export type HouseholdCalendarConsumerLink = (input: {
   agentId: string;
-  use: Exclude<HouseholdCalendarUse, 'settings'>;
+  use: Exclude<HouseholdCalendarUse, 'settings' | 'coverage'>;
   compareWork?: true;
   timeMin: string;
   timeMax: string;
