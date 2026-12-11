@@ -780,6 +780,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
     return {
       id: row.id,
       agentId: row.agentId,
+      mailbox: row.mailbox ?? '',
       providerMessageId: row.providerMessageId ?? null,
       conversationId: row.conversationId ?? null,
       importance: row.importance,
