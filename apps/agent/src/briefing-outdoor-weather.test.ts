@@ -50,7 +50,7 @@ import { type ToolContext, ToolRegistry } from '@assistant/tools';
 import { type GoogleClient, registerCalendarReadTools } from '@assistant/tools/modules/google';
 import { Firestore } from '@google-cloud/firestore';
 import { eq } from 'drizzle-orm';
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { postOwnerNoticeWithDecisionFence } from '../../../packages/core/src/chat.js';
 import { clearMapsTokenCache } from '../../../packages/core/src/maps/apple.js';
 import { runCodeJob } from '../../../packages/core/src/memory/jobs.js';
@@ -58,7 +58,6 @@ import { runBriefing } from '../../../packages/core/src/workflow/briefing.js';
 import type { BriefingCard } from '../../../packages/core/src/workflow/briefing-card.js';
 import { stageFinalResponse } from '../../../packages/core/src/workflow/executor/finalize.js';
 import { taskState } from '../../../packages/core/src/workflow/machine.js';
-import type { OutdoorVenueDependencies } from '../../../packages/core/src/workflow/outdoor-event-weather.js';
 import { detectPersonalReadRequest } from '../../../packages/core/src/workflow/read-intent.js';
 import { responseCardsForFinal } from '../../../packages/core/src/workflow/response-cards.js';
 import { createSuggestion } from '../../../packages/core/src/workflow/suggestions.js';
@@ -86,12 +85,18 @@ vi.mock('../../../packages/core/src/chat.js', async (original) => {
   };
 });
 
-// These cases check venue selection and permissions, not timing. Emulator reads under CI
-// load can exceed the production 12-second read budget and turn forecasts into omissions.
-function unhurried<T extends { outdoorVenue?: OutdoorVenueDependencies }>(deps: T): T {
-  if (!deps.outdoorVenue) return deps;
-  return { ...deps, outdoorVenue: { ...deps.outdoorVenue, readBudgetMs: 120_000 } };
-}
+// These cases check venue selection, permissions and privacy, not timing. The forecast path
+// has wall-clock budgets (12 s weather reads, 4 s per calendar permission check, 20 s of
+// calendar pages). Under CI load the emulator and the disposable database can exceed them,
+// turning forecasts into omissions. No case here waits for a budget to expire, so this file
+// stretches every AbortSignal timeout tenfold.
+const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+beforeEach(() => {
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => realTimeout(ms * 10));
+});
+afterEach(() => {
+  vi.mocked(AbortSignal.timeout).mockRestore();
+});
 
 const NOW = new Date('2026-11-19T15:00:00Z');
 const HOUR = 3_600_000;
@@ -997,7 +1002,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           },
           dispatcher: { toolDefs: () => [] },
         } as unknown as AgentDeps);
-        const syntheticDeps = unhurried({ ...deps, notifyOwner: undefined });
+        const syntheticDeps = { ...deps, notifyOwner: undefined };
         const { task: ambient } = await state.persistence.tasks.createTask({
           agentId,
           type: 'scheduled',
@@ -1685,7 +1690,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           },
           dispatcher: { toolDefs: () => [] },
         } as unknown as AgentDeps);
-        const synthetic = unhurried({
+        const synthetic = {
           ...deps,
           builtInEveningLookAhead: replacement,
           eveningCalendarReader: {
@@ -1694,7 +1699,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           },
           calendarReader: async () => ({ complete: true, events: [] }),
           notifyOwner: undefined,
-        });
+        };
 
         const repo = state.store
           ? new FirestoreScheduleRepository(state.store)
