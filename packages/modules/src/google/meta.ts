@@ -10,6 +10,7 @@ export const googleMeta = {
     'GOOGLE_OAUTH_CLIENT_ID',
     'GOOGLE_OAUTH_CLIENT_SECRET',
     'BOT_GOOGLE_REFRESH_TOKEN',
+    'OWNER_GMAIL_REFRESH_TOKEN',
     'GOOGLE_CALENDAR_OAUTH_CALLBACK_URL',
     'GMAIL_PUBSUB_TOPIC',
     'GMAIL_PUSH_SERVICE_ACCOUNT',
@@ -36,6 +37,13 @@ export const googleMeta = {
     }
     if (config.GMAIL_PUBSUB_TOPIC && !config.GMAIL_PUSH_SERVICE_ACCOUNT) {
       problems.push('GMAIL_PUSH_SERVICE_ACCOUNT is required when GMAIL_PUBSUB_TOPIC is set');
+    }
+    if (config.OWNER_GMAIL_REFRESH_TOKEN) {
+      const owner = config.OWNER_EMAIL.trim().toLowerCase();
+      if (owner === 'owner@example.com')
+        problems.push('OWNER_EMAIL must name the mailbox OWNER_GMAIL_REFRESH_TOKEN grants');
+      if (owner === config.ASSISTANT_EMAIL.trim().toLowerCase())
+        problems.push('OWNER_GMAIL_REFRESH_TOKEN must grant the owner, not the assistant account');
     }
     if (config.CANARY_ENABLED && !enabled) {
       problems.push('the google module is required when CANARY_ENABLED=true');
