@@ -8,6 +8,7 @@ import type {
 } from '@assistant/persistence';
 import {
   CALENDAR_DIGEST_PULSE_SCHEDULE,
+  DAILY_BRIEFING,
   digestLifecycle,
   digestSchedulePatch,
   GOAL_SUPERSEDED_PROGRESS,
@@ -21,6 +22,7 @@ import {
   SAVED_NEWS_SEARCH,
   SAVED_NEWS_SEARCH_CRON,
   savedNewsSearchTemplate,
+  savePrivateEarlyBriefing,
   scheduleBatch,
   scheduleCanRun,
   scheduleMatches,
@@ -31,8 +33,9 @@ import {
 } from '@assistant/persistence';
 import { and, asc, eq, isNull, lte, notInArray, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
+import { lockPostgresPrivacyObservationFence } from './privacy-erasure-repository.js';
 import { decideScheduleSeed } from './schedule-seed.js';
-import { goals, schedules, tasks } from './schema.js';
+import { agents, derivedHealth, goals, schedules, tasks } from './schema.js';
 import { createTask } from './task-creation-repository.js';
 
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
@@ -319,6 +322,8 @@ export function createPostgresScheduleRepository(
       scheduleTime(input.now);
       if (input.nextRunAt !== null) scheduleTime(input.nextRunAt);
       return commitSerializable(db, async (tx) => {
+        if (input.privateEarlyBriefing)
+          await lockPostgresPrivacyObservationFence(tx, input.expected.agentId);
         await lockSchedule(tx, input.expected.id);
         const current = await lockedSchedule(tx, input.expected.id);
         if (!current || !occurrenceIsCurrent(current, input)) return null;
@@ -348,6 +353,28 @@ export function createPostgresScheduleRepository(
           if (!goalOccurrenceIsCurrent(input, goal ?? null, openTasks)) return null;
         } else if (!goalOccurrenceIsCurrent(input, null, [])) return null;
 
+        const privateClaim = input.privateEarlyBriefing;
+        const occurrenceId = input.task?.externalEventId;
+        const [health] = privateClaim
+          ? await tx
+              .select({
+                state: derivedHealth.state,
+                timeZone: agents.timezone,
+              })
+              .from(derivedHealth)
+              .innerJoin(agents, eq(derivedHealth.agentId, agents.id))
+              .where(eq(derivedHealth.agentId, current.agentId))
+          : [];
+        const privateBriefing =
+          privateClaim &&
+          health?.timeZone === privateClaim.timeZone &&
+          occurrenceId &&
+          input.mode === 'early' &&
+          current.name === DAILY_BRIEFING &&
+          privateClaim.publisher === 'signed-in-owner'
+            ? savePrivateEarlyBriefing(health.state, privateClaim, occurrenceId, input.now)
+            : null;
+        if (privateClaim && !privateBriefing) return null;
         let task: TaskCreateResult | null = null;
         // createTask is intentionally reused here for its defaults and
         // idempotency. Its public type accepts the root Db, while this call
@@ -361,6 +388,11 @@ export function createPostgresScheduleRepository(
           if (trigger?.source !== 'schedule' || trigger.payload?.scheduleId !== current.id)
             throw new Error('Task event belongs to another schedule');
         }
+        if (task?.created && privateBriefing)
+          await tx
+            .update(derivedHealth)
+            .set({ state: privateBriefing })
+            .where(eq(derivedHealth.agentId, current.agentId));
 
         if (task?.created && input.goalGuard) {
           for (const id of input.goalGuard.supersedeTaskIds)

@@ -6,6 +6,7 @@ import {
   type ExpiredDataCounts,
   type MaintenanceRepository,
   PAYROLL_NOTICE_PART,
+  pruneDerivedHealth,
   RENEWAL_DIGEST_MESSAGE_PART,
   type Records,
   snapshotEmbeddingSpace,
@@ -22,6 +23,7 @@ import {
   type Transaction,
   type WhereFilterOp,
 } from '@google-cloud/firestore';
+import { firestoreDerivedHealth } from './derived-health.js';
 import { embeddingSpaceKey } from './memory.js';
 import { pruneExpiredFirestoreOwnerEditorReceipts } from './owner-editor-retention.js';
 import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
@@ -368,6 +370,10 @@ export class FirestoreMaintenanceRepository implements MaintenanceRepository {
     const now = validDate(input.now ?? this.store.now(), 'Invalid retention time');
     const limit = batchLimit(input.batch);
     await pruneExpiredFirestoreOwnerEditorReceipts(this.store, this.agentId, now);
+    await firestoreDerivedHealth(this.store).transact(this.agentId, (state) => ({
+      result: null,
+      next: pruneDerivedHealth(state, now),
+    }));
     const pingDays = Number.isFinite(input.proactivePingRetentionDays)
       ? Math.max(1, Math.trunc(input.proactivePingRetentionDays))
       : 90;

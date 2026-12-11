@@ -1,4 +1,5 @@
 import { DAILY_BRIEFING } from './briefing.js';
+import type { PrivateEarlyBriefing } from './derived-health.js';
 import type { GoalSessionState } from './goals.js';
 import type { Records } from './records.js';
 import { reminderScheduleTemplate } from './reminders.js';
@@ -23,6 +24,8 @@ export interface ScheduleOccurrence {
   expected: ScheduleRecord;
   /** Read-only preparation; supersession is committed with this occurrence. */
   goalGuard?: GoalOccurrenceGuard;
+  /** Installation-local authority committed alongside the ordinary occurrence, outside its task. */
+  privateEarlyBriefing?: PrivateEarlyBriefing;
   now: Date;
   /** Early wake briefs must supply an unchanged snapshot just like ordinary firings. */
   mode:
