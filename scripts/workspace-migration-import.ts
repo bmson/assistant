@@ -16,6 +16,8 @@ const { values } = parseArgs({
     verify: { type: 'boolean' },
     activate: { type: 'boolean' },
     'allow-cloud': { type: 'boolean' },
+    'confirm-v2-signal-readers': { type: 'boolean' },
+    'confirm-extended-mail-signal-readers': { type: 'boolean' },
     'gcloud-auth': { type: 'boolean' },
     in: { type: 'string' },
     'agent-id': { type: 'string' },
@@ -32,10 +34,15 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    'Preview, import, verify, or explicitly activate a bundle. Cloud writes use ADC by default; --gcloud-auth uses the active gcloud identity.',
+    'Preview, import, verify, or explicitly activate a bundle. Cloud writes use ADC by default; --gcloud-auth uses the active gcloud identity. Use --confirm-v2-signal-readers for owner occasion signals and --confirm-extended-mail-signal-readers for extended mail signals with --write.',
   );
   process.exit(0);
 }
+
+if (values['confirm-v2-signal-readers'] && !values.write)
+  throw new Error('--confirm-v2-signal-readers requires --write');
+if (values['confirm-extended-mail-signal-readers'] && !values.write)
+  throw new Error('--confirm-extended-mail-signal-readers requires --write');
 
 const input = values.in;
 if (!input) throw new Error('--in is required');
@@ -142,6 +149,8 @@ try {
         sourceAgentId,
         target,
         mode: values.verify ? 'verify' : 'write',
+        allowSignalV2Writes: values['confirm-v2-signal-readers'] === true,
+        allowExtendedMailSignals: values['confirm-extended-mail-signal-readers'] === true,
       });
   console.log(JSON.stringify(result, null, 2));
 } finally {

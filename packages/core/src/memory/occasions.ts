@@ -6,6 +6,11 @@ import {
   type OccasionRow,
   occasions,
 } from '@assistant/db';
+import {
+  assertValidOccasionBirthday,
+  FAMILY_OCCASION_SOURCE,
+  isFamilyOccasionSlot,
+} from '@assistant/persistence';
 import { occasionTrustRank } from '@assistant/persistence/occasion-trust';
 import { and, asc, eq, or, sql } from 'drizzle-orm';
 
@@ -187,6 +192,7 @@ export async function upcomingOccasions(
       and(
         eq(occasions.agentId, agentId),
         eq(occasions.quarantined, false),
+        or(sql`${occasions.kind} <> 'birthday'`, eq(occasions.deceased, false)),
         or(eq(occasions.ownerConfirmed, true), eq(occasions.originTrust, 'owner')),
       ),
     );
@@ -275,7 +281,7 @@ export async function saveOccasion(
   });
 }
 
-async function saveOccasionInTransaction(
+export async function saveOccasionInTransaction(
   db: Db,
   input: SaveOccasionInput,
 ): Promise<{ saved: boolean; occasion: OccasionRow }> {
@@ -283,7 +289,34 @@ async function saveOccasionInTransaction(
   if (!validMonthDay(input.month, input.day)) {
     throw new Error(`invalid occasion date: month ${input.month}, day ${input.day}`);
   }
+  assertValidOccasionBirthday(input, new Date());
+  const [reviewed] = await db
+    .select()
+    .from(occasions)
+    .where(
+      and(
+        eq(occasions.agentId, input.agentId),
+        eq(occasions.contactId, input.contactId),
+        eq(occasions.kind, input.kind),
+        input.kind === 'birthday' ? undefined : eq(occasions.source, FAMILY_OCCASION_SOURCE),
+        eq(occasions.ownerConfirmed, true),
+        eq(occasions.quarantined, false),
+      ),
+    )
+    .limit(1);
   const notes = (input.notes ?? '').trim().slice(0, 2000);
+  const familySlot = isFamilyOccasionSlot(input.kind, input.label ?? '');
+  const sameDate = reviewed?.month === input.month && reviewed.day === input.day;
+  const canAddNotes =
+    reviewed?.source !== FAMILY_OCCASION_SOURCE &&
+    !!notes &&
+    !reviewed?.notes.includes(notes) &&
+    (input.source === undefined || input.source === 'profile' || input.source === 'occasions.save');
+  if (reviewed && (familySlot || sameDate) && !(sameDate && canAddNotes)) {
+    if (input.source === 'profile' && (!familySlot || !sameDate))
+      throw new Error('Edit the confirmed occasion to change its date');
+    return { saved: false, occasion: reviewed };
+  }
   const [row] = await db
     .insert(occasions)
     .values({
@@ -312,7 +345,11 @@ async function saveOccasionInTransaction(
       ],
       set: {
         // Only same-or-higher trust observations may add accepted fields.
-        year: sql`coalesce(${occasions.year}, excluded.year)`,
+        year:
+          input.kind === 'birthday'
+            ? sql`case when ${occasions.ownerConfirmed} then ${occasions.year}
+              else coalesce(${occasions.year}, excluded.year) end`
+            : sql`coalesce(${occasions.year}, excluded.year)`,
         notes: sql`case
           when ${occasions.notes} = '' then excluded.notes
           when excluded.notes = '' or position(excluded.notes in ${occasions.notes}) > 0 then ${occasions.notes}

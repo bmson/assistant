@@ -1,5 +1,6 @@
 /** Protected paired-deploy preflight. GETs and canonical receipt readback only;
  * this command never creates a baseline, grant, hold or approval. */
+
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -25,6 +26,8 @@ import {
 import { verifyPreAuthEnvironment } from './owner-editor-release-inventory.js';
 import { bootstrapDigest, reviewedCurrentEnvironment } from './owner-release-current-snapshot.js';
 import { createImageResolutionReader } from './owner-release-image-resolution.js';
+import { preloadArchivedOriginalForProtectedRelease } from './owner-restore-target-verify.js';
+import { loadRetainedServingImageEvidence } from './owner-serving-image-evidence.js';
 import { protectedWebTagCredential } from './owner-web-tag-cloud.js';
 
 export async function runEstimatedCostReleasePreflight(mode?: string) {
@@ -35,6 +38,8 @@ export async function runEstimatedCostReleasePreflight(mode?: string) {
   if (mode !== undefined) throw new Error('Invalid spending profile preflight mode');
   const env = process.env;
   const profile = estimatedCostReleaseProfile(env.ESTIMATED_COST_RELEASE_PROFILE_JSON);
+  if (env.OWNER_RELEASE_RESTORE_TARGET_PROOF !== undefined && profile?.mode !== 'compatible-off')
+    throw new Error('Archived restore target requires compatible-OFF spending profile');
   if (!profile) {
     if (env.ESTIMATED_COST_DRAIN_PACKET_JSON) throw new Error('Spending profile missing');
     verifyPreAuthEnvironment(env);
@@ -48,11 +53,21 @@ export async function runEstimatedCostReleasePreflight(mode?: string) {
   verifyPreAuthEnvironment(env);
   const current = reviewedCurrentEnvironment(env, profile.source);
   if (!current || !env.RUNNER_TEMP) throw new Error('Reviewed paired snapshot required');
+  await preloadArchivedOriginalForProtectedRelease(env, profile.source);
   const token = await protectedWebTagCredential();
   const read = estimatedCostMetadataRead(token, Date.now() + 180000);
-  const resolveImage = createImageResolutionReader(token);
+  const resolveImage = createImageResolutionReader(
+    token,
+    fetch,
+    undefined,
+    loadRetainedServingImageEvidence(),
+  );
   for (const role of ['web', 'agent'] as const) await resolveImage(current.services[role].image);
-  const metadataSha256 = await verifyEstimatedCostReleaseMetadata(profile, current, read);
+  const { verifyHostedReclosedBaseline } = await import('./owner-release-reclosed-hosted.js');
+  const reclosed = await verifyHostedReclosedBaseline(current);
+  if (reclosed && profile.mode !== 'compatible-off')
+    throw new Error('Compatible OFF profile required');
+  const metadataSha256 = await verifyEstimatedCostReleaseMetadata(profile, current, read, reclosed);
   if (profile.mode === 'compatible-off') {
     if (env.ESTIMATED_COST_DRAIN_PACKET_JSON) throw new Error('Unexpected activation evidence');
     recordVerifiedEstimatedCostReleaseProfile(profile, metadataSha256, undefined);

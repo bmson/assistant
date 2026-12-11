@@ -18,6 +18,7 @@ import { useActionState, useState } from 'react';
 import {
   approveAndRemember,
   approveApproval,
+  approveEmailBody,
   denyApproval,
   editAndApprove,
 } from '@/app/approvals/actions';
@@ -69,8 +70,12 @@ export function ApprovalCard({
   const ActionIcon = actionIcons[approval.actionKind];
   const actionLabel = actionLabels[approval.actionKind];
 
+  const email = approval.emailReview;
   return (
-    <article className={`${cardShellClass} ${cardInteractiveClass} @container/approval`}>
+    <article
+      id={approval.id}
+      className={`${cardShellClass} ${cardInteractiveClass} @container/approval`}
+    >
       <div className={cardBodyClass}>
         <div className="flex items-start gap-3">
           <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-2xl bg-accent/10 text-accent">
@@ -133,18 +138,42 @@ export function ApprovalCard({
             ))}
           </InfoGrid>
         ) : null}
+        {email?.diff ? (
+          <div className="min-w-0 space-y-2 rounded-xl bg-sunken/45 p-3">
+            <h4 className="text-sm font-semibold">Proposed rewrite</h4>
+            <p className="whitespace-pre-wrap break-words text-sm [overflow-wrap:anywhere]">
+              {email.diff.after}
+            </p>
+            <dl className="space-y-1 text-sm">
+              <div>
+                <dt>Removed</dt>
+                <dd className="whitespace-pre-wrap break-words">
+                  <del>{visibleChange(email.diff.removed)}</del>
+                </dd>
+              </div>
+              <div>
+                <dt>Added</dt>
+                <dd className="whitespace-pre-wrap break-words">
+                  <ins>{visibleChange(email.diff.added)}</ins>
+                </dd>
+              </div>
+            </dl>
+          </div>
+        ) : null}
         {/* One disclosure, not two side-by-side panels: the why and the exact
             payload are both "more detail", and a deciding owner opens them
             together or not at all. */}
-        <details className="rounded-xl bg-sunken/45 px-3 py-2.5">
-          <summary className="disclosure flex items-center gap-2 cursor-pointer text-xs font-medium text-muted select-none">
-            Why this asks, and the exact request
-          </summary>
-          <p className="mt-2 max-w-[72ch] text-xs leading-5 text-muted">{approval.reason}</p>
-          <pre className="mt-2 overscroll-x-contain overflow-x-auto rounded-lg bg-sunken p-3 font-mono text-xs">
-            {approval.payloadJson}
-          </pre>
-        </details>
+        {!email ? (
+          <details className="rounded-xl bg-sunken/45 px-3 py-2.5">
+            <summary className="disclosure flex items-center gap-2 cursor-pointer text-xs font-medium text-muted select-none">
+              Why this asks, and the exact request
+            </summary>
+            <p className="mt-2 max-w-[72ch] text-xs leading-5 text-muted">{approval.reason}</p>
+            <pre className="mt-2 overscroll-x-contain overflow-x-auto rounded-lg bg-sunken p-3 font-mono text-xs">
+              {approval.payloadJson}
+            </pre>
+          </details>
+        ) : null}
         {approval.ownerNumberGrantAvailable ? (
           <OwnerCallNumberGrant
             key={approval.ownerNumberGrantSourceFingerprint ?? approval.payloadJson}
@@ -197,17 +226,30 @@ export function ApprovalCard({
         <div
           className={`${cardFooterClass} max-sm:grid max-sm:grid-cols-1 @max-[21rem]/approval:px-3 @min-[21rem]/approval:max-sm:grid-cols-2`}
         >
-          <form action={approveApproval.bind(null, approval.id)} className="min-w-0">
-            <ConfirmButton
-              variant="primary"
-              pendingLabel="Approving…"
-              confirmLabel="Approve?"
-              className="w-full sm:w-auto"
-            >
-              <Check aria-hidden="true" />
-              Approve
-            </ConfirmButton>
-          </form>
+          {email?.requiresChoice ? (
+            email.revision ? (
+              <>
+                <EmailBodyDecision id={approval.id} revision={email.revision} choice="original" />
+                {email.diff ? (
+                  <EmailBodyDecision id={approval.id} revision={email.revision} choice="rewrite" />
+                ) : null}
+              </>
+            ) : (
+              <p className="text-sm text-muted">This email review is unavailable.</p>
+            )
+          ) : (
+            <form action={approveApproval.bind(null, approval.id)} className="min-w-0">
+              <ConfirmButton
+                variant="primary"
+                pendingLabel="Approving…"
+                confirmLabel="Approve?"
+                className="w-full sm:w-auto"
+              >
+                <Check aria-hidden="true" />
+                Approve
+              </ConfirmButton>
+            </form>
+          )}
           <form action={denyApproval.bind(null, approval.id)} className="min-w-0">
             <ConfirmButton
               variant="outline"
@@ -219,14 +261,16 @@ export function ApprovalCard({
               Deny
             </ConfirmButton>
           </form>
-          <button
-            type="button"
-            onClick={() => setEditing(true)}
-            className={`${btn.outline} col-span-1 w-full @min-[21rem]/approval:col-span-2 sm:col-auto sm:w-auto`}
-          >
-            <PencilLine aria-hidden="true" />
-            Edit request
-          </button>
+          {!email ? (
+            <button
+              type="button"
+              onClick={() => setEditing(true)}
+              className={`${btn.outline} col-span-1 w-full @min-[21rem]/approval:col-span-2 sm:col-auto sm:w-auto`}
+            >
+              <PencilLine aria-hidden="true" />
+              Edit request
+            </button>
+          ) : null}
           {approval.rememberLabel ? (
             <form
               action={approveAndRemember.bind(null, approval.id)}
@@ -238,5 +282,40 @@ export function ApprovalCard({
         </div>
       )}
     </article>
+  );
+}
+
+function visibleChange(text: string): string {
+  return text
+    ? text.replace(/\r/g, '␍').replace(/\n/g, '↵\n').replace(/\t/g, '⇥').replace(/ /g, '·')
+    : 'None';
+}
+
+function EmailBodyDecision({
+  id,
+  revision,
+  choice,
+}: {
+  id: string;
+  revision: string;
+  choice: 'original' | 'rewrite';
+}) {
+  const [error, action] = useActionState(approveEmailBody.bind(null, id, revision, choice), null);
+  const label = choice === 'original' ? 'Send original' : 'Send rewrite';
+  return (
+    <form action={action}>
+      <ConfirmButton
+        variant={choice === 'original' ? 'primary' : 'outline'}
+        confirmLabel={`${label}?`}
+        pendingLabel="Approving…"
+      >
+        {label}
+      </ConfirmButton>
+      {error ? (
+        <p role="alert" className="mt-1 text-sm text-muted">
+          {error}
+        </p>
+      ) : null}
+    </form>
   );
 }

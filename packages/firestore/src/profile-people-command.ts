@@ -5,6 +5,15 @@ import type {
   Records,
 } from '@assistant/persistence';
 import {
+  CONTACT_IMPORT_DIRECTORY_LIMIT,
+  type ContactAliasChatRepository,
+  type ContactAliasEditResult,
+  type ContactFieldImport,
+  type ContactFieldImportReceipt,
+  type ContactFieldImportResult,
+  contactEditFields,
+  contactEditProjection,
+  contactFieldOperationReadback,
   isContactIdentityRevision,
   normalizeContactAliases,
   normalizeContactName,
@@ -14,9 +23,13 @@ import {
   ownerEditorCommitRevision,
   ownerEditorSnapshotRevision,
   parseContactIdentityAuthority,
+  planContactFieldImport,
+  runConfirmedOwnerChatWrite,
+  sameContactAliasName,
 } from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import { assertConfiguredOwner } from './knowledge-graph-read.js';
+import { firestoreOwnerChatWrite } from './owner-chat-write.js';
 import {
   beginFirestoreOwnerEditorWrite,
   completeFirestoreOwnerEditorWrite,
@@ -69,7 +82,9 @@ function readContact(snapshot: DocumentSnapshot): Contact {
 }
 
 /** Owner-scoped Firestore writes for non-destructive person profile edits. */
-export class FirestoreProfilePeopleCommandRepository implements ProfilePeopleCommandRepository {
+export class FirestoreProfilePeopleCommandRepository
+  implements ProfilePeopleCommandRepository, ContactAliasChatRepository
+{
   readonly kind = 'profile-people-command-repository' as const;
 
   constructor(
@@ -182,6 +197,39 @@ export class FirestoreProfilePeopleCommandRepository implements ProfilePeopleCom
     });
   }
 
+  importContactField(input: ContactFieldImport): Promise<ContactFieldImportResult> {
+    const ref = this.store.doc('contacts', input.contactId);
+    const visible = (snapshot: DocumentSnapshot) =>
+      snapshot.get('agentId') === undefined || snapshot.get('agentId') === this.configuredAgentId;
+    const withReceipts = (snapshot: DocumentSnapshot) => ({
+      ...readContact(snapshot),
+      phoneImportReceipts: snapshot.get('phoneImportReceipts') as
+        | ContactFieldImportReceipt[]
+        | undefined,
+    });
+    return this.store.db.runTransaction(async (tx) => {
+      await assertWritableOwner(tx, this.store, this.configuredAgentId);
+      const snapshot = await tx.get(ref);
+      if (!snapshot.exists || !visible(snapshot)) return { outcome: 'not_found' };
+      const contact = withReceipts(snapshot);
+      if (contact.trust === 'owner') return { outcome: 'not_found' };
+      const { selection } = input;
+      if (!selection) return contactFieldOperationReadback(contact, input);
+      const rows = await tx.get(
+        this.store.collection('contacts').limit(CONTACT_IMPORT_DIRECTORY_LIMIT + 1),
+      );
+      if (rows.size > CONTACT_IMPORT_DIRECTORY_LIMIT) return { outcome: 'review_required' };
+      const plan = planContactFieldImport(
+        contact,
+        this.editorContactRevision(snapshot),
+        rows.docs.filter(visible).map(withReceipts),
+        { ...input, selection },
+      );
+      if (plan.update) tx.update(ref, { ...plan.update, updatedAt: this.store.now() });
+      return plan.result;
+    });
+  }
+
   async editorContact(contactId: string) {
     await assertConfiguredOwner(this.store, this.configuredAgentId);
     const snapshot = await this.store.doc('contacts', contactId).get();
@@ -202,6 +250,93 @@ export class FirestoreProfilePeopleCommandRepository implements ProfilePeopleCom
       updateTime: {
         seconds: snapshot.updateTime.seconds,
         nanoseconds: snapshot.updateTime.nanoseconds,
+      },
+    });
+  }
+
+  private async aliasDirectory(tx: Transaction) {
+    const rows = await tx.get(this.store.collection('contacts').limit(CONTACT_SCAN_LIMIT + 1));
+    if (rows.size > CONTACT_SCAN_LIMIT) return null;
+    return rows.docs
+      .filter(
+        (row) => row.get('agentId') === undefined || row.get('agentId') === this.configuredAgentId,
+      )
+      .map((snapshot) => ({ snapshot, row: readContact(snapshot) }));
+  }
+
+  async findCanonical({
+    agentId,
+    subject,
+  }: Parameters<ContactAliasChatRepository['findCanonical']>[0]) {
+    if (agentId !== this.configuredAgentId) throw new Error('Alias lookup has the wrong owner');
+    return this.store.db.runTransaction(async (tx) => {
+      await assertWritableOwner(tx, this.store, agentId);
+      const people = await this.aliasDirectory(tx);
+      if (!people) return { outcome: 'lookup_unavailable' } as const;
+      const matches = people.filter(({ row }) => sameContactAliasName(row.name, subject));
+      if (matches.length > 1) return { outcome: 'ambiguous_contact' } as const;
+      const match = matches[0];
+      if (!match || match.row.trust === 'owner') return { outcome: 'contact_not_found' } as const;
+      const { row, snapshot } = match;
+      return {
+        outcome: 'found' as const,
+        contact: {
+          id: row.id,
+          name: row.name,
+          aliases: row.aliases,
+          relationship: row.relationship,
+          revision: this.editorContactRevision(snapshot),
+        },
+      };
+    });
+  }
+
+  async applyEdit(
+    { agentId, subject, binding }: Parameters<ContactAliasChatRepository['applyEdit']>[0],
+    operation: Parameters<ContactAliasChatRepository['applyEdit']>[1],
+  ) {
+    const fields = contactEditFields(binding);
+    if (binding.agentId !== agentId) throw new Error('Alias confirmation has the wrong owner');
+    return runConfirmedOwnerChatWrite(firestoreOwnerChatWrite(this.store, this.configuredAgentId), {
+      agentId,
+      operation,
+      args: { subject, ...fields, _approvedContact: binding },
+      tool: 'contacts.update',
+      expectedTarget: binding.contactId,
+      resultTarget: (result: ContactAliasEditResult) =>
+        'contact' in result ? result.contact.id : undefined,
+      apply: async (tx): Promise<ContactAliasEditResult> => {
+        const people = await this.aliasDirectory(tx);
+        if (!people) return { outcome: 'lookup_unavailable' };
+        const target = people.find(({ row }) => row.id === binding.contactId);
+        if (
+          !target ||
+          target.row.trust === 'owner' ||
+          target.row.name !== binding.name ||
+          this.editorContactRevision(target.snapshot) !== binding.expectedVersion
+        )
+          return { outcome: 'stale_target' };
+        const others = people
+          .filter(({ row }) => row.id !== binding.contactId)
+          .map(({ row }) => row);
+        if (others.some(({ name }) => sameContactAliasName(name, subject)))
+          return { outcome: 'ambiguous_contact' };
+        const { patch, ...result } = contactEditProjection(target.row, fields, others);
+        if (patch) {
+          const now = this.store.now();
+          tx.update(target.snapshot.ref, { ...patch, updatedAt: now });
+          if (!('aliases' in fields))
+            tx.set(
+              this.store.doc('ownerCards', agentId),
+              encodeRecord({
+                agentId,
+                content: '',
+                compiledAt: now,
+                invalidatedAt: now,
+              }),
+            );
+        }
+        return result;
       },
     });
   }

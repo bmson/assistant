@@ -103,11 +103,17 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore schedule name m
     const repo = new FirestoreScheduleRepository(store);
     const template = { type: 'scheduled', job: 'health.monitor', budgetUsdLimit: '0.02' };
     const name = 'assistant-health-monitor';
-    for (const edited of ['untouched', 'paused', 'edited', 'unmanaged']) {
+    for (const [edited, revision, priorCron] of [
+      ['daily default', 1, '15 1 * * *'],
+      ['hourly default', 2, '15 * * * *'],
+      ['paused', 2, '15 * * * *'],
+      ['edited', 2, '15 * * * *'],
+      ['unmanaged', null, '15 * * * *'],
+    ] as const) {
       const agentId = randomUUID();
       const id = randomUUID();
-      const cron = edited === 'edited' ? '15 2 * * *' : '15 1 * * *';
-      const changed = edited === 'untouched';
+      const cron = edited === 'edited' ? '15 2 * * *' : priorCron;
+      const changed = edited.endsWith('default');
       await store.doc('agents', agentId).set({ id: agentId });
       await store.doc('schedules', id).set(
         encodeRecord({
@@ -116,19 +122,20 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore schedule name m
           enabled: edited !== 'paused',
           taskTemplate: template,
           seedTemplateKey: edited === 'unmanaged' ? null : `assistant.schedule.${name}`,
-          seedTemplateRevision: edited === 'unmanaged' ? null : 1,
-          seedDefinition: { cron: '15 1 * * *', taskTemplate: template },
+          seedTemplateRevision: revision,
+          seedDefinition: { cron: priorCron, taskTemplate: template },
         }),
       );
       await repo.updateDefaultHealthMonitorCadence(agentId, nextAt);
       const row = await store.doc('schedules', id).get();
-      expect(row.get('cron'), edited).toBe(changed ? '15 * * * *' : cron);
+      expect(row.get('cron'), edited).toBe(changed ? '15,45 * * * *' : cron);
+      expect(row.get('seedTemplateRevision'), edited).toBe(changed ? 3 : revision);
       expect(row.get('nextRunAt').toDate(), edited).toEqual(
         changed ? nextAt : new Date(now.getTime() + 60_000),
       );
       expect(row.get('enabled')).toBe(edited !== 'paused');
     }
-    expect((await store.collection('schedules').get()).size).toBe(4);
+    expect((await store.collection('schedules').get()).size).toBe(5);
   });
 
   it('adopts an existing complete schedule document without a name key', async () => {

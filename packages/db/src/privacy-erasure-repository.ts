@@ -7,9 +7,12 @@ import type {
 import {
   emailAttachmentCustodyCleanupIntentId,
   notificationDashboardMessageId,
+  schoolDeadlineReconciliationKey,
 } from '@assistant/persistence';
 import { and, asc, eq, gt, inArray, like, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
+import { resetPostgresHouseholdCalendarConsent } from './household-calendar-consent.js';
+import { scrubPostgresHouseholdMailConsent } from './household-mail-consent.js';
 import {
   erasePostgresEditorReceiptPage,
   rotateExistingPostgresEditorForErasure,
@@ -17,7 +20,13 @@ import {
 import { erasePostgresPhoneCalendarSharing } from './phone-calendar-compatibility.js';
 import {
   agents,
+  ambientSnapshots,
+  calendarChangeDigests,
+  commitmentSnoozeReceipts,
+  commitments,
+  contacts,
   conversations,
+  derivedHealth,
   documentChunks,
   documents,
   emailAttachmentCustodies,
@@ -25,25 +34,34 @@ import {
   emailObserverSources,
   emailObserverWork,
   files,
+  googleHouseholdAttribution,
+  householdHandoffs,
   importSources,
   knowledgeGraphAssertionEvidence,
   knowledgeGraphAssertions,
   knowledgeGraphEntities,
   knowledgeGraphEntityAliases,
   knowledgeGraphRelations,
+  leaveTrips,
   maintenanceCursors,
   memories,
   memoryTombstones,
   messages,
   missionReports,
+  newsProfiles,
   notificationOutbox,
   occasions,
   ownerCard,
+  payrollSources,
+  pulseCardRatings,
   recallSurfaces,
+  savedPlaces,
+  schoolRhythms,
   securityIncidentAttention,
   securityIncidentSources,
   securityIncidents,
   selfRepairIssues,
+  signals,
   situationPacks,
   situationPreviews,
   tasks,
@@ -52,6 +70,7 @@ import {
   voiceProfile,
   watchFireEffects,
   watchFires,
+  weeklyCarePlans,
   writingSamples,
 } from './schema.js';
 
@@ -285,8 +304,45 @@ async function ensureActiveErasure(db: Db, agentId: string): Promise<void> {
       .limit(1);
     if (current) {
       parseActiveErasure(current.cursor);
+      await resetPostgresHouseholdCalendarConsent(tx, agentId);
+      await scrubPostgresHouseholdMailConsent(tx, agentId);
       return;
     }
+    // Earlier schema qualification runs against their frozen migration target.
+    const [digestTable] = await tx.execute<{ present: boolean }>(
+      sql`select to_regclass('calendar_change_digests') is not null as present`,
+    );
+    if (digestTable?.present)
+      await tx.delete(calendarChangeDigests).where(eq(calendarChangeDigests.agentId, agentId));
+    const contactEvidenceColumns = await tx.execute<{ attname: string }>(sql`
+      select attname from pg_attribute where attrelid = 'contacts'::regclass and not attisdropped
+        and attname in ('relationship_encounter', 'relationship_text_receipt')
+    `);
+    if (contactEvidenceColumns.some(({ attname }) => attname === 'relationship_encounter'))
+      await tx
+        .update(contacts)
+        .set({ relationshipEncounter: null })
+        .where(sql`${contacts.relationshipEncounter} is not null`);
+    if (contactEvidenceColumns.some(({ attname }) => attname === 'relationship_text_receipt'))
+      await tx
+        .update(contacts)
+        .set({ relationshipTextReceipt: null })
+        .where(sql`${contacts.relationshipTextReceipt} is not null`);
+    await tx
+      .update(agents)
+      .set({ homeWeather: null, weeklyReconnect: null })
+      .where(eq(agents.id, agentId));
+    await tx
+      .delete(googleHouseholdAttribution)
+      .where(eq(googleHouseholdAttribution.agentId, agentId));
+    await tx.delete(householdHandoffs).where(eq(householdHandoffs.agentId, agentId));
+    await tx.delete(savedPlaces).where(eq(savedPlaces.agentId, agentId));
+    await tx.delete(leaveTrips).where(eq(leaveTrips.agentId, agentId));
+    await tx.delete(weeklyCarePlans).where(eq(weeklyCarePlans.agentId, agentId));
+    await tx.delete(schoolRhythms).where(eq(schoolRhythms.agentId, agentId));
+    await tx
+      .delete(ambientSnapshots)
+      .where(and(eq(ambientSnapshots.agentId, agentId), sql`${ambientSnapshots.sources} ? 'home'`));
     const state: ActivePrivacyErasure = {
       version: 1,
       generation: randomUUID(),
@@ -296,6 +352,8 @@ async function ensureActiveErasure(db: Db, agentId: string): Promise<void> {
     // Invalidate all issued editor handles before any private receipt is scrubbed.
     // The active erasure fence prevents both new claims and late worker commits.
     await rotateExistingPostgresEditorForErasure(tx, agentId);
+    await resetPostgresHouseholdCalendarConsent(tx, agentId);
+    await scrubPostgresHouseholdMailConsent(tx, agentId);
     await tx.insert(maintenanceCursors).values({
       name: activeName(agentId),
       cursor: JSON.stringify(state),
@@ -651,9 +709,11 @@ export function createPostgresPrivacyErasureRepository(db: Db): PrivacyErasureRe
         // so a retried suggestion job cannot reconstruct a cleared message.
         await tx.delete(watchFireEffects).where(eq(watchFireEffects.agentId, agentId));
         await tx.delete(watchFires).where(eq(watchFires.agentId, agentId));
+        await tx.delete(signals).where(eq(signals.agentId, agentId));
         await tx
           .update(emailIngest)
           .set({
+            billEvidence: null,
             securityEvidence: null,
             securityIncidentId: null,
             preparedExtraction: null,
@@ -743,6 +803,18 @@ export function createPostgresPrivacyErasureRepository(db: Db): PrivacyErasureRe
           });
         await tx.delete(selfRepairIssues).where(eq(selfRepairIssues.agentId, agentId));
         await tx.delete(recallSurfaces).where(eq(recallSurfaces.agentId, agentId));
+        await tx.delete(pulseCardRatings).where(eq(pulseCardRatings.agentId, agentId));
+        await tx
+          .delete(commitmentSnoozeReceipts)
+          .where(
+            inArray(
+              commitmentSnoozeReceipts.commitmentId,
+              tx
+                .select({ id: commitments.id })
+                .from(commitments)
+                .where(eq(commitments.agentId, agentId)),
+            ),
+          );
         await tx.delete(toolCallReceipts).where(eq(toolCallReceipts.agentId, agentId));
         await tx.delete(toolCallReceiptKeys).where(eq(toolCallReceiptKeys.agentId, agentId));
         // Drop resumable source-deletion progress with the owner source rows.
@@ -769,6 +841,9 @@ export function createPostgresPrivacyErasureRepository(db: Db): PrivacyErasureRe
         await tx
           .delete(maintenanceCursors)
           .where(like(maintenanceCursors.name, `memory-embedding-refresh:${agentId}:%`));
+        await tx
+          .delete(maintenanceCursors)
+          .where(eq(maintenanceCursors.name, schoolDeadlineReconciliationKey(agentId)));
         // Retain report identities and settled receipts so maintenance cannot rebuild
         // an erased report or replay an already accepted/ambiguous delivery.
         await tx
@@ -914,6 +989,9 @@ export function createPostgresPrivacyErasureRepository(db: Db): PrivacyErasureRe
         await tx.delete(memories).where(eq(memories.agentId, agentId));
         await tx.delete(occasions).where(eq(occasions.agentId, agentId));
         await erasePostgresPhoneCalendarSharing(tx, agentId, new Date());
+        await tx.delete(newsProfiles).where(eq(newsProfiles.agentId, agentId));
+        await tx.delete(payrollSources).where(eq(payrollSources.agentId, agentId));
+        await tx.delete(derivedHealth).where(eq(derivedHealth.agentId, agentId));
         const samples = await tx.delete(writingSamples).returning({ id: writingSamples.id });
         const now = new Date();
         await tx

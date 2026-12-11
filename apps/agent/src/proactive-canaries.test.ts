@@ -1,20 +1,26 @@
 import { randomUUID } from 'node:crypto';
-import { loadConfig } from '@assistant/config';
+import { createGoogleCalendarConnectionService } from '@assistant/application/google-calendar-connection';
+import { proactiveCanaryView } from '@assistant/application/proactive-health';
+import { type Config, loadConfig, resetConfigForTest } from '@assistant/config';
 import { type ExecutorDeps, executeTask } from '@assistant/core';
+import { googleCalendarOAuthConfig } from '@assistant/core/google-calendar-oauth';
 import {
   assessProactiveCanaries,
   proactiveCanaryProblems,
 } from '@assistant/core/proactive/pipeline-health';
+import { nextRun, runDueSchedules } from '@assistant/core/workflow/schedules';
 import {
   agents,
   ambientSnapshots,
   assertPostgresInstallationOwner,
+  conversations,
   createPostgresExecutionPersistence,
   createPostgresScheduleRepository,
   type Db,
   emailIngest,
   googleCalendarConnections,
   locationPings,
+  messages,
   notificationPrefs,
 } from '@assistant/db';
 import {
@@ -22,6 +28,8 @@ import {
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
 import {
+  ASSISTANT_HEALTH_MONITOR_SCHEDULE,
+  DAILY_BRIEFING,
   type ExecutionPersistence,
   GOOGLE_CALENDAR_READ_SCOPE,
   type GoogleCalendarConnectionState,
@@ -31,8 +39,8 @@ import {
   type ScheduleRepository,
 } from '@assistant/persistence';
 import type { ApnsClient } from '@assistant/tools/modules/push';
-import { eq } from 'drizzle-orm';
-import { describe, expect, it, vi } from 'vitest';
+import { and, eq } from 'drizzle-orm';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runAssistantHealthMonitor } from '../../../packages/core/src/workflow/health-monitor.js';
 import {
   disposeStore,
@@ -49,7 +57,7 @@ import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js'
 
 const HOUR = 60 * 60_000;
 const FIX = new Date('2026-11-18T08:00:00.000Z');
-const config = loadConfig({
+const fixtureEnvironment = {
   ASSISTANT_MODULES: 'calendar,sms',
   GOOGLE_OAUTH_CLIENT_ID: 'fixture-id',
   GOOGLE_OAUTH_CLIENT_SECRET: 'fixture-secret',
@@ -59,7 +67,14 @@ const config = loadConfig({
   TWILIO_AUTH_TOKEN: 'fixture-token',
   TWILIO_FROM_NUMBER: '+15550101111',
   OWNER_PHONE: '+15550102222',
+};
+
+let config: Config;
+beforeEach(() => {
+  resetConfigForTest();
+  config = loadConfig(fixtureEnvironment);
 });
+afterEach(resetConfigForTest);
 
 const source = { lat: '10.0', lng: '20.0', accuracyM: 30, source: 'shortcut', capturedAt: FIX };
 const cachedWeather = {
@@ -72,6 +87,13 @@ const cachedWeather = {
   computedAt: FIX,
 };
 
+interface SavedNotice {
+  id: string;
+  text: string;
+  taskId: string | null;
+  channelMessageId: string | null;
+}
+
 interface Fixture {
   owner: string;
   db: Db;
@@ -81,6 +103,7 @@ interface Fixture {
   mail(at: Date): Promise<() => Promise<unknown>>;
   prefs(start: number | null, end: number | null, cap: number | null): Promise<unknown>;
   google(state: GoogleCalendarConnectionState): Promise<void>;
+  notifications(): Promise<SavedNotice[]>;
   close(): Promise<void>;
 }
 
@@ -125,6 +148,19 @@ async function postgres(): Promise<Fixture> {
           target: googleCalendarConnections.agentId,
           set: { state },
         });
+    },
+    async notifications() {
+      const rows = await db
+        .select({
+          id: messages.id,
+          text: messages.text,
+          taskId: messages.taskId,
+          channelMessageId: messages.channelMessageId,
+        })
+        .from(messages)
+        .innerJoin(conversations, eq(messages.conversationId, conversations.id))
+        .where(and(eq(conversations.agentId, owner), eq(conversations.title, 'Notifications')));
+      return rows;
     },
   };
 }
@@ -179,7 +215,42 @@ async function firestore(): Promise<Fixture> {
     async google(state) {
       await store.doc('googleCalendarConnections', owner).set({ id: owner, agentId: owner, state });
     },
+    async notifications() {
+      const notices = await store
+        .collection('conversations')
+        .where('agentId', '==', owner)
+        .where('title', '==', 'Notifications')
+        .limit(1)
+        .get();
+      const conversation = notices.docs[0];
+      if (!conversation) return [];
+      const rows = await store
+        .collection('messages')
+        .where('conversationId', '==', conversation.get('id'))
+        .get();
+      return rows.docs.map((row) => ({
+        id: String(row.get('id')),
+        text: String(row.get('text')),
+        taskId: row.get('taskId') ?? null,
+        channelMessageId: row.get('channelMessageId') ?? null,
+      }));
+    },
     close: () => disposeStore(store),
+  };
+}
+
+function calendarConnection() {
+  return {
+    id: randomUUID(),
+    credentialVersion: 1,
+    accessTokenEncrypted: null,
+    accessTokenExpiresAt: null,
+    refreshLease: null,
+    account: { subject: 'synthetic', email: 'owner@example.test' },
+    refreshTokenEncrypted: 'sealed',
+    scopes: [GOOGLE_CALENDAR_READ_SCOPE],
+    status: 'connected' as const,
+    connectedAt: FIX.toISOString(),
   };
 }
 
@@ -250,6 +321,329 @@ for (const [driver, fixture] of [
 ] as const) {
   describe(driver, () => {
     it.skipIf(driver === 'Firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+      'warns about an idle revoked personal Calendar grant on the next scheduled health run',
+      async () => {
+        const f = await fixture();
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+          const { googleCalendarConnection: repository, proactiveCanaries } = f.persistence;
+          const oauth = googleCalendarOAuthConfig(config);
+          if (!repository || !proactiveCanaries || !oauth)
+            throw new Error('B1 requires configured Calendar and health repositories');
+          const stamp = (time: string) => new Date(`2026-11-18T${time}Z`);
+          vi.setSystemTime(stamp('07:44:00'));
+          let provider: 'available' | 'revoked' | 'unavailable' = 'available';
+          const fetcher = vi.fn<typeof fetch>(async (url, init) => {
+            if (url === 'https://oauth2.googleapis.com/token') {
+              if (init?.method !== 'POST' || !(init.body instanceof URLSearchParams))
+                throw new Error('Unexpected synthetic token request');
+              const grant = init.body.get('grant_type');
+              if (grant === 'refresh_token' && provider !== 'available')
+                return Response.json(
+                  { error: 'invalid_grant' },
+                  { status: provider === 'revoked' ? 400 : 503 },
+                );
+              return Response.json({
+                access_token: 'synthetic-access',
+                refresh_token: 'synthetic-refresh',
+                token_type: 'Bearer',
+                scope: `openid email ${GOOGLE_CALENDAR_READ_SCOPE}`,
+                expires_in: 3600,
+                id_token: 'synthetic-identity',
+              });
+            }
+            if (
+              url ===
+                'https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=1&fields=kind' &&
+              new Headers(init?.headers).get('Authorization') === 'Bearer synthetic-access'
+            )
+              return Response.json({ kind: 'calendar#calendarList' });
+            throw new Error('B1 fixture rejected an unexpected provider request');
+          });
+          vi.stubGlobal('fetch', fetcher);
+          const service = createGoogleCalendarConnectionService({
+            repository,
+            config: oauth,
+            verifyIdentity: async () => ({
+              sub: 'synthetic-account',
+              email: 'owner@example.test',
+              email_verified: true,
+              nonce: (await repository.get(f.owner))?.flow?.nonce,
+            }),
+          });
+          const authorize = async (deny = false) => {
+            const flow = await service.connect(f.owner);
+            const state = new URL(flow.authorizationUrl).searchParams.get('state');
+            if (!state) throw new Error('Missing synthetic consent state');
+            const result = await service.callback(
+              new URLSearchParams({
+                state,
+                ...(deny ? { error: 'access_denied' } : { code: 'synthetic-code' }),
+              }),
+            );
+            expect(result.accepted).toBe(!deny);
+            return service.flow(f.owner, flow.flowId);
+          };
+
+          const schedule = ASSISTANT_HEALTH_MONITOR_SCHEDULE;
+          const firstTick = nextRun(schedule.cron, 'UTC', new Date());
+          expect(firstTick).toEqual(stamp('07:45:00'));
+          await f.schedule.ensure({ ...schedule, agentId: f.owner, nextRunAt: firstTick });
+          const pulse = await f.schedule.ensure({
+            name: PULSE_SCHEDULE,
+            agentId: f.owner,
+            cron: '*/20 * * * *',
+            nextRunAt: null,
+            taskTemplate: { job: 'pulse.check' },
+          });
+          await f.schedule.setOwnerEnabled(f.owner, pulse.id, false);
+          const briefing = await f.schedule.ensure({
+            name: 'daily-briefing',
+            agentId: f.owner,
+            cron: '45 7 * * *',
+            nextRunAt: null,
+            taskTemplate: { job: 'briefing.compose' },
+          });
+          await f.schedule.setOwnerEnabled(f.owner, briefing.id, false);
+          const policy = f.persistence.nudgePolicy;
+          if (!policy) throw new Error('B1 requires the health push policy');
+          const owner = { id: f.owner, name: 'Synthetic owner', timezone: 'UTC' };
+          const send = vi.fn(async () => ({ ok: true, status: 200 }));
+          const channel: PushChannelDeps = {
+            apns: { configured: () => true, send } as unknown as ApnsClient,
+            devices: {
+              listActive: async () => [{ token: 'a'.repeat(64), environment: 'sandbox' }],
+              invalidate: async () => undefined,
+            },
+            owner: async () => owner,
+            notificationOutbox: f.persistence.notificationOutbox,
+            admitHealthCanary: healthCanaryAdmission(async () => owner, policy, proactiveCanaries),
+          };
+          const push = vi.fn<NonNullable<ExecutorDeps['notifyOwner']>>((notice) =>
+            notifyOwnerByPush(channel, notice),
+          );
+          const unavailable = new Proxy(
+            {},
+            {
+              get: () => {
+                throw new Error('Health job must run without model or tool calls');
+              },
+            },
+          );
+          const tick = async (time: string) => {
+            const now = stamp(time);
+            vi.setSystemTime(now);
+            const fired = await runDueSchedules(f.schedule, 'UTC', { now });
+            const healthTask = fired.find((row) => row.schedule === schedule.name);
+            if (!healthTask) throw new Error('Health job was not scheduled');
+            expect(
+              await executeTask(
+                {
+                  db: f.db,
+                  router: unavailable as ExecutorDeps['router'],
+                  dispatcher: unavailable as ExecutorDeps['dispatcher'],
+                  persistence: f.persistence,
+                  notifyOwner: push,
+                },
+                healthTask.taskId,
+              ),
+            ).toMatchObject({ outcome: 'done' });
+            return { now, taskId: healthTask.taskId };
+          };
+          const phone = () => proactiveCanaryView(proactiveCanaries, f.owner, new Date());
+          await runDueSchedules(f.schedule, 'UTC', { now: new Date(), isJobEnabled: () => false });
+
+          const signedIn = await authorize();
+          expect(signedIn).toMatchObject({
+            state: 'connected',
+            account: { subject: 'synthetic-account' },
+          });
+          provider = 'unavailable';
+          await tick('07:45:00');
+          expect(await service.status(f.owner)).toMatchObject({
+            state: 'provider_unavailable',
+            account: signedIn?.account,
+            connectionId: signedIn?.connectionId,
+          });
+          expect(await phone()).toMatchObject({
+            canaries: { googleCalendar: { state: 'unavailable' } },
+            warnings: ['Google Calendar: unavailable.'],
+          });
+          expect(await f.notifications()).toEqual([]);
+
+          provider = 'available';
+          await tick('08:15:00');
+          expect((await phone()).canaries.googleCalendar.state).toBe('connected');
+          expect((await phone()).warnings).toEqual([]);
+
+          const revokedAt = stamp('08:15:01');
+          vi.setSystemTime(revokedAt);
+          provider = 'revoked';
+          fetcher.mockClear();
+          expect((await phone()).canaries.googleCalendar.state).toBe('connected');
+          expect(fetcher).not.toHaveBeenCalled();
+
+          const firing = await tick('08:45:00');
+          expect(firing.now.getTime() - revokedAt.getTime()).toBe(29 * 60_000 + 59_000);
+          expect(fetcher).toHaveBeenCalledTimes(1);
+          const warning = 'Google Calendar access expired. Reconnect in Google Calendar settings.';
+          expect(await phone()).toMatchObject({
+            canaries: { googleCalendar: { state: 'expired' } },
+            warnings: [warning],
+          });
+          const history = await f.notifications();
+          expect(history).toEqual([
+            {
+              id: expect.any(String),
+              text: warning,
+              taskId: firing.taskId,
+              channelMessageId: `calendar-reconnect:${f.owner}:${signedIn?.connectionId}`,
+            },
+          ]);
+          expect(await service.status(f.owner)).toMatchObject({
+            state: 'reconnect_required',
+            account: signedIn?.account,
+            connectionId: signedIn?.connectionId,
+          });
+
+          vi.setSystemTime(stamp('08:46:00'));
+          expect(await authorize(true)).toMatchObject({
+            state: 'reconnect_required',
+            account: signedIn?.account,
+            connectionId: signedIn?.connectionId,
+            flow: { outcome: 'denied' },
+          });
+          expect((await phone()).warnings).toEqual([warning]);
+          await tick('09:15:00');
+          expect(fetcher).toHaveBeenCalledTimes(1);
+          expect(await f.notifications()).toEqual(history);
+          expect(push).toHaveBeenCalledTimes(3);
+          expect(send).toHaveBeenCalledOnce();
+          for (const [notice] of push.mock.calls)
+            expect(notice).toMatchObject({
+              purpose: 'health-canary',
+              deliveryKey: 'health-canary:2026-11-18',
+            });
+
+          vi.setSystemTime(stamp('09:16:00'));
+          provider = 'available';
+          const replacement = await authorize();
+          expect(replacement).toMatchObject({
+            state: 'connected',
+            account: signedIn?.account,
+            capabilities: { calendarRead: true },
+          });
+          expect(replacement?.connectionId).not.toBe(signedIn?.connectionId);
+          expect((await phone()).warnings).toEqual([]);
+          await tick('09:45:00');
+          expect((await phone()).canaries.googleCalendar.state).toBe('connected');
+          expect(await f.notifications()).toEqual(history);
+          expect(push).toHaveBeenCalledTimes(3);
+          expect(await service.disconnect(f.owner)).toMatchObject({
+            state: 'disconnected',
+            account: null,
+          });
+          fetcher.mockClear();
+          await tick('10:15:00');
+          expect(fetcher).not.toHaveBeenCalled();
+        } finally {
+          vi.unstubAllGlobals();
+          vi.useRealTimers();
+          await f.close();
+        }
+      },
+      90_000,
+    );
+
+    it.skipIf(driver === 'Firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+      'saves one actionable reconnect notice per Calendar grant across outages and lost receipts',
+      async () => {
+        const f = await fixture();
+        try {
+          const canaries = f.persistence.proactiveCanaries;
+          const google = f.persistence.googleCalendarConnection;
+          if (!canaries || !google) throw new Error('Missing Calendar repositories');
+          const saveRevokedGrant = () =>
+            f.google({
+              version: 1,
+              adopted: true,
+              ownerId: f.owner,
+              revision: 1,
+              flow: null,
+              connection: { ...calendarConnection(), status: 'reconnect_required' },
+            });
+          const run = async (persistence = f.persistence) => {
+            const { task } = await persistence.tasks.createTask({
+              agentId: f.owner,
+              title: 'Synthetic health check',
+              type: 'scheduled',
+              trust: 'assistant',
+              trigger: { source: 'schedule', payload: { job: 'health.monitor' } },
+            });
+            return (
+              await executeTask(
+                {
+                  db: f.db,
+                  persistence,
+                  router: {} as ExecutorDeps['router'],
+                  dispatcher: {} as ExecutorDeps['dispatcher'],
+                },
+                task.id,
+              )
+            ).outcome;
+          };
+          const warning = 'Google Calendar access expired. Reconnect in Google Calendar settings.';
+          const notificationTexts = async () => (await f.notifications()).map(({ text }) => text);
+          await saveRevokedGrant();
+          expect(
+            await run({
+              ...f.persistence,
+              proactiveCanaries: {
+                ...canaries,
+                google: {
+                  get: async () => {
+                    throw new Error('Synthetic reader outage');
+                  },
+                },
+              },
+            }),
+          ).toBe('done');
+          expect(await notificationTexts()).toEqual([]);
+
+          for (const alreadySaved of [false, true]) {
+            expect(
+              await run({
+                ...f.persistence,
+                messages: {
+                  kind: 'message-repository',
+                  async append(input) {
+                    if (input.text !== warning) return f.persistence.messages.append(input);
+                    if (alreadySaved) await f.persistence.messages.append(input);
+                    throw new Error('Synthetic write or acknowledgement failure');
+                  },
+                },
+              }),
+            ).toBe('failed');
+            expect(await notificationTexts()).toEqual(alreadySaved ? [warning] : []);
+          }
+          expect(await Promise.all([run(), run()])).toEqual(['done', 'done']);
+          expect(await notificationTexts()).toEqual([warning]);
+
+          await google.disconnect(f.owner);
+          expect((await google.get(f.owner))?.connection).toBeNull();
+          expect(await run()).toBe('done');
+          expect(await notificationTexts()).toEqual([warning]);
+          await saveRevokedGrant();
+          expect(await run()).toBe('done');
+          expect(await notificationTexts()).toEqual([warning, warning]);
+        } finally {
+          await f.close();
+        }
+      },
+      90_000,
+    );
+
+    it.skipIf(driver === 'Firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
       'checks the local connection, phone and weather freshness and the reserved SMS quota',
       async () => {
         const f = await fixture();
@@ -288,18 +682,7 @@ for (const [driver, fixture] of [
           });
           const phone = await seedPhone(f);
           await f.weather();
-          const connection = {
-            id: randomUUID(),
-            credentialVersion: 1,
-            accessTokenEncrypted: null,
-            accessTokenExpiresAt: null,
-            refreshLease: null,
-            account: { subject: 'synthetic', email: 'owner@example.test' },
-            refreshTokenEncrypted: 'sealed',
-            scopes: [GOOGLE_CALENDAR_READ_SCOPE],
-            status: 'connected' as const,
-            connectedAt: FIX.toISOString(),
-          };
+          const connection = calendarConnection();
           const google = {
             version: 1 as const,
             adopted: true,
@@ -427,6 +810,10 @@ for (const [driver, fixture] of [
               },
               { agentId: f.owner, now },
             );
+          expect(await monitor(at(PULSE_INTERVAL_MS - 1))).toMatchObject({
+            signals: [],
+            notified: false,
+          });
           expect(await monitor(at(PULSE_INTERVAL_MS))).toMatchObject({
             signals: ['Pulse: overdue.'],
             notified: true,
@@ -459,10 +846,12 @@ for (const [driver, fixture] of [
           });
           const pulse = (await repo.pulse(f.owner)).schedule;
           if (pulse) await f.schedule.setOwnerEnabled(f.owner, pulse.id, false);
+          // PostgreSQL seeds a briefing schedule at real time, after the test clock.
+          const briefing = await f.schedule.getByName(f.owner, DAILY_BRIEFING);
+          if (briefing) await f.schedule.setOwnerEnabled(f.owner, briefing.id, false);
           const owner = { id: f.owner, name: 'Private name', timezone: 'America/Los_Angeles' };
           const first = new Date('2026-11-19T07:58:00.000Z');
           const at = (minutes: number) => new Date(first.getTime() + minutes * 60_000);
-          const eraseMail = await f.mail(at(-8 * 60));
           const send = vi.fn(
             async (_alert: unknown): Promise<{ ok: boolean; status: number }> => ({
               ok: true,
@@ -479,7 +868,7 @@ for (const [driver, fixture] of [
             notificationOutbox: f.persistence.notificationOutbox,
             admitHealthCanary: healthCanaryAdmission(async () => owner, policy, repo),
           };
-          let held = 2;
+          let held = 0.999999;
           const run = async (now: Date) => {
             vi.setSystemTime(now);
             return runAssistantHealthMonitor(
@@ -502,14 +891,21 @@ for (const [driver, fixture] of [
             vi.setSystemTime(now);
             return drainPushNotificationOutbox(channel, now);
           };
-          const firstRed = await run(first);
-          expect(firstRed.signals).toEqual(
+          expect((await run(at(-1))).signals).toEqual([]);
+          expect(send).not.toHaveBeenCalled();
+          held = 1;
+          expect((await run(first)).signals).toEqual([
+            'Budget holds reached 25% of the daily spending cap.',
+          ]);
+          expect(send).toHaveBeenCalledOnce();
+          const eraseMail = await f.mail(at(-8 * 60));
+          held = 2;
+          expect((await run(at(1))).signals).toEqual(
             expect.arrayContaining([
               expect.stringContaining('Mail processing'),
-              expect.stringContaining('25%'),
+              'Budget holds exceed 25% of the daily spending cap.',
             ]),
           );
-          await run(at(1));
           expect(send).toHaveBeenCalledOnce();
           expect(send).toHaveBeenLastCalledWith(
             expect.objectContaining({

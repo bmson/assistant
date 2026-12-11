@@ -1,4 +1,10 @@
 import {
+  postgresPulseCardRatingsView,
+  postgresPulsePhoneHoldsView,
+  pulseCardRatingsView,
+  pulsePhoneHoldsView,
+} from '@assistant/application/proactive-health';
+import {
   type ActivityFilter,
   type ActivityStatus,
   archiveActivity,
@@ -12,10 +18,13 @@ import {
   discoverActivityWithRepository,
   getActivityStatusWithRepository,
   getActivityStatus as getPostgresActivityStatus,
+  getPostgresPlanReviewDismissalReader,
+  getPostgresProactivePublicationReaders,
   getTaskDetail,
   getTaskDetailWithRepository,
   listActivity,
   listActivityWithRepository,
+  proactivePublishingCostsView,
   raiseTaskBudget,
   raiseTaskBudgetWithRepository,
   restoreActivity,
@@ -26,6 +35,7 @@ import {
   revisePendingChecklistWithRepository,
   revokeTaskAutonomy,
   revokeTaskAutonomyWithRepository,
+  savedPulseDeliveriesView,
   type TaskDetail,
   taskActivityChecklistCancellationPolicy,
   taskActivityChecklistCorrectionPolicy,
@@ -34,6 +44,11 @@ import { loadConfig } from '@assistant/config';
 import {
   FirestoreTaskActivityCommandRepository,
   FirestoreTaskActivityRepository,
+  firestoreBriefingCostPublications,
+  firestorePlanReviewDismissals,
+  firestorePulseCardRatings,
+  firestorePulsePhoneHoldClaims,
+  firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import type {
   ActivityArchiveScope,
@@ -44,6 +59,7 @@ import type {
   TaskActivityCommandOutcome,
   TaskDiscoveryInput,
 } from '@assistant/persistence';
+import { planningSuggestions, savedScheduledPublicationClaims } from '@assistant/persistence';
 import {
   getAgentIdentity,
   getDb,
@@ -195,4 +211,100 @@ export async function reviseTaskActivityChecklistItem(
 export async function discoverTaskActivity(input: TaskDiscoveryInput) {
   const { repository, agentId } = await getTaskDiscoveryPorts();
   return discoverActivityWithRepository(repository, agentId, input);
+}
+
+/** Counts only delivered cards with an owned, attached suggestion. */
+export async function getActivityPlanReviewDismissals(asOf: Date) {
+  try {
+    const { id, read } =
+      loadConfig().PERSISTENCE_DRIVER === 'firestore'
+        ? {
+            id: (await getAgentIdentity()).id,
+            read: firestorePlanReviewDismissals(getFirestoreInstallationStore()),
+          }
+        : await getPostgresPlanReviewDismissalReader(getDb());
+    const [base, otherKinds] = await Promise.all([
+      read(id, asOf),
+      Promise.all(
+        (Object.keys(planningSuggestions) as (keyof typeof planningSuggestions)[]).map(
+          async (kind) => ({ label: planningSuggestions[kind], ...(await read(id, asOf, kind)) }),
+        ),
+      ),
+    ]);
+    return { ...base, otherKinds };
+  } catch {
+    return null;
+  }
+}
+
+export async function getActivityProactivePublications(asOf: Date) {
+  try {
+    const firestore = loadConfig().PERSISTENCE_DRIVER === 'firestore';
+    const store = firestore ? getFirestoreInstallationStore() : null;
+    const {
+      id,
+      claims: readClaims,
+      briefings: readBriefings,
+    } = store
+      ? {
+          id: (await getAgentIdentity()).id,
+          claims: firestoreSavedPulseDeliveryClaims(store),
+          briefings: firestoreBriefingCostPublications(store),
+        }
+      : await getPostgresProactivePublicationReaders(getDb());
+    const [claims, briefings] = await Promise.allSettled([
+      readClaims(id, asOf),
+      readBriefings(id, asOf),
+    ]);
+    if (claims.status !== 'fulfilled') return { deliveries: null, publishingCosts: null };
+    const scheduled =
+      briefings.status === 'fulfilled' ? savedScheduledPublicationClaims(briefings.value) : [];
+    const deliveries = await savedPulseDeliveriesView(
+      async () => [...claims.value, ...scheduled],
+      id,
+      asOf,
+    );
+    let publishingCosts: ReturnType<typeof proactivePublishingCostsView> | null = null;
+    try {
+      if (briefings.status === 'fulfilled')
+        publishingCosts = proactivePublishingCostsView(claims.value, briefings.value);
+    } catch {
+      // An invalid amount leaves the cost panel unavailable. Delivery is independently verified.
+    }
+    return {
+      deliveries,
+      publishingCosts,
+      scheduledCoverageUnavailable: briefings.status !== 'fulfilled',
+    };
+  } catch {
+    return { deliveries: null, publishingCosts: null };
+  }
+}
+
+export async function getActivityPulsePhoneHolds(asOf: Date) {
+  try {
+    const { id } = await getAgentIdentity();
+    if (!id) return null;
+    return loadConfig().PERSISTENCE_DRIVER === 'firestore'
+      ? pulsePhoneHoldsView(
+          firestorePulsePhoneHoldClaims(getFirestoreInstallationStore()),
+          id,
+          asOf,
+        )
+      : postgresPulsePhoneHoldsView(getDb(), id, asOf);
+  } catch {
+    return null;
+  }
+}
+
+export async function getActivityPulseCardRatings(asOf: Date) {
+  try {
+    const { id } = await getAgentIdentity();
+    if (!id) return null;
+    return loadConfig().PERSISTENCE_DRIVER === 'firestore'
+      ? pulseCardRatingsView(firestorePulseCardRatings(getFirestoreInstallationStore()), id, asOf)
+      : postgresPulseCardRatingsView(getDb(), id, asOf);
+  } catch {
+    return null;
+  }
 }

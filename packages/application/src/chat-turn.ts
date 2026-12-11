@@ -31,9 +31,11 @@ import {
   type ModelRouter,
   type StreamOutcome,
 } from '@assistant/core/model-router';
+import { isWeeklyCareRequest } from '@assistant/core/proactive/care-coverage';
 import { getQueueNotifier } from '@assistant/core/queue';
 import { isSituationRequest } from '@assistant/core/situations-schema';
 import { buildAutonomyGrant } from '@assistant/core/workflow/autonomy';
+import { bookingDisclosureForRead } from '@assistant/core/workflow/booking-disclosure';
 import {
   CONVERSATION_REASONING_DIRECTIVE,
   explicitlyOptsOutOfRecall,
@@ -43,6 +45,7 @@ import {
   isSelfContainedTextTransformation,
   needsConversationReasoning,
   ownerAuthoredReadWindow,
+  quotedOwnerCalendarScope,
   resolveActiveReadIntent,
   resolveRecallMode,
 } from '@assistant/core/workflow/owner-intent';
@@ -72,7 +75,14 @@ import {
   chatAdmissionPayload,
   chatReplyOrigin,
   composerChecklistCancellationRequestHash,
+  confirmedEmailInstruction,
   EMAIL_REVIEW_CHAT_BUDGET_PROFILE,
+  EmailRecipientNeedsConfirmation,
+  parseConfirmedEmail,
+  parseEmailBodyRequest,
+  projectSensitiveFields,
+  sensitiveDisclosure,
+  sensitiveReadResult,
 } from '@assistant/persistence';
 import {
   convertToModelMessages,
@@ -85,6 +95,7 @@ import { requestSavedCardRefresh, savedCardRefreshId } from './cards.js';
 import { budgetReplyTarget, isApprovalReply } from './chat-budget-reply.js';
 import { pumpWithCues, type StreamChunk } from './chat-cue-stream.js';
 import { guardDraft } from './chat-guard.js';
+import { healthSourceGapReply } from './chat-health-source-gap.js';
 import {
   isLastTwoRequestsContinuation,
   isTaskProgressQuestion,
@@ -712,6 +723,7 @@ export async function handleChatTurn(
     autonomous?: boolean;
     force?: boolean;
     spoken?: boolean;
+    confirmedEmail?: unknown;
   };
   if (body.conversationId && !UUID_RE.test(body.conversationId)) {
     return Response.json(
@@ -774,17 +786,38 @@ export async function handleChatTurn(
   }
 
   const rawUserText = textOf(userMessage);
-  const userText = rawUserText.trim();
+  const confirmedEmail = parseConfirmedEmail(body.confirmedEmail);
+  if (body.confirmedEmail !== undefined && !confirmedEmail)
+    return Response.json(
+      { error: 'Check the recipient and email message.', code: 'invalid_email_body' },
+      { status: 400 },
+    );
+  const userText = confirmedEmail ? confirmedEmailInstruction(confirmedEmail) : rawUserText.trim();
   if (!userText) {
     return Response.json(
       { error: 'Type a message first, then send.', code: 'bad_request' },
       { status: 400 },
     );
   }
-  if (byteLength(userText) > MAX_USER_MESSAGE_BYTES) {
+  if (
+    byteLength(userText) + (confirmedEmail ? byteLength(confirmedEmail.body) : 0) >
+    MAX_USER_MESSAGE_BYTES
+  ) {
     return Response.json(
       { error: 'That message is too large to send — trim it and try again.', code: 'too_large' },
       { status: 413 },
+    );
+  }
+
+  const emailBody = confirmedEmail ? { instruction: userText } : parseEmailBodyRequest(userText);
+  if (emailBody === 'ambiguous') {
+    return Response.json(
+      {
+        error:
+          'Start with Send email or Draft email. Put the exact body between “Email body (verbatim):” and “End email body.” on their own lines.',
+        code: 'bad_request',
+      },
+      { status: 400 },
     );
   }
 
@@ -880,27 +913,37 @@ export async function handleChatTurn(
   // overrides, and budget selection without making a provider request. A budget
   // park/block is still a normal route outcome; executor admission keeps its
   // existing budget semantics.
-  try {
-    await router.route('draft', {
-      taskId: dependencies.resumeTask?.id,
-      modelOverride: existingConversation?.modelOverride ?? undefined,
-      modelOverrideResolved: true,
-    });
-  } catch {
-    return Response.json(
-      {
-        error:
-          'The selected model route could not be verified. Check AI providers in Settings, then retry.',
-        code: 'not_configured',
-      },
-      { status: 503 },
-    );
+  if (!isWeeklyCareRequest(userText)) {
+    try {
+      await router.route('draft', {
+        taskId: dependencies.resumeTask?.id,
+        modelOverride: existingConversation?.modelOverride ?? undefined,
+        modelOverrideResolved: true,
+      });
+    } catch {
+      return Response.json(
+        {
+          error:
+            'The selected model route could not be verified. Check AI providers in Settings, then retry.',
+          code: 'not_configured',
+        },
+        { status: 503 },
+      );
+    }
   }
 
   const conversation = existingConversation ?? (await chat.createConversation(agent.id));
 
   const requestHash = createHash('sha256')
-    .update(JSON.stringify([userText, autonomousRequested, forceRequested, spokenRequested]))
+    .update(
+      JSON.stringify([
+        userText,
+        autonomousRequested,
+        forceRequested,
+        spokenRequested,
+        ...(confirmedEmail ? [confirmedEmail] : []),
+      ]),
+    )
     .digest('hex');
   // Derived from the exact owner turn on the server; the request schema does
   // not accept a client-selected step-budget profile.
@@ -940,6 +983,7 @@ export async function handleChatTurn(
         ...(nativeClientId ? { clientId: nativeClientId } : {}),
         requestHash,
         text: userText,
+        ...(confirmedEmail ? { confirmedEmail } : {}),
         ...(expectedBudgetProfile ? { budgetProfile: expectedBudgetProfile } : {}),
         autonomous: autonomousRequested,
         force: forceRequested,
@@ -950,6 +994,14 @@ export async function handleChatTurn(
           : {}),
       });
     } catch (error) {
+      if (error instanceof EmailRecipientNeedsConfirmation)
+        return Response.json(
+          {
+            error: 'Enter the email address for this recipient.',
+            code: 'email_recipient_needs_confirmation',
+          },
+          { status: 422 },
+        );
       if (
         error instanceof Error &&
         error.message.includes('already used for a different request')
@@ -1104,13 +1156,25 @@ export async function handleChatTurn(
   // durable user message so a retry/concurrent send cannot absorb newer input.
   const historyRows = triggerIndex >= 0 ? pageRows.slice(0, triggerIndex + 1) : [persistedUser];
   const noticeRows = await applicationBackgroundNoticeIds(chat, agent.id, historyRows);
-  const modelHistory = boundedModelHistory(historyRows, noticeRows);
+  const modelHistory = boundedModelHistory(historyRows, noticeRows).map((message) => {
+    const email = message.role === 'user' ? parseEmailBodyRequest(textOf(message)) : null;
+    return email && email !== 'ambiguous'
+      ? { ...message, parts: [{ type: 'text' as const, text: email.instruction }] }
+      : message;
+  });
   // These are persisted, owner-scoped rows anchored at this admission, not
   // model history labels or recalled private content.
+  const admittedIntentText = emailBody?.instruction ?? persistedUser.text;
+  const admittedOwnerIntent = extractOwnerIntent({ text: admittedIntentText, trust: 'owner' });
   const activeReadIntent = resolveActiveReadIntent({
-    text: extractOwnerIntent({ text: persistedUser.text, trust: 'owner' }).ownerAuthoredText,
+    text: admittedOwnerIntent.ownerAuthoredText,
+    quotedCalendarScope: quotedOwnerCalendarScope(admittedIntentText, admittedOwnerIntent),
     now: admittedTask.createdAt,
     timeZone: agent.timezone,
+    locale: agent.locale,
+    holidayCalendarId: config.ASSISTANT_HOLIDAY_CALENDAR_ID,
+    schoolCalendarIds: config.ASSISTANT_SCHOOL_CALENDAR_IDS,
+    schoolSenders: config.ASSISTANT_SCHOOL_SENDERS,
     provenance: {
       agentId: agent.id,
       conversationId: conversation.id,
@@ -1138,7 +1202,7 @@ export async function handleChatTurn(
     ),
     personalHistory: ownerAuthoredReadWindow(
       modelHistory.map((message) => ({ role: message.role, content: textOf(message) })),
-      extractOwnerIntent({ text: persistedUser.text, trust: 'owner' }),
+      admittedOwnerIntent,
     ),
   });
   // Only actually rendered messages are covered by the prompt. Earlier rows
@@ -1288,6 +1352,38 @@ export async function handleChatTurn(
     });
   }
 
+  if (!autonomousRequested && !forceRequested) {
+    const responseText = healthSourceGapReply(persistedUser, historyRows);
+    // There is no built-in HealthKit reader. An enabled custom source might
+    // answer, so use the ordinary routing path when one may be available.
+    const hasExternalSource = responseText
+      ? await chat.hasEnabledMcpConnection(agent.id).catch(() => undefined)
+      : undefined;
+    if (responseText && hasExternalSource === false) {
+      const completed = await finishApplicationChatTask(chat, agent.id, admittedTask, {
+        status: 'done',
+        progress: responseText,
+        responseText,
+        privacyObservationGeneration,
+      });
+      if (!completed)
+        return Response.json(
+          {
+            error:
+              'This chat turn changed before its reply could be saved. Reload the chat to check its current state.',
+            code: 'chat_turn_fenced',
+          },
+          { status: 409 },
+        );
+      return acceptedStreamResponse(admittedTask.id, {
+        'x-conversation-id': conversation.id,
+        'x-async-task': admittedTask.id,
+        'x-message-cursor': messageCursor,
+        'x-owner-message-id': persistedUser.id,
+      });
+    }
+  }
+
   // Triage: conversation streams below; action requests go to the executor.
   // On triage failure default to the executor — a slow honest answer beats a
   // fast hallucinated one.
@@ -1310,21 +1406,31 @@ export async function handleChatTurn(
     .reverse()
     .find((message) => message.role === 'assistant' && !noticeRows.has(message.id));
   const conversationalIntent = extractOwnerIntent({ text: userText, trust: 'owner' });
+  const privacy = sensitiveDisclosure(conversationalIntent.ownerAuthoredText);
+  const safeModelHistory = modelHistory.map((message, index) =>
+    index === modelHistory.length - 1 ? message : projectSensitiveFields(message, privacy),
+  );
   const localTransformation =
     conversationalIntent.authorizedScopes.length === 0 &&
     isSelfContainedTextTransformation(
       conversationalIntent.ownerAuthoredText,
       conversationalIntent.externalText,
     );
-  if (resumedConversationalReply) {
+  if (emailBody) {
+    needsAction = true;
+    ruledOnAction = true;
+  } else if (resumedConversationalReply) {
     needsAction = false;
   } else if (
     activeReadIntent.kind === 'public_activity' ||
     activeReadIntent.kind === 'combined' ||
-    activeReadIntent.kind === 'clarify_public'
+    activeReadIntent.kind === 'clarify_public' ||
+    (activeReadIntent.kind === 'personal' &&
+      (activeReadIntent.personal.schoolRead ||
+        activeReadIntent.personal.datedSourceRead ||
+        activeReadIntent.personal.holidayLookup))
   ) {
-    // Public discovery and public clarification need the same executor path;
-    // the private-read detector must not overrule an explicit source correction.
+    // Bounded reads and their clarifications go through the tool-aware executor.
     needsAction = true;
     ruledOnAction = true;
   } else if (localTransformation && !autonomousRequested && !forceRequested) {
@@ -1333,6 +1439,9 @@ export async function handleChatTurn(
   } else if (
     autonomousRequested ||
     forceRequested ||
+    (conversationalIntent.separation !== 'unknown' &&
+      bookingDisclosureForRead(conversationalIntent.ownerAuthoredText, activeReadIntent) !==
+        undefined) ||
     isSituationRequest(userText) ||
     looksLikeActionRequest(
       userText,
@@ -1340,8 +1449,9 @@ export async function handleChatTurn(
       modelHistory.slice(0, -1).filter((message) => !noticeRows.has(message.id)),
     )
   ) {
-    // A free-range request must run through the executor (which honors the grant
-    // and its floor) — never the tool-less streaming path.
+    // Booking reads use the executor's request-scoped disclosure before any
+    // model sees prior context. Free-range requests also need the executor,
+    // which honors their grant and its floor.
     needsAction = true;
     ruledOnAction = true;
   } else {
@@ -1349,7 +1459,7 @@ export async function handleChatTurn(
       // Prior turns are context only; the latest message is what we classify.
       // Passing them mixed together let the model judge the whole thread (a
       // finished task in the history read as "nothing to do").
-      const context = modelHistory
+      const context = safeModelHistory
         .slice(-6, -1)
         .map((m) => `${m.role}: ${textOf(m).slice(0, 500)}`)
         .join('\n');
@@ -1545,11 +1655,20 @@ export async function handleChatTurn(
           },
         ),
   ]);
-  const recallBlock = recall.block;
-  const recallSources = recall.sources;
+  const recallBlock = recall.block ? privacy.text(recall.block) : undefined;
+  const recallSources = recall.sources.filter(
+    (source) => privacy.text(source.label) === source.label,
+  );
+  const safeAmbient = ambientBlock ? privacy.text(ambientBlock) : undefined;
+  const safeOwnerCard = ownerCard ? privacy.text(ownerCard) : undefined;
+  const safeDecisions = projectSensitiveFields(recall.situationDecisions, privacy);
   // Honesty-check scope for guardDraft: everything earlier turns actually did,
   // all marked prior-turn. This turn itself runs no tools.
-  const toolEvidence = evidence.map((row) => ({ ...row, fromCurrentTask: false }));
+  const toolEvidence = evidence.map((row) => ({
+    ...row,
+    result: sensitiveReadResult(row.toolName, row.result, privacy),
+    fromCurrentTask: false,
+  }));
   const readRequest = detectPersonalReadRequest(modelHistory);
   // Corpus for the URL-provenance rule, mirroring finalize.ts: every tool
   // result, plus everything else the turn legitimately saw — the owner's own
@@ -1557,12 +1676,12 @@ export async function handleChatTurn(
   // assistant's own turns, which must never evidence their own link.
   const urlCorpus = [
     JSON.stringify(toolEvidence),
-    modelHistory
+    safeModelHistory
       .filter((message) => message.role === 'user')
       .map((message) => JSON.stringify(message.parts ?? message))
       .join('\n'),
     recallBlock ?? '',
-    ambientBlock ?? '',
+    safeAmbient ?? '',
   ].join('\n');
   // The contract is not cheap — it stringifies the whole ledger and runs the
   // full matcher set — and both the completion callback and the stream pump
@@ -1573,7 +1692,19 @@ export async function handleChatTurn(
     conversationLocal ||
     requestedReplySentenceLimit(userText) !== undefined ||
     requestedReplyWordLimit(userText) !== undefined;
-  const bufferUntilGuarded = needsReplyReview || requestsDurableMutation(userText);
+  const projectedPrivateContext =
+    (recallBlock ?? '') !== (recall.block ?? '') ||
+    safeAmbient !== ambientBlock ||
+    safeOwnerCard !== ownerCard ||
+    JSON.stringify(safeDecisions) !== JSON.stringify(recall.situationDecisions) ||
+    JSON.stringify(safeModelHistory) !== JSON.stringify(modelHistory) ||
+    toolEvidence.some(
+      ({ result }, index) =>
+        result !== evidence[index]?.result &&
+        JSON.stringify(result) !== JSON.stringify(evidence[index]?.result),
+    );
+  const bufferUntilGuarded =
+    projectedPrivateContext || needsReplyReview || requestsDurableMutation(userText);
   const guardCache = new Map<
     string,
     Promise<{ corrected: boolean; text: string; incomplete?: boolean }>
@@ -1584,18 +1715,24 @@ export async function handleChatTurn(
     const cached = guardCache.get(draft);
     if (cached) return cached;
     const guard = (text: string) =>
-      guardDraft(text, toolEvidence, {
-        readRequest,
-        urlCorpus,
-        requestText: userText,
-      });
+      guardDraft(
+        projectedPrivateContext
+          ? privacy.text(text) || 'I could not verify a relevant answer.'
+          : text,
+        toolEvidence,
+        {
+          readRequest,
+          urlCorpus,
+          requestText: userText,
+        },
+      );
     const result = needsReplyReview
       ? reviewConversationReply({
           router,
           taskId: task.id,
           request: userText,
-          draft,
-          context: modelHistory.slice(0, -1),
+          draft: projectedPrivateContext ? privacy.text(draft) : draft,
+          context: safeModelHistory.slice(0, -1),
           guard,
         })
       : Promise.resolve(guard(draft));
@@ -1639,11 +1776,11 @@ export async function handleChatTurn(
         modelOverrideResolved: true,
         system: [
           buildSystemPrompt(agent, {
-            ownerCard,
+            ownerCard: safeOwnerCard,
             recall: recallBlock,
-            situationDecisions: recall.situationDecisions,
+            situationDecisions: safeDecisions,
             openLoops,
-            ambient: ambientBlock,
+            ambient: safeAmbient,
             channel: 'dashboard-chat',
           }),
           '',
@@ -1658,7 +1795,7 @@ export async function handleChatTurn(
             : []),
           ...(spokenRequested ? spokenReplyLines() : []),
         ].join('\n'),
-        messages: await convertToModelMessages(modelHistory),
+        messages: await convertToModelMessages(safeModelHistory),
         onComplete: async (text) => {
           // Strip the companion cue tags BEFORE the guard, for the same reason
           // the pump strips them below: the contract's prose matchers must see
@@ -1835,6 +1972,9 @@ export async function resumeAdmittedChatTask(
       autonomous: trigger?.payload?.autonomous === true,
       force: trigger?.payload?.force === true,
       spoken: trigger?.payload?.spoken === true,
+      ...(trigger?.payload?.confirmedEmail
+        ? { confirmedEmail: parseConfirmedEmail(trigger.payload.confirmedEmail) }
+        : {}),
       messages: [
         {
           id: admission.triggerMessageId,

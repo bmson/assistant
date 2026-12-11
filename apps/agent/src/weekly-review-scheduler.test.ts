@@ -1,0 +1,517 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { loadConfig, resetConfigForTest } from '@assistant/config';
+import { type BriefingCalendarReader, executeTask, getAgent } from '@assistant/core';
+import type { CareWeekRequest } from '@assistant/core/proactive/care-coverage';
+import {
+  agents,
+  contacts,
+  createPostgresApplicationChatPersistence,
+  createPostgresExecutionPersistence,
+  createPostgresScheduleRepository,
+  type Db,
+  maintenanceCursors,
+  occasions,
+  schedules,
+  tasks,
+} from '@assistant/db';
+import {
+  createFirestoreExecutionPersistence,
+  FirestoreApplicationChatPersistence,
+  FirestoreScheduleRepository,
+} from '@assistant/firestore';
+import { installModules } from '@assistant/modules';
+import { embeddingModelId, WEEKLY_REVIEW_SCHEDULE } from '@assistant/persistence';
+import { ToolRegistry } from '@assistant/tools/registry';
+import { eq } from 'drizzle-orm';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  disposeStore,
+  emulatorStore,
+  seedBudget,
+} from '../../../packages/firestore/src/test-store.js';
+import type { AgentDeps } from './deps.js';
+import { executorDeps } from './executor-deps.js';
+import { runFirestoreSweep } from './firestore-sweep.js';
+import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+import { runPostgresSweep } from './postgres-sweep.js';
+import { weeklyReviewJob } from './weekly-review-job.js';
+
+const space = { provider: 'synthetic', model: 'weekly-review', dimensions: 1536, revision: '1' };
+const timeZone = 'America/Los_Angeles';
+const ownerEmail = 'owner@example.test';
+
+function forbidden<T>(name: string): T {
+  return new Proxy(
+    {},
+    {
+      get() {
+        throw new Error(`Unexpected ${name} access`);
+      },
+    },
+  ) as T;
+}
+
+describe('E3 scheduled weekly review', () => {
+  for (const driver of ['postgres', 'firestore'] as const) {
+    it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+      `saves once, suppresses unchanged findings, and recovers by civil week on ${driver}`,
+      async () => {
+        let now = new Date('2026-02-28T20:00:00Z');
+        const clock = () => now;
+        const sql = driver === 'postgres' ? await createIsolatedTestDatabase() : undefined;
+        const store = driver === 'firestore' ? emulatorStore(clock) : undefined;
+        const db = sql?.db ?? forbidden<Db>('PostgreSQL');
+        try {
+          const agentId = sql ? (await getAgent(db)).id : randomUUID();
+          if (store) {
+            await store
+              .doc('agents', agentId)
+              .set({ id: agentId, name: 'Synthetic owner', email: ownerEmail, timezone: timeZone });
+            await seedBudget(store);
+            await store
+              .doc('modelRoles', 'embed')
+              .set({ role: 'embed', primaryModel: embeddingModelId(space) });
+          } else {
+            await db.update(agents).set({ timezone: timeZone }).where(eq(agents.id, agentId));
+            await db.update(schedules).set({ enabled: false });
+            await db
+              .update(schedules)
+              .set({ enabled: true, nextRunAt: null })
+              .where(eq(schedules.name, WEEKLY_REVIEW_SCHEDULE.name));
+          }
+          const saveBirthday = async (name: string, ownerConfirmed: boolean) => {
+            const contact = { id: randomUUID(), name };
+            const occasion = {
+              id: randomUUID(),
+              contactId: contact.id,
+              agentId,
+              kind: 'birthday',
+              month: 3,
+              day: 12,
+              recurrence: 'annual',
+              shippingLeadDays: 7,
+              ownerConfirmed,
+              quarantined: false,
+              deceased: false,
+            };
+            if (store) {
+              await store.doc('contacts', contact.id).set(contact);
+              await store.doc('occasions', occasion.id).set(occasion);
+            } else {
+              await db.insert(contacts).values(contact);
+              await db.insert(occasions).values(occasion);
+            }
+            return occasion.id;
+          };
+          const birthdayId = await saveBirthday('Confirmed birthday fixture', true);
+          const unconfirmedId = await saveBirthday('Unconfirmed birthday fixture', false);
+          const birthdayReceiptName = (id: string) => {
+            const key = createHash('sha256')
+              .update(JSON.stringify(['weekly-birthday-ship', id, '2026-03-12']))
+              .digest('hex');
+            return `weekly-birthday-ship:${agentId}:${key}`;
+          };
+          const birthdayReceipt = async (id: string) => {
+            const name = birthdayReceiptName(id);
+            return store
+              ? (await store.doc('maintenanceCursors', name).get()).get('cursor')
+              : (
+                  await db
+                    .select()
+                    .from(maintenanceCursors)
+                    .where(eq(maintenanceCursors.name, name))
+                )[0]?.cursor;
+          };
+          resetConfigForTest();
+          const config = loadConfig({
+            PERSISTENCE_DRIVER: driver,
+            FIRESTORE_AGENT_ID: agentId,
+            FIRESTORE_EMBEDDING_SPACE: JSON.stringify(space),
+            ASSISTANT_MODULES: '',
+          });
+          const persistence = store
+            ? createFirestoreExecutionPersistence(store, agentId, space)
+            : createPostgresExecutionPersistence(db);
+          const repository = store
+            ? new FirestoreScheduleRepository(store)
+            : createPostgresScheduleRepository(db);
+          const registry = new ToolRegistry();
+          const router = {
+            embed: async (texts: string[]) =>
+              texts.map(() => Array.from({ length: 1536 }, () => 1)),
+            embeddingSpace: async () => space,
+          } as unknown as AgentDeps['router'];
+          const workspace = forbidden<AgentDeps['workspace']>('workspace');
+          const notify = vi.fn(async () => {
+            throw new Error('Unexpected outward notification');
+          });
+          const deps: AgentDeps = {
+            config,
+            db,
+            persistence,
+            firestoreStore: store,
+            registry,
+            router,
+            workspace,
+            dispatcher: forbidden('tool dispatcher'),
+            modules: installModules([], {
+              config,
+              db,
+              registry,
+              router,
+              persistence,
+              workspace,
+              workspacePrefix: 'test',
+              workspaceRoot: '/tmp/test',
+              repoRoot: '/tmp/test',
+            }),
+            outOfBandNotifier: { notifyOwner: notify, notifyApprovals: notify },
+          };
+          vi.useFakeTimers({ toFake: ['Date'] });
+          const executor = executorDeps(deps, clock);
+          const tick = async (at: string) => {
+            now = new Date(at);
+            vi.setSystemTime(now);
+            // Frozen dates omit the intervening maintenance ticks.
+            const heartbeat = 'scheduler-sweep-heartbeat-v1';
+            if (store) {
+              await store.doc('maintenanceCursors', heartbeat).delete();
+              const report = await runFirestoreSweep(deps, { clock });
+              if (!report.ready) throw new Error(report.error);
+              return report.report.schedulesFired;
+            }
+            await db.delete(maintenanceCursors).where(eq(maintenanceCursors.name, heartbeat));
+            const report = await runPostgresSweep(deps, { clock });
+            expect(report.failedSteps).toEqual([]);
+            return report.schedulesFired;
+          };
+          const nextDue = async () =>
+            (
+              await repository.getByName(agentId, WEEKLY_REVIEW_SCHEDULE.name)
+            )?.nextRunAt?.toISOString();
+          const openChat = () =>
+            store
+              ? new FirestoreApplicationChatPersistence(store, agentId)
+              : createPostgresApplicationChatPersistence(db);
+          const saved = async () => {
+            const chat = openChat();
+            const { conversations } = await chat.listConversations(agentId, { archived: false });
+            const pages = await Promise.all(
+              conversations.map(({ id }) => chat.listMessages(agentId, id)),
+            );
+            return pages
+              .flatMap((page) => page?.messages ?? [])
+              .filter(({ text }) => text?.startsWith('Weekly review ·'));
+          };
+          async function reopen({
+            id,
+            conversationId,
+            taskId,
+            text,
+            parts,
+            createdAt,
+          }: Awaited<ReturnType<typeof saved>>[number]) {
+            expect(await openChat().listMessagesByIds(agentId, conversationId, [id])).toMatchObject(
+              [{ id, conversationId, taskId, text, parts, createdAt }],
+            );
+          }
+          const key = `weekly-review-v1:${agentId}`;
+          const readDecision = async () => {
+            const cursor = store
+              ? (await store.doc('maintenanceCursors', key).get()).get('cursor')
+              : (
+                  await db.select().from(maintenanceCursors).where(eq(maintenanceCursors.name, key))
+                )[0]?.cursor;
+            if (typeof cursor !== 'string') throw new Error('Missing weekly decision');
+            return JSON.parse(cursor);
+          };
+          async function findOccurrence(dueAt: string) {
+            const row = await repository.getByName(agentId, WEEKLY_REVIEW_SCHEDULE.name);
+            if (!row) throw new Error('Missing weekly schedule');
+            const externalEventId = `schedule:${row.id}:${new Date(dueAt).toISOString()}`;
+            const matches = store
+              ? (
+                  await store
+                    .collection('tasks')
+                    .where('externalEventId', '==', externalEventId)
+                    .get()
+                ).docs.map((doc) => ({ id: doc.get('id') as string }))
+              : await db
+                  .select({ id: tasks.id })
+                  .from(tasks)
+                  .where(eq(tasks.externalEventId, externalEventId));
+            return { externalEventId, matches };
+          }
+          async function taskFor(at: string, dueAt = at) {
+            expect(await tick(at)).toBeGreaterThan(0);
+            const { externalEventId, matches } = await findOccurrence(dueAt);
+            expect(matches).toHaveLength(1);
+            const id = matches[0]?.id;
+            if (!id) throw new Error('Expected one scheduled task');
+            const task = await persistence.executionContext.getTask(agentId, id);
+            if (!task) throw new Error('Expected task readback');
+            expect(task).toMatchObject({ externalEventId, status: 'pending' });
+            return task;
+          }
+
+          // One overlap spans the next review window. Its title later changes,
+          // without changing either event identity or the affected interval.
+          const overlap = [
+            {
+              summary: 'Camp pickup plan',
+              start: '2026-03-08T20:00:00Z',
+              end: '2026-03-09T20:00:00Z',
+              calendar: 'Family',
+              allDay: false,
+              calendarId: 'family',
+              eventId: 'pickup',
+              blocksTime: true,
+              status: 'confirmed',
+              calendarPurpose: 'commitments',
+            },
+            {
+              summary: 'School travel',
+              start: '2026-03-08T21:00:00Z',
+              end: '2026-03-09T21:00:00Z',
+              calendar: 'Family',
+              allDay: false,
+              calendarId: 'family',
+              eventId: 'school',
+              blocksTime: true,
+              status: 'confirmed',
+              calendarPurpose: 'commitments',
+            },
+          ] as const;
+          const calendar: BriefingCalendarReader = async () => ({
+            events: [...overlap],
+            complete: false,
+          });
+          await tick('2026-02-28T20:00:00Z');
+          await tick('2026-03-02T01:59:00Z');
+          expect((await findOccurrence('2026-03-02T02:00:00Z')).matches).toEqual([]);
+          expect(await nextDue()).toBe('2026-03-02T02:00:00.000Z');
+          const first = await taskFor('2026-03-02T02:00:00Z');
+          const run = (task: typeof first) => weeklyReviewJob(deps, task, clock, calendar);
+          expect(
+            await Promise.all([
+              executeTask({ ...executor, weeklyReviewJob: run }, first.id, first.queueGeneration),
+              run(first),
+            ]),
+          ).toEqual([
+            expect.objectContaining({ outcome: 'done', detail: 'Weekly review saved' }),
+            { done: true, summary: 'Weekly review saved' },
+          ]);
+          const initial = await saved();
+          expect(initial).toHaveLength(1);
+          const [initialMessage] = initial;
+          if (!initialMessage) throw new Error('Missing saved Sunday card');
+          await reopen(initialMessage);
+          expect(await readDecision()).toMatchObject({
+            week: '2026-03-02',
+            messageId: initialMessage.id,
+          });
+          expect(initial[0]?.parts).toContainEqual(
+            expect.objectContaining({
+              type: 'data-card',
+              data: expect.objectContaining({
+                review: 'weekly',
+                date: '2026-03-02 to 2026-03-08',
+                lead: 'Some calendars could not be checked.',
+                sections: [
+                  expect.objectContaining({
+                    items: [
+                      expect.objectContaining({
+                        title: 'Camp pickup plan overlaps School travel',
+                      }),
+                    ],
+                  }),
+                  expect.objectContaining({
+                    title: 'Birthday shipping',
+                    items: [
+                      expect.objectContaining({
+                        title: 'Ship by March 5 · Confirmed birthday fixture’s birthday',
+                        source: expect.objectContaining({
+                          kind: 'gift-ship-by',
+                          occasionId: birthdayId,
+                          occurrence: '2026-03-12',
+                          due: '2026-03-05',
+                        }),
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+            }),
+          );
+          expect(await run(first)).toMatchObject({ summary: 'Weekly review saved' });
+          expect(await executeTask(executor, first.id, first.queueGeneration)).toMatchObject({
+            outcome: 'not_claimable',
+          });
+          await reopen(initialMessage);
+          expect((await saved()).map(({ id }) => id)).toEqual(initial.map(({ id }) => id));
+          expect(await birthdayReceipt(birthdayId)).toBe(initialMessage.id);
+          expect(await birthdayReceipt(unconfirmedId)).toBeUndefined();
+
+          // Sunday 18:00 moves an hour in UTC as daylight saving starts.
+          expect(await nextDue()).toBe('2026-03-09T01:00:00.000Z');
+          const quiet = await taskFor('2026-03-09T01:00:00Z');
+          const routine: BriefingCalendarReader = vi.fn(async () => ({
+            complete: true,
+            events: [{ ...overlap[0], summary: 'Pickup plan, confirmed' }, overlap[1]],
+          }));
+          const runQuiet = (task: typeof quiet) => weeklyReviewJob(deps, task, clock, routine);
+          expect(
+            await executeTask(
+              { ...executor, weeklyReviewJob: runQuiet },
+              quiet.id,
+              quiet.queueGeneration,
+            ),
+          ).toMatchObject({
+            outcome: 'done',
+            detail: 'Weekly review quiet',
+          });
+          expect(await runQuiet(quiet)).toMatchObject({ summary: 'Weekly review quiet' });
+          expect(routine).toHaveBeenCalledTimes(1);
+          expect(await readDecision()).toMatchObject({ week: '2026-03-09', messageId: null });
+          expect(await saved()).toHaveLength(1);
+
+          // Skip two stored Sundays. Monday 08:30 recovers the intended Monday.
+          const late = await taskFor('2026-03-30T15:30:00Z', '2026-03-30T01:00:00Z');
+          expect((await findOccurrence('2026-03-16T01:00:00Z')).matches).toEqual([]);
+          const readPlan = vi.fn(async ({ weekStart }: CareWeekRequest) => {
+            const day = weekStart === '2026-03-30' ? '2026-03-31' : '2026-04-14';
+            return {
+              revision: `synthetic-school:${weekStart}`,
+              expiresAt: new Date(+now + 30 * 60_000),
+              children: [
+                {
+                  id: 'child-demo',
+                  label: 'Child A',
+                  timeZone,
+                  school: 'google:school-demo',
+                  days: { [day]: { start: `${day}T15:00:00Z`, end: `${day}T22:00:00Z` } },
+                  schoolOverrides: {
+                    [day]: { kind: 'early-dismissal' as const, pickupAt: `${day}T19:30:00Z` },
+                  },
+                },
+              ],
+            };
+          });
+          const grants = {
+            revision: 'selected-school',
+            sources: { 'google:school-demo': 'school' as const },
+          };
+          const readGrants = vi.fn(
+            async (): Promise<
+              import('@assistant/core/proactive/care-coverage').CareCoverageGrants
+            > => grants,
+          );
+          const careExecutor = executorDeps(
+            {
+              ...deps,
+              careCoverageSources: { readPlan, readGrants, readAvailability: async () => null },
+            },
+            clock,
+          );
+          // Withdraw the permission after C7 assesses the initial evidence.
+          readGrants
+            .mockResolvedValueOnce(grants)
+            .mockResolvedValueOnce(grants)
+            .mockResolvedValueOnce({ revision: 'withdrawn', sources: {} });
+          expect(await careExecutor.weeklyReviewJob?.(late)).toMatchObject({
+            done: false,
+            summary: 'Weekly review waiting for source coverage',
+          });
+          expect(await saved()).toHaveLength(1);
+          expect(await executeTask(careExecutor, late.id, late.queueGeneration)).toMatchObject({
+            outcome: 'done',
+            detail: 'Weekly review saved',
+          });
+          expect(readPlan).toHaveBeenCalledWith({
+            ownerId: agentId,
+            weekStart: '2026-03-30',
+            timeZone,
+            now,
+          });
+          const recovered = (await saved()).find(({ text }) =>
+            text?.startsWith('Weekly review · 2026-03-30'),
+          );
+          expect(recovered?.text).toContain(
+            'Child A · Early pickup. Tue, Mar 31, 12:30 PM. Care after pickup is unverified.',
+          );
+          if (!recovered) throw new Error('Missing recovered card');
+          await reopen(recovered);
+          const decision = await readDecision();
+          expect(decision).toMatchObject({ week: '2026-03-30', messageId: recovered.id });
+          const proofDirectory = process.env.ASSISTANT_SCHEMA152_PRODUCT_PROOF_DIR;
+          if (proofDirectory) {
+            await writeFile(
+              join(proofDirectory, `catch-up-${driver}-readback.json`),
+              JSON.stringify(
+                {
+                  executedAt: now.toISOString(),
+                  occurrence: late.externalEventId,
+                  recovered,
+                  decision,
+                },
+                null,
+                2,
+              ),
+              { mode: 0o600 },
+            );
+          }
+          expect(await nextDue()).toBe('2026-04-06T01:00:00.000Z');
+          await tick('2026-04-06T16:00:00Z');
+          expect((await findOccurrence('2026-04-06T01:00:00Z')).matches).toEqual([]);
+          expect(await nextDue()).toBe('2026-04-13T01:00:00.000Z');
+          expect(await saved()).toHaveLength(2);
+
+          // Exercise the normally composed care reader on an on-time Sunday.
+          const sunday = await taskFor('2026-04-13T01:00:00Z');
+          expect(await executeTask(careExecutor, sunday.id, sunday.queueGeneration)).toMatchObject({
+            outcome: 'done',
+            detail: 'Weekly review saved',
+          });
+          const onTime = (await saved()).find(({ taskId }) => taskId === sunday.id);
+          if (!onTime) throw new Error('Missing on-time Sunday card');
+          expect(onTime.text).toContain('Child A · Early pickup. Tue, Apr 14, 12:30 PM.');
+          await reopen(onTime);
+          const onTimeDecision = await readDecision();
+          expect(onTimeDecision).toMatchObject({ week: '2026-04-13', messageId: onTime.id });
+          await tick('2026-04-13T01:00:00Z');
+          expect((await findOccurrence('2026-04-13T01:00:00Z')).matches).toHaveLength(1);
+          expect(await executeTask(careExecutor, sunday.id, sunday.queueGeneration)).toMatchObject({
+            outcome: 'not_claimable',
+          });
+          await reopen(onTime);
+          expect(await saved()).toHaveLength(3);
+          if (proofDirectory) {
+            await writeFile(
+              join(proofDirectory, `sunday-${driver}-readback.json`),
+              JSON.stringify(
+                {
+                  occurrence: sunday.externalEventId,
+                  taskId: sunday.id,
+                  queueGeneration: sunday.queueGeneration,
+                  messageId: onTime.id,
+                  decision: onTimeDecision,
+                },
+                null,
+                2,
+              ),
+              { mode: 0o600 },
+            );
+          }
+          expect(notify).not.toHaveBeenCalled();
+        } finally {
+          vi.useRealTimers();
+          resetConfigForTest();
+          await Promise.all([sql?.close(), store && disposeStore(store)]);
+        }
+      },
+      120_000,
+    );
+  }
+});

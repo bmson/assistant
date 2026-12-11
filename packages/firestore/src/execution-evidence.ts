@@ -3,7 +3,12 @@ import type {
   ExecutionEvidenceRepository,
   ResponseCheckInput,
 } from '@assistant/persistence';
-import { evidenceLimit, type Records, taskEvidenceLimit } from '@assistant/persistence';
+import {
+  evidenceLimit,
+  hasEmailBodyBinding,
+  type Records,
+  taskEvidenceLimit,
+} from '@assistant/persistence';
 import { FieldPath } from '@google-cloud/firestore';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
 
@@ -87,7 +92,31 @@ export class FirestoreExecutionEvidenceRepository implements ExecutionEvidenceRe
         a.createdAt.getTime() - b.createdAt.getTime() ||
         a.id.localeCompare(b.id),
     );
-    return rows.map(evidence);
+    return Promise.all(
+      rows.map(async (row) => {
+        const recorded = evidence(row);
+        if (
+          row.toolName !== 'gmail.send' ||
+          row.status !== 'succeeded' ||
+          !row.approvalId ||
+          !hasEmailBodyBinding(row.args)
+        )
+          return recorded;
+        const approval = read<Records['approvals']>(
+          await this.store.doc('approvals', row.approvalId).get(),
+          row.approvalId,
+        );
+        if (
+          approval?.status === 'approved' &&
+          approval.taskId === taskId &&
+          approval.toolCallId === row.id &&
+          approval.resolutionPayload
+        ) {
+          recorded.args = approval.resolutionPayload;
+        }
+        return recorded;
+      }),
+    );
   }
 
   async conversationEvidence({

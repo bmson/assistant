@@ -8,6 +8,7 @@ import {
   notificationDashboardMessageId,
   type Records,
   recallSurfaceRefs,
+  WeeklyCarePlanChanged,
 } from '@assistant/persistence';
 import {
   assertPrivacyErasureGenerationInTransaction,
@@ -15,6 +16,7 @@ import {
 } from './privacy-erasure.js';
 import { deterministicUuid } from './stable-id.js';
 import { decodeRecord, encodeRecord, type InstallationStore } from './store.js';
+import { firestoreWeeklyCareCurrent } from './weekly-care-plans.js';
 
 export function messageRecord(
   input: AppendMessageInput,
@@ -120,6 +122,22 @@ export class FirestoreMessageRepository implements MessageRepository {
       const now = this.store.now();
       const row = messageRecord(input, id, now);
       const ownerId = parent.get('agentId');
+      if (input.weeklyCareFences?.length) {
+        if (
+          typeof ownerId !== 'string' ||
+          input.role !== 'assistant' ||
+          input.origin !== 'assistant'
+        )
+          throw new WeeklyCarePlanChanged();
+        await assertPrivacyErasureInactiveInTransaction(tx, this.store, ownerId);
+        for (const binding of input.weeklyCareFences) {
+          if (
+            binding.ownerId !== ownerId ||
+            !(await firestoreWeeklyCareCurrent(tx, this.store, binding, now))
+          )
+            throw new WeeklyCarePlanChanged();
+        }
+      }
       if (refs.length > 0 && (typeof ownerId !== 'string' || !ownerId))
         throw new Error('Conversation owner is unavailable for recall ledger');
       if (refs.length > 0)

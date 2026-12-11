@@ -48,7 +48,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore profile occasio
       const after = await store.collection('occasions').get();
       expect(after.size).toBe(1);
       expect(after.docs[0]?.data()).toMatchObject({
-        year: 1987,
+        year: null,
         notes: 'Ask about a cake; Bring candles',
       });
     } finally {
@@ -101,7 +101,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore profile occasio
       expect(rows.docs[0]?.data()).toMatchObject({
         id: importedId,
         label: 'Imported birthday label',
-        year: 1987,
+        year: null,
         leadDays: 10,
         notes: 'Imported note; New note',
       });

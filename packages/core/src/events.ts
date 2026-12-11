@@ -1,3 +1,4 @@
+import { weeklyCarePlanFence } from '@assistant/persistence';
 import { z } from 'zod';
 import { CueSchema } from './chat-cues.js';
 import {
@@ -17,6 +18,8 @@ export const OwnerIntentScopeSchema = z.enum([
   'workspace_write',
   'personal_write',
   'watch_create',
+  'digest_schedule',
+  'digest_manage',
   'private_write',
   'memory_write',
   'feedback_write',
@@ -215,6 +218,7 @@ export type PendingToolBatch = z.infer<typeof PendingToolBatchSchema>;
  * replies.
  */
 export const PendingFinalSchema = z.object({
+  weeklyCareFences: z.array(weeklyCarePlanFence).max(50).optional(),
   completionKind: z.literal('successful_silent').optional(),
   text: z.string(),
   progress: z.string(),
@@ -318,6 +322,7 @@ const RecallSourceSchema = z.object({
 });
 
 export const TaskStateSchema = z.object({
+  activityDiagnostics: z.array(z.object({ id: z.string(), text: z.string() })).optional(),
   /** Keep the original grant identity across every executor checkpoint. */
   estimatedCostApproval: z
     .object({

@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type {
   ApplicationConfirmationNoticeFence,
+  BirthdayGiftTarget,
   EmailObserverEffectFence,
+  GiftThankYouReference,
   NotificationsConversationRepository,
   OwnerNoticeDecisionFenceInput,
   OwnerNoticeDecisionFenceResult,
@@ -9,21 +11,88 @@ import type {
   Records,
 } from '@assistant/persistence';
 import {
+  alreadyPublishedEveningFindings,
+  birthdayGiftPart,
+  birthdayGiftPlanProposal,
+  birthdayGiftPlanSuggestionPart,
+  birthdayGiftReceipt,
+  birthdayReminderIsCurrent,
+  birthdayReminderReceiptField,
+  briefingDeliveryFromSource,
   briefingMessageKey,
+  briefingSchoolPickupIsCurrent,
+  commitmentDigestMomentKey,
+  commitmentDueMomentKey,
+  EVENING_WEATHER_RECEIPT_TASK_LIMIT,
+  earlyBriefingGrant,
+  eveningDelivery,
+  eveningPublicationIsCurrent,
+  eveningPublicationKey,
+  eveningScheduleIsCurrent,
+  eveningSourceIds,
+  eveningWeatherMomentKey,
+  eveningWeatherScheduleIsCurrent,
+  eveningWeatherTaskRange,
+  expiredBirthdayPreparations,
+  giftLocalDay,
+  giftThankYouIsDue,
+  giftThankYouPart,
+  giftThankYouReceiptKeys,
+  groundedBillMorning,
+  householdHandoffAction,
+  householdHandoffNoticePart,
+  householdHandoffPublicationCurrent,
+  INVITATION_REMINDER_LIMIT,
+  inactiveSchoolDeadlineIds,
+  inMomentHorizon,
+  invitationReminderWindowOpen,
   matchesApplicationConfirmationNoticeLineage,
   matchesPreparedEmailObserverClaim,
+  momentReceiptId,
+  morningCommitmentIsCurrent,
+  morningCommitmentSourceIds,
+  nextCivilDay,
+  ownerLocalDay,
+  parseSignal,
+  priorEveningPublicationKeys,
+  publishedShipmentCardId,
+  ShipmentPublicationRolledBack,
+  sameBirthdayGift,
+  sameBriefingDelivery,
+  sameEveningWeatherTask,
+  sameNewsAuthority,
+  savedEveningWeatherOccurrences,
+  schoolDeadlineMomentKey,
   securityIncidentId,
 } from '@assistant/persistence';
 import { type DocumentSnapshot, Timestamp, type Transaction } from '@google-cloud/firestore';
+import { readFirestoreBirthdayGift } from './birthday-gift-idea.js';
+import { readFirestoreDeliveryText } from './briefing.js';
 import { readFirestoreSavedBriefing } from './briefing-watchdog.js';
 import { conversationDocument } from './conversation-document.js';
+import { readFirestoreGiftThankYou } from './gift-thank-you.js';
+import { readFirestoreGroundedBillNomination } from './grounded-bill.js';
 import { messageRecord } from './messages.js';
+import { readFirestoreNewsClaim } from './news-briefing.js';
+import { FirestoreOwnerAuthRepository } from './owner-auth.js';
 import {
   assertPrivacyErasureGenerationInTransaction,
   privacyErasureIsActive,
   readPrivacyErasureFence,
 } from './privacy-erasure.js';
-import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
+import { readFirestoreSchoolDeadlines } from './school-deadline-briefing.js';
+import { readFirestoreSchoolDeadlinePreference } from './school-deadline-settings.js';
+import { readFirestoreInvitationReminder } from './signals.js';
+import {
+  decodeRecord,
+  documentKey,
+  encodeRecord,
+  type InstallationStore,
+  proactiveMomentDocumentId,
+} from './store.js';
+
+import { newSuggestionRecord, suggestionIdFor } from './suggestions.js';
+import { firestoreSchoolPickupCurrent } from './weekly-care-plans.js';
 
 type Conversation = Records['conversations'];
 
@@ -55,7 +124,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
     readonly agentId: string,
   ) {}
 
-  private async owner(tx: Transaction): Promise<void> {
+  private async owner(tx: Transaction): Promise<Records['agents']> {
     const owners = await tx.get(this.store.collection('agents').limit(2));
     const owner = owners.docs[0];
     if (
@@ -66,6 +135,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       owner.id !== documentKey(this.agentId)
     )
       throw new Error('Owner notices require exactly one configured owner');
+    return decodeRecord<Records['agents']>(owner.data());
   }
 
   private async primary(tx: Transaction): Promise<Conversation | null> {
@@ -187,6 +257,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
   async prepareNoticeInTransaction(
     tx: Transaction,
     taskId?: string,
+    destination: 'default' | 'notifications' = 'default',
   ): Promise<OwnerNoticeDestination> {
     await this.owner(tx);
     if (taskId) {
@@ -194,6 +265,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       if (!task.exists || task.get('id') !== taskId || task.get('agentId') !== this.agentId)
         throw new Error('Owner notice task is outside the configured installation');
     }
+    if (destination === 'notifications') return this.resolveNotifications(tx);
     const primary = await this.primary(tx);
     return primary
       ? { row: primary, created: false, createNotificationsMarker: false }
@@ -211,14 +283,14 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       extraParts: readonly unknown[];
       now: Date;
     },
-  ): void {
+  ) {
     const message = messageRecord(
       {
         conversationId: destination.row.id,
         ...(input.taskId ? { taskId: input.taskId } : {}),
         role: 'assistant',
         origin: 'assistant',
-        parts: [{ type: 'text', text: input.text }, ...input.extraParts],
+        parts: [...(input.text ? [{ type: 'text', text: input.text }] : []), ...input.extraParts],
         text: input.text,
       },
       input.id,
@@ -242,6 +314,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         ...(destination.row.archivedAt ? { archivedAt: null, archived: false } : {}),
       });
     tx.create(this.store.doc('messages', input.id), encodeRecord(message));
+    return message;
   }
 
   /**
@@ -359,6 +432,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
     taskId?: string;
     sourceConversationId?: string | null;
     extraParts?: readonly unknown[];
+    destination?: 'primary' | 'notifications';
   }): Promise<{ conversationId: string } | null> {
     const fence = await readPrivacyErasureFence(this.store, this.agentId);
     return this.store.db.runTransaction(async (tx) => {
@@ -380,8 +454,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         if (!task.exists || task.get('id') !== input.taskId || task.get('agentId') !== this.agentId)
           throw new Error('Owner notice task is outside the configured installation');
       }
-      const primary = await this.primary(tx);
-      if (primary && input.sourceConversationId === primary.id) return null;
+      const primary = input.destination === 'notifications' ? null : await this.primary(tx);
       const destination = primary ? { row: primary, created: false } : await this.notifications(tx);
       if (input.sourceConversationId === destination.row.id) return null;
       const now = this.store.now();
@@ -415,11 +488,35 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
     return readFirestoreSavedBriefing(this.store, agentId, taskId);
   }
 
+  async readGiftThankYou(agentId: string, now: Date): Promise<GiftThankYouReference | null> {
+    if (agentId !== this.agentId) return null;
+    return this.store.db.runTransaction(
+      async (tx) =>
+        (await readFirestoreGiftThankYou(this.store, tx, agentId, now))?.reference ?? null,
+    );
+  }
+
+  async readBirthdayGift(agentId: string, target: BirthdayGiftTarget, now: Date) {
+    if (agentId !== this.agentId) return null;
+    const idea = await this.store.db.runTransaction((tx) =>
+      readFirestoreBirthdayGift(this.store, tx, agentId, target, now),
+    );
+    return idea?.reference ?? null;
+  }
+
   async postWithDecisionFence(
     input: OwnerNoticeDecisionFenceInput,
   ): Promise<OwnerNoticeDecisionFenceResult> {
     if (input.agentId !== this.agentId)
       throw new Error('Owner notice is outside the configured installation');
+    const invitations = input.invitationReminders;
+    if (
+      invitations &&
+      (invitations.items.length > INVITATION_REMINDER_LIMIT ||
+        new Set(invitations.items.map(({ momentKey }) => momentKey)).size !==
+          invitations.items.length)
+    )
+      throw new Error('Invalid briefing invitation batch');
     const refs = [...new Set(input.suggestionSourceRefs)];
     const requiredRefs = [...new Set(input.requiredSuggestionSourceRefs)];
     const incidents = [
@@ -439,8 +536,10 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
     )
       throw new Error('Invalid owner notice decision fence');
     const fence = await readPrivacyErasureFence(this.store, this.agentId);
-    return this.store.db.runTransaction(async (tx) => {
-      await this.owner(tx);
+    let checkedShipment = false;
+    const publication = this.store.db.runTransaction<OwnerNoticeDecisionFenceResult>(async (tx) => {
+      checkedShipment = false;
+      const owner = await this.owner(tx);
       const erasure = await tx.get(this.store.doc('privacyErasureJobs', this.agentId));
       let currentGeneration: string | null = null;
       if (erasure.exists) {
@@ -467,7 +566,214 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         );
         if (saved) return { status: 'posted', ...saved, replayed: true };
       }
+      const early = input.privateEarlyBriefing;
+      if (early) {
+        const health = await tx.get(this.store.doc('derivedHealth', this.agentId));
+        const grant =
+          health.get('agentId') === this.agentId
+            ? earlyBriefingGrant(health.get('state'), early.occurrenceId, this.store.now())
+            : null;
+        const deviceId = /^device:([a-f0-9]{24})$/.exec(grant?.publisher ?? '')?.[1];
+        const device = deviceId
+          ? await new FirestoreOwnerAuthRepository(this.store).getDevice(deviceId, tx)
+          : null;
+        if (
+          owner.timezone !== early.timeZone ||
+          grant?.revision !== early.revision ||
+          grant.scope !== early.scope ||
+          (grant.publisher !== 'signed-in-owner' && device?.revokedAt !== null)
+        )
+          return {
+            status: 'stale',
+            inactiveEarlyBriefing: true,
+            inactiveSuggestionSourceRefs: [],
+            inactiveSecurityIncidents: [],
+          };
+      }
 
+      const reminders = input.birthdayReminders ?? [];
+      const inactiveBirthdayReminderKeys: string[] = [];
+      for (const source of reminders) {
+        const [contact, page] = await Promise.all([
+          tx.get(this.store.doc('contacts', source.contactId)),
+          tx.get(
+            this.store
+              .collection('occasions')
+              .where('agentId', '==', this.agentId)
+              .where('contactId', '==', source.contactId)
+              .where('kind', '==', 'birthday')
+              .where('quarantined', '==', false)
+              .limit(2),
+          ),
+        ]);
+        const name = contact.get('name');
+        const timeZone = owner.timezone;
+        const rows = page.docs.map((doc) => decodeRecord<Records['occasions']>(doc.data()));
+        if (
+          contact.get('id') !== source.contactId ||
+          (contact.get('agentId') !== undefined && contact.get('agentId') !== this.agentId) ||
+          typeof name !== 'string' ||
+          typeof timeZone !== 'string' ||
+          !birthdayReminderIsCurrent(source, rows, name, input.now, timeZone)
+        )
+          inactiveBirthdayReminderKeys.push(source.key);
+      }
+
+      const eveningKey = input.evening && eveningPublicationKey(this.agentId, input.evening);
+      if (input.evening && eveningKey) {
+        const saved = await tx.get(this.store.doc('messages', eveningKey));
+        if (saved.exists) {
+          const conversationId = saved.get('conversationId');
+          ownedConversation(
+            await tx.get(this.store.doc('conversations', conversationId)),
+            this.agentId,
+          );
+          if (saved.get('id') !== eveningKey)
+            throw new Error('Evening publication identity mismatch');
+          return { status: 'posted', conversationId, messageId: eveningKey, replayed: true };
+        }
+        const expected = input.evening.commitment;
+        const stale = {
+          status: 'stale',
+          inactiveSuggestionSourceRefs: [],
+          inactiveSecurityIncidents: [],
+          inactiveDeliveryKeys: [],
+        } satisfies OwnerNoticeDecisionFenceResult;
+        const priorKeys = priorEveningPublicationKeys(this.agentId, input.evening);
+        const keys = Object.values(priorKeys).filter((key) => key !== undefined);
+        if (keys.length) {
+          const published = await tx.getAll(...keys.map((key) => this.store.doc('messages', key)));
+          const seen = new Set(
+            keys.filter(
+              (key, index) => published[index]?.exists && published[index]?.get('id') === key,
+            ),
+          );
+          if (seen.size)
+            return { ...stale, ...alreadyPublishedEveningFindings(priorKeys, seen, input.evening) };
+        }
+        if (!expected) {
+          const schedule = await tx.get(this.store.doc('schedules', input.evening.scheduleId));
+          if (
+            !eveningScheduleIsCurrent(
+              input.evening,
+              this.agentId,
+              owner.timezone,
+              this.store.now(),
+              decodeRecord<Records['schedules'] | undefined>(schedule.data()),
+            )
+          )
+            return stale;
+        } else {
+          const [schedule, commitment, conversation, ...sourceMessages] = await tx.getAll(
+            this.store.doc('schedules', input.evening.scheduleId),
+            this.store.doc('commitments', expected.id),
+            this.store.doc('conversations', expected.conversationId),
+            ...eveningSourceIds(expected).map((id) => this.store.doc('messages', id)),
+          );
+          if (
+            !eveningPublicationIsCurrent({
+              fence: input.evening,
+              agentId: this.agentId,
+              timeZone: owner.timezone,
+              now: this.store.now(),
+              schedule: decodeRecord<Records['schedules'] | undefined>(schedule?.data()),
+              commitment: decodeRecord<Records['commitments'] | undefined>(commitment?.data()),
+              conversation: decodeRecord<Records['conversations'] | undefined>(
+                conversation?.data(),
+              ),
+              messages: sourceMessages
+                .filter((message) => message.exists)
+                .map((message) => decodeRecord<Records['messages']>(message.data())),
+            })
+          )
+            return { ...stale, inactiveEveningCommitment: true };
+        }
+      }
+      const weather = input.eveningWeather;
+      const weatherKeys =
+        weather?.occurrences.map((id) => eveningWeatherMomentKey(weather.tomorrow, id)) ?? [];
+      const weatherClaims = weatherKeys.map((key) => ({
+        key,
+        ref: this.store.doc('proactiveMoments', proactiveMomentDocumentId(this.agentId, key)),
+      }));
+      if (weather && weatherClaims.length) {
+        const checkedAt = this.store.now();
+        const range = eveningWeatherTaskRange(weather, checkedAt);
+        const priorTasks = await tx.get(
+          this.store
+            .collection('tasks')
+            .where('externalEventId', '>=', range.first)
+            .where('externalEventId', '<=', range.last)
+            .limit(EVENING_WEATHER_RECEIPT_TASK_LIMIT + 1),
+        );
+        const priorIds = priorTasks.docs
+          .map((doc) => decodeRecord<Records['tasks']>(doc.data()))
+          .filter((task) => sameEveningWeatherTask(task, this.agentId, weather, checkedAt))
+          .map(({ id }) => id);
+        const priorMessages =
+          priorIds.length && priorTasks.size <= EVENING_WEATHER_RECEIPT_TASK_LIMIT
+            ? await tx.getAll(
+                ...priorIds.map((id) => this.store.doc('messages', briefingMessageKey(id))),
+              )
+            : [];
+        const owned = new Set<string>();
+        const messages = priorMessages.flatMap((doc, index) => {
+          if (!doc.exists) return [];
+          const taskId = priorIds[index];
+          const message = decodeRecord<Records['messages']>(doc.data());
+          return taskId &&
+            message.id === briefingMessageKey(taskId) &&
+            typeof message.conversationId === 'string'
+            ? [{ taskId, message }]
+            : [];
+        });
+        const conversationIds = [...new Set(messages.map(({ message }) => message.conversationId))];
+        if (conversationIds.length) {
+          const conversations = await tx.getAll(
+            ...conversationIds.map((id) => this.store.doc('conversations', id)),
+          );
+          for (const conversation of conversations) {
+            if (conversation.exists && conversation.get('agentId') === this.agentId)
+              owned.add(conversation.get('id'));
+          }
+        }
+        const priorOccurrences = new Set(
+          messages.flatMap(({ taskId, message }) =>
+            owned.has(message.conversationId)
+              ? savedEveningWeatherOccurrences(taskId, message)
+              : [],
+          ),
+        );
+
+        const [weatherSchedule, lookAhead, existing] = await Promise.all([
+          tx.get(this.store.doc('schedules', weather.weatherScheduleId)),
+          weather.scheduleId === weather.weatherScheduleId
+            ? null
+            : tx.get(this.store.doc('schedules', weather.scheduleId)),
+          tx.getAll(...weatherClaims.map(({ ref }) => ref)),
+        ]);
+        const inactiveWeatherOccurrences =
+          priorTasks.size <= EVENING_WEATHER_RECEIPT_TASK_LIMIT &&
+          eveningWeatherScheduleIsCurrent(
+            weather,
+            this.agentId,
+            owner.timezone,
+            this.store.now(),
+            decodeRecord<Records['schedules'] | undefined>(weatherSchedule?.data()),
+            decodeRecord<Records['schedules'] | undefined>(lookAhead?.data()),
+          )
+            ? weather.occurrences.filter(
+                (id, index) => existing[index]?.exists || priorOccurrences.has(id),
+              )
+            : [...weather.occurrences];
+        if (inactiveWeatherOccurrences.length)
+          return {
+            status: 'stale',
+            inactiveSuggestionSourceRefs: [],
+            inactiveSecurityIncidents: [],
+            inactiveWeatherOccurrences,
+          };
+      }
       const inactiveSuggestionSourceRefs: string[] = [];
       const pendingSuggestionWindows: Array<{
         sourceRef: string;
@@ -558,18 +864,325 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           });
         }
       }
-      if (inactiveSuggestionSourceRefs.length || inactiveSecurityIncidents.length)
-        return {
-          status: 'stale',
-          inactiveSuggestionSourceRefs,
-          inactiveSecurityIncidents,
-        };
-
+      const inactiveDeliveryKeys: string[] = [];
+      const deliveryMoments: Records['proactiveMoments'][] = [];
+      const deliveries = (input.deliveries ?? []).map((delivery) => ({
+        delivery,
+        isEvening: false,
+      }));
+      if (input.evening?.delivery)
+        deliveries.push({ delivery: input.evening.delivery, isEvening: true });
+      for (const { delivery, isEvening } of deliveries) {
+        const { momentKey } = delivery;
+        const id = proactiveMomentDocumentId(this.agentId, momentKey);
+        const [signal, source, existing] = await Promise.all([
+          tx.get(this.store.doc('signals', delivery.signalId)),
+          tx.get(this.store.doc('emailIngest', delivery.ingestId)),
+          isEvening ? null : tx.get(this.store.doc('proactiveMoments', id)),
+        ]);
+        const currentSignal = signal.exists ? parseSignal(decodeRecord(signal.data())) : null;
+        const ingest = source.exists ? decodeRecord<Records['emailIngest']>(source.data()) : null;
+        if (
+          existing?.exists ||
+          !currentSignal ||
+          !ingest ||
+          (isEvening && !eveningDelivery(delivery, input.evening?.tomorrow ?? ''))
+        ) {
+          inactiveDeliveryKeys.push(momentKey);
+          continue;
+        }
+        const text = await readFirestoreDeliveryText(
+          this.store,
+          this.agentId,
+          ingest,
+          tx,
+          isEvening,
+        );
+        if (
+          text === null ||
+          !sameBriefingDelivery(
+            briefingDeliveryFromSource(
+              currentSignal,
+              ingest,
+              text,
+              this.agentId,
+              delivery.deliveryDate,
+              isEvening ? this.store.now() : input.now,
+              isEvening ? 'evening' : 'morning',
+            ),
+            delivery,
+          )
+        ) {
+          inactiveDeliveryKeys.push(momentKey);
+          continue;
+        }
+        if (!isEvening)
+          deliveryMoments.push({
+            id,
+            agentId: this.agentId,
+            kind: 'delivery-today',
+            momentKey,
+            summary: 'Delivery expected today',
+            pinged: false,
+            deliveredAt: input.now,
+          });
+      }
+      const school = input.schoolDeadlines;
+      const schoolPref = school
+        ? await readFirestoreSchoolDeadlinePreference(this.store, this.agentId, tx)
+        : null;
+      const eligible =
+        school &&
+        schoolPref?.revision === school.preference.revision &&
+        schoolPref.scheduleId === school.preference.scheduleId &&
+        schoolPref.scheduleEnabled;
+      const schoolEvidence =
+        school && eligible
+          ? await readFirestoreSchoolDeadlines(
+              this.store,
+              this.agentId,
+              school.cutoffDate,
+              this.store.now(),
+              school.since,
+              tx,
+            )
+          : null;
+      const schoolMoments = (school?.items ?? []).map((item) => {
+        const momentKey = schoolDeadlineMomentKey(item, school?.slot);
+        const id = proactiveMomentDocumentId(this.agentId, momentKey);
+        return { item, momentKey, id, ref: this.store.doc('proactiveMoments', id) };
+      });
+      const already = schoolMoments.length
+        ? await tx.getAll(...schoolMoments.map(({ ref }) => ref))
+        : [];
+      const inactiveMorningCommitmentIds: string[] = [];
+      const commitmentMomentKeys: string[] = [];
+      const commitmentDigestIds = new Set(input.commitmentDigestIds);
+      const commitmentDigests: Array<{ id: string; dueAt: Date; momentKey: string }> = [];
+      for (const expected of input.morningCommitments ?? []) {
+        if (!expected.dueAt) {
+          inactiveMorningCommitmentIds.push(expected.id);
+          continue;
+        }
+        const momentKey = commitmentDueMomentKey(expected.id, expected.dueAt);
+        const prior = await tx.get(
+          this.store
+            .collection('proactiveMoments')
+            .where('agentId', '==', this.agentId)
+            .where('momentKey', '==', momentKey)
+            .limit(1),
+        );
+        const digestKey = commitmentDigestIds.has(expected.id)
+          ? commitmentDigestMomentKey(expected.id, expected.dueAt)
+          : null;
+        const previousDigest = digestKey
+          ? await tx.get(
+              this.store.doc('commitmentDigestMentions', momentReceiptId(this.agentId, digestKey)),
+            )
+          : null;
+        if (digestKey ? previousDigest?.exists : !prior.empty) {
+          inactiveMorningCommitmentIds.push(expected.id);
+          continue;
+        }
+        const [current, conversation, ...sources] = await tx.getAll(
+          this.store.doc('commitments', expected.id),
+          this.store.doc('conversations', expected.conversationId),
+          ...morningCommitmentSourceIds(expected).map((id) => this.store.doc('messages', id)),
+        );
+        if (
+          !morningCommitmentIsCurrent({
+            expected,
+            current: current?.exists
+              ? decodeRecord<Records['commitments']>(current.data())
+              : undefined,
+            conversation: conversation?.exists
+              ? decodeRecord<Records['conversations']>(conversation.data())
+              : undefined,
+            messages: sources
+              .filter((snapshot) => snapshot.exists)
+              .map((snapshot) => decodeRecord<Records['messages']>(snapshot.data())),
+            agentId: this.agentId,
+            now: this.store.now(),
+          })
+        ) {
+          inactiveMorningCommitmentIds.push(expected.id);
+        } else if (digestKey) {
+          commitmentDigests.push({ id: expected.id, dueAt: expected.dueAt, momentKey: digestKey });
+        } else {
+          commitmentMomentKeys.push(momentKey);
+        }
+      }
+      const grounded = input.groundedBill;
+      const groundedMoment = grounded
+        ? this.store.doc(
+            'proactiveMoments',
+            proactiveMomentDocumentId(this.agentId, grounded.bill.momentKey),
+          )
+        : null;
+      // Imported moments can have historical document IDs. The new claim still
+      // uses the same document ID as Pulse to serialize concurrent publication.
+      const priorGroundedMoments = grounded
+        ? await tx.get(
+            this.store
+              .collection('proactiveMoments')
+              .where('agentId', '==', this.agentId)
+              .where('momentKey', '==', grounded.bill.momentKey)
+              .limit(1),
+          )
+        : null;
+      const currentBill =
+        grounded && priorGroundedMoments?.empty
+          ? await readFirestoreGroundedBillNomination(
+              this.store,
+              this.agentId,
+              {
+                ...grounded.window,
+                now: this.store.now(),
+              },
+              tx,
+            )
+          : null;
       const destination = await this.prepareNoticeInTransaction(tx, input.taskId);
-      // Sample the clock only after all source and destination reads have
-      // completed. A delayed transaction read must not let an item expire
-      // against a timestamp captured before that wait.
+      const handoff = input.householdHandoff;
+      const handoffRef = handoff
+        ? this.store.doc('suggestions', suggestionIdFor(this.agentId, handoff.sourceRef))
+        : null;
+      const [handoffPlan, handoffById, handoffBySource] =
+        handoff && handoffRef
+          ? await Promise.all([
+              tx.get(this.store.doc('householdHandoffs', this.agentId)),
+              tx.get(handoffRef),
+              tx.get(
+                this.store
+                  .collection('suggestions')
+                  .where('agentId', '==', this.agentId)
+                  .where('sourceRef', '==', handoff.sourceRef)
+                  .limit(1),
+              ),
+            ])
+          : [];
+      const inactiveInvitationReminderKeys = new Set<string>();
+      for (const item of invitations?.items ?? []) {
+        const current =
+          invitations && typeof owner.email === 'string' && typeof owner.timezone === 'string'
+            ? await readFirestoreInvitationReminder(
+                tx,
+                this.store,
+                owner,
+                invitations.slot,
+                this.store.now(),
+                item.signalId,
+              )
+            : null;
+        if (JSON.stringify(current) !== JSON.stringify(item))
+          inactiveInvitationReminderKeys.add(item.momentKey);
+      }
+      const gift = input.birthdayGift;
+      const verifiedGift = gift
+        ? await readFirestoreBirthdayGift(this.store, tx, this.agentId, gift, this.store.now())
+        : null;
+      const schoolPickups = input.schoolPickups ?? [];
+      const inactiveSchoolChildIds: string[] = [];
+      for (const source of schoolPickups) {
+        if (!(await firestoreSchoolPickupCurrent(tx, this.store, this.agentId, source)))
+          inactiveSchoolChildIds.push(source.childId);
+      }
+      const giftProposal = gift
+        ? birthdayGiftPlanProposal(this.agentId, gift, this.store.now())
+        : null;
+      const giftRef = giftProposal
+        ? this.store.doc('suggestions', suggestionIdFor(this.agentId, giftProposal.sourceRef))
+        : null;
+      const [existingGiftProposal, importedGiftProposals] =
+        giftRef && giftProposal
+          ? await Promise.all([
+              tx.get(giftRef),
+              tx.get(
+                this.store
+                  .collection('suggestions')
+                  .where('agentId', '==', this.agentId)
+                  .where('sourceRef', '==', giftProposal.sourceRef)
+                  .limit(1),
+              ),
+            ])
+          : [];
+      const thanks = input.giftThankYou;
+      const verifiedThanks = thanks
+        ? await readFirestoreGiftThankYou(this.store, tx, this.agentId, this.store.now(), thanks)
+        : null;
+      let newsLeaseExpiry: Date | null | undefined;
+      if (input.newsBriefing) {
+        const fence = input.newsBriefing;
+        const current =
+          input.deduplicateBriefing &&
+          fence.taskId === input.taskId &&
+          fence.agentId === this.agentId
+            ? await readFirestoreNewsClaim(this.store, fence, !!fence.passkey, tx)
+            : null;
+        if (!current || !sameNewsAuthority(fence, current.fence))
+          return {
+            status: 'stale',
+            inactiveNewsBriefing: true,
+            inactiveSuggestionSourceRefs: [],
+            inactiveSecurityIncidents: [],
+          };
+        newsLeaseExpiry = current.lockedUntil;
+      }
+      // Recheck the clock after the last source and destination read, before any writes.
       const publicationNow = this.store.now();
+      for (const { id, dueAt } of commitmentDigests) {
+        if (!inMomentHorizon(dueAt, publicationNow, 'digest'))
+          inactiveMorningCommitmentIds.push(id);
+      }
+      inactiveBirthdayReminderKeys.push(
+        ...expiredBirthdayPreparations(reminders, publicationNow, owner.timezone),
+      );
+      const eveningWindow = input.evening?.combined ? input.evening : input.eveningWeather;
+      if (
+        eveningWindow &&
+        nextCivilDay(ownerLocalDay(eveningWindow.timeZone, publicationNow)) !==
+          eveningWindow.tomorrow
+      )
+        return { status: 'stale', inactiveSuggestionSourceRefs: [], inactiveSecurityIncidents: [] };
+      const inactiveSchool =
+        school && schoolEvidence
+          ? inactiveSchoolDeadlineIds(school, schoolEvidence, owner.timezone, publicationNow)
+          : (school?.items.map(({ ingestId }) => ingestId) ?? []);
+      for (const [index, moment] of schoolMoments.entries()) {
+        if (already[index]?.exists) inactiveSchool.push(moment.item.ingestId);
+      }
+      const inactiveGiftThankYou =
+        thanks &&
+        (!verifiedThanks || !giftThankYouIsDue(thanks, publicationNow, verifiedThanks.timeZone));
+      const inactiveBirthdayGift =
+        gift &&
+        (!verifiedGift ||
+          !sameBirthdayGift(verifiedGift.reference, gift) ||
+          giftLocalDay(publicationNow, verifiedGift.timeZone) !== gift.due);
+      for (const source of schoolPickups) {
+        if (!briefingSchoolPickupIsCurrent(source, owner.timezone, publicationNow))
+          inactiveSchoolChildIds.push(source.childId);
+      }
+      if (
+        handoff &&
+        !householdHandoffPublicationCurrent(
+          handoffPlan?.data(),
+          this.agentId,
+          handoff,
+          publicationNow,
+        )
+      )
+        inactiveSuggestionSourceRefs.push(handoff.sourceRef);
+      for (const item of invitations?.items ?? []) {
+        if (invitations && !invitationReminderWindowOpen(invitations.slot, item, publicationNow))
+          inactiveInvitationReminderKeys.add(item.momentKey);
+      }
+      if (
+        input.evening?.delivery &&
+        nextCivilDay(ownerLocalDay(input.evening.timeZone, publicationNow)) !==
+          input.evening.tomorrow
+      )
+        inactiveDeliveryKeys.push(input.evening.delivery.momentKey);
       for (const row of pendingSuggestionWindows) {
         if (
           row.expiresAt <= publicationNow ||
@@ -577,25 +1190,209 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         )
           inactiveSuggestionSourceRefs.push(row.sourceRef);
       }
-      if (inactiveSuggestionSourceRefs.length)
+      const inactiveGroundedBill =
+        grounded &&
+        (currentBill?.revision !== grounded.bill.revision ||
+          currentBill?.momentKey !== grounded.bill.momentKey ||
+          !groundedBillMorning({ ...grounded.window, now: publicationNow }));
+      if (
+        inactiveSuggestionSourceRefs.length ||
+        inactiveSecurityIncidents.length ||
+        inactiveDeliveryKeys.length ||
+        inactiveBirthdayReminderKeys.length ||
+        inactiveMorningCommitmentIds.length ||
+        inactiveSchool.length ||
+        inactiveSchoolChildIds.length ||
+        inactiveGroundedBill ||
+        inactiveBirthdayGift ||
+        inactiveInvitationReminderKeys.size ||
+        inactiveGiftThankYou
+      )
         return {
+          ...(inactiveBirthdayReminderKeys.length
+            ? { inactiveBirthdayReminderKeys: [...new Set(inactiveBirthdayReminderKeys)] }
+            : {}),
+          ...(inactiveGroundedBill ? { inactiveGroundedBill: true } : {}),
+          ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
+          ...(inactiveMorningCommitmentIds.length ? { inactiveMorningCommitmentIds } : {}),
           status: 'stale',
+          ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
+          ...(inactiveInvitationReminderKeys.size
+            ? { inactiveInvitationReminderKeys: [...inactiveInvitationReminderKeys] }
+            : {}),
+          ...(inactiveSchoolChildIds.length ? { inactiveSchoolChildIds } : {}),
+          ...(inactiveGiftThankYou ? { inactiveGiftThankYou: true } : {}),
           inactiveSuggestionSourceRefs,
+          inactiveSchoolDeadlineIds: inactiveSchool,
           inactiveSecurityIncidents,
         };
+      if (newsLeaseExpiry && !(newsLeaseExpiry > this.store.now()))
+        return {
+          status: 'stale',
+          inactiveNewsBriefing: true,
+          inactiveSuggestionSourceRefs: [],
+          inactiveSecurityIncidents: [],
+        };
       const conversationId = destination.row.id;
+      const createdHandoff =
+        handoff && handoffRef && handoffById && !handoffById.exists && handoffBySource?.empty
+          ? newSuggestionRecord(
+              {
+                agentId: this.agentId,
+                conversationId,
+                sourceRef: handoff.sourceRef,
+                summary: 'Household driving',
+                proposedAction: householdHandoffAction,
+                origin: 'household_handoff',
+                expiresAt: handoff.deadline,
+              },
+              suggestionIdFor(this.agentId, handoff.sourceRef),
+              publicationNow,
+            )
+          : null;
+      if (createdHandoff && handoffRef) tx.create(handoffRef, encodeRecord(createdHandoff));
+      const createdGiftProposal =
+        giftProposal && giftRef && !existingGiftProposal?.exists && importedGiftProposals?.empty
+          ? newSuggestionRecord(
+              { agentId: this.agentId, conversationId, ...giftProposal },
+              suggestionIdFor(this.agentId, giftProposal.sourceRef),
+              publicationNow,
+            )
+          : null;
+      if (createdGiftProposal && giftRef) tx.create(giftRef, encodeRecord(createdGiftProposal));
       const messageId =
-        input.deduplicateBriefing && input.taskId ? briefingMessageKey(input.taskId) : randomUUID();
-      this.appendNoticeInTransaction(tx, destination, {
+        eveningKey ??
+        (input.deduplicateBriefing && input.taskId
+          ? briefingMessageKey(input.taskId)
+          : randomUUID());
+      checkedShipment = deliveryMoments.length > 0;
+      const message = this.appendNoticeInTransaction(tx, destination, {
         id: messageId,
         text: input.text,
         ...(input.taskId ? { taskId: input.taskId } : {}),
-        extraParts: input.extraParts ?? [],
+        extraParts: [
+          ...(input.extraParts ?? []),
+          ...(gift ? [birthdayGiftPart(gift)] : []),
+          ...(giftProposal && createdGiftProposal
+            ? [birthdayGiftPlanSuggestionPart(createdGiftProposal.id, giftProposal)]
+            : []),
+          ...(thanks ? [giftThankYouPart(thanks)] : []),
+          ...(handoff && createdHandoff
+            ? [householdHandoffNoticePart(handoff, createdHandoff.id)]
+            : []),
+        ],
         now: publicationNow,
       });
+      for (const source of reminders)
+        tx.update(this.store.doc('occasions', source.occasionId), {
+          [birthdayReminderReceiptField(source.stage)]: source.occurrence,
+        });
+      if (gift) {
+        const name = birthdayGiftReceipt(this.agentId, gift);
+        tx.create(this.store.doc('maintenanceCursors', name), {
+          name,
+          cursor: messageId,
+          updatedAt: publicationNow,
+        });
+      }
+      for (const { momentKey } of [...(invitations?.items ?? []), ...commitmentDigests]) {
+        const id = momentReceiptId(this.agentId, momentKey);
+        const row: Records['commitmentDigestMentions'] = {
+          id,
+          agentId: this.agentId,
+          momentKey,
+          messageId,
+          deliveredAt: publicationNow,
+        };
+        tx.create(this.store.doc('commitmentDigestMentions', id), encodeRecord(row));
+      }
+      if (thanks) {
+        for (const name of giftThankYouReceiptKeys(this.agentId, thanks))
+          tx.create(this.store.doc('maintenanceCursors', name), {
+            name,
+            cursor: messageId,
+            updatedAt: publicationNow,
+          });
+      }
       for (const attention of attentionToAccept)
         tx.update(attention.ref, { deliveryStatus: 'accepted', updatedAt: publicationNow });
-      return { status: 'posted', conversationId, messageId };
+      for (const { ref, id, momentKey } of schoolMoments)
+        tx.create(
+          ref,
+          encodeRecord({
+            id,
+            momentKey,
+            agentId: this.agentId,
+            kind: 'school-form-deadline',
+            summary:
+              school?.slot === 'evening'
+                ? 'School form due tomorrow'
+                : 'School form due in two days',
+            pinged: false,
+            deliveredAt: publicationNow,
+          }),
+        );
+      for (const moment of deliveryMoments)
+        tx.create(this.store.doc('proactiveMoments', moment.id), encodeRecord(moment));
+      if (grounded && groundedMoment) {
+        tx.create(
+          groundedMoment,
+          encodeRecord({
+            id: groundedMoment.id,
+            agentId: this.agentId,
+            kind: 'bill-due',
+            momentKey: grounded.bill.momentKey,
+            summary: 'Invoice due this morning',
+            pinged: false,
+            deliveredAt: publicationNow,
+          } satisfies Records['proactiveMoments']),
+        );
+      }
+      for (const momentKey of commitmentMomentKeys) {
+        const id = proactiveMomentDocumentId(this.agentId, momentKey);
+        tx.create(
+          this.store.doc('proactiveMoments', id),
+          encodeRecord({
+            id,
+            agentId: this.agentId,
+            kind: 'commitment-due',
+            momentKey,
+            summary: 'Commitment due today',
+            pinged: false,
+            deliveredAt: publicationNow,
+          } satisfies Records['proactiveMoments']),
+        );
+      }
+      for (const { key: momentKey, ref } of weatherClaims) {
+        tx.create(
+          ref,
+          encodeRecord({
+            id: ref.id,
+            agentId: this.agentId,
+            kind: 'weather-impact',
+            momentKey,
+            summary: 'Evening weather impact',
+            pinged: false,
+            deliveredAt: publicationNow,
+          }),
+        );
+      }
+      const shipmentCardId = publishedShipmentCardId(message.parts, input.deliveries);
+      return {
+        status: 'posted',
+        conversationId,
+        messageId,
+        ...(shipmentCardId ? { shipmentCardId } : {}),
+        ...(createdHandoff ? { householdHandoffPublished: true } : {}),
+      };
+    });
+    return publication.catch((error: unknown) => {
+      const code = (error as { code?: unknown } | null)?.code;
+      if (checkedShipment && (code === 3 || code === 9))
+        throw new ShipmentPublicationRolledBack('Atomic shipment publication was rejected', {
+          cause: error,
+        });
+      throw error;
     });
   }
 
@@ -780,7 +1577,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
   }
 }
 
-/** Background producers' notices through the owner-notice sink: primary chat, else Notifications. */
+/** Background producers' notices default to primary chat with a Notifications fallback. */
 export function firestoreOwnerNotices(
   notices: FirestoreOwnerNoticeRepository,
 ): OwnerNoticeRepository {
@@ -798,12 +1595,16 @@ export function firestoreOwnerNotices(
         text: input.text,
         ...(input.taskId ? { taskId: input.taskId } : {}),
         ...(input.extraParts ? { extraParts: input.extraParts } : {}),
+        ...(input.destination ? { destination: input.destination } : {}),
       });
       // Only a notice mirrored from its own conversation is skipped, and a
       // producer's notice has no source conversation.
       if (!posted) throw new Error('Owner notice was not posted');
       return posted;
     },
+    readBriefingPublication: (agentId, taskId) => notices.readBriefingPublication(agentId, taskId),
+    readGiftThankYou: (agentId, now) => notices.readGiftThankYou(agentId, now),
+    readBirthdayGift: (agentId, target, now) => notices.readBirthdayGift(agentId, target, now),
     async postWithDecisionFence(input) {
       if (input.agentId !== notices.agentId)
         throw new Error('Owner notice is outside the configured owner');

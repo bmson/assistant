@@ -1036,6 +1036,15 @@ struct PersonDetailsView: View {
     /// the next fetch, so without this a just-saved date stays on offer.
     @State private var savedSuggestions: Set<String> = []
     @State private var editingContact: PersonProfileContact?
+    @State private var contactFieldImport: ContactFieldDestination?
+    @State private var relationshipImport: ContactPeopleDestination?
+
+    private struct ContactFieldDestination: Identifiable {
+        let kind: ContactImportKind
+        let contact: PersonProfileContact
+        let connection: Int
+        var id: String { contact.id + kind.rawValue }
+    }
     @State private var mergeTarget = ""
     @State private var isWorking = false
 
@@ -1051,8 +1060,26 @@ struct PersonDetailsView: View {
                     if !profile.contact.aliases.isEmpty {
                         LabeledContent("Aliases", value: profile.contact.aliases.joined(separator: ", "))
                     }
+                    if let phones = profile.contact.phones, !phones.isEmpty {
+                        LabeledContent("Phone numbers", value: phones.joined(separator: "\n"))
+                    }
+                    if let emails = profile.contact.emails, !emails.isEmpty {
+                        LabeledContent("Email addresses", value: emails.joined(separator: "\n"))
+                    }
                     Button("Edit name and relationship", systemImage: "pencil") {
                         editingContact = profile.contact
+                    }
+                    if profile.contact.id == personId, UUID(uuidString: personId) != nil,
+                       profile.contact.identityRevision != nil, profile.contact.trust != "owner" {
+                        Button("Import phone number from iPhone Contacts", systemImage: "phone.badge.plus") {
+                            contactFieldImport = .init(kind: .phone, contact: profile.contact, connection: model.activityConnectionVersion)
+                        }
+                        Button("Import email address from iPhone Contacts", systemImage: "envelope.badge") {
+                            contactFieldImport = .init(kind: .email, contact: profile.contact, connection: model.activityConnectionVersion)
+                        }
+                        Button("Import relationship from iPhone Contacts", systemImage: "person.2") {
+                            relationshipImport = .init(contact: profile.contact, connection: model.activityConnectionVersion)
+                        }
                     }
                 }
 
@@ -1191,6 +1218,16 @@ struct PersonDetailsView: View {
         }
         .sheet(item: $editingContact) { contact in
             NavigationStack { PersonEditor(contact: contact) }
+        }
+        .sheet(item: $contactFieldImport) { destination in
+            NavigationStack {
+                ContactFieldImportView(kind: destination.kind, destination: destination.contact, connection: destination.connection)
+            }
+        }
+        .sheet(item: $relationshipImport) { destination in
+            NavigationStack {
+                ContactPeopleImportView(kind: .relationship, destination: destination.contact, connection: destination.connection)
+            }
         }
     }
 
@@ -1361,6 +1398,11 @@ struct PersonEditor: View {
     @State private var isSaving = false
     @State private var saveError: String?
     @State private var requiresFreshReview = false
+    @State private var householdSetup: GoogleHouseholdRolesSetup?
+    @State private var householdRoleDraft: GoogleHouseholdRole?
+    @State private var householdRoleSaving = false
+    @State private var householdRoleStatus: String?
+    @State private var hasSchoolRhythm = false
 
     init(person: WorkspacePerson?) {
         personId = person?.id
@@ -1406,7 +1448,50 @@ struct PersonEditor: View {
                         .lineLimit(2...5)
                 }
             }
+            if let personId, let householdSetup {
+                let saved = householdSetup.roles.first { $0.contactId == personId }?.role
+                let eligible = householdSetup.eligible.first { $0.id == personId }
+                if saved != nil || eligible != nil {
+                    Section("Household role") {
+                        Text(householdSetup.accountEmail)
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        Picker("Role in household planning", selection: $householdRoleDraft) {
+                            Text("None").tag(nil as GoogleHouseholdRole?)
+                            if let eligible {
+                                ForEach(GoogleHouseholdRole.allCases.filter { ($0 == .owner) == eligible.isOwner }, id: \.self) { role in
+                                    Text(role.label).tag(Optional(role))
+                                }
+                            } else if let saved {
+                                Text(saved.label).tag(Optional(saved))
+                            }
+                        }
+                        .disabled(householdRoleSaving || isSaving)
+                        Text("This role applies to household planning for this Calendar connection. Driving and calendar sharing have separate settings.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        Button(householdRoleDraft == nil ? "Remove household role" : "Save household role") {
+                            Task { await saveHouseholdRole(personId, setup: householdSetup) }
+                        }
+                        .disabled(householdRoleSaving || isSaving || householdRoleDraft == saved)
+                    }
+                } else {
+                    Section("Household role") {
+                        Text("Save this person’s identity in People before confirming a household role.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let personId, hasSchoolRhythm || householdSetup?.roles.contains(
+                where: { $0.contactId == personId && $0.role == .child }
+            ) == true {
+                Section {
+                    NavigationLink("School and care") { SchoolRhythmEditor(childId: personId) }
+                }
+            }
+            if let householdRoleStatus {
+                Section { Text(householdRoleStatus).font(.subheadline) }
+            }
         }
+        .task(id: model.activityConnectionVersion) { await loadHouseholdRole() }
         .navigationTitle(personId == nil ? "Add person" : "Edit person")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -1421,6 +1506,44 @@ struct PersonEditor: View {
                             (personId != nil && (!hasDisplayedIdentityRevision || requiresFreshReview))
                     )
             }
+        }
+    }
+
+    private func loadHouseholdRole() async {
+        householdSetup = nil
+        hasSchoolRhythm = false
+        guard let personId, let context = model.googleCalendarRequestContext() else { return }
+        let setup = try? await context.client.googleHouseholdRoles()
+        guard !Task.isCancelled, model.googleCalendarConnectionIsCurrent(context) else { return }
+        householdSetup = setup
+        householdRoleDraft = setup?.roles.first { $0.contactId == personId }?.role
+        if householdRoleDraft == .child {
+            hasSchoolRhythm = true
+        } else if let school = try? await context.client.schoolRhythm(childId: personId),
+                  !Task.isCancelled, model.googleCalendarConnectionIsCurrent(context) {
+            hasSchoolRhythm = school.settings != nil
+        }
+    }
+
+    private func saveHouseholdRole(_ personId: String, setup: GoogleHouseholdRolesSetup) async {
+        guard !householdRoleSaving, let context = model.googleCalendarRequestContext() else { return }
+        householdRoleSaving = true
+        householdRoleStatus = nil
+        defer { householdRoleSaving = false }
+        let role = householdRoleDraft
+        do {
+            let saved = try await context.client.saveGoogleHouseholdRole(.init(
+                connectionId: setup.connectionId, revision: setup.revision, contactId: personId, role: role
+            ))
+            guard !Task.isCancelled, model.googleCalendarConnectionIsCurrent(context) else { return }
+            householdSetup = saved
+            householdRoleDraft = saved.roles.first { $0.contactId == personId }?.role
+            if householdRoleDraft == .child { hasSchoolRhythm = true }
+            householdRoleStatus = role == nil ? "Household role removed." : "Household role saved."
+        } catch {
+            guard !Task.isCancelled, model.googleCalendarConnectionIsCurrent(context) else { return }
+            await loadHouseholdRole()
+            householdRoleStatus = "The change couldn’t be confirmed. Review the saved role before trying again."
         }
     }
 
@@ -1610,6 +1733,8 @@ struct PersonDatesScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var editing: PersonOccasion?
     @State private var adding = false
+    @State private var birthdayImport: ContactPeopleDestination?
+    @State private var anniversaryImport: ContactPeopleDestination?
 
     var body: some View {
         AssistantForm {
@@ -1628,6 +1753,16 @@ struct PersonDatesScreen: View {
                             }.frame(minHeight: 44)
                         }.buttonStyle(.plain)
                     }
+                    if UUID(uuidString: personId) != nil, profile.contact.id == personId {
+                        Button("Import birthday from iPhone Contacts", systemImage: "person.crop.circle.badge.plus") {
+                            birthdayImport = .init(contact: profile.contact, connection: model.activityConnectionVersion)
+                        }
+                        if profile.contact.identityRevision != nil, profile.contact.trust != "owner" {
+                            Button("Import anniversary from iPhone Contacts", systemImage: "calendar.badge.plus") {
+                                anniversaryImport = .init(contact: profile.contact, connection: model.activityConnectionVersion)
+                            }
+                        }
+                    }
                     Button("Add birthday or occasion", systemImage: "calendar.badge.plus") { adding = true }
                 }
             } else {
@@ -1641,6 +1776,16 @@ struct PersonDatesScreen: View {
         .task { await model.loadPersonProfile(id: personId) }
         .sheet(item: $editing) { occasion in
             NavigationStack { OccasionEditor(personId: personId, occasion: occasion) }
+        }
+        .sheet(item: $birthdayImport) { destination in
+            NavigationStack {
+                ContactBirthdayImportView(destination: destination.contact, connection: destination.connection)
+            }
+        }
+        .sheet(item: $anniversaryImport) { destination in
+            NavigationStack {
+                ContactPeopleImportView(kind: .anniversary, destination: destination.contact, connection: destination.connection)
+            }
         }
         .sheet(isPresented: $adding) { NavigationStack { OccasionEditor(personId: personId) } }
     }

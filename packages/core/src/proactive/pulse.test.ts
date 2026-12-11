@@ -409,14 +409,21 @@ describe('runPulse', () => {
   it('surfaces actionable mail with a suggestion and pings once', async (ctx) => {
     if (!dbUp) return ctx.skip();
     await addActionableMail('mail-1');
-    const pings: string[] = [];
+    const pings: Array<{ agentId: string; conversationId: string; messageId: string }> = [];
     const result = await runPulse(
       {
         db,
         emailThreadReader,
-        notifyOwner: async ({ text, urgency }) => {
+        notifyOwner: async ({ conversationId, pulseMailTarget, urgency }) => {
           expect(urgency).toBe('ambient');
-          pings.push(text);
+          if (!conversationId || !pulseMailTarget)
+            throw new Error('Missing saved mail destination');
+          const [published] = await db
+            .select({ conversationId: messages.conversationId })
+            .from(messages)
+            .where(eq(messages.id, pulseMailTarget.messageId));
+          expect(published?.conversationId).toBe(conversationId);
+          pings.push({ ...pulseMailTarget, conversationId });
           return notificationLeg('push', 'delivered');
         },
       },
@@ -425,12 +432,18 @@ describe('runPulse', () => {
     expect(result.delivered).toBe('mail-action');
     expect(result.suggested).toBe(true);
     expect(result.pinged).toBe(true);
-    expect(pings).toHaveLength(1);
 
     const posted = await db
-      .select({ text: messages.text, parts: messages.parts })
+      .select({ id: messages.id, conversationId: messages.conversationId, parts: messages.parts })
       .from(messages)
       .where(like(messages.text, `%${MARKER}%your appointment%`));
+    expect(pings).toEqual([
+      {
+        agentId: (await getAgent(db)).id,
+        conversationId: posted[0]?.conversationId,
+        messageId: posted[0]?.id,
+      },
+    ]);
     expect(posted.length).toBeGreaterThan(0);
     expect(posted[0]?.parts).toEqual(
       expect.arrayContaining([

@@ -1,11 +1,51 @@
 import XCTest
 import SwiftUI
 import QuartzCore
+import UserNotifications
 @testable import Assistant
 
 /// Stubbed page renders support visual review. They do not establish control
 /// activation, VoiceOver behavior or physical gesture correctness.
 final class NativeVisualReviewTests: XCTestCase {
+    @MainActor
+    func testDictatedEmailReviewRendersExactBodyAndRewrite() async throws {
+        var responses = try NativeReviewFixture().responses
+        let path = "/api/mobile/v1/overview"
+        var overview = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(responses[path])) as? [String: Any])
+        var approvals = try XCTUnwrap(overview["approvals"] as? [String: Any])
+        var pending = try XCTUnwrap(approvals["pending"] as? [[String: Any]])
+        var record = try XCTUnwrap(pending.first?["approval"] as? [String: Any])
+        record["payload"] = [:] as [String: String]
+        let original = "This is a test.\n\n\nKeep **this**."
+        let rewrite = "This is a test.\n\nPlease keep this."
+        pending[0]["approval"] = record
+        pending[0]["emailReview"] = [
+            "to": ["recipient@example.com"], "subject": "Synthetic F4", "body": original,
+            "attachmentNames": [], "revision": String(repeating: "a", count: 64), "requiresChoice": true,
+            "diff": ["before": original, "after": rewrite, "removed": "\nKeep **this**", "added": "Please keep this"]
+        ]
+        approvals["pending"] = pending
+        overview["approvals"] = approvals
+        responses[path] = try JSONSerialization.data(withJSONObject: overview)
+        NativeReviewProtocol.install(responses)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [NativeReviewProtocol.self]
+        let client = APIClient(configuration: .init(baseURL: try XCTUnwrap(URL(string: "https://native-review.test")), token: "fixture-only"),
+                               session: URLSession(configuration: configuration))
+        let model = AppModel(apiClient: client)
+        await model.refreshOverview()
+        let item = try XCTUnwrap(model.overview?.approvals.pending.first)
+        XCTAssertEqual(item.approval.payload, .object([:]))
+        XCTAssertEqual(item.emailReview?.body, original)
+        XCTAssertEqual(item.emailReview?.diff?.after, rewrite)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let page = Page("dictated-email-review", ApprovalsView())
+        try await capture(page, scheme: .light, size: .large, scene: scene, model: model)
+        try await capture(page, scheme: .dark, size: .accessibility3, scene: scene, model: model, viewportWidth: 320)
+        XCTAssertTrue(NativeReviewProtocol.externalRequests.isEmpty)
+        XCTAssertTrue(NativeReviewProtocol.mutations.isEmpty)
+    }
+
     private final class RecoveryActionCounts {
         var retry = 0
         var activity = 0
@@ -436,6 +476,137 @@ final class NativeVisualReviewTests: XCTestCase {
         XCTAssertTrue(NativeReviewProtocol.externalRequests.isEmpty)
         XCTAssertTrue(NativeReviewProtocol.mutations.isEmpty)
     }
+
+#if DEBUG
+    @MainActor
+    func testPulseNotificationScrollsToTheSavedCardOnOpenAndReopen() async throws {
+        let fixture = try NativeReviewFixture(transcriptMessageCount: 24)
+        let bootstrapPath = "/api/mobile/v1/bootstrap"
+        let original = try JSONDecoder().decode(BootstrapResponse.self, from: XCTUnwrap(fixture.responses[bootstrapPath]))
+        let conversationID = "42420000-0000-4000-8000-000000000004"
+        let messageID = "42420000-0000-4000-8000-000000000005"
+        let target = ChatMessage(id: messageID, role: .assistant, parts: [
+            .init(type: "data-card", data: .object([
+                "kind": .string("proactive-alert"),
+                "category": .string("email"),
+                "id": .string("mail-action:fictional-arrival"),
+                "title": .string("Confirm the fictional arrival time"),
+                "summary": .string("The museum asks for the group’s arrival time.")
+            ]))
+        ], metadata: ["createdAt": .string("2026-10-02T09:00:00Z")])
+        let normal = ConversationView(
+            conversation: .init(id: conversationID, title: "Your assistant", modelOverride: nil,
+                                archivedAt: nil, isPrimary: true),
+            agentName: original.conversation.agentName, agentTimezone: original.conversation.agentTimezone,
+            messages: original.conversation.messages, models: original.conversation.models,
+            goalTitle: nil, canArchive: false, cursor: nil, asyncTurn: nil
+        )
+        let anchored = ConversationView(
+            conversation: normal.conversation, agentName: normal.agentName, agentTimezone: normal.agentTimezone,
+            messages: [target] + normal.messages, models: normal.models, goalTitle: nil, canArchive: false,
+            cursor: nil, asyncTurn: nil, notificationMessageOutsideWindow: true
+        )
+        // Isolate the response from the test host's own RootView subscription.
+        let owner = AgentIdentity(id: UUID().uuidString, name: original.identity.name, avatarUrl: nil)
+        let bootstrap = BootstrapResponse(generatedAt: original.generatedAt, identity: owner,
+                                          shell: original.shell, conversation: normal)
+        var responses = fixture.responses
+        responses[bootstrapPath] = try JSONEncoder().encode(bootstrap)
+        let conversationPath = "/api/mobile/v1/chats/\(conversationID)"
+        responses[conversationPath] = try JSONEncoder().encode(normal)
+        responses["\(conversationPath)?messageId=\(messageID)"] = try JSONEncoder().encode(anchored)
+        NativeReviewProtocol.install(responses)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [NativeReviewProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let server = try XCTUnwrap(URL(string: "https://native-review.test"))
+        let client = APIClient(configuration: .init(baseURL: server, token: "fixture-only"), session: session)
+        let suite = "assistant.notification-geometry.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(server.absoluteString, forKey: "assistant.server-url")
+        defaults.set(true, forKey: "assistant.push-prompted")
+        let model = AppModel(apiClient: client, defaults: defaults, storeConnectionToken: { _ in },
+                             registerNotificationHandlers: { _ in }, systemSurfaces: ConnectionRecordingSurfaces())
+        await model.refreshAll(reportFailure: false)
+        XCTAssertNotNil(model.bootstrap)
+        XCTAssertFalse(model.messages.contains { $0.id == messageID })
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previousKeyWindow = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
+        var measurement: TranscriptGeometryMeasurement?
+        let probe = ChatTranscriptRowGeometryProbe(messageID: messageID, report: { measurement = $0 })
+        window.rootViewController = UIHostingController(rootView: RootView()
+            .environment(model)
+            .environment(\.scenePhase, .inactive)
+            .environment(\.chatTranscriptRowGeometryProbe, probe)
+            .transaction { $0.animation = nil; $0.disablesAnimations = true })
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+
+        func settle(_ condition: () -> Bool) async throws -> Bool {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            var matchingFrames = 0
+            while ContinuousClock.now < deadline {
+                window.layoutIfNeeded()
+                matchingFrames = condition() ? matchingFrames + 1 : 0
+                if matchingFrames >= 3 { return true }
+                try await Task.sleep(for: .milliseconds(32))
+            }
+            return false
+        }
+        func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(descendants) }
+        var scrollView: UIScrollView?
+        let mounted = try await settle {
+            scrollView = descendants(window).compactMap { $0 as? UIScrollView }
+                .filter { !($0 is UITextView) && $0.contentSize.height > $0.bounds.height * 2 }
+                .max { $0.bounds.height < $1.bounds.height }
+            return scrollView != nil
+        }
+        XCTAssertTrue(mounted)
+        let transcript = try XCTUnwrap(scrollView)
+        let payload = [
+            "route": "chat", "agentId": owner.id, "conversationId": conversationID, "messageId": messageID
+        ]
+        let destination = try XCTUnwrap(AssistantNotificationDestination(userInfo: payload))
+        let notifications = NotificationManager.shared
+        guard notifications.pendingDestination == nil else {
+            XCTFail("The render fixture must start without a pending notification")
+            return
+        }
+        defer { notifications.consumePendingDestination(destination) }
+
+        for attempt in 1...2 {
+            if attempt == 2 {
+                let bottom = transcript.contentSize.height - transcript.bounds.height + transcript.adjustedContentInset.bottom
+                transcript.setContentOffset(CGPoint(x: transcript.contentOffset.x, y: bottom), animated: false)
+                let olderCardIsOffscreen = try await settle {
+                    guard let row = measurement?.frame(in: window) else { return false }
+                    return !row.intersects(transcript.convert(transcript.bounds, to: window))
+                }
+                XCTAssertTrue(olderCardIsOffscreen, "Move away from the card before repeating Open")
+            }
+            await notifications.handleResponse(actionIdentifier: UNNotificationDefaultActionIdentifier, userInfo: payload)
+            let revealed = try await settle {
+                guard notifications.pendingDestination == nil, model.notificationMessageFocus == nil,
+                      let row = measurement?.frame(in: window) else { return false }
+                let viewport = transcript.convert(transcript.bounds, to: window)
+                return row.midY > viewport.minY + 56 && row.midY < viewport.maxY - 96
+            }
+            XCTAssertTrue(revealed, "Open attempt \(attempt) must place the exact saved card inside the transcript viewport")
+            XCTAssertEqual(model.notificationMessageOutsideWindowID, messageID)
+        }
+        XCTAssertTrue(NativeReviewProtocol.externalRequests.isEmpty)
+        XCTAssertTrue(NativeReviewProtocol.mutations.isEmpty)
+    }
+#endif
 
     @MainActor
     func testFullHeightChatWithRecoveryAndJump() async throws {
@@ -4604,7 +4775,9 @@ private final class NativeReviewProtocol: URLProtocol {
             guard request.httpMethod == "GET" || request.httpMethod == nil else {
                 Self.writes.append(request.url?.path ?? "unknown"); return (405, Data(#"{"error":"screenshots are read-only"}"#.utf8))
             }
-            if let data = Self.responses[request.url!.path] { return (200, data) }
+            let url = request.url!
+            if let query = url.query, let data = Self.responses["\(url.path)?\(query)"] { return (200, data) }
+            if let data = Self.responses[url.path] { return (200, data) }
             return (404, Data(#"{"error":"No fixture for this read"}"#.utf8))
         }
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["content-type": "application/json"])!

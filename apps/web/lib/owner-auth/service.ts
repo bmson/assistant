@@ -91,6 +91,8 @@ export class OwnerPasskeyService {
       installationId: string;
       ownerName: string;
       now?: () => Date;
+      currentG2Activation?: () => string | null;
+      enrollG2Device?: (sessionEpoch: string | undefined, id: string) => void;
       webauthn?: WebAuthnFunctions;
     },
   ) {
@@ -137,11 +139,13 @@ export class OwnerPasskeyService {
 
   issueSession(generation: number): { token: string; claims: OwnerSessionClaims } {
     const iat = this.seconds();
+    const g2Activation = this.options.currentG2Activation?.();
     const claims: OwnerSessionClaims = {
       sid: randomBytes(12).toString('base64url'),
       gen: generation,
       iat,
       exp: iat + OWNER_SESSION_TTL_SECONDS,
+      ...(g2Activation ? { g2Activation } : {}),
     };
     return { token: signToken(this.options.secret, 'owner-session-v1', claims), claims };
   }
@@ -355,6 +359,7 @@ export class OwnerPasskeyService {
       }),
       409,
     );
+    this.options.enrollG2Device?.(session.g2Activation, id);
     return `asd1_${id}_${secret}`;
   }
 

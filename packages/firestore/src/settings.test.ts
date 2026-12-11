@@ -108,6 +108,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore settings reposi
     await expect(repository.getNotificationPrefs(ownerId)).resolves.toEqual({
       quietStartMin: 120,
       quietEndMin: 360,
+      sleepStartMin: null,
+      sleepEndMin: null,
+      windDownEnabled: false,
+      shortNightEnabled: false,
       ambientDailyCap: 4,
     });
     await expect(

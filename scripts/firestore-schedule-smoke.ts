@@ -81,25 +81,31 @@ export async function firestoreScheduleSmoke(store: InstallationStore) {
   const oneTimeLease = await tasks.claim(oneTimeTaskId, 0);
   assert.ok(oneTimeLease);
   const oneTimeMessage = reminderMessage(conversationId, oneTimeTaskId, 'one-time schedule smoke');
-  assert.equal(
-    await reminders.deliver({
-      agentId,
-      reminderId: oneTime.id,
-      occurrenceId: oneTimeOccurrence,
-      lease: oneTimeLease,
-      message: oneTimeMessage,
-    }),
-    true,
-  );
-  assert.equal(
-    await reminders.deliver({
-      agentId,
-      reminderId: oneTime.id,
-      occurrenceId: oneTimeOccurrence,
-      lease: oneTimeLease,
-      message: oneTimeMessage,
-    }),
-    false,
+  const delivery = {
+    agentId,
+    reminderId: oneTime.id,
+    occurrenceId: oneTimeOccurrence,
+    lease: oneTimeLease,
+    message: oneTimeMessage,
+  };
+  const messageId = await reminders.deliver(delivery);
+  assert.ok(messageId);
+  assert.equal(await reminders.deliver(delivery), null);
+
+  const [messages, receipts] = await Promise.all([
+    store.collection('messages').where('taskId', '==', oneTimeTaskId).get(),
+    store.collection('reminderDeliveries').where('scheduleId', '==', oneTime.id).get(),
+  ]);
+  assert.equal(messages.size, 1);
+  const [savedMessage] = messages.docs;
+  assert.ok(savedMessage);
+  assert.equal(savedMessage.ref.path, store.doc('messages', messageId).path);
+  assert.equal(savedMessage.get('id'), messageId);
+  assert.equal(savedMessage.get('conversationId'), conversationId);
+  assert.equal(savedMessage.get('text'), oneTimeMessage.text);
+  assert.deepEqual(
+    receipts.docs.map((doc) => [doc.get('messageId'), doc.get('taskId'), doc.get('occurrenceId')]),
+    [[messageId, oneTimeTaskId, oneTimeOccurrence]],
   );
   assert.equal((await reminders.cancel(agentId, oneTime.id, now)).cancelled, false);
 

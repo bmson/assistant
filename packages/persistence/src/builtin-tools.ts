@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { PulseBookingSourceFence } from './pulse.js';
 import type { SituationDecisionContext, SituationPackView } from './situations-schema.js';
 
 /** Stable, opaque revision for one exact persisted conversation message body. */
@@ -50,6 +51,7 @@ export interface OccasionToolSaveInput {
 
 /** A non-quarantined occasion joined to its person's current name. */
 export interface OccasionToolRow {
+  deceased?: boolean;
   id: string;
   contactId: string;
   contactName: string;
@@ -60,6 +62,7 @@ export interface OccasionToolRow {
   year: number | null;
   recurrence: string;
   leadDays: number;
+  shippingLeadDays?: number | null;
   notes: string;
   originTrust: string;
   quarantined: boolean;
@@ -211,7 +214,16 @@ export interface SituationToolRepository {
   sources(agentId: string): Promise<SituationPackSource[]>;
   decisions(agentId: string, query: string, packId?: string): Promise<SituationDecisionMatch[]>;
   /** Tool commands never carry owner confirmation. */
-  command(agentId: string, input: unknown): Promise<SituationCommandResult>;
+  command(
+    agentId: string,
+    input: unknown,
+    bookingSource?: PulseBookingSourceFence,
+  ): Promise<SituationCommandResult>;
+  commandBirthdayGiftPlan?(
+    agentId: string,
+    input: unknown,
+    taskId: string,
+  ): Promise<SituationCommandResult>;
 }
 
 /** Read-only situation choices used to ground owner chat before planning. */

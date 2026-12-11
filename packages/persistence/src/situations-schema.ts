@@ -233,7 +233,15 @@ export const PackCommandSchema = z.discriminatedUnion('action', [
     version: z.number().int().positive(),
     decisionId: itemId,
   }),
-  z.object({ action: z.literal('create'), title, creationKey: z.string().min(1).max(100) }),
+  z.object({
+    action: z.literal('create'),
+    title,
+    creationKey: z.string().min(1).max(100),
+    initialNotes: z
+      .array(z.object({ title, details: detail }))
+      .max(5)
+      .optional(),
+  }),
   z.object({
     action: z.literal('item'),
     packId: z.string().uuid(),
@@ -287,4 +295,22 @@ export function isSituationRequest(text: string): boolean {
       /\b(change|replace|move|switch|cancel|delay)\b/i.test(text)) ||
       /\brehearse (?:this|a|the|my|our)\b/i.test(text))
   );
+}
+
+/** Create planning notes only. Sources and dependencies are added through the existing item command. */
+export function initialSituationPackData(
+  notes: readonly { title: string; details: string }[] = [],
+): PackData {
+  return {
+    items: notes.map((note, index) => ({
+      ...note,
+      id: `initial-${index + 1}`,
+      lane: 'plan',
+      dependsOn: [],
+      source: null,
+      snapshot: null,
+      needsReview: false,
+    })),
+    decisions: [],
+  };
 }

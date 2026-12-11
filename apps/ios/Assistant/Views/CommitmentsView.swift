@@ -8,6 +8,7 @@ struct CommitmentsScreen: View {
     @State private var loadFailed = false
     @State private var pendingIDs: Set<String> = []
     @State private var correcting: Commitment?
+    @State private var linkingPerson: Commitment?
     @State private var showingGuide = false
     @State private var dismissingLoop: Commitment?
 
@@ -37,6 +38,28 @@ struct CommitmentsScreen: View {
                         description: "Decisions, questions and follow-ups appear here when the assistant is still holding one open.")
                 } else {
                     ForEach(rows) { row in loopCard(row) }
+                }
+                let history = model.cachedClosedCommitments
+                if !history.isEmpty {
+                    Text("Recently closed")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(history) { row in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(row.title).font(.headline)
+                            if row.rescheduled == true {
+                                if let date = appointmentTime(row) {
+                                    Text("Rescheduled · Originally \(date)")
+                                } else {
+                                    Text("Rescheduled")
+                                }
+                            } else {
+                                Text(row.status == "dismissed" ? "Dismissed" : "Resolved")
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .assistantCard(in: colorScheme)
+                    }
                 }
             }
             .padding(AssistantTheme.compactGutter)
@@ -78,7 +101,12 @@ struct CommitmentsScreen: View {
             Text("This removes “\(row.title)” from your open loops.")
         }
         .refreshable { await load() }
-        .task { if model.cachedCommitments == nil { await load() } }
+        .task { await load() }
+        .sheet(item: $linkingPerson) { row in
+            NavigationStack {
+                CommitmentPersonPicker(commitment: row, connectionVersion: model.activityConnectionVersion)
+            }
+        }
         .sheet(item: $correcting) { row in
             NavigationStack { CommitmentEditor(commitment: row, onSaved: {}) }
         }
@@ -167,6 +195,9 @@ struct CommitmentsScreen: View {
                 Menu {
                     Button("Later (1 day)", systemImage: "clock") { act(row, action: "snooze") }
                     Button("Correct", systemImage: "pencil") { correcting = row }
+                    Button(row.personContactId == nil ? "Link person" : "Change person", systemImage: "person.crop.circle") {
+                        linkingPerson = row
+                    }
                     Divider()
                     Button("Not relevant", systemImage: "xmark", role: .destructive) {
                         dismissingLoop = row
@@ -190,7 +221,14 @@ struct CommitmentsScreen: View {
         kind == "waiting_on" ? "Waiting on" : kind.sentenceCaseIdentifier
     }
 
+    private func appointmentTime(_ row: Commitment) -> String? {
+        row.dueAt?.assistantDate?.formatted(
+            .dateTime.month(.abbreviated).day().hour().minute().timeZone(.specificName(.short))
+        )
+    }
+
     private func dueLabel(_ row: Commitment) -> String? {
+        if row.appointment == true { return appointmentTime(row) }
         guard let date = row.dueAt?.assistantDate else { return nil }
         return "Due \(AssistantFormatters.mediumDate.string(from: date))"
     }
@@ -208,6 +246,105 @@ struct CommitmentsScreen: View {
     private func load() async {
         loadFailed = false
         loadFailed = await model.commitments() == nil
+    }
+}
+
+private struct CommitmentPersonPicker: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let commitment: Commitment
+    let connectionVersion: Int
+    @State private var loading = true
+    @State private var saving = false
+    @State private var saveUnconfirmed = false
+
+    private var people: [PersonSummary] {
+        model.people.filter { $0.trust != "owner" && UUID(uuidString: $0.id) != nil }
+    }
+
+    var body: some View {
+        List {
+            if model.activityConnectionVersion != connectionVersion {
+                Text("Open this commitment again to change its person.")
+            } else {
+                Section {
+                    Text(commitment.title).font(.headline)
+                    if saveUnconfirmed {
+                        Text("The link change couldn’t be confirmed. Reopen this commitment to check its current link.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Section("People") {
+                    if loading {
+                        ProgressView("Loading people")
+                    } else if !model.peopleLoaded {
+                        Text("People are unavailable.")
+                        Button("Try again") { Task { await load() } }
+                    } else if people.isEmpty {
+                        Text("There are no saved people to link.")
+                    }
+                    ForEach(loading ? [] : people) { person in
+                        Button {
+                            Task { await save(person.id) }
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(person.name)
+                                    let details = [person.relationship, person.location ?? ""]
+                                        .filter { !$0.isEmpty }.joined(separator: " · ")
+                                    if !details.isEmpty {
+                                        Text(details).font(.subheadline).foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                if person.id == commitment.personContactId {
+                                    Image(systemName: "checkmark").accessibilityLabel("Currently linked")
+                                }
+                            }
+                            .frame(minHeight: 44)
+                        }
+                    }
+                    if !loading, model.peoplePagination?.hasMore == true {
+                        Button("Load more people") { Task { await model.loadMorePeople() } }
+                            .disabled(model.peoplePageLoading)
+                    }
+                    if !loading, let error = model.peoplePageError {
+                        Text(error).font(.subheadline)
+                    }
+                }
+                if commitment.personContactId != nil {
+                    Button("Unlink person", role: .destructive) { Task { await save(nil) } }
+                }
+            }
+        }
+        .disabled(saving)
+        .navigationTitle("Link a person")
+        .assistantEditorChrome()
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        loading = true
+        await model.loadPeople()
+        loading = false
+    }
+
+    private func save(_ personId: String?) async {
+        guard !saving, model.activityConnectionVersion == connectionVersion else { return }
+        saving = true
+        defer { saving = false }
+        if personId == commitment.personContactId {
+            dismiss()
+            return
+        }
+        if await model.setCommitmentPerson(commitment, personId: personId) {
+            dismiss()
+        } else {
+            saveUnconfirmed = true
+        }
     }
 }
 

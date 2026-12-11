@@ -8,6 +8,8 @@ export interface RememberedApprovalRule {
 }
 
 export function approvalRule(toolName: string, payload: unknown): RememberedApprovalRule | null {
+  if (payload && typeof payload === 'object' && Object.hasOwn(payload, '_approvalHouseholdHandoff'))
+    return null;
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
   const args = payload as Record<string, unknown>;
   const rule = (templateKey: string, match: Record<string, unknown>, label: string) => ({
@@ -44,6 +46,7 @@ export function approvalRule(toolName: string, payload: unknown): RememberedAppr
     );
   }
   if (toolName === 'gmail.send') {
+    if (args.invitationRsvpMailbox !== undefined) return null;
     if (
       !Array.isArray(args.to) ||
       args.to.length === 0 ||

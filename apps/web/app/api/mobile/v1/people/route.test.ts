@@ -227,7 +227,7 @@ describe.skipIf(!localEmulator)('Firestore mobile People directory with PostgreS
       factCount: 1,
       birthday: expect.any(String),
       birthdayDaysUntil: expect.any(Number),
-      lastContact: expect.any(String),
+      lastContact: null,
     });
     expect(Object.keys(anna).sort()).toEqual(
       [

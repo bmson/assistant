@@ -9,6 +9,7 @@ struct RootView: View {
     // The launch screen belongs to the automatic connect at startup, not to a
     // connect the owner just triggered from the Connection form.
     @State private var hasPresentedConnection = false
+    @State private var attemptedInitialConnection = false
 
     static func isNativeCostsLink(_ url: URL) -> Bool {
         url.relativeString == "/costs" && url.baseURL == nil
@@ -108,6 +109,8 @@ struct RootView: View {
                                     PersonCardScreen(personId: id)
                                 case .peopleConnections:
                                     PeopleConnectionsScreen()
+                                case .phoneCalendars:
+                                    PhoneCalendarsView()
                                 case let .estimatedCostApproval(operationID):
                                     EstimatedCostReviewScreen(operationID: operationID)
                                 }
@@ -200,17 +203,17 @@ struct RootView: View {
             reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86),
             value: model.errorMessage
         )
-        .task {
-            model.scenePhaseDidChange(scenePhase)
-            if model.hasSavedConnection && model.bootstrap == nil { await model.connect() }
-        }
         .task(id: model.composerDraftScope?.session) {
             guard model.bootstrap != nil else { return }
             await model.prefetchSecondaryScreens()
         }
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase, initial: true) { oldPhase, phase in
             model.scenePhaseDidChange(phase)
-            if phase == .active, model.bootstrap != nil {
+            guard phase == .active else { return }
+            if model.hasSavedConnection, model.bootstrap == nil, !attemptedInitialConnection {
+                attemptedInitialConnection = true
+                Task { await model.connect() }
+            } else if oldPhase != phase, model.bootstrap != nil {
                 Task {
                     await NotificationManager.shared.refreshAuthorizationStatus()
                     await NotificationManager.shared.registerForRemoteNotificationsIfAuthorized()
@@ -246,6 +249,20 @@ struct RootView: View {
                 model.returnToChat()
             }
         }
+        .alert(model.showMailResolutionReceipt ? "Resolution recorded" : model.notificationDeliveryFeedback != nil ? "Delivery notice" : "Commitment", isPresented: Binding(
+            get: { model.showMailResolutionReceipt || model.commitmentNotificationFeedback != nil || model.notificationDeliveryFeedback != nil },
+            set: {
+                if !$0 {
+                    model.showMailResolutionReceipt = false
+                    model.commitmentNotificationFeedback = nil
+                    model.notificationDeliveryFeedback = nil
+                }
+            }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.showMailResolutionReceipt ? "The resolution for this notification was recorded." : model.notificationDeliveryFeedback ?? model.commitmentNotificationFeedback ?? "")
+        }
         .onReceive(NotificationManager.shared.$pendingDestination.compactMap { $0 }) { destination in
             Task {
                 await model.openNotificationDestination(destination)
@@ -272,6 +289,7 @@ struct RootView: View {
                     safeAreaTrailingInset: safeAreaTrailingInset
                 )
             case .chats: WorkspaceView(area: .chats)
+            case .today: TodayView().id(model.activityConnectionVersion)
             case .activity: ActivityView()
             case .goals: GoalsView()
             case .approvals: ApprovalsView()
