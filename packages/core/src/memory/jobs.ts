@@ -1,21 +1,44 @@
 import {
+  conversations,
   createPostgresAuditInvestigationRepository,
+  createPostgresExecutionContextRepository,
   createPostgresMessageRepository,
+  createPostgresScheduleRepository,
   createPostgresSelfRepairRepository,
+  createPostgresTaskRepository,
+  createPostgresWeeklySignalAudit,
   type Db,
+  readPostgresSavedBriefing,
   type ScheduleRow,
   schedules,
   type TaskRow,
 } from '@assistant/db';
 import type {
+  BriefingSchoolPickupReader,
   DocumentExtractionRepository,
   EmailThreadHeadReader,
   ExecutionPersistence,
+  HouseholdCalendarConsumerLink,
   ImportJobRepository,
+  NewsBriefingReader,
   ReminderEventDependency,
 } from '@assistant/persistence';
+import {
+  repairNoticeNeedsOwner,
+  SAVED_NEWS_SEARCH,
+  WEEKLY_COMMITMENT_AUDIT,
+  WEEKLY_SHIPMENT_AUDIT,
+  WEEKLY_SIGNAL_AUDIT,
+  WEEKLY_SIGNAL_COLLECTOR,
+  weeklyCollectorDefinition,
+} from '@assistant/persistence';
 import { and, eq, sql } from 'drizzle-orm';
-import { getOrCreateNotificationsConversation, persistMessage } from '../chat.js';
+import {
+  getOrCreateNotificationsConversation,
+  ownerNoticeObservationFence,
+  persistMessage,
+  postOwnerNoticeWithDecisionFence,
+} from '../chat.js';
 import { loadConfig } from '../config.js';
 import type { ModelRouter } from '../model-router/router.js';
 import { curiositySummary, runCuriosity } from '../proactive/curiosity.js';
@@ -27,23 +50,45 @@ import {
   sqlMailHealthCounts,
 } from '../proactive/pipeline-health.js';
 import { pulseSummary, runPulse } from '../proactive/pulse.js';
+import type { ThanksgivingPackSources } from '../proactive/thanksgiving-pack.js';
+import {
+  collectWeeklyShipments,
+  shipmentAuditObserver,
+} from '../proactive/weekly-shipment-audit.js';
+import {
+  runWeeklySignalAudit,
+  type WeeklyAuditEvidenceReader,
+} from '../proactive/weekly-signal-audit.js';
+import {
+  collectWeeklySignals,
+  type WeeklySignalRuntime,
+  weeklyPulseObserver,
+} from '../proactive/weekly-signal-collection.js';
 import { fetchScoreboard, leagueByKey, type ScoreboardGame } from '../sports/index.js';
 import { runAnomalyScan } from '../workflow/anomaly.js';
 import {
   type BriefingCalendarReader,
+  type BriefingHouseholdAgendaReader,
   briefingSummary,
   type CalendarEventReader,
   runBriefing,
 } from '../workflow/briefing.js';
 import { runDream } from '../workflow/dream.js';
 import { runAssistantHealthMonitor } from '../workflow/health-monitor.js';
+import type { HouseholdHandoffReader } from '../workflow/household-conflict.js';
 import { runSelfImprove } from '../workflow/improve.js';
+import type {
+  OutdoorCalendarReader,
+  OutdoorVenueDependencies,
+} from '../workflow/outdoor-event-weather.js';
 import { createGitHubRepairWorker } from '../workflow/repair-github.js';
 import { createHostedRepairWorker } from '../workflow/repair-hosted.js';
 import { createRepairPatchReviewer } from '../workflow/repair-review.js';
 import { runSelfMaintenance } from '../workflow/self-maintenance.js';
 import { type RepairRepositoryReader, runRepairCycle } from '../workflow/self-repair.js';
+import type { WakeBriefAuthorization } from '../workflow/wake-brief-authorization.js';
 import { runWatchSuggest } from '../workflow/watch-suggest.js';
+import { prepareEveningWeather, runWeatherImpactEvening } from '../workflow/weather-impact.js';
 import { refreshAmbientSnapshot } from './ambient.js';
 import { extractCommitments, maintainCommitments } from './commitments.js';
 import { runMemoryConsolidation } from './consolidation.js';
@@ -94,10 +139,15 @@ export function isExactCompletedSportsOccurrence(
  * and resume from its checkpoint — that's how imports survive interruption.
  */
 export type CodeJobName =
+  | typeof SAVED_NEWS_SEARCH
   | 'memory.extract'
   | 'email.extract'
   | 'reminder.notify'
   | 'briefing.compose'
+  | 'weather-impact.evening'
+  | 'renewal.digest'
+  | 'weekly-review.compose'
+  | 'reconnect.weekly'
   | 'memory.consolidate'
   | 'memory.sweep_loops'
   | 'memory.graph_sync'
@@ -107,6 +157,8 @@ export type CodeJobName =
   | 'voice.ingest'
   | 'anomaly.scan'
   | 'skill.reflect'
+  | typeof WEEKLY_SIGNAL_COLLECTOR.job
+  | typeof WEEKLY_SIGNAL_AUDIT.job
   | 'self.improve'
   | 'documents.extract'
   | 'documents.process'
@@ -120,10 +172,15 @@ export type CodeJobName =
   | 'graph.curiosity';
 
 const CODE_JOBS: ReadonlySet<string> = new Set([
+  SAVED_NEWS_SEARCH,
   'memory.extract',
   'email.extract',
   'reminder.notify',
   'briefing.compose',
+  'weather-impact.evening',
+  'renewal.digest',
+  'weekly-review.compose',
+  'reconnect.weekly',
   'memory.consolidate',
   'memory.sweep_loops',
   'memory.graph_sync',
@@ -134,6 +191,8 @@ const CODE_JOBS: ReadonlySet<string> = new Set([
   'anomaly.scan',
   'skill.reflect',
   'self.improve',
+  WEEKLY_SIGNAL_AUDIT.job,
+  WEEKLY_SIGNAL_COLLECTOR.job,
   'documents.extract',
   'documents.process',
   'ambient.refresh',
@@ -152,6 +211,10 @@ const CODE_JOBS: ReadonlySet<string> = new Set([
  * task rows, and a manually queued job completes without provider work.
  */
 export function isCodeJobEnabled(job: string): boolean {
+  if (job === 'weather-impact.evening') {
+    const config = loadConfig();
+    return config.PROACTIVE_WEATHER_IMPACT_ENABLED && config.GOOGLE_OUTDOOR_EVENT_FORECASTS_ENABLED;
+  }
   if (job === 'self.repair') return loadConfig().SELF_REPAIR_ENABLED;
   // Everything that reads or writes the knowledge graph rides the same switch —
   // curiosity included, since a graph that is turned off has no gaps to ask
@@ -170,11 +233,16 @@ export function isCodeJobEnabled(job: string): boolean {
  */
 const FIRESTORE_PORTABLE_CODE_JOBS: ReadonlySet<string> = new Set([
   'reminder.notify',
+  SAVED_NEWS_SEARCH,
   'memory.extract',
   'memory.sweep_loops',
   'memory.consolidate',
   'memory.graph_sync',
   'briefing.compose',
+  'weather-impact.evening',
+  'renewal.digest',
+  'weekly-review.compose',
+  'reconnect.weekly',
   'chat.segment',
   'ambient.refresh',
   'health.monitor',
@@ -189,6 +257,8 @@ const FIRESTORE_PORTABLE_CODE_JOBS: ReadonlySet<string> = new Set([
   'self.maintain',
   'self.repair',
   'self.improve',
+  WEEKLY_SIGNAL_AUDIT.job,
+  WEEKLY_SIGNAL_COLLECTOR.job,
   'memory.graph_date_backfill',
   'graph.curiosity',
   'documents.process',
@@ -242,9 +312,60 @@ function reminderMessageParts(taskId: string, reminderText: string): unknown[] {
   ];
 }
 
+type ScheduledWeatherDependencies = {
+  db: Db;
+  persistence?: ExecutionPersistence;
+  outdoorCalendarReader?: OutdoorCalendarReader;
+  outdoorVenue?: OutdoorVenueDependencies;
+};
+
+function scheduledWeatherSources(
+  deps: ScheduledWeatherDependencies,
+): Parameters<typeof prepareEveningWeather>[0] {
+  const notices = deps.persistence?.ownerNotices;
+  if (deps.persistence?.driver === 'firestore' && (!notices || !deps.persistence.schedules))
+    throw new Error('Weather impact owner notice storage is unavailable');
+  const noticeStore = notices ?? deps.db;
+  return {
+    executionContext:
+      deps.persistence?.executionContext ?? createPostgresExecutionContextRepository(deps.db),
+    schedules: deps.persistence?.schedules ?? createPostgresScheduleRepository(deps.db),
+    outdoorCalendarReader: deps.outdoorCalendarReader,
+    outdoorVenue: deps.outdoorVenue,
+    notices: {
+      observationFence: (agentId) => ownerNoticeObservationFence(noticeStore, agentId),
+      readBriefingPublication: (agentId, taskId) => {
+        if (!notices) return readPostgresSavedBriefing(deps.db, agentId, taskId);
+        if (!notices.readBriefingPublication)
+          throw new Error('Weather impact readback is unavailable');
+        return notices.readBriefingPublication(agentId, taskId);
+      },
+      postWithDecisionFence: (input) => postOwnerNoticeWithDecisionFence(noticeStore, input),
+    },
+  };
+}
+
+export async function runScheduledEveningWeather(
+  deps: ScheduledWeatherDependencies,
+  task: { id: string; agentId: string; trigger: unknown },
+  handOffDefault = false,
+): Promise<string> {
+  return runWeatherImpactEvening(scheduledWeatherSources(deps), task, handOffDefault);
+}
+
+export async function prepareLookAheadWeather(
+  deps: ScheduledWeatherDependencies,
+  task: { id: string; agentId: string; trigger: unknown },
+) {
+  if (!isCodeJobEnabled('weather-impact.evening')) return null;
+  const prepare = await prepareEveningWeather(scheduledWeatherSources(deps), task, 'look-ahead');
+  return typeof prepare === 'string' ? null : prepare;
+}
+
 export async function runCodeJob(
   deps: {
     db: Db;
+    builtInEveningLookAhead?: boolean;
     router: ModelRouter;
     workspace?: WorkspaceReader;
     documentProcessor?: DocumentProcessorConfig;
@@ -252,8 +373,22 @@ export async function runCodeJob(
      * Calendar read for the briefing, injected by the composition root when
      * the google module is installed (core holds no provider credentials).
      */
+    newsBriefingReader?: NewsBriefingReader;
     calendarReader?: BriefingCalendarReader;
+    thanksgivingPackSources?: ThanksgivingPackSources;
+    weeklyAuditEvidence?: WeeklyAuditEvidenceReader;
+    weeklyShipmentRuntime?: WeeklySignalRuntime;
+    weeklyCommitmentRuntime?: WeeklySignalRuntime;
+    weeklySignalRuntime?: WeeklySignalRuntime;
+    schoolPickupReader?: BriefingSchoolPickupReader;
+    outdoorCalendarReader?: OutdoorCalendarReader;
+    outdoorVenue?: OutdoorVenueDependencies;
+    householdCalendarLink?: HouseholdCalendarConsumerLink;
+    householdAgendaReader?: BriefingHouseholdAgendaReader;
+    householdTravelReviewReader?: import('../proactive/household-travel-review.js').HouseholdTravelReviewReader;
+    householdHandoffReader?: HouseholdHandoffReader;
     calendarEventReader?: CalendarEventReader;
+    observeCalendarDigest?: (ownerId: string, now: Date) => Promise<void>;
     emailThreadReader?: EmailThreadHeadReader;
     calendarCancellationEnabled?: boolean;
     /** Synthetic provider seam for event-completion reminders; production uses the built-in scores reader. */
@@ -264,12 +399,16 @@ export async function runCodeJob(
      * open the app to find it, which is exactly the silence this exists to fix.
      */
     notifyOwner?: ProactiveNotifier;
+    isWakeBriefAuthorized?: WakeBriefAuthorization;
     persistence?: ExecutionPersistence;
     documentExtractionRepository?: DocumentExtractionRepository;
     /** Firestore-backed import lifecycle selected by the Firestore agent composition. */
     importJobRepository?: ImportJobRepository;
     heartbeat?: () => Promise<void>;
     repairRepositoryReader?: RepairRepositoryReader;
+    weeklyReconnectJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
+    renewalDigestJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
+    weeklyReviewJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
     /**
      * Supplied by the composition root: returns a completion summary when the
      * module owning this job is not installed. A job queued before its module
@@ -290,7 +429,36 @@ export async function runCodeJob(
         ? { briefingOutcome: { kind: 'unavailable', reason: 'job_unavailable' } as const }
         : {}),
     };
+  async function saveDiagnostic(id: string, text: string) {
+    const repository = deps.persistence?.tasks ?? createPostgresTaskRepository(deps.db);
+    const saved = await repository.appendActivityDiagnostic({
+      agentId: task.agentId,
+      taskId: task.id,
+      diagnostic: { id, text },
+      ...(task.leaseToken ? { leaseToken: task.leaseToken } : {}),
+    });
+    if (!saved) throw new Error('Activity diagnostic task is unavailable');
+  }
+  async function saveOwnerNotice(channelMessageId: string, text: string): Promise<boolean> {
+    const conversationId = deps.persistence
+      ? await deps.persistence.notifications.getOrCreate(task.agentId)
+      : await getOrCreateNotificationsConversation(deps.db, task.agentId);
+    const messages = deps.persistence?.messages ?? createPostgresMessageRepository(deps.db);
+    const saved = await messages.append({
+      conversationId,
+      taskId: task.id,
+      role: 'assistant',
+      origin: 'assistant',
+      parts: [{ type: 'text', text }],
+      text,
+      channelMessageId,
+    });
+    return Boolean(saved);
+  }
+
   switch (job) {
+    case SAVED_NEWS_SEARCH:
+      return { done: true, summary: 'Saved news search unavailable.' };
     case 'reminder.notify': {
       const payload = (
         task.trigger as {
@@ -376,6 +544,20 @@ export async function runCodeJob(
       // one-time delivered stamp in one fenced write. Every reminder they fire
       // carries its schedule occurrence, so a missing one is refused rather
       // than delivered without the cancellation and duplicate fences.
+      const notifyCommittedReminder = async (conversationId: string, messageId: string) => {
+        const pinged = await pingOwner(deps.notifyOwner, {
+          taskId: task.id,
+          conversationId,
+          text: reminderText,
+          savedMessageTarget: {
+            kind: 'reminder',
+            agentId: task.agentId,
+            conversationId,
+            messageId,
+          },
+        });
+        return { done: true, summary: `reminder: delivered${pinged ? ' and pinged' : ''}` };
+      };
       const reminderDelivery = deps.persistence?.reminderDelivery;
       if (reminderDelivery) {
         const occurrenceId =
@@ -397,12 +579,7 @@ export async function runCodeJob(
             done: true,
             summary: 'reminder: not delivered (cancelled, already delivered, or lease lost)',
           };
-        const pinged = await pingOwner(deps.notifyOwner, {
-          taskId: task.id,
-          conversationId: outcome.conversationId,
-          text: reminderText,
-        });
-        return { done: true, summary: `reminder: delivered${pinged ? ' and pinged' : ''}` };
+        return notifyCommittedReminder(outcome.conversationId, outcome.messageId);
       }
 
       const managedSchedule = Boolean(scheduleId || scheduleName?.startsWith('reminder:'));
@@ -424,7 +601,7 @@ export async function runCodeJob(
         return { done: true, summary: 'reminder: cancelled before delivery' };
       }
 
-      const deliver = async (database: Db, schedule?: ScheduleRow): Promise<CodeJobOutcome> => {
+      const deliver = async (database: Db, schedule?: ScheduleRow) => {
         const template = (schedule?.taskTemplate ?? {}) as {
           reminderKind?: 'once' | 'recurring' | 'event_completion';
           reminderCancelledAt?: string;
@@ -435,24 +612,27 @@ export async function runCodeJob(
           template.reminderDeliveredAt ||
           (schedule && template.reminderKind !== 'once' && !schedule.enabled)
         ) {
-          return { done: true, summary: 'reminder: cancelled before delivery' };
+          return null;
         }
         const conversationId =
           task.conversationId ??
           (await getOrCreateNotificationsConversation(database, task.agentId));
-        await persistMessage(database, {
+        const [ownedChat] = await database
+          .select({ id: conversations.id })
+          .from(conversations)
+          .where(and(eq(conversations.id, conversationId), eq(conversations.agentId, task.agentId)))
+          .limit(1);
+        if (!ownedChat) return null;
+        const saved = await persistMessage(database, {
           conversationId,
           taskId: task.id,
+          ...(schedule ? { channelMessageId: `scheduled-reminder:${task.id}` } : {}),
           role: 'assistant',
           origin: 'assistant',
           parts: reminderMessageParts(task.id, reminderText),
           text: reminderText,
         });
-        const pinged = await pingOwner(deps.notifyOwner, {
-          taskId: task.id,
-          conversationId,
-          text: reminderText,
-        });
+        if (!saved) return null;
         if (schedule && template.reminderKind === 'event_completion') {
           await database
             .update(schedules)
@@ -472,25 +652,24 @@ export async function runCodeJob(
             })
             .where(eq(schedules.id, schedule.id));
         }
-        return {
-          done: true,
-          summary: `reminder: delivered${pinged ? ' and pinged' : ''}`,
-        };
+        return { conversationId: saved.conversationId, messageId: saved.id };
       };
 
-      if (!initialSchedule) return deliver(deps.db);
-      return deps.db.transaction(async (tx) => {
-        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${initialSchedule.id}))`);
-        const [lockedSchedule] = await tx
-          .select()
-          .from(schedules)
-          .where(eq(schedules.id, initialSchedule.id))
-          .limit(1);
-        if (!lockedSchedule) {
-          return { done: true, summary: 'reminder: cancelled before delivery' };
-        }
-        return deliver(tx as unknown as Db, lockedSchedule);
-      });
+      // The phone worker may read immediately on another connection.
+      const saved = !initialSchedule
+        ? await deliver(deps.db)
+        : await deps.db.transaction(async (tx) => {
+            await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${initialSchedule.id}))`);
+            const [lockedSchedule] = await tx
+              .select()
+              .from(schedules)
+              .where(eq(schedules.id, initialSchedule.id))
+              .limit(1);
+            return lockedSchedule ? deliver(tx as unknown as Db, lockedSchedule) : null;
+          });
+      if (!saved)
+        return { done: true, summary: 'reminder: not delivered (cancelled or already delivered)' };
+      return notifyCommittedReminder(saved.conversationId, saved.messageId);
     }
     case 'memory.extract': {
       await deps.heartbeat?.();
@@ -582,17 +761,90 @@ export async function runCodeJob(
         ),
       };
     }
-    case 'pulse.check': {
+    case WEEKLY_SIGNAL_COLLECTOR.job: {
       await deps.heartbeat?.();
+      const schedule = (task.trigger as { payload?: { schedule?: string } } | null)?.payload
+        ?.schedule;
+      const runtime =
+        schedule === weeklyCollectorDefinition('commitment').name
+          ? deps.weeklyCommitmentRuntime
+          : deps.weeklySignalRuntime;
+      const captured =
+        schedule === weeklyCollectorDefinition('shipment').name
+          ? deps.weeklyShipmentRuntime &&
+            (await collectWeeklyShipments(deps.weeklyShipmentRuntime, task))
+          : runtime && (await collectWeeklySignals(runtime, task));
       return {
         done: true,
-        summary: pulseSummary(await runPulse(deps, { taskId: task.id, agentId: task.agentId })),
+        summary: captured ? 'Weekly audit evidence captured' : 'Weekly audit collection skipped',
+      };
+    }
+    case 'pulse.check': {
+      await deps.heartbeat?.();
+      const observer = (runtime?: WeeklySignalRuntime) =>
+        runtime ? weeklyPulseObserver(runtime, task).catch(() => undefined) : undefined;
+      const [weeklyAuditObserver, weeklyCommitmentObserver] = await Promise.all([
+        observer(deps.weeklySignalRuntime),
+        observer(deps.weeklyCommitmentRuntime),
+      ]);
+      return {
+        done: true,
+        summary: pulseSummary(
+          await runPulse(
+            { ...deps, weeklyAuditObserver, weeklyCommitmentObserver },
+            {
+              taskId: task.id,
+              agentId: task.agentId,
+              now: (deps.weeklySignalRuntime ?? deps.weeklyCommitmentRuntime)?.now(),
+            },
+          ),
+        ),
         pulseCompleted: true,
       };
     }
+    case 'reconnect.weekly': {
+      await deps.heartbeat?.();
+      if (!deps.weeklyReconnectJob) throw new Error('Weekly reconnect job is unavailable');
+      return deps.weeklyReconnectJob(task);
+    }
+    case 'weather-impact.evening': {
+      if (!isCodeJobEnabled(job)) return { done: true, summary: 'Weather impact: disabled' };
+      await deps.heartbeat?.();
+      const summary = await runScheduledEveningWeather(deps, task, deps.builtInEveningLookAhead);
+      return { done: true, summary };
+    }
+    case 'renewal.digest': {
+      await deps.heartbeat?.();
+      return deps.renewalDigestJob
+        ? deps.renewalDigestJob(task)
+        : { done: true, summary: 'Renewal digest unavailable' };
+    }
+    case 'weekly-review.compose': {
+      await deps.heartbeat?.();
+      if (!deps.weeklyReviewJob) throw new Error('Weekly review job is unavailable');
+      return deps.weeklyReviewJob(task);
+    }
     case 'briefing.compose': {
       await deps.heartbeat?.();
-      const result = await runBriefing(deps, { taskId: task.id, agentId: task.agentId });
+      const shipmentAudit = deps.weeklyShipmentRuntime
+        ? await shipmentAuditObserver(deps.weeklyShipmentRuntime, task).catch(() => undefined)
+        : undefined;
+      const result = await runBriefing(deps, {
+        shipmentAudit,
+        ...(shipmentAudit ? { now: deps.weeklyShipmentRuntime?.now() } : {}),
+        taskId: task.id,
+        agentId: task.agentId,
+        trigger: task.trigger,
+        ...(deps.newsBriefingReader ? { readNews: () => deps.newsBriefingReader?.(task) } : {}),
+        weatherImpact: isCodeJobEnabled('weather-impact.evening'),
+      });
+      if (result.deferredUntil) {
+        return {
+          done: false,
+          summary: 'Waiting for the ordinary briefing time.',
+          runAfter: result.deferredUntil,
+        };
+      }
       return { done: true, summary: briefingSummary(result), briefingOutcome: result.outcome };
     }
     case 'memory.consolidate': {
@@ -697,6 +949,20 @@ export async function runCodeJob(
         summary: `skill reflection: ${r.skillsDrafted} skill(s) drafted from ${r.tasksReviewed} reviewed task(s)`,
       };
     }
+    case WEEKLY_SIGNAL_AUDIT.job: {
+      const store = deps.persistence?.weeklySignalAudit ?? createPostgresWeeklySignalAudit(deps.db);
+      await deps.heartbeat?.();
+      const schedule = (task.trigger as { payload?: { schedule?: string } } | null)?.payload
+        ?.schedule;
+      const runtime =
+        schedule === WEEKLY_SHIPMENT_AUDIT.name
+          ? deps.weeklyShipmentRuntime
+          : schedule === WEEKLY_COMMITMENT_AUDIT.name
+            ? deps.weeklyCommitmentRuntime
+            : deps.weeklySignalRuntime;
+      const filed = await runWeeklySignalAudit(store, task, deps.weeklyAuditEvidence, runtime);
+      return { done: true, summary: filed ? 'Weekly audit filed' : 'Weekly audit skipped' };
+    }
     case 'self.improve': {
       await deps.heartbeat?.();
       const r = await runSelfImprove(deps, {
@@ -771,18 +1037,21 @@ export async function runCodeJob(
       return {
         done: true,
         summary: r.computed
-          ? `ambient: refreshed (location${r.hasWeather ? ' + weather' : ', no weather'})`
+          ? `ambient: refreshed (${r.hasLocation ? 'location' : 'saved home'}${r.hasWeather ? ' + weather' : ', no weather'})`
           : 'ambient: no fresh location — snapshot cleared',
       };
     }
     case 'dream.run': {
       await deps.heartbeat?.();
-      const r = await runDream(deps, {
-        agentId: task.agentId,
-        taskId: task.id,
-        // Read at commit: every heartbeat renewal rotates the lease token.
-        lease: () => ({ taskId: task.id, leaseToken: task.leaseToken ?? '' }),
-      });
+      const r = await runDream(
+        { ...deps, saveDiagnostic },
+        {
+          agentId: task.agentId,
+          taskId: task.id,
+          // Read at commit: every heartbeat renewal rotates the lease token.
+          lease: () => ({ taskId: task.id, leaseToken: task.leaseToken ?? '' }),
+        },
+      );
       return {
         done: true,
         summary: `dream: ${r.footnotes} footnote(s), ${r.hypotheses} hypothesis(es), ${r.anticipations} anticipation(s)`,
@@ -850,23 +1119,12 @@ export async function runCodeJob(
           },
           heartbeat: deps.heartbeat,
           notify: async (issue, text) => {
-            const conversationId = deps.persistence
-              ? await deps.persistence.notifications.getOrCreate(task.agentId)
-              : await getOrCreateNotificationsConversation(deps.db, task.agentId);
-            const messages = deps.persistence?.messages ?? createPostgresMessageRepository(deps.db);
-            // Repair progress is a log, not a conversation: it lives in
-            // Notifications and on the Improvements page. It is deliberately
-            // not mirrored into the owner's chat or sent to their phone — a
-            // single failing fix once produced a message every few minutes.
-            await messages.append({
-              conversationId,
-              taskId: task.id,
-              role: 'assistant',
-              origin: 'assistant',
-              parts: [{ type: 'text', text }],
-              text,
-              channelMessageId: `self-repair:${issue.id}:${issue.status}:${issue.data.history.at(-1)?.at ?? issue.updatedAt.toISOString()}`,
-            });
+            const key = `self-repair:${issue.id}:${issue.status}:${issue.data.history.at(-1)?.at ?? issue.updatedAt.toISOString()}`;
+            if (!repairNoticeNeedsOwner(issue)) {
+              await saveDiagnostic(key, text);
+              return;
+            }
+            await saveOwnerNotice(key, text);
           },
         },
         task.agentId,
@@ -901,6 +1159,7 @@ export async function runCodeJob(
           heartbeat: deps.heartbeat,
           ...(health && deps.persistence ? { health, graphSync: deps.persistence.graphSync } : {}),
           canaries: deps.persistence?.proactiveCanaries,
+          googleCalendarConnection: persistence?.googleCalendarConnection,
           readTotals: persistence ? () => persistence.costs.totals() : undefined,
           ownerTimeZone: persistence
             ? async () => {
@@ -910,13 +1169,15 @@ export async function runCodeJob(
               }
             : undefined,
           notifyOwner: deps.notifyOwner,
+          saveDiagnostic,
+          saveOwnerNotice,
         },
         { agentId: task.agentId, taskId: task.id },
       );
       return {
         done: true,
         summary: r.notified
-          ? `health monitor: notified owner about ${r.signals.length} signal(s)`
+          ? `health monitor: recorded ${r.signals.length} signal(s)`
           : r.signals.length
             ? `health monitor: ${r.signals.length} active signal(s), already reported`
             : 'health monitor: no active signals',

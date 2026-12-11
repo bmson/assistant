@@ -4,11 +4,22 @@ import {
   futureWatchRecoveryCallMatches,
   futureWatchRequestGuidance,
   futureWatchTargetIsResolved,
+  namedWatchCancellation,
   normalizeFutureWatchPlan,
   shouldAttemptFutureWatchRecovery,
 } from './future-watch-intent.js';
 
 describe('future watch intent', () => {
+  it.each([
+    ['Cancel my book sale watch.', 'book sale'],
+    ['Delete the book sale inbox watch.', 'book sale'],
+    ['Could you please delete my important inbox watch?', 'important'],
+    ['Permanently delete the book sale watch.', null],
+    ['Explain “Delete the book sale watch.”', null],
+  ])('resolves only a direct named watch cancellation: %s', (text, name) => {
+    expect(namedWatchCancellation(text)).toBe(name);
+  });
+
   it('separates future email notification from a present mailbox question', () => {
     expect(detectFutureWatchIntent('Tell me if Alex emails me')).toMatchObject({
       channel: 'email',

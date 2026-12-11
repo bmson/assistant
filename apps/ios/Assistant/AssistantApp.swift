@@ -1,10 +1,51 @@
+import BackgroundTasks
+import OSLog
 import SwiftUI
 import UIKit
 
-/// UIApplicationDelegate only for the APNs token callbacks — everything else
-/// lives in the SwiftUI scene. Registration itself is triggered by
-/// NotificationManager once the owner has granted notification permission.
 final class AssistantAppDelegate: NSObject, UIApplicationDelegate {
+    private static let logger = Logger(subsystem: "com.baldvinsmarason.assistant", category: "CalendarRefresh")
+    static let calendarRefresh = PhoneCalendarBackgroundRefresh(
+        hasPendingRequest: {
+            await withCheckedContinuation { continuation in
+                BGTaskScheduler.shared.getPendingTaskRequests { requests in
+                    continuation.resume(returning: requests.contains {
+                        $0.identifier == PhoneCalendarBackgroundRefresh.identifier
+                    })
+                }
+            }
+        },
+        submit: { date in
+            let request = BGAppRefreshTaskRequest(identifier: PhoneCalendarBackgroundRefresh.identifier)
+            request.earliestBeginDate = date
+            do { try BGTaskScheduler.shared.submit(request) }
+            catch { logger.debug("Calendar refresh scheduling unavailable: \(error.localizedDescription, privacy: .public)") }
+        },
+        cancelPendingRequest: {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: PhoneCalendarBackgroundRefresh.identifier)
+        }
+    )
+
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        Self.calendarRefresh.register { identifier in
+            BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
+                MainActor.assumeIsolated {
+                    Self.calendarRefresh.handle(
+                        setExpirationHandler: { task.expirationHandler = $0 },
+                        complete: {
+                            task.expirationHandler = nil
+                            task.setTaskCompleted(success: $0)
+                        }
+                    )
+                }
+            }
+        }
+        return true
+    }
+
     func application(
         _ application: UIApplication,
         didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
@@ -26,12 +67,17 @@ final class AssistantAppDelegate: NSObject, UIApplicationDelegate {
 @main
 struct AssistantApp: App {
     @UIApplicationDelegateAdaptor(AssistantAppDelegate.self) private var appDelegate
-    @State private var model = AppModel()
+    @State private var model: AppModel
     // Dark by default: the owner expects the conversation stage day and
     // night, and a silently followed system appearance read as a bug.
     @AppStorage(AssistantAppearance.defaultsKey) private var appearance = AssistantAppearance.dark
 
     init() {
+        let model = AppModel(calendarBackgroundRefresh: AssistantAppDelegate.calendarRefresh)
+        _model = State(initialValue: model)
+        AssistantAppDelegate.calendarRefresh.run = { [weak model] in
+            await model?.runPhoneCalendarBackgroundRefresh() ?? false
+        }
         // Set the notification delegate and register categories before iOS can
         // deliver a launch response from a tapped notification.
         _ = NotificationManager.shared

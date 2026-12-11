@@ -1,27 +1,48 @@
 import type { Db, TaskRow } from '@assistant/db';
 import type {
   ApplicationConfirmationNoticeFence,
+  BriefingSchoolPickupReader,
   BudgetRetry,
   DocumentExtractionRepository,
   EmailThreadHeadReader,
   ExecutionPersistence,
   FinalChannelDeliveryReport,
   FinalChannelDeliveryResult,
+  HouseholdCalendarConsumerLink,
   ImportJobRepository,
+  NewsBriefingReader,
   NotificationDeliveryResult,
   OwnerNoticePurpose,
+  PulseCommitmentNotificationTarget,
+  PulseMailNotificationTarget,
   ReminderEventDependency,
+  SavedMessageNotificationTarget,
+  ShipmentNotificationTarget,
 } from '@assistant/persistence';
 import type { ZodType } from 'zod';
 import type { StagedJobPending } from '../../code-exec.js';
 import type { Trust } from '../../events.js';
 import type { DocumentProcessorConfig } from '../../memory/document-processor.js';
 import type { WorkspaceReader } from '../../memory/import.js';
-import type { ReminderSportsScoreboardReader } from '../../memory/jobs.js';
+import type { CodeJobOutcome, ReminderSportsScoreboardReader } from '../../memory/jobs.js';
 import type { ModelRouter } from '../../model-router/router.js';
-import type { BriefingCalendarReader, CalendarEventReader } from '../briefing.js';
+import type {
+  EveningCalendarReader,
+  EveningSchoolCalendarReader,
+  EveningSchoolWeekReader,
+} from '../../proactive/evening-calendar.js';
+import type { EveningDeliveryReader } from '../../proactive/evening-look-ahead.js';
+import type { ThanksgivingPackSources } from '../../proactive/thanksgiving-pack.js';
+import type {
+  BriefingCalendarReader,
+  BriefingHouseholdAgendaReader,
+  CalendarEventReader,
+} from '../briefing.js';
+import type { HouseholdHandoffReader } from '../household-conflict.js';
+import type { OutdoorCalendarReader, OutdoorVenueDependencies } from '../outdoor-event-weather.js';
 import type { OwnerIntent } from '../owner-intent.js';
 import type { RepairRepositoryReader } from '../self-repair.js';
+import type { WakeBriefAuthorization } from '../wake-brief-authorization.js';
 
 /** Structural port implemented by @assistant/tools' ToolDispatcher — keeps core free of a package cycle. */
 export interface DispatcherPort {
@@ -86,13 +107,27 @@ export interface DispatcherPort {
 }
 
 export interface ToolContextLike {
+  householdHandoff?: {
+    revision: string;
+    current: () => Promise<{ to: string; body: string } | null>;
+  };
+  invitationRsvp?: import('@assistant/persistence').InvitationRsvpSendBinding;
   taskId: string;
+  /** Current lease token for an executor-bound dispatch. */
+  taskLeaseToken?: string | null;
+  /** Server-derived creation key for one accepted, saved birthday proposal. */
+  acceptedBirthdayGiftPlan?: string;
   agentId: string;
   conversationId?: string;
+  /** Text from the persisted admission of a direct owner dashboard chat turn. */
+  directOwnerChatText?: string;
   trust: Trust;
   tainted: boolean;
   /** Typed provenance and directly authored scope for this task's latest owner turn. */
   ownerIntent?: OwnerIntent;
+  directOwnerMemorySource?: { id: string; text: string };
+  /** Current owner authorization for a single deterministic news read. */
+  savedNewsSearchRead?: import('@assistant/persistence').SavedNewsSearchRead;
   /** One executor-bound public research call for a source-grounded compound trip. */
   authorizedCompoundTripPublicRead?:
     | { taskId: string; toolName: 'web.search'; query: string }
@@ -132,6 +167,9 @@ export interface ToolContextLike {
 }
 
 export interface ExecutorDeps {
+  savedNewsSearch?: (
+    task: import('@assistant/persistence').TaskLease,
+  ) => Promise<import('../saved-news-search.js').SavedNewsSearchCoverage>;
   db: Db;
   /** Shared adapters for migrated executor operations; domain helpers still require Db. */
   persistence?: ExecutionPersistence;
@@ -143,6 +181,12 @@ export interface ExecutorDeps {
   importJobRepository?: ImportJobRepository;
   router: ModelRouter;
   estimatedCostInstallationId?: string;
+  /** Owner-selected read scope from the active installation configuration. */
+  personalReadSources?: {
+    holidayCalendarId?: string;
+    schoolCalendarIds?: readonly string[];
+    schoolSenders?: readonly string[];
+  };
   dispatcher: DispatcherPort;
   /** Workspace file store — required only for code jobs that read archives (imports). */
   workspace?: WorkspaceReader;
@@ -153,10 +197,36 @@ export interface ExecutorDeps {
    * from the google module's client. Absent without that module — the briefing
    * then has no calendar section.
    */
+  newsBriefingReader?: NewsBriefingReader;
+  isWakeBriefAuthorized?: WakeBriefAuthorization;
   calendarReader?: BriefingCalendarReader;
+  thanksgivingPackSources?: ThanksgivingPackSources;
+  weeklyShipmentRuntime?: import('../../proactive/weekly-signal-collection.js').WeeklySignalRuntime;
+  weeklyCommitmentRuntime?: import('../../proactive/weekly-signal-collection.js').WeeklySignalRuntime;
+  weeklySignalRuntime?: import('../../proactive/weekly-signal-collection.js').WeeklySignalRuntime;
+  weeklyAuditEvidence?: import('../../proactive/weekly-signal-audit.js').WeeklyAuditEvidenceReader;
+  schoolPickupReader?: BriefingSchoolPickupReader;
+  outdoorCalendarReader?: OutdoorCalendarReader;
+  outdoorVenue?: OutdoorVenueDependencies;
+  householdCalendarLink?: HouseholdCalendarConsumerLink;
+  weeklyCareReader?: import('./care-read.js').WeeklyCareReader;
+  householdAgendaReader?: BriefingHouseholdAgendaReader;
+  householdTravelReviewReader?: import('../../proactive/household-travel-review.js').HouseholdTravelReviewReader;
+  householdHandoffReader?: HouseholdHandoffReader;
   calendarEventReader?: CalendarEventReader;
+  observeCalendarDigest?: (ownerId: string, now: Date) => Promise<void>;
+  eveningCalendarReader?: EveningCalendarReader;
+  eveningSchoolCalendarReader?: EveningSchoolCalendarReader;
+  eveningSchoolWeekReader?: EveningSchoolWeekReader;
+  /** Replace the unedited built-in prompt through ordinary agent composition. */
+  builtInEveningLookAhead?: boolean;
+  /** Supplied when the deterministic evening delivery producer is composed. */
+  eveningDeliveryReader?: EveningDeliveryReader;
   emailThreadReader?: EmailThreadHeadReader;
   repairRepositoryReader?: RepairRepositoryReader;
+  renewalDigestJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
+  weeklyReconnectJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
+  weeklyReviewJob?: (task: TaskRow) => Promise<CodeJobOutcome>;
   /** True only when the active dispatcher exposes the bound cancellation tool. */
   calendarCancellationEnabled?: boolean;
   /** Synthetic provider seam for event-completion reminder tests. */
@@ -199,14 +269,19 @@ export interface ExecutorDeps {
    * pass `ambient`, which subjects the ping to quiet hours and the daily cap.
    *
    * `conversationId` names the thread that already holds this notice, so the
-   * dashboard leg can skip mirroring a second copy; the phone legs ignore it.
+   * dashboard leg can skip mirroring a second copy and push can open it.
    */
   notifyOwner?: (input: {
     deliveryKey?: string;
+    pulseMomentId?: string;
     purpose?: OwnerNoticePurpose;
     taskId?: string;
     conversationId: string | null;
     text: string;
+    pulseMailTarget?: PulseMailNotificationTarget;
+    pulseCommitmentTarget?: PulseCommitmentNotificationTarget;
+    savedMessageTarget?: SavedMessageNotificationTarget;
+    shipmentTarget?: ShipmentNotificationTarget;
     urgency?: 'ambient' | 'interrupt';
     applicationConfirmationNoticeFence?: ApplicationConfirmationNoticeFence;
   }) => Promise<NotificationDeliveryResult | void>;

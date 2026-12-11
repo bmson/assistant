@@ -1,0 +1,318 @@
+import { randomUUID } from 'node:crypto';
+import { loadConfig, resetConfigForTest } from '@assistant/config';
+import { runDueSchedules } from '@assistant/core';
+import {
+  agents,
+  createPostgresProfilePeopleReadRepository,
+  createPostgresRelationshipCadenceRepository,
+  createPostgresScheduleRepository,
+  type Db,
+  notificationOutbox,
+  notificationPrefs,
+  postgresContactFieldImport,
+  proactivePings,
+  schedules,
+  tasks,
+} from '@assistant/db';
+import {
+  createFirestoreRelationshipCadenceRepository,
+  decodeRecord,
+  FirestoreProfilePeopleCommandRepository,
+  FirestoreProfilePeopleReadRepository,
+  FirestoreScheduleRepository,
+} from '@assistant/firestore';
+import {
+  type ContactFieldImport,
+  type Records,
+  readWeeklyReconnectState,
+  WEEKLY_RECONNECT_SCHEDULE,
+  type WeeklyReconnectState,
+} from '@assistant/persistence';
+import { eq } from 'drizzle-orm';
+import { expect, it } from 'vitest';
+import {
+  cadenceFixtureMailbox,
+  createCadenceFixture,
+} from '../../../packages/tools/test-fixtures/c8-relationship-cadence.js';
+import { ensureWeeklyReconnectSchedule } from './awareness-schedule.js';
+import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+import { weeklyReconnectJob } from './weekly-reconnect-job.js';
+
+const zone = 'America/Los_Angeles';
+const due = new Date('2026-03-08T17:00:00.000Z');
+const later = new Date('2026-03-15T17:00:00.000Z');
+const previous = new Date('2026-03-01T18:00:00.000Z');
+const day = 86_400_000;
+
+for (const driver of ['postgres', 'firestore'] as const) {
+  it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+    `binds reconnect to a real Sunday occurrence and delivers silently once on ${driver}`,
+    async () => {
+      const isolated = driver === 'postgres' ? await createIsolatedTestDatabase() : undefined;
+      const fixture = await createCadenceFixture(
+        driver,
+        isolated && {
+          DATABASE_URL: isolated.databaseUrl,
+          TEST_DATABASE_URL: isolated.databaseUrl,
+          ASSISTANT_TEST_TARGET_TOKEN: isolated.token,
+        },
+      ).catch(async (error) => {
+        await isolated?.close();
+        throw error;
+      });
+      const { db, store, people, agentId } = fixture;
+      const forbiddenSql = new Proxy({} as Db, {
+        get() {
+          throw new Error('Unexpected SQL access');
+        },
+      });
+      const repository = store
+        ? createFirestoreRelationshipCadenceRepository(store, agentId, true)
+        : createPostgresRelationshipCadenceRepository(db as Db, agentId, true);
+      const scheduleRepository = store
+        ? new FirestoreScheduleRepository(store)
+        : createPostgresScheduleRepository(db as Db);
+      const setOwner = async (values: {
+        timezone?: string;
+        weeklyReconnect?: WeeklyReconnectState;
+      }) => {
+        if (db) await db.update(agents).set(values).where(eq(agents.id, agentId));
+        if (store) await store.doc('agents', agentId).update(values);
+      };
+      const read = async () =>
+        readWeeklyReconnectState(
+          store
+            ? (await store.doc('agents', agentId).get()).get('weeklyReconnect')
+            : (
+                await db
+                  ?.select({ state: agents.weeklyReconnect })
+                  .from(agents)
+                  .where(eq(agents.id, agentId))
+              )?.[0]?.state,
+        );
+      try {
+        resetConfigForTest();
+        const config = loadConfig({
+          PERSISTENCE_DRIVER: driver,
+          FIRESTORE_AGENT_ID: agentId,
+          ASSISTANT_MODULES: 'google',
+          EMAIL_INGEST_MODE: 'direct',
+        });
+        await setOwner({ timezone: zone });
+        const prefs = { agentId, quietStartMin: 9 * 60, quietEndMin: 11 * 60, ambientDailyCap: 1 };
+        if (store) {
+          await store.doc('notificationPrefs', agentId).set(prefs);
+          await ensureWeeklyReconnectSchedule(store, agentId, new Date(+previous - 1));
+        }
+        if (db) {
+          await db.insert(notificationPrefs).values(prefs);
+          await db.update(schedules).set({ enabled: false });
+          await db
+            .update(schedules)
+            .set({ enabled: true, nextRunAt: previous })
+            .where(eq(schedules.name, WEEKLY_RECONNECT_SCHEDULE.name));
+        }
+
+        const [never, first, second, third, unknown] = people;
+        if (!never || !first || !second || !third || !unknown)
+          throw new Error('Missing fictional people');
+        const sources = new Map<string, string>();
+        for (const [index, person] of people.entries()) {
+          const saved = await repository.savePreference(
+            person.id,
+            {
+              mailbox: cadenceFixtureMailbox,
+              sender: person.emails[0] as string,
+              closenessTier: 'close',
+              reconnectEveryDays: 30,
+            },
+            null,
+          );
+          expect(saved).toBe(true);
+          if (person !== unknown)
+            sources.set(
+              person.id,
+              await fixture.admitMail(person, new Date(+due - (70 - index) * day)),
+            );
+        }
+        await fixture.admitMail(unknown, new Date(+due - 75 * day), { ingestMode: 'forwarded' });
+
+        async function taskFor(now: Date) {
+          const fired = await runDueSchedules(scheduleRepository, zone, { now });
+          expect(fired.map((run) => run.schedule)).toEqual([WEEKLY_RECONNECT_SCHEDULE.name]);
+          const id = fired[0]?.taskId as string;
+          const task = store
+            ? decodeRecord<Records['tasks']>((await store.doc('tasks', id).get()).data())
+            : (await db?.select().from(tasks).where(eq(tasks.id, id)))?.[0];
+          if (!task) throw new Error('Missing scheduled task');
+          const schedule = await scheduleRepository.getByName(
+            agentId,
+            WEEKLY_RECONNECT_SCHEDULE.name,
+          );
+          expect(task.externalEventId).toBe(`schedule:${schedule?.id}:${now.toISOString()}`);
+          return task;
+        }
+        const run = (task: Records['tasks'], now: Date) =>
+          weeklyReconnectJob(
+            { config, db: db ?? forbiddenSql, firestoreStore: store ?? undefined },
+            task,
+            now,
+          );
+        const beforeConsent = await taskFor(previous);
+        expect(await run(beforeConsent, previous)).toMatchObject({
+          summary: 'Weekly reconnect skipped',
+        });
+        expect((await read()).batch).toBeNull();
+
+        await setOwner({
+          weeklyReconnect: {
+            enabledSince: new Date(+previous + 1).toISOString(),
+            consentVersion: 1,
+            never: [never.id],
+            batch: null,
+          },
+        });
+        expect(await run(beforeConsent, new Date(+previous + 60_000))).toMatchObject({
+          summary: 'Weekly reconnect skipped',
+        });
+        const task = await taskFor(due);
+        expect(await run({ ...task, externalEventId: 'wrong' }, due)).toMatchObject({
+          summary: 'Weekly reconnect skipped',
+        });
+        expect(await Promise.all([run(task, due), run(task, due)])).toEqual([
+          { done: true, summary: 'Weekly reconnect saved' },
+          { done: true, summary: 'Weekly reconnect saved' },
+        ]);
+        const state = await read();
+        expect(state.batch).toMatchObject({
+          week: '2026-03-08',
+          asOf: due.toISOString(),
+          occurrenceId: task.externalEventId,
+          coverage: {
+            email: 'observed_only',
+            calendar: 'outside_permission',
+            message: 'outside_permission',
+          },
+          suggestions: [
+            {
+              personId: first.id,
+              elapsedDays: 69,
+              sourceRef: sources.get(first.id),
+              reconnectEveryDays: 30,
+              status: 'pending',
+            },
+            { personId: second.id, status: 'pending' },
+            { personId: third.id, status: 'pending' },
+          ],
+        });
+        await fixture.admitMail(first, new Date(+due + 1));
+        expect(await run(task, new Date(+due + 5))).toMatchObject({
+          summary: 'Weekly reconnect saved',
+        });
+        expect(await read()).toEqual(state);
+        expect(await run(task, later)).toMatchObject({ summary: 'Weekly reconnect skipped' });
+        const snoozeAt = new Date(+later - 23 * 60 * 60 * 1000);
+        expect(
+          await repository.updateWeekly(
+            {
+              kind: 'decision',
+              week: '2026-03-08',
+              personId: second.id,
+              decision: 'snoozed',
+              version: 0,
+            },
+            snoozeAt,
+          ),
+        ).toMatchObject({ ok: true });
+        expect(
+          await repository.updateWeekly(
+            {
+              kind: 'decision',
+              week: '2026-03-08',
+              personId: third.id,
+              decision: 'never',
+              version: 0,
+            },
+            snoozeAt,
+          ),
+        ).toMatchObject({ ok: true });
+        const selected = store
+          ? await new FirestoreProfilePeopleReadRepository(store, agentId).getContact(unknown.id)
+          : await createPostgresProfilePeopleReadRepository(db as Db, agentId).getContact(
+              unknown.id,
+            );
+        if (!selected) throw new Error('Missing fictional selected person');
+        const importNumber: ContactFieldImport = {
+          kind: 'phone',
+          contactId: unknown.id,
+          operationId: randomUUID(),
+          selection: { value: '+12025550110', expectedContactRevision: selected.identityRevision },
+        };
+        const imported = store
+          ? await new FirestoreProfilePeopleCommandRepository(store, agentId).importContactField(
+              importNumber,
+            )
+          : await postgresContactFieldImport(db as Db, agentId, importNumber);
+        expect(imported.outcome).toBe('saved');
+        const view = (await repository.getPersonSettings(unknown.id, later))?.textReceipt;
+        const phone = view?.report?.numbers[0];
+        if (!view || !phone) throw new Error('Missing text exchange review');
+        expect(
+          await repository.decideTextReceipt(
+            unknown.id,
+            {
+              action: 'report',
+              binding: phone.binding,
+              localTime: '2026-01-23T12:00',
+              timeZone: zone,
+              revision: view.revision,
+            },
+            later,
+          ),
+        ).toBe(view.revision + 1);
+        await fixture.admitMail(third, new Date(+later - 40 * day));
+        const nextTask = await taskFor(later);
+        expect(await run(nextTask, later)).toMatchObject({ summary: 'Weekly reconnect saved' });
+        expect((await read()).batch?.suggestions).toMatchObject([
+          {
+            personId: unknown.id,
+            sourceKind: 'message',
+            ownerReported: true,
+            occurredAt: '2026-01-23T20:00:00.000Z',
+          },
+        ]);
+        expect((await read()).never).toEqual([never.id, third.id]);
+        expect(
+          await repository.updateWeekly(
+            { kind: 'consent', enabled: false, version: 1 },
+            new Date(+later + day),
+          ),
+        ).toMatchObject({ ok: true });
+        const afterWithdrawal = await read();
+        const nextWeek = new Date(+later + 7 * day);
+        expect(await run(await taskFor(nextWeek), nextWeek)).toMatchObject({
+          summary: 'Weekly reconnect skipped',
+        });
+        expect(await read()).toEqual(afterWithdrawal);
+
+        if (store) {
+          expect((await store.collection('proactivePings').get()).empty).toBe(true);
+          expect((await store.collection('notificationOutbox').get()).empty).toBe(true);
+          expect((await store.collection('messages').get()).empty).toBe(true);
+        }
+        if (db) {
+          expect(await db.select().from(proactivePings)).toEqual([]);
+          expect(await db.select().from(notificationOutbox)).toEqual([]);
+        }
+      } finally {
+        resetConfigForTest();
+        try {
+          await fixture.dispose();
+        } finally {
+          await isolated?.close();
+        }
+      }
+    },
+    120_000,
+  );
+}

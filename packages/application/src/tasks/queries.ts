@@ -6,18 +6,23 @@ import {
 } from '@assistant/core/workflow/request-checklist-schema';
 import {
   approvals,
+  assertPostgresInstallationOwner,
   type Db,
   files,
   messages,
   modelCalls,
   notChatAdmissionCancellationSql,
   ownerActivityVisibilitySql,
+  postgresBriefingCostPublications,
+  postgresPlanReviewDismissals,
+  postgresSavedPulseDeliveryClaims,
   tasks,
   toolCalls,
 } from '@assistant/db';
 import type {
   ActivityTaskRecord,
   TaskActivityDetailRepository,
+  TaskActivityDiagnostic,
   TaskActivityRepository,
 } from '@assistant/persistence';
 import {
@@ -25,8 +30,11 @@ import {
   decodeTaskTimelineCursor,
   encodeTaskTimelineCursor,
   estimatedCostOperationLocator,
+  isEmailApprovalTool,
   needsYouTaskStatuses,
+  projectEmailApproval,
   type TaskTimelineKind,
+  taskActivityDiagnostics,
   timelineTime,
 } from '@assistant/persistence';
 import { and, asc, count, desc, eq, inArray, isNotNull, isNull, lt, sql } from 'drizzle-orm';
@@ -58,6 +66,7 @@ export interface ActivityItem {
   hasPendingApproval: boolean;
   hasActiveAutonomy: boolean;
   stuckWaiting: boolean;
+  diagnostics?: TaskActivityDiagnostic[];
   estimatedCostOperationId?: string | null;
 }
 
@@ -73,12 +82,18 @@ export type ActivityStatus = Pick<
   | 'hasPendingApproval'
   | 'hasActiveAutonomy'
   | 'stuckWaiting'
+  | 'diagnostics'
   | 'estimatedCostOperationId'
 >;
 
 export interface ActivityList {
   items: ActivityItem[];
   archivedCount: number;
+}
+
+function activityDiagnosticProjection(state: unknown): { diagnostics?: TaskActivityDiagnostic[] } {
+  const diagnostics = taskActivityDiagnostics(state);
+  return diagnostics.length ? { diagnostics } : {};
 }
 
 function activityItem(
@@ -89,6 +104,7 @@ function activityItem(
   const hasPendingApproval = pendingApprovalTaskIds.has(task.id);
   return {
     ...task,
+    ...activityDiagnosticProjection(state),
     estimatedCostOperationId: estimatedCostOperationLocator(task.status, state),
     progress: activityProgress(task.status, task.progress),
     hasPendingApproval,
@@ -110,6 +126,7 @@ function activityStatus(task: ActivityTaskRecord, hasPendingApproval: boolean): 
     hasPendingApproval: item.hasPendingApproval,
     hasActiveAutonomy: item.hasActiveAutonomy,
     stuckWaiting: item.stuckWaiting,
+    ...(item.diagnostics ? { diagnostics: item.diagnostics } : {}),
     estimatedCostOperationId: item.estimatedCostOperationId,
   };
 }
@@ -271,6 +288,7 @@ export interface TaskSnapshot {
   nextAction: string;
   progress: string;
   progressPercent: number | null;
+  diagnostics?: TaskActivityDiagnostic[];
   plan: RecordedValue | null;
   checklist?: {
     items: RequestChecklist['items'];
@@ -396,6 +414,12 @@ function completedSuccessfully(status: string, result: unknown): boolean {
   );
 }
 
+function activityToolArgs(toolName: string, args: unknown): unknown {
+  if (!isEmailApprovalTool(toolName) || args == null) return args;
+  const { to, subject, body, attachmentNames } = projectEmailApproval('', args);
+  return { to, subject, body, attachments: attachmentNames };
+}
+
 export interface TaskToolCall {
   id: string;
   createdAt: Date;
@@ -506,6 +530,7 @@ export async function getTaskDetail(
       progress: tasks.progress,
       progressPercent: tasks.progressPercent,
       plan: tasks.plan,
+      diagnosticState: sql<unknown>`jsonb_build_object('activityDiagnostics', ${tasks.state}->'activityDiagnostics')`,
       checklist: sql<unknown>`${tasks.state}->'requestChecklist'`,
       archivedAt: tasks.archivedAt,
       autonomyGrant: tasks.autonomyGrant,
@@ -635,12 +660,13 @@ export async function getTaskDetail(
   const decisionOf = (value: unknown) =>
     (value ?? {}) as { riskTier?: unknown; policyId?: unknown };
 
-  const { autonomyGrant, plan, checklist, ...rest } = task;
+  const { autonomyGrant, plan, checklist, diagnosticState, ...rest } = task;
   const parsedChecklist = RequestChecklistSchema.safeParse(checklist);
   const snapshot: TaskSnapshot = {
     ...rest,
     agentId: agent.id,
     progress: activityProgress(task.status, task.progress),
+    ...activityDiagnosticProjection(diagnosticState),
     plan: record(plan, MAX_RECORDED_CHARS),
     ...(parsedChecklist.success ? { checklist: checklistSnapshot(parsedChecklist.data) } : {}),
   };
@@ -667,7 +693,7 @@ export async function getTaskDetail(
           status: row.status,
           riskTier: typeof decision.riskTier === 'string' ? decision.riskTier : null,
           policyId: typeof decision.policyId === 'string' ? decision.policyId : null,
-          args: record(row.args, MAX_RECORDED_CHARS),
+          args: record(activityToolArgs(row.toolName, row.args), MAX_RECORDED_CHARS),
           result: record(row.result, MAX_RECORDED_CHARS),
           error: record(row.error, MAX_RECORDED_CHARS),
         };
@@ -734,6 +760,7 @@ export async function getTaskDetailWithRepository(
     ...task,
     agentId,
     progress: activityProgress(task.status, task.progress),
+    ...activityDiagnosticProjection(state),
     plan: record(plan, MAX_RECORDED_CHARS),
     ...(parsedChecklist.success ? { checklist: checklistSnapshot(parsedChecklist.data) } : {}),
   };
@@ -757,7 +784,7 @@ export async function getTaskDetailWithRepository(
           status: row.status,
           riskTier: typeof decision.riskTier === 'string' ? decision.riskTier : null,
           policyId: typeof decision.policyId === 'string' ? decision.policyId : null,
-          args: record(row.args, MAX_RECORDED_CHARS),
+          args: record(activityToolArgs(row.toolName, row.args), MAX_RECORDED_CHARS),
           result: record(row.result, MAX_RECORDED_CHARS),
           error: record(row.error, MAX_RECORDED_CHARS),
         };
@@ -839,5 +866,17 @@ function timelinePage(
     hasMoreTimeline,
     nextTimelineCursor: hasMoreTimeline && oldest ? encodeTaskTimelineCursor(oldest) : null,
     onPage: (kind: TaskTimelineKind, id: string) => ids.has(`${kind}:${id}`),
+  };
+}
+
+export async function getPostgresPlanReviewDismissalReader(db: Db) {
+  return { id: await assertPostgresInstallationOwner(db), read: postgresPlanReviewDismissals(db) };
+}
+
+export async function getPostgresProactivePublicationReaders(db: Db) {
+  return {
+    id: await assertPostgresInstallationOwner(db),
+    claims: postgresSavedPulseDeliveryClaims(db),
+    briefings: postgresBriefingCostPublications(db),
   };
 }

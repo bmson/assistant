@@ -9,6 +9,15 @@ it('keeps portable record types compatible with all PostgreSQL tables', () => {
       : never;
   }[keyof typeof schema];
   expectTypeOf<keyof Records>().toEqualTypeOf<SchemaTables>();
+  expectTypeOf<Records['derivedHealth']>().toEqualTypeOf<
+    typeof schema.derivedHealth.$inferSelect
+  >();
+  expectTypeOf<Records['newsFeedback']>().toEqualTypeOf<typeof schema.newsFeedback.$inferSelect>();
+  expectTypeOf<Records['newsProfiles']>().toEqualTypeOf<typeof schema.newsProfiles.$inferSelect>();
+  expectTypeOf<Records['householdCalendarConsents']>().toEqualTypeOf<
+    typeof schema.householdCalendarConsents.$inferSelect
+  >();
+  expectTypeOf<Records['signals']>().toEqualTypeOf<typeof schema.signals.$inferSelect>();
   expectTypeOf<Records['estimatedCostRequests']>().toEqualTypeOf<
     typeof schema.estimatedCostRequests.$inferSelect
   >();
@@ -56,7 +65,13 @@ it('keeps portable record types compatible with all PostgreSQL tables', () => {
   expectTypeOf<Records['generatedCardRevisions']>().toEqualTypeOf<
     typeof schema.generatedCardRevisions.$inferSelect
   >();
-  expectTypeOf<Records['commitments']>().toEqualTypeOf<typeof schema.commitments.$inferSelect>();
+  // PostgreSQL always returns the nullable receipt column. Legacy Firestore rows may omit it.
+  expectTypeOf<Required<Records['commitments']>>().toEqualTypeOf<
+    typeof schema.commitments.$inferSelect
+  >();
+  expectTypeOf<Records['commitmentSnoozeReceipts']>().toEqualTypeOf<
+    typeof schema.commitmentSnoozeReceipts.$inferSelect
+  >();
   expectTypeOf<Records['conversationSegments']>().toEqualTypeOf<
     typeof schema.conversationSegments.$inferSelect
   >();
@@ -120,8 +135,24 @@ it('keeps portable record types compatible with all PostgreSQL tables', () => {
   expectTypeOf<Records['ownerCard']>().toEqualTypeOf<typeof schema.ownerCard.$inferSelect>();
   type PortableContact = Records['contacts'];
   type SqlContact = typeof schema.contacts.$inferSelect;
-  expectTypeOf<Omit<PortableContact, 'identityAuthority'>>().toEqualTypeOf<
-    Omit<SqlContact, 'identityAuthority'>
+  expectTypeOf<
+    Omit<
+      PortableContact,
+      | 'identityAuthority'
+      | 'relationshipCadence'
+      | 'relationshipEncounter'
+      | 'relationshipTextReceipt'
+      | 'phoneImportReceipts'
+    >
+  >().toEqualTypeOf<
+    Omit<
+      SqlContact,
+      | 'identityAuthority'
+      | 'relationshipCadence'
+      | 'relationshipEncounter'
+      | 'relationshipTextReceipt'
+      | 'phoneImportReceipts'
+    >
   >();
   // Legacy Firestore/import rows may omit protected unknown authority; SQL materializes null.
   expectTypeOf<PortableContact['identityAuthority']>().toEqualTypeOf<
@@ -132,6 +163,15 @@ it('keeps portable record types compatible with all PostgreSQL tables', () => {
   >();
   expectTypeOf<Required<Pick<PortableContact, 'identityAuthority'>>>().toEqualTypeOf<
     Pick<SqlContact, 'identityAuthority'>
+  >();
+  expectTypeOf<PortableContact['relationshipCadence']>().toEqualTypeOf<
+    SqlContact['relationshipCadence'] | undefined
+  >();
+  expectTypeOf<PortableContact['relationshipEncounter']>().toEqualTypeOf<
+    SqlContact['relationshipEncounter'] | undefined
+  >();
+  expectTypeOf<PortableContact['relationshipTextReceipt']>().toEqualTypeOf<
+    SqlContact['relationshipTextReceipt'] | undefined
   >();
   expectTypeOf<SqlContact>().toExtend<PortableContact>();
   expectTypeOf<Records['knowledgeGraphEntities']>().toEqualTypeOf<
@@ -152,7 +192,9 @@ it('keeps portable record types compatible with all PostgreSQL tables', () => {
   expectTypeOf<Records['knowledgeGraphAssertionEvidence']>().toEqualTypeOf<
     typeof schema.knowledgeGraphAssertionEvidence.$inferSelect
   >();
-  expectTypeOf<Records['occasions']>().toEqualTypeOf<typeof schema.occasions.$inferSelect>();
+  expectTypeOf<Required<Records['occasions']>>().toEqualTypeOf<
+    typeof schema.occasions.$inferSelect
+  >();
   expectTypeOf<Records['importSources']>().toEqualTypeOf<
     typeof schema.importSources.$inferSelect
   >();
@@ -195,14 +237,22 @@ it('keeps portable record types compatible with all PostgreSQL tables', () => {
   expectTypeOf<Records['schedules']>().toEqualTypeOf<typeof schema.schedules.$inferSelect>();
   expectTypeOf<Records['watches']>().toEqualTypeOf<typeof schema.watches.$inferSelect>();
   expectTypeOf<Records['watchFires']>().toEqualTypeOf<typeof schema.watchFires.$inferSelect>();
-  expectTypeOf<Records['notificationPrefs']>().toEqualTypeOf<
+  // Legacy Firestore settings omit the Pulse kind preference.
+  expectTypeOf<Required<Records['notificationPrefs']>>().toEqualTypeOf<
     typeof schema.notificationPrefs.$inferSelect
   >();
-  expectTypeOf<Records['proactivePings']>().toEqualTypeOf<
+  expectTypeOf<Records['weeklySignalEvidence']>().toEqualTypeOf<
+    typeof schema.weeklySignalEvidence.$inferSelect
+  >();
+  // Legacy Firestore receipts omit the association, while PostgreSQL materializes NULL.
+  expectTypeOf<Required<Records['proactivePings']>>().toEqualTypeOf<
     typeof schema.proactivePings.$inferSelect
   >();
   expectTypeOf<Records['proactiveMoments']>().toEqualTypeOf<
     typeof schema.proactiveMoments.$inferSelect
+  >();
+  expectTypeOf<Records['calendarChangeDigests']>().toEqualTypeOf<
+    typeof schema.calendarChangeDigests.$inferSelect
   >();
   expectTypeOf<Records['calendarEventSnapshots']>().toEqualTypeOf<
     typeof schema.calendarEventSnapshots.$inferSelect
@@ -232,6 +282,12 @@ it('keeps portable record types compatible with all PostgreSQL tables', () => {
   >();
   expectTypeOf<Records['recallMetrics']>().toEqualTypeOf<
     typeof schema.recallMetrics.$inferSelect
+  >();
+  expectTypeOf<Records['pulseCardRatings']>().toEqualTypeOf<
+    typeof schema.pulseCardRatings.$inferSelect
+  >();
+  expectTypeOf<Records['pulseMailFeedback']>().toEqualTypeOf<
+    typeof schema.pulseMailFeedback.$inferSelect
   >();
   expectTypeOf<Records['recallFeedback']>().toEqualTypeOf<
     typeof schema.recallFeedback.$inferSelect

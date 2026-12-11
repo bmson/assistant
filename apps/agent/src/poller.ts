@@ -1,6 +1,7 @@
 import { findDueTasks } from '@assistant/core';
 import { type AgentDeps, agentServices, firestoreMaintenanceReady } from './deps.js';
 import { runFirestoreSweep } from './firestore-sweep.js';
+import { configuredLeaveTripWake } from './leave-trip-wake.js';
 import { runPostgresSweep } from './postgres-sweep.js';
 import { executeAgentTask } from './task-runner.js';
 
@@ -36,6 +37,8 @@ export function startPoller(deps: AgentDeps): () => void {
   // the approval it was parked on could not expire, schedules did not fire,
   // and nothing re-notified, for as long as the task ran.
   let sweeping = false;
+  const leaveTripWake = configuredLeaveTripWake(deps);
+  let checkingLeaveTrip = false;
   let running = 0;
   let tick = 0;
   // Module ticks can perform slow provider reads. Keep one run of each tick
@@ -125,6 +128,18 @@ export function startPoller(deps: AgentDeps): () => void {
     // Module-declared recurring work (google's mail sync, most notably).
     // Cadence is the module's everyTicks against the shared 2s tick.
     const firestore = deps.config.PERSISTENCE_DRIVER === 'firestore';
+    if (leaveTripWake && !checkingLeaveTrip) {
+      checkingLeaveTrip = true;
+      void Promise.resolve()
+        .then(async () => {
+          if (firestore && !(await firestoreMaintenanceReady(deps))) return;
+          await leaveTripWake();
+        })
+        .catch(() => console.error('Leave trip wake failed'))
+        .finally(() => {
+          checkingLeaveTrip = false;
+        });
+    }
     for (const moduleTick of deps.modules.ticks) {
       // A tick that still needs PostgreSQL must not run against the tripwire.
       if (firestore && !moduleTick.portable) continue;

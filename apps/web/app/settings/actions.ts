@@ -2,6 +2,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import type { SleepWindowInput } from '@assistant/application/settings';
 import {
   envFile,
   loadConfig,
@@ -22,6 +23,8 @@ import {
   encryptMcpConnectionBearerToken,
   getApplication,
   getFirestoreInstallationStore,
+  saveOwnerSleepWindow,
+  schoolDeadlineSettingsPorts,
 } from '@/lib/server';
 
 function revalidateSettings(): void {
@@ -73,6 +76,13 @@ export async function updateNotificationSettings(input: {
   if (result.error) return result;
   revalidateSettings();
   return {};
+}
+
+export async function updateSleepWindow(input: SleepWindowInput): Promise<{ error?: string }> {
+  await requireOwner();
+  const result = await saveOwnerSleepWindow(input);
+  if (!result.error) revalidateSettings();
+  return result;
 }
 
 /** Enable/disable a standing approval rule. */
@@ -303,4 +313,18 @@ export async function rotateMobileToken(): Promise<{ token?: string; error?: str
   clearMobileAccessTokenCache();
   revalidateSettings();
   return { token };
+}
+
+export async function getSchoolDeadlineSetting(): Promise<boolean> {
+  await requireOwner();
+  return Boolean(await (await schoolDeadlineSettingsPorts()).read());
+}
+
+export async function setSchoolDeadlineSetting(form: FormData): Promise<void> {
+  await requireOwner();
+  const value = form.get('schoolDeadlines');
+  if (value !== 'on' && value !== 'off') throw new Error('Invalid school deadline setting');
+  const saved = await (await schoolDeadlineSettingsPorts()).set(value === 'on');
+  if (!saved) throw new Error('Daily Briefing settings are unavailable');
+  revalidateSettings();
 }

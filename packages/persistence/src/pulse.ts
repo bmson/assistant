@@ -1,18 +1,76 @@
+import { createHash } from 'node:crypto';
 import {
   admittedBillEmailEvidence,
   type BillEmailEvidence,
+  billDueMomentKey,
   type EmailBillStatus,
 } from './bill-email-evidence.js';
+import type { BriefingBookingOccurrence } from './briefing.js';
 import type { CalendarRecoveryObservation } from './calendar-recovery.js';
+import { commitmentIsActive } from './commitment-maintenance.js';
+import type { FixedLeaveLead, LeaveTripAdmission } from './leave-trip.js';
+import { inMomentHorizon, MOMENT_HORIZON_HOURS } from './moment-framework.js';
 import { ownerLocalDay } from './nudge-policy.js';
 import { type PracticeChangeMailFact, practiceChangeFromMail } from './practice-change-mail.js';
+import { isPulseKindDisabled } from './pulse-kind-preferences.js';
 import type { Records } from './records.js';
+import { RENEWAL_DIGEST_MESSAGE_PART } from './renewal-schedule.js';
 import type { SituationPackView } from './situations-schema.js';
+
+export const PULSE_COMMITMENT_HORIZON_HOURS = MOMENT_HORIZON_HOURS.interrupt;
 
 /** A rescheduled deadline is a new observation, unlike a retry of the same deadline. */
 export function commitmentDueMomentKey(id: string, dueAt: Date): string {
   if (!Number.isFinite(dueAt.getTime())) throw new Error('Invalid commitment due occurrence');
   return `commitment-due:${id}:${dueAt.toISOString()}`;
+}
+
+export function commitmentDigestMomentKey(id: string, dueAt: Date): string {
+  return `commitment-digest:${id}:${dueAt.toISOString()}`;
+}
+
+export function commitmentInterruptIsCurrent(
+  current: Records['commitments'] | undefined,
+  agentId: string,
+  expected: PulseCommitment,
+  now: Date,
+): boolean {
+  return Boolean(
+    current &&
+      current.id === expected.id &&
+      current.agentId === agentId &&
+      current.dueAt instanceof Date &&
+      current.dueAt.getTime() === expected.dueAt.getTime() &&
+      current.title === expected.title &&
+      current.nextAction === expected.nextAction &&
+      (!expected.updatedAt || current.updatedAt?.getTime() === expected.updatedAt.getTime()) &&
+      commitmentIsActive(current, now) &&
+      inMomentHorizon(current.dueAt, now, 'interrupt'),
+  );
+}
+
+export function isCanonicalNotificationDueAt(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) return false;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString() === value;
+}
+
+export function matchesCommitmentDueOccurrence(
+  row:
+    | Pick<Records['commitments'], 'id' | 'agentId' | 'dueAt' | 'status' | 'resolvedAt'>
+    | undefined,
+  target: { agentId: string; id: string; dueAt: string },
+): boolean {
+  return Boolean(
+    row &&
+      row.agentId === target.agentId &&
+      row.id === target.id &&
+      row.resolvedAt == null &&
+      ['open', 'stale', 'snoozed'].includes(row.status) &&
+      row.dueAt instanceof Date &&
+      Number.isFinite(row.dueAt.getTime()) &&
+      row.dueAt.toISOString() === target.dueAt,
+  );
 }
 
 /** One stored calendar event: what the previous read saw, to diff the next read against. */
@@ -45,6 +103,29 @@ export interface PulseMail {
   securityRevision?: number | null;
   securityDisposition?: string | null;
   securityDecisionRevision?: number | null;
+}
+
+/**
+ * Retain the ordinary first page of eligible mail observations for an in-flight
+ * re-enable. Muted mail cannot consume the entire discovery allowance for
+ * enabled practice changes or incident follow-ups.
+ */
+export function pulseMailCandidatePool(limit: number, disabledKinds: string[]) {
+  const rows: PulseMail[] = [];
+  let enabled = 0;
+  return {
+    rows,
+    add(row: PulseMail): boolean {
+      const muted = isPulseKindDisabled(
+        row.practiceChange ? 'practice-change' : 'mail-action',
+        Boolean(row.securityIncidentId && row.securityRevision),
+        disabledKinds,
+      );
+      if (!muted) enabled++;
+      if (!muted || rows.length < limit) rows.push(row);
+      return enabled >= limit;
+    },
+  };
 }
 
 export interface PulseBillMailQuery {
@@ -121,11 +202,164 @@ export interface PulseEmailSourceFence {
   billInvoice?: Extract<BillEmailEvidence, { kind: 'invoice' }>;
 }
 
+export type PulseTripBooking = BriefingBookingOccurrence;
+export interface PulseBookingSourceFence {
+  bookingKey: string;
+  version: number;
+}
+export const PULSE_TRIP_BOOKING_SCAN_LIMIT = 2_000;
+export const PULSE_TRIP_PROPOSAL_HISTORY_LIMIT = 40;
+
+export function tripPackMomentKey(bookingKey: string, version?: number): string {
+  return `trip-pack:${bookingKey}${version === undefined ? '' : `:r${version}`}`;
+}
+
+/** Evaluate owner decision history inside admission, after checking the booking revision. */
+export function tripPackMayPublish(
+  current: { lifecycle: string; version: number; departure: Date },
+  previous: readonly Pick<Records['suggestions'], 'status' | 'bookingVersion' | 'expiresAt'>[],
+): boolean {
+  if (!previous.length) return true;
+  if (
+    current.lifecycle !== 'rescheduled' ||
+    previous.length > PULSE_TRIP_PROPOSAL_HISTORY_LIMIT ||
+    previous.some(
+      (proposal) =>
+        !['superseded', 'accepted', 'expired'].includes(proposal.status) ||
+        proposal.bookingVersion === null ||
+        proposal.bookingVersion >= current.version,
+    )
+  )
+    return false;
+  const latest = [...previous].sort((a, b) => (b.bookingVersion ?? 0) - (a.bookingVersion ?? 0))[0];
+  return latest !== undefined && latest.expiresAt.getTime() !== current.departure.getTime();
+}
+
 export interface PulseCommitment {
+  updatedAt?: Date;
   id: string;
   title: string;
   nextAction: string;
   dueAt: Date;
+}
+
+/** A renewal revision and the exact consented message resolved from its email source ref. */
+export type SubscriptionPriceChange = {
+  effectiveDate: string | null;
+  previousAmountMinor: number;
+  newAmountMinor: number;
+  currency: string;
+  cadence: 'month' | 'year' | null;
+};
+
+export type PulseRenewalFence = {
+  issuer: string;
+  subscriptionReference: string;
+  signalId: string;
+  sourceId: string;
+  providerMessageId: string;
+  revision: string;
+} & ({ renewalDate: string } | { renewalDate: null; priceChange: SubscriptionPriceChange });
+
+export function renewalMomentKey(agentId: string, source: PulseRenewalFence): string {
+  const identity = [
+    agentId,
+    source.issuer.toLowerCase(),
+    source.subscriptionReference,
+    source.renewalDate,
+  ];
+  if (source.renewalDate === null) {
+    const { effectiveDate, previousAmountMinor, newAmountMinor, currency, cadence } =
+      source.priceChange;
+    return `renewal:price-change:${createHash('sha256')
+      .update(
+        JSON.stringify([
+          ...identity,
+          effectiveDate,
+          previousAmountMinor,
+          newAmountMinor,
+          currency,
+          cadence,
+        ]),
+      )
+      .digest('hex')}`;
+  }
+  return `renewal:${createHash('sha256').update(JSON.stringify(identity)).digest('hex')}`;
+}
+
+export type PulseRenewalCheck =
+  | { status: 'permission-revoked' }
+  | { status: 'checked'; current: readonly boolean[] };
+export type PulseRenewalRecheck<T> = (
+  transaction: T,
+  owner: { agentId: string; timeZone: string },
+  fences: readonly PulseRenewalFence[],
+  now: Date,
+) => Promise<PulseRenewalCheck>;
+
+export function renewalDigestMomentKey(timeZone: string, now: Date): string {
+  return `renewal:digest:${ownerLocalDay(timeZone, now).slice(0, 7)}`;
+}
+
+type RenewalDigestItem = { fence: PulseRenewalFence; text: string };
+const RENEWAL_LEDGER_PREFIX = 'renewal-items:v1:';
+export const RENEWAL_LEDGER_LIMIT = 5_000;
+
+/** Keep item deduplication in the same ledger entry that accounts for the one delivery. */
+export async function prepareRenewalDigestNotice(
+  input: PulseNoticeInput & { renewalDigest: readonly RenewalDigestItem[] },
+  timeZone: string,
+  history: readonly { momentKey: string; summary: string }[],
+  recheck: (fences: readonly PulseRenewalFence[]) => Promise<PulseRenewalCheck>,
+) {
+  if (input.moment.key !== renewalDigestMomentKey(timeZone, input.now))
+    return { status: 'stale-source' as const };
+  const delivered = new Set<string>();
+  for (const { momentKey, summary } of history) {
+    delivered.add(momentKey);
+    if (!momentKey.startsWith('renewal:digest:')) continue;
+    if (!summary.startsWith(RENEWAL_LEDGER_PREFIX))
+      throw new Error('Missing renewal digest delivery ledger');
+    const keys: unknown = JSON.parse(summary.slice(RENEWAL_LEDGER_PREFIX.length));
+    if (!Array.isArray(keys) || keys.some((key) => !isRenewalItemKey(key)))
+      throw new Error('Invalid renewal digest delivery ledger');
+    for (const key of keys) delivered.add(key);
+  }
+  const unseen = input.renewalDigest.filter(
+    ({ fence }) => !delivered.has(renewalMomentKey(input.agentId, fence)),
+  );
+  if (!unseen.length) return { status: 'already-said' as const };
+  const result = await recheck(unseen.map(({ fence }) => fence));
+  if (result.status === 'permission-revoked') return result;
+  const items = unseen.filter((_, index) => result.current[index] === true);
+  if (!items.length) return { status: 'stale-source' as const };
+  const text = [input.notice.text, ...items.map((item) => item.text)].join('\n\n---\n\n');
+  if (text.length > 10_000) throw new Error('Renewal digest exceeded pulse notice bounds');
+  const part = {
+    type: RENEWAL_DIGEST_MESSAGE_PART,
+    data: {
+      items: items.map(({ fence }) => ({
+        signalId: fence.signalId,
+        sourceId: fence.sourceId,
+        revision: fence.revision,
+        renewalDate: fence.renewalDate,
+        ...(fence.renewalDate === null ? { effectiveDate: fence.priceChange.effectiveDate } : {}),
+      })),
+    },
+  };
+  if (JSON.stringify(part).length > 65_536)
+    throw new Error('Renewal digest exceeded pulse part bounds');
+  return {
+    status: 'ready' as const,
+    summary:
+      RENEWAL_LEDGER_PREFIX +
+      JSON.stringify(items.map(({ fence }) => renewalMomentKey(input.agentId, fence))),
+    notice: { text, extraParts: [part] },
+  };
+}
+
+function isRenewalItemKey(key: unknown): key is string {
+  return typeof key === 'string' && /^renewal:(?:price-change:)?[a-f0-9]{64}$/u.test(key);
 }
 
 /** Source observation and its inert proposal; no external effect is authorized here. */
@@ -149,6 +383,11 @@ export interface PulseNoticeInput {
   securityIncident?: { id: string; revision: number };
   /** Recheck the current ingested source and owner decision inside admission. */
   emailSource?: PulseEmailSourceFence;
+  commitmentDeadline?: PulseCommitment;
+  leaveTripSource?: LeaveTripAdmission;
+  fixedLeaveLead?: FixedLeaveLead & { allowWhileTripPending?: boolean };
+  renewalDigest?: readonly RenewalDigestItem[];
+  bookingSource?: PulseBookingSourceFence;
 }
 
 export type PulseNoticeOutcome =
@@ -158,8 +397,17 @@ export type PulseNoticeOutcome =
       messageId: string;
       conversationId: string;
       suggestionCreated: boolean;
+      mailResolutionVersion?: number;
     }
-  | { status: 'already-said' | 'min-gap' | 'daily-cap' | 'stale-source' };
+  | {
+      status:
+        | 'already-said'
+        | 'min-gap'
+        | 'daily-cap'
+        | 'stale-source'
+        | 'kind-disabled'
+        | 'permission-revoked';
+    };
 
 /** Shared bounds and preference semantics for both transactional adapters. */
 export function pulseDailyCap(maximum: number, owner: number | null): number {
@@ -173,6 +421,28 @@ export function pulseDailyCap(maximum: number, owner: number | null): number {
 }
 
 export function validatePulseNotice(input: PulseNoticeInput): void {
+  if (
+    (input.moment.kind === 'leave-by') !== !!input.leaveTripSource ||
+    (input.fixedLeaveLead && input.moment.kind !== 'event-lead')
+  )
+    throw new Error('Invalid leave-trip admission source');
+  if (input.moment.kind === 'renewal' || input.renewalDigest) {
+    const items = input.renewalDigest;
+    if (
+      !items?.length ||
+      input.moment.kind !== 'renewal' ||
+      input.emailSource ||
+      input.securityIncident ||
+      input.suggestion ||
+      items.some(
+        ({ fence, text }) =>
+          !/^[a-f0-9]{64}$/u.test(fence.revision) || !text || text.length > 10_000,
+      ) ||
+      new Set(items.map(({ fence }) => renewalMomentKey(input.agentId, fence))).size !==
+        items.length
+    )
+      throw new Error('Invalid pulse renewal digest');
+  }
   if (input.emailSource) {
     const source = input.emailSource;
     if (
@@ -186,7 +456,7 @@ export function validatePulseNotice(input: PulseNoticeInput): void {
     const expectedKey = input.securityIncident
       ? `security-incident:${input.securityIncident.id}:r${input.securityIncident.revision}`
       : source.billInvoice
-        ? `bill-due:${source.billInvoice.identity}`
+        ? billDueMomentKey(source.billInvoice.identity)
         : `mail-action:${source.channelMessageId}`;
     if (
       input.moment.kind !==
@@ -198,6 +468,22 @@ export function validatePulseNotice(input: PulseNoticeInput): void {
       input.moment.key !== expectedKey
     )
       throw new Error('Pulse email source does not match the moment');
+  }
+  if (input.moment.kind === 'trip-pack' || input.bookingSource) {
+    const source = input.bookingSource;
+    if (
+      input.moment.kind !== 'trip-pack' ||
+      !source ||
+      !/^[a-f0-9]{64}$/.test(source.bookingKey) ||
+      !Number.isSafeInteger(source.version) ||
+      source.version < 1 ||
+      ![
+        tripPackMomentKey(source.bookingKey),
+        tripPackMomentKey(source.bookingKey, source.version),
+      ].includes(input.moment.key) ||
+      input.suggestion?.sourceRef !== input.moment.key
+    )
+      throw new Error('Invalid Pulse trip booking binding');
   }
   const dates = [input.now, input.pacing.gapSince, input.pacing.windowSince];
   if (dates.some((date) => !(date instanceof Date) || !Number.isFinite(date.getTime())))
@@ -254,6 +540,9 @@ export interface PulseRepository {
   deliveredSince(agentId: string, since: Date): Promise<number>;
   /** The owner's own ambient daily cap, or null when they set none. */
   ambientDailyCap(agentId: string): Promise<number | null>;
+  /** Current Upcoming events choice, read only for an active weekly audit. */
+  eventLeadDisabled?(agentId: string): Promise<boolean>;
+  commitmentDueDisabled?(agentId: string): Promise<boolean>;
   /** Keys of every moment of this kind already delivered. */
   momentKeys(agentId: string, kind: string): Promise<string[]>;
   recordCalendarRecovery?(
@@ -308,6 +597,8 @@ export interface PulseRepository {
    */
   admitNotice(input: PulseNoticeInput): Promise<PulseNoticeOutcome>;
   markPinged(agentId: string, momentId: string, pinged: boolean): Promise<void>;
+  /** Existing owner-scoped booking lifecycles; null when the bounded read is incomplete. */
+  tripBookings?(agentId: string): Promise<PulseTripBooking[] | null>;
   /** The owner's unarchived situation packs, with their source changes. */
   situationPacks(agentId: string): Promise<SituationPackView[]>;
 }

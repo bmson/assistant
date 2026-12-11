@@ -150,6 +150,97 @@ afterAll(async () => {
 });
 
 describe('runBriefing', () => {
+  for (const withdrawDuringCompose of [false, true]) {
+    it(
+      withdrawDuringCompose
+        ? 'omits the shared Calendar reference when permission is withdrawn during composition'
+        : 'queues only the authorized shared Calendar reference on a scheduled briefing card',
+      async (ctx) => {
+        if (!dbUp) return ctx.skip();
+        const now = new Date('2030-03-01T12:00:00.000Z');
+        const mailId = await addMail({
+          id: 'g4-briefing-fixture',
+          importance: 5,
+          category: 'financial',
+          subject: `${MARKER} action needed`,
+          createdAt: now,
+        });
+        if (!mailId) throw new Error('Expected synthetic briefing mail.');
+        const [task] = await db
+          .insert(tasks)
+          .values({
+            agentId,
+            type: 'scheduled',
+            trust: 'assistant',
+            trigger: { source: 'schedule', payload: { job: 'briefing.compose' } },
+          })
+          .returning();
+        if (!task) throw new Error('Expected a scheduled task.');
+        const { router, prompts } = recordingRouter();
+        const link =
+          'https://assistant.example.test/api/household-calendar-sharing?view=briefing&ref=synthetic';
+        const uses: string[] = [];
+        let authorized = true;
+        let signalComposeStarted = () => {};
+        let releaseCompose = () => {};
+        const composeStarted = new Promise<void>((resolve) => {
+          signalComposeStarted = resolve;
+        });
+        const finishCompose = new Promise<void>((resolve) => {
+          releaseCompose = resolve;
+        });
+        const object = router.object.bind(router);
+        router.object = async (...args) => {
+          signalComposeStarted();
+          await finishCompose;
+          return object(...args);
+        };
+        try {
+          const pending = runBriefing(
+            {
+              db,
+              router,
+              householdCalendarLink: async (input) => {
+                expect(input).toMatchObject({ agentId, timeMin: now.toISOString() });
+                expect(Date.parse(input.timeMax)).toBeGreaterThan(+now);
+                uses.push(input.use);
+                return authorized ? link : null;
+              },
+            },
+            { taskId: task.id, agentId, now },
+          );
+          await Promise.race([
+            composeStarted,
+            pending.then(() => {
+              throw new Error('Expected the briefing to reach composition.');
+            }),
+          ]);
+          if (withdrawDuringCompose) authorized = false;
+          releaseCompose();
+          const result = await pending;
+          expect(result.delivered).toBe(true);
+          expect(uses).toEqual(['briefing']);
+          const outcome = result.outcome;
+          if (outcome?.kind !== 'delivered') throw new Error('Expected a briefing message.');
+          const [message] = await db
+            .select()
+            .from(messages)
+            .where(eq(messages.id, outcome.messageId));
+          const cards = JSON.stringify(message?.parts ?? []);
+          expect(cards).toContain('"kind":"briefing"');
+          if (withdrawDuringCompose) expect(cards).not.toContain('householdCalendarLink');
+          else expect(cards).toContain(link);
+          expect(message?.text).not.toContain(link);
+          expect(prompts.join(' ')).not.toContain(link);
+        } finally {
+          await db.delete(emailIngest).where(eq(emailIngest.id, mailId));
+          await db.delete(messages).where(eq(messages.taskId, task.id));
+          await db.delete(tasks).where(eq(tasks.id, task.id));
+        }
+      },
+    );
+  }
+
   it('does not deliver a briefing for a routine importance-3 receipt alone', async (ctx) => {
     if (!dbUp) return ctx.skip();
     const now = new Date('2030-01-01T12:00:00.000Z');
@@ -475,7 +566,8 @@ describe('runBriefing', () => {
       ?.split('Security notices requiring review:')[1]
       ?.split('\n\n')[0];
     expect(securitySection?.match(/^- /gmu)).toHaveLength(1);
-    expect(prompts[0]).toContain(`${MARKER} existing appointment`);
+    expect(prompts[0]).toContain('Booking');
+    expect(prompts[0]).not.toContain(`${MARKER} existing appointment`);
     expect(prompts[0]).toContain(`${MARKER} invoice`);
     expect(prompts[0]).not.toContain(`${MARKER} receipt for a completed purchase`);
     expect(prompts[0]).not.toContain(`${MARKER} evening practice`);
@@ -645,8 +737,9 @@ describe('runBriefing', () => {
     const prompt = prompts[0] ?? '';
     // Everything the model sees is a row we assembled — it is asked to write
     // notes up, never to decide what matters.
-    expect(prompt).toContain(`${MARKER} Your itinerary`);
-    expect(prompt).toContain('flight departs');
+    expect(prompt).toContain('Booking update');
+    expect(prompt).toContain('Flight (from your booking)');
+    expect(prompt).not.toContain(`${MARKER} Your itinerary`);
     // Routine mail is counted but not itemised.
     expect(prompt).not.toContain(`${MARKER} Summer sale`);
     // These notes are not only the model's input: they are delivered verbatim
@@ -669,18 +762,13 @@ describe('runBriefing', () => {
     flightSuggestionId = suggestion.id;
     createdSuggestionIds.push(suggestion.id);
 
+    const messageId = result.outcome?.kind === 'delivered' ? result.outcome.messageId : '';
     const [posted] = await db
-      .select({ parts: messages.parts })
+      .select({ text: messages.text, parts: messages.parts })
       .from(messages)
-      .where(like(messages.text, `${MARKER} composed digest%`));
+      .where(eq(messages.id, messageId));
     const parts = (posted?.parts ?? []) as Array<{ type?: string; suggestionId?: string }>;
-    // The message leads with the model's one-line lead and lists the rows
-    // under bold labels, so it stays scannable even where the card is unknown.
-    const [text] = await db
-      .select({ text: messages.text })
-      .from(messages)
-      .where(like(messages.text, `${MARKER} composed digest%`));
-    expect(text?.text).toMatch(/\*\*Mail worth reading[^*]*\*\*\n- .*Your itinerary/);
+    expect(posted?.text).toMatch(/\*\*Mail worth reading[^*]*\*\*\n- .*Booking update/);
     expect(parts).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -1369,12 +1457,12 @@ describe('runBriefing', () => {
     const result = await runBriefing({ db, router: failing });
     expect(result.delivered).toBe(true);
 
-    const posted = await db
+    const messageId = result.outcome?.kind === 'delivered' ? result.outcome.messageId : '';
+    const [posted] = await db
       .select({ text: messages.text })
       .from(messages)
-      .where(like(messages.text, `%${MARKER} Your itinerary%`));
-    // The raw notes went out, carrying the same items the composed version had.
-    expect(posted.length).toBeGreaterThanOrEqual(1);
+      .where(eq(messages.id, messageId));
+    expect(posted?.text).toContain('Booking update');
   });
 });
 
@@ -1455,16 +1543,18 @@ describe('runBriefing — richer inputs', () => {
     expect(result.calendarConflicts).toBe(1);
     expect(result.delivered).toBe(true);
     const prompt = prompts[0] ?? '';
-    expect(prompt).toContain(`${MARKER} Dentist`);
+    expect(prompt).toContain('Busy');
+    expect(prompt).not.toContain(`${MARKER} Dentist`);
     expect(prompt).toContain('overlaps');
     expect(prompt).toContain(
       'Calendar overlaps in the next day or two (1 distinct conflict pair; showing 1 detail):',
     );
     expect(prompt).toContain('On the calendar (2 schedule items shown in the next 36h):');
+    const messageId = result.outcome?.kind === 'delivered' ? result.outcome.messageId : '';
     const [posted] = await db
       .select({ parts: messages.parts })
       .from(messages)
-      .where(like(messages.text, `${digest}%`));
+      .where(eq(messages.id, messageId));
     const cards = (posted?.parts ?? []) as Array<{
       type?: string;
       data?: Record<string, unknown>;
@@ -1478,24 +1568,25 @@ describe('runBriefing — richer inputs', () => {
       lead: string;
       sections: Array<{ type: string; title?: string; items?: Array<Record<string, unknown>> }>;
     };
-    expect(briefing.lead).toBe(digest);
+    expect(briefing.lead).toMatch(/^Briefing: 1 calendar conflict/);
     const agenda = briefing.sections.find((section) => section.type === 'agenda');
     const overlaps = briefing.sections.find(
       (section) => section.title === 'Possible calendar overlaps',
     );
     expect(
       agenda?.items
-        ?.filter((item) => String(item.title).startsWith(MARKER))
+        ?.filter((item) => item.title === 'Busy' || String(item.title).startsWith(MARKER))
         .map((item) => item.flag),
     ).toEqual(['conflict', 'conflict']);
     expect(
       agenda?.items
-        ?.filter((item) => String(item.title).startsWith(MARKER))
+        ?.filter((item) => item.title === 'Busy' || String(item.title).startsWith(MARKER))
         .map((item) => item.note),
     ).toEqual([undefined, undefined]);
     expect(overlaps?.items).toHaveLength(1);
+    expect(JSON.stringify(briefing)).not.toContain(`${MARKER} Dentist`);
     expect(overlaps?.items?.[0]?.title).toBe(
-      `${MARKER} Dentist (primary) overlaps ${MARKER} Interview (primary)`,
+      `Busy (Calendar) overlaps ${MARKER} Interview (primary)`,
     );
     expect(overlaps?.items?.[0]?.detail).toContain(
       'You accepted one invitation; attendance at the other is unconfirmed.',
@@ -1802,6 +1893,7 @@ describe('runBriefing — richer inputs', () => {
     };
     expect(briefingHasNews({ ...quiet, calendarConflicts: 1 })).toBe(true);
     expect(briefingHasNews({ ...quiet, calendarSalient: 1 })).toBe(true);
+    expect(briefingHasNews({ ...quiet, outdoorCoverageIncomplete: true })).toBe(true);
     expect(briefingHasNews({ ...quiet, goalDeltas: 1 })).toBe(true);
     expect(briefingHasNews({ ...quiet, watchHits: 1 })).toBe(true);
     expect(briefingHasNews({ ...quiet, highlights: 1 })).toBe(true);
@@ -1902,7 +1994,7 @@ describe('runBriefing — richer inputs', () => {
             allDay: false,
             eventId: 'evt-salient',
             location: 'Skolavorduholt 1',
-            organizer: 'clinic@hospital.example',
+            organizer: 'organizer@example.test',
             attendees: ['bmson@bmson.com (needsAction)'],
           },
         ],
@@ -1981,7 +2073,8 @@ describe('runBriefing — richer inputs', () => {
     expect(prompt).not.toContain('Events worth a second look:');
     expect(prompt).toContain('On the calendar');
     expect(prompt).toContain('SFO → BER flight (United)');
-    expect(prompt).toContain('KLM flight SFO to AMS');
+    expect(prompt).toMatch(/: Flight \(from your booking\)/);
+    expect(prompt).not.toContain('KLM flight SFO to AMS');
   });
 
   it('keeps a flight time salient when a complete calendar row matches its confirmed booking', async (ctx) => {
@@ -2118,10 +2211,11 @@ describe('runBriefing — richer inputs', () => {
     expect(prompts[0] ?? '').toContain(
       'Calendar coverage is partial; no activities were returned in the next 36h.',
     );
+    const messageId = result.outcome?.kind === 'delivered' ? result.outcome.messageId : '';
     const [posted] = await db
       .select({ parts: messages.parts })
       .from(messages)
-      .where(like(messages.text, `${digest}%`));
+      .where(eq(messages.id, messageId));
     const briefing = ((posted?.parts ?? []) as Array<{ data?: Record<string, unknown> }>).find(
       (part) => part.data?.kind === 'briefing',
     )?.data as { sections: Array<{ type: string; title?: string; items?: unknown[] }> } | undefined;

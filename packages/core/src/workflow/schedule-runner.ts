@@ -1,21 +1,30 @@
 import {
+  DAILY_BRIEFING,
   type GoalOccurrenceGuard,
+  isBuiltInTomorrowCheck,
+  isCareLeadSchedule,
+  isWeeklyReviewSchedule,
+  newsSearchFromTemplate,
   REPAIR_POLL_INTERVAL_MS,
+  SAVED_NEWS_SEARCH,
   type ScheduleRecord,
   type ScheduleRepository,
   scheduleBatch,
   scheduleCanRun,
+  TOMORROW_CHECK_SCHEDULE,
 } from '@assistant/persistence';
 import { InboundEventSchema } from '../events.js';
 import { isCodeJobEnabled } from '../memory/jobs.js';
 import type { AutonomyGrant } from './autonomy.js';
 import { deriveTaskTitle, type TaskType } from './machine.js';
-import { nextRun } from './schedule-time.js';
+import { nextRun, startOfZonedDay, zonedParts } from './schedule-time.js';
+import { careLeadWindow, weeklyReviewWindow } from './weekly-review-time.js';
 
 export interface ScheduledTaskTemplate {
   type?: TaskType;
   instruction?: string;
   job?: string;
+  weeklyAuditGrantRevision?: string;
   reminderText?: string;
   reminderKind?: 'once' | 'recurring' | 'event_completion';
   reminderEventDependency?: unknown;
@@ -53,13 +62,58 @@ export async function runScheduleBatch(
   const now = options.now ?? new Date();
   const batch = scheduleBatch(options.batch);
   for (const row of await repository.listUninitialized(batch)) {
-    if (scheduleCanRun(row))
-      await repository.initialize(row, nextRun(row.cron, timezone, now), now);
+    if (scheduleCanRun(row)) {
+      const lead = isCareLeadSchedule(row) ? careLeadWindow(timezone, now) : null;
+      await repository.initialize(row, lead?.dueAt ?? nextRun(row.cron, timezone, now), now);
+    }
   }
   const fired: Array<{ schedule: string; taskId: string }> = [];
-  for (const row of await repository.listDue(now, batch)) {
-    if (!scheduleCanRun(row) || !row.nextRunAt) continue;
-    const template = (row.taskTemplate ?? {}) as ScheduledTaskTemplate;
+  for (const candidate of await repository.listDue(now, batch)) {
+    if (!scheduleCanRun(candidate) || !candidate.nextRunAt) continue;
+    const template = (candidate.taskTemplate ?? {}) as ScheduledTaskTemplate;
+    let row = candidate;
+    if (
+      row.name === DAILY_BRIEFING &&
+      template.job === 'briefing.compose' &&
+      zonedParts(timezone, candidate.nextRunAt).date < zonedParts(timezone, now).date
+    ) {
+      // A stopped scheduler must not spend today's firing on an earlier date.
+      // Rebase without stamping lastRunAt, so a pre-cron foreground open can
+      // still claim today's occurrence. Both writes use the schedule fence.
+      const start = startOfZonedDay(timezone, now);
+      const rebased = await repository.commitOccurrence({
+        expected: row,
+        now,
+        mode: 'rebase-missed-briefing',
+        nextRunAt: nextRun(row.cron, timezone, new Date(start.getTime() - 1)),
+        enabled: true,
+        task: null,
+      });
+      if (!rebased) continue;
+      row = rebased.schedule;
+    }
+    const weekly = template.job === 'weekly-review.compose';
+    const careLead = weekly && isCareLeadSchedule(row);
+    const reviewWindow = careLead
+      ? careLeadWindow(timezone, now)
+      : weekly && isWeeklyReviewSchedule(row)
+        ? weeklyReviewWindow(timezone, now)
+        : null;
+    if (reviewWindow && row.nextRunAt && row.nextRunAt < reviewWindow.dueAt) {
+      // Commit the eligible slot without granting it the old occurrence's identity.
+      // A crash here leaves the new occurrence due for the next sweep.
+      const rebased = await repository.commitOccurrence({
+        expected: row,
+        now,
+        mode: careLead ? 'rebase-missed-care-lead' : 'rebase-missed-weekly-review',
+        nextRunAt: reviewWindow.dueAt,
+        enabled: true,
+        task: null,
+      });
+      if (!rebased) continue;
+      row = rebased.schedule;
+    }
+    if (!row.nextRunAt || row.nextRunAt > now) continue;
     // A second report or restored checkpoint may have armed this occurrence early.
     // The stored last firing survives retries and is fenced by commitOccurrence.
     if (
@@ -77,9 +131,13 @@ export async function runScheduleBatch(
         throw new Error('Goal schedule requires a goal preparation adapter');
       preparation = await options.prepareGoal(row, template);
     }
-    const create = preparation.action === 'fire';
+    const create =
+      preparation.action === 'fire' &&
+      (!weekly || reviewWindow?.dueAt.getTime() === row.nextRunAt.getTime());
     const enabled =
       preparation.action !== 'disable' && !(create && template.reminderKind === 'once');
+    const savedQuery =
+      row.name === SAVED_NEWS_SEARCH ? newsSearchFromTemplate(row.taskTemplate) : null;
     const event = create
       ? InboundEventSchema.parse({
           source: 'schedule',
@@ -92,10 +150,23 @@ export async function runScheduleBatch(
             instruction: preparation.instruction ?? template.instruction ?? row.name,
             ...(template.goalId ? { goalId: template.goalId } : {}),
             ...(template.job ? { job: template.job } : {}),
+            ...(template.weeklyAuditGrantRevision
+              ? { weeklyAuditGrantRevision: template.weeklyAuditGrantRevision }
+              : {}),
             ...(template.reminderText ? { reminderText: template.reminderText } : {}),
             ...(template.reminderKind ? { reminderKind: template.reminderKind } : {}),
             ...(template.reminderEventDependency
               ? { reminderEventDependency: template.reminderEventDependency }
+              : {}),
+            ...(row.name === TOMORROW_CHECK_SCHEDULE.name
+              ? {
+                  eveningCommitmentCheck: isBuiltInTomorrowCheck(row.name, row.taskTemplate),
+                  eveningCron: row.cron,
+                }
+              : {}),
+            ...(savedQuery ? { newsSearchRevision: savedQuery.revision } : {}),
+            ...(savedQuery?.briefingConsent?.enabled
+              ? { newsBriefingConsentRevision: savedQuery.briefingConsent.revision }
               : {}),
             scheduleId: row.id,
             occurrenceId: `schedule:${row.id}:${row.nextRunAt.toISOString()}`,

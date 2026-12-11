@@ -60,6 +60,7 @@ export interface GoldenFixture {
   /** Tool implementations available to the scripted model. */
   tools: Record<string, { schema: ZodType; execute: (args: unknown) => Promise<unknown> }>;
   /** Optional deterministic dispatcher outcome, before the fixture tool executes. */
+  householdCalendarLink?: ExecutorDeps['householdCalendarLink'];
   beforeDispatch?: (
     input: Parameters<DispatcherPort['dispatch']>[0],
   ) =>
@@ -324,6 +325,7 @@ export async function runGoldenTask(
     db,
     router,
     dispatcher: fixtureDispatcher(db, fixture),
+    householdCalendarLink: fixture.householdCalendarLink,
   };
   await executeTask(deps, task.id);
   await fixture.afterFirstExecution?.({ db, taskId: task.id, agentId });

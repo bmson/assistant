@@ -93,10 +93,12 @@ export async function googleCalendarTokenRequest(
     const data = (await response.json()) as Record<string, unknown>;
     if (!response.ok)
       throw new GoogleCalendarOAuthError(
-        data.error === 'invalid_grant' ? 'invalid_grant' : 'provider_unavailable',
+        response.status === 400 && data.error === 'invalid_grant'
+          ? 'invalid_grant'
+          : 'provider_unavailable',
       );
     if (typeof data.access_token !== 'string' || !data.access_token || data.token_type !== 'Bearer')
-      throw new GoogleCalendarOAuthError('invalid_grant');
+      throw new GoogleCalendarOAuthError('provider_unavailable');
     return data;
   } catch (error) {
     if (error instanceof GoogleCalendarOAuthError) throw error;
@@ -339,8 +341,12 @@ export async function getGoogleCalendarAccessToken(input: {
         };
         if (typeof token.scope === 'string' && !validGoogleCalendarScopes(token.scope.split(/\s+/)))
           throw new GoogleCalendarOAuthError('missing_scope');
-        if (typeof token.expires_in !== 'number' || token.expires_in <= 0)
-          throw new GoogleCalendarOAuthError('invalid_grant');
+        if (
+          typeof token.expires_in !== 'number' ||
+          !Number.isFinite(token.expires_in) ||
+          token.expires_in <= 0
+        )
+          throw new GoogleCalendarOAuthError('provider_unavailable');
         accessToken = token.access_token as string;
         await probeGoogleCalendar(accessToken, input.fetcher);
         const updated = {

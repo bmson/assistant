@@ -47,6 +47,9 @@
     "./otel": "./src/otel.ts",
     "./owner-text": "./src/owner-text.ts",
     "./proactive/arrival": "./src/proactive/arrival.ts",
+    "./proactive/care-coverage": "./src/proactive/care-coverage.ts",
+    "./proactive/household-travel-review": "./src/proactive/household-travel-review.ts",
+    "./proactive/leave-trip": "./src/proactive/leave-trip.ts",
     "./proactive/nudge-policy": "./src/proactive/nudge-policy.ts",
     "./proactive/pipeline-health": "./src/proactive/pipeline-health.ts",
     "./public-web": "./src/public-web.ts",
@@ -56,14 +59,17 @@
     "./situations": "./src/situations.ts",
     "./situations-schema": "./src/situations-schema.ts",
     "./sports": "./src/sports/index.ts",
+    "./workflow/saved-news-search": "./src/workflow/saved-news-search.ts",
     "./workflow/anomaly": "./src/workflow/anomaly.ts",
     "./workflow/approval-policies": "./src/workflow/approvals.ts",
     "./workflow/approvals": "./src/workflow/approvals.ts",
     "./workflow/autonomy": "./src/workflow/autonomy.ts",
+    "./workflow/booking-disclosure": "./src/workflow/booking-disclosure.ts",
     "./workflow/dispatch": "./src/workflow/dispatch.ts",
     "./workflow/executor": "./src/workflow/executor.ts",
     "./workflow/improve": "./src/workflow/improve.ts",
     "./workflow/live-lookup": "./src/workflow/live-lookup.ts",
+    "./workflow/invitation-rsvp": "./src/workflow/invitation-rsvp.ts",
     "./workflow/machine": "./src/workflow/machine.ts",
     "./workflow/read-intent": "./src/workflow/read-intent.ts",
     "./workflow/output-verification": "./src/workflow/output-verification.ts",
@@ -82,7 +88,9 @@
     "./decisions/jev": "./src/decisions/jev.ts",
     "./memory/owner-family-fact": "./src/memory/owner-family-fact.ts",
     "./memory/owner-family-presentation": "./src/memory/owner-family-presentation.ts",
-    "./google-calendar-oauth": "./src/google-calendar-oauth.ts"
+    "./google-calendar-oauth": "./src/google-calendar-oauth.ts",
+    "./calendar-disclosure": "./src/workflow/calendar-disclosure.ts",
+    "./household-conflict": "./src/workflow/household-conflict.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

@@ -570,6 +570,149 @@ struct PersonRelationshipEvidenceScreen: View {
 
 /// One person, in full: identity, birthday and how you met, grouped connections,
 /// and recent happenings, with direct access to relationship evidence.
+private struct PersonOpenItemsScreen: View {
+    @Environment(AppModel.self) private var model
+    let personId: String
+    let connectionVersion: Int
+    @State private var result: Result<PersonOpenItems, Error>?
+    @State private var loading = false
+
+    var body: some View {
+        List {
+            if model.activityConnectionVersion != connectionVersion {
+                Text("Open this person again to see their open items.")
+            } else {
+                switch result {
+                case .success(let items):
+                    Section {
+                        Text(items.name).font(.headline)
+                        if !items.relationship.isEmpty {
+                            Text(items.relationship).foregroundStyle(.secondary)
+                        }
+                    }
+                    Section {
+                        if items.commitments.isEmpty {
+                            Text("No open commitments are linked to this person.")
+                        }
+                        ForEach(items.commitments) { item in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.title)
+                                if !item.nextAction.isEmpty {
+                                    Text(item.nextAction).font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        if items.hasMore { Text("Showing the 30 most recently updated open commitments.") }
+                    }
+                    if let suggestion = items.reconnect?.suggestion {
+                        Section("Reconnect") {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Consider getting back in touch.")
+                                let days = suggestion.reconnectEveryDays
+                                Text(days == 1 ? "Your reconnect interval is 1 day." : "Your reconnect interval is \(days) days.")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .accessibilityIdentifier("assistant.person.reconnectSuggestion")
+                        }
+                    } else if items.reconnect?.state == .unavailable {
+                        Section("Reconnect") {
+                            Text("Reconnect suggestions are unavailable.")
+                        }
+                    }
+                case .failure:
+                    Text("This person’s open items are unavailable.")
+                    Button("Try again") { Task { await load() } }
+                case nil:
+                    ProgressView("Loading open items")
+                }
+            }
+        }
+        .navigationTitle("Open items")
+        .navigationBarTitleDisplayMode(.inline)
+        .assistantSubmenuChrome()
+        .task { await load() }
+        .refreshable { await load() }
+    }
+
+    private func load() async {
+        guard !loading, model.activityConnectionVersion == connectionVersion else { return }
+        loading = true
+        defer { loading = false }
+        result = nil
+        do {
+            result = .success(try await model.loadPersonOpenItems(id: personId))
+        } catch {
+            result = .failure(error)
+        }
+    }
+}
+
+private struct ConfirmedPersonOccasionsScreen: View {
+    @Environment(AppModel.self) private var model
+    let personId: String
+    let connectionVersion: Int
+    @State private var result: ConfirmedPersonOccasions?
+    @State private var unavailable = false
+    @State private var loading = false
+
+    var body: some View {
+        List {
+            if model.activityConnectionVersion != connectionVersion {
+                Text("Open this person again to see their occasions.")
+            } else if let result {
+                Section {
+                    Text(result.name).font(.headline)
+                    if !result.relationship.isEmpty {
+                        Text(result.relationship).foregroundStyle(.secondary)
+                    }
+                }
+                Section("Saved occasions") {
+                    if result.occasions.isEmpty {
+                        Text("No confirmed occasions for this person.")
+                    }
+                    ForEach(result.occasions) { occasion in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(occasion.label.isEmpty ? occasion.kind.sentenceCaseIdentifier : occasion.label)
+                            Text(dateLabel(occasion)).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            } else if unavailable {
+                Text("This person’s occasions are unavailable.")
+                Button("Try again") { Task { await load() } }
+            } else {
+                ProgressView("Loading occasions")
+            }
+        }
+        .navigationTitle("Occasions")
+        .navigationBarTitleDisplayMode(.inline)
+        .assistantSubmenuChrome()
+        .task { await load() }
+        .refreshable { await load() }
+    }
+
+    private func load() async {
+        guard !loading, model.activityConnectionVersion == connectionVersion else { return }
+        loading = true
+        defer { loading = false }
+        result = nil
+        unavailable = false
+        do {
+            result = try await model.loadConfirmedPersonOccasions(id: personId)
+        } catch {
+            unavailable = true
+        }
+    }
+
+    private func dateLabel(_ occasion: ConfirmedPersonOccasions.Occasion) -> String {
+        let months = AssistantFormatters.monthSymbols
+        guard (1...months.count).contains(occasion.month) else { return "Date unavailable" }
+        return ["\(occasion.day) \(months[occasion.month - 1])", occasion.year.map { String($0) }]
+            .compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
 struct PersonCardScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
@@ -639,6 +782,14 @@ struct PersonCardScreen: View {
     @ViewBuilder
     private func cardContent(_ card: PersonCard) -> some View {
         identity(card)
+        NavigationLink {
+            PersonAgendaScreen(personId: personId, connectionVersion: model.activityConnectionVersion)
+        } label: {
+            Label("Next two weeks", systemImage: "calendar")
+        }
+        .buttonStyle(AssistantActionButtonStyle(kind: .secondary, fillsWidth: true))
+        .accessibilityIdentifier("assistant.person.next-two-weeks")
+
         if card.birthday != nil || !card.howWeMet.isEmpty {
             VStack(alignment: .leading, spacing: AssistantTheme.cardContentSpacing) {
                 if let birthday = card.birthday {
@@ -655,6 +806,22 @@ struct PersonCardScreen: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .assistantPanel(in: colorScheme)
         }
+
+        NavigationLink {
+            ConfirmedPersonOccasionsScreen(personId: personId, connectionVersion: model.activityConnectionVersion)
+        } label: {
+            Label("Occasions", systemImage: "gift")
+        }
+        .buttonStyle(AssistantActionButtonStyle(kind: .secondary, fillsWidth: true))
+        .accessibilityIdentifier("assistant.person.occasions")
+
+        NavigationLink {
+            PersonOpenItemsScreen(personId: personId, connectionVersion: model.activityConnectionVersion)
+        } label: {
+            Label("Open items", systemImage: "checklist")
+        }
+        .buttonStyle(AssistantActionButtonStyle(kind: .secondary, fillsWidth: true))
+        .accessibilityIdentifier("assistant.person.openItems")
 
         let groups = PersonRelationGroup.group(card.relations, personName: card.name)
         let family = groups.filter { !$0.roles.isEmpty }
@@ -823,3 +990,136 @@ extension PeopleView {
     @MainActor static func visualReviewConnections() -> AnyView { AnyView(PeopleConnectionsScreen()) }
 }
 #endif
+
+private struct PersonAgendaScreen: View {
+    @Environment(AppModel.self) private var model
+    let personId: String
+    let connectionVersion: Int
+    @State private var anchor = Date()
+    @State private var timeZone: String?
+    @State private var result: PersonAgenda?
+    @State private var message: String?
+    @State private var loading = false
+
+    var body: some View {
+        List {
+            if model.activityConnectionVersion != connectionVersion {
+                Text("Open this person again to load their agenda.")
+            } else if let result {
+                agenda(result)
+            } else if let message {
+                Text(message)
+                Button("Try again") { Task { await load() } }
+                    .disabled(loading)
+            } else {
+                ProgressView("Loading agenda")
+            }
+        }
+        .navigationTitle("Next two weeks")
+        .navigationBarTitleDisplayMode(.inline)
+        .assistantSubmenuChrome()
+        .task { await load() }
+        .refreshable { await load() }
+    }
+
+    @ViewBuilder
+    private func agenda(_ result: PersonAgenda) -> some View {
+        Section {
+            Text(result.name).font(.headline)
+            if !result.relationship.isEmpty {
+                Text(result.relationship).foregroundStyle(.secondary)
+            }
+            Text("\(dayLabel(result.range.startDay)) – \(dayLabel(result.range.endDay))")
+        }
+        Section("Agenda") {
+            if result.calendar.state == .unavailable {
+                Text("Calendar unavailable for this person.")
+            } else {
+                ForEach(result.calendar.events) { event in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(event.title)
+                        Text(eventDate(event, timeZone: result.range.timeZone))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if result.calendar.state == .partial {
+                    Text("Some calendar results could not be checked.")
+                }
+                if result.calendar.unresolved {
+                    Text("Some events could not be linked to a person.")
+                }
+                if result.calendar.state == .complete && !result.calendar.unresolved &&
+                    result.calendar.events.isEmpty {
+                    Text("No events linked to \(result.name) for these dates.")
+                }
+            }
+        }
+        Section("Occasions") {
+            if result.occasions.state == .unavailable {
+                Text("Saved occasions are unavailable.")
+            } else if result.occasions.items.isEmpty {
+                Text("No saved occasions for these dates.")
+            } else {
+                ForEach(result.occasions.items) { item in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.label.isEmpty ? item.kind.sentenceCaseIdentifier : item.label)
+                        Text(dayLabel(item.day))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        Section("Open items") {
+            Text("Open items aren’t linked to this person yet.")
+        }
+    }
+
+    private func load() async {
+        guard !loading, model.activityConnectionVersion == connectionVersion else { return }
+        loading = true
+        result = nil
+        message = nil
+        defer { loading = false }
+        do {
+            let value = try await model.loadPersonAgenda(id: personId, anchor: anchor, timeZone: timeZone)
+            timeZone = value.range.timeZone
+            result = value
+            message = nil
+        } catch {
+            result = nil
+            if case APIError.server(status: 404, message: _) = error {
+                message = "This person is unavailable."
+            } else {
+                message = "Couldn’t load this person’s agenda."
+            }
+        }
+    }
+
+    private func dayLabel(_ day: String) -> String {
+        let utc = TimeZone(secondsFromGMT: 0) ?? .current
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.timeZone = utc
+        parser.dateFormat = "yyyy-MM-dd"
+        guard let date = parser.date(from: day) else { return day }
+        let formatter = DateFormatter()
+        formatter.timeZone = utc
+        formatter.dateStyle = .medium
+        return formatter.string(from: date)
+    }
+
+    private func eventDate(_ event: PersonAgenda.CalendarResult.Event, timeZone: String) -> String {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let start = parser.date(from: event.start) else { return event.start }
+        let formatter = DateFormatter()
+        formatter.timeZone = TimeZone(identifier: timeZone)
+        formatter.dateStyle = .medium
+        if event.allDay { return "\(formatter.string(from: start)) · All day" }
+        formatter.timeStyle = .short
+        guard let end = parser.date(from: event.end) else { return formatter.string(from: start) }
+        return formatter.string(from: start) + " – " + formatter.string(from: end)
+    }
+}

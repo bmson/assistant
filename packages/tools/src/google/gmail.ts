@@ -1,4 +1,11 @@
 import { makeCommunicationReceipt } from '@assistant/core';
+import {
+  EMAIL_BODY_BINDING,
+  emailBodyBinding,
+  type InvitationResponseReadback,
+  MAX_EMAIL_BODY_LENGTH,
+  singleInvitationAddress,
+} from '@assistant/persistence';
 import { gmailSearchReceiptSourceId } from '@assistant/persistence/gmail-search-identity';
 import { z } from 'zod';
 import { markdownToEmailHtml, markdownToPlainText } from '../markdown-email.js';
@@ -45,10 +52,19 @@ export interface GmailToolDeps {
   ownerEmail?: string;
   /** Display name stamped on outbound From headers (falls back to the bare address). */
   botName?: string;
+  /** Private C2 evidence from a direct owner's existing exact-thread read. */
+  invitationResponse?: (input: {
+    agentId: string;
+    threadId: string;
+    now: () => Date;
+    signal: AbortSignal;
+  }) => Promise<InvitationResponseReadback | null>;
+  invitationRsvpEnabled?: () => boolean;
   /** Voice pipeline hook — rewrites outbound body text before approval/execution. */
   prepareOutbound?: (
     text: string,
     register: 'email_professional' | 'email_casual',
+    options?: { omitSignature: boolean },
   ) => Promise<{ text: string; flagged?: string }>;
   /** Workspace reader, required only to send attachments. */
   workspace?: Pick<WorkspaceStore, 'readBytes'>;
@@ -66,8 +82,45 @@ interface GmailMessage {
   threadId: string;
   /** Gmail's provider timestamp; message Date headers are owner-controlled text. */
   internalDate?: string;
+  labelIds?: string[];
   snippet?: string;
   payload?: GmailPayload;
+}
+
+const receiptRange = z
+  .object({
+    start: z.string().datetime({ offset: true }),
+    endExclusive: z.string().datetime({ offset: true }),
+  })
+  .refine(({ start, endExclusive }) => Date.parse(start) < Date.parse(endExclusive));
+
+const senderAddresses = z.array(z.email()).min(1).max(8);
+
+function providerReceiptTime(message: GmailMessage): number | undefined {
+  const value = message.internalDate;
+  if (typeof value !== 'string' || !/^\d{1,16}$/.test(value)) return undefined;
+  const milliseconds = Number(value);
+  return milliseconds <= 8_640_000_000_000_000 ? milliseconds : undefined;
+}
+
+function matchesMailScope(
+  message: GmailMessage,
+  scope: { received?: z.infer<typeof receiptRange>; fromAddresses?: string[] },
+): boolean {
+  if (scope.fromAddresses) {
+    const from = gmailHeader(message.payload, 'From').trim();
+    const sender = (/<([^<>]+)>$/.exec(from)?.[1] ?? from).toLowerCase();
+    if (!scope.fromAddresses.some((value) => value.toLowerCase() === sender)) return false;
+  }
+  if (scope.received) {
+    const time = providerReceiptTime(message);
+    return (
+      time !== undefined &&
+      time >= Date.parse(scope.received.start) &&
+      time < Date.parse(scope.received.endExclusive)
+    );
+  }
+  return true;
 }
 
 function gmailSearchPageUrl(query: string, maxResults: number, pageToken?: string): string {
@@ -100,6 +153,8 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
         query: z.string().min(1).max(1024),
         maxResults: z.number().int().min(1).max(100).default(10),
         pageToken: z.string().min(1).max(4096).optional(),
+        received: receiptRange.optional(),
+        fromAddresses: senderAddresses.optional(),
       }),
       risk: 'autonomous',
       acceptsUntrustedInput: true,
@@ -111,12 +166,21 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
         }>(gmailSearchPageUrl(args.query, args.maxResults, args.pageToken));
         const ids = (list.messages ?? []).slice(0, args.maxResults);
         const results = [];
-        const unavailable: Array<{ messageId: string; reason: 'metadata_unavailable' }> = [];
+        const unavailable: Array<{
+          messageId: string;
+          reason: 'metadata_unavailable' | 'receipt_time_unavailable';
+        }> = [];
         for (const { id } of ids) {
           try {
             const msg = await deps.client.api<GmailMessage>(
               `${GMAIL}/messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date`,
             );
+            const received = providerReceiptTime(msg);
+            if (args.received && received === undefined) {
+              unavailable.push({ messageId: id, reason: 'receipt_time_unavailable' });
+              continue;
+            }
+            if (!matchesMailScope(msg, args)) continue;
             results.push({
               messageId: msg.id,
               threadId: msg.threadId,
@@ -125,6 +189,12 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
               subject: gmailHeader(msg.payload, 'Subject'),
               date: gmailHeader(msg.payload, 'Date'),
               snippet: msg.snippet ?? '',
+              ...(args.received && received !== undefined
+                ? { receivedAt: new Date(received).toISOString() }
+                : {}),
+              ...(args.fromAddresses
+                ? { unread: Array.isArray(msg.labelIds) ? msg.labelIds.includes('UNREAD') : null }
+                : {}),
             });
           } catch {
             unavailable.push({ messageId: id, reason: 'metadata_unavailable' });
@@ -145,6 +215,8 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
                 query: args.query,
                 maxResults: args.maxResults,
                 pageToken: list.nextPageToken,
+                ...(args.received ? { received: args.received } : {}),
+                ...(args.fromAddresses ? { fromAddresses: args.fromAddresses } : {}),
               },
             }
           : null;
@@ -207,14 +279,18 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
         startMessageOffset: z.number().int().min(0).max(100_000).default(0),
         maxMessages: z.number().int().min(1).max(100).default(20),
         maxChars: z.number().int().min(100).max(50_000).default(20_000),
+        received: receiptRange.optional(),
+        fromAddresses: senderAddresses.optional(),
       }),
       risk: 'autonomous',
       acceptsUntrustedInput: true,
-      execute: async (args) => {
+      execute: async (args, ctx) => {
         const thread = await deps.client.api<{ messages?: GmailMessage[] }>(
           `${GMAIL}/threads/${args.threadId}?format=full`,
         );
-        const sourceMessages = thread.messages ?? [];
+        const sourceMessages = (thread.messages ?? []).filter((message) =>
+          matchesMailScope(message, args),
+        );
         const startMessageIndex = args.startMessageIndex ?? 0;
         const startMessageOffset = args.startMessageOffset ?? 0;
         const maxMessages = args.maxMessages ?? 20;
@@ -240,10 +316,7 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
           if (remainingChars <= 0) break;
           const fullText = extractGmailText(m.payload);
           const sourceIndex = startMessageIndex + index;
-          const receivedMs =
-            typeof m.internalDate === 'string' && /^\d{1,16}$/.test(m.internalDate)
-              ? Number(m.internalDate)
-              : NaN;
+          const receivedMs = providerReceiptTime(m);
           const startOffset = sourceIndex === startMessageIndex ? startMessageOffset : 0;
           const page = boundedTextPage(fullText, startOffset, Math.min(remainingChars, 8_000));
           remainingChars -= page.text.length;
@@ -261,9 +334,7 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
             from: gmailHeader(m.payload, 'From'),
             to: gmailHeader(m.payload, 'To'),
             date: gmailHeader(m.payload, 'Date'),
-            ...(Number.isFinite(receivedMs) && Math.abs(receivedMs) <= 8_640_000_000_000_000
-              ? { receivedAt: new Date(receivedMs).toISOString() }
-              : {}),
+            ...(receivedMs !== undefined ? { receivedAt: new Date(receivedMs).toISOString() } : {}),
             subject: gmailHeader(m.payload, 'Subject'),
             text: page.text,
             truncated: page.end < fullText.length,
@@ -284,15 +355,36 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
               input: {
                 threadId: args.threadId,
                 startMessageIndex: nextMessageIndex,
+                ...(args.received ? { received: args.received } : {}),
+                ...(args.fromAddresses ? { fromAddresses: args.fromAddresses } : {}),
                 startMessageOffset: nextMessageOffset,
                 maxMessages,
                 maxChars,
               },
             }
           : null;
+        const intent = ctx.ownerIntent;
+        // The invitation check reads the current thread beyond a page's filters.
+        const invitationResponse =
+          args.received === undefined &&
+          args.fromAddresses === undefined &&
+          (args.startMessageIndex ?? 0) === 0 &&
+          (args.startMessageOffset ?? 0) === 0 &&
+          ctx.trust === 'owner' &&
+          intent?.sourceActor === 'owner' &&
+          intent.requestKind === 'new_request' &&
+          intent.authorizedScopes.includes('private_read')
+            ? await deps.invitationResponse?.({
+                agentId: ctx.agentId,
+                threadId: args.threadId,
+                now: ctx.now,
+                signal: ctx.signal,
+              })
+            : null;
         return {
           threadId: args.threadId,
           messages,
+          ...(invitationResponse ? { invitationResponse } : {}),
           coverage: {
             requested: maxMessages,
             discovered: sourceMessages.length,
@@ -345,6 +437,7 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
         'Email body in Markdown — it is rendered as formatted HTML (with a plain-text fallback), so **bold**, lists, and [links](https://…) display correctly. Do not paste raw URLs when a labelled link reads better.',
       ),
     threadId: z.string().optional(),
+    invitationRsvpMailbox: z.email().optional(),
     /** RFC-822 Message-ID of the message being replied to, for cross-client threading. */
     inReplyToRfcId: z.string().max(998).optional(),
     register: z.enum(['email_professional', 'email_casual']).default('email_casual'),
@@ -382,6 +475,23 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
     args: z.infer<typeof outboundSchema>,
     ctx: ToolContext,
   ): Promise<z.infer<typeof outboundSchema>> => {
+    if (args.invitationRsvpMailbox !== ctx.invitationRsvp?.mailbox)
+      throw new Error('The invitation RSVP send binding could not be verified.');
+    if (ctx.invitationRsvp) return args;
+    if (emailBodyBinding(args)) {
+      if (!ctx.emailBodyRewriteRequested || ctx.tainted || !deps.prepareOutbound) return args;
+      const result = await deps.prepareOutbound(args.body, args.register, { omitSignature: true });
+      if (
+        result.flagged ||
+        !result.text.trim() ||
+        result.text === args.body ||
+        result.text.length > MAX_EMAIL_BODY_LENGTH ||
+        result.text.includes('\0')
+      )
+        return args;
+      const prepared = { ...args, [EMAIL_BODY_BINDING]: { version: 1, proposed: result.text } };
+      return prepared;
+    }
     // External content must never be placed beside the owner's private writing
     // samples in a rewrite prompt, even when it entered an owner-started task.
     if (
@@ -400,7 +510,7 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
     {
       name: 'gmail.create_draft',
       description:
-        "Create a draft in the assistant's own Gmail (does not send). Default action for replying to humans — the owner reviews drafts.",
+        "Create a draft in the assistant's own Gmail (does not send). The dispatcher inserts any confirmed literal email body automatically.",
       inputSchema: outboundSchema,
       risk: 'autonomous',
       acceptsUntrustedInput: true,
@@ -421,8 +531,9 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
           from: fromHeader(deps),
           to: args.to,
           subject: args.subject,
-          body: markdownToPlainText(args.body),
-          html: markdownToEmailHtml(args.body),
+          ...(emailBodyBinding(args)
+            ? { body: args.body, literalBody: true }
+            : { body: markdownToPlainText(args.body), html: markdownToEmailHtml(args.body) }),
           attachments: await loadAttachments(args),
           ...threadingHeaders(args),
         });
@@ -460,6 +571,7 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
         'Send an email from the assistant’s own address. Requires owner approval unless a saved recipient or recipient-group rule permits this email without attachments — prefer gmail.create_draft unless sending was explicitly requested.',
       inputSchema: outboundSchema,
       risk: 'approval',
+      approvalBindingArgument: EMAIL_BODY_BINDING,
       // Owner-led research and reply workflows may legitimately quote web or
       // email content. The outward-facing registry flag removes this tool from
       // unknown tasks, and networkEgress forces exact approval after taint.
@@ -470,6 +582,8 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
         const files = a.attachments?.length
           ? ` with ${a.attachments.map((x) => attachmentFilename(x.workspacePath)).join(', ')}`
           : '';
+        if (a.invitationRsvpMailbox)
+          return `Send “${a.body}” from ${a.invitationRsvpMailbox} to ${a.to.join(', ')} in Gmail thread ${a.threadId}`;
         return `Send email to ${a.to.join(', ')} — "${a.subject}"${files}`;
       },
       idempotencyKey: (args, ctx) => {
@@ -481,12 +595,104 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
         );
       },
       execute: async (args, ctx) => {
+        const reply = ctx.invitationRsvp;
+        if (args.invitationRsvpMailbox !== reply?.mailbox)
+          throw new Error('The saved RSVP approval does not match the sending mailbox.');
+        if (reply) {
+          const fail = () => {
+            throw new Error('The invitation or sending mailbox changed.');
+          };
+          if (
+            !deps.invitationRsvpEnabled?.() ||
+            !deps.client.configured() ||
+            deps.botEmail.toLowerCase() !== reply.mailbox
+          )
+            fail();
+          const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(4000)]);
+          const profile = await deps.client.api<{ emailAddress?: string }>(`${GMAIL}/profile`, {
+            signal,
+          });
+          if (profile.emailAddress?.toLowerCase() !== reply.mailbox) fail();
+          const query = new URLSearchParams({ format: 'metadata' });
+          for (const header of ['From', 'To', 'Message-ID', 'In-Reply-To', 'Reply-To'])
+            query.append('metadataHeaders', header);
+          const thread = await deps.client.api<{
+            id?: string;
+            messages?: Array<GmailMessage & { labelIds?: string[] }>;
+          }>(`${GMAIL}/threads/${encodeURIComponent(reply.threadId)}?${query}`, { signal });
+          const messages = thread.messages;
+          if (
+            thread.id !== reply.threadId ||
+            !Array.isArray(messages) ||
+            messages.length > 30 ||
+            messages.some(
+              (message) =>
+                !message ||
+                message.threadId !== reply.threadId ||
+                !Array.isArray(message.labelIds) ||
+                !message.internalDate ||
+                !Number.isFinite(Number(message.internalDate)) ||
+                !Array.isArray(message.payload?.headers),
+            )
+          )
+            throw new Error('The invitation thread could not be verified.');
+          const headers = (message: GmailMessage, name: string) =>
+            message.payload?.headers
+              ?.filter((header) => header.name.toLowerCase() === name)
+              .map((header) => header.value) ?? [];
+          const [source, duplicate] = messages.filter(
+            (message) => message.id === reply.providerMessageId,
+          );
+          const single = (message: GmailMessage, name: string) => {
+            const [first, second] = headers(message, name);
+            return first && second === undefined ? first : '';
+          };
+          const receivedAt = Date.parse(reply.sourceReceivedAt);
+          if (
+            !source ||
+            duplicate ||
+            Number(source.internalDate) !== receivedAt ||
+            source.labelIds?.some((label) => ['SENT', 'DRAFT', 'SPAM', 'TRASH'].includes(label)) ||
+            singleInvitationAddress(single(source, 'from')) !== reply.organizer ||
+            singleInvitationAddress(single(source, 'to')) !== reply.mailbox ||
+            single(source, 'message-id') !== args.inReplyToRfcId ||
+            headers(source, 'in-reply-to').length > 1 ||
+            (single(source, 'in-reply-to') || null) !== reply.sourceInReplyTo ||
+            headers(source, 'reply-to').length > 1 ||
+            (headers(source, 'reply-to').length === 1 &&
+              singleInvitationAddress(single(source, 'reply-to')) !== reply.organizer) ||
+            messages.some(
+              (message) =>
+                message !== source &&
+                Number(message.internalDate) >= receivedAt &&
+                (singleInvitationAddress(single(message, 'from')) === reply.organizer ||
+                  (message.labelIds?.includes('SENT') &&
+                    singleInvitationAddress(single(message, 'from')) === reply.mailbox)),
+            )
+          )
+            fail();
+          const current = await reply.current();
+          if (
+            !current ||
+            signal.aborted ||
+            !deps.invitationRsvpEnabled?.() ||
+            args.to.length !== 1 ||
+            args.to[0] !== reply.organizer ||
+            args.threadId !== current.threadId ||
+            args.inReplyToRfcId !== current.inReplyToRfcId ||
+            args.subject !== current.subject ||
+            args.body !== current.body ||
+            args.attachments?.length
+          )
+            fail();
+        }
         const raw = buildRawEmail({
           from: fromHeader(deps),
           to: args.to,
           subject: args.subject,
-          body: markdownToPlainText(args.body),
-          html: markdownToEmailHtml(args.body),
+          ...(reply || emailBodyBinding(args)
+            ? { body: args.body, literalBody: true }
+            : { body: markdownToPlainText(args.body), html: markdownToEmailHtml(args.body) }),
           attachments: await loadAttachments(args),
           ...threadingHeaders(args),
         });
@@ -509,6 +715,16 @@ export function registerGmailTools(registry: ToolRegistry, deps: GmailToolDeps):
             { provider: 'google', kind: 'email', objectId: sent.id, stage: 'sent' },
             error,
           );
+        }
+        if (reply && sent.threadId === reply.threadId) {
+          await deps
+            .invitationResponse?.({
+              agentId: ctx.agentId,
+              threadId: reply.threadId,
+              now: ctx.now,
+              signal: ctx.signal,
+            })
+            .catch(() => null);
         }
         return {
           messageId: sent.id,
