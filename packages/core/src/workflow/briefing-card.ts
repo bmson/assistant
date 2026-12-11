@@ -152,6 +152,24 @@ function eventDay(event: BriefingCalendarEvent, timeZone: string, now: Date): st
   return ownerDate(`${event.start.slice(0, 10)}T12:00:00Z`, 'UTC', new Date(`${today}T12:00:00Z`));
 }
 
+export function outdoorForecastRows(
+  events: BriefingCalendarEvent[],
+  forecasts: ReadonlyMap<BriefingCalendarEvent, string>,
+  now: Date,
+  timeZone: string,
+) {
+  const section = agendaSection({
+    events, complete: true, conflicts: [], salient: [], outdoorForecasts: forecasts,
+    forecastFirst: true, timeZone, now,
+  });
+  return section?.type === 'agenda'
+    ? section.items.map(item => ({
+        title: item.title,
+        detail: [item.day, item.time, item.note, item.location].filter(Boolean).join(' · '),
+      }))
+    : [];
+}
+
 export function agendaSection(input: {
   events: BriefingCalendarEvent[];
   complete: boolean;
