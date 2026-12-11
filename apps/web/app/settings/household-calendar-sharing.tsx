@@ -34,6 +34,7 @@ export async function HouseholdCalendarSharing() {
           [
             ['Agenda', settings.agenda],
             ['Scheduled briefing', settings.briefing],
+            ['Caregiver coverage', settings.coverage],
           ] as const
         ).map(([label, grant]) => (
           <li key={label}>
